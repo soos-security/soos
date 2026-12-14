@@ -710,6 +710,8 @@ mod tests {
             "bluez-pairing",
             // GitHub #743 Part 5: the UPower keyboard backlight client of soos-lights (36 -> 37).
             "kbd-backlight",
+            // GitHub #840: the opt-in setting of the lock-screen eyes (37 -> 38).
+            "lock-eyes",
         ];
 
         for crate_name in business_crates {
@@ -4595,6 +4597,13 @@ mod hwkey_crate_contract;
 /// option, unit unchanged, docs, trees, facts.
 #[cfg(test)]
 mod kbd_backlight_contract;
+
+/// Opt-in lock-screen eyes companion, PR A (GitHub #840, spec `AI/architect_spec_lock_eyes.md`
+/// §9.3; rows LEY0, LEY15, LEY16): QML focus, input, network, sound and process rules, the
+/// `Loader` plugging with constant `file:` URLs, densities pinned between Rust and the JS core,
+/// packaging, the CI Node step, the crate registration and the owner rulings R1–R3.
+#[cfg(test)]
+mod lock_eyes_contract;
 
 /// The PIN blind relay and the unlock modes of a physical security key (GitHub #817 PR 3, ADR
 /// 2026-12-12 "Physical Security Key PIN Blind Relay and Unlock Modes", row HWK30).

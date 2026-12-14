@@ -23,6 +23,9 @@ getrandom = { workspace = true }
 thiserror = { workspace = true }
 clap = { workspace = true }
 soos-intruder = { workspace = true }
+# The opt-in setting of the lock-screen eyes (`--watch --eyes`, GitHub #840): the owner-checked
+# watcher of `lock-eyes.toml`.
+soos-lock-eyes = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

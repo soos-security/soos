@@ -158,6 +158,9 @@ pub enum FeatureAction {
     /// Arm (`true`) or disarm the intruder alarm by writing its state file next to
     /// `remote.toml` (GitHub #743); never touches `remote.toml`, refused as root.
     SetIntruderAlarm(bool),
+    /// Turn the lock-screen eyes on (`true`) or off by writing `lock-eyes.toml` next to
+    /// `remote.toml` (GitHub #840); refused as root.
+    SetLockEyes(bool),
 }
 
 impl FeatureAction {
@@ -1133,6 +1136,9 @@ impl SystemFeatureExecutor {
             FeatureAction::DisableRemote(switch) => self.disable_remote(switch),
             FeatureAction::SetIntruderAlarm(armed) => {
                 crate::intruder_switch::set_intruder_alarm(&self.paths, armed)
+            }
+            FeatureAction::SetLockEyes(enabled) => {
+                crate::lock_eyes_switch::set_lock_eyes(&self.paths, enabled).map_err(str::to_owned)
             }
         }
     }

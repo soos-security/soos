@@ -4,10 +4,10 @@
 //! `--once` is run by hyprlock `cmd[update:N]` labels, which render stdout verbatim: it always
 //! exits 0, never writes to stderr and finishes within `ONCE_EXIT_BUDGET_MS`; every daemon or transport
 //! failure prints the Idle rendering, and a usage error with `--once` prints nothing. `--watch` prints one JSON line per change until stdout closes (`--remote-view` adds the remote
-//! camera view key, `--alarm` the intruder alarm key).
+//! camera view key, `--alarm` the intruder alarm key, `--eyes` the lock-screen eyes key).
 //!
 //! Each mode flag is refused outside its mode (`--format` outside `--once`; `--interval-ms`,
-//! `--remote-view` and `--alarm` outside `--watch`; the frame paths outside `--alarm-frame`).
+//! `--remote-view`, `--alarm` and `--eyes` outside `--watch`; the frame paths outside `--alarm-frame`).
 //!
 //! `--alarm-frame` is run by a hyprlock `image` `reload_cmd` (GitHub #743 part 4): it prints the
 //! on or off frame path of the 0.5 Hz alarm blink, never contacts the daemon, never writes a file
@@ -28,7 +28,8 @@ use soos_lockstatus::client::monotonic_now_ms;
 use soos_lockstatus::format::once_output;
 use soos_lockstatus::motion::{resolve_motion_prefs, MotionPrefs, REDUCE_MOTION_ENV};
 use soos_lockstatus::poll::{
-    output_closed, watch_with_options, Poller, RealClock, WatchKeys, WatchOptions,
+    output_closed, watch_with_eyes, watch_with_options, EyesWatchOptions, Poller, RealClock,
+    WatchKeys, WatchOptions,
 };
 use soos_lockstatus::shared::{boottime_now_ms, shared_fetch};
 use soos_lockstatus::view::LockView;
@@ -135,6 +136,28 @@ fn run_watch(args: &Args) {
     };
     // Read at every alarm step; never depends on the daemon.
     let alarm = || alarm_live(runtime.as_deref(), uid, unix_now_ms());
+    if args.eyes {
+        // One open + fstat of the user's own setting per 500 ms tick; the daemon is polled
+        // only while it reads a density (GitHub #840).
+        let path = soos_lock_eyes::setting_path(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        );
+        let mut watcher = soos_lock_eyes::SettingWatcher::new(path, uid);
+        let _closed = watch_with_eyes(
+            &mut poller,
+            &mut out,
+            &|| !output_closed(stdout.as_fd()),
+            EyesWatchOptions {
+                remote_view: args.remote_view,
+                alarm: args.alarm,
+            },
+            &alarm,
+            &mut || watcher.poll().wire_value(),
+            &mut RealClock::new(),
+        );
+        return;
+    }
     let _closed = watch_with_options(
         &mut poller,
         &mut out,

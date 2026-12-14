@@ -43,6 +43,7 @@ use crate::intruder_switch::{
     probe_intruder_in, probe_intruder_threshold, row_subtitle, threshold_line,
     validated_runtime_dir, wall_clock_unix_ms, IntruderSnapshot, ThresholdInfo, ROW_TITLE,
 };
+use crate::lock_eyes_switch::{self, probe_lock_eyes, row_detail, switch_on};
 use crate::motion::{self, portal::PortalReader, MotionControl, MotionPrefs};
 use crate::onboarding::{
     should_show_tour, tour_state_path, Feature, FeatureSnapshot, Tour, TourLoad, TourStore,
@@ -152,6 +153,14 @@ pub struct SoosApp {
     intruder_paths: FeaturePaths,
     /// The fixed message of the last failed intruder switch write.
     intruder_error: Option<String>,
+    /// The lock-screen eyes setting (GitHub #840): probed with every feature refresh, never
+    /// per frame; `None` before the first refresh.
+    lock_eyes: Option<soos_lock_eyes::LockEyes>,
+    /// The fixed message of the last failed lock-screen eyes switch write.
+    lock_eyes_error: Option<String>,
+    /// A `quickshell` executable is on `PATH` (probed with every feature refresh): without one
+    /// the eyes cannot show and the row says so.
+    lock_eyes_applies: bool,
 
     /// Source of the reduced-motion preference (GitHub #438, `Docs/UI_MOTION.md` §8).
     motion: MotionControl,
@@ -318,6 +327,9 @@ impl SoosApp {
             intruder_threshold: None,
             intruder_paths,
             intruder_error: None,
+            lock_eyes: None,
+            lock_eyes_error: None,
+            lock_eyes_applies: true,
             motion: MotionControl::fixed(MotionPrefs::REDUCED),
             reveal: RevealDriver::new(),
             reveal_blocks: Vec::new(),
@@ -598,10 +610,17 @@ impl SoosApp {
                         .remote_config
                         .as_deref()
                         .and_then(|toml| probe_intruder_threshold(toml, paths.uid));
+                    // Bounded, owner-checked read of `lock-eyes.toml`; never a write.
+                    self.lock_eyes = Some(probe_lock_eyes(paths));
+                    self.lock_eyes_applies =
+                        lock_eyes_switch::quickshell_on_path(std::env::var_os("PATH").as_deref());
                 }
                 FeatureOutcome::Applied { action, result } => {
                     if matches!(action, FeatureAction::SetIntruderAlarm(_)) {
                         self.intruder_error = result.as_ref().err().cloned();
+                    }
+                    if matches!(action, FeatureAction::SetLockEyes(_)) {
+                        self.lock_eyes_error = result.as_ref().err().cloned();
                     }
                     self.feature_message = Some(match result {
                         Ok(()) => (applied_message(action), false),
@@ -1195,6 +1214,56 @@ impl SoosApp {
                 .feature_runner
                 .submit(FeatureAction::SetIntruderAlarm(!armed))
             {
+                self.feature_message = Some((e.to_string(), true));
+            }
+        }
+    }
+
+    /// The lock-screen eyes row (GitHub #840): a switch that writes `lock-eyes.toml` through
+    /// `FeatureAction::SetLockEyes` (off the UI thread), disabled as root. Shown once the first
+    /// feature refresh has probed the setting.
+    fn render_lock_eyes_row(&mut self, ui: &mut egui::Ui) {
+        let Some(state) = self.lock_eyes else {
+            return;
+        };
+        let root = self.intruder_paths.running_as_root;
+        let on = switch_on(state);
+        let interactive = !root && !self.tasks.is_busy() && !self.feature_runner.is_busy();
+        let mut toggled = false;
+        ui.horizontal(|ui| {
+            let (rect, _) =
+                ui.allocate_exact_size(egui::Vec2::new(44.0, 24.0), egui::Sense::hover());
+            let response = widgets::toggle_switch(
+                ui,
+                rect,
+                egui::Id::new("soos_lock_eyes_switch"),
+                Some(on),
+                interactive,
+                None,
+            );
+            toggled = response.clicked();
+            ui.vertical(|ui| {
+                ui.strong(lock_eyes_switch::ROW_TITLE);
+                ui.label(if root {
+                    lock_eyes_switch::ROOT_REFUSAL
+                } else {
+                    lock_eyes_switch::SUBTITLE
+                });
+                if let Some(detail) = row_detail(state) {
+                    ui.label(detail);
+                }
+                if !self.lock_eyes_applies {
+                    // The switch stays usable: the setting applies once quickshell is installed.
+                    ui.weak(lock_eyes_switch::NO_QUICKSHELL_NOTE);
+                }
+                if let Some(error) = self.lock_eyes_error.as_deref() {
+                    ui.colored_label(theme::DANGER_TEXT, error);
+                }
+            });
+        });
+        ui.add_space(theme::GAP_CARD - ui.spacing().item_spacing.y);
+        if toggled && interactive {
+            if let Err(e) = self.feature_runner.submit(FeatureAction::SetLockEyes(!on)) {
                 self.feature_message = Some((e.to_string(), true));
             }
         }
@@ -2626,6 +2695,7 @@ impl eframe::App for SoosApp {
             ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                 self.render_notices(ui);
                 self.render_intruder_row(ui);
+                self.render_lock_eyes_row(ui);
 
                 if let Some(frame) = frame_ref {
                     match self.current_tab {
@@ -2724,6 +2794,13 @@ fn applied_message(action: FeatureAction) -> String {
                 "Intruder alarm armed.".to_string()
             } else {
                 "Intruder alarm disarmed.".to_string()
+            };
+        }
+        FeatureAction::SetLockEyes(enabled) => {
+            return if enabled {
+                "Lock-screen eyes are on.".to_string()
+            } else {
+                "Lock-screen eyes are off.".to_string()
             };
         }
     };

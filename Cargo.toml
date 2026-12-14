@@ -41,6 +41,7 @@ members = [
     "crates/setup-tui",
     "crates/lights",
     "crates/kbd-backlight",
+    "crates/lock-eyes",
     "tests/invariants",
     "tests/fixtures",
 ]
@@ -226,6 +227,9 @@ soos-intruder = { path = "crates/intruder", version = "0.1.0" }
 # On-request position of the PC through GeoClue2 (GitHub #679); only soos-remote depends on it
 soos-locate = { path = "crates/locate", version = "0.1.0" }
 soos-kbd-backlight = { path = "crates/kbd-backlight", version = "0.1.0" }
+# Opt-in setting of the lock-screen eyes companion (GitHub #840); soos-lockstatus and soos-gui
+# depend on it
+soos-lock-eyes = { path = "crates/lock-eyes", version = "0.1.0" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
