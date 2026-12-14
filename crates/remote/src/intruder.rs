@@ -25,16 +25,17 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use soos_intruder::alarm_signal::{write_alarm_signal, AlarmSignal, ALARM_SIGNAL_REFRESH_MS};
 use soos_intruder::{
-    read_state, write_state, Action, ArmSource, ArmedState, FailureOutcome, IgnoreReason, Input,
-    IntruderMachine, LockObservation, Phase, StopCause, Threshold, ALARM_DURATION_S,
-    ALARM_VOLUME_PERCENT,
+    effective_threshold, read_state, read_threshold, write_state, write_threshold, Action,
+    ArmSource, ArmedState, EffectiveThreshold, FailureOutcome, IgnoreReason, Input,
+    IntruderMachine, LockObservation, Phase, StopCause, Threshold, ThresholdSource,
+    ALARM_DURATION_S, ALARM_VOLUME_PERCENT, THRESHOLD_FILE_NAME,
 };
 use soos_ring::{EndReason, RingError, RingPhase, RingRequest};
 use tokio::sync::{mpsc, watch};
@@ -205,10 +206,15 @@ pub(crate) enum PhoneArmOutcome {
 
 /// The runtime of the alarm, shared by the engine, the status route and the phone routes.
 pub(crate) struct IntruderRuntime {
-    threshold: Threshold,
+    /// `intruder_alarm_threshold` of `remote.toml` (read at start-up) and the phone-set
+    /// threshold file next to the state file (GitHub #839).
+    config_threshold: Threshold,
+    threshold_path: Option<PathBuf>,
+    threshold_unreadable: AtomicBool,
     machine: Mutex<IntruderMachine>,
     /// Serializes every state change (spec §1c.2; auditor constraint C1 of part 1c): taken only
-    /// at the top of `on_tick`, `on_attempt` and `set_armed_from_phone`; never reentered.
+    /// at the top of `on_tick`, `on_attempt`, `set_armed_from_phone` and
+    /// `set_threshold_from_phone`; never reentered.
     transition: tokio::sync::Mutex<()>,
     state_path: Option<PathBuf>,
     file_owner_uid: u32,
@@ -250,11 +256,18 @@ pub(crate) struct IntruderWiring {
 }
 
 impl IntruderRuntime {
-    /// A disarmed runtime; the first engine tick reads the state file. The light is cleared
-    /// once, unconditionally (start-up crash recovery, spec §2.3).
+    /// A disarmed runtime; the first engine tick reads the state file (the threshold file is
+    /// read here). The light is cleared once, unconditionally (start-up crash recovery).
     pub(crate) fn new(wiring: IntruderWiring) -> Self {
+        let threshold_path = wiring
+            .state_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|dir| dir.join(THRESHOLD_FILE_NAME));
         let runtime = Self {
-            threshold: wiring.threshold,
+            config_threshold: wiring.threshold,
+            threshold_path,
+            threshold_unreadable: AtomicBool::new(false),
             machine: Mutex::new(IntruderMachine::new(wiring.threshold, false, wiring.now_us)),
             transition: tokio::sync::Mutex::new(()),
             state_path: wiring.state_path,
@@ -271,6 +284,7 @@ impl IntruderRuntime {
             light: wiring.light,
             light_shown: Mutex::new(LightState::default()),
         };
+        runtime.sync_threshold(false);
         if let Some(light) = runtime.light.as_ref() {
             light.clear();
         }
@@ -363,7 +377,7 @@ impl IntruderRuntime {
             armed: machine.armed(),
             phase: machine.phase(),
             count: machine.count(),
-            threshold: self.threshold,
+            threshold: machine.threshold(),
             kill_switch: machine.kill_switch(),
             lock_state_not_reported: machine.lock_state_not_reported(),
             flashing: machine.flashing(),
@@ -398,6 +412,24 @@ impl IntruderRuntime {
         result.ok().flatten()
     }
 
+    /// Applies the threshold file (bounded synchronous read like `read_armed`, rule D-1) to
+    /// the machine, never an action (D-4); WARN once per unreadable transition.
+    fn sync_threshold(&self, audit_change: bool) -> EffectiveThreshold {
+        let file = match self.threshold_path.as_deref() {
+            Some(path) => read_threshold(path, self.file_owner_uid).map(|r| r.map(|(_, t)| t)),
+            None => Ok(None),
+        };
+        let effective = effective_threshold(self.config_threshold, file);
+        let unreadable = effective.file_unreadable;
+        if !self.threshold_unreadable.swap(unreadable, Ordering::SeqCst) && unreadable {
+            audit::intruder_alarm_threshold_unreadable();
+        }
+        if self.machine().set_threshold(effective.threshold) && audit_change {
+            audit::intruder_alarm_threshold_changed(effective.source, effective.threshold.get());
+        }
+        effective
+    }
+
     /// One engine tick (spec §1b.6 "Tick").
     async fn on_tick<H: IntruderHost>(&self, host: &H) {
         let _transition = self.transition.lock().await;
@@ -408,6 +440,7 @@ impl IntruderRuntime {
         let mono_ms = self.mono_ms();
         let mut actions = Vec::new();
         self.sync_file(now_us, mono_ms, &mut actions);
+        self.sync_threshold(true);
         let kill_switch = host.kill_switch_engaged();
         let poll = {
             let mut machine = self.machine();
@@ -635,6 +668,46 @@ impl IntruderRuntime {
             return PhoneArmOutcome::Unavailable;
         };
         let outcome = self.set_armed_locked(path, armed, now_us).await;
+        self.sync_light(now_us);
+        outcome
+    }
+
+    /// The phone threshold change (GitHub #839, §4.2), serialized like the arm: `Ok(true)` set
+    /// (written, a corrupt file repaired, then applied); `Ok(false)` unchanged, only for a
+    /// readable phone file holding `threshold`; `Err` the fixed `503` word, nothing changed.
+    pub(crate) async fn set_threshold_from_phone(
+        &self,
+        threshold: Threshold,
+        now_us: u64,
+    ) -> Result<bool, &'static str> {
+        let wait = Duration::from_millis(INTRUDER_ROUTE_LOCK_WAIT_MS);
+        let Ok(_transition) = timeout(wait, self.transition.lock()).await else {
+            return Err("unavailable");
+        };
+        let Some(path) = self.threshold_path.clone() else {
+            return Err("unavailable");
+        };
+        let mut outside = Vec::new();
+        self.sync_file(now_us, self.mono_ms(), &mut outside);
+        self.apply_outside(outside).await;
+        let current = self.sync_threshold(true);
+        let outcome = if current.source == ThresholdSource::Phone && current.threshold == threshold
+        {
+            Ok(false)
+        } else {
+            let (uid, now_ms) = (self.file_owner_uid, now_us.saturating_div(1000));
+            let saved = tokio::task::spawn_blocking(move || {
+                write_threshold(&path, uid, threshold, ArmSource::Phone, now_ms)
+            })
+            .await;
+            if matches!(saved, Ok(Ok(()))) {
+                self.machine().set_threshold(threshold);
+                Ok(true)
+            } else {
+                debug!("intruder alarm threshold not saved");
+                Err("state_not_saved")
+            }
+        };
         self.sync_light(now_us);
         outcome
     }

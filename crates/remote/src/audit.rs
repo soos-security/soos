@@ -61,6 +61,9 @@ const ENDED: &[&str] = &["message", "ended"];
 /// Fields of `remote location request` (GitHub #679): the outcome word only, never a
 /// position, a path class or a credential.
 const OUTCOME: &[&str] = &["message", "outcome"];
+/// Fields of the engine's and the phone's threshold changes (GitHub #839).
+const THRESHOLD: &[&str] = &["message", "threshold"];
+const ATTRIBUTED_THRESHOLD: &[&str] = &["message", "path", "credential", "threshold"];
 
 static LOCATE_CALLSITE: AuditCallsite = AuditCallsite(&LOCATE_META);
 static LOCATE_META: Metadata<'static> = Metadata::new(
@@ -454,11 +457,20 @@ fn emit_with(meta: &'static Metadata<'static>, extra: &[(&str, &dyn Value)]) {
                 let values = [(&field, Some(&message as &dyn Value)), (a, Some(*va))];
                 dispatch.event(&Event::new(meta, &fields.value_set(&values)));
             }
-            [(a, va), (b, vb), ..] => {
+            [(a, va), (b, vb)] => {
                 let values = [
                     (&field, Some(&message as &dyn Value)),
                     (a, Some(*va)),
                     (b, Some(*vb)),
+                ];
+                dispatch.event(&Event::new(meta, &fields.value_set(&values)));
+            }
+            [(a, va), (b, vb), (c, vc), ..] => {
+                let values = [
+                    (&field, Some(&message as &dyn Value)),
+                    (a, Some(*va)),
+                    (b, Some(*vb)),
+                    (c, Some(*vc)),
                 ];
                 dispatch.event(&Event::new(meta, &fields.value_set(&values)));
             }
@@ -478,11 +490,7 @@ fn path_word(path: PathClass) -> &'static str {
 /// (SHA-256(credential id)).
 fn emit_attributed(meta: &'static Metadata<'static>, path: PathClass, credential_hash: &[u8; 32]) {
     let path = path_word(path);
-    let fingerprint: String = credential_hash
-        .iter()
-        .take(4)
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let fingerprint = fingerprint_of(credential_hash);
     let fingerprint: &str = fingerprint.as_str();
     emit_with(
         meta,
@@ -491,6 +499,15 @@ fn emit_attributed(meta: &'static Metadata<'static>, path: PathClass, credential
             ("credential", &fingerprint as &dyn Value),
         ],
     );
+}
+
+/// The 8-hex fingerprint of a credential hash.
+fn fingerprint_of(credential_hash: &[u8; 32]) -> String {
+    credential_hash
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Emits `meta` with `path` only.
@@ -814,6 +831,41 @@ intruder_meta!(
     "intruder alarm engine failed",
     Level::WARN
 );
+// GitHub #839: the threshold lines (`threshold` is a `u8` field, never free text).
+intruder_meta!(
+    IA_THRESHOLD_SET_CS,
+    IA_THRESHOLD_SET_META,
+    "intruder alarm threshold set source=phone",
+    Level::INFO,
+    ATTRIBUTED_THRESHOLD
+);
+intruder_meta!(
+    IA_THRESHOLD_FILE_CS,
+    IA_THRESHOLD_FILE_META,
+    "intruder alarm threshold changed source=file",
+    Level::INFO,
+    THRESHOLD
+);
+intruder_meta!(
+    IA_THRESHOLD_TOML_CS,
+    IA_THRESHOLD_TOML_META,
+    "intruder alarm threshold changed source=remote_toml",
+    Level::INFO,
+    THRESHOLD
+);
+intruder_meta!(
+    IA_THRESHOLD_UNREADABLE_CS,
+    IA_THRESHOLD_UNREADABLE_META,
+    "intruder alarm threshold file unreadable",
+    Level::WARN
+);
+intruder_meta!(
+    IA_THRESHOLD_REFUSED_CS,
+    IA_THRESHOLD_REFUSED_META,
+    "intruder alarm threshold refused",
+    Level::WARN,
+    PATH_ONLY
+);
 // Part 2 (spec §2.3; auditor constraint C12): no path, no errno, no time.
 intruder_meta!(
     IA_LIGHT_FAILED_CS,
@@ -867,6 +919,39 @@ pub fn intruder_alarm_disarmed_by_phone(path: PathClass, credential_hash: &[u8; 
 /// rate gated by the caller).
 pub fn intruder_alarm_disarm_refused(path: PathClass) {
     emit_path(&IA_DISARM_REFUSED_META, path);
+}
+
+/// `INFO intruder alarm threshold set source=phone path=… credential=… threshold=…`.
+pub fn intruder_alarm_threshold_set_by_phone(path: PathClass, hash: &[u8; 32], threshold: u8) {
+    let (path, fingerprint) = (path_word(path), fingerprint_of(hash));
+    let fingerprint: &str = fingerprint.as_str();
+    emit_with(
+        &IA_THRESHOLD_SET_META,
+        &[
+            ("path", &path as &dyn Value),
+            ("credential", &fingerprint as &dyn Value),
+            ("threshold", &threshold as &dyn Value),
+        ],
+    );
+}
+
+/// `INFO intruder alarm threshold changed source=file|remote_toml threshold=…` (not a route's).
+pub fn intruder_alarm_threshold_changed(source: soos_intruder::ThresholdSource, threshold: u8) {
+    let meta = match source {
+        soos_intruder::ThresholdSource::Phone => &IA_THRESHOLD_FILE_META,
+        soos_intruder::ThresholdSource::RemoteToml => &IA_THRESHOLD_TOML_META,
+    };
+    emit_with(meta, &[("threshold", &threshold as &dyn Value)]);
+}
+
+/// `WARN intruder alarm threshold file unreadable` (once per transition).
+pub fn intruder_alarm_threshold_unreadable() {
+    emit(&IA_THRESHOLD_UNREADABLE_META);
+}
+
+/// `WARN intruder alarm threshold refused path=…` (rate gated by the caller).
+pub fn intruder_alarm_threshold_refused(path: PathClass) {
+    emit_path(&IA_THRESHOLD_REFUSED_META, path);
 }
 
 /// `WARN intruder alarm triggered` (once per firing).

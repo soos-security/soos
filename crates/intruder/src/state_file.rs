@@ -116,14 +116,15 @@ fn stamp_of(meta: &Metadata) -> FileStamp {
     }
 }
 
-/// Reads the file; `Ok(None)` when it is missing.
-///
-/// # Errors
-/// Every [`StateFileError`] but `UnsafeDir`.
-pub fn read_state(
+/// The open, fstat and bounded-read body shared by [`read_state`] and the threshold reader
+/// (GitHub #839): no final link followed, no blocking, a regular file owned by `uid` with
+/// `mode & 0o077 == 0` and at most `max` bytes (checked by fstat, then through
+/// `take(max + 1)`). `Ok(None)` when it is missing.
+pub(crate) fn read_owned_bounded(
     path: &Path,
     uid: u32,
-) -> Result<Option<(ArmedState, FileStamp)>, StateFileError> {
+    max: u64,
+) -> Result<Option<(Vec<u8>, FileStamp)>, StateFileError> {
     let Some((file, meta)) = open_checked(path)? else {
         return Ok(None);
     };
@@ -133,22 +134,36 @@ pub fn read_state(
     if meta.mode() & 0o077 != 0 {
         return Err(StateFileError::InsecureMode);
     }
-    if meta.len() > MAX_STATE_FILE_BYTES {
+    if meta.len() > max {
         return Err(StateFileError::TooLarge);
     }
-    let limit = MAX_STATE_FILE_BYTES.saturating_add(1);
+    let limit = max.saturating_add(1);
     let mut buf = Vec::with_capacity(usize::try_from(limit).unwrap_or(0));
     file.take(limit)
         .read_to_end(&mut buf)
         .map_err(|_| StateFileError::Io)?;
-    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > MAX_STATE_FILE_BYTES {
+    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > max {
         return Err(StateFileError::TooLarge);
     }
+    Ok(Some((buf, stamp_of(&meta))))
+}
+
+/// Reads the file; `Ok(None)` when it is missing.
+///
+/// # Errors
+/// Every [`StateFileError`] but `UnsafeDir`.
+pub fn read_state(
+    path: &Path,
+    uid: u32,
+) -> Result<Option<(ArmedState, FileStamp)>, StateFileError> {
+    let Some((buf, file_stamp)) = read_owned_bounded(path, uid, MAX_STATE_FILE_BYTES)? else {
+        return Ok(None);
+    };
     let state: ArmedState = serde_json::from_slice(&buf).map_err(|_| StateFileError::Malformed)?;
     if state.v != STATE_FILE_VERSION {
         return Err(StateFileError::Malformed);
     }
-    Ok(Some((state, stamp_of(&meta))))
+    Ok(Some((state, file_stamp)))
 }
 
 /// The stamp of the file without reading it; `Ok(None)` when it is missing.

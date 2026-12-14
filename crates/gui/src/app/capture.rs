@@ -357,6 +357,7 @@ pub fn capture_app(
         feature_message: None,
         // Captures never read or write the intruder alarm state: no snapshot, no refresh.
         intruder: None,
+        intruder_threshold: None,
         intruder_paths: crate::feature_control::FeaturePaths::system(),
         intruder_error: None,
         refresh_pending: false,

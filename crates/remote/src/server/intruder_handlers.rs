@@ -15,11 +15,15 @@
 //!   `IntruderDisarm`. Every refusal before the body read consumes and counts nothing; a
 //!   malformed body, an undecodable or rejected assertion counts one failure.
 //!
-//! The kill switch never refuses an arm or a disarm.
+//! The threshold pair (GitHub #839) takes the disarm posture with its own purpose; the kill
+//! switch never refuses an arm, a disarm or a threshold change.
 
+use std::sync::Arc;
+
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use soos_intruder::Phase;
+use soos_intruder::{Phase, Threshold};
 use soos_ring::RingPhase;
 use tokio::net::UnixStream;
 use tokio::sync::watch;
@@ -32,15 +36,19 @@ use super::{
 };
 use crate::alerts::{AlertsState, LockScreenCoverage};
 use crate::audit;
-use crate::auth::{decode_assertion_body, AssertionBody, AssertionFailure};
+use crate::auth::{decode_assertion_body, AssertionBody, AssertionFailure, Verified};
 use crate::challenge::ChallengePurpose;
 use crate::http::Response;
-use crate::intruder::{IntruderHost, IntruderSnapshot, LockRead, PhoneArmOutcome};
+use crate::identity::PathClass;
+use crate::intruder::{IntruderHost, IntruderRuntime, IntruderSnapshot, LockRead, PhoneArmOutcome};
 use crate::logind::SessionSource;
 use crate::ring::ceil_secs;
 use crate::routes::{check_auth_csrf, check_intruder_arm_csrf};
 use crate::session::select_session;
-use crate::{ACTION_INTRUDER_DISARM, ACTION_INTRUDER_DISARM_OPTIONS};
+use crate::{
+    ACTION_INTRUDER_DISARM, ACTION_INTRUDER_DISARM_OPTIONS, ACTION_INTRUDER_THRESHOLD,
+    ACTION_INTRUDER_THRESHOLD_OPTIONS,
+};
 
 impl<S: SessionSource> IntruderHost for Shared<S> {
     fn now_us(&self) -> u64 {
@@ -221,18 +229,27 @@ struct DisarmBody {
     assertion: AssertionBody,
 }
 
+/// The strict body of `POST /api/intruder-alarm/threshold` (GitHub #839).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ThresholdBody {
+    threshold: u64,
+    assertion: AssertionBody,
+}
+
 fn word(status: u16, result: &'static str) -> Response {
     Response::json(status, result)
 }
 
-/// The rate-gated `intruder alarm disarm refused` line of a lockout or a counted refusal.
-fn disarm_refused<S: SessionSource>(
+/// The rate-gated refusal `line` (disarm or threshold) of a lockout or a counted refusal.
+fn refused<S: SessionSource>(
     shared: &Shared<S>,
     ctx: &RequestContext,
+    line: fn(PathClass),
     response: Response,
 ) -> Response {
     if shared.intruder_refused_audit.pass() {
-        audit::intruder_alarm_disarm_refused(ctx.class);
+        line(ctx.class);
     }
     response
 }
@@ -283,13 +300,25 @@ pub(super) async fn intruder_arm<S: SessionSource>(
     }
 }
 
-/// `POST /api/auth/intruder-alarm/disarm/options`: CSRF (Origin required), enabled, runtime
-/// present, `rp_id` and host, then an `IntruderDisarm` challenge on the unlock limiter key.
-pub(super) async fn intruder_disarm_options<S: SessionSource>(
+/// The disarm (or, with `threshold`, the threshold) options: CSRF (Origin required), enabled,
+/// runtime, `rp_id` and host (before any issuance), then a challenge on the unlock key.
+pub(super) async fn passkey_options<S: SessionSource>(
     shared: &Shared<S>,
     ctx: &RequestContext,
+    threshold: bool,
 ) -> Response {
-    if let Err(response) = disarm_csrf(shared, ctx, ACTION_INTRUDER_DISARM_OPTIONS) {
+    let (action, purpose) = if threshold {
+        (
+            ACTION_INTRUDER_THRESHOLD_OPTIONS,
+            ChallengePurpose::IntruderThreshold,
+        )
+    } else {
+        (
+            ACTION_INTRUDER_DISARM_OPTIONS,
+            ChallengePurpose::IntruderDisarm,
+        )
+    };
+    if let Err(response) = disarm_csrf(shared, ctx, action) {
         return response;
     }
     if !shared.state.config.intruder.enabled {
@@ -301,84 +330,71 @@ pub(super) async fn intruder_disarm_options<S: SessionSource>(
     if let Err(response) = rp_host_gate(shared, ctx) {
         return response;
     }
+    let (key, binding) = (ctx.unlock_key(), ctx.unlock_binding());
+    let credentials = OptionsCredentials::Registered;
     shared
-        .issue_options(
-            ctx.unlock_key(),
-            ctx.class,
-            ChallengePurpose::IntruderDisarm,
-            ctx.unlock_binding(),
-            OptionsCredentials::Registered,
-        )
+        .issue_options(key, ctx.class, purpose, binding, credentials)
         .await
 }
 
-/// `POST /api/intruder-alarm/disarm` (spec §1c.4): CSRF, enabled, runtime, `rp_id`, body
-/// present, host, lockout, bounded body, strict decode, the `IntruderDisarm` assertion with
-/// user verification, the counter, then the serialized disarm (which waits for an alarm ring
-/// to stop). `None` when the connection is closed without an answer.
-pub(super) async fn intruder_disarm<S: SessionSource>(
+/// The gates of the disarm and threshold routes in order (§1c.4, #839 §4.3); `check` is not
+/// counted; a bad body or assertion counts (with `line`); `Err(None)` closes the connection.
+async fn passkey_step<S: SessionSource, B: DeserializeOwned, T>(
     shared: &Shared<S>,
     ctx: &RequestContext,
     stream: &mut UnixStream,
-) -> Option<Response> {
-    if let Err(response) = disarm_csrf(shared, ctx, ACTION_INTRUDER_DISARM) {
-        return Some(response);
-    }
+    (action, purpose, line): (&str, ChallengePurpose, fn(PathClass)),
+    check: impl FnOnce(&B) -> Result<T, Response>,
+    assertion_of: fn(&B) -> &AssertionBody,
+) -> Result<(Arc<IntruderRuntime>, T, Verified), Option<Response>> {
+    disarm_csrf(shared, ctx, action).map_err(Some)?;
     if !shared.state.config.intruder.enabled {
-        return Some(word(403, "intruder_alarm_disabled"));
+        return Err(Some(word(403, "intruder_alarm_disabled")));
     }
     let Some(runtime) = shared.intruder.clone() else {
-        return Some(word(503, "unavailable"));
+        return Err(Some(word(503, "unavailable")));
     };
     if shared.state.config.auth.rp_id.is_none() {
-        return Some(word(403, "passkeys_not_configured"));
+        return Err(Some(word(403, "passkeys_not_configured")));
     }
     if !ctx.parsed.has_body() {
-        return Some(word(403, "passkey_required"));
+        return Err(Some(word(403, "passkey_required")));
     }
-    if let Err(response) = rp_host_gate(shared, ctx) {
-        return Some(response);
-    }
+    rp_host_gate(shared, ctx).map_err(Some)?;
     let key = ctx.unlock_key();
     if shared.auth.lock().await.locked_out(key, Instant::now()) {
-        return Some(disarm_refused(shared, ctx, word(429, "rate_limited")));
+        return Err(Some(refused(shared, ctx, line, word(429, "rate_limited"))));
     }
     let body = match read_request_body(stream, ctx).await {
         BodyOutcome::Body(body) => body,
-        BodyOutcome::Refuse(response, counted) => {
-            if counted {
-                shared.fail(key).await;
-                return Some(disarm_refused(shared, ctx, response));
-            }
-            return Some(response);
+        BodyOutcome::Refuse(response, true) => {
+            shared.fail(key).await;
+            return Err(Some(refused(shared, ctx, line, response)));
         }
-        BodyOutcome::Close => return None,
+        BodyOutcome::Refuse(response, false) => return Err(Some(response)),
+        BodyOutcome::Close => return Err(None),
     };
-    let Ok(decoded) = serde_json::from_slice::<DisarmBody>(&body) else {
+    let Ok(decoded) = serde_json::from_slice::<B>(&body) else {
         drop(body);
         shared.fail(key).await;
-        return Some(disarm_refused(shared, ctx, word(400, "bad_request")));
+        return Err(Some(refused(shared, ctx, line, word(400, "bad_request"))));
     };
     drop(body);
-    let Ok(assertion) = decode_assertion_body(&decoded.assertion) else {
+    let checked_value = check(&decoded).map_err(Some)?;
+    let Ok(assertion) = decode_assertion_body(assertion_of(&decoded)) else {
         drop(decoded);
         shared.fail(key).await;
-        return Some(disarm_refused(shared, ctx, word(400, "bad_request")));
+        return Err(Some(refused(shared, ctx, line, word(400, "bad_request"))));
     };
     drop(decoded);
     let Some(rp) = shared.rp.as_ref() else {
-        return Some(word(403, "passkeys_not_configured"));
+        return Err(Some(word(403, "passkeys_not_configured")));
     };
     let checked = {
         let mut auth = shared.auth.lock().await;
-        let checked = auth.check_assertion(
-            rp,
-            ctx.class,
-            ChallengePurpose::IntruderDisarm,
-            &ctx.unlock_binding(),
-            &assertion,
-            Instant::now(),
-        );
+        let binding = ctx.unlock_binding();
+        let checked =
+            auth.check_assertion(rp, ctx.class, purpose, &binding, &assertion, Instant::now());
         if matches!(checked, Err(AssertionFailure::Rejected)) {
             auth.record_failure(key, Instant::now(), &shared.capacity.hints_in_flight());
         }
@@ -388,13 +404,36 @@ pub(super) async fn intruder_disarm<S: SessionSource>(
     let verified = match checked {
         Ok(verified) => verified,
         Err(AssertionFailure::Rejected) => {
-            return Some(disarm_refused(shared, ctx, word(403, "passkey_rejected")));
+            let response = word(403, "passkey_rejected");
+            return Err(Some(refused(shared, ctx, line, response)));
         }
-        Err(AssertionFailure::Store(err)) => return Some(store_error_response(err)),
+        Err(AssertionFailure::Store(err)) => return Err(Some(store_error_response(err))),
     };
     if let Err(err) = shared.persist_counter(&verified).await {
-        return Some(store_error_response(err));
+        return Err(Some(store_error_response(err)));
     }
+    Ok((runtime, checked_value, verified))
+}
+
+/// `POST /api/intruder-alarm/disarm` (spec §1c.4): the passkey steps, then the serialized
+/// disarm (which waits for an alarm ring to stop).
+pub(super) async fn intruder_disarm<S: SessionSource>(
+    shared: &Shared<S>,
+    ctx: &RequestContext,
+    stream: &mut UnixStream,
+) -> Option<Response> {
+    let line: fn(PathClass) = audit::intruder_alarm_disarm_refused;
+    let step = (
+        ACTION_INTRUDER_DISARM,
+        ChallengePurpose::IntruderDisarm,
+        line,
+    );
+    let ok = |_: &DisarmBody| Ok(());
+    let (runtime, (), verified) =
+        match passkey_step(shared, ctx, stream, step, ok, |b| &b.assertion).await {
+            Ok(done) => done,
+            Err(response) => return response,
+        };
     let now_us = IntruderHost::now_us(shared);
     let response = match runtime.set_armed_from_phone(false, now_us).await {
         PhoneArmOutcome::Disarmed { stopped, restored } => {
@@ -408,6 +447,41 @@ pub(super) async fn intruder_disarm<S: SessionSource>(
         }
     };
     Some(response)
+}
+
+/// `POST /api/intruder-alarm/threshold` (#839 §4.3): out of 1..=10 is an uncounted `400`
+/// before the assertion; the answer echoes only the validated integer.
+pub(super) async fn intruder_threshold<S: SessionSource>(
+    shared: &Shared<S>,
+    ctx: &RequestContext,
+    stream: &mut UnixStream,
+) -> Option<Response> {
+    let line: fn(PathClass) = audit::intruder_alarm_threshold_refused;
+    let step = (
+        ACTION_INTRUDER_THRESHOLD,
+        ChallengePurpose::IntruderThreshold,
+        line,
+    );
+    let in_range = |b: &ThresholdBody| {
+        Threshold::new(b.threshold).map_err(|_| word(400, "threshold_out_of_range"))
+    };
+    let (runtime, threshold, verified) =
+        match passkey_step(shared, ctx, stream, step, in_range, |b| &b.assertion).await {
+            Ok(done) => done,
+            Err(response) => return response,
+        };
+    let now_us = IntruderHost::now_us(shared);
+    let (value, hash) = (threshold.get(), &verified.credential_hash);
+    let result = match runtime.set_threshold_from_phone(threshold, now_us).await {
+        Ok(true) => {
+            audit::intruder_alarm_threshold_set_by_phone(ctx.class, hash, value);
+            "threshold_set"
+        }
+        Ok(false) => "threshold_unchanged",
+        Err(not_set) => return Some(word(503, not_set)),
+    };
+    let answer = json!({"result": result, "threshold": value});
+    Some(json_value(200, &answer))
 }
 
 /// The fixed answer of an accepted disarm.

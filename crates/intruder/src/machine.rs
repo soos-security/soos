@@ -6,6 +6,11 @@
 //!   expiry.
 //!
 //! The machine is pure and total: no I/O, no clock, no allocation, no panic.
+//!
+//! Threshold change (GitHub #839, D-4): in any state, `set_threshold(t)` stores `t`; while
+//! Watching, a count at or above `t` becomes `t - 1`. It never yields an action: a change
+//! never starts or stops a ring, and a lowered threshold already reached fires at the next
+//! counted failure.
 
 use crate::{Threshold, PARTIAL_COUNT_EXPIRY_MS};
 
@@ -360,17 +365,22 @@ impl IntruderMachine {
         }
     }
 
-    /// The threshold in use (Phase 2 stub: wrong value until Phase 4).
+    /// The threshold in use.
     #[must_use]
     pub fn threshold(&self) -> Threshold {
-        Threshold::default_threshold()
+        self.threshold
     }
 
     /// D-4 (GitHub #839): stores `threshold`; while Watching, a count at or above it becomes
-    /// `threshold - 1`. Never returns an action and never fires; returns whether the value
-    /// changed (Phase 2 stub: does nothing until Phase 4).
-    pub fn set_threshold(&mut self, _threshold: Threshold) -> bool {
-        false
+    /// `threshold - 1`, so the next counted failure fires. Never returns an action and never
+    /// fires; returns whether the value changed.
+    pub fn set_threshold(&mut self, threshold: Threshold) -> bool {
+        let changed = self.threshold != threshold;
+        self.threshold = threshold;
+        if self.phase == Phase::Watching && self.count >= threshold.get() {
+            self.count = threshold.get().saturating_sub(1);
+        }
+        changed
     }
 
     /// Whether the alarm is armed.

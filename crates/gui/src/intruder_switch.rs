@@ -11,6 +11,11 @@
 //!
 //! - [`probe_intruder_in`] adds the `flashing` state from the runtime alarm signal file (spec
 //!   §2b.5): a bounded, owner-checked read; never a call to the service, never a write.
+//! - The threshold is the effective one (GitHub #839): the phone value of
+//!   `remote-intruder-threshold.json` while that file is valid, else `intruder_alarm_threshold`,
+//!   else 3 (`soos_intruder::effective_threshold`). [`probe_intruder_threshold`] adds its
+//!   origin for the [`threshold_line`]. The GUI only reads that file, and reads `remote.toml`
+//!   live, while `soos-remote` uses the `remote.toml` value read at its start.
 //!
 //! `RemoteKeys`, `FeatureSnapshot`, `REMOTE_KEY_NAMES` and `RemoteSwitch` are unchanged.
 
@@ -23,7 +28,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use soos_intruder::alarm_signal::{
     parse_alarm_signal, ALARM_SIGNAL_FILE_NAME, MAX_ALARM_SIGNAL_BYTES,
 };
-use soos_intruder::{read_state, state_path_next_to, write_state, ArmSource, Threshold};
+use soos_intruder::{
+    effective_threshold, read_state, read_threshold, state_path_next_to, threshold_path_next_to,
+    write_state, ArmSource, EffectiveThreshold, Threshold, ThresholdSource,
+};
 
 use crate::feature_control::{FeaturePaths, MAX_REMOTE_CONFIG_BYTES};
 use crate::onboarding::{read_user_file_bounded, read_user_file_bounded_if};
@@ -49,7 +57,8 @@ pub const WRITE_FAILED: &str = "Could not save the setting.";
 pub struct IntruderSnapshot {
     /// The `intruder_alarm` key of `remote.toml` is true.
     pub feature_on: bool,
-    /// `intruder_alarm_threshold`, 3 when absent or invalid.
+    /// The effective threshold: the phone value when its file is valid, else
+    /// `intruder_alarm_threshold`, else 3.
     pub threshold: u8,
     /// The state file: `None` when unreadable (treated as off), `Some(false)` when missing.
     pub armed: Option<bool>,
@@ -82,21 +91,12 @@ pub fn probe_intruder_in(
     runtime_dir: Option<&Path>,
     now_unix_ms: u64,
 ) -> Option<IntruderSnapshot> {
-    let bytes = read_user_file_bounded(remote_toml, MAX_REMOTE_CONFIG_BYTES).ok()??;
-    let text = String::from_utf8(bytes).ok()?;
-    let table = text.parse::<toml::Table>().ok()?;
+    let (table, key) = read_remote_toml(remote_toml)?;
     let feature_on = matches!(
         table.get("intruder_alarm"),
         Some(toml::Value::Boolean(true))
     );
-    let threshold = match table.get("intruder_alarm_threshold") {
-        Some(toml::Value::Integer(raw)) => u64::try_from(*raw)
-            .ok()
-            .and_then(|value| Threshold::new(value).ok())
-            .unwrap_or_default(),
-        _ => Threshold::default_threshold(),
-    }
-    .get();
+    let threshold = effective_of(remote_toml, uid, key).threshold.get();
     let armed = match state_path_next_to(remote_toml) {
         Some(path) => match read_state(&path, uid) {
             Ok(Some((state, _))) => Some(state.armed),
@@ -137,17 +137,72 @@ pub struct ThresholdInfo {
     pub file_unreadable: bool,
 }
 
-/// The threshold and its origin; `None` when `remote.toml` is missing or invalid (same as
-/// [`probe_intruder`]). Phase 2 stub: always `None` until Phase 4.
-#[must_use]
-pub fn probe_intruder_threshold(_remote_toml: &Path, _uid: u32) -> Option<ThresholdInfo> {
-    None
+/// `remote.toml` as a table (bounded user-file read) and its valid `intruder_alarm_threshold`
+/// (`None` when absent or invalid).
+fn read_remote_toml(remote_toml: &Path) -> Option<(toml::Table, Option<Threshold>)> {
+    let bytes = read_user_file_bounded(remote_toml, MAX_REMOTE_CONFIG_BYTES).ok()??;
+    let text = String::from_utf8(bytes).ok()?;
+    let table = text.parse::<toml::Table>().ok()?;
+    let key = match table.get("intruder_alarm_threshold") {
+        Some(toml::Value::Integer(raw)) => u64::try_from(*raw)
+            .ok()
+            .and_then(|value| Threshold::new(value).ok()),
+        _ => None,
+    };
+    Some((table, key))
 }
 
-/// The text of the threshold line. Phase 2 stub: empty until Phase 4.
+/// The precedence rule D-1 over the key (3 when `None`) and the threshold file next to
+/// `remote_toml` (read only, owner-checked and bounded).
+fn effective_of(remote_toml: &Path, uid: u32, key: Option<Threshold>) -> EffectiveThreshold {
+    let file = match threshold_path_next_to(remote_toml) {
+        Some(path) => read_threshold(&path, uid).map(|read| read.map(|(_, t)| t)),
+        None => Ok(None),
+    };
+    effective_threshold(key.unwrap_or_default(), file)
+}
+
+/// The threshold and its origin; `None` when `remote.toml` is missing or invalid (same as
+/// [`probe_intruder`]).
 #[must_use]
-pub fn threshold_line(_info: &ThresholdInfo) -> String {
-    String::new()
+pub fn probe_intruder_threshold(remote_toml: &Path, uid: u32) -> Option<ThresholdInfo> {
+    let (_, key) = read_remote_toml(remote_toml)?;
+    let effective = effective_of(remote_toml, uid, key);
+    let origin = match (effective.source, key) {
+        (ThresholdSource::Phone, _) => ThresholdOrigin::Phone,
+        (ThresholdSource::RemoteToml, Some(_)) => ThresholdOrigin::RemoteToml,
+        (ThresholdSource::RemoteToml, None) => ThresholdOrigin::Default,
+    };
+    Some(ThresholdInfo {
+        effective: effective.threshold.get(),
+        origin,
+        config: key.unwrap_or_default().get(),
+        file_unreadable: effective.file_unreadable,
+    })
+}
+
+/// The text of the threshold line (spec §6; "1 wrong password" for 1).
+#[must_use]
+pub fn threshold_line(info: &ThresholdInfo) -> String {
+    let n = info.effective;
+    if info.file_unreadable {
+        return format!(
+            "The threshold saved from the phone could not be read; remote.toml applies ({n})."
+        );
+    }
+    let count = if n == 1 {
+        "1 wrong password".to_owned()
+    } else {
+        format!("{n} wrong passwords")
+    };
+    match info.origin {
+        ThresholdOrigin::Phone => format!(
+            "Threshold: {count}, set from the phone (remote.toml: {}).",
+            info.config
+        ),
+        ThresholdOrigin::RemoteToml => format!("Threshold: {count}, from remote.toml."),
+        ThresholdOrigin::Default => format!("Threshold: {count} (default)."),
+    }
 }
 
 /// Whether `dir/ALARM_SIGNAL_FILE_NAME` is a live signal: a bounded read that never follows a
