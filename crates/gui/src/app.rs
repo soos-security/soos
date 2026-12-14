@@ -2726,6 +2726,13 @@ fn applied_message(action: FeatureAction) -> String {
                 "Intruder alarm disarmed.".to_string()
             };
         }
+        FeatureAction::SetLockEyes(enabled) => {
+            return if enabled {
+                "Lock-screen eyes are on.".to_string()
+            } else {
+                "Lock-screen eyes are off.".to_string()
+            };
+        }
     };
     format!(
         "{} is now {}.",

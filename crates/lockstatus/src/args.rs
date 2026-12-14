@@ -20,6 +20,9 @@ pub const FORMAT_OUTSIDE_ONCE: &str = "--format is accepted only with --once";
 pub const INTERVAL_OUTSIDE_WATCH: &str = "--interval-ms is accepted only with --watch";
 /// Usage error of `--remote-view` outside `--watch`.
 pub const REMOTE_VIEW_OUTSIDE_WATCH: &str = "--remote-view is accepted only with --watch";
+/// Usage error of `--eyes` outside `--watch` (GitHub #840, spec `AI/architect_spec_lock_eyes.md`
+/// §4.1). TDD red stub: the developer sets the text and the check.
+pub const EYES_OUTSIDE_WATCH: &str = "";
 
 /// clap id of [`Args::format`] (the field name). It must stay the exact id: clap 4.6
 /// `ArgMatches::value_source` panics on an unknown id in debug builds and returns `None` (a silent
@@ -78,6 +81,10 @@ pub struct Args {
     /// flash; GitHub #743). Without it the line keeps its keys.
     #[arg(long)]
     pub alarm: bool,
+    /// Add the `eyes` key to every `--watch` line: 0 while the lock-screen eyes setting is
+    /// off, else its density (GitHub #840). Refused without `--watch`.
+    #[arg(long)]
+    pub eyes: bool,
     /// Path printed by `--alarm-frame` while the blink is on (printed verbatim).
     #[arg(long, value_name = "PATH", value_parser = parse_frame_path)]
     pub on_path: Option<String>,

@@ -4146,6 +4146,7 @@ dependencies = [
  "soos-frame",
  "soos-inference-ort",
  "soos-intruder",
+ "soos-lock-eyes",
  "soos-lockstatus",
  "soos-policy",
  "soos-protocol",
@@ -4272,6 +4273,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-lock-eyes"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "serde",
+ "soos-companion-state",
+ "tempfile",
+ "thiserror 2.0.20",
+ "toml",
+]
+
+[[package]]
 name = "soos-lock-widget"
 version = "0.1.0"
 dependencies = [
@@ -4289,6 +4302,7 @@ dependencies = [
  "getrandom 0.4.3",
  "nix",
  "soos-intruder",
+ "soos-lock-eyes",
  "soos-protocol",
  "tempfile",
  "thiserror 2.0.20",

@@ -22,6 +22,7 @@ pub mod feature_control;
 pub mod header;
 pub mod intruder_switch;
 pub mod ipc_camera;
+pub mod lock_eyes_switch;
 pub mod logging;
 pub mod motion;
 pub mod onboarding;

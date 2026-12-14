@@ -299,3 +299,33 @@ pub fn watch_with_options<W: Write>(
     }
     Ok(())
 }
+
+/// Key set of `--watch --eyes` (GitHub #840, spec `AI/architect_spec_lock_eyes.md` §4.1): the
+/// `eyes` key is always present, last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct EyesWatchOptions {
+    /// Add the `remote_view` key (`--remote-view`).
+    pub remote_view: bool,
+    /// Add the `alarm` key (`--alarm`).
+    pub alarm: bool,
+}
+
+/// `--watch --eyes`: [`watch_with_options`] plus the `eyes` key, read through `eyes` every
+/// `soos_lock_eyes::EYES_WATCH_POLL_MS` on its own deadline; the daemon is never polled while
+/// `eyes` reads 0. TDD red stub: writes nothing.
+///
+/// # Errors
+///
+/// The first write error; `Ok(())` once `keep_running` returns false.
+pub fn watch_with_eyes<W: Write>(
+    source: &mut dyn ViewSource,
+    out: &mut W,
+    keep_running: &dyn Fn() -> bool,
+    options: EyesWatchOptions,
+    alarm: &dyn Fn() -> bool,
+    eyes: &mut dyn FnMut() -> u16,
+    clock: &mut dyn WatchClock,
+) -> std::io::Result<()> {
+    let _ = (source, out, keep_running, options, alarm, eyes, clock);
+    Ok(())
+}
