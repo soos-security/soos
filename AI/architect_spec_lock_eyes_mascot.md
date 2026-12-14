@@ -1,4 +1,4 @@
-## Architect Spec — Lock-Screen Mascot: Fallen Companion and Giant Mode (GitHub #840, Linear SOOS-63), revision 1
+## Architect Spec — Lock-Screen Mascot: Fallen Companion and Giant Mode (GitHub #840, Linear SOOS-63), revision 2
 
 Branch `feat/lock-eyes-mascot`, based on `feat/lock-eyes-companion` (PR A, PR #842, not merged yet:
 it waits on the owner host checks E-LEY0 to E-LEY4). Phase 1 output for the plan-evaluator,
@@ -49,12 +49,14 @@ mechanism and a test:
 | (c) | Unlock (password or face) is never delayed or blocked by giant mode | the module is not in the authentication path (PAM, the soos daemon and logind's `Unlock` are untouched); no hook is awaited; `unlocking()` **removes the wall in the same step** (no animation) and a feed state other than idle starts the shrink | Node `T-GIANT-EXIT`; static (no hook returns a value, nothing awaits); E-LEY9 |
 | (d) | Any exception, watchdog fault or feed loss removes the giant wall at once, as PR A's stop-on-fault | exception in step or paint → `faulted` (PR A path: canvas hidden, timers stopped, for the rest of the lock); giant watchdog → wall removed in the same frame (§9.3); feed loss → `eyes = 0` → the locker's part-B `Loader` deactivates and destroys the item | Node `T-GIANT-FAULT`; PR A LEY13/LEY15 unchanged; E-LEY9 |
 | (e) | Giant mode never starts by itself | the only caller of `enterGiant` is the gesture core on a completed pull from the notch; no timer, brain pick, feed state, clock egg or key enters it | Node `T-GIANT-ENTRY` (24 simulated hours without pointer: never) and a static check |
-| (f) | If the lock screen shows an auth error or prompt, it still renders above the wall, **or giant shrinks first** | **Chosen: giant shrinks first.** Triggers: `passwordRejected()`, `keystroke()`, `unlocking()` (removal), any feed state other than `idle` (`scanning`, `not_recognized`, `awaiting_intent`), `alarm` true, `remote_view` true. Also, the part-B `Loader` keeps its default `z`, so a locker overlay with a higher `z` (the §12 alarm vignette uses `z: 1000`) stays above the wall anyway | Node `T-GIANT-EXIT`; Docs §14 snippet; E-LEY9 |
+| (f) | If the lock screen shows an auth error or prompt, it still renders above the wall, **or giant shrinks first** | **Chosen: giant shrinks first.** Triggers: `keystroke()` (owner ruling O3: typing on the keyboard deactivates giant), `passwordRejected()`, `unlocking()` (removal), any feed state other than `idle` (`scanning`, `not_recognized`, `awaiting_intent`), `remote_view` true. **Not the intruder alarm** (owner ruling O3): the giant reacts (red eyes, panic darting) and stays until a key press or an exit gesture. Also, the part-B `Loader` keeps its default `z`, so a locker overlay with a higher `z` (the §12 alarm vignette uses `z: 1000`) stays above the wall anyway | Node `T-GIANT-EXIT`; Docs §14 snippet; E-LEY9 |
 
 Why "shrink first" for (f): "render above the wall" depends on each locker's z-order, and in the
 owner's `mono-lock` the field, the status text and the clock are drawn **inside the same `Face`
 item** as the background, under the last child where the eyes are loaded (§0.4); the module
 cannot lift them above itself, and no test in this repository could prove it for every locker.
+The intruder alarm is the one exception the owner chose (O3): the alarm vignette is a locker
+overlay with `z: 1000`, so it stays above the wall, and any key press removes the wall.
 Shrinking is decided inside the core from signals the module already receives, so it works for
 every locker that wires the hooks, and it is testable in Node. The remote-view line is included
 because it is a privacy notice the lock screen must keep visible.
@@ -218,7 +220,7 @@ Why one Canvas and not a second full-surface one: a second `Canvas` (or a new QM
 it) breaks `test_ley15_qml_input_items_are_bounded` (`canvases.len() == 1`) and `module_qml()`
 (exactly two files), which are immutable contracts; the single resizable canvas costs nothing in
 the default notch state. If host check E-LEY6 shows that resizing is too costly, the fallback is
-a second `Canvas` and needs the owner-authorized migration of owner question Q4 (§13).
+a second `Canvas` and needs an owner-authorized test migration, asked only after measuring (ruling O4, §13).
 
 ---
 
@@ -286,7 +288,8 @@ measured over the last 120 ms), `PULL_RUBBER = 0.9` (rubber band `s = d·R/(d+R)
   frame, `paintStage` clears every keep-out rectangle with `clearRect` (the locker's pixels show
   through), so even a thrown walker flying across the field never hides it for a frame.
 - Giant mode ignores keep-out (M10: covering is accepted); its safeguards are §0.2.
-- Owner question Q2 confirms that the companion keeps the field clear (only the giant may cover).
+- Owner ruling O2 (2026-12-14): the companion keeps the field, status and clock clear (only the
+  giant may cover), and the central 50 % × 50 % default applies when the locker gives no rectangles.
 
 ### 3.5 Locker-side additions to the §14 snippet (optional `Binding`s)
 
@@ -523,7 +526,7 @@ or looking.
   spring back to the notch (750 ms, damped wobble `s0 e^(−t/140) cos(t/75)`).
 - Refused (the pull springs back, a tap still pokes) unless **all** hold: `lockerHooks` true;
   band mood `idle` or `sleep`; feed `state` idle, `alarm` false, `remote_view` false; not
-  `faulted`; not reduced motion (owner question Q1); at least `GIANT_REENTRY_MS = 1000` since
+  `faulted`; not reduced motion (owner ruling O1: giant is off in reduced motion); at least `GIANT_REENTRY_MS = 1000` since
   the last exit (photosensitivity, §8).
 - Never from the companion on the floor (M8): the walker's hit box takes the press first, and
   `enterGiant` checks `stageMode === "notch"`.
@@ -567,6 +570,10 @@ Priority: locker/feed events (§7.4 exits) > a click glance (900 ms) > a live po
 - **Clicks**: a tap on the wall sends a ring of brighter **dim dots only** from the point (1.6 s
   life, at most one new ring every 450 ms, at most 4 rings alive) and a glance there.
 - Mood `ok`/`unlocking()` is not shown as a giant reaction (the wall is removed, §7.4).
+- **Alarm** (owner ruling O3): while `alarm` is true the library pauses and the eyes turn red
+  (`#ff5c5c`, steady, never flashing), pupils 0.6, darting saccades every 220–600 ms with a
+  small jitter (PR A's alarm look scaled to the wall); no ripples, no knock. It ends with the
+  alarm (back to `rest`) and never ends the giant by itself.
 - Deep sleep: 300 s without input or feed change → the eyes close (`doze` held), the frame timer
   stops (interval 0) until the next input or feed change, as PR A.
 
@@ -577,7 +584,8 @@ Priority: locker/feed events (§7.4 exits) > a click glance (900 ms) > a live po
 | push up: press anywhere on the wall, drag up past `0.35 × surfaceH` or flick up | shrink; short of it the wall falls back (320 ms) | 2,000 ms, started part way |
 | double tap on the wall (two taps ≤ 400 ms, ≤ 12 px) | shrink (the first tap already sent its ripple; taps are never delayed) | 2,000 ms |
 | **`keystroke()`** (any key, Escape included) | **fast shrink starts in the same step** | 400 ms |
-| `passwordRejected()`, feed `state` ≠ idle, `alarm` true, `remote_view` true | fast shrink starts in the same step (safeguard (f)) | 400 ms |
+| `passwordRejected()`, feed `state` ≠ idle, `remote_view` true | fast shrink starts in the same step (safeguard (f)) | 400 ms |
+| `alarm` true | **no exit** (owner ruling O3): red eyes and panic darting (`alarm` activity of §7.3); the wall stays until a key press or an exit gesture | — |
 | **`unlocking()`** | **wall removed in the same step**, no animation | 0 |
 | exception, stage watchdog, `faulted`, feed `eyes = 0`, Loader inactive | **wall removed at once** (safeguard (d)) | 0 |
 | reduced motion | every shrink is instant | 0 |
@@ -618,10 +626,10 @@ key, take focus or sit in the authentication path.
 - Giant: the dim ramps are one monotonic transition each way (grow ≥ 1.5 s; the fast 400 ms
   shrink is a single transition, not a pair); `GIANT_REENTRY_MS = 1000` limits enter/exit pairs
   to fewer than 1 per second; ripples brighten dim dots only, ≤ 1 new ring per 450 ms; doze
-  breathing period ≈ 10 s; blinks ≤ 2 per second; alarm red never flashes (and the alarm starts
-  the shrink anyway).
+  breathing period ≈ 10 s; blinks ≤ 2 per second; the alarm red is steady and never flashes
+  (owner ruling O3 keeps the giant up during an alarm, so T-FLASH-GIANT covers the alarm look).
 - Reduced motion: no fall, no leaps, no ripples, no shake, no knock, no paw swipe, slow eyes,
-  instant shrinks; **no giant** (pending Q1).
+  instant shrinks; **no giant** (owner ruling O1).
 
 ## 9. Cost, bounds and degrade paths
 
@@ -697,7 +705,7 @@ New checks go into **new files only**: `tests/lock-eyes/mascot_*.test.mjs`,
 `tests/invariants/src/lock_eyes_mascot_contract.rs` (registered by one `mod` line in
 `tests/invariants/src/lib.rs`, an addition, not a test edit). If a developer finds an existing
 test failing, the production code is fixed; if impossible, stop and escalate to the owner.
-The only foreseen exception is conditional: owner question Q4.
+The only foreseen exception is conditional (ruling O4): a second `Canvas` after a failed E-LEY6, which goes back to the owner first.
 
 ---
 
@@ -737,7 +745,7 @@ edited): `makeStage`, `driveStage(stage, band, from, to, stepMs, inputFn, onFram
 | T-SWIPE (LEY44) | B3 | one roll per resting pointer, 12 s cooldown, only in `"notch"` mode, never reduced |
 | T-GIANT-ENTRY (LEY46) | C | pull past 35 % or flick → giant; short pull → spring back and **no** giant; refused for each gate of §7.1; never from the companion; 24 simulated hours of random non-pull input (feeds, keystrokes, clocks, taps) → never giant |
 | T-PULL-POKE (LEY47) | C | **v26 regression**: with the pull enabled, press on the band + release with travel ≤ 6 px → poke registered in the release step, not swallowed; 5 such taps within 4 s → fall; travel 7 px down then release short → no poke, spring back |
-| T-GIANT-EXIT (LEY48) | C | push up past threshold → shrink, short → falls back; double tap ≤ 400 ms → shrink, slower → two ripples; **first `keystroke()` → phase `out` in that same step, 400 ms, and 30 random keystroke bursts each exit**; `passwordRejected`, each non-idle feed state, alarm, remote_view → shrink in the same step; `unlocking()` → no wall in that step |
+| T-GIANT-EXIT (LEY48) | C | push up past threshold → shrink, short → falls back; double tap ≤ 400 ms → shrink, slower → two ripples; **first `keystroke()` → phase `out` in that same step, 400 ms, and 30 random keystroke bursts each exit**; `passwordRejected`, each non-idle feed state, remote_view → shrink in the same step; **`alarm` true → no shrink for 10 simulated minutes, red steady eyes, then the first `keystroke()` shrinks it**; `unlocking()` → no wall in that step |
 | T-GIANT-FAULT (LEY49) | C | an exception thrown by an injected painter → `faulted`, no wall; slow-frame storms → pitch, fps, then wall removed at once; one 300 ms frame → removed; feed `eyes: 0` → nothing drawn |
 | T-WALL (LEY50) | C | pitch and dot cap at 1280×720, 1920×1080, 3840×2160; grid origin constant across live frames; outline morph by parameters |
 | T-GIANT-BRAIN (LEY51) | C | library table, cooldowns, no activity among the last 2, rest share ≥ 50 % over 30 min without pointer, `heart` only on 14 February, `clock` only with a clock rect; pointer reactions on scripted paths; ripples ≤ 1 per 450 ms, dim dots only |
@@ -791,7 +799,8 @@ present; recorded as E-LEY0 per PR.
   `passwordRejected()`, `unlocking()`, `lockerHooks: true`): pull into giant; type the password
   blind and press Enter → the first key starts the shrink, the password is accepted, the unlock is
   not delayed; Escape alone shrinks it; a face unlock while giant is shown is not delayed; a
-  wrong password shrinks it before the error shows; `rm lock-eyes.toml` while giant → wall gone
+  wrong password shrinks it before the error shows; with the §12.3 dry alarm the wall stays,
+  turns red and leaves on the first key press; `rm lock-eyes.toml` while giant → wall gone
   within 1 s.
 - E-LEY10 (C): budgets of §9.4.
 
@@ -829,7 +838,7 @@ present; recorded as E-LEY0 per PR.
 | LEY45 | Host check E-LEY8 | B3 |
 | LEY46 | Giant entry only by the pull from the notch (rubber band, 35 % or flick, spring back), all gates, never automatic, never from the companion | C |
 | LEY47 | Pokes on the notch are never swallowed by the pull (v26 regression) | C |
-| LEY48 | Giant exits: push up, double tap, first keystroke (same step), auth/feed events shrink first, unlock removes at once | C |
+| LEY48 | Giant exits: push up, double tap, first keystroke (same step), auth/feed events shrink first (not the alarm: it stays and reacts, ruling O3), unlock removes at once | C |
 | LEY49 | Giant fault safety: exception, watchdog, feed loss remove the wall at once | C |
 | LEY50 | Pinned LED wall: pitch, dot cap, fixed grid, parameter morph | C |
 | LEY51 | Giant brain and library: rest share, cooldowns, non-repetition, pointer reactions, ripples | C |
@@ -837,17 +846,20 @@ present; recorded as E-LEY0 per PR.
 | LEY53 | Giant photosensitivity (WCAG general and red, ramps, re-entry limit) | C |
 | LEY54 | Giant pacing and deep sleep | C |
 | LEY55 | No key path into giant; hooks content-free and void; snippet declares the hooks | C |
-| LEY56 | Host checks E-LEY9 (typing and unlock while giant), E-LEY10 (budgets) | C |
+| LEY56 | Host checks E-LEY9 (typing and unlock while giant, alarm keeps it until a key), E-LEY10 (budgets) | C |
+| LEY57 | Owner's `mono-lock` integration (§16) applied by an agent to the mono-lock section of `/etc/nixos/home.nix` per stage I1–I3; NixOS rebuild by the owner (pending) | A/B1/C |
 
-## 13. Owner questions
+## 13. Owner rulings on the questions of revision 1 (2026-12-14, binding; resolved)
 
-| # | Question | Default if unanswered |
+| # | Question | Ruling |
 |---|---|---|
-| Q1 | The accepted ADR (2026-12-14, item 4) says reduced motion removes the giant; mockup v27 lets a reduced-motion user pull it with instant snaps. Keep giant off in reduced motion? | **Off** (ADR stays) |
-| Q2 | Ruling M10 accepts that the **giant** covers the field. Should the **companion** keep the field, status and clock clear (keep-out, §3.4), and is the default keep-out (central 50 % × 50 %) acceptable for lockers that give no rectangles? | Yes and yes |
-| Q3 | Safeguard (f): an intruder alarm while giant is shown shrinks it (the §12 vignette would stay above it anyway). Keep the shrink on alarm? | Shrink |
-| Q4 | Conditional: if E-LEY6 shows the single resizable Canvas is too costly, a second full-surface `Canvas` needs an owner-authorized edit of `test_ley15_qml_input_items_are_bounded` (`canvases.len() == 1`) — authorize now, or only when measured? | Only when measured |
-| Q5 | Giant mode needs `mono-lock` (the owner's `home.nix`) to call `keystroke()` on every key press (Escape included) before its own handling, `passwordRejected()`, `unlocking()`, and to add the `lockerHooks` and `keepOut` `Binding`s. Agents never edit the owner's configuration: will the owner apply the documented lines, or should the walkthrough carry a ready patch? | Walkthrough carries a patch; owner applies it |
+| O1 | Giant mode in reduced motion | **Off**, as ADR 2026-12-14 item (4) says (§7.1 gate, §8) |
+| O2 | Companion keep-out | **Yes**: the companion keeps the field, status and clock clear; the central 50 % × 50 % default applies when the locker gives no rectangles (§3.4) |
+| O3 | Shrink on intruder alarm | **No.** "Typing on the keyboard deactivates giant": any key press is the way out (safeguard (b)). The alarm does not shrink the giant; it reacts (red, panic darting) and stays until a key press or an exit gesture. The other shrink-first triggers stay (wrong password, scan, prompt, remote-view notice) (§0.2 (f), §7.3, §7.4) |
+| O4 | Second `Canvas` | Not asked: one Canvas; a second one only after E-LEY6 measures a problem, and any PR A test edit then goes back to the owner first (§2.3, §10) |
+| O5 | Owner's locker integration | **Authorized**: agents may edit the **mono-lock section** of the owner's `home.nix` for this feature only, to wire the module, the hooks and the `Binding`s (§16). The owner rebuilds NixOS; agents never run `nixos-rebuild`, never restart `mono-lock.service` and never lock the session |
+
+No open owner question remains for this spec.
 
 ## 14. Documentation and ADR
 
@@ -874,7 +886,9 @@ mode covers the whole screen, the password field included (owner ruling of 2026-
 safeguards: focus never moves; the first `keystroke()` (any key) shrinks it while the key still
 reaches the field; unlock is never delayed and removes it at once; any fault or feed loss
 removes it at once; it is entered only by pulling the notch down and only when the locker
-declares its hooks; an auth error, prompt, scan, alarm or remote-view notice shrinks it first.
+declares its hooks; an auth error, prompt, scan or remote-view notice shrinks it first; an
+intruder alarm does not (the giant reacts and stays until a key press); it is off in reduced
+motion.
 The companion keeps locker-supplied rectangles clear. (5) Pure ES-module core, Node contract
 tests, no new Rust, no new setting.
 
@@ -883,3 +897,36 @@ tests, no new Rust, no new setting.
 | Rev | Date | Change |
 |---|---|---|
 | 1 | 2026-12-14 | First version; supersedes PR A spec §6/§7; owner rulings M1–M10 recorded, M10 safeguards (a)–(f) resolved with "shrink first" for (f) |
+| 2 | 2026-12-14 | Owner rulings O1–O5 on the revision 1 questions (§13): giant off in reduced motion; companion keep-out confirmed; the alarm no longer shrinks the giant (it reacts and stays until a key press); second Canvas only after measuring; agents authorized to integrate into the owner's mono-lock (§16, matrix LEY57). §0.2 (f), §2.3, §3.4, §7.1, §7.3, §7.4, §8, §10, §11, §12, §14 adjusted |
+
+## 16. Integration into the owner's `mono-lock` (owner ruling O5)
+
+**File**: `/etc/nixos/home.nix`, the Nix string `monoLockQml = pkgs.writeText "mono-lock.qml" ''…''`
+(about lines 383–1795 today; the `ShellRoot { id: root` of the lock scene, its functions
+`succeed()`, `fail()`, `key(event)`, the `WlSessionLock { WlSessionLockSurface { id: surf; Face {…}; AlarmVignette {…} } }`
+block and the `component Face: Item { id: face … }` with the items `centre` (clock, date, field
+and status column), `clock` and `pill` (the password field)). Facts read, never edited by this
+spec: `Face` holds the focus and handles every key through `root.key(event)`, which returns early
+while `phase` is `checking` or `ok`; `succeed()` serves both the PAM success and logind's
+`Unlock` (face unlock); `fail()` is the wrong password.
+
+**Rules**: agents edit **only that mono-lock section**, only for this feature, in the order of the
+stages below, each after the matching PR is merged and its package is what the owner's flake
+builds. Agents never run `nixos-rebuild`, never restart `mono-lock.service`, never lock or
+preview the session; the owner rebuilds NixOS and runs the host checks. Paths: the soos package
+data directory as installed by the owner's flake (`/run/current-system/sw/share/soos/quickshell/SoosLockEyes/`
+when soos is in `environment.systemPackages`, else the package's store path interpolated with
+`${…}`, whichever the flake provides; never a literal store hash). Comments in the edited Nix file
+follow that file's existing language; the QML lines themselves are the Docs §14 snippet.
+
+| Stage | With | Exact change |
+|---|---|---|
+| **I1** | PR A merged | (1) at the `ShellRoot { id: root` level: the Docs §14 part A (`soosEyesAllowed`, the feed `Loader` with `active: root.soosEyesAllowed && (root.active \|\| root.preview)`, `soosEyes`) and `property var soosEyesItem: null`; (2) **first line** of `key(event)`, before its early return: `if (root.soosEyesItem) root.soosEyesItem.keystroke();` (every key, Escape, Enter and F-keys included; no argument); (3) first line of `fail()`: `if (root.soosEyesItem) root.soosEyesItem.passwordRejected();`; (4) first line of `succeed()`: `if (root.soosEyesItem) root.soosEyesItem.unlocking();`; (5) inside `WlSessionLockSurface { id: surf`, after `AlarmVignette`: `id: soosFace` on the `Face`, the part-B `Loader` (`id: soosEyesLoader`, `anchors.fill: parent`, `active: root.soosEyesAllowed && root.soosEyes > 0 && surf.screen === Quickshell.screens[0]`), the feed `Binding` of §14, and `Binding { target: root; property: "soosEyesItem"; value: soosEyesLoader.item; when: soosEyesLoader.item !== null }`. The `AlarmVignette` keeps `z: 1000`, above the eyes |
+| **I2** | PR B1 merged | in `component Face`: `function soosRect(it, kind) { const p = it.mapToItem(face, 0, 0); return { x: p.x, y: p.y, w: it.width, h: it.height, kind: kind }; }` and `readonly property var soosKeepOut: face.reveal >= 0 ? [soosRect(pill, "field"), soosRect(clock, "clock"), soosRect(centre, "")] : []` (re-evaluated as the reveal animates); in `surf`: `Binding { target: soosEyesLoader.item; when: soosEyesLoader.item !== null; property: "keepOut"; value: soosFace.soosKeepOut }` |
+| **I3** | PR C merged | in `surf`: `Binding { target: soosEyesLoader.item; when: soosEyesLoader.item !== null; property: "lockerHooks"; value: true }` (true because I1 wired all three hooks) |
+
+The preview window (`LazyLoader { active: root.preview; FloatingWindow { Face … } }`) gets the
+same part B, keep-out and hooks `Binding`s at I1–I3 (without the `screens[0]` comparison), so the
+owner can try everything with `MONO_LOCK_PREVIEW=1` before locking. Each stage is recorded in the
+walkthrough of its PR (diff of the mono-lock section) and in matrix row LEY57; the host checks
+E-LEY1–E-LEY10 run only after the owner's rebuild.
