@@ -1,137 +1,162 @@
 # Candid Review Report
 
 - **Date**: 2026-12-14
-- **Target Branch**: `feat/intruder-threshold-phone`
-- **Base (merge-base)**: `3376ac05`
-- **Reviewed-Diff-Fingerprint**: `cf6fbe5b5e0f07a69e99e3c3e0c4da4ef8c9126bd3aaddd138e9a0f25154e4b8`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`,
-  `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_intruder_threshold_phone.md`,
-  `AI/auditor_constraints_intruder_threshold_phone.md`,
-  `AI/walkthroughs/422_intruder_threshold_phone.md`, `Docs/GUI_APPLICATION.md`,
-  `Docs/INTRUDER_CRATE.md`, `Docs/REMOTE_COMPANION.md`, `crates/gui/src/app.rs`,
-  `crates/gui/src/app/capture.rs`, `crates/gui/src/intruder_switch.rs`,
-  `crates/gui/tests/intruder_switch_tests.rs`, `crates/intruder/src/{lib,machine,state_file,threshold_file}.rs`,
-  `crates/intruder/tests/{machine_tests,threshold_file_tests,threshold_precedence_tests}.rs`,
-  `crates/remote/assets/{app.js,index.html,style.css}`,
-  `crates/remote/src/{audit,challenge,intruder,lib,routes,server}.rs`,
-  `crates/remote/src/server/intruder_handlers.rs`, `crates/remote/tests/common/intruder.rs`,
-  `crates/remote/tests/it/{intruder_challenge_tests,intruder_threshold_engine_tests,intruder_threshold_tests,main}.rs`,
-  `tests/invariants/src/{intruder_alarm_contract,remote_direct_biometric_contract}.rs`
+- **Target Branch**: `feat/lock-eyes-companion` (HEAD `a26e8768`)
+- **Base (merge-base)**: `6d691b4e`
+- **Reviewed-Diff-Fingerprint**: `8979f062b6f25569d029b078783d7b453e7b05ecca29adec27f164322ec1fd97`
+- **Audited Files**: the 82 files of `target/candid_diff.patch`: `crates/lock-eyes/**`,
+  `crates/lockstatus/{Cargo.toml,src/args.rs,src/lib.rs,src/main.rs,src/poll.rs,tests/lockstatus_eyes_*.rs}`,
+  `crates/gui/{Cargo.toml,src/app.rs,src/app/capture.rs,src/feature_control.rs,src/lib.rs,src/lock_eyes_switch.rs,tests/lock_eyes_switch_tests.rs}`,
+  `packaging/quickshell/SoosLockEyes/{LockEyesFeed.qml,LockEyesEyes.qml,core/*.mjs}`,
+  `tests/lock-eyes/*.mjs`, `tests/invariants/src/{lib.rs,lock_eyes_contract.rs,lockscreen_adapters_contract.rs,crate_split_contract.rs}`,
+  `scripts/{lock_eyes_tests.sh,lock_eyes_qml_check.sh,install.sh,setup.sh,uninstall.sh}`, `save.sh`,
+  `.github/workflows/ci.yml`, `nix/package.nix`, `packaging/arch/PKGBUILD`, `packaging/rpm/soos.spec`,
+  `Cargo.toml`, `Cargo.lock`, `AGENTS.md`, `AI/{ARCHITECTURE,BACKLOG,DECISIONS,VERIFICATION_MATRIX}.md`,
+  `AI/architect_spec_lock_eyes.md`, `AI/auditor_constraints_lock_eyes_a.md`,
+  `AI/walkthroughs/423_lock_eyes_band.md`, `Docs/{LOCKSCREEN_WIDGET,LOCK_EYES_CRATE,GUI_APPLICATION,README}.md`,
+  `.agents/skills/dev-workflow/references/project-facts.md`.
 
 ## 1. Executive Summary
 
-GitHub #839 adds a phone-set intruder alarm threshold: a strict, owner-checked, bounded 0600
-threshold file in `soos-intruder` with the pure precedence rule D-1 and the machine rule D-4
-(`set_threshold` never fires and never yields an action), two passkey routes in `soos-remote` that
-share the disarm gate sequence through a new generic `passkey_step` with their own challenge
-purpose `IntruderThreshold`, the web card, and a read-only GUI line. The disarm refactor is
-faithful to `origin/main` (same gate order, same counted/uncounted split, same audit gating).
-Per-crate tests pass (`soos-intruder` all suites; `soos-remote --test it threshold` 23/23 and
-`--test it intruder` 140/140). No CRITICAL or MAJOR finding. `crates/remote/src` grows by
-exactly +260 net lines (346 added, 86 removed), the C21 ceiling.
+PR A of GitHub #840 adds the opt-in quickshell lock-screen eyes band. The Rust parts are sound:
+`soos-lock-eyes` reads the setting through one `O_NOFOLLOW | O_NONBLOCK` descriptor with `fstat`
+checks and a bounded `take`, and writes it through the `soos-companion-state` lock and atomic
+write. `soos-lockstatus --watch --eyes` is additive: plain `--watch` is unchanged and the daemon is
+not polled while the setting is off. The GUI switch uses fixed strings and runs off the UI thread.
+The JS core is bounded and deterministic, and the QML has no focus, key, network or sound paths.
+
+One MAJOR defect blocks approval. The QML never mirrors the core's watchdog fault. After ten slow
+frames the band stays visible and frozen, and every input recomputes and repaints a full frame on
+the locker's GUI thread: each keystroke hook, feed change and pointer move. This is exactly the
+slow-machine case the watchdog exists for. It breaks spec §3.5 and constraint C23, and
+`Docs/LOCKSCREEN_WIDGET.md` §14.5 says the opposite.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- Removed/changed checks (`^-` with assert): only `remote_direct_biometric_contract.rs`
-  `getAssertion(options.body, true)` 6 → 7 and `getAssertion(` 8 → 9, plus
-  `saveIntruderThreshold(` added to the naming list. Owner-authorized migration 3 (ruling Q1 of
-  2026-12-14): expected counts follow one new call site, the `false` count (1) is unchanged, one
-  list entry added. Not a weakening.
-- `intruder_alarm_contract.rs` ia1c: "eleven" → "thirteen body routes" (doc pin to the truth,
-  #679 had already made twelve) plus two new assertions (threshold path listed, options path
-  not); challenge-store formula 7/5/4 → 8/8/6 plus an explicit-arm assertion. Migrations 1 and 2,
-  owner-authorized; they add checks and remove none.
-- No new `#[ignore]`, `should_panic`, tolerance or `mod tests` change.
-- After the red contract `ec0039ee`, `git diff ec0039ee --stat` shows exactly one test-side file:
-  `crates/remote/tests/common/intruder.rs` (`df2aea0c`). The `no_rp_id` branch was itself
-  introduced by `ec0039ee`; as written it could never build (the harness always appends
-  `ring = true`, and `parse_config` refuses `ring` without `rp_id`, so `expect("intruder harness
-  config")` panicked). The fix keeps `rp_id` in the text and sets `config.auth.rp_id = None` after
-  parsing, before `ServerState::new`, so the server runs without a relying party. No assertion
-  changes; the rig still asserts `!try_sign_in_tailnet()` (no session without `rp_id`), and
-  `test_ita67_threshold_gates` keeps every expectation. See finding 2 for the C20 wording.
+- `grep '^-…assert|#[test]…'` on the frozen patch: **no removed or changed assertion**.
+- New escape hatches (`#[ignore]`, `should_panic`, `tolerance`, `epsilon`): **none**.
+- `mod tests` hunks: none.
+- `git diff d6809c87 -- crates/*/tests tests/invariants tests/lock-eyes` (tests after the red
+  contract): exactly three edits, all audit-allowed:
+  1. `lockscreen_adapters_contract.rs::test_lka12_dependency_allow_lists`: `"soos-lock-eyes"`
+     added to the `soos-lockstatus` `[dependencies]` set, plus a comment (owner-authorized
+     migration of 2026-12-14).
+  2. `crate_split_contract.rs::test_spl13_companion_state_api_is_closed`: the skip-list line
+     `crates/lock-eyes/Cargo.toml`, and the comment and message fixed. The closed API list is
+     untouched.
+  3. `lib.rs::test_business_crates_forbid_unsafe_code`: `"lock-eyes"` registered. This
+     strengthens the test.
+- All other test files are new additions from the Phase 2 contract (`d6809c87`).
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Fire rule: `IntruderMachine::set_threshold` stores `t`, lowers a Watching count `>= t` to
-  `t.saturating_sub(1)`, touches nothing else and returns no action; `failure` still fires on
-  `count + 1 >= threshold`. Tried: lowering to 1 with count 2 → count 0, no ring until the next
-  counted failure. PASS.
-- Precedence: one pure total `effective_threshold`, used by the engine (`sync_threshold`) and the
-  GUI (`effective_of`); no "last good" cache. Corrupt/out-of-range file → `remote.toml` value,
-  flagged; never clamped (`threshold: u8` + `Threshold::new`). PASS.
-- Phone API: `Ok(false)` only for a readable `Phone` file already holding the value; a
-  `RemoteToml` or unreadable state always writes (repair). Write failure or join error →
-  `state_not_saved`, machine untouched. The following tick re-reads the file, finds the machine
-  equal, so no duplicate `changed source=file` line. PASS.
-- Paths: engine derives the file from `state_path.parent()`, and `main.rs` uses
-  `state_path_next_to(remote.toml)`, so engine and GUI (`threshold_path_next_to`) agree. PASS.
-- Disarm refactor (`passkey_step`): diffed against `origin/main`; order CSRF → enabled → runtime →
-  `rp_id` → body present → host → lockout → body → strict decode → (threshold: range, uncounted)
-  → assertion decode → `check_assertion` (+`record_failure` on Rejected under the same guard) →
-  `persist_counter`. Identical for disarm. PASS.
-- Purpose separation: separate `pool_of` arms and a separate cap arm; no wildcard maps
-  `IntruderThreshold` onto an existing pool; `check_assertion` is given the route's own purpose.
-  PASS.
-- Deviations: `set_threshold_from_phone -> Result<bool, &'static str>` instead of an outcome enum,
-  and `passkey_options(.., threshold: bool)`. Both behave per spec and keep the budget; they are
-  slightly less self-documenting (finding 3).
+- `watch_with_eyes` (`poll.rs:327-399`). Tried: setting off with and without `--alarm`, the
+  0→density→0 transition, and a density change alone. With the setting off, `next_poll` is reset
+  to `None` and is never part of the wake. The eyes deadline always exists, so a sleep is never
+  over 500 ms and never spins. The first tick with a density polls at once. A change of `eyes`
+  alone writes one line. `eyes_json` strips the `}` before the newline. **PASS.**
+- `main.rs`: `watch_with_options` is called unchanged without `--eyes`. **PASS.**
+- `SettingWatcher::poll` re-checks owner, mode and type on every poll and clears the stamp on a
+  failure. Tried a chmod without an mtime change: the stamp includes mode and ctime. **PASS.**
+- QML watchdog (`LockEyesEyes.qml:117-139,188-200`, `core/pacing.mjs:47-59`). `reportCost` sets
+  `sim.faulted` after 5 + 5 slow frames. The QML only sets `root.faulted` on an exception, so it
+  never notices the core's fault. Scenario: after the core faults, `tick` returns early,
+  `frameInterval` returns 0, so `frameMs` drops to 0 and `nudge()` steps on every input. Each
+  `step(0)` runs `Core.frame` (all 6,400 dots classified) and `requestPaint` (a full repaint),
+  and `band.visible` stays true. Result: a frozen band, and slow work driven by the user's
+  password keystrokes and pointer moves. **FINDING 1 (MAJOR).**
+- `core/index.mjs:77-78` and `core/painter.mjs:85` allocate `cls`, `glow` and `bucket` on every
+  frame. That is about 1 MB/s of garbage at 30 fps on the locker's JS heap, against C28 (reuse the
+  arrays per frame). **FINDING 2 (MINOR).**
+- Feed back-off (`LockEyesFeed.qml:47-66`). The back-off resets only on a line with `eyes > 0`, or
+  after 30 s of process life. C24 says "reset after a valid line". This is harmless.
+  **SUGGESTION 5.**
+- Developer choice 1, the GUI row under the intruder row. Accepted: the spec's Phase 4 log
+  records it, and the tour `Feature` set is a closed contract. Unlike the intruder row, this row
+  shows on every tab, even on hosts without quickshell. **SUGGESTION 6.**
+- Developer choice 2, `soos-lockstatus` from `PATH` with no retry when it is missing.
+  - The fail-off outcome is accepted: the eyes stay off and the locker is untouched. This matches
+    the hyprlock adapters, and a same-uid `PATH` substitution is covered by the documented
+    same-uid model.
+  - quickshell's `Process` emits no `exited` when the start fails, so nothing restarts.
+  - `Docs/LOCKSCREEN_WIDGET.md` §14.5 still says a missing `soos-lockstatus` is "restarted with
+    a 1, 2, 4, 8, 16, 30 s back-off", and the walkthrough does not record the choice.
+  - **FINDING 3 (MINOR).**
+- The band matches the reference: colours, glow levels `0.07 + 0.09 l`, the halo on lit and
+  heart dots, the trapezoid 0.165/0.835 and draw order (`lock-eyes-reference.html:655-684`). R3
+  holds: there is no shades, glint or lens code. **PASS.**
 
 ### PAM Concurrency & Deadlines
-- No PAM change. In `soos-remote`, the transition lock is taken only through
-  `timeout(INTRUDER_ROUTE_LOCK_WAIT_MS, ..)`; the `machine()` guard in `sync_threshold` is an
-  `if`-condition temporary (dropped before the audit call) and no std guard crosses an `.await`;
-  `write_threshold` runs in `spawn_blocking`; reads are bounded (`take(129)`, `O_NONBLOCK`). PASS.
+- `crates/pam` is not touched. **PASS (N/A).**
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/`panic!`/indexing added in production code (grep of `+` lines outside
-  tests). `emit_with` gains a 3-field arm; the slice match stays exhaustive. Every file error falls
-  back to `remote.toml`; nothing disarms or rings from the threshold path. PASS.
+- No `unwrap`, `expect`, `panic!` or indexing in `crates/lock-eyes/src`,
+  `lock_eyes_switch.rs` or the `lockstatus` diff. `u64::try_from(..).unwrap_or` is used.
+- Every error maps to `Off` (reader) or to `ROOT_REFUSAL` / `WRITE_FAILED` (GUI), and no path
+  leads to "on". A FIFO opens non-blocking and is rejected after `fstat`.
+- The QML `try/catch` around tick, frame and paint hides the band only on an exception. The
+  watchdog case is Finding 1.
 
 ### Test Integrity & Anti-Weakening
-- Migrations: values and added assertions only (section 2). PASS.
-- `df2aea0c`: harness-only, no assertion touched. Sensitivity check of the `no_rp_id` case: with
-  the gate at `intruder_handlers.rs:357-359` removed, the held request (Content-Length 300,
-  body not sent) would still reach `rp_host_gate` (line 363), which maps `rp_id = None` to the same
-  `403 passkeys_not_configured`; removing all `rp_id` gating makes the test fail (the handler would
-  wait for the body and `held_threshold` expects an answer without it). The observable contract
-  (403, nothing consumed or counted) is enforced; the explicit early gate alone is not
-  distinguished (finding 1).
-- Purpose separation is tested both ways (ITA69 test 40), including single use. PASS.
+- See section 2: only the three allowed edits.
+- `scripts/lock_eyes_tests.sh`: 115/115 pass in 13.3 s wall time.
+- `cargo test --locked -p soos-lock-eyes -p soos-lockstatus --all-features`: all green.
+- `scripts/lock_eyes_qml_check.sh` was not run: quickshell is not on `PATH` here, so it skips
+  with a warning (the E-LEY0 host check is pending).
+- The red contract has no test of the QML reacting to a core fault, which is why Finding 1 got
+  through. The fix belongs in production QML; no test edit is needed.
 
 ### Memory, Bounds & Secrets
-- Body capped by `read_request_body`; raw body and decoded struct dropped as in disarm. Answers
-  echo only the validated `u8`. Audit lines carry the path class, the 8-hex credential
-  fingerprint and a `u8`; no account, file path, content, assertion or serde text. File written
-  atomically 0600 via `write_atomic_owned(.., Synced)`; reader refuses wrong owner, group/other
-  bits, non-regular files and final symlinks. PASS.
+- Setting reads are bounded (at most 513 bytes). Feed lines are capped at 160 UTF-8 bytes before
+  `JSON.parse`. Every core loop is bounded by the grid size or a cap. `dt` is clamped and
+  non-finite input is rejected.
+- No content, path or OS error text reaches the UI or a log. `tracing::warn!(?action)` logs only
+  the enum.
+- `write_atomic` writes 0600 with `O_NOFOLLOW`. The config dir is never created; only `soos` is
+  created, 0700. Finding 2 covers the allocation churn.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. PASS.
+- No new third-party crate.
+- CI gains one Lint step that uses the runner's Node, with no `setup-node` and no download.
+  `scripts/lock_eyes_qml_check.sh` is isolated: offscreen, display variables unset, private XDG
+  directories, `timeout 10`.
+- Packaging:
+  - install: 0644 files in 0755 directories, refuses a symbolic link.
+  - uninstall: removes the files one by one, `rmdir` only, symlink-guarded.
+  - The uninstall core-file list is hard-coded, so PR B must extend it.
+- Nothing audible was found by grep or review. **PASS.**
 
 ### English-Only Policy
-- Code, comments, docs, UI strings and commit messages in the diff are English. PASS.
+- Every added line is English. **PASS.**
 
 ## 4. Detailed Findings & Action Items
 
-1. **[MINOR]** `crates/remote/tests/it/intruder_threshold_tests.rs:251-260` with
-   `crates/remote/src/server/intruder_handlers.rs:357-359` — the `no_rp_id` case cannot tell the
-   explicit step-4 gate from the later `rp_host_gate` (line 363), which answers the same. Fail-closed
-   behavior is still enforced; a future contract could pin step 4 before step 6 (for example a
-   held request without a body and without `rp_id`, which must answer `passkeys_not_configured`
-   rather than `passkey_required`). No change required now.
-2. **[MINOR]** `crates/remote/tests/common/intruder.rs:505,523-528` — auditor C20 says
-   `git diff ec0039ee -- '*tests*'` shows no change; `df2aea0c` changes this harness. Accepted: it
-   repairs an unbuildable rig introduced by the same red contract and changes no assertion; it
-   should be named in the PR body as a post-contract harness fix.
-3. **[SUGGESTION]** `crates/remote/src/intruder.rs:678` — `Result<bool, &'static str>` carries the
-   HTTP word inside the runtime; a small enum (as `PhoneArmOutcome`) would keep HTTP wording in the
-   handler. Similarly the `threshold: bool` parameter of `passkey_options`
-   (`intruder_handlers.rs:305`). Acceptable within the +260 budget.
-4. **[SUGGESTION]** `crates/remote/src` is at exactly +260 net lines; any review fix in this PR
-   must stay net-neutral there.
+1. **[MAJOR]** `packaging/quickshell/SoosLockEyes/LockEyesEyes.qml:117-139,188-200` (with
+   `core/pacing.mjs:47-59`). The QML never reads the core's watchdog `faulted`.
+   - **Defect:** after 5 + 5 slow frames the band stays visible and frozen. `nudge()` then runs
+     a full `Core.frame` and repaint on every keystroke hook, feed change and pointer move, on
+     the locker's GUI thread. This breaks spec §3.5, C23 and Docs §14.5 ("five more hide it").
+   - **Fix:** export a tiny `Core.faulted(ctrl)` (or use `inspect`) and call `root.fault()`
+     when it is true, both after `Core.reportFrameCost` in `onPaint` and after `Core.tick` in
+     `step()`.
+2. **[MINOR]** `packaging/quickshell/SoosLockEyes/core/index.mjs:77-78`, `core/painter.mjs:85`.
+   - **Defect:** `cls`, `glow` and `bucket` are new typed arrays on every frame, against C28.
+   - **Fix:** keep them on the controller, reallocate only on a density or size change, and
+     reuse them per frame.
+3. **[MINOR]** `Docs/LOCKSCREEN_WIDGET.md` §14.5 (the "Cost and fail-safe" paragraph).
+   - **Defect:** it says a missing `soos-lockstatus` is restarted with back-off. quickshell emits
+     no `exited` on a failed start, so a helper missing from the locker's `PATH` leaves the eyes
+     off for that lock.
+   - **Fix:** document the actual behaviour, and that the helper is resolved through the
+     locker's `PATH`, in §14 and walkthrough 423.
+4. **[NOTE]** `AI/VERIFICATION_MATRIX.md` LEY18 (E-LEY3) is the merge gate of PR A (C30) and is
+   still pending with the owner. It must be recorded before the merge.
+5. **[SUGGESTION]** `LockEyesFeed.qml:47-48`: reset `backoffMs` after any valid line, as C24
+   says.
+6. **[SUGGESTION]** `crates/gui/src/app.rs:2688`: consider showing the eyes row only on the
+   overview tab, or only once quickshell is detected, to keep the other tabs uncluttered.
 
 ## 5. Final Verdict
 
-**VERDICT: APPROVED**
+**VERDICT: CHANGES_REQUESTED**
