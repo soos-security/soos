@@ -2186,3 +2186,17 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 - [ ] **#707.6** — final live verification and the "how to turn it off" summary
 - [ ] **#707.7** — NixOS user-level steps, packaging of `soos-setup`, one-line README install
 - [ ] **#707.8** — per-step execution of the other `setup.sh` phases (owner decision of 2026-12-12: any phase retried on its own). First PR (`feat/setup-phase-model`, walkthrough 401, spec `AI/architect_spec_setup_phase_model.md`, ADR 2026-12-12 "Setup Phase Model: Explicit Phase Inputs and an Enumerated `--only-phase` Allow-List"): `--only-phase companion|lockscreen` with read-only preconditions and the wizard's "Retry the phone companion only" (SET45–SET47, STW21–STW22). Second PR (`feat/setup-root-phase-retry`, walkthrough 404, spec `AI/architect_spec_setup_root_phase_retry.md`, ADR 2026-12-12 "Setup Root Flag Phases Retried Alone With a Phase-Scoped Journal", owner decisions of 2026-12-12): `--only-phase access|presence|lock-widget`, each with its own rollback journal and an installed-and-verified precondition, the wizard's root-phase retry followed by the full run without a second confirmation, and the review findings of the first PR (SET47 updated, SET48–SET52, STW23–STW25). Remaining: nothing planned; packages, toolchain, build, system, push sender and the camera view daemon side stay refused alone (ADRs of both PRs: owner decision 2 keeps the companion retry without escalation).
+
+## Lock-Screen Eyes Companion (GitHub #840)
+
+### GitHub #840 — feat(lockscreen): animated eyes companion on the lock screen (Linear SOOS-63)
+
+> **Branch**: `feat/lock-eyes-companion` (PR A)
+> **Spec**: `AI/architect_spec_lock_eyes.md` (revision 2)
+> **ADR**: 2026-12-14 "Opt-In Lock-Screen Eyes Companion" (to be added with PR A)
+> **VERIFICATION_MATRIX**: LEY0–LEY19 (PR A), LEY20–LEY39 (PR B), LEY40–LEY49 (PR C)
+> **Status**: specified; owner rulings of 2026-12-14: opt-in, off by default; toggles are the `soos-gui` switch and the config file only; main monitor only; sunglasses easter egg dropped.
+
+- [ ] **#840.A** — opt-in setting crate `soos-lock-eyes`, `soos-lockstatus --watch --eyes`, `soos-gui` switch, quickshell `Loader`-plugged band with eyes and every soos-state reaction, shared JS core with the Node contract suite (LEY0–LEY19)
+- [ ] **#840.B** — the fallen companion: fall, IK limbs, mood-driven library of about 50 animations with props, shake, throw, drag back (LEY20–LEY39)
+- [ ] **#840.C** — giant easter egg and the extras that need the locker's clock and field rectangles (LEY40–LEY49)

@@ -1,7 +1,9 @@
-## Architect Spec — Lock-Screen Eyes Companion (GitHub #840, Linear SOOS-63), revision 1
+## Architect Spec — Lock-Screen Eyes Companion (GitHub #840, Linear SOOS-63), revision 2
 
 Branch `feat/lock-eyes-companion` (from `origin/main` 6d691b4e). Phase 1 output for the
-plan-evaluator, tester, auditor and developer agents. English only.
+plan-evaluator, tester, auditor and developer agents. English only. Revision 2 (§14) resolves
+every finding of `AI/plan_evaluator_report.md` (2026-12-14) and records the owner rulings of
+2026-12-14 (§0.1 R1–R3); the body below is already revised.
 
 Inputs read: issue #840 and its two owner comments, the owner-approved interactive reference
 `lock-eyes-reference.html` (version 22, kept outside the repository in the maintainer's handoff
@@ -32,6 +34,9 @@ of `AI/VERIFICATION_MATRIX.md`.
 | D9 | Giant easter egg: the LED wall fills the screen, only the eyes move | §7 (PR C) |
 | D10 | Rests most of the time, never repetitive | §6.3 history penalty |
 | D11 | **Opt-in: off by default; the owner can turn it off again at any time** (2026-12-14) | §3 |
+| R1 | **Owner ruling 2026-12-14 (binding): the only toggles are the `soos-gui` switch and the config file.** No phone toggle, no NixOS option | §3.3 |
+| R2 | **Owner ruling 2026-12-14 (binding): the eyes show on the main monitor only, the one with the password field** | §5.2 item 4 |
+| R3 | **Owner ruling 2026-12-14 (binding): the sunglasses easter egg is dropped entirely** (no Konami, no long press) | §4.2, §5.6 |
 | C1 | Fail-safe: never blocks, slows or hides the authentication UI; a crash or missing helper leaves the lock screen unchanged | §3.5, §8 |
 | C2 | Reduced motion (`SOOS_REDUCE_MOTION`), photosensitivity (WCAG 2.3.1, no fast flashing) | §5.8, §5.9 |
 | C3 | Bounded CPU/GPU on a locked idle machine, no busy loop | §5.10 |
@@ -58,8 +63,14 @@ of `AI/VERIFICATION_MATRIX.md`.
   `globalAlpha`, `fillStyle`, `createRadialGradient`, `isPointInPath`) but **no `Path2D`**; in
   Qt 6 the `FramebufferObject` render target falls back to `Image`. QML imports ECMAScript
   modules (`import "core/index.mjs" as Core`, Qt ≥ 5.12), so one `.mjs` core can run in QML and
-  in Node. The reference uses `Path2D`, `performance.now()`, `Math.random()`, `??`, object
-  spread and DOM APIs: none of them may enter the core (§5.1).
+  in Node. Verified on the owner's quickshell 0.3.1 / Qt 6.11.1 (plan evaluation): `.mjs` imports
+  `.mjs`; `Float32Array`, `Map`, `**`, generators, template literals, array rest and `??` work;
+  `Path2D` is undefined; **`async function` and object spread are syntax errors**. The reference
+  uses `Path2D`, `performance.now()`, `Math.random()`, `??`, object spread and DOM APIs: none of
+  them may enter the core (§5.1). An absolute-path QML import is invalid (a `file:` URL is
+  needed), and a static import of a missing or broken module makes quickshell refuse the whole
+  configuration (no lock screen at all): the component is therefore only ever loaded through a
+  `Loader` (§5.2).
 - F5. Node 24 is on the owner's host (`/run/current-system/sw/bin/node`); the GitHub
   `ubuntu-latest` / `ubuntu-24.04` runner images ship Node ≥ 20. No CI workflow runs Node
   today except the advisory Playwright bench (Docker image). `node --test` needs no package
@@ -92,12 +103,12 @@ of `AI/VERIFICATION_MATRIX.md`.
 
 | PR | Content | Ships |
 |---|---|---|
-| **A** `feat(lockscreen): opt-in lock-screen eyes on quickshell` | new crate `soos-lock-eyes` (setting codec, safe read, atomic write); `soos-lockstatus --watch --eyes`; `soos-gui` switch row; QML module `SoosLockEyes` (feed, controller, band); the shared JS core for the band (rng, math, geometry, eyes, scan fx, moods, poke 1–4, clock eggs, pacing, painter); Node test suite + CI step; Rust static invariants; docs §15, ADR, matrix LEY1–LEY19, walkthrough 423 | the band with eyes and every soos-state reaction, opt-in and kill switch |
+| **A** `feat(lockscreen): opt-in lock-screen eyes on quickshell` | new crate `soos-lock-eyes` (setting codec, safe read, atomic write); `soos-lockstatus --watch --eyes`; `soos-gui` switch row; QML module `SoosLockEyes` (feed, controller, band); the shared JS core for the band (rng, math, geometry, eyes, scan fx, moods, poke 1–4, clock eggs, pacing, painter); Node test suite + CI step; Rust static invariants; docs §14, ADR, matrix LEY0–LEY19, `AI/BACKLOG.md` entry, walkthrough 423 | the band with eyes and every soos-state reaction, opt-in and kill switch |
 | **B** `feat(lockscreen): the fallen eyes companion` | poke 5 → fall; `Walker` (states, IK, springs, gait), brain (mood, history), the library (§6.3) incl. the 15 props, shake/throw/drag back, keep-out rectangles, the `LockEyesBackdrop` layer and walker input; LEY20–LEY39 | the companion |
 | **C** `feat(lockscreen): giant eyes easter egg and extras` | giant mode (§7), the last tricks that need the locker's clock/field rectangles (climb the clock, lean on the field, high five), host measurement checks; LEY40–LEY49 | everything of #840 |
 
 Walkthrough numbers: next free on `origin/main` at each PR's merge (423 for PR A if nothing
-lands first). Each PR refreshes Docs §15 and the matrix.
+lands first). Each PR refreshes Docs §14 and the matrix.
 
 ---
 
@@ -106,27 +117,29 @@ lands first). Each PR refreshes Docs §15 and the matrix.
 | Item | Kind | Change |
 |---|---|---|
 | `crates/lock-eyes` (package `soos-lock-eyes`) | **new** business crate, `#![forbid(unsafe_code)]` | setting constants, codec, path, reader, watcher, writer (§3) |
-| `crates/lockstatus` | existing | `--eyes` flag of `--watch`, new key, new line bound (§4.1); depends on `soos-lock-eyes` |
+| `crates/lockstatus` | existing | `--eyes` flag of `--watch`, new key, new line bound, **additive** `watch_with_eyes` (§4.1); depends on `soos-lock-eyes`; no existing test edited |
 | `crates/gui` | existing | `FeatureAction::SetLockEyes(bool)`, new `lock_eyes_switch.rs`, one row (§3.4) |
-| `packaging/quickshell/SoosLockEyes/` | **new** | `qmldir`, `LockEyesFeed.qml`, `LockEyesController.qml`, `LockEyesBand.qml`, `core/*.mjs` (§5) |
+| `packaging/quickshell/SoosLockEyes/` | **new** | `LockEyesFeed.qml`, `LockEyesEyes.qml` (controller + band, the only file the locker loads), `core/*.mjs` (§5) |
+| `scripts/lock_eyes_qml_check.sh` | **new** | offscreen quickshell load probe of the module (§9.4); run by `./save.sh` when `quickshell` is present |
 | `tests/lock-eyes/*.test.mjs` | **new** | Node contract suite (§9.2) |
 | `scripts/lock_eyes_tests.sh` | **new** | runs the suite; fails when Node < 20 or missing |
 | `.github/workflows/ci.yml` | existing | one step in the Lint job (§9.4) |
-| `scripts/save.sh` | existing | runs the script when `node` exists, else warns (like cargo-deny) |
+| `./save.sh` | existing | runs `scripts/lock_eyes_tests.sh` when `node` exists and `scripts/lock_eyes_qml_check.sh` when `quickshell` exists, else one warning each (like cargo-deny) |
 | `tests/invariants/src/lock_eyes_contract.rs` | **new module** | static QML/JS rules, constant pins, packaging (§9.3) |
 | `tests/invariants/src/lib.rs` | existing | `soos-lock-eyes` in `test_business_crates_forbid_unsafe_code`; `mod lock_eyes_contract` |
-| `scripts/install.sh`, `scripts/uninstall.sh`, `nix/package.nix`, `packaging/**` lists | existing | install the QML directory 0755/0644 under `share/soos/quickshell/SoosLockEyes/` |
+| `scripts/install.sh`, `scripts/uninstall.sh`, `scripts/setup.sh` (if it lists shared lock-screen files), `nix/package.nix`, `packaging/arch/PKGBUILD`, `packaging/rpm/soos.spec`, `packaging/debian/*` | existing | install the QML directory 0755/0644 under `share/soos/quickshell/SoosLockEyes/`, the same way `hyprlock-soos.conf` ships |
+| `AI/BACKLOG.md` | existing | new section `## Lock-Screen Eyes Companion (GitHub #840)` (added with revision 2) |
 | `Cargo.toml` (root) | existing | member + `soos-lock-eyes = { path = "crates/lock-eyes" }` |
-| Docs | existing/new | `Docs/LOCKSCREEN_WIDGET.md` §15 (new), `Docs/LOCK_EYES_CRATE.md` (new), `AGENTS.md` and `AI/ARCHITECTURE.md` workspace trees, `Docs/GUI.md` (or the page holding the switch rows) |
+| Docs | existing/new | `Docs/LOCKSCREEN_WIDGET.md` §14 (new; §13 is the last today), `Docs/LOCK_EYES_CRATE.md` (new), `AGENTS.md` and `AI/ARCHITECTURE.md` workspace trees, `Docs/GUI_APPLICATION.md` |
 
 Unchanged and must stay so: `pam_soos.so`, the daemon, the protocol, `soos-lock-widget`, the
 §12 vignette snippet, the GNOME extension (exact key set: `--eyes` is opt-in), every plain
 `--watch` line byte for byte.
 
-Consumers of changed public items: `soos_lockstatus::poll::WatchOptions` (add field `eyes`):
-`crates/lockstatus/src/main.rs`, `crates/lockstatus/tests/*`, any construction in
-`crates/lock-widget` or `crates/gui` (grep `WatchOptions` before editing; keep a constructor or
-`Default` so existing call sites need only `..` or one field).
+Consumers of changed public items: **none**. `WatchOptions` and `watch_with_options` stay byte
+for byte (they are built and called by the immutable `lockstatus_alarm_tests.rs:528-529, 721,
+931`); the eyes feed is an additive function (§4.1) that only `main.rs` calls. No contract
+migration is requested.
 
 ---
 
@@ -140,7 +153,7 @@ home-manager option: the owner must toggle it at run time without a rebuild, and
 option would make it read-only in the store. Fixed text written by the GUI:
 
 ```toml
-# soos lock-screen eyes (Docs/LOCKSCREEN_WIDGET.md section 15). Off by default.
+# soos lock-screen eyes (Docs/LOCKSCREEN_WIDGET.md section 14). Off by default.
 enabled = true
 density = 124
 ```
@@ -201,7 +214,10 @@ pub fn setting_path(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> Op
 /// descriptor: regular file, owner == uid, mode & 0o022 == 0, len ≤ MAX_SETTING_BYTES.
 pub fn read_setting(path: &Path, uid: u32) -> (LockEyes, Option<SettingStamp>);
 
-/// Re-reads only when (dev, ino, len, mtime, mtime_nsec) changed or the file appeared/vanished.
+/// One open + fstat per poll; the owner and mode rules are re-checked on **every** fstat (a
+/// `chmod g+w` or `chown` turns the eyes off at the next poll even when size and mtime keep);
+/// the content is re-read only when (dev, ino, len, mtime, mtime_nsec, ctime, ctime_nsec,
+/// mode, uid) changed or the file appeared or vanished.
 pub struct SettingWatcher { /* path: Option<PathBuf>, uid, stamp, last: LockEyes */ }
 impl SettingWatcher {
     pub fn new(path: Option<PathBuf>, uid: u32) -> Self;
@@ -212,12 +228,14 @@ impl SettingWatcher {
 pub enum WriteError { #[error("refused as root")] Root, #[error("insecure directory")] Insecure,
                       #[error("busy")] Locked, #[error("write failed")] Io }
 
-/// Atomic 0600 write (temp + fsync + rename + dir fsync, under `<path>.lock`) through
-/// `soos_companion_state::write_atomic`; creates the last directory `soos` with 0700 when
+/// Read-modify-write under `<path>.lock` (`try_lock_file`): the current file is read **under the
+/// lock** to keep a valid density, then written atomically (0600, temp + fsync + rename + dir
+/// fsync) through `soos_companion_state::write_atomic`; creates the last directory `soos` with 0700 when
 /// missing (never recursively; the parent must exist, be owned by uid, not group/other
 /// writable); a symbolic link at the path is replaced, never followed; uid 0 → `Root`.
-pub fn write_setting<R>(path: &Path, uid: u32, setting: Setting, random: R) -> Result<(), WriteError>
-where R: FnMut(&mut [u8]) -> Result<(), ()>;
+/// `enabled` is the only input: the density is taken from the file read under the lock (or 124).
+pub fn set_enabled<R, E>(path: &Path, uid: u32, enabled: bool, random: &R) -> Result<(), WriteError>
+where R: Deref, R::Target: Fn(&mut [u8]) -> Result<(), E>;   // the `write_atomic` seam as is
 ```
 
 Dependencies: `serde`, `toml` (workspace), `nix` (open flags), `thiserror`,
@@ -230,17 +248,17 @@ Dependencies: `serde`, `toml` (workspace), `nix` (open flags), `thiserror`,
 | `soos-gui` switch "Lock-screen eyes" (§3.4) | writes `enabled` | next `--watch` tick: ≤ 500 ms + one QML frame, **on an open lock screen too** |
 | `rm ~/.config/soos/lock-eyes.toml` (from anywhere, also SSH) | off | ≤ 500 ms |
 | editing the file by hand | on/off/density | ≤ 500 ms (an invalid edit is off) |
-| `SOOS_LOCK_EYES=0` in the locker environment | **hard kill**: the QML never starts the feed and never instantiates the band | locker restart |
+| `SOOS_LOCK_EYES=0` in the locker environment | not a user toggle (R1): a locker-side safety gate of the `Loader` (§5.2); the module is never loaded and the feed never started | locker restart |
 | removing the three QML lines from the locker | the component is gone | locker rebuild |
 
-No restart of the locker is needed for the switch or the file. Phone toggle (`soos-remote`):
-**not in A–C** (it would add a write route to the companion for a cosmetic setting); the
-lock-screen kill paths above cover "at any time". Can be a later small PR if the owner asks.
+No restart of the locker is needed for the switch or the file. Owner ruling R1: the switch and
+the file are the only toggles; no phone toggle and no NixOS option, in any PR.
 
 ### 3.4 `soos-gui` switch
 
 - `crates/gui/src/lock_eyes_switch.rs` (`#![forbid(unsafe_code)]`): `probe_lock_eyes(paths) ->
-  LockEyes` (bounded read, never a write), `set_lock_eyes(paths, enabled) -> Result<(), &'static str>`
+  LockEyes` (bounded read, never a write), `set_lock_eyes(paths, enabled) -> Result<(), &'static str>` (through
+  `soos_lock_eyes::set_enabled`, density read under the lock)
   run off the UI thread by `FeatureRunner` as `FeatureAction::SetLockEyes(bool)`.
 - Row title `Lock-screen eyes`; subtitle `Animated eyes on the quickshell lock screen. Off by
   default.`; an invalid or insecure file shows the switch **off** with the detail line
@@ -256,7 +274,8 @@ Every failure ends with **no eyes and the lock screen exactly as without the com
 
 | Failure | Result |
 |---|---|
-| no setting / invalid / insecure | `eyes: 0` → band not instantiated |
+| no setting / invalid / insecure | `eyes: 0` → `Loader.active` false, nothing loaded |
+| module directory missing, a QML or `.mjs` syntax error, an engine-rejected construct | the `Loader` reports `status === Loader.Error` and stays empty; the locker loads and works (verified behaviour, E-LEY0) |
 | `soos-lockstatus` missing, killed, crashed, exits | feed `eyes = 0`; restart with back-off 1, 2, 4, 8, 16, 30 s (cap) while locked |
 | a feed line longer than 160 bytes, bad JSON, wrong types | that line → `eyes = 0` |
 | an exception in the core or the painter | controller `faulted = true` for the rest of this lock: band hidden, timers stopped; reset on the next lock |
@@ -275,15 +294,35 @@ Every failure ends with **no eyes and the lock screen exactly as without the com
   "Options by mode" table.
 - Every line gains a last key `eyes`: `0` when the setting is off, else the density. Key order:
   `state`, `available`, `sequence`, [`remote_view`], [`alarm`], [`eyes`].
-- The setting is polled through `SettingWatcher::poll` on the alarm tick
-  (`EYES_WATCH_POLL_MS` = 500), independent of the daemon and of `available`; it never adds a
-  daemon poll. A change of `eyes` alone writes a line.
-- `MAX_EYES_JSON_LINE_BYTES: usize = 160` (worst case with every key today is 122 bytes; the margin matches the existing bounds).
+- **Additive API** (finding 4): `WatchOptions` and `watch_with_options` are unchanged. New:
+  ```rust
+  pub struct EyesWatchOptions { pub remote_view: bool, pub alarm: bool }
+  pub fn watch_with_eyes<W: Write>(source: &mut dyn ViewSource, out: &mut W,
+      keep_running: &dyn Fn() -> bool, options: EyesWatchOptions,
+      alarm: &dyn Fn() -> bool, eyes: &mut dyn FnMut() -> u16,
+      clock: &mut dyn WatchClock) -> std::io::Result<()>;
+  ```
+  `main.rs` calls it only when `--eyes` is given (else `watch_with_options` exactly as today).
+  `eyes` returns `LockEyes::wire_value()` of `SettingWatcher::poll`.
+- **Own deadline** (finding 6): the setting read has its own 500 ms deadline
+  (`EYES_WATCH_POLL_MS`) in the wake computation whatever `--alarm`, `--interval-ms` or the
+  daemon back-off; with `--alarm` the two reads share the tick. A change of `eyes` alone writes
+  a line.
+- **No daemon polling while off** (finding 10): while `eyes` is 0 the function never polls the
+  daemon (no `LockState` request, no shared-cache lock); it writes the unavailable view
+  (`"state":"idle","available":false,"sequence":0`, `remote_view` false, `alarm` from the file)
+  with `"eyes":0`. Polling starts on the first tick that reads a density and stops on the first
+  tick that reads 0. With the setting off (the default) the cost per lock is one
+  `soos-lockstatus` process and one `open` + `fstat` (plus the alarm file read) every 500 ms.
+- `MAX_EYES_JSON_LINE_BYTES: usize = 160` (worst case with every key today is **123** bytes
+  with the newline; 160 keeps the margin of the existing bounds).
 - Plain `--watch`, `--watch --remote-view`, `--watch --alarm` and their combination are
   unchanged byte for byte.
 
 The QML runs exactly
-`[lockstatusPath, "--watch", "--remote-view", "--alarm", "--eyes"]` (no shell).
+`[lockstatusPath, "--watch", "--remote-view", "--alarm", "--eyes"]` (no shell); a lockstatus
+test in the LMF5 style (`lockstatus_cli_tests.rs`) extracts that argv from `LockEyesFeed.qml` and
+asserts `try_parse_checked` accepts it (LEY4).
 
 ### 4.2 Inputs of the core (and nothing else)
 
@@ -303,8 +342,8 @@ The QML runs exactly
 | `seed` | `Date.now()` at controller creation (tests: fixed) | rng |
 
 The core never sees a key value, text, the password length, an image, a user name or a path.
-The Konami code of the reference needs key values typed into the password field: **dropped**;
-the sunglasses egg moves to a 1.5 s long press on the module (§5.6).
+Owner ruling R3: the sunglasses egg (Konami in the reference) is **dropped entirely**: no
+`shades` expression, no `GLINT`/`LENS` classes, no long press.
 
 ### 4.3 Mood mapping and priority (one source: `core/moods.mjs`)
 
@@ -341,7 +380,7 @@ reaction depends on anything else.
 | `rng.mjs` | `createRng(seed)` (mulberry32, `next() ∈ [0,1)`, `range(a,b)`, `pick(weighted, history)` with the reference history penalty ×0.08) |
 | `math.mjs` | `clamp`, `ease`, `lerp`, `approach`, `springStep` (sub-steps ≤ 8 ms), `noise`, `segDist`, `inHeart`, `backOut`, `wrapAngle` |
 | `geometry.mjs` | module outline `moduleShape(W, H)` (flat top y=0, slanted sides to x = 0.165 W / 0.835 W at y = H, bottom corner radius 0.42 H), `insideModule(x, y, shape)` analytic (replaces `isPointInPath`), `dotGrid(W, H, density)` (reference `resize`, inset 0.6 r) |
-| `eyes.mjs` | `createEyes(opts)`, `stepEyes(sim, input, nowMs, dt)`, `eyeShapes(sim, nowMs)`, `classifyDot(x, y, eyes, shades)` → `OFF, ON, HEART, GLINT, LENS, EYE_DARK, HALO_DIM` (reference `EyeSim` without DOM) |
+| `eyes.mjs` | `createEyes(opts)`, `stepEyes(sim, input, nowMs, dt)`, `eyeShapes(sim, nowMs)`, `classifyDot(x, y, eyes)` → `OFF, ON, HEART, EYE_DARK, HALO_DIM` (reference `EyeSim` without DOM and without the shades) |
 | `fx.mjs` | scan afterglow, sweep, ripples, sparks, burst ring (reference `fx`) |
 | `moods.mjs` | §4.3 priority and transitions, poke escalation, clock eggs |
 | `feed.mjs` | `parseFeedLine(text) → {state, remoteView, alarm, eyes}` fail-off rules (§3.5) |
@@ -353,55 +392,74 @@ Rules (enforced by the static test of §9.2 T-STATIC):
 - no `Math.random`, `Date`, `performance`, `setTimeout`, `setInterval`, `requestAnimationFrame`,
   `Path2D`, `document`, `window`, `fetch`, `XMLHttpRequest`, `WebSocket`, `eval`, `Function(`,
   `import(`, `console`; every `import` is a relative path inside `core/`;
-- ES2017 syntax subset for the Qt V4 engine: no `?.`, no `??`, no object spread or rest in object
-  literals, no class fields, no `#private`, no BigInt, no regex lookbehind, no top-level await;
+- dialect = **ES2016 plus the features verified on Qt 6.11.1** (F4: typed arrays, `Map`, `**`,
+  generators, template literals, array rest/spread, classes, arrow functions, `let`/`const`).
+  Banned: `async`, `await`, `for await`, object rest/spread (`{...x}`, `{a, ...r} =`), `?.`, `??`
+  (works on 6.11 but not needed; banned to keep one rule), class fields, `#private`, BigInt,
+  regex lookbehind and named groups, top-level `await`, `import.meta`, dynamic `import(`. The
+  real engine is checked by the offscreen load probe (§9.4) and host check E-LEY0;
 - time is always the `nowMs` argument (QML passes a monotonic-ish clock: the controller's
   accumulated `elapsedMs` from timer ticks, never the wall clock); randomness is always the
   controller's `rng`;
 - every array that grows has a cap (§5.10).
 
-### 5.2 The QML module (thin)
+### 5.2 The QML module (thin) and the Loader plugging (finding 1)
 
 `packaging/quickshell/SoosLockEyes/`:
 
 ```
-qmldir                  module SoosLockEyes; LockEyesFeed, LockEyesController, LockEyesBand
-LockEyesFeed.qml        one per locker process, at the shell root
-LockEyesController.qml  one per lock surface that shows the eyes
-LockEyesBand.qml        the top module, last child of the surface
-core/*.mjs              §5.1
+LockEyesFeed.qml   the feed; copied into, or loaded by, the locker (no import of the module)
+LockEyesEyes.qml   controller + band (+ PR B/C layers' shared state), the only file the
+                   Loader loads; imports "core/index.mjs" relatively
+core/*.mjs         §5.1
 ```
 
-Plugging in (mirrors the §12 vignette parts):
+No `qmldir`, and the locker never writes `import "SoosLockEyes"`: a static import of a missing
+or broken module makes quickshell refuse the whole configuration (F4). Plugging:
 
 ```qml
-import "SoosLockEyes"                         // or an absolute path to share/soos/quickshell/SoosLockEyes
+// Part A, at the shell root: the feed, behind its own Loader (constant file: URL).
+readonly property bool soosEyesAllowed: Quickshell.env("SOOS_LOCK_EYES") !== "0"
+Loader {
+    id: soosEyesFeedLoader
+    active: root.soosEyesAllowed && (root.active || root.preview)
+    source: "file:///run/current-system/sw/share/soos/quickshell/SoosLockEyes/LockEyesFeed.qml"
+}
+readonly property int soosEyes: soosEyesFeedLoader.status === Loader.Ready && soosEyesFeedLoader.item ? soosEyesFeedLoader.item.eyes : 0
 
-// Part A, at the shell root:
-LockEyesFeed { id: soosEyesFeed; running: root.active || root.preview
-               lockstatusPath: "soos-lockstatus" }
-// Part B, inside each WlSessionLockSurface (one surface recommended, §5.2.4):
-LockEyesController { id: soosEyes; feed: soosEyesFeed; surface: surf; showHere: true }
-// Part C, the last child of that surface, after the clock and the password field:
-LockEyesBand { controller: soosEyes }
-// Locker hooks (optional): soosEyes.passwordRejected(), soosEyes.unlocking(), soosEyes.keystroke()
+// Part B, the last child of the WlSessionLockSurface of the main monitor only (R2):
+Loader {
+    id: soosEyesLoader
+    anchors.fill: parent
+    active: root.soosEyesAllowed && root.soosEyes > 0 && surf.screen === Quickshell.screens[0]
+    source: "file:///run/current-system/sw/share/soos/quickshell/SoosLockEyes/LockEyesEyes.qml"
+    onLoaded: item.feed = soosEyesFeedLoader.item
+}
+// Locker hooks (optional, guarded): if (soosEyesLoader.item) soosEyesLoader.item.passwordRejected()
+//   ... .unlocking(), ... .keystroke()
 ```
 
-1. `LockEyesFeed`: `Process` with the fixed argv of §4.1, `stdout: SplitParser` →
-   `Core.parseFeedLine`; `running` only while locked and `Quickshell.env("SOOS_LOCK_EYES") !== "0"`;
-   restart back-off §3.5; exposes `state`, `remoteView`, `alarm`, `eyes` (0 until the first
-   valid line). Stderr is discarded.
-2. `LockEyesController` (`QtObject` + `Timer`s): owns the core controller; `active =
-   feed.eyes > 0 && showHere && !faulted && surface visible`; a single `Timer` drives
-   `tick` + `requestPaint` at `pacing.frameIntervalMs`; a 1 s `Timer` reads the wall clock.
-   `active` false → both timers stopped, core state dropped (fresh on the next activation).
-3. `LockEyesBand`: a `Canvas` (`renderStrategy: Canvas.Cooperative`, `renderTarget:
-   Canvas.Image`) anchored top centre, width `0.44 × surface width` (clamped 280–960 px),
-   height `width / 7.6`, `y: 0` (flush with the top edge); `onPaint` calls
-   `Core.paintBand(getContext("2d"), controller.frame)` in `try/catch` → `faulted`.
-4. Multi-monitor: the locker places the controller and band on **one** surface (recommended: the
-   one with the password field; `showHere` binding). Several instances are allowed but each has
-   its own brain and cost.
+- The URL is a **constant `file:` URL** (the install prefix: `file:///usr/share/...` for
+  packages, the profile path above or a store path interpolated by home-manager on NixOS).
+  A missing file, a syntax error or an engine-rejected construct only sets `status` to
+  `Loader.Error`; the locker keeps working (E-LEY0).
+- `screens[0]` is the documented default for "the main monitor"; a locker whose field lives on
+  another output replaces that comparison with its own (R2: one monitor, the field's).
+- Invariant LEY15 pins this form: the documented snippet in `Docs/LOCKSCREEN_WIDGET.md` §14 has
+  no `import` of `SoosLockEyes`, two `Loader`s with constant `file:` URLs, and `active` gated on
+  `SOOS_LOCK_EYES` (and `soosEyes > 0` for part B). Inside the module, no `Loader` at all.
+
+1. `LockEyesFeed.qml`: `Process` with the fixed argv of §4.1, `stdout: SplitParser` →
+   `Core.parseFeedLine`; restart back-off §3.5; exposes `state`, `remoteView`, `alarm`, `eyes`
+   (0 until the first valid line). Stderr is discarded.
+2. `LockEyesEyes.qml`: owns the core controller; `running = feed && feed.eyes > 0 && !faulted
+   && visible`; one frame `Timer` drives `tick` + `requestPaint` at `pacing.frameIntervalMs`;
+   a 1 s wall-clock `Timer` runs only while not in deep sleep (§5.10). Not running → both timers
+   stopped, core state dropped.
+3. The band: a `Canvas` (`renderStrategy: Canvas.Cooperative`, `renderTarget: Canvas.Image`)
+   anchored top centre, width `0.44 × surface width` (clamped 280–960 px), height
+   `width / 7.6`, `y: 0`; `onPaint` calls `Core.paintBand(...)` in `try/catch` → `faulted`.
+4. One monitor only (R2).
 
 ### 5.3 Geometry and rasteriser
 
@@ -409,7 +467,7 @@ Port of reference `pillPath` + `resize` + `classify`: `step = W / density`,
 `rows = clamp(round(H / step), 3, 32)`, `dotR = 0.4 × min(step, H / rows)`; a dot is kept when
 its centre and its two horizontal inset points (± 0.6 dotR) are inside the module. Drawing order
 and colours as the reference `render` (dim `rgba(255,255,255,0.09)`, glow levels 1–5, halo,
-lit `#ffffff` or alarm `#ff5c5c`, heart `#ff5b88`, glint, lens; module fill `#111113`, 1 px
+lit `#ffffff` or alarm `#ff5c5c`, heart `#ff5b88`; module fill `#111113`, 1 px
 outline `rgba(255,255,255,0.08)`). The "z" of sleep and every sign are **dot glyphs** (reference
 `GLYPHS` 3×5 table), never `fillText` (no font dependency).
 
@@ -426,7 +484,7 @@ breathing ±1.8 % H, per-eye damped springs (K 150/120, C 12; reduced K 40, C 26
 Afterglow decay `exp(-4.2 dt)`, sweep `x = W(0.5 − 0.5 cos(πt/950))` width 1.8 step, ripples
 every 800 ms from both eyes (1,200 ms, radius 0.55 W), sparks `round(0.006 n)` per frame, burst
 ring on `ok`. **Glow applies only to dots classified `OFF`**: an eye dot is never dimmed, hidden
-or recoloured by an effect (LEY9). Reduced motion: no sweep, ripples or sparks; wide pupils only.
+or recoloured by an effect (LEY9; tested by painting the same frame with fx on and off, §9.2). Reduced motion: no sweep, ripples or sparks; wide pupils only.
 
 ### 5.6 Interactions in PR A
 
@@ -434,14 +492,13 @@ or recoloured by an effect (LEY9). Reduced motion: no sweep, ripples or sparks; 
 - Poke (tap on the module, counted within 4 s, at most 5 kept): 1–2 jelly wobble + glance at the
   pointer; 3 dizzy (opposite pupil spins); 4 squeeze `> <` with a shiver; 5 → **PR A: squeeze
   again** and the core sets `fallRequested` (ignored until PR B; reduced motion: always squeeze).
-- Long press 1.5 s on the module → sunglasses for 5 s (replaces Konami).
 - Cross-eyed (≥ 7 `keystroke()` in 1.2 s), derp (rare idle), pi orbit (03:14, once per 15 s),
   valentine heart pupils (14 February), night owl lids 0.38 and yawns (00:00–05:00).
 
 ### 5.7 Input never steals focus (C1, security)
 
 - The only input items are: one `HoverHandler` on the band's parent (passive, `acceptedButtons`
-  none) and one `MouseArea` exactly covering the module (`acceptedButtons: Qt.LeftButton`,
+  none) inside the loaded item and one `MouseArea` exactly covering the module (`acceptedButtons: Qt.LeftButton`,
   `preventStealing: false`, `hoverEnabled: false`). PR B adds one `MouseArea` that follows the
   walker's hit box. Nothing else takes pointer input; outside these rectangles events reach the
   locker unchanged.
@@ -459,26 +516,35 @@ sparks, darting or jitter; blinks last 420 ms; dizzy turns at 0.3×; **never fal
 giant (PR C)**; "z" static. `SOOS_REDUCE_MOTION=0` or absent → full motion. The portal setting is
 not read (same as §8 of the widget doc).
 
-### 5.9 Photosensitivity (C2)
+### 5.9 Photosensitivity (C2; metric per WCAG 2.3.1, finding 9)
 
-- No element alternates luminance faster than 3 times per second over more than a small area:
-  the band's mean luminance and each tile of a 4×2 split of the band never show more than 3
-  opposing transitions of ≥ 10 % of full scale within any 1 s window (measured on the core's
-  frames at 60 Hz, §9.2 T-FLASH). The alarm red is steady; its halo breathes at 0.42 Hz.
-- Scan sweep: a moving band of a few dots, no full-band flash. Burst ring: one per `ok`.
-- PR C giant dim: one monotonic ramp of ≥ 1.5 s each way.
+- **Metric** (`core/flash.mjs`, used only by the tests): a *flash* is a pair of opposing
+  changes in relative luminance (sRGB → linear, `L = 0.2126 R + 0.7152 G + 0.0722 B`) of
+  ≥ 0.10 where the darker state is < 0.80, evaluated per analysis window. The window is the
+  WCAG 10° visual field: 341 × 256 px scaled by `screen width / 1024`, slid in half-window steps
+  over the surface (band frames are composited at their screen position on a 1920 × 1080
+  surface). A window counts as flashing when the flashing pixels exceed **25 %** of its area.
+  **Pass**: no window has more than **3 flashes in any 1 s**, and no saturated-red transition
+  (WCAG red flash: R/(R+G+B) ≥ 0.8) flashes in any window at all.
+- **Confirmed on the reference timings**: a blink is 190 ms (420 ms reduced), a double blink
+  queues the second at +280 ms, the next one comes ≥ 1.8 s later → at most 2 flashes per second
+  even if an eye counted; an eye covers ≈ 2.3 k px against a 25 % threshold of ≈ 77 k px on a
+  1080p surface, so blinks never count. The `intent` double blink every 2.5 s → 2 flashes in a
+  window at most. The alarm red is steady (no red transition); its halo breathes at 0.42 Hz.
+- PR C giant: eyes may cover the threshold; blinks there stay ≤ 2 per second and the dim is one
+  monotonic ramp of ≥ 1.5 s each way, so it passes by construction; T-FLASH covers it in PR C.
 
 ### 5.10 Cost and bounds (C3)
 
 | Item | Bound |
 |---|---|
-| frame interval | 33 ms (30 fps) while anything moves; 100 ms (10 fps) in `sleep`; **no timer** in deep sleep (300 s without input, feed change or clock egg) until the next input or feed change; no timer while inactive |
+| frame interval | 33 ms (30 fps) during reactions, scan, alarm, pokes and pointer follow; **50 ms (20 fps) awake idle** (breathing, saccades); 100 ms (10 fps) in `sleep`; **no timer** in deep sleep (300 s without input or feed change) until the next input or feed change, and the 1 s wall-clock timer is stopped in deep sleep too (clock eggs never wake it); no timer while not running |
 | dots | ≤ 200 × 32 = 6,400 grid positions; glow `Float32Array` of the dot count |
 | ripples | ≤ 8; sparks per frame ≤ 39; "z" ≤ 6; pokes ≤ 5; badStreak ≤ 3 |
 | `dt` | clamped to `[0, 0.05]` s; non-finite → 0 (no state change) |
 | pointer | non-finite → ignored; clamped to the surface |
 | painter | ≤ 16 `fill` calls per frame (one path per class), one `arc` per drawn dot plus one per halo |
-| step + paint | advisory: ≤ 2 ms median per band step at density 200 in Node on CI; host E-LEY3: quickshell CPU with the eyes idle ≤ +3 % of one core over eyes off |
+| step + paint | the Node bench (V8) is informative only: it does not represent Qt's engine (a QV4 probe took ≈ 3 ms of JS per frame for 6,400 dots before rasterising, and `Canvas.Image` rasterises in software). **Merge gate of PR A: host check E-LEY3 measured on QV4**: quickshell CPU over eyes off ≤ +3 % of one core awake idle (20 fps) and ≤ +1 % asleep (10 fps), density 124, 5 min each; if awake idle misses, the developer lowers the awake-idle rate to 15 fps and re-measures before merging |
 | audio | none: no sound module, element or call anywhere (C4, owner rule) |
 
 ---
@@ -505,9 +571,11 @@ not read (same as §8 of the widget doc).
 - Bounds: particles ≤ 64, decor ≤ 16, reactions history ≤ 4, behaviour duration ≤ 15 s, walker
   fully inside the surface; **keep-out rectangles** (`fieldRect`, `clockRect`, given by the
   locker, optional): the walker's bounding box never intersects them (LEY).
-- Layer: `LockEyesBackdrop { controller: soosEyes }` placed **below** the locker's auth content,
-  above its background, so the field and clock always draw over the companion; walker input
-  through one `MouseArea` following its hit box (no focus).
+- Layer: `LockEyesBackdrop.qml`, loaded by a third locker-side `Loader` (constant `file:` URL,
+  same gating as part B, `onLoaded: item.eyes = soosEyesLoader.item`) placed **below** the
+  locker's auth content, above its background, so the field and clock always draw over the
+  companion; walker input through one `MouseArea` in `LockEyesEyes.qml` following its hit box
+  (no focus). LEY15's snippet invariant extends to the third `Loader`.
 - Reduced motion: no fall (5th poke squeezes); an open lock that switches to reduced motion sends
   the walker home at once.
 - Tests (outline): fall trigger, deterministic 10-minute runs per seed (hash), no behaviour
@@ -537,9 +605,10 @@ not read (same as §8 of the widget doc).
 - No new socket, network, D-Bus, privilege, daemon or PAM change. `soos-lockstatus` reads one
   more user file (bounded, owner-checked, never written by it). Only `soos-gui` (as the user)
   writes the setting.
-- The QML: no `XMLHttpRequest`, `Qt.openUrlExternally`, `FileView` write (`setText`), `Process`
-  other than the fixed argv, `Qt.createQmlObject`, `Loader { source: <url> }`, sound
-  (`QtMultimedia`, `SoundEffect`, `MediaPlayer`, `Audio`), `Quickshell.execDetached`.
+- The module's QML: no `XMLHttpRequest`, `Qt.openUrlExternally`, `FileView` write (`setText`),
+  `Process` other than the fixed argv, `Qt.createQmlObject`, `Loader` (none inside the module),
+  sound (`QtMultimedia`, `SoundEffect`, `MediaPlayer`, `Audio`), `Quickshell.execDetached`. The
+  locker-side plugging uses exactly two `Loader`s with constant `file:` URLs (§5.2).
 - Untrusted input: the feed line (bounded, typed, fail-off), the setting (bounded,
   owner-checked, fail-off), pointer coordinates (finite, clamped). A same-uid program can turn the
   eyes on or off or fake states (cosmetic only; it can already do worse as that user).
@@ -562,10 +631,12 @@ not read (same as §8 of the widget doc).
   (513 bytes), `..._symlink_is_insecure`, `..._group_writable_is_insecure`,
   `..._other_uid_is_insecure` (uid parameter mismatch), `..._fifo_never_blocks` (returns within
   100 ms), `..._directory_is_insecure`, `..._0644_is_accepted`.
-- `test_ley2_watcher_rereads_only_on_stamp_change` (read counter spy), `..._appear_vanish`.
+- `test_ley2_watcher_rereads_only_on_stamp_change` (read counter spy), `..._appear_vanish`,
+  `..._chmod_group_writable_turns_off_without_mtime_change`.
 - `test_ley3_write_atomic_0600`, `..._creates_soos_dir_0700_once`,
   `..._parent_group_writable_refused`, `..._replaces_symlink_never_follows`,
-  `..._root_refused_writes_nothing`, `..._preserves_density_on_off`.
+  `..._root_refused_writes_nothing`, `..._preserves_density_on_off`,
+  `..._density_read_under_the_lock` (a second holder of `<path>.lock` → `Locked`, nothing written).
 
 `crates/lockstatus/tests/it` (or the existing alarm test file pattern):
 - `test_ley4_eyes_requires_watch_quiet_usage` (with `--once`: exit 0 empty; alone: exit 2).
@@ -574,6 +645,13 @@ not read (same as §8 of the widget doc).
 - `test_ley4_plain_watch_lines_unchanged` — byte-identical without `--eyes` while the setting
   is on.
 - `test_ley4_setting_change_alone_writes_one_line` and `..._no_extra_daemon_poll` (poll spy).
+- `test_ley4_eyes_tick_without_alarm_flag` — with `--interval-ms 2000` and the daemon in 4 s
+  back-off, an `eyes` change is written within 500 ms of the clock.
+- `test_ley4_no_daemon_poll_while_off` — `eyes` 0 → zero `ViewSource` polls; turning on →
+  polls start on the next tick; turning off → they stop.
+- `test_ley4_feed_argv_accepted` — LMF5 style: the argv extracted from `LockEyesFeed.qml` passes
+  `try_parse_checked`.
+- All new tests live in new files; no existing lockstatus test file is edited.
 
 `crates/gui`:
 - `test_ley5_probe_off_on_invalid`, `test_ley5_set_on_keeps_density`, `..._set_off_writes_false`,
@@ -583,21 +661,25 @@ not read (same as §8 of the widget doc).
 
 | Test | Asserts |
 |---|---|
-| T-STATIC (LEY15) | the banned APIs and syntax of §5.1 are absent from every `core/*.mjs`; imports are relative inside `core/` |
+| T-STATIC (LEY15) | the banned APIs and syntax of §5.1 (incl. `async`, `await`, `for await`, object rest/spread) are absent from every `core/*.mjs`; imports are relative inside `core/` |
 | T-RNG (LEY7) | same seed → identical 60 s frame-hash sequence (60 Hz, scripted inputs); different seed → different |
 | T-FEED (LEY6) | valid lines; > 160 bytes, invalid JSON, wrong types, `eyes` ∉ {0,124,160,200} → `eyes: 0`; unknown `state` → idle |
 | T-GEOM (LEY8) | every dot inside the trapezoid with inset; top row at the top edge; flat top full width, bottom between 0.165 W and 0.835 W; rows ∈ [3, 32]; dot count monotonic in density |
-| T-EYES (LEY8) | eyes upright (`ry > rx`); no `ON` dot within one dot of the outline over 120 s of random input per density; pupil ≤ 0.55 rx; an eye crossing the middle is classified whole |
+| T-EYES (LEY8) | eyes upright (`ry > rx`); no `ON` dot within one dot of the outline over 60 s of random input per density, rasterised at 10 Hz samples; pupil ≤ 0.55 rx; an eye crossing the middle is classified whole |
 | T-MOODS (LEY9) | priority table; durations of §4.3; eye roll on the 3rd `bad`; streak reset; sleep after 20 s / 8 s at night; wake on pointer, keystroke, feed change; intent double blink cadence |
-| T-SCAN (LEY9) | while scanning the set and count of eye `ON` dots equals the idle eyes at the same gaze ± 0 (glow never on an eye dot); reduced → no glow |
-| T-POKE (LEY10) | 1–2 jelly, 3 dizzy, 4 squeeze, 5 squeeze + `fallRequested`; 4 s window; ≤ 5 kept; long press 1.5 s → shades 5 s |
+| T-SCAN (LEY9) | for sampled frames of a scan run, the same simulation frame classified with the fx layer **on** and **off** gives the identical set of eye-class dots (`ON`, `HEART`, `EYE_DARK`), and no eye-class dot carries glow > 0; reduced → glow all zero |
+| T-POKE (LEY10) | 1–2 jelly, 3 dizzy, 4 squeeze, 5 squeeze + `fallRequested`; 4 s window; ≤ 5 kept; no `shades` expression exists (R3) |
 | T-RM (LEY11) | reduced: stretch = shake = hop = 0, no ripples/sweep/sparks, eye centre speed bounded by the k = 5 approach, `fallRequested` never set |
-| T-FLASH (LEY12) | §5.9 rule over 60 s of each mood, incl. alarm, at 60 Hz, both motion settings |
-| T-BOUNDS (LEY13) | caps of §5.10 under 10 minutes of random input storms incl. NaN/Infinity/negative `dt` and pointers |
-| T-PACE (LEY13) | 33 / 100 / none intervals; deep sleep after 300 s; wake rules; watchdog: 5 slow frames → 10 fps, 5 more → faulted |
+| T-FLASH (LEY12) | the §5.9 WCAG metric over 20 s of each mood incl. alarm and intent, frames at 60 Hz, both motion settings, plus a scripted double-blink burst |
+| T-BOUNDS (LEY13) | caps of §5.10 under 10 simulated minutes of random input storms incl. NaN/Infinity/negative `dt` and pointers; the storm **steps** the simulation without rasterising (one rasterised frame per simulated second) |
+| T-PACE (LEY13) | 33 / 50 / 100 / none intervals; deep sleep after 300 s stops the clock timer too; wake rules; watchdog: 5 slow frames → 10 fps, 5 more → faulted |
 | T-PAINT (LEY14) | `paintBand` on a recording fake `Context2D` that throws on any member outside the whitelist (`beginPath, closePath, moveTo, lineTo, arc, arcTo, fill, stroke, fillRect, clearRect, save, restore, setTransform, fillStyle, strokeStyle, lineWidth, globalAlpha`); ≤ 16 fills; no `fillText`, no `Path2D` |
 | T-CLOCK (LEY9) | night lids; pi orbit at 03:14 only; valentine hearts on 14 February only |
-| T-BENCH (advisory, not failing) | prints the median step + paint time at density 200 |
+| T-BENCH (informative, not failing) | prints the median step + paint time at density 200 (V8; not a QV4 figure) |
+
+**Runtime budget**: the whole suite ≤ 90 s on the CI runner (the Lint job has
+`timeout-minutes: 10` and also runs the candid review); the tester measures it locally and
+shortens simulated durations or sampling before exceeding 45 s on the owner's host.
 
 ### 9.3 Rust static invariants (`tests/invariants/src/lock_eyes_contract.rs`)
 
@@ -605,26 +687,45 @@ not read (same as §8 of the widget doc).
   `forceActiveFocus`, `Keys.`, `TextInput`, `TextField`, `Shortcut` in `SoosLockEyes/*.qml`.
 - `test_ley15_qml_no_network_sound_write_or_dynamic_code` — §8 token list.
 - `test_ley15_qml_process_argv_is_fixed` — the only `command:` is the §4.1 argv.
+- `test_ley15_plugging_snippet_uses_loaders` — §5.2 form in `Docs/LOCKSCREEN_WIDGET.md` §14:
+  no `import` of `SoosLockEyes`, constant `file:` URLs, `active` gated on `SOOS_LOCK_EYES` and,
+  for part B, `soosEyes > 0`; no `Loader` inside the module.
 - `test_ley16_densities_pinned` — `DENSITIES` of `core/constants.mjs` equals
   `soos_lock_eyes::DENSITIES`; `MAX_FEED_LINE` equals `MAX_EYES_JSON_LINE_BYTES`.
 - `test_ley16_packaged_everywhere` — every file of the QML directory is installed by
-  `scripts/install.sh`, removed by `scripts/uninstall.sh`, installed by `nix/package.nix`.
-- `test_ley16_ci_runs_node_suite` — `ci.yml` Lint job runs `scripts/lock_eyes_tests.sh`.
+  `scripts/install.sh`, removed by `scripts/uninstall.sh`, and shipped by `nix/package.nix`,
+  `packaging/arch/PKGBUILD`, `packaging/rpm/soos.spec` and the Debian packaging (wherever
+  `hyprlock-soos.conf` is listed today).
+- `test_ley16_ci_runs_node_suite` — `ci.yml` Lint job runs `scripts/lock_eyes_tests.sh`; the
+  script expands `tests/lock-eyes/*.test.mjs` and refuses an empty list.
 - `test_business_crates_forbid_unsafe_code` gains `crates/lock-eyes`.
 
 ### 9.4 CI and local loop
 
-`scripts/lock_eyes_tests.sh`: `node --version` major ≥ 20 else exit 1 with an English message;
-`node --test tests/lock-eyes/`. CI: a step "Lock-screen eyes core (node --test)" in the Lint
-job (required, part of CI Success; the runner image provides Node, no `setup-node` action, no
-npm, nothing downloaded). `save.sh`: runs it when `node` is present, else a warning.
+`scripts/lock_eyes_tests.sh`: `node --version` major ≥ 20 else exit 1 with an English message
+(the floor both the runner image and the owner's Node 24 satisfy); collect
+`tests/lock-eyes/*.test.mjs` with a shell glob (`nullglob`), exit 1 when the list is empty, then
+`node --test "${files[@]}"` (a directory argument fails on Node ≥ 22). CI: a step "Lock-screen
+eyes core (node --test)" in the Lint job (required, part of CI Success; no `setup-node`, no npm,
+nothing downloaded). `./save.sh`: runs it when `node` is present, else a warning.
+
+`scripts/lock_eyes_qml_check.sh` (finding 2): when `quickshell` is on `PATH`, writes a probe
+`shell.qml` into a temporary directory that loads `LockEyesEyes.qml` through a `Loader` with a
+fake feed, runs `QT_QPA_PLATFORM=offscreen quickshell -p <probe>/shell.qml` for at most 10 s,
+and fails unless the probe prints a fixed `soos-lock-eyes-probe: ready` line (the `Loader`
+reached `Ready` and one `paintBand` call returned); without `quickshell` it prints a warning and
+exits 0. Run by `./save.sh`; CI has no quickshell, so each PR also records the probe result as
+host check E-LEY0.
 
 ### 9.5 Host checks (owner, recorded pending in the matrix, LEY17–LEY19)
 
-E-LEY1 look on the owner's mono-lock (band flush with the top, dots, reactions to a real scan,
+E-LEY0 (every PR): `scripts/lock_eyes_qml_check.sh` passes on the owner's host, and a
+deliberately broken module (a syntax error in `core/index.mjs`, then a missing directory) behind
+the §5.2 `Loader`s leaves the mono-lock preview loading and the password field working. E-LEY1
+look on the owner's mono-lock (band flush with the top, dots, reactions to a real scan,
 alarm via the §12.3 dry check, wrong password). E-LEY2 the password field keeps focus after
-pokes and long presses; typing works throughout. E-LEY3 CPU while locked idle (eyes on vs off,
-`pidstat` on the quickshell process, 5 min). E-LEY4 switch off in `soos-gui` while a lock preview
+pokes; typing works throughout. E-LEY3 CPU while locked idle (eyes on vs off,
+`pidstat` on the quickshell process, 5 min awake idle and 5 min asleep; merge gate of PR A, §5.10). E-LEY4 switch off in `soos-gui` while a lock preview
 runs → eyes vanish within 1 s. **No check plays sound.**
 
 ---
@@ -633,21 +734,22 @@ runs → eyes vanish within 1 s. **No check plays sound.**
 
 | Row | Criterion | PR |
 |---|---|---|
+| LEY0 | Loader plugging survives a missing or broken module (E-LEY0, offscreen probe) | A |
 | LEY1 | setting codec, densities, path rules | A |
 | LEY2 | setting reader safety and watcher | A |
 | LEY3 | setting writer (atomic 0600, dir 0700, symlink, root) | A |
-| LEY4 | `--watch --eyes` key, order, bound, unchanged plain lines, no extra daemon poll | A |
+| LEY4 | `--watch --eyes` (additive `watch_with_eyes`): key, order, bound, own 500 ms tick, no daemon poll while off, unchanged plain lines, feed argv accepted | A |
 | LEY5 | `soos-gui` switch | A |
 | LEY6 | feed parser fail-off | A |
 | LEY7 | determinism (seeded rng, injected time) | A |
 | LEY8 | geometry and eye rasterisation | A |
 | LEY9 | moods, priorities, scan never hides the eyes, clock eggs | A |
-| LEY10 | poke escalation and long press | A |
+| LEY10 | poke escalation | A |
 | LEY11 | reduced motion | A |
 | LEY12 | photosensitivity | A |
 | LEY13 | bounds and pacing, watchdog | A |
 | LEY14 | painter API subset | A |
-| LEY15 | QML/JS static safety (focus, keys, network, sound, writes, argv) | A |
+| LEY15 | QML/JS static safety (focus, keys, network, sound, writes, argv, dialect, Loader plugging) | A |
 | LEY16 | constant pins, packaging, CI step | A |
 | LEY17–LEY19 | host checks E-LEY1/2, E-LEY3, E-LEY4 (pending owner) | A |
 | LEY20–LEY39 | companion (§6) | B |
@@ -655,17 +757,18 @@ runs → eyes vanish within 1 s. **No check plays sound.**
 
 ## 11. Docs
 
-- `Docs/LOCKSCREEN_WIDGET.md` **§15 "Lock-screen eyes (quickshell, opt-in)"**: what it is, opt-in
-  file and GUI switch, kill paths (§3.3), the three plugging parts and hooks, the owner's
+- `Docs/LOCKSCREEN_WIDGET.md` **§14 "Lock-screen eyes (quickshell, opt-in)"**: what it is, opt-in
+  file and GUI switch, kill paths (§3.3), the `Loader` plugging of §5.2 and hooks, the owner's
   mono-lock steps (like §12.3), reduced motion, photosensitivity statement (no flashing), cost,
   limits (one surface, no recognised state, hyprlock/swaylock status), dry check
   (`printf 'enabled = true\n' > ~/.config/soos/lock-eyes.toml` then the preview). Add the eyes
   to the §1 table and an `--eyes` row in the §6 options table; §10 security notes line.
 - `Docs/LOCK_EYES_CRATE.md` (new crate page), workspace trees in `AGENTS.md` and
   `AI/ARCHITECTURE.md` (`lock-eyes/  # soos-lock-eyes opt-in setting of the lock-screen eyes
-  companion: codec, owner-checked read, atomic write (GitHub #840)`), the GUI page for the row.
+  companion: codec, owner-checked read, atomic write (GitHub #840)`), `Docs/GUI_APPLICATION.md`
+  for the row.
 - No NixOS option: `nix/package.nix` installs the QML directory; the owner's home-manager config
-  copies or references `${pkgs.soos}/share/soos/quickshell/SoosLockEyes` (documented in §15).
+  interpolates the store path into the two constant `file:` URLs (documented in §14).
 
 ## 12. ADR (draft for `AI/DECISIONS.md`)
 
@@ -674,24 +777,44 @@ spec `AI/architect_spec_lock_eyes.md`)**: (1) A playful companion on the lock sc
 default**; the per-user file `$XDG_CONFIG_HOME/soos/lock-eyes.toml` (`enabled`, `density` ∈
 {124, 160, 200}) is the only way to turn it on; any error reads as off. It is toggled at run time
 by the `soos-gui` switch or by removing the file, within 500 ms, without restarting the locker;
-`SOOS_LOCK_EYES=0` in the locker environment is a hard kill. No NixOS option (a store file
-cannot be toggled at run time); no phone toggle for now. (2) quickshell first: a QML module
-`SoosLockEyes` in `packaging/quickshell/` drives one shared, dependency-free ES2017 core
+owner ruling of 2026-12-14: the switch and the file are the only toggles (no phone toggle, no
+NixOS option); `SOOS_LOCK_EYES=0` only gates the locker's `Loader`s. The eyes show on the main
+monitor only (owner ruling of 2026-12-14); the sunglasses easter egg is dropped (owner ruling of
+2026-12-14). (2) quickshell first: QML files in `packaging/quickshell/SoosLockEyes/`, loaded only through
+`Loader`s with constant `file:` URLs (a static import of a broken module takes the whole locker
+down), drive one shared, dependency-free core (ES2016 plus features verified on Qt 6.11)
 (`core/*.mjs`, seeded randomness, injected time, no I/O) that QML imports and Node tests in CI
 (`node --test`, no npm). GNOME may reuse the core later; the swaylock-plugin widget only through
 a Rust port checked against golden frames; hyprlock is not supported (no sub-second animation).
 (3) State feed: `soos-lockstatus --watch --remote-view --alarm --eyes`, the existing single
-reader, gains an `eyes` key (0 or the density); no new lock-screen state. There is still no
+reader, gains an `eyes` key (0 or the density) through an additive function, and polls no daemon while
+the setting is off; no new lock-screen state. There is still no
 "recognized" state: the happy reaction follows the locker's own unlock, the frown its own failed
 password, through content-free function calls; the component never sees key values or text.
 (4) Fail-safe: never blocks, delays, focuses or covers the authentication UI; the giant mode and
 the companion draw below the locker's auth content; any failure removes the eyes for the rest of
 the lock. Silent always; reduced motion removes the fall and the giant; no element flashes
-faster than 3 Hz. (5) New crate `soos-lock-eyes` (setting only); matrix prefix `LEY`.
+per WCAG 2.3.1. (5) New crate `soos-lock-eyes` (setting only); matrix prefix `LEY`.
 
 ## 13. Owner questions
 
-None blocking. Decisions taken that the owner may overrule without reworking PR A: eyes on one
-surface (the field's), no phone toggle, Konami replaced by a long press, `not_recognized` gets a
-milder reaction than a wrong password, the intent prompt makes the eyes demonstrate the double
-blink.
+None. Remaining defaults the owner may still overrule without reworking PR A:
+`not_recognized` gets a milder reaction than a wrong password; the intent prompt makes the eyes
+demonstrate the double blink.
+
+## 14. Revision 2 (2026-12-14): plan-evaluator findings and owner rulings
+
+| Finding | Resolution |
+|---|---|
+| 1 MAJOR static import can take the locker down | §5.2 `Loader` plugging with constant `file:` URLs gated on `SOOS_LOCK_EYES` and `eyes > 0`; no `qmldir` import; §3.5 row; §8 ban narrowed; LEY0, E-LEY0, `test_ley15_plugging_snippet_uses_loaders` |
+| 2 MAJOR dialect | F4 verified facts; §5.1 "ES2016 plus verified features", bans `async`/`await`/`for await`/object rest-spread; `scripts/lock_eyes_qml_check.sh` offscreen probe + E-LEY0 per PR |
+| 3 MAJOR node invocation and runtime | §9.4 shell glob + non-empty guard, Node ≥ 20 floor; §9.2 budget ≤ 90 s, cheaper T-EYES/T-BOUNDS/T-FLASH |
+| 4 MAJOR immutable lockstatus tests | §4.1 additive `watch_with_eyes`; `WatchOptions`/`watch_with_options` untouched; no migration |
+| 5 MAJOR T-SCAN | same frame with fx on vs off (§9.2) |
+| 6 MINOR tick without `--alarm` | §4.1 own 500 ms deadline; `test_ley4_eyes_tick_without_alarm_flag` |
+| 7 MINOR 123 bytes | §4.1 |
+| 8 MINOR watcher and writer | §3.2 per-poll owner/mode check, wider stamp; `set_enabled` reads under the lock; `write_atomic` seam signature |
+| 9 MINOR T-FLASH vs WCAG | §5.9 WCAG metric (pairs, 10° window, 25 % area, red rule), reference timings confirmed |
+| 10 MINOR cost | §5.10 20 fps awake idle, clock timer stopped in deep sleep, E-LEY3 on QV4 as PR A merge gate; §4.1 no daemon polling while off, documented idle cost |
+| 11 MINOR paths and coverage | `./save.sh`; Docs §14; `Docs/GUI_APPLICATION.md`; arch/rpm/deb packaging; LMF5-style argv test; `AI/BACKLOG.md` entry added |
+| Owner rulings 2026-12-14 | R1 toggles = switch + file only; R2 main monitor only; R3 sunglasses dropped (§0.1, §3.3, §4.2, §5.2, §5.6, ADR) |
