@@ -41,15 +41,21 @@ the daemon is never polled: the line is the unavailable view with `"eyes":0`. `-
 `lock_eyes_switch.rs`: the file next to `remote.toml`, probed with every feature refresh (never
 per frame); `FeatureAction::SetLockEyes` writes it off the UI thread through `set_enabled` with
 the `getrandom` seam. Fixed strings only; root refused. The row sits under the intruder alarm row
-above the tab content (the features tour's `Feature` set is left alone).
+above the tab content (the features tour's `Feature` set is left alone). Without a `quickshell`
+executable on `PATH` (a metadata scan per refresh, no program run) the row keeps its switch and
+adds the note "quickshell was not found: the eyes only show on a quickshell lock screen."
 
 ## 5. The QML module and the shared core
 
 - `packaging/quickshell/SoosLockEyes/`: `LockEyesFeed.qml` (one `Process` with the fixed argv,
-  `SplitParser` into `Core.parseFeedLine`, restart back-off 1 to 30 s from `onExited`),
+  `SplitParser` into `Core.parseFeedLine`, restart back-off 1 to 30 s from `onExited`, reset by
+  any valid line; a `soos-lockstatus` that cannot start is not retried, because quickshell's
+  `Process` emits no exit then, so the eyes stay off for that lock),
   `LockEyesEyes.qml` (the controller, one `Canvas` `Cooperative`/`Image`, one passive
   `HoverHandler`, one `MouseArea` over the band, a frame `Timer` and a 1 s clock `Timer`, both
-  stopped when not running and in deep sleep; `tick` and `paintBand` in `try/catch` → `faulted`).
+  stopped when not running and in deep sleep; `tick` and `paintBand` in `try/catch` → `faulted`;
+  `Core.faulted` read after `tick` and after `reportFrameCost`, so the watchdog fault removes the
+  band and stops every frame and repaint; the per-frame typed arrays are reused per controller).
 - `core/*.mjs` (11 modules, about 1,700 lines with the QML): a port of the owner-approved
   reference (`EyeSim`, fx, outline, rasteriser) without DOM, `Path2D`, `Math.random`, `Date` or
   `performance`, in the dialect verified on Qt 6.11; no `while` loop; spring sub-steps at most 8
@@ -101,3 +107,13 @@ it and `scripts/lock_eyes_qml_check.sh` when `node` / `quickshell` exist. Docs:
 - E-LEY0 broken-module check, E-LEY1 look, E-LEY2 focus after pokes, **E-LEY3 quickshell CPU (the
   merge gate of PR A)**, E-LEY4 the switch on an open preview: owner host checks (LEY17 to LEY19).
   None plays a sound.
+
+## 10. Candid review fixes (c6ea62cf, CHANGES_REQUESTED)
+
+New tests first (`tests/lock-eyes/review_fixes.test.mjs`, `crates/gui/tests/lock_eyes_row_tests.rs`;
+no existing test edited), then: (1) `Core.faulted(ctrl)` read by `LockEyesEyes.qml` after `tick`
+and after `reportFrameCost`, calling `root.fault()`; (2) `cls`, `glow` (one set with and one
+without the effect layer) and the painter's `bucket` allocated once per controller; (3) §14.5
+and this walkthrough state that a `soos-lockstatus` that cannot start is not retried; (5)
+`Core.validFeedLine` and the back-off reset on any valid line; (6) the GUI row's quickshell note.
+Node suite 120 of 120 after the fixes.

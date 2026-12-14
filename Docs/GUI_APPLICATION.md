@@ -465,6 +465,10 @@ the file are the only toggles of the eyes.
   `enabled = false` and keeps the density. An open lock screen follows within 500 ms.
 - **Root**: refused with "Run soos-gui as your own user to change the lock-screen eyes."; nothing is
   written.
+- **Relevance**: with every refresh `quickshell_on_path` looks for an executable `quickshell` in the
+  absolute `PATH` entries (metadata only, at most 64 entries, no program run). Without one the row
+  keeps its switch (the setting applies once quickshell is installed) and adds the dimmed note
+  "quickshell was not found: the eyes only show on a quickshell lock screen."
 - **Texts**: title "Lock-screen eyes"; subtitle "Animated eyes on the quickshell lock screen. Off by
   default."; a failed write (a held lock, an insecure directory, no configuration directory) "Could
   not save the lock-screen eyes setting." Fixed English strings only, never a path or an OS error.

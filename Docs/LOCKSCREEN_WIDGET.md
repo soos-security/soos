@@ -992,10 +992,12 @@ The band is a `Canvas` (`Canvas.Cooperative`, `Canvas.Image`) on the locker's GU
 during reactions, 20 fps awake idle, 10 fps asleep, and **no timer at all** after 300 s without
 input or feed change (deep sleep) until the next input or change. With the setting off nothing is
 loaded and the feed costs one `open` + `fstat` every 500 ms. Every failure ends with no eyes and
-the lock screen exactly as without the module: a missing `soos-lockstatus` (restarted with a 1,
-2, 4, 8, 16, 30 s back-off), a bad feed line (read as off), an exception in the core or the
-painter (the band hides for the rest of this lock), or five slow frames in a row (the band drops
-to 10 fps, and five more hide it).
+the lock screen exactly as without the module: a missing `soos-lockstatus` (quickshell's
+`Process` reports no exit when the program cannot start, so it is not retried: the eyes stay off
+for this lock), a helper that exits after it started (restarted with a 1, 2, 4, 8, 16, 30 s
+back-off, reset by any valid line), a bad feed line (read as off), an exception in the core or
+the painter (the band is removed for the rest of this lock), or five slow frames in a row (the
+band drops to 10 fps, and five more remove it, with no further frame or repaint).
 
 ### 14.6 Limits
 

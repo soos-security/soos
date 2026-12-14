@@ -14,6 +14,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::ffi::OsStr;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use soos_lock_eyes::{
@@ -68,6 +70,31 @@ pub fn row_detail(state: LockEyes) -> Option<&'static str> {
         LockEyes::Off(OffReason::NotConfigured | OffReason::Disabled | OffReason::NoConfigDir)
         | LockEyes::On(_) => None,
     }
+}
+
+/// The note of the row when no `quickshell` executable is on `PATH` (the switch stays usable:
+/// the setting also applies once quickshell is installed).
+pub const NO_QUICKSHELL_NOTE: &str =
+    "quickshell was not found: the eyes only show on a quickshell lock screen.";
+
+/// Most `PATH` entries looked at (a bound on the scan).
+const MAX_PATH_ENTRIES: usize = 64;
+
+/// Whether an executable regular file `quickshell` is in an absolute entry of `path` (the
+/// value of `PATH`). Metadata reads only, no program run; at most [`MAX_PATH_ENTRIES`]
+/// entries. Called with every feature refresh, never per frame.
+#[must_use]
+pub fn quickshell_on_path(path: Option<&OsStr>) -> bool {
+    let Some(path) = path else {
+        return false;
+    };
+    std::env::split_paths(path)
+        .take(MAX_PATH_ENTRIES)
+        .filter(|dir| dir.is_absolute())
+        .any(|dir| {
+            std::fs::metadata(dir.join("quickshell"))
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
 }
 
 /// Turns the eyes on or off (keeps a valid density, else 124).

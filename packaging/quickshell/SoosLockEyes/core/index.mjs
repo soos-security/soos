@@ -16,7 +16,7 @@ export { createRng } from "./rng.mjs";
 export { clamp, ease, lerp, approach, wrapAngle, segDist } from "./math.mjs";
 export { moduleShape, insideModule, dotGrid } from "./geometry.mjs";
 export { classifyDot } from "./eyes.mjs";
-export { parseFeedLine } from "./feed.mjs";
+export { parseFeedLine, validFeedLine } from "./feed.mjs";
 export { paintBand } from "./painter.mjs";
 
 function positive(v, fallback) {
@@ -41,7 +41,16 @@ export function createController(opts) {
     grid,
     rng,
   });
-  return { sim };
+  // The per-frame arrays, allocated once per controller (the grid is fixed for its life) and
+  // reused by every frame (auditor constraint 28): one set with the effect layer, one without
+  // (the scan contract compares both), and the painter's bucket array.
+  const n = grid.count;
+  const buffers = {
+    on: { cls: new Uint8Array(n), glow: new Float32Array(n) },
+    off: { cls: new Uint8Array(n), glow: new Float32Array(n) },
+    bucket: new Uint8Array(n),
+  };
+  return { sim, buffers };
 }
 
 /// Advances the simulation to `nowMs`; a non-finite or non-number time changes nothing.
@@ -74,16 +83,19 @@ export function frame(ctrl, nowMs, opts) {
   const g = sim.grid;
   const n = g.count;
   const eyes = eyeShapes(sim);
-  const cls = new Uint8Array(n);
-  const glow = new Float32Array(n);
+  const set = fxOn ? ctrl.buffers.on : ctrl.buffers.off;
+  const cls = set.cls;
+  const glow = set.glow;
   const src = sim.fx.glow;
   for (let i = 0; i < n; i++) {
     const c = classifyDot(g.xs[i], g.ys[i], eyes);
     cls[i] = c;
+    let v = 0;
     if (fxOn && c === CLASS.OFF) {
-      const v = src[i];
-      glow[i] = v > 0 ? (v < 1 ? v : 1) : 0;
+      v = src[i];
+      v = v > 0 ? (v < 1 ? v : 1) : 0;
     }
+    glow[i] = v;
   }
   const zs = [];
   for (let k = 0; k < sim.zz.length && k < 6; k++) zs.push((sim.simT - sim.zz[k]) / T.zLife);
@@ -99,6 +111,7 @@ export function frame(ctrl, nowMs, opts) {
     ys: g.ys,
     cls,
     glow,
+    bucket: ctrl.buffers.bucket,
     eyes,
     mood: sim.mood,
     alarm: sim.mood === "alarm",
@@ -155,4 +168,10 @@ export function clockTimerActive(ctrl, nowMs) {
 
 export function reportFrameCost(ctrl, costMs) {
   reportCost(ctrl.sim, costMs);
+}
+
+/// Whether the watchdog faulted this controller (5 slow frames at 10 fps after the first 5):
+/// the QML then removes the band for the rest of the lock.
+export function faulted(ctrl) {
+  return ctrl !== null && typeof ctrl === "object" && !!ctrl.sim && ctrl.sim.faulted === true;
 }

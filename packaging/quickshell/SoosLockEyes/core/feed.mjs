@@ -36,23 +36,35 @@ export function validEyes(value) {
   return value === 0 || (typeof value === "number" && DENSITIES.indexOf(value) >= 0);
 }
 
+/// Whether `text` is a valid feed line (whatever its `eyes` value): the feed resets its
+/// restart back-off on any valid line.
+export function validFeedLine(text) {
+  return parseChecked(text) !== null;
+}
+
 export function parseFeedLine(text) {
-  if (typeof text !== "string") return off();
-  if (utf8Length(text, MAX_FEED_LINE) > MAX_FEED_LINE) return off();
+  const parsed = parseChecked(text);
+  return parsed === null ? off() : parsed;
+}
+
+/// The four typed fields of a valid line, else null.
+function parseChecked(text) {
+  if (typeof text !== "string") return null;
+  if (utf8Length(text, MAX_FEED_LINE) > MAX_FEED_LINE) return null;
   let v;
   try {
     v = JSON.parse(text);
   } catch (e) {
-    return off();
+    return null;
   }
-  if (v === null || typeof v !== "object" || Array.isArray(v)) return off();
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
   for (const key of ["state", "available", "sequence", "remote_view", "alarm", "eyes"]) {
-    if (!own(v, key)) return off();
+    if (!own(v, key)) return null;
   }
-  if (typeof v.state !== "string") return off();
-  if (typeof v.available !== "boolean") return off();
-  if (typeof v.sequence !== "number" || !Number.isInteger(v.sequence) || v.sequence < 0) return off();
-  if (typeof v.remote_view !== "boolean" || typeof v.alarm !== "boolean") return off();
-  if (!validEyes(v.eyes)) return off();
+  if (typeof v.state !== "string") return null;
+  if (typeof v.available !== "boolean") return null;
+  if (typeof v.sequence !== "number" || !Number.isInteger(v.sequence) || v.sequence < 0) return null;
+  if (typeof v.remote_view !== "boolean" || typeof v.alarm !== "boolean") return null;
+  if (!validEyes(v.eyes)) return null;
   return { state: feedState(v.state), remoteView: v.remote_view, alarm: v.alarm, eyes: v.eyes };
 }

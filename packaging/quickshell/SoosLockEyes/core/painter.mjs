@@ -82,7 +82,9 @@ export function paintBand(ctx, fr) {
   ctx.stroke();
 
   // Bucket of each dot: 0 dim (off, halo-dim, dark eye parts), 1-5 glow levels, lit, heart.
-  const bucket = new Uint8Array(n);
+  // The controller's reused array (auditor constraint 28); a foreign frame gets its own.
+  const bucket =
+    fr.bucket instanceof Uint8Array && fr.bucket.length >= n ? fr.bucket : new Uint8Array(n);
   for (let i = 0; i < n; i++) {
     const c = fr.cls[i];
     if (c === CLASS.ON) bucket[i] = BUCKET_LIT;

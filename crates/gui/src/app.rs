@@ -158,6 +158,9 @@ pub struct SoosApp {
     lock_eyes: Option<soos_lock_eyes::LockEyes>,
     /// The fixed message of the last failed lock-screen eyes switch write.
     lock_eyes_error: Option<String>,
+    /// A `quickshell` executable is on `PATH` (probed with every feature refresh): without one
+    /// the eyes cannot show and the row says so.
+    lock_eyes_applies: bool,
 
     /// Source of the reduced-motion preference (GitHub #438, `Docs/UI_MOTION.md` §8).
     motion: MotionControl,
@@ -326,6 +329,7 @@ impl SoosApp {
             intruder_error: None,
             lock_eyes: None,
             lock_eyes_error: None,
+            lock_eyes_applies: true,
             motion: MotionControl::fixed(MotionPrefs::REDUCED),
             reveal: RevealDriver::new(),
             reveal_blocks: Vec::new(),
@@ -608,6 +612,8 @@ impl SoosApp {
                         .and_then(|toml| probe_intruder_threshold(toml, paths.uid));
                     // Bounded, owner-checked read of `lock-eyes.toml`; never a write.
                     self.lock_eyes = Some(probe_lock_eyes(paths));
+                    self.lock_eyes_applies =
+                        lock_eyes_switch::quickshell_on_path(std::env::var_os("PATH").as_deref());
                 }
                 FeatureOutcome::Applied { action, result } => {
                     if matches!(action, FeatureAction::SetIntruderAlarm(_)) {
@@ -1245,6 +1251,10 @@ impl SoosApp {
                 });
                 if let Some(detail) = row_detail(state) {
                     ui.label(detail);
+                }
+                if !self.lock_eyes_applies {
+                    // The switch stays usable: the setting applies once quickshell is installed.
+                    ui.weak(lock_eyes_switch::NO_QUICKSHELL_NOTE);
                 }
                 if let Some(error) = self.lock_eyes_error.as_deref() {
                     ui.colored_label(theme::DANGER_TEXT, error);

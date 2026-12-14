@@ -34,8 +34,10 @@ Scope {
 
     function accept(line) {
         let parsed;
+        let valid = false;
         try {
             parsed = Core.parseFeedLine(line);
+            valid = Core.validFeedLine(line);
         } catch (e) {
             root.off();
             return;
@@ -44,7 +46,8 @@ Scope {
         root.remoteView = parsed.remoteView;
         root.alarm = parsed.alarm;
         root.eyes = parsed.eyes;
-        if (parsed.eyes > 0)
+        // Any valid line (the setting off included) proves the helper works: reset the back-off.
+        if (valid)
             root.backoffMs = 1000;
     }
 

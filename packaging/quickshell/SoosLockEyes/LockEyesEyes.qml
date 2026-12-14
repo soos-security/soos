@@ -121,6 +121,11 @@ Item {
         try {
             root.elapsedMs += advanceMs;
             Core.tick(root.ctrl, root.elapsedMs, root.input());
+            // The core's watchdog may have faulted it: remove the band, no further frame.
+            if (Core.faulted(root.ctrl)) {
+                root.fault();
+                return;
+            }
             root.lastFrame = Core.frame(root.ctrl, root.elapsedMs);
             root.frameMs = Core.frameInterval(root.ctrl, root.elapsedMs);
             root.clockOn = Core.clockTimerActive(root.ctrl, root.elapsedMs);
@@ -193,6 +198,11 @@ Item {
                 const ctx = band.getContext("2d");
                 Core.paintBand(ctx, root.lastFrame);
                 Core.reportFrameCost(root.ctrl, root.stepCost + (Date.now() - start));
+                // Five slow frames at 10 fps after the first five: the band goes for this lock.
+                if (Core.faulted(root.ctrl)) {
+                    root.fault();
+                    return;
+                }
                 root.paints = Math.min(root.paints + 1, 1000000);
             } catch (e) {
                 root.fault();
