@@ -412,3 +412,170 @@ fn test_ita34_probe_intruder_never_reads_a_runtime_dir() {
         "the file next to remote.toml is live at time 0"
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// GitHub #839 — the effective threshold and its origin (architect spec
+// `AI/architect_spec_intruder_threshold_phone.md` §6; test contract §10 tests 41 to 43;
+// matrix ITA70)
+// ---------------------------------------------------------------------------------------
+
+use soos_gui::intruder_switch::{
+    probe_intruder_threshold, threshold_line, ThresholdInfo, ThresholdOrigin,
+};
+
+/// The phone-set threshold file of the spec (literal on purpose).
+const THRESHOLD_FILE: &str = "remote-intruder-threshold.json";
+
+/// Writes the threshold file next to `remote.toml` as `soos-remote` would (0600).
+fn write_threshold_file(dir: &Path, threshold: u64) {
+    write_state(
+        &dir.join(THRESHOLD_FILE),
+        &format!(
+            r#"{{"v":1,"threshold":{threshold},"changed_unix_ms":1765700000000,"by":"phone"}}"#
+        ),
+    );
+}
+
+/// ITA70 (test 41): no key and no file → 3 `Default`; key 5 → 5 `RemoteToml`; file 4 and key
+/// 5 → 4 `Phone` with config 5; a corrupt file → 5 `RemoteToml`, `file_unreadable`; a missing
+/// `remote.toml` → `None`.
+#[test]
+fn test_ita70_probe_threshold_origin() {
+    let (_d, toml) = config_dir("intruder_alarm = true\n");
+    assert_eq!(
+        probe_intruder_threshold(&toml, uid()),
+        Some(ThresholdInfo {
+            effective: 3,
+            origin: ThresholdOrigin::Default,
+            config: 3,
+            file_unreadable: false,
+        })
+    );
+    let (_d, toml) = config_dir("intruder_alarm = true\nintruder_alarm_threshold = 11\n");
+    assert_eq!(
+        probe_intruder_threshold(&toml, uid()).map(|i| (i.effective, i.origin)),
+        Some((3, ThresholdOrigin::Default)),
+        "an invalid key is the default"
+    );
+
+    let (d, toml) = config_dir("intruder_alarm = true\nintruder_alarm_threshold = 5\n");
+    assert_eq!(
+        probe_intruder_threshold(&toml, uid()),
+        Some(ThresholdInfo {
+            effective: 5,
+            origin: ThresholdOrigin::RemoteToml,
+            config: 5,
+            file_unreadable: false,
+        })
+    );
+    write_threshold_file(d.path(), 4);
+    assert_eq!(
+        probe_intruder_threshold(&toml, uid()),
+        Some(ThresholdInfo {
+            effective: 4,
+            origin: ThresholdOrigin::Phone,
+            config: 5,
+            file_unreadable: false,
+        })
+    );
+    write_state(&d.path().join(THRESHOLD_FILE), "{not json");
+    assert_eq!(
+        probe_intruder_threshold(&toml, uid()),
+        Some(ThresholdInfo {
+            effective: 5,
+            origin: ThresholdOrigin::RemoteToml,
+            config: 5,
+            file_unreadable: true,
+        })
+    );
+    write_threshold_file(d.path(), 11);
+    assert_eq!(
+        probe_intruder_threshold(&toml, uid()),
+        Some(ThresholdInfo {
+            effective: 5,
+            origin: ThresholdOrigin::RemoteToml,
+            config: 5,
+            file_unreadable: true,
+        }),
+        "an out-of-range file is unreadable, never clamped"
+    );
+
+    let (d, toml) = config_dir("intruder_alarm = true\n");
+    write_threshold_file(d.path(), 7);
+    assert_eq!(
+        probe_intruder_threshold(&toml, uid()),
+        Some(ThresholdInfo {
+            effective: 7,
+            origin: ThresholdOrigin::Phone,
+            config: 3,
+            file_unreadable: false,
+        }),
+        "a phone value without the key"
+    );
+    let missing = d.path().join("absent.toml");
+    assert_eq!(probe_intruder_threshold(&missing, uid()), None);
+}
+
+/// ITA70 (test 42): the snapshot's threshold is the effective one: a valid file 4 with key 5
+/// gives `threshold == 4` and the disarmed subtitle `subtitle_off(4)`; without the file every
+/// result is the `remote.toml` one.
+#[test]
+fn test_ita70_snapshot_threshold_is_effective() {
+    let (d, toml) = config_dir("intruder_alarm = true\nintruder_alarm_threshold = 5\n");
+    assert_eq!(probe_intruder(&toml, uid()).unwrap().threshold, 5);
+    write_threshold_file(d.path(), 4);
+    let snap = probe_intruder(&toml, uid()).unwrap();
+    assert_eq!(snap.threshold, 4, "the phone value wins");
+    assert_eq!(snap.armed, Some(false), "the threshold file never arms");
+    assert_eq!(row_subtitle(&snap, false, false), subtitle_off(4));
+    assert_eq!(
+        probe_intruder_in(&toml, uid(), None, 0).unwrap().threshold,
+        4,
+        "probe_intruder_in agrees"
+    );
+    write_state(&d.path().join(THRESHOLD_FILE), "{not json");
+    assert_eq!(
+        probe_intruder(&toml, uid()).unwrap().threshold,
+        5,
+        "a corrupt file falls back to remote.toml"
+    );
+}
+
+/// ITA70 (test 43): the four texts of §6, with the singular for 1.
+#[test]
+fn test_ita70_threshold_line_texts() {
+    let info = |effective, origin, config, file_unreadable| ThresholdInfo {
+        effective,
+        origin,
+        config,
+        file_unreadable,
+    };
+    assert_eq!(
+        threshold_line(&info(4, ThresholdOrigin::Phone, 5, false)),
+        "Threshold: 4 wrong passwords, set from the phone (remote.toml: 5)."
+    );
+    assert_eq!(
+        threshold_line(&info(1, ThresholdOrigin::Phone, 3, false)),
+        "Threshold: 1 wrong password, set from the phone (remote.toml: 3)."
+    );
+    assert_eq!(
+        threshold_line(&info(5, ThresholdOrigin::RemoteToml, 5, false)),
+        "Threshold: 5 wrong passwords, from remote.toml."
+    );
+    assert_eq!(
+        threshold_line(&info(1, ThresholdOrigin::RemoteToml, 1, false)),
+        "Threshold: 1 wrong password, from remote.toml."
+    );
+    assert_eq!(
+        threshold_line(&info(3, ThresholdOrigin::Default, 3, false)),
+        "Threshold: 3 wrong passwords (default)."
+    );
+    assert_eq!(
+        threshold_line(&info(5, ThresholdOrigin::RemoteToml, 5, true)),
+        "The threshold saved from the phone could not be read; remote.toml applies (5)."
+    );
+    assert_eq!(
+        threshold_line(&info(3, ThresholdOrigin::Default, 3, true)),
+        "The threshold saved from the phone could not be read; remote.toml applies (3)."
+    );
+}

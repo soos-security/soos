@@ -83,6 +83,11 @@ pub enum Route {
     IntruderDisarmOptions,
     /// `POST /api/intruder-alarm/disarm` (body: the passkey assertion).
     IntruderDisarm,
+    /// `POST /api/auth/intruder-alarm/threshold/options` (GitHub #839).
+    IntruderThresholdOptions,
+    /// `POST /api/intruder-alarm/threshold` (GitHub #839; body: the threshold and the passkey
+    /// assertion).
+    IntruderThreshold,
     /// `POST /api/auth/lost-mode/options` (GitHub #570).
     LostModeOptions,
     /// `POST /api/lost-mode` (body: the passkey assertion): arms lost mode, never clears it.
@@ -164,6 +169,10 @@ pub const INTRUDER_ARM_PATH: &str = "/api/intruder-alarm/arm";
 pub const INTRUDER_DISARM_OPTIONS_PATH: &str = "/api/auth/intruder-alarm/disarm/options";
 /// Path of `POST /api/intruder-alarm/disarm`.
 pub const INTRUDER_DISARM_PATH: &str = "/api/intruder-alarm/disarm";
+/// Path of `POST /api/auth/intruder-alarm/threshold/options` (GitHub #839).
+pub const INTRUDER_THRESHOLD_OPTIONS_PATH: &str = "/api/auth/intruder-alarm/threshold/options";
+/// Path of `POST /api/intruder-alarm/threshold` (GitHub #839).
+pub const INTRUDER_THRESHOLD_PATH: &str = "/api/intruder-alarm/threshold";
 /// Prefix of `GET /api/camera/stream/<token>`.
 pub const CAMERA_STREAM_PREFIX: &str = "/api/camera/stream/";
 

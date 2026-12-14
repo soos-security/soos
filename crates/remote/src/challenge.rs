@@ -48,6 +48,9 @@ pub enum ChallengePurpose {
     LostMode,
     /// Disarming of the intruder alarm (GitHub #743); its own pools, never an unlock.
     IntruderDisarm,
+    /// Change of the intruder alarm threshold (GitHub #839); its own pools, never an unlock or
+    /// a disarm (Phase 2 stub: no pool yet).
+    IntruderThreshold,
     /// One position of the PC (GitHub #679); its own pools, never an unlock.
     Locate,
 }

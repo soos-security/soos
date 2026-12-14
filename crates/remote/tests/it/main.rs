@@ -50,6 +50,8 @@ mod intruder_light_tests;
 mod intruder_phone_tests;
 mod intruder_push_tests;
 mod intruder_status_tests;
+mod intruder_threshold_engine_tests;
+mod intruder_threshold_tests;
 mod journal_process_tests;
 mod journal_resolver_tests;
 mod journal_scope_tests;

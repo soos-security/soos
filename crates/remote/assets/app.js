@@ -2759,6 +2759,11 @@ function disarmIntruder() {
     });
 }
 
+// Phase 2 stub (GitHub #839): the passkey ceremony of the threshold control (spec §5).
+function saveIntruderThreshold() {
+  return undefined;
+}
+
 // Stopping a ringing alarm needs no passkey and goes through the ring stop; it stays armed.
 function stopIntruderRing() {
   intruderStopButton.disabled = true;

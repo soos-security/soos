@@ -113,6 +113,43 @@ pub fn probe_intruder_in(
     })
 }
 
+/// Where the threshold the GUI shows comes from (GitHub #839, spec §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThresholdOrigin {
+    /// `intruder_alarm_threshold` absent or invalid and no valid threshold file: 3.
+    Default,
+    /// `intruder_alarm_threshold` of `remote.toml`.
+    RemoteToml,
+    /// The threshold file saved from the phone.
+    Phone,
+}
+
+/// The threshold line of the intruder row (GitHub #839, spec §6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThresholdInfo {
+    /// The threshold the alarm uses.
+    pub effective: u8,
+    /// Where it comes from.
+    pub origin: ThresholdOrigin,
+    /// The `remote.toml` value (3 when absent or invalid).
+    pub config: u8,
+    /// The threshold file exists but could not be used.
+    pub file_unreadable: bool,
+}
+
+/// The threshold and its origin; `None` when `remote.toml` is missing or invalid (same as
+/// [`probe_intruder`]). Phase 2 stub: always `None` until Phase 4.
+#[must_use]
+pub fn probe_intruder_threshold(_remote_toml: &Path, _uid: u32) -> Option<ThresholdInfo> {
+    None
+}
+
+/// The text of the threshold line. Phase 2 stub: empty until Phase 4.
+#[must_use]
+pub fn threshold_line(_info: &ThresholdInfo) -> String {
+    String::new()
+}
+
 /// Whether `dir/ALARM_SIGNAL_FILE_NAME` is a live signal: a bounded read that never follows a
 /// symbolic link, of a regular file owned by `uid` and not group- or other-writable (checked
 /// on the opened descriptor), then the v2 reader rule. Any error or refusal gives `false`.

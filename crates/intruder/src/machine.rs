@@ -360,6 +360,19 @@ impl IntruderMachine {
         }
     }
 
+    /// The threshold in use (Phase 2 stub: wrong value until Phase 4).
+    #[must_use]
+    pub fn threshold(&self) -> Threshold {
+        Threshold::default_threshold()
+    }
+
+    /// D-4 (GitHub #839): stores `threshold`; while Watching, a count at or above it becomes
+    /// `threshold - 1`. Never returns an action and never fires; returns whether the value
+    /// changed (Phase 2 stub: does nothing until Phase 4).
+    pub fn set_threshold(&mut self, _threshold: Threshold) -> bool {
+        false
+    }
+
     /// Whether the alarm is armed.
     #[must_use]
     pub fn armed(&self) -> bool {

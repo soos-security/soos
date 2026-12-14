@@ -690,6 +690,10 @@ pub const ACTION_INTRUDER_ARM: &str = "intruder-arm";
 pub const ACTION_INTRUDER_DISARM_OPTIONS: &str = "intruder-disarm-options";
 /// `X-Soos-Action` of `POST /api/intruder-alarm/disarm`.
 pub const ACTION_INTRUDER_DISARM: &str = "intruder-disarm";
+/// `X-Soos-Action` of `POST /api/auth/intruder-alarm/threshold/options` (GitHub #839).
+pub const ACTION_INTRUDER_THRESHOLD_OPTIONS: &str = "intruder-threshold-options";
+/// `X-Soos-Action` of `POST /api/intruder-alarm/threshold` (GitHub #839).
+pub const ACTION_INTRUDER_THRESHOLD: &str = "intruder-threshold";
 /// Pending Funnel intruder-disarm challenges across all web sessions (own pool).
 pub const MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
 

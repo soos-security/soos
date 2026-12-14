@@ -2133,6 +2133,10 @@ async fn handle_connection<S: SessionSource>(
         Route::IntruderDisarm => {
             intruder_handlers::intruder_disarm(&shared, &ctx, &mut stream).await
         }
+        // Phase 2 stub (GitHub #839): the threshold routes are not routed yet.
+        Route::IntruderThresholdOptions | Route::IntruderThreshold => {
+            Some(Response::json(404, "not_found"))
+        }
         Route::RingOptions => Some(ring_handlers::ring_options(&shared, &ctx).await),
         Route::RingStart => ring_handlers::ring_start(&shared, &ctx, &mut stream).await,
         Route::RingStop => Some(ring_handlers::ring_stop(&shared, &ctx).await),
