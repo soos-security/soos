@@ -826,3 +826,9 @@ demonstrate the double blink.
 | Owner-authorized migration (2026-12-14): `soos-lock-eyes` added to `lockscreen_adapters_contract::test_lka12_dependency_allow_lists` (the `soos-lockstatus` `[dependencies]` set) and to the dependents skip list of `crate_split_contract::test_spl13_companion_state_api_is_closed` (`crates/lock-eyes/Cargo.toml`); `crates/lock-eyes` registered in `test_business_crates_forbid_unsafe_code` (AGENTS.md rule, §9.3). Nothing else in those tests changed | §2 and §3.2 dependencies; auditor constraints list (`AI/auditor_constraints_lock_eyes_a.md`) |
 | The `soos-gui` row is drawn under the intruder alarm row above the tab content (the place of the existing per-user switch), not inside the features tour | §3.4 asks for one row; the tour's `Feature` set is a closed contract of other tests |
 | E-LEY3 failed on the owner's host (eyes off about 5.5 %, on 35 % to 84 % of one core, asleep included). Offscreen measurement (scale 2, three runs, eyes off 0.0 %): before 100.7 % awake and 66.9 % asleep; after 4.9 % awake and 1.1 % asleep. Cause: a whole-band repaint per step (software rasterisation of every antialiased dot). Fix: incremental painting (`Core.planPaint`, `Core.paintPartial`: no paint for an unchanged frame, pixel-aligned strips around the changed dots, "z" hops every 500 ms, calm moods coalesce changes of at most 8 dots for 500 ms and paint at most every 100 ms) and a bounded dot classification in `frame()`; simulation frame intervals (§5.10, T-PACE) unchanged | §5.10 cost bound; walkthrough 423 §11; host re-measurement owed before the merge |
+
+### Revision log — successor spec (2026-12-14)
+
+| Change | Why |
+|---|---|
+| §6 (PR B outline) and §7 (PR C outline) are **superseded** by `AI/architect_spec_lock_eyes_mascot.md` (PRs B1, B2, B3, C; matrix LEY20–LEY56). Nothing else of this spec changes | owner rulings of 2026-12-14 on the padlock mascot and giant mode (incl. giant covering the field, with safeguards) |
