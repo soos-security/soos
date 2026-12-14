@@ -1,211 +1,128 @@
 # Plan Evaluation Report
 
-- **Date**: 2026-12-14
-- **Issue**: Lock-screen mascot: padlock companion and giant mode (GitHub #840, Linear SOOS-63; `AI/BACKLOG.md` section "Lock-Screen Eyes Companion (GitHub #840)", items #840.B and #840.C)
+- **Date**: 2026-12-14 (this re-evaluates revision 3, commit `f35b043e`; revision 2 at `b370d3be` was REVISION_REQUIRED with 1 BLOCKING, 3 MAJOR and 16 MINOR findings, report `6448db3f`)
+- **Issue**: Lock-screen mascot: padlock companion and giant mode (GitHub #840, Linear SOOS-63; `AI/BACKLOG.md` section "Lock-Screen Eyes Companion (GitHub #840)")
 - **Branch**: `feat/lock-eyes-mascot` (based on `feat/lock-eyes-companion`, PR #842, not merged)
-- **Base commit**: `6d691b4e` (`origin/main`); evaluated head `b370d3be`
-- **Plan**: `AI/architect_spec_lock_eyes_mascot.md` revision 2 (PRs B1, B2, B3, C and the owner's `mono-lock` integration of §16), owner rulings M1–M10 and O1–O5, earlier rulings R1–R3 of `AI/architect_spec_lock_eyes.md`
-- **Checked against**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md` (ADR 2026-12-14 "Opt-In Lock-Screen Eyes Companion"), `AI/BACKLOG.md`, `AI/VERIFICATION_MATRIX.md` (LEY0–LEY19), the PR A code (`packaging/quickshell/SoosLockEyes/{LockEyesEyes,LockEyesFeed}.qml`, `core/*.mjs`), `tests/lock-eyes/*.mjs`, `tests/invariants/src/lock_eyes_contract.rs`, `scripts/lock_eyes_qml_check.sh`, `AI/auditor_constraints_lock_eyes_a.md`, and the owner's `mono-lock` section of `/etc/nixos/home.nix` (read only, not edited)
+- **Base commit**: `6d691b4e` (`origin/main`); evaluated head `f35b043e`
+- **Plan**: `AI/architect_spec_lock_eyes_mascot.md` revision 3
+  - New PR cut: B0, B1a, B1b, B2, B3, C.
+  - New parts: the §3.3a pointer queue, the §3.6 hook guards, and the staged `mono-lock` procedure of §16.
+- **Checked against**:
+  - `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/BACKLOG.md`, `AI/VERIFICATION_MATRIX.md`;
+  - the PR A code and tests on this branch;
+  - `AI/auditor_constraints_lock_eyes_a.md`;
+  - the owner's `/etc/nixos/home.nix`, read only and not edited.
 
-The previous report (PR A plan) is in git history.
+## 1. Coverage Matrix: revision 2 findings
 
-## 1. Coverage Matrix
+Each finding was verified in the spec body, not only in the §15 table.
 
-| Ruling / acceptance line | Spec element | Status |
-|---|---|---|
-| M1 polymorphic mascot (notch, padlock, wall) | §2.2 stage modes, §4, §7 | Covered |
-| M2 Classic padlock, plain shackle, no mouth | §4.1, §4.2; T-PAD (LEY21) | Covered |
-| M3 unlock gesture (lift, half turn on the left leg, flat) | §4.2; T-SHACKLE (LEY22) | Covered |
-| M4 fall and climb home | §4.3, §4.7; T-FALL, T-LAND, T-HOME (LEY20, 22, 26) | Covered |
-| M5 morphs on shape parameters only | §4.1; T-SHAPE static (LEY21) | Covered |
-| M6 arm rule, legs behind, no spider | §4.5; T-ARMS (LEY24) | Covered |
-| M7 library, pointer games, rests most of the time | §5, §6; T-LIB … T-SWIPE (LEY34–LEY44) | Covered; the "rest class" of T-REST is not defined (finding 13) |
-| M8 giant: pull entry, push or double-click exit, notch only, pinned, no auto-entry | §7.1–§7.4; T-GIANT-ENTRY, T-GIANT-EXIT, T-WALL (LEY46, 48, 50) | Covered; the double-tap delivery is at risk (finding 2) |
-| M9 pokes on the notch never swallowed | §3.3; T-GESTURE (LEY29), T-PULL-POKE (LEY47) | **Partial**: taps inside one frame interval are dropped by design (finding 2) |
-| M10 (a) typing reaches the field | §0.2 (a), §3.1–§3.2 | Covered in the module; **broken by a throwing hook** in the locker (finding 1) |
-| M10 (b) any key shrinks the giant | §0.2 (b), I1 (2), T-GIANT-EXIT | Covered in the core; the "step at once" claim has no failing test (finding 5) |
-| M10 (c) unlock never delayed | §0.2 (c), I1 (4) | **Not guaranteed**: the hook is the first line of `succeed()`, unguarded (finding 1) |
-| M10 (d) fault or feed loss removes the wall | §0.2 (d), §9.3, T-GIANT-FAULT | Partial: the QML pointer path and the watchdog routing are not pinned (findings 4, 7) |
-| M10 (e) never automatic | §7.1, static one call site, T-GIANT-ENTRY | Covered; the probe-only `debugGiant()` needs a defined path (finding 12) |
-| M10 (f) auth UI shown, or giant shrinks first | §0.2 (f), §7.4 | Covered (shrink first; alarm exception O3) |
-| O1 giant off in reduced motion | §7.1 gate, §8 | Covered |
-| O2 companion keep-out | §3.4; T-KEEPOUT (LEY28) | Covered; I2 leaves interactive locker UI out (finding 15) |
-| O3 alarm does not shrink | §7.3, §7.4, T-GIANT-EXIT | Covered; composite with the §12 strobe not checked (finding 16) |
-| O4 one Canvas, second only after E-LEY6 | §2.3, §10 | Covered |
-| O5 agents edit the mono-lock section only | §16, LEY57 | **Sequencing contradiction and no load-safety net** (finding 3) |
-| PR A tests unchanged | §10 | Holds by inspection (§2 below); traps listed in finding 10 |
-
-## 2. Facts Verified Against Code
-
-| Fact cited by the plan | Code location | Actual value | Match |
+| # | Finding (rev. 2) | Where resolved in the body | Status |
 |---|---|---|---|
-| Exactly two module QML files | `lock_eyes_contract.rs` `module_qml()` | `[EYES_QML, FEED_QML]` asserted | Yes |
-| One `MouseArea` (`Qt.LeftButton`, `preventStealing: false`, `hoverEnabled: false`), one `HoverHandler` (`Qt.NoButton`), one `Canvas` (Cooperative, Image, `paintBand` + `catch`) | `test_ley15_qml_input_items_are_bounded` | as cited; no test requires `onClicked` | Yes |
-| §14 snippet: exactly two `Loader`s, feed `Binding` | `test_ley15_plugging_snippet_uses_loaders` | counts `Loader {` over **all** ```qml fences of §14 (including future §14.7–§14.10) | Yes, with a trap (finding 10) |
-| T-STATIC accepts extra modules | `static.test.mjs` | `files.length >= REQUIRED.length`; imports must match `^\.\/[a-z][a-z0-9_-]*\.mjs$` | Yes |
-| T-POKE: 5th poke → `squeeze` + `fallRequested` | `poke.test.mjs`, `moods.mjs:58` | set only when not reduced, never cleared | Yes (T-POKE drives the band controller only; the stage never runs in it) |
-| `review_fixes`: `step()` reads `Core.faulted` after `Core.tick`, before `Core.frame`; `onPaint` reads it after `reportFrameCost` | `review_fixes.test.mjs` | the `onPaint` slice ends at the next `MouseArea` token | Yes |
-| Probe passes on `paints > 0 && !faulted` | `scripts/lock_eyes_qml_check.sh` | as cited | Yes |
-| Packaging picks up new core modules | `install.sh`, `nix/package.nix`, `PKGBUILD`, `soos.spec` | all glob `core/*.mjs` | Yes |
-| Colours `#111113`, `rgba(255,255,255,0.09)`, `#ffffff`, `#ff5c5c`, `#ff5b88` | `core/constants.mjs` `COLOURS` | identical | Yes |
-| Hooks take no argument | `LockEyesEyes.qml` | `passwordRejected()`, `unlocking()`, `keystroke()`; `keystroke()` only nudges when `frameMs === 0` | Yes |
-| PR A pokes: several per step | `LockEyesEyes.qml` `onClicked`, `input()` | `pendingPokes` up to 5 per step | The new "one press per step" design regresses this (finding 2) |
-| Feed loss → `eyes = 0` | `LockEyesFeed.qml` `onExited` → `off()` | yes for a dead helper; a live helper with a dead daemon keeps `eyes` | Yes (no wall risk: keys still exit) |
-| mono-lock `key(event)` returns early on `checking`/`ok`; `succeed()` serves PAM and logind `Unlock`; `fail()` is the wrong password | `/etc/nixos/home.nix` lines 439–490, 739–750 | as cited | Yes |
-| mono-lock `Face` re-takes focus | `home.nix` `Face` | `Timer { interval: 300; running: !face.activeFocus; onTriggered: face.forceActiveFocus() }` plus the full-surface `MouseArea` | Yes (mitigates focus recovery while giant swallows clicks) |
-| `AlarmVignette` above the eyes | `home.nix` `component AlarmVignette` | `z: 1000` on the component root, `enabled: false` | Yes |
-| Last walkthrough | `AI/walkthroughs/` | `423_lock_eyes_band.md` | Yes |
-| Wall pitch `max(6, sW/112)`, cap 12,000 | §7.2 | ≈ 112 × 63 ≈ 7,060 dots at 16:9 at any width; the cap binds only on portrait or tall outputs | Consistent |
-| Node suite runtime | `node --test tests/lock-eyes/*.test.mjs` (Node 24) | 120 tests, 12.6 s locally; band `tick` ≈ 1 µs (1 simulated hour at 33 ms in 117 ms) | Budget plausible, see finding 9 |
-| Matrix and backlog ranges | `AI/BACKLOG.md` line 2197 | still "LEY20–LEY39 (PR B), LEY40–LEY49 (PR C)" | Conflicts with LEY20–LEY57 (finding 13) |
+| 1 | BLOCKING: a throwing hook blocks the unlock or drops keys | §3.6: module hooks are single `try` blocks; locker calls are `try { if (…) …hook(); } catch (e) {}` as the first statement. §16 I1 (2)–(4) use the guarded form. §0.2 (b)(c) were rewritten. Static `test_ley55_hooks_never_throw` and `test_ley55_locker_hook_calls_guarded` added; E-LEY9 adds a throwing hook on a preview copy | **Resolved** |
+| 2 | MAJOR: one event of each kind per step | §2.2 `events` input; §3.3a FIFO of `{type, x, y, t}` (32 entries, arrival order, `step(0)` on release, cancel and 8 pending). §3.3 handles a release and the next press in one step, and a press during an active gesture cancels the old one first. T-GESTURE and T-PULL-POKE add two taps in one step and 30 taps at 8 Hz; T-GIANT-EXIT adds a double tap whose release and press share a step | **Resolved** (see new finding N4) |
+| 3 | MAJOR: §16 deadlock and no load-safety net | §16 steps 1–7: stages are applied from the PR branch before the merge, on a clean work tree, with local commits before and after. Checks: `nix-instantiate --parse`, an offscreen scene probe in preview mode, distinct preview ids. The owner then runs `is-active` and a preview. Rollback is written down | **Resolved** (see new findings N1–N3) |
+| 4 | MAJOR: pointer fail-safe not pinned | §3.1–§3.2: `mouse.accepted = false` first, then `stageAccepts` inside `try` (a throw faults). `enabled` is bound to `!root.faulted && stage !== null`. `fault()` drops the stage; `rebuild()` recreates it in `"notch"`. The other handlers only enqueue, inside `try`. Static `test_ley32_mascot_pointer_failsafe` | **Resolved** |
+| 5 | Keystroke details | `keystroke()` runs `step(0)` outside `"notch"`, pinned statically. A key during the grow reverses into the fast shrink; a key during a pull springs it back and refuses the release (§7.1, §7.4, T-GIANT-EXIT) | Resolved |
+| 6 | QML backstop, dynamic `lockerHooks` | §7.4 backstop; §3.5 `lockerHooks` false → shrink | Resolved (see N5 on where the check runs) |
+| 7 | Watchdog routing, timer rule | §2.3 cost routing keeps the `reportFrameCost` → `faulted` order that `review_fixes` pins; §9.2 takes the minimum of the non-zero intervals | Resolved |
+| 8 | Image upload, full clears | §9.4: compositor CPU recorded, dirty-rectangle clears (≤ 8), a half-resolution `canvasSize` fallback | Resolved |
+| 9 | Flash and long-run budget | Every frame is rasterised at 480 × 270 by a new rasteriser; 250 ms steps for the 24 h run; a short-pull storm added | Resolved (leftover sentence, N6) |
+| 10 | PR A test traps | §10 "Traps" (`Loader` count, "copied into", "lens", "shades"); §0.3 rewords the magnifier in the mockups | Resolved |
+| 11 | Reduced-motion contradictions | §4.7 and §6: the stage is never entered in reduced motion; T-RM-STAGE and T-HOME rewritten | Resolved |
+| 12 | Probe entry points | §11.3: `debugFall()` and `debugGiant()` only enqueue synthesized events and are gated on `probe === true`; `test_ley55_probe_entry_points_gated` | Resolved |
+| 13 | Bookkeeping | §14 backlog rewrite in B1a; the mockups move to LEY32 (B0); LEY41 = E-LEY7 only; `REST_CLASS` listed; PR A constraints 19 and 25 superseded (§3.6) | Resolved |
+| 14 | Size of B1 | §1: B0 (docs only), B1a ≈ 1,000 lines, B1b ≈ 900 lines | Resolved |
+| 15 | I2 leaves interactive UI uncovered | I2 adds `foot` (verified: `id: foot` exists at home.nix line 1529); any other `kind` is a plain keep-out; the function's `try` returns `[]` | Resolved |
+| 16 | Alarm composite, static wall | §8 | Resolved |
+| 17 | Accidental flick | `PULL_FLICK_MIN = 0.05`; jitter case in T-GIANT-ENTRY | Resolved |
+| 18 | Time base | §3.3a: `t = Date.now()` from QML; deltas clamped to [1, 1000] ms | Resolved |
+| 19 | E-LEY9 incomplete | §11.4 additions | Resolved |
+| 20 | C depends on B3 | §1, §7.3: `core/pointer.mjs` base created in B1a | Resolved |
 
-## 3. Pillar Analysis
+Owner rulings M1–M10, O1–O5 and safeguards (a)–(f) stay mapped as in the revision 2 report.
+
+What changed for the safeguards:
+- **(a) and (c)** now hold on the locker side as well.
+- **(d)** is pinned on the QML side by the pointer fail-safe and the cost routing.
+
+No PR A test needs editing.
+
+## 2. Facts Verified Against Code (new or changed in revision 3)
+
+| Fact cited by the plan | Location | Actual | Match |
+|---|---|---|---|
+| `review_fixes` order: `reportFrameCost(` then `faulted(` in `onPaint`, before the next `MouseArea` token | `tests/lock-eyes/review_fixes.test.mjs` | as cited; §2.3 keeps it | Yes |
+| PR A hook bodies are not pinned by any PR A test | `lock_eyes_contract.rs`, `tests/lock-eyes/*` | only `step` and `accept` bodies are read | Yes (wrapping them in `try` is free) |
+| mono-lock ids `pill`, `clock`, `centre`, `foot` | `/etc/nixos/home.nix` lines 1127, 1151, 1257, 1529 | all present inside `component Face` | Yes |
+| `/etc/nixos` is a git work tree the agent's user can write | `ls -ld`, `git -C /etc/nixos` | owner `belzebuth`; **the tree is dirty today** (`configuration.nix`, `flake.nix`, `flake.lock`, `home.nix` modified, one staged file) | Step 1 will stop and ask, as designed |
+| Unlock from a TTY with `loginctl unlock-session` | home.nix `lockCmd` comment; mono-lock `dbus-monitor` on `Session.Unlock` | logind's `Unlock` is handled **by mono-lock itself**; Hyprland does not act on it. `misc:allow_session_lock_restore = true` (home.nix line 6854) lets a restarted locker take over | Recovery path wrong for a **dead** locker (N1) |
+| Preview mode starts no lock and no unlock process | home.nix: `dbus-monitor` and the state-file `test` run only when `!root.preview`; `onActiveChanged` returns in preview; PAM only on submit; `WlSessionLock.locked: !root.preview && root.active` | as stated; `capsCheck` (`sh` reading `/sys/class/leds`) runs | Yes |
+| The flake builds soos from `git+file:///home/belzebuth/Documents/soos` | `/etc/nixos/flake.nix` line 62 | as cited; the override replaces the **whole** soos input | Yes (N3) |
+
+## 3. Pillar Analysis (re-run on the revised and new parts)
 
 ### Pillar 1 — Architecture and threat model
-- Scenario: the module enters the authentication path. It does not: PAM, the daemon and logind's `Unlock` are untouched, the hooks are content-free and never awaited. The ADR amendment of item (4) is drafted (§14). PASS.
-- Scenario: the locker's own hook call throws (stale `soosEyesItem`, an exception thrown out of a hook body). The call is the first line of `succeed()` and of `key(event)`, so the exception aborts the unlock or drops the key. FINDING 1 (BLOCKING).
+- Scenario: `unlocking()` throws inside `succeed()`. The guard swallows it and `reallySucceed()` runs. PASS.
+- Scenario: the PR branch build is deployed before the merge through `--override-input soos`. It also replaces `pam_soos.so` (used by `sudo`) and the daemon with unmerged code. This is acceptable with the owner's knowledge, but it is unstated. N3 (MINOR).
 
-### Pillar 2 — Deadline and concurrency (transposed: the locker's GUI thread)
-- Scenario: the wall's frame cost grows past 50 ms. The giant degrade ladder (§9.3) is defined, but which watchdog receives the stage cost is not; PR A's band watchdog would fault the whole module first. FINDING 7 (MINOR).
-- Scenario: two taps inside one 66–100 ms frame interval. The "at most one press per step" input drops the second tap. FINDING 2 (MAJOR).
+### Pillar 2 — Concurrency and the locker's GUI thread
+- Scenario: a 1,000 Hz mouse drags the walker. With "8 pending events → `step(0)`", the stage steps and requests a paint about 125 times a second, above the 33 ms frame budget. N4 (MINOR).
+- Scenario: the release of tap 1 and the press of tap 2 fall in one step. They are processed in arrival order: two pokes. PASS.
 
-### Pillar 3 — Panic safety and fail-closed (transposed: QML exceptions and stuck wall)
-- Scenario: `Core.stageAccepts` throws in `onPressed`. `mouse.accepted` defaults to true, so the press is swallowed and grabbed, and nothing faults. Scenario: `fault()` clears `ctrl` but the spec does not say the stage, the `MouseArea` `enabled` binding and `rebuild()` follow. FINDING 4 (MAJOR).
-- Scenario: a core bug leaves the stage in `giant` after a keystroke. Typing still reaches the field (blind typing and Enter unlock), so this is a nuisance, not a lock-out; a QML backstop is cheap. Finding 6 (MINOR).
-- Scenario: the edited `mono-lock` scene fails to load. quickshell refuses the whole scene, `lock-screen` gives up after its retries, and hypridle or suspend leaves the machine unlocked. FINDING 3 (MAJOR).
+### Pillar 3 — Fail-closed and stuck wall
+- Scenario: `stageAccepts` throws. `accepted` is already false, and the module faults. PASS.
+- Scenario: a core bug keeps `giant` while the frame timer is 0. The backstop "1 s after a keystroke" needs a clock of its own to run. N5 (MINOR).
+- Scenario: a broken scene and a dead locker while the session is locked. The documented `loginctl unlock-session` does nothing (Hyprland ignores it, and the listener is the dead locker). N1 (MINOR: the probe and the unlocked-rebuild rule make this unlikely, but the recovery text must be right).
+- Scenario: the scene probe passes, but the lock-surface copy has a runtime binding error. In preview mode `WlSessionLock` is not locked, so the surface delegate is compiled but never instantiated. Compile errors (syntax, unknown type, duplicate id) are caught; binding errors in the lock copy are not. Such errors are non-fatal (the eyes stay off) and are caught by the owner's host checks. N2 (MINOR).
 
 ### Pillar 4 — Dependencies
-- Scenario: a new npm dependency or a new Rust crate. None: pure ES modules, Node built-ins, no new setting (R1). PASS.
+- No change. PASS.
 
 ### Pillar 5 — Data confidentiality
-- Scenario: a key value reaches the module. `keystroke()` keeps no argument; `test_ley55_hooks_are_void` and `test_ley55_giant_has_no_key_path` pin it. The pointer is never moved or reshaped (no `cursorShape`). PASS.
+- Scenario: the queue carries key data. It carries only pointer type, coordinates and time, and hooks keep no arguments. PASS.
+- Scenario: the scene probe reads the owner's data. It runs with a temporary `HOME` and XDG directories, so the setting is off and the preview feed reads nothing real. PASS.
 
 ### Pillar 6 — Test integrity
-- Scenario: a PR A test must change. None does by design (§10, verified in §2). Three PR A assertions are easy to trip by accident: the §14 `Loader` count, the `copied into` phrase, and the R3 regex `\bLENS\b|shades`. FINDING 10 (MINOR).
-- Scenario: a test that cannot fail. "keystroke() runs one core step at once" has no test that fails against a plain nudge (the probe allows 500 ms; the frame timer is ≤ 66 ms). The flash tests as written sample one frame per second. FINDINGS 5 and 9 (MINOR).
+- No PR A test is edited, and the traps are documented. The new tests can fail against plausible wrong implementations:
+  - fixed-order event handling fails the "release + press in one step" double tap;
+  - an unguarded hook fails `test_ley55_hooks_never_throw`;
+  - a flick without minimum travel fails the jitter case.
+- PASS.
 
-## 4. Findings
+## 4. Findings (revision 3)
 
-1. **[BLOCKING] An exception from a locker hook call can block the unlock or drop every key.** I1 puts `if (root.soosEyesItem) root.soosEyesItem.unlocking();` as the first line of `succeed()`, which serves both the PAM success and logind's `Unlock`. It also puts `…keystroke();` as the first line of `key(event)`. The Docs §14 pattern (`if (item) item.hook()`) only guards against null. A TypeError on a stale or half-destroyed item, or an exception thrown out of a hook body (in C, `keystroke()` is meant to run a stage step at once), aborts the caller. The result: the PAM success never unlocks (a lock-out: face unlock goes through the same `succeed()`), or no key reaches the field (safeguards (a) and (b) both fail). **Required:**
-   - (a) In Docs §14 and in I1, wrap every locker-side hook call in its own `try { … } catch (e) {}` and keep it the first statement, so a throw is swallowed and the locker's own logic always runs.
-   - (b) In the module, every hook body only sets bounded flags inside `try/catch` and never throws. Any immediate step goes through `step()`, which already catches.
-   - (c) Add static tests in the new contract module:
-     - every hook body in `LockEyesEyes.qml` is a single `try` block;
-     - the §14 hook pattern contains `try`.
-   - (d) Add to E-LEY9: an injected throwing hook still unlocks. Use the preview with a deliberately broken copy, never the live session.
+All revision 2 findings are resolved (§1). Six new findings, all MINOR, are to be applied by the B1a developer and by the agent doing stage I1. Each fix is local and needs no spec revision cycle.
 
-2. **[MAJOR] Gesture input coalescing loses taps and reorders release and press.** §2.2 and §3.3 allow at most one `press`, `move`, `release` and `cancel` per step, processed in that fixed order. Steps are 50–100 ms apart in notch mode (PR A pacing) and 66–100 ms in giant rest or doze. Two consequences:
-   - Fast pokes are lost (people click 6–8 Hz to reach the 5th poke). PR A's `onClicked` counted up to 5 pokes per step, so this is the v26 "poke swallowed" bug class that M9 forbids.
-   - When a tap's release and the next tap's press fall in one step, the fixed order runs the press first. The press is then ignored as "a second press while one is active", and the double-tap exit of M8 fails.
+1. **[MINOR] N1 — the dead-locker recovery path is wrong.**
+   - Problem: §16 step 6 says to run `loginctl unlock-session` from a TTY "if a broken scene ever leaves a locked session with a dead locker". On this host, logind's `Unlock` is consumed by mono-lock's own `dbus-monitor`, and Hyprland does not act on it, so with a dead locker it does nothing.
+   - Replace it with this sequence, from a TTY:
+     - `sudo nixos-rebuild switch --rollback`;
+     - `systemctl --user -M belzebuth@ restart mono-lock`. The previous scene relocks from its state file, which `misc:allow_session_lock_restore = true` allows;
+     - unlock with the password.
+   - Keep `loginctl unlock-session` only for a live locker.
 
-   **Required:** a bounded FIFO of pointer events with their arrival times (for example ≤ 16 events; the overflow drops `move`s first, never `press` or `release`), consumed in arrival order within one step. Alternatively, the QML runs a zero-advance step on each press and release. Add T-GESTURE and T-PULL-POKE cases:
-   - two complete taps inside one step → two pokes;
-   - a release and a press in one step → a double tap recognised;
-   - 30 taps at 8 Hz with 100 ms steps → 30 pokes.
+2. **[MINOR] N2 — the scene probe does not instantiate the lock-surface copy.** In preview mode `WlSessionLock` stays unlocked, so the I1–I3 bindings inside `WlSessionLockSurface` are compiled but never evaluated. Make the lock and preview copies textually identical except for the ids, so that the preview run exercises the same bindings, and record that `diff` in the walkthrough. Also say what the probe stubs replace: the module path, and `soos-lockstatus` (a missing binary in the temporary `PATH` is fine).
 
-3. **[MAJOR] §16 cannot be followed as written, and it has no load-safety net.**
-   - (a) Sequencing: I1 waits for "PR A merged", but PR A's merge waits on E-LEY1 and E-LEY2, which need the module wired into `mono-lock`. Likewise, E-LEY5–E-LEY10 are merge gates (§9.4), but I2 and I3 are allowed only after the merge. The owner's flake builds soos from `git+file:///home/belzebuth/Documents/soos` at the pinned lock. Define a pre-merge stage: the flake input is pinned by the owner to the PR branch or commit, and I1–I3 are applied for the host checks, then kept or reverted.
-   - (b) Safety: a QML error in the edited scene makes quickshell refuse all of `shell.qml`. `mono-lock.service` then fails, and `lock-screen` silently gives up after its restart retries, so Super+L, hypridle and suspend leave the session **unlocked**. If the scene is relaunched while the state file says locked, the compositor shows a dead-locker screen. Possible causes:
-     - a duplicate `id` between the lock surface and the preview `FloatingWindow` copy;
-     - a stray `''` (it ends the Nix string) or an unescaped `${`;
-     - a typo.
+3. **[MINOR] N3 — owner-facing details of the staged procedure.**
+   - (a) `--override-input soos …?ref=<branch>` deploys the whole PR build, including `pam_soos.so` for `sudo` and the daemon, not only the QML. Write this in the step-5 owner note.
+   - (b) The `/etc/nixos` tree is dirty today, so step 1 stops until the owner commits his own changes.
+   - (c) Step 4's `git commit -am` should be `git commit -- home.nix`, so that a file the owner modifies between steps 1 and 4 is never committed by the agent.
 
-     **Required before handing a stage to the owner:**
-     - `nix-instantiate --parse /etc/nixos/home.nix` (read only);
-     - an offscreen load probe of the extracted `monoLockQml` text with `MONO_LOCK_PREVIEW=1`, using the PR A probe's isolation rules (offscreen, display variables unset, temporary XDG directories, 10 s cap, never the live session);
-     - distinct ids in the preview copy (for example `soosEyesPreviewLoader`);
-     - a commit of `/etc/nixos` before and after each stage (it is a git work tree), so one `git revert` undoes a stage.
+4. **[MINOR] N4 — moves flood the queue.** Coalesce consecutive `move`s: a new `move` replaces a queued `move` that is last in the queue. Trigger an immediate `step(0)` only on `press`, `release` and `cancel`, not on "8 pending". Also, the "drop the oldest complete press–release pair" overflow rule loses a tap. State that it is unreachable, since every release steps at once, or drop it. Add a T-GESTURE case: a 1,000 Hz move stream for 1 s causes at most about 30 steps beyond the frame timer's.
 
-     **Owner step after the rebuild:** `systemctl --user is-active mono-lock` and a `MONO_LOCK_PREVIEW=1` run before relying on the lock. Record the recovery path in the walkthrough: roll back the generation, and `loginctl unlock-session` from a TTY.
+5. **[MINOR] N5 — where the backstop runs.** The "still giant 1 s after a keystroke → `fault()`" check needs its own one-shot QML `Timer` (1 s, restarted by `keystroke()`, checking `Core.stageMode`). The frame timer may be at 0, and the check must not depend on the suspect core step. Pin it with a static test.
 
-4. **[MAJOR] The QML fail-safe of the pointer path is not pinned.** `onPressed` must set `mouse.accepted = false` **first**, then compute `Core.stageAccepts` inside `try/catch`, and fault on an exception. As planned, a throw leaves the default `accepted = true`: the press is swallowed and grabbed in companion or giant geometry. Also make explicit, and test statically:
-   - the `MouseArea`'s `enabled` stays bound to the Canvas being visible and `!faulted` (as PR A's `enabled: band.visible`);
-   - `fault()` also drops the stage (no wall geometry survives a fault);
-   - `rebuild()` (density, width or height change) recreates the stage in `"notch"` mode;
-   - `onPositionChanged`, `onReleased` and `onCanceled` only enqueue events and never throw.
-
-   Safeguard (d) depends on all four.
-
-5. **[MINOR] Keystroke details of safeguard (b) are under-specified.**
-   - "keystroke() runs one core step at once" has no test that can fail against PR A's nudge-only-in-deep-sleep, since the frame timer already runs at ≤ 66 ms. Either drop the claim (the key reaches the field either way) or pin it with a static check of the `keystroke()` body.
-   - Specify the keystroke during `grow`: reverse into the fast shrink from the current outline.
-   - Specify the keystroke during a pull: spring back, and refuse entry on release.
-
-6. **[MINOR] Optional QML backstop and dynamic `lockerHooks`.**
-   - If `lockerHooks` turns false while the giant is shown, shrink at once.
-   - Defence in depth against a core bug: if the stage still reports `giant` (not shrinking) 1 s after a keystroke, the QML removes the wall (the fault path).
-
-7. **[MINOR] Watchdog routing and the timer rule.**
-   - State that in the `companion` and `giant` modes `onPaint` reports the stage cost to `reportStageCost`, and the band's `reportFrameCost` gets only the band's cost. Otherwise PR A's band watchdog (5 slow frames → 10 fps, 5 more → faulted) fires before the giant's pitch and fps ladder of §9.3. `review_fixes` still needs `Core.reportFrameCost(` followed by `Core.faulted(` in `onPaint`.
-   - "The Canvas timer uses the minimum of band and stage" must be the minimum of the **non-zero** intervals (a band in deep sleep returns 0).
-
-8. **[MINOR] The Canvas cost model leaves out the per-paint image upload and the full-surface clear.**
-   - With `Canvas.Image`, each paint uploads the whole surface image to a texture: about 8 MB per frame at 1080p and 33 MB at 4K. Incremental painting saves raster work only.
-   - In companion mode, a full-surface `clearRect` per frame costs the same for a small walker. Specify dirty-rectangle clears (previous and new walker bounding box).
-   - Name a fallback that keeps one Canvas: a reduced-resolution canvas scaled up for the wall (the dot pitch is ≥ 17 px at 1080p).
-   - Record the compositor's CPU in E-LEY6 and E-LEY10 as well as quickshell's.
-
-9. **[MINOR] The test plan's flash and long-run parts need a concrete budget.**
-   - The WCAG metric needs **every** frame inside the checked windows, not "one rasterised frame per simulated second".
-   - PR A's `rasterContext` draws discs, `fillRect` and the band outline only. The pull blind, the walker body and the wall outline need a new rasteriser in `mascot_helpers.mjs` (`flash_metric.mjs` is a PR A file). Rasterise a downscaled surface (for example 480 × 270, windows scaled) so T-FLASH-STAGE and T-FLASH-GIANT fit in the 90 s budget.
-   - State the step size of T-GIANT-ENTRY's 24 h run (for example 250 ms steps with no rasterising).
-   - Add to T-FLASH-GIANT a storm of short pulls with spring-back (user-driven, with no re-entry limit). Pulls darken up to 35 % of the screen, and the spring-back wobble has a period of about 470 ms.
-
-10. **[MINOR] Traps in the PR A tests to list in §10, so that no developer is tempted to edit a test.**
-    - `test_ley15_plugging_snippet_uses_loaders` counts `Loader {` blocks across **every** ```qml fence of §14, including the new §14.7–§14.10. No new fence may contain a `Loader` (the preview copy of §16 included). The section must not contain the phrase "copied into".
-    - The T-STATIC R3 regex `/shades|sunglass|konami|\bGLINT\b|\bLENS\b/i` reads raw text, comments included. The B2 magnifier must not use the word "lens", and no file may say "shades".
-    - The Rust R3 test scans the whole module directory for `shades`.
-
-11. **[MINOR] Reduced-motion contradictions.**
-    - `reduced` comes from `Quickshell.env("SOOS_REDUCE_MOTION")` in a `readonly property`, so "reduced motion switched on mid-lock" (§4.7, T-HOME) cannot happen.
-    - The companion never exists in reduced motion (no fall), so the reduced-motion rules for B3 games other than the paw swipe can never run.
-    - Rewrite both as "never entered" and test that.
-
-12. **[MINOR] Probe entry points.**
-    - `debugGiant()` must enter the giant through the gesture core: synthesized press, move and release with `lockerHooks` true. Otherwise it is a second `enterGiant` path that breaks §7.1's single call site and safeguard (e).
-    - Document that lockers never set `probe`.
-    - Gate `debugFall()` the same way.
-
-13. **[MINOR] Matrix, backlog and constraints bookkeeping.**
-    - `AI/BACKLOG.md` still assigns LEY20–LEY39 to B and LEY40–LEY49 to C. Rewrite these ranges in B1.
-    - LEY41 mixes a B1 item (the reference mockups, `test_ley41_*` written in B1) with a B2 host check. Move the mockups to LEY32 or LEY33.
-    - LEY36 needs the exact list of rest-class behaviours.
-    - The B1 auditor constraints must explicitly supersede PR A constraint 19 ("the `MouseArea` covers the module's bounding box only") and constraint 25 (the hook pattern; see finding 1).
-
-14. **[MINOR] Size of the B1 PR.** B1 is the largest PR (≈ 1,800 core lines, the QML input rewrite, a new probe, a new invariants module) and the riskiest one. It also adds ≈ 280 KB of reference HTML, which would swamp the candid review's diff context.
-    - Land the trimmed mockups in their own docs-only commit, kept out of the reviewed diff, or in a preceding PR.
-    - Consider B1a (stage, gesture core, QML input, keep-out, fall and home with a limbless padlock) and B1b (IK, limbs, arm rule).
-
-15. **[MINOR] The I2 keep-out leaves interactive locker UI uncovered.**
-    - `mono-lock` also has the power actions, the user chip, the media pill and the battery along the bottom, where the walker lives. A press on the walker's hit box over a power button is swallowed.
-    - Use the free fourth slot for the bottom row.
-    - Make the module accept `kind: ""`.
-    - Note that `mapToItem` is re-evaluated only through the `reveal` dependency.
-
-16. **[MINOR] The alarm composite and the static wall.**
-    - Under O3 the giant stays up during an alarm. The locker's §12 vignette strobe (60 ms steps) then plays over a 0.9-dark wall, which raises its contrast. The owner approved the strobe, but T-FLASH-GIANT covers only the module's frames: state this, and add the composite to E-LEY9 as an observation.
-    - A pinned wall can stay static for hours in deep sleep. Note the risk on OLED outputs (DPMS usually ends it).
-
-17. **[MINOR] An accidental flick can enter the giant.** Any travel over 6 px with a speed over 2.2 surface heights per second counts as a flick. An 8 px jitter in 3 ms on a poke qualifies, so a poke could enter the giant. Require a minimum flick travel, for example ≥ 5 % of the surface height.
-
-18. **[MINOR] The time base for speeds.** The core's `nowMs` is PR A's `elapsedMs`, which advances by nominal timer intervals, not by wall time. Flick, throw, shake and pointer speeds are therefore skewed when the GUI thread lags. The QML should pass each event's arrival time (QML may read `Date.now()`; the core may not) as event data.
-
-19. **[MINOR] Host check E-LEY9 is incomplete.** It does not cover:
-    - the double-tap exit and the push-up exit;
-    - pokes on the notch not swallowed on the real pointer stack (M9);
-    - the click-to-focus recovery while the giant swallows clicks (the `Face` focus timer covers `mono-lock`).
-
-20. **[MINOR] The dependency of C on B3 is unclear.** The giant's flinch and surprise reactions need the pointer's speed. §1 says C depends only on B1, but `pointerSense` lives in B3's `core/pointer.mjs`. State where pointer velocity is computed for C.
+6. **[MINOR] N6 — leftover sentence in §11.1.** "Long runs step the simulation without rasterising (one rasterised frame per simulated second)" contradicts the new "long runs never rasterise". Delete the parenthesis.
 
 ## 5. Verdict
 
-The plan is careful and largely sound. It keeps every PR A contract with one Canvas, one `MouseArea` and one `HoverHandler`, makes gestures core-decided, and puts the giant's safeguards in the core where Node can test them.
+Revision 3 resolves every finding of revision 2 in the body of the spec, not only in the §15 table:
+- the hook guards (§3.6, I1);
+- the ordered pointer queue (§3.3a);
+- the pinned pointer fail-safe (§3.1–§3.2);
+- the staged, probed and reversible `mono-lock` procedure (§16).
 
-Three things block it:
-- a throwing locker hook can block the unlock (finding 1);
-- the input coalescing reintroduces swallowed pokes and breaks the double tap (finding 2);
-- the owner integration has a sequencing deadlock and no protection against a scene that fails to load (finding 3).
+The safeguards against lock-out now hold on both sides of the hook boundary. No PR A test needs editing. The six new findings are MINOR. They are fixes to wording and implementation detail, and the B1a tester and developer and the stage I1 agent apply them.
 
-The QML fail-safe of the pointer path must also be pinned (finding 4). No PR A test needs editing.
-
-VALIDATION_VERDICT: REVISION_REQUIRED
+VALIDATION_VERDICT: APPROVED
