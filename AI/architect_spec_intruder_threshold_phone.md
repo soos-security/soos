@@ -1,6 +1,6 @@
 ## Architect Spec — Issue #839 (Linear SOOS-62): set the intruder alarm threshold from the phone
 
-Status: Phase 1, revision 1 (2026-12-14). English only. Branch `feat/intruder-threshold-phone`
+Status: Phase 1, revision 2 (2026-12-14; resolves the plan evaluation `AI/plan_evaluator_report.md`, see §14). English only. Branch `feat/intruder-threshold-phone`
 (from `main` 3376ac05). Consumers: plan-evaluator, tester-agent, auditor-agent, developer-agent.
 Parent design: `AI/architect_spec_intruder_alarm.md` Parts 1b (§1b.2 constants, §1b.3 config,
 §1b.4 state file, §1b.5 machine, §1b.7 status), 1c (§1c.2 serialized phone API, §1c.3 challenge
@@ -17,6 +17,14 @@ weaker than arm/disarm; the GUI and the docs show the effective value and where 
 Recorded decisions that stay binding (memory and ADR 2026-12-10): 3 failures → ring 100 % for 30 s
 or until unlock; re-arm after the ring (D3); phone arm needs a signed-in caller, phone disarm a
 fresh user-verified passkey (D5); range 1..=10, default 3 (D4/Q6).
+
+**Owner rulings of 2026-12-14 (binding, recorded as given):**
+- **Q1 — AUTHORIZED.** The owner authorizes all three test migrations of §7: the `accepts_body`
+  route count (eleven → thirteen), the challenge-store size formula, and the `getAssertion` counts
+  (6 → 7 and 8 → 9). Expected values only; no check is weakened.
+- **F3 — feature first.** This PR adds the ~260 lines to `soos-remote` with the pure logic in
+  `soos-intruder`; the next #671 extraction of `soos-remote` follows in a separate PR right after
+  this one.
 
 ### 1. Facts established by reading the code
 
@@ -70,7 +78,11 @@ fresh user-verified passkey (D5); range 1..=10, default 3 (D4/Q6).
   value). Why not write `remote.toml`: F4 (possibly read-only; setup re-renders it; owner comments).
 - Why "unreadable → remote.toml" and not "keep the last good value": the GUI computes the effective
   value from files alone, so the engine and the GUI must apply the same stateless rule; a
-  "last good" rule would make them disagree after a restart.
+  "last good" rule would make them disagree after a restart. This holds for the threshold file
+  only: the engine keeps the `remote.toml` value it read at start-up (the config is parsed once,
+  pre-existing behaviour), while the GUI reads `remote.toml` live. After an edit of `remote.toml`
+  without a restart of `soos-remote`, the two can differ until the restart; `Docs/GUI_APPLICATION.md`
+  and `Docs/REMOTE_COMPANION.md` say so.
 - Going back to `remote.toml`: delete the file (documented). The engine sees the deletion within one
   tick. A phone or GUI "reset" button is **out of scope** (possible follow-up).
 
@@ -119,7 +131,8 @@ shows the source.
 **D-7. Crate placement.** All pure logic goes to `soos-intruder` (Tokio-free leaf crate): the file
 codec, the precedence rule, `set_threshold`. `soos-remote` gets only the route, the challenge
 purpose, the engine glue and the card. Budget: at most **+260 net lines** in `crates/remote/src`
-(the PR states the measured figure). The #671 extraction stays its own PR (F9; see §11 owner note).
+(the PR states the measured figure). The #671 extraction of `soos-remote` follows in a separate PR right after this one (owner ruling
+F3 of 2026-12-14); the walkthrough's "Next" section names it.
 No new crate, so no `cargo build --timings` requirement.
 
 ### 3. `soos-intruder` changes
@@ -218,14 +231,13 @@ The transition table of §1b.5 is unchanged. New row (documented in the module d
 
 | File | Change |
 |---|---|
-| `src/intruder.rs` | `threshold` field → `config_threshold`; new `threshold_path: Option<PathBuf>`, `threshold_unreadable: AtomicBool`; `sync_threshold`; `set_threshold_from_phone`; snapshot reports `machine.threshold()` |
-| `src/server/intruder_handlers.rs` | the two handlers (§4.3), or a sibling `server/intruder_threshold_handlers.rs` if that keeps `intruder_handlers.rs` under 600 lines |
+| `src/intruder.rs` | `threshold` field → `config_threshold`; new `threshold_path: Option<PathBuf>` **derived inside `new`** from `state_path`'s directory joined with `THRESHOLD_FILE_NAME` (no `IntruderWiring` change, so the in-crate test helper literal at `intruder.rs:997` is untouched), `threshold_unreadable: AtomicBool`; `sync_threshold`; `set_threshold_from_phone`; snapshot reports `machine.threshold()` |
+| `src/server/intruder_handlers.rs` | the two handlers (§4.3), or a sibling `server/intruder_threshold_handlers.rs` if that keeps `intruder_handlers.rs` under 600 lines; never in `server.rs` or `ring_handlers.rs` (scanned by `test_rdb_s2_…`, whose handler list must stay unchanged) |
 | `src/server.rs` | dispatch lines only |
 | `src/routes.rs` | `INTRUDER_THRESHOLD_OPTIONS_PATH`, `INTRUDER_THRESHOLD_PATH`, `Route::{IntruderThresholdOptions, IntruderThreshold}`, `post_route`, `accepts_body` (+ doc count fix, §7) |
 | `src/lib.rs` | `ACTION_INTRUDER_THRESHOLD_OPTIONS = "intruder-threshold-options"`, `ACTION_INTRUDER_THRESHOLD = "intruder-threshold"` |
 | `src/challenge.rs` | `ChallengePurpose::IntruderThreshold` (doc: "Change of the intruder alarm threshold (GitHub #839); its own pools, never an unlock or a disarm"), explicit `pool_of` arms, explicit cap arm, doc formula (§7) |
 | `src/audit.rs` | three lines (§4.4) |
-| `src/main.rs` | wiring: `threshold_path` from `threshold_path_next_to(remote_toml)` |
 | `assets/{index.html, app.js, style.css}` | the card control (§5) |
 | `src/config.rs` | **unchanged** (`intruder_alarm_threshold` keeps its rules and exit 78) |
 
@@ -239,7 +251,9 @@ Funnel-public; a Funnel caller without a session gets `403 login_required` befor
 
 #### 4.2 Engine (`IntruderRuntime`)
 
-- `IntruderWiring` gains `threshold_path: Option<PathBuf>`; `new` keeps `config_threshold`, then
+- `IntruderWiring` is unchanged. `new` derives `threshold_path = state_path.parent().map(|d|
+  d.join(THRESHOLD_FILE_NAME))` (the same directory as `threshold_path_next_to(remote.toml)`, since
+  `state_path` is `state_path_next_to(remote.toml)`), keeps `config_threshold`, then
   runs the first `sync_threshold` synchronously (a bounded ≤128-byte read, like the tick's
   `read_armed`) and builds the machine with the effective value. This first sync emits no
   `changed` line; an unreadable file emits its WARN (a transition from "readable").
@@ -259,7 +273,7 @@ Funnel-public; a Funnel caller without a session gets `403 login_required` befor
 pub(crate) enum PhoneThresholdOutcome {
     /// Written and applied; `previous` is the effective value before.
     Set { previous: Threshold },
-    /// The effective value already equals the request; nothing written (the source is unchanged).
+    /// A readable phone file already holds the request; nothing written.
     Unchanged,
     /// `write_threshold` failed (or its join failed); machine and file unchanged.
     NotSaved,
@@ -269,8 +283,11 @@ pub(crate) enum PhoneThresholdOutcome {
 ```
 
   Steps: `timeout(INTRUDER_ROUTE_LOCK_WAIT_MS, transition.lock())` (else `Unavailable`); no path →
-  `Unavailable`; `sync_file` + `apply_outside` + `sync_threshold` (the re-read, R4b-4); if
-  `machine.threshold() == threshold` → `Unchanged`; `write_threshold(.., ArmSource::Phone,
+  `Unavailable`; `sync_file` + `apply_outside` + `sync_threshold` (the re-read, R4b-4); if the
+  effective source is a **readable `Phone` file** holding `threshold` → `Unchanged` (nothing
+  written). Otherwise (source `RemoteToml`, or the file unreadable, or a different value) it
+  writes: so the card's promise "the PC keeps it" always holds, and a corrupt file is repaired
+  from the phone; `write_threshold(.., ArmSource::Phone,
   now_us / 1000)` on `spawn_blocking` (error → `NotSaved`, machine not touched); then
   `machine.set_threshold(threshold)`; `sync_light(now_us)` as the arm API does. No ring action can
   result (D-4).
@@ -308,7 +325,7 @@ Answers:
 | Outcome | Status | Body |
 |---|---|---|
 | `Set` | 200 | `{"result":"threshold_set","threshold":N}` |
-| `Unchanged` | 200 | `{"result":"threshold_unchanged","threshold":N}` (the assertion is consumed) |
+| `Unchanged` | 200 | `{"result":"threshold_unchanged","threshold":N}` (the assertion is consumed; only when a readable phone file already holds N) |
 | `NotSaved` | 503 | `state_not_saved` |
 | `Unavailable` | 503 | `unavailable` |
 
@@ -321,6 +338,18 @@ The body never echoes anything but the integer. Steps 1–7 and 10 consume and c
 | `intruder_alarm_threshold_set_by_phone(path, credential_hash, threshold: u8)` | INFO | `intruder alarm threshold set source=phone` + `path`, `credential` (8 hex), `threshold` (new metadata with these three fields) | route on `Set` |
 | `intruder_alarm_threshold_changed(source: ThresholdSource, threshold: u8)` | INFO | `intruder alarm threshold changed source=file` or `… source=remote_toml` + `threshold` | engine, a change it did not make (hand edit, deletion) |
 | `intruder_alarm_threshold_unreadable()` | WARN | `intruder alarm threshold file unreadable` | engine, once per transition |
+
+Mapping of `ThresholdSource` to the `source=` word of `intruder_alarm_threshold_changed` (the only
+place it is rendered; tests pin these exact strings):
+
+| `ThresholdSource` after the change | Message |
+|---|---|
+| `Phone` (a valid file the engine did not write: hand edit) | `intruder alarm threshold changed source=file` |
+| `RemoteToml` (file deleted, or a valid file turned unreadable) | `intruder alarm threshold changed source=remote_toml` |
+
+A valid file turning unreadable emits the WARN once **and**, when the effective value changes
+(phone value ≠ `remote.toml` value), one `changed source=remote_toml threshold=<config>` line; when
+the values are equal, the WARN only.
 
 Refusals (429, a counted malformed body or assertion, `passkey_rejected`) emit a new
 `intruder_alarm_threshold_refused(path)` WARN `intruder alarm threshold refused path=…` under the
@@ -357,7 +386,10 @@ buttons:
   with `PASSKEY_PROMPTS.intruderThreshold = "Change the intruder alarm threshold. " +
   PASSKEY_PROMPT_TEXT` → POST `{threshold: Number(select.value), assertion}` (header
   `intruder-threshold`) → feedback into `.intruder-feedback` → `fetchIntruder()`. Select and button are
-  disabled during the ceremony. Reuse the disarm ceremony helper; no new helper copy.
+  disabled during the ceremony. The ceremony lives in a new top-level
+  `function saveIntruderThreshold(` with its own `getAssertion(options.body, true)` call (the
+  registered credentials are named, like the disarm). `disarmIntruder` is untouched. This adds one
+  call site: migration 3 of §7.
 - Feedback (`INTRUDER_THRESHOLD_RESULTS`):
   - `threshold_set`, N ≥ 2 → `Saved: the alarm now goes off after {N} wrong passwords.`
   - `threshold_set`, N = 1 → `Saved: the alarm now goes off after 1 wrong password.`
@@ -398,9 +430,9 @@ pub fn threshold_line(info: &ThresholdInfo) -> String;
   feature refresh, off the UI thread as today). As root it reads root's files like the switch does
   and the line is shown with the root refusal unchanged.
 
-### 7. Contract migrations (owner authorization required, §11 Q1)
+### 7. Contract migrations (authorized by the owner, ruling Q1 of 2026-12-14)
 
-Both are doc-text pins updated to the truth; neither weakens a check (each keeps every existing
+Migrations 1 and 2 are doc-text pins updated to the truth, migration 3 a call-site count; neither weakens a check (each keeps every existing
 assertion and adds the new names):
 1. `test_ia1c_accepts_body_lists_disarm_not_arm`: the phrase becomes "true exactly for the thirteen
    body routes" (fixes F7: twelve today + `/api/intruder-alarm/threshold`); the test additionally
@@ -419,7 +451,15 @@ assertion and adds the new names):
    `ChallengePurpose::IntruderThreshold => MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES` (a separate arm;
    the existing `IntruderDisarm` arm string stays byte-identical).
 
+3. `test_rdb_s2_unlock_and_camera_name_the_registered_credentials`
+   (`tests/invariants/src/remote_direct_biometric_contract.rs:182`): `"function saveIntruderThreshold("`
+   is added to the function list (its body must contain `getAssertion(options.body, true)`);
+   `getAssertion(options.body, true)` count 6 → 7; `getAssertion(` count 8 → 9 with the message
+   "the definition and exactly eight call sites". The handler list (`unlock_options`, …) and the
+   `false` count (1) are unchanged.
+
 Each migrated assertion carries the comment `// Contract migration (GitHub #839): …`, as #568 did.
+All three are authorized by the owner (ruling Q1 of 2026-12-14).
 
 ### 8. Error taxonomy (no PAM path touched)
 
@@ -429,6 +469,7 @@ Each migrated assertion carries the comment `// Contract migration (GitHub #839)
 | serde failure | route step 9 / reader | `400 bad_request` counted / `StateFileError::Malformed` |
 | `StateFileError::*` on read | engine, GUI | `remote.toml` value, `file_unreadable`, one WARN per transition |
 | `StateFileError::*` on write | phone API | `NotSaved` → `503 state_not_saved` |
+| `Io` from the directory fsync **after** the rename | phone API | `NotSaved` → `503 state_not_saved`, machine unchanged, but the file already holds the new value: the next tick applies it with one `changed source=file` line (same as the arm path; documented in REMOTE_COMPANION "Threshold from the phone") |
 | lock wait timeout | phone API | `Unavailable` → `503 unavailable` (assertion consumed; retry needs a new one, as for disarm) |
 
 Fail-safe notes: nothing here can start a ring (D-4) or disarm the alarm (separate file, F3). The
@@ -483,7 +524,7 @@ names carry the matrix id.
 27. `test_ita67_threshold_out_of_range_not_counted_not_consumed`: 0 and 11 → `400 threshold_out_of_range`; no failure counted; the same assertion then sets 4 → `200 threshold_set`.
 28. `test_ita67_threshold_purpose_separation`: an `IntruderDisarm` (and an `Unlock`) assertion → `403 passkey_rejected` on the threshold route; an `IntruderThreshold` assertion → rejected on the disarm route.
 29. `test_ita67_threshold_set_applies_persists_and_audits`: config 3, set 4 → `200 {"result":"threshold_set","threshold":4}`; the file is 0600 with `by: phone`; status `threshold` 4 with the nine keys unchanged; one `intruder alarm threshold set source=phone` line with `path`, `credential` (8 hex) and `threshold=4`; no push sent; over five ticks no `threshold changed` line.
-30. `test_ita67_threshold_unchanged_writes_nothing`: config 3, set 3 → `threshold_unchanged`, no file created, no audit line.
+30. `test_ita67_threshold_unchanged_only_for_a_phone_file`: a valid phone file 4, set 4 → `threshold_unchanged`, file bytes unchanged, no audit line; no file and config 3, set 3 → `threshold_set`, file created with 3 (source becomes phone); a corrupt file and config 3, set 3 → `threshold_set`, file repaired.
 31. `test_ita67_threshold_not_saved`: unsafe state directory → `503 state_not_saved`; status threshold unchanged; no file.
 32. `test_ita67_threshold_lock_wait_unavailable`: the engine probe holds the transition lock past `INTRUDER_ROUTE_LOCK_WAIT_MS` → `503 unavailable`, nothing changed.
 33. `test_ita67_threshold_kill_switch_never_refuses`.
@@ -493,7 +534,7 @@ names carry the matrix id.
 35. `test_ita68_raised_threshold_needs_more_failures`: threshold 3, 2 failures, set 5 → failures 3 and 4 do not ring, the 5th does.
 36. `test_ita68_threshold_survives_restart`: a rig started with a valid file (4) and config 3 → the first status says 4; no `changed` line at start.
 37. `test_ita68_hand_edit_and_delete_apply_within_one_tick`: file edited to 6 → status 6 after one tick, one `changed source=file threshold=6` line; file deleted → status 3, one `changed source=remote_toml threshold=3` line.
-38. `test_ita68_unreadable_threshold_file_falls_back_once`: corrupt, symlinked and `threshold: 11` files → status shows the config value; exactly one `threshold file unreadable` line over five ticks; repairing it applies the file value.
+38. `test_ita68_unreadable_threshold_file_falls_back_once`: corrupt, symlinked and `threshold: 11` files → status shows the config value; exactly one `threshold file unreadable` line over five ticks; a valid file 4 (config 3) turning corrupt gives that WARN plus exactly one `changed source=remote_toml` line with `threshold=3`; a valid file 3 (config 3) turning corrupt gives the WARN only; repairing it applies the file value with one `changed source=file` line.
 39. `test_ita68_threshold_change_never_touches_arm_state`: the armed-state file bytes, `armed` and `flashing` are unchanged by a set.
 
 **`crates/remote/src/challenge.rs` unit tests or `intruder_challenge_tests.rs`** (additive; ITA69)
@@ -504,46 +545,49 @@ names carry the matrix id.
 42. `test_ita70_snapshot_threshold_is_effective`: file 4 → `probe_intruder(..).threshold == 4` and `subtitle_off(4)`.
 43. `test_ita70_threshold_line_texts`: the four texts of §6, the singular for 1.
 
-**`tests/invariants/src/intruder_alarm_contract.rs`** (new tests ITA70, plus the two migrations of §7)
+**`tests/invariants/src/intruder_alarm_contract.rs`** (new tests, prefix `test_ia839_`, ITA70; plus the migrations of §7)
 44. `test_ia839_threshold_file_name_only_in_intruder_crate`: the literal `"remote-intruder-threshold.json"` appears only in `crates/intruder/src` (tests excluded).
 45. `test_ia839_threshold_writers`: `write_threshold(` appears in `crates/*/src` only in `crates/intruder/src` and `crates/remote/src/intruder.rs`; never in `crates/gui`, `crates/lights`, `crates/lockstatus`.
-46. `test_ia839_card_threshold_control`: no `id=` in the card; `.intruder-threshold` select inside a `<label>`; exactly ten options valued 1..10; `.intruder-threshold-save`; the §5 strings in the fixed tables; `PASSKEY_PROMPTS` key `intruderThreshold`; both paths and both action words named in `app.js`; no `innerHTML`.
+46. `test_ia839_card_threshold_control`: no `id=` in the card; `.intruder-threshold` select inside a `<label>`; exactly ten options valued 1..10; `.intruder-threshold-save`; the §5 strings in the fixed tables; `PASSKEY_PROMPTS` key `intruderThreshold`; `function saveIntruderThreshold(` exists and uses both paths and both action words; no `innerHTML`.
 47. `test_ia839_docs_name_the_threshold_file_and_route`: `Docs/REMOTE_COMPANION.md`, `Docs/INTRUDER_CRATE.md` and `Docs/GUI_APPLICATION.md` name `remote-intruder-threshold.json`; REMOTE_COMPANION names `/api/intruder-alarm/threshold` and the precedence sentence.
 48. Migration of `test_ia1c_accepts_body_lists_disarm_not_arm` (§7.1).
 49. Migration of `test_ia1c_challenge_cap_arm_is_explicit` (§7.2).
+50. Migration of `test_rdb_s2_unlock_and_camera_name_the_registered_credentials` (§7.3).
 
-Total: **49** (47 new tests, 2 authorized migrations). Every existing test stays byte-identical
-except 48 and 49.
+Total: **50** (47 new tests, 3 authorized migrations). Every existing test stays byte-identical
+except 48, 49 and 50.
 
 ### 11. Owner questions
 
-- **Q1 (needed before Phase 2).** Authorize the two doc-text contract migrations of §7 (the
-  `accepts_body` route count "eleven" → "thirteen", and the challenge-store formula), which also fix
-  the drift left by #679 (F7, F8). Default if authorized: as specified. Without it, the only
-  alternative is to reuse the `IntruderDisarm` purpose and a no-body design, both weaker; not
-  recommended.
-- **Note (no answer needed).** This PR grows `soos-remote` `src/` by about +260 lines while
-  AGENTS.md says the next #671 extraction is due (F9). The default is to proceed like #816 did and
-  keep the extraction its own PR; the owner may instead ask for the extraction first.
+None open. Q1 (the three migrations) is authorized and F3 (feature first, the #671 extraction of
+`soos-remote` right after in a separate PR) is ruled, both on 2026-12-14 (§0).
 
 ### 12. Docs, matrix, ADR, walkthrough
 
 - `Docs/REMOTE_COMPANION.md` §2n: new subsection "Threshold from the phone" (the route pair, the
   passkey posture, the file, the precedence rule and how to go back to `remote.toml` by deleting
-  the file, the count rule of D-4, no push); the route table rows; the challenge purpose list.
+  the file, the count rule of D-4, no push, the after-rename `503 state_not_saved` case of §8, and
+  that the engine keeps the start-up `remote.toml` value while the GUI reads it live); the route
+  table rows; the challenge purpose list.
 - `Docs/INTRUDER_CRATE.md`: module `threshold_file`, the three constants, `effective_threshold`,
   `set_threshold` row; the consumers line unchanged.
-- `Docs/GUI_APPLICATION.md`: the threshold line and its four texts.
+- `Docs/GUI_APPLICATION.md`: the threshold line and its four texts, and the note that the GUI reads
+  `remote.toml` live while `soos-remote` uses the value read at its start.
 - `.agents/skills/dev-workflow/references/project-facts.md`: the `soos-intruder` line names the
   threshold file.
 - `AI/VERIFICATION_MATRIX.md`: rows **ITA64** (threshold file), **ITA65** (precedence), **ITA66**
   (machine), **ITA67** (routes), **ITA68** (engine), **ITA69** (challenge pools), **ITA70** (GUI,
-  card and invariants), plus the migration notes on the ITA rows of tests 48 and 49.
+  card and the `test_ia839_` invariants), plus the migration notes on the rows of tests 48, 49
+  and 50.
 - `AI/DECISIONS.md`: new ADR "[2026-12-14] Phone-Set Intruder Alarm Threshold (GitHub #839; amends
   ADR 2026-12-10 'Intruder Alarm …' decision D4)": D-1 to D-7 in short form; consequences: the
   threshold can be weakened only with a fresh user-verified passkey; a corrupted file falls back
-  to `remote.toml`; `remote.toml` stays owner-only.
-- Walkthrough **`AI/walkthroughs/422_intruder_threshold_phone.md`**.
+  to `remote.toml`; `remote.toml` stays owner-only; `400 threshold_out_of_range` is deliberately
+  neither counted nor consuming (a well-formed request with a bad value is refused before any
+  assertion check, leaks nothing and cannot help a brute force), unlike a malformed body; the
+  engine uses the `remote.toml` value read at start-up while the GUI reads it live (pre-existing).
+- Walkthrough **`AI/walkthroughs/422_intruder_threshold_phone.md`**; its "Next" section names the
+  #671 extraction of `soos-remote` as the PR right after this one (owner ruling F3).
 - Linear SOOS-62 / GitHub #839: closing reference in the PR.
 
 ### 13. Exit check
@@ -552,3 +596,16 @@ Every #839 line maps: phone card (§5), persistence (D-1, §3.2), effect without
 D-4), authorisation (D-3, §4.3), visibility (§6 GUI, §12 docs, status `threshold` effective D-6).
 Every new field is bounded: `threshold` 1..=10 (u8), `v` == 1, file ≤ 128 bytes,
 `changed_unix_ms` u64, body ≤ `MAX_AUTH_BODY_BYTES`, select options 1..10.
+
+### 14. Revision 2 (2026-12-14): resolution of the plan evaluation
+
+| Finding | Resolution |
+|---|---|
+| 1 MAJOR (undeclared `getAssertion` count pin) | §5: new `function saveIntruderThreshold(`; §7.3 migration 6 → 7 and 8 → 9; test 50; authorized (Q1) |
+| 2 MINOR (`IntruderWiring` literal) | §4, §4.2: the path is derived from `state_path`'s directory; no wiring field |
+| 3 MINOR (#671 due) | owner ruling F3: feature first, extraction in the next PR (§0, D-7, §12) |
+| 4 MINOR (`source=` mapping, test 38) | §4.4 mapping table and the unreadable-transition rule; test 38 pins both cases |
+| 5 MINOR (after-rename fsync) | §8 row and REMOTE_COMPANION note |
+| 6 MINOR (`Unchanged` from remote.toml) | §4.2/§4.3: `Unchanged` only for a readable phone file; otherwise written; test 30 |
+| 7 MINOR (start-up vs live `remote.toml`) | D-1 note, docs, ADR consequence |
+| 8 MINOR (uncounted out-of-range, matrix prefix) | ADR consequence; ITA70 row names `test_ia839_` |
