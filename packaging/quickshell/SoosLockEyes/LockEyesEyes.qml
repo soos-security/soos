@@ -30,6 +30,10 @@ Item {
     property var ctrl: null
     property var shape: null
     property var lastFrame: null
+    // What the next paint draws (Core.planPaint): null when nothing visible changed.
+    property var plan: null
+    // One device pixel in band units: partial repaints put their edges on this grid.
+    readonly property real pixel: 1 / Math.max(1, band.Screen.devicePixelRatio || 1)
     property real elapsedMs: 0
     property int frameMs: 0
     property bool clockOn: false
@@ -55,6 +59,18 @@ Item {
     function keystroke() {
         root.pendingStrokes = Math.min(root.pendingStrokes + 1, 7);
         root.nudge();
+    }
+
+    function repaintAll() {
+        if (!root.ctrl || root.faulted)
+            return;
+        try {
+            Core.invalidatePaint(root.ctrl);
+        } catch (e) {
+            root.fault();
+            return;
+        }
+        root.step(0);
     }
 
     function fault() {
@@ -127,6 +143,7 @@ Item {
                 return;
             }
             root.lastFrame = Core.frame(root.ctrl, root.elapsedMs);
+            root.plan = Core.planPaint(root.ctrl, root.lastFrame, root.elapsedMs, root.pixel);
             root.frameMs = Core.frameInterval(root.ctrl, root.elapsedMs);
             root.clockOn = Core.clockTimerActive(root.ctrl, root.elapsedMs);
         } catch (e) {
@@ -134,7 +151,9 @@ Item {
             return;
         }
         root.stepCost = Date.now() - start;
-        band.requestPaint();
+        // Only a visible change repaints (and so makes the locker's window draw a frame).
+        if (root.plan !== null)
+            band.requestPaint();
     }
 
     // An input while the frame timer is stopped (deep sleep) runs one step at once.
@@ -190,13 +209,22 @@ Item {
         visible: root.ctrl !== null && !root.faulted
         renderStrategy: Canvas.Cooperative
         renderTarget: Canvas.Image
+        // A canvas that lost or resized its image is painted whole again.
+        onCanvasSizeChanged: root.repaintAll()
+        onAvailableChanged: root.repaintAll()
+        onVisibleChanged: root.repaintAll()
         onPaint: {
-            if (!root.ctrl || !root.lastFrame || root.faulted)
+            if (!root.ctrl || !root.lastFrame || !root.plan || root.faulted)
                 return;
             const start = Date.now();
             try {
                 const ctx = band.getContext("2d");
-                Core.paintBand(ctx, root.lastFrame);
+                if (root.plan.full)
+                    Core.paintBand(ctx, root.lastFrame);
+                else
+                    Core.paintPartial(ctx, root.lastFrame, root.plan);
+                Core.paintedFrame(root.ctrl, root.lastFrame, root.elapsedMs);
+                root.plan = null;
                 Core.reportFrameCost(root.ctrl, root.stepCost + (Date.now() - start));
                 // Five slow frames at 10 fps after the first five: the band goes for this lock.
                 if (Core.faulted(root.ctrl)) {

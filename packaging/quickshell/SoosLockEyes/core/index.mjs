@@ -10,6 +10,7 @@ import { createEyes, eyeShapes, stepEyes, classifyDot } from "./eyes.mjs";
 import { applyInputs, updateMood } from "./moods.mjs";
 import { stepFx } from "./fx.mjs";
 import { clockActive, deepSleep, frameIntervalMs, reportCost } from "./pacing.mjs";
+import { createPaintState, paintDone, paintPlan } from "./painter.mjs";
 
 export * from "./constants.mjs";
 export { createRng } from "./rng.mjs";
@@ -17,7 +18,7 @@ export { clamp, ease, lerp, approach, wrapAngle, segDist } from "./math.mjs";
 export { moduleShape, insideModule, dotGrid } from "./geometry.mjs";
 export { classifyDot } from "./eyes.mjs";
 export { parseFeedLine, validFeedLine } from "./feed.mjs";
-export { paintBand } from "./painter.mjs";
+export { paintBand, paintPartial } from "./painter.mjs";
 
 function positive(v, fallback) {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback;
@@ -50,7 +51,8 @@ export function createController(opts) {
     off: { cls: new Uint8Array(n), glow: new Float32Array(n) },
     bucket: new Uint8Array(n),
   };
-  return { sim, buffers };
+  // What the band canvas shows (incremental painting, E-LEY3).
+  return { sim, buffers, paint: createPaintState() };
 }
 
 /// Advances the simulation to `nowMs`; a non-finite or non-number time changes nothing.
@@ -87,8 +89,33 @@ export function frame(ctrl, nowMs, opts) {
   const cls = set.cls;
   const glow = set.glow;
   const src = sim.fx.glow;
+  // A dot farther than sqrt(1.9) max(rx, ry) from both eye centres is OFF (classifyEye: OFF
+  // outside the normalised radius 1.9, 1.7 when squeezed; the squeeze strokes end within
+  // 1.03 max(rx, ry) plus their width): skip the full test for it, with two dot radii to spare.
+  const near = [];
+  for (let k = 0; k < eyes.length && k < 2; k++) {
+    const e = eyes[k];
+    const m = e !== null && typeof e === "object" ? Math.max(e.rx, e.ry) : NaN;
+    if (!(m > 0) || !Number.isFinite(m) || !Number.isFinite(e.cx) || !Number.isFinite(e.cy)) {
+      near.length = 0;
+      near.push(null);
+      break;
+    }
+    const reach = Math.sqrt(1.9) * m + Math.max(2 * g.dotR, 0.2 * m);
+    near.push({ cx: e.cx, cy: e.cy, r2: reach * reach });
+  }
+  const bounded = near.length > 0 && near[0] !== null;
   for (let i = 0; i < n; i++) {
-    const c = classifyDot(g.xs[i], g.ys[i], eyes);
+    const x = g.xs[i];
+    const y = g.ys[i];
+    let c = CLASS.OFF;
+    let test = !bounded;
+    for (let k = 0; bounded && k < near.length; k++) {
+      const dx = x - near[k].cx;
+      const dy = y - near[k].cy;
+      if (dx * dx + dy * dy < near[k].r2) test = true;
+    }
+    if (test) c = classifyDot(x, y, eyes);
     cls[i] = c;
     let v = 0;
     if (fxOn && c === CLASS.OFF) {
@@ -174,4 +201,22 @@ export function reportFrameCost(ctrl, costMs) {
 /// the QML then removes the band for the rest of the lock.
 export function faulted(ctrl) {
   return ctrl !== null && typeof ctrl === "object" && !!ctrl.sim && ctrl.sim.faulted === true;
+}
+
+/// What to paint for `fr` (a frame of this controller) at `nowMs`: null when nothing visible
+/// changed, `{ full: true }` for a whole-band paint (`paintBand`), else the strips for
+/// `paintPartial`. Quantises the sleeping "z" of `fr`. `pixel`: the size of one device pixel
+/// in band units (1 / device pixel ratio); strip edges are put on that grid.
+export function planPaint(ctrl, fr, nowMs, pixel) {
+  return paintPlan(ctrl.paint, ctrl.sim, fr, nowMs, frameIntervalMs(ctrl.sim) === 0, pixel);
+}
+
+/// Records that `fr` is now on the canvas (call after a successful paint).
+export function paintedFrame(ctrl, fr, nowMs) {
+  paintDone(ctrl.paint, fr, nowMs);
+}
+
+/// The canvas lost its content (resized, hidden, a new context): the next plan is full.
+export function invalidatePaint(ctrl) {
+  if (ctrl !== null && typeof ctrl === "object") ctrl.paint = createPaintState();
 }

@@ -117,3 +117,35 @@ without the effect layer) and the painter's `bucket` allocated once per controll
 and this walkthrough state that a `soos-lockstatus` that cannot start is not retried; (5)
 `Core.validFeedLine` and the back-off reset on any valid line; (6) the GUI row's quickshell note.
 Node suite 120 of 120 after the fixes.
+
+## 11. E-LEY3 failed, then incremental painting
+
+The owner's host check (a mono-lock preview copy with the §14 `Loader`s, density 124, Hyprland,
+quickshell 0.3.1 / Qt 6.11, HiDPI) measured quickshell at about 5.5 % of one core with the eyes off
+and 35 % to 84 % with them on, asleep minutes included (budget: +3 % awake, +1 % asleep).
+
+Measured offscreen (isolated XDG directories, a fake feed, a 1250 × 1500 window at scale 2,
+`/proc/<pid>/stat` over 20 s, three runs each; the probe never touches the session):
+
+- Cause: every step repainted the whole band. Without `requestPaint` the steps cost 0.9 to 1.7 %;
+  with paints the cost was 67 % asleep (10 fps) and 100 % awake. Removing the dim-dot fill alone
+  dropped it from 44 % to 7 % at scale 1: rasterising about 1,300 antialiased dot arcs per paint
+  in software dominates. The canvas is band-sized, not surface-sized.
+- Fix (`core/painter.mjs`, `LockEyesEyes.qml`): `Core.planPaint` compares the frame with what the
+  canvas shows: no change, no paint (the locker's window draws nothing); otherwise
+  `Core.paintPartial` clears and repaints only a box around the changed dots (grown so no halo is
+  cut, edges on the device pixel grid inside the gap between dot columns and rows, checked inside
+  the module) and the boxes of the sleeping "z", which now hops every 500 ms; the look changing
+  (mood colours, effect glow, size) paints the whole band. In idle and sleep a change of at most
+  8 dots waits up to 500 ms and paints are at least 100 ms apart; the last frame before deep sleep
+  is never held back. `frame()` classifies only the dots near an eye (bounded exactly by
+  `classifyEye`). Pixel comparison of the accumulated partial paints against one full paint of
+  the same frame: identical at scale 1, at most 2/255 on the band's fractional bottom row at
+  scales 1.5 and 2.
+- Offscreen result, eyes off 0.0 %: before 100.7 % awake and 66.9 % asleep; after 4.9 % awake
+  (4.3 to 5.5) and 1.1 % asleep (1.0 to 1.1). The offscreen backend renders in software, so these
+  are not the host's figures; E-LEY3 is re-measured on the host before the merge.
+- Tests: `tests/lock-eyes/paint_plan.test.mjs` (no paint for an unchanged frame, paint caps,
+  strips inside the module, on the pixel grid, never cutting a dot, one arc per dot, the bounded
+  classification equal to `classifyDot`, the QML wiring). No existing test changed; the frame
+  intervals pinned by T-PACE are unchanged. Node suite 125 of 125.

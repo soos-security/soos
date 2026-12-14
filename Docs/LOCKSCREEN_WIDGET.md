@@ -988,9 +988,13 @@ mkdir -p ~/.config/soos && printf 'enabled = true\n' > ~/.config/soos/lock-eyes.
 
 ### 14.5 Cost and fail-safe
 
-The band is a `Canvas` (`Canvas.Cooperative`, `Canvas.Image`) on the locker's GUI thread: 30 fps
-during reactions, 20 fps awake idle, 10 fps asleep, and **no timer at all** after 300 s without
-input or feed change (deep sleep) until the next input or change. With the setting off nothing is
+The band is a `Canvas` (`Canvas.Cooperative`, `Canvas.Image`) on the locker's GUI thread: the
+simulation steps at 30 fps during reactions, 20 fps awake idle, 10 fps asleep, and **no timer at
+all** after 300 s without input or feed change (deep sleep) until the next input or change. A
+step repaints only what changed on screen: an identical frame paints nothing (so the locker's
+window draws no frame), a change repaints only the strip of dots around it (edges on the device
+pixel grid, between two dot columns), and in the calm moods a change of a few dots waits up to
+0.5 s and paints happen at most 10 times a second; the sleeping "z" moves in 0.5 s hops. With the setting off nothing is
 loaded and the feed costs one `open` + `fstat` every 500 ms. Every failure ends with no eyes and
 the lock screen exactly as without the module: a missing `soos-lockstatus` (quickshell's
 `Process` reports no exit when the program cannot start, so it is not retried: the eyes stay off
