@@ -444,6 +444,31 @@ unchanged.
   flashing. The subtitle may lag the end of a flash until the next refresh; turning the switch off
   ends the flash within one engine tick.
 
+### Lock-screen eyes switch (GitHub #840)
+
+`crates/gui/src/lock_eyes_switch.rs`, spec `AI/architect_spec_lock_eyes.md` §3.4, matrix LEY5,
+user-facing description `Docs/LOCKSCREEN_WIDGET.md` section 14, crate `Docs/LOCK_EYES_CRATE.md`. A
+**Lock-screen eyes** row with a switch is shown above the tab content, under the intruder alarm row,
+once the first feature refresh has probed the setting. Owner ruling of 2026-12-14: this switch and
+the file are the only toggles of the eyes.
+
+- **File**: `lock-eyes.toml` next to `remote.toml` (the same rule as `soos_lock_eyes::setting_path`;
+  the two must stay equal). No configuration directory shows the switch off.
+- **Probe**: `probe_lock_eyes` runs with every feature refresh (never per frame) through
+  `soos_lock_eyes::read_setting` (bounded, `O_NOFOLLOW | O_NONBLOCK`, owner and mode checks); it
+  never writes. An invalid or insecure file shows the switch off with the detail line "The settings
+  file is invalid; turning the eyes on rewrites it."
+- **Switch**: `FeatureAction::SetLockEyes(bool)` (not privileged, no Polkit, no program run) runs on
+  the feature worker thread through `soos_lock_eyes::set_enabled`: the density is read under
+  `lock-eyes.toml.lock` (a valid one is kept, else 124), and the file is written atomically with
+  mode 0600 (the GUI's `getrandom` seam names the temporary file). Turning off writes
+  `enabled = false` and keeps the density. An open lock screen follows within 500 ms.
+- **Root**: refused with "Run soos-gui as your own user to change the lock-screen eyes."; nothing is
+  written.
+- **Texts**: title "Lock-screen eyes"; subtitle "Animated eyes on the quickshell lock screen. Off by
+  default."; a failed write (a held lock, an insecure directory, no configuration directory) "Could
+  not save the lock-screen eyes setting." Fixed English strings only, never a path or an OS error.
+
 ## 1f. Remote Camera View Notice (GitHub #763)
 
 While a `soos-remote` live camera view of this PC is served, the daemon raises a device-wide

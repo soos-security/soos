@@ -25,6 +25,7 @@ adapter that reads it:
 | swaylock-plugin (`--command`, wlr-layer-shell background) | `soos-lock-widget` | full: star, ring, words |
 | hyprlock (`label` with `cmd[update:N]`) | `soos-lockstatus --once` and `packaging/lockscreen/hyprlock-soos.conf` | coarse: a glyph and words per poll |
 | GNOME Shell 45 or later (lock screen and unlock dialog) | system extension `soos-lockscreen@soos` (`packaging/gnome-shell/`), through `soos-lockstatus --watch --remote-view` (§11) | full: star, ring, words |
+| quickshell (a QML locker, opt-in companion) | the lock-screen eyes `packaging/quickshell/SoosLockEyes/`, through `soos-lockstatus --watch --remote-view --alarm --eyes` (§14) | full: LED-dot eyes reacting to the soos states |
 | KDE Plasma | later PR, through `soos-lockstatus --watch` | — |
 | plain swaylock, i3lock, xscreensaver | none (no extension point); use swaylock-plugin | — |
 
@@ -241,6 +242,21 @@ often than without `--alarm`; a change of `alarm` alone writes a line (start and
 byte for byte, even while the alarm is live, so the GNOME Shell extension (§11), which accepts an
 exact key set, is unaffected. `--alarm` requires `--watch` (any other use is a usage error).
 
+```sh
+soos-lockstatus --watch --remote-view --alarm --eyes
+{"state":"idle","available":false,"sequence":0,"remote_view":false,"alarm":false,"eyes":0}
+```
+
+With `--eyes` (GitHub #840) every line ends with an `eyes` key, last (key order `state`,
+`available`, `sequence`, [`remote_view`], [`alarm`], `eyes`): `0` while the lock-screen eyes
+setting of §14 is off (the default), else its density (124, 160 or 200). The setting file is
+re-read on its own 500 ms tick whatever `--alarm`, `--interval-ms` or the daemon back-off, and a
+change of `eyes` alone writes a line. While `eyes` is 0 the daemon is **never polled** (no request,
+no shared-cache lock): the line is the unavailable view with `"eyes":0`, so with the setting off
+the cost is one process and one `open` + `fstat` every 500 ms. A line is at most 160 bytes (the
+worst case is 123). Plain `--watch` and every other combination without `--eyes` are unchanged
+byte for byte. `--eyes` requires `--watch` (any other use is a usage error).
+
 ### Options by mode
 
 Exactly one mode is given: `--once`, `--watch`, `--alarm-frame` or `--alarm-svg`. "Used" means the
@@ -254,6 +270,7 @@ is refused like any other value.
 | `--interval-ms <N>` | refused | used (clamped to 250..=2000) | refused | refused |
 | `--remote-view` | refused | used | refused | refused |
 | `--alarm` | refused | used | refused | refused |
+| `--eyes` | refused | used | refused | refused |
 | `--on-path`, `--off-path` | refused | refused | used (both required) | refused |
 | `--frame-size` | refused | refused | refused | used (required) |
 | `--socket` | used | used | ignored | ignored |
@@ -335,6 +352,10 @@ scan about every 4.24 s), the turn continues from scan to scan.
 - Kill switch: remove the `--command` argument or the hyprlock label. The `/etc/soos/lockwidget.disable`
   file (`scripts/setup.sh --lock-widget off`) applies to the GNOME adapter, where an extension
   runs inside the shell (§11); the swaylock-plugin widget and the hyprlock label do not read it.
+- The lock-screen eyes (§14) are cosmetic and off by default; `soos-lockstatus` reads one more
+  user file (bounded, owner-checked, never written by it) and only `soos-gui`, as the user, writes
+  it. The eyes never take the keyboard focus, never see a key value or the password length, and
+  play no sound.
 
 ## 11. GNOME Shell (system extension `soos-lockscreen@soos`)
 
@@ -837,3 +858,153 @@ One table for all lockers.
 | Cost | Qt timers | < 2 % of one core while live (offline estimate; host measurement E-W2 pending), nothing when not live except a 500 ms file read | one `/bin/sh` and one `soos-lockstatus` per second per block, on hyprlock's main loop (50 ms budget, typically a few ms) |
 | HiDPI | Qt | logical size, as today | `size` in hyprlock's viewport units (to confirm on a scaled output, E-H2) |
 | Not covered | — | — | per-output set-up by hand; no packaged file |
+
+## 14. Lock-screen eyes (quickshell, opt-in)
+
+GitHub #840, ADR 2026-12-14 "Opt-In Lock-Screen Eyes Companion", spec
+`AI/architect_spec_lock_eyes.md`, matrix LEY0 to LEY19. A band of LED dots flush with the top edge
+of the main monitor (an inverted trapezoid: flat wide top, slanted sides, a narrower rounded
+bottom) with two upright capsule eyes. The eyes look around, blink, fall asleep when nothing
+happens, and react to what the lock screen already shows: the soos scan (wide eyes, a laser sweep,
+sonar rings and sparkles drawn only on the background dots, never on the eyes), the presence
+intent prompt (a slow double blink), a face that was not recognised, the intruder alarm vignette
+(steady red eyes), the remote camera view line (a glance up at the camera), the locker's own wrong
+password and unlock, and the clock (night owl lids, a few date eggs). Poking the band makes it
+wobble, then dizzy, then squeeze its eyes shut. **Off by default.**
+
+### 14.1 Turning it on and off
+
+The per-user file `$XDG_CONFIG_HOME/soos/lock-eyes.toml` (else `~/.config/soos/lock-eyes.toml`),
+next to `remote.toml`, is the only switch. `soos-gui` writes it with its **Lock-screen eyes** row:
+
+```toml
+# soos lock-screen eyes (Docs/LOCKSCREEN_WIDGET.md section 14). Off by default.
+enabled = true
+density = 124
+```
+
+`density` is the number of dots across the band: 124 (default), 160 or 200. No file, an empty or
+invalid file, an unknown or duplicate key, another density, a file larger than 512 bytes, a
+symbolic link, a file of another user or a group- or other-writable file all read as **off**
+(0644 written by hand is accepted). The GUI writes the file 0600, atomically, under
+`lock-eyes.toml.lock`, and keeps a valid density; it refuses to run the change as root.
+
+| Kill path | Effect | Delay |
+|---|---|---|
+| the `soos-gui` switch | on or off | the next 500 ms tick, also on an open lock screen |
+| `rm ~/.config/soos/lock-eyes.toml` (from anywhere, SSH too) | off | at most 500 ms |
+| editing the file by hand | on, off or another density (an invalid edit is off) | at most 500 ms |
+| `SOOS_LOCK_EYES=0` in the locker's environment | the `Loader`s stay inactive: the module is never loaded and the feed never started (a locker-side safety gate, not a user toggle) | locker restart |
+| removing the plugging lines from the locker | gone | locker rebuild |
+
+There is no phone toggle and no NixOS option (owner ruling of 2026-12-14). The setting is
+cosmetic and same-uid only: a program running as you can turn the eyes on or off or feed them
+fake states, which it could already do worse as that user.
+
+### 14.2 What it reads
+
+Only what the lock screen already shows. `soos-lockstatus --watch --remote-view --alarm --eyes`
+(§6) gives the scan state, the remote view flag, the alarm flag and the setting; the locker may
+call three content-free hooks: `passwordRejected()` (its own PAM conversation failed),
+`unlocking()` (optional, only if it keeps its surface for an exit animation) and `keystroke()`
+(optional; no key value, no length). There is still **no "recognized" state** (§2): the happy
+reaction follows the locker's own unlock. The eyes never see a key value, text, the password
+length, a camera image, a user name or a path. A daemon that does not answer looks idle.
+
+### 14.3 Plugging it into a quickshell locker
+
+The module is installed in `<prefix>/share/soos/quickshell/SoosLockEyes/` (`LockEyesFeed.qml`,
+`LockEyesEyes.qml`, `core/*.mjs`). The locker **never imports it**: a static import of a missing
+or broken module makes quickshell refuse the whole configuration. It is loaded only through two
+`Loader`s with constant `file:` URLs; a missing file, a syntax error or a construct the engine
+rejects only leaves the `Loader` empty (`Loader.Error`), and the locker keeps working.
+
+Part A goes at the root of the shell (it uses `root.active` and `root.preview`, as in §12.3).
+Part B goes **last** inside the `WlSessionLockSurface` (here `id: surf`) of the main monitor only,
+the one with the password field. Replace `/usr/share` with your install prefix (on NixOS the
+profile path `/run/current-system/sw/share`, or a store path interpolated by home-manager):
+
+```qml
+// soos lock-screen eyes, part A (Docs/LOCKSCREEN_WIDGET.md section 14), at the shell root.
+readonly property bool soosEyesAllowed: Quickshell.env("SOOS_LOCK_EYES") !== "0"
+Loader {
+    id: soosEyesFeedLoader
+    active: root.soosEyesAllowed && (root.active || root.preview)
+    source: "file:///usr/share/soos/quickshell/SoosLockEyes/LockEyesFeed.qml"
+}
+readonly property int soosEyes: soosEyesFeedLoader.status === Loader.Ready && soosEyesFeedLoader.item ? soosEyesFeedLoader.item.eyes : 0
+
+// soos lock-screen eyes, part B: the last child of the main monitor's WlSessionLockSurface.
+Loader {
+    id: soosEyesLoader
+    anchors.fill: parent
+    active: root.soosEyesAllowed && root.soosEyes > 0 && surf.screen === Quickshell.screens[0]
+    source: "file:///usr/share/soos/quickshell/SoosLockEyes/LockEyesEyes.qml"
+}
+Binding {
+    target: soosEyesLoader.item
+    when: soosEyesLoader.item !== null
+    property: "feed"
+    value: soosEyesFeedLoader.item
+}
+```
+
+`Quickshell.screens[0]` is the default for the main monitor; a locker whose field lives on another
+output compares with its own screen instead. The `Binding` hands the feed to the eyes and re-binds
+when the feed reloads. The optional hooks are written so that a missing or broken module is a
+no-op, for example in the locker's failed-password handler:
+
+```js
+if (soosEyesLoader.item) soosEyesLoader.item.passwordRejected()
+```
+
+(`unlocking()` and `keystroke()` the same way.) The module itself takes no keyboard focus, has no
+key handler and no text input: its only input items are a passive `HoverHandler` (the eyes follow
+the pointer) and one `MouseArea` that exactly covers the band (pokes). Outside the band every
+pointer event reaches the locker unchanged, and the password field keeps the keyboard focus.
+
+**The owner's `mono-lock` scene**: part A inside `ShellRoot { id: root`, next to the part A of the
+§12 vignette; part B inside `WlSessionLockSurface { id: surf`, after the §12 part C; rebuild, then
+`systemctl --user restart mono-lock.service`.
+
+**Dry check** (turns the eyes on, then open the preview with `MONO_LOCK_PREVIEW=1` or lock):
+
+```sh
+mkdir -p ~/.config/soos && printf 'enabled = true\n' > ~/.config/soos/lock-eyes.toml
+```
+
+`rm ~/.config/soos/lock-eyes.toml` turns them off again within 500 ms.
+
+### 14.4 Motion, light and sound
+
+- **Reduced motion** (`SOOS_REDUCE_MOTION=1` in the locker's environment, as §8): slow gaze, no
+  stretch, shake, hop, jelly, sweep, ripples, sparks, darting or jitter; longer blinks.
+- **Photosensitivity**: nothing flashes. A blink is 190 ms (420 ms reduced) and at most two
+  happen per second; the alarm red is steady and its halo breathes once every 2.4 s; the scan
+  effects only touch background dots. The Node suite checks every mood against the WCAG 2.3.1
+  general and red flash thresholds and a stricter band-local rule (no change of the band's mean
+  brightness faster than 3 per second).
+- **Sound**: none, ever. The module has no sound element and runs no audio program.
+
+### 14.5 Cost and fail-safe
+
+The band is a `Canvas` (`Canvas.Cooperative`, `Canvas.Image`) on the locker's GUI thread: 30 fps
+during reactions, 20 fps awake idle, 10 fps asleep, and **no timer at all** after 300 s without
+input or feed change (deep sleep) until the next input or change. With the setting off nothing is
+loaded and the feed costs one `open` + `fstat` every 500 ms. Every failure ends with no eyes and
+the lock screen exactly as without the module: a missing `soos-lockstatus` (restarted with a 1,
+2, 4, 8, 16, 30 s back-off), a bad feed line (read as off), an exception in the core or the
+painter (the band hides for the rest of this lock), or five slow frames in a row (the band drops
+to 10 fps, and five more hide it).
+
+### 14.6 Limits
+
+- quickshell only. GNOME Shell may reuse the core later; `soos-lock-widget` (swaylock-plugin) only
+  through a Rust port checked against golden frames; hyprlock is not supported (no sub-second
+  animation path, §13.3).
+- One monitor: the main one, with the password field.
+- The happy reaction needs the locker's `unlocking()` hook and a surface that stays during its
+  exit animation; most lockers drop the surface at once.
+- Host checks pending on the owner's machine: the offscreen load probe and a deliberately broken
+  module (E-LEY0), the look and reactions (E-LEY1), focus kept after pokes (E-LEY2), the CPU cost
+  measured on quickshell (E-LEY3) and the switch while a preview runs (E-LEY4).

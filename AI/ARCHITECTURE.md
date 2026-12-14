@@ -339,6 +339,7 @@ soos/
 │   ├── push-sender/              # soos-push-sender sandboxed outbound Web Push user service (§13)
 │   ├── lockstatus/               # soos-lockstatus user-level lock-screen scan-state bridge (ADR 2026-10-15)
 │   ├── lock-widget/              # soos-lock-widget swaylock-plugin layer-shell scan widget (ADR 2026-10-15)
+│   ├── lock-eyes/                # soos-lock-eyes opt-in setting of the lock-screen eyes companion: codec, owner-checked read, atomic write (ADR 2026-12-14, GitHub #840)
 │   └── setup-tui/                # soos-setup-tui setup wizard engine and the soos-setup driver of scripts/setup.sh (ADR 2026-12-12, GitHub #707)
 ├── models/
 │   ├── manifest.toml             # model IDs, licenses, SHA-256 checksums

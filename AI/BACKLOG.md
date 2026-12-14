@@ -2193,7 +2193,7 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 
 > **Branch**: `feat/lock-eyes-companion` (PR A)
 > **Spec**: `AI/architect_spec_lock_eyes.md` (revision 2)
-> **ADR**: 2026-12-14 "Opt-In Lock-Screen Eyes Companion" (to be added with PR A)
+> **ADR**: 2026-12-14 "Opt-In Lock-Screen Eyes Companion" (added with PR A)
 > **VERIFICATION_MATRIX**: LEY0–LEY19 (PR A), LEY20–LEY39 (PR B), LEY40–LEY49 (PR C)
 > **Status**: specified; owner rulings of 2026-12-14: opt-in, off by default; toggles are the `soos-gui` switch and the config file only; main monitor only; sunglasses easter egg dropped.
 

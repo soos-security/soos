@@ -818,3 +818,10 @@ demonstrate the double blink.
 | 10 MINOR cost | §5.10 20 fps awake idle, clock timer stopped in deep sleep, E-LEY3 on QV4 as PR A merge gate; §4.1 no daemon polling while off, documented idle cost |
 | 11 MINOR paths and coverage | `./save.sh`; Docs §14; `Docs/GUI_APPLICATION.md`; arch/rpm/deb packaging; LMF5-style argv test; `AI/BACKLOG.md` entry added |
 | Owner rulings 2026-12-14 | R1 toggles = switch + file only; R2 main monitor only; R3 sunglasses dropped (§0.1, §3.3, §4.2, §5.2, §5.6, ADR) |
+
+### Revision log — Phase 4 (2026-12-14)
+
+| Change | Why |
+|---|---|
+| Owner-authorized migration (2026-12-14): `soos-lock-eyes` added to `lockscreen_adapters_contract::test_lka12_dependency_allow_lists` (the `soos-lockstatus` `[dependencies]` set) and to the dependents skip list of `crate_split_contract::test_spl13_companion_state_api_is_closed` (`crates/lock-eyes/Cargo.toml`); `crates/lock-eyes` registered in `test_business_crates_forbid_unsafe_code` (AGENTS.md rule, §9.3). Nothing else in those tests changed | §2 and §3.2 dependencies; auditor constraints list (`AI/auditor_constraints_lock_eyes_a.md`) |
+| The `soos-gui` row is drawn under the intruder alarm row above the tab content (the place of the existing per-user switch), not inside the features tour | §3.4 asks for one row; the tour's `Feature` set is a closed contract of other tests |
