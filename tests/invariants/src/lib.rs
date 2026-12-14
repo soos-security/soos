@@ -4605,6 +4605,13 @@ mod kbd_backlight_contract;
 #[cfg(test)]
 mod lock_eyes_contract;
 
+/// Lock-screen mascot, PRs B0 and B1a (GitHub #840, spec `AI/architect_spec_lock_eyes_mascot.md`
+/// §11.2; rows LEY28, LEY29, LEY32, LEY55): trimmed reference mockups, the pointer fail-safe,
+/// hooks that never throw and their guarded locker calls, the keystroke backstop timer, the
+/// gated probe entry point and probe script, and the documented keep-out `Binding`.
+#[cfg(test)]
+mod lock_eyes_mascot_contract;
+
 /// The PIN blind relay and the unlock modes of a physical security key (GitHub #817 PR 3, ADR
 /// 2026-12-12 "Physical Security Key PIN Blind Relay and Unlock Modes", row HWK30).
 #[cfg(test)]

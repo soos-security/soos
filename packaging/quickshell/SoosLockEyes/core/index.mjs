@@ -19,6 +19,25 @@ export { moduleShape, insideModule, dotGrid } from "./geometry.mjs";
 export { classifyDot } from "./eyes.mjs";
 export { parseFeedLine, validFeedLine } from "./feed.mjs";
 export { paintBand, paintPartial } from "./painter.mjs";
+// The lock-screen mascot (spec AI/architect_spec_lock_eyes_mascot.md section 2): stage,
+// gestures, shapes, padlock and stage painter.
+export {
+  createStage,
+  stageTick,
+  stageFrame,
+  stageMode,
+  stageCanvasRect,
+  stageHitRect,
+  stageAccepts,
+  stageInterval,
+  reportStageCost,
+  bandVisible,
+  inspectStage,
+} from "./stage.mjs";
+export { createPointerQueue, pushPointerEvent, takePointerEvents } from "./gesture.mjs";
+export { lerpShape, insideShape } from "./shape.mjs";
+export { PAD, PAD_W, COMPANION_SCALE, createShackle, stepShackle } from "./padlock.mjs";
+export { paintStage } from "./stagepaint.mjs";
 
 function positive(v, fallback) {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback;
@@ -181,6 +200,13 @@ export function inspect(ctrl) {
     night: sim.night,
     deepSleep: deepSleep(sim),
   };
+}
+
+/// Returns the band's pending fall request (the 5th poke) and clears it (spec
+/// AI/architect_spec_lock_eyes_mascot.md section 2.2). Phase 2 stub (TDD red).
+export function takeFallRequest(ctrl) {
+  void ctrl;
+  return false;
 }
 
 export function frameInterval(ctrl, nowMs) {
