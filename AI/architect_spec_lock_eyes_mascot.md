@@ -1,10 +1,12 @@
-## Architect Spec — Lock-Screen Mascot: Fallen Companion and Giant Mode (GitHub #840, Linear SOOS-63), revision 3
+## Architect Spec — Lock-Screen Mascot: Fallen Companion and Giant Mode (GitHub #840, Linear SOOS-63), revision 4
 
 Branch `feat/lock-eyes-mascot`, based on `feat/lock-eyes-companion` (PR A, PR #842, not merged yet:
 it waits on the owner host checks E-LEY0 to E-LEY4). Phase 1 output for the plan-evaluator,
 tester, auditor and developer agents of the PRs after PR A. English only. Revision 3 (§15)
 resolves every finding of `AI/plan_evaluator_report.md` (2026-12-14, 1 BLOCKING, 3 MAJOR,
-16 MINOR); the body below is already revised.
+16 MINOR); the body below is already revised. Revision 4 (§9.5, §15) folds in the paint-cost
+lessons of PR A (merged as `02fa63ef`; fix `0d1d1697`): no-op paints, dirty boxes, coalescing,
+and budgets derived from the measured cost model.
 
 This spec **supersedes §6 (PR B outline) and §7 (PR C outline)** of
 `AI/architect_spec_lock_eyes.md` (PR A spec, revision 2). Everything else of that spec, the PR A
@@ -218,6 +220,13 @@ stage consumes it in the following `stageTick`, after `Core.inspect` would run i
   the whole surface (`stageCanvasRect`); `onPaint` calls `Core.paintStage(ctx, stageFrame)`, which
   draws the notch (via `paintBand` under a `setTransform` translation, when visible), the walker,
   particles and decor, or the wall.
+- **Smallest covering rectangle** (revision 4): the Canvas covers only the active form —
+  `"notch"`: the band; a pull: the band ∪ the blind's bounding box, height quantised to 1/8 of
+  the surface (≤ 8 resizes per pull); a paw swipe: the band ∪ the paw's maximum-reach box (fixed
+  per swipe); `"companion"`: the whole surface (pinned by the B1a red contract `23703c61`, see
+  owner question Q6, §13); `"giant"`: the whole surface, with the canvas resolution capped
+  (§9.5 W3). `paintStage`/`paintStagePartial` keep surface coordinates; the QML translates by
+  `-rect.x, -rect.y`.
 - The switch happens at most twice per transition (enter, leave), never per frame. Returning to
   `"notch"` shrinks the Canvas back, releasing its image (memory bound §9.4).
 - **Cost routing** (finding 7): in `"notch"` mode `onPaint` reports step + paint to
@@ -673,21 +682,43 @@ shrinking 1 s (QML `Date.now()`) after a `keystroke()`, the QML runs `fault()` (
 During any shrink the wall stops taking presses except to let them pass (`stageAccepts` false
 once the outline no longer covers the point). After a shrink the stage is `"notch"`.
 
-### 7.5 The incremental wall painter (`paintWall`)
+### 7.5 The wall painter: cached static field, stamped dots, class diff (revision 4)
 
-The pinned wall makes incremental painting possible and **necessary** (a full repaint of up to
-12,000 dots on QV4 plus the software `Canvas.Image` raster would not fit the frame budget):
+The PR A measurement (§9.5) rules out any full software repaint of the wall: about 7,000 dots
+with halos at ≈ 38 µs each (device scale 2) is ≈ 270 ms per paint. Decision:
 
-- The core keeps the previous frame's class and level per wall dot (`Uint8Array`s sized at entry,
-  reused). Each frame it emits only the dots whose class or level changed, and the painter
-  repaints just those: `clearRect` of the dot's cell, then its dot (and halo).
-- A **full repaint** happens on entry to the live phase, after a Canvas resize, at most every
-  200 ms while `doze` breathes (all dim dots change together slowly), and whenever the changed
-  set exceeds `WALL_MAX_CHANGED = 3,000` dots.
-- During grow and shrink (outline and pitch moving) every frame is full, at most
-  `WALL_MORPH_MAX_DOTS = 4,000` dots (pitch raised to fit) and at 20 fps.
-- Contract: after any sequence of frames, the per-dot result of the incremental path equals a
-  full repaint of the last frame (LEY52).
+- **Static field, cached once.** The pinned grid makes every dim dot identical. On entry to the
+  live phase the painter renders **one tile** of `8 × 8` dim dots with arcs (64 arcs, ≈ 2.5 ms),
+  captures it with `getImageData` into a `CanvasImageData`, and fills the wall by blitting the
+  tile with `drawImage` (≈ 110 blits at 1080p, ≈ 140 at 2560 × 1600). It is redone only after a
+  Canvas resize or a pitch change of the degrade ladder (§9.3), never per frame.
+- **Stamped dots.** One stamp per dot look (dim, lit, alarm lit, heart, ripple levels 1–3, each
+  with its halo, on the wall background) is rendered once with arcs into a `CanvasImageData`
+  (≤ 8 stamps). A dot that changes class is repainted by one `drawImage` of its stamp over its
+  cell (the stamp's opaque background replaces the `clearRect`); no arc is drawn per frame.
+- **Class diff.** The core keeps the previous class and level per wall dot (`Uint8Array`s sized at
+  entry, reused) and emits only the changed dots. An eye gliding by one pitch changes ≈ 150 dots
+  per eye (its rim), not its ≈ 560; a blink ≈ 400 dots over 190 ms. Unchanged frames paint
+  nothing (R1 of §9.5) and are not even requested.
+- **No whole-wall brightness animation.** The `doze` breathing of the mockup moves into the eyes'
+  halo stamps only (two stamp levels); the dim field never changes while live. Ripples only
+  restamp the dots of the ring band (≤ 4 rings, ≈ 300 dots each frame of a ring).
+- **Grow and shrink** (outline and pitch moving): full frames, at most
+  `WALL_MORPH_MAX_DOTS = 2,500` dots (pitch raised to fit) drawn with stamps, at 20 fps, for
+  ≤ 1.5 s (≤ 400 ms on a key). The dim ramp is one `fillRect` per frame.
+- **Resolution cap** (W3): the wall canvas has at most `WALL_MAX_CANVAS_PX = 2,100,000` pixels;
+  on larger or HiDPI outputs `canvasSize` is reduced and scaled up (dot pitch ≥ 17 logical px,
+  so the dots stay round). This bounds the per-paint texture upload.
+- **Expected cost** (to be confirmed by the measurement spike of §9.5 and host check E-LEY10):
+  live pointer, eyes moving: ≤ 300 changed dots × stamp (≈ 3–5 µs expected) ≈ 1.5 ms per frame +
+  upload; at 30 fps ≈ +5–8 %; rest (eyes still most of the time, blinks and saccades coalesced as
+  PR A): ≤ +1.5 %; doze and deep sleep: ≈ 0.
+- Contract (LEY52): after any sequence of frames, the pixels of the incremental path equal a full
+  repaint of the last frame (pixel-compared by the Node rasteriser, tolerance 2/255 as PR A's
+  `paint_plan` check).
+- Rejected alternatives: one arc per changed dot (≈ 300 × 38 µs = 11 ms per frame, +35 % at
+  30 fps); a second Canvas or a QML `Image` layer for the static field (breaks PR A's item
+  contract, owner ruling O4); a `ShaderEffect` (banned by PR A constraint 22).
 
 ### 7.6 Safeguards summary
 
@@ -759,23 +790,87 @@ key, take focus or sit in the authentication path.
 
 ### 9.4 Budgets (owner host checks on quickshell, the merge gate of each PR, like E-LEY3)
 
-| Check | Budget (quickshell CPU over eyes off, one core, density 124, 1920 × 1080) |
+Derived from the measured cost model of §9.5 (device scale 2, the owner's 2560 × 1600 HiDPI
+output; quickshell CPU over eyes off, one core; the compositor's CPU recorded alongside):
+
+| Mode | Budget | Paint budget it implies (1 % ≈ 260 arc-dots/s, §9.5) |
+|---|---|---|
+| notch (PR A, measured) | awake +0.6 % (budget +3 %), asleep pending | — |
+| companion resting (stand, sit, look) | ≤ +1.5 % | ≤ 400 arc-dots/s; body moves only in whole-dot steps ≤ 2 Hz |
+| companion active (walk, behaviours, games) | ≤ +5 % | body as a cached sprite blit (§9.5 S1); limbs ≤ 15 fps; ≤ 1,300 arc-dots/s |
+| companion airborne (fall, throw, fly; ≤ 6 s) | ≤ +15 % transient | sprite blits only, 30 fps |
+| companion asleep | ≤ +0.5 % | coalesced like the band |
+| pull, paw swipe (≤ 1 s) | ≤ +20 % transient | — |
+| giant grow / shrink (≤ 1.5 s) | ≤ +30 % transient | ≤ 2,500 stamped dots per frame, 20 fps |
+| giant live with pointer | ≤ +8 % | ≤ 300 stamped dots per frame |
+| giant rest / doze / deep sleep | ≤ +1.5 % / ≤ +0.5 % / 0 | coalesced; no whole-wall change |
+| stage-mode memory | RSS ≤ +40 MB (companion), ≤ +48 MB (giant, canvas ≤ 2.1 MP); back within +8 MB of the notch value 10 s after returning | — |
+
+| Check | Scope |
 |---|---|
-| E-LEY6 (B1) | companion active ≤ +6 %, resting ≤ +3 %, asleep ≤ +1.5 %, 5 min each; stage-mode RSS ≤ +40 MB, back within +8 MB of the notch value 10 s after going home |
+| E-LEY6 (B1a, B1b) | companion modes above, 5 min each, with a visible preview window and on the lock |
 | E-LEY7 (B2) | the same budgets over a 10 min free run of the library |
 | E-LEY8 (B3) | the same budgets during 5 min of pointer games |
-| E-LEY10 (C) | giant live with pointer ≤ +12 %, rest ≤ +5 %, doze ≤ +2 %, deep sleep ≈ 0; grow and shrink ≤ 1.5 s at ≤ +30 %; RSS ≤ +48 MB at 1080p (≤ +80 MB at 4K) |
+| E-LEY10 (C) | giant modes above; first the measurement spike of §9.5 on the offscreen probe at scale 2 |
 
-Cost model additions (finding 8): with `Canvas.Image` every paint uploads the whole canvas
-image to a texture (≈ 8 MB per frame at 1080p, ≈ 33 MB at 4K), so incremental painting saves
-raster work only; each host check records the **compositor's CPU as well as quickshell's**. In
-companion mode `paintStage` clears only dirty rectangles (the previous and the new walker
-bounding box, particles and decor included, at most 8 rectangles), never the whole surface.
-Fallback that keeps one Canvas: a reduced-resolution canvas (`canvasSize` at half the item size,
-scaled up) for the wall, whose dot pitch is ≥ 17 px at 1080p; verified by the probe before use.
+A miss: lower the rate, coarsen the coalescing, raise the wall pitch or lower the canvas
+resolution, then re-measure. The Node bench stays informative only.
 
-A miss: lower the rate (e.g. 25 fps active) or raise the wall pitch, then re-measure. The Node
-bench stays informative only.
+### 9.5 Paint discipline and the measured cost model (revision 4; PR A fix `0d1d1697`)
+
+**What PR A measured.** E-LEY3 failed first (+30 to +78 % of one core on the owner's host): every
+step software-rasterised the whole band, ≈ 1,300 antialiased dot arcs with halos. Offscreen at
+scale 2, before the fix 100.7 % awake (20 fps) and 66.9 % asleep (10 fps); after it (no-op paints,
+pixel-aligned dirty boxes `paintPartial`, coalescing ≤ 500 ms with paints ≥ 100 ms apart) 4.9 %
+and 1.1 %; on the host awake +0.6 %. Steps cost about 1 µs (band `tick`).
+
+**Cost model** used for every budget: `paint ≈ k_arc × arc-dots × scale² + k_stamp × stamps +
+k_px × cleared px + k_up × canvas px + fixed`, with `k_arc ≈ 38 µs` per dot with its halo at
+scale 2 (1,300 dots × 20 fps = 100.7 %), so **1 % of a core ≈ 260 arc-dots per second**; `k_stamp`,
+`k_px` and `k_up` are measured by the spike below. Steps are negligible; dots per paint dominate.
+
+**Rules for every stage painter (B1a onwards; static and Node tests, LEY58):**
+
+- **R1 no-op**: `Core.planStage(stage, frame, nowMs, pixel)` compares the frame with what the
+  canvas shows; nothing changed → `null`: no paint, no `requestPaint`.
+- **R2 dirty boxes**: otherwise `Core.paintStagePartial(ctx, frame, plan)` clears and repaints
+  only pixel-aligned boxes around what changed (previous and new bounding boxes of the walker,
+  shackle, limbs, particles, decor, trophy, paw; grown so no halo is cut; at most 8 boxes, merged
+  when they overlap, else one union box); a full `paintStage` only on a geometry switch or a
+  change of look (alarm colour, density). Keep-out rectangles are subtracted from every box and
+  cleared where a box touches them, so the §3.4 guarantee holds for partial paints too.
+- **R3 coalescing**: calm states (resting, asleep, giant rest) hold small changes (≤ 8 dots) up
+  to 500 ms and paint at least 100 ms apart, as PR A; the last frame before deep sleep is never
+  held back. Simulation intervals (§9.2) are unchanged.
+- **R4 sprites (S1)**: rigid content is rendered once with arcs into a `CanvasImageData` and
+  blitted with `drawImage` under the walker's transform: the padlock body with its dim dots and
+  its **current eyes** (re-rendered only when the eye classes change, coalesced by R3), the
+  folded shackle; the wall tile and dot stamps (§7.5). A falling, thrown or walking body is a
+  moving blit, never a re-rasterisation.
+- **R5 no idle motion that changes pixels**: resting breathing, squash and noise move the body
+  only in whole-dot steps at ≤ 2 Hz; sub-pixel drift is not drawn.
+- **R6 dot rates**: limbs and other dotted, non-rigid content are repainted at ≤ 15 fps while
+  walking and ≤ 30 fps only in airborne transients; each mode's arc-dot rate stays within §9.4.
+- **R7 equivalence**: partial and sprite paths produce the same pixels as `paintStage` (full
+  arcs) within 2/255, checked by the Node rasteriser after random scripts (new tests, LEY58).
+
+**Measurement spike** (first commit of B1a's developer phase, then C): extend the offscreen probe
+to a bench mode (scale 2, `QT_QPA_PLATFORM=offscreen`, the PR A isolation rules, no live
+session) that reports quickshell CPU for: 1,000 arcs, 1,000 stamp blits of a dot, one 200 × 200
+sprite blit under rotation, a full-surface upload at 2560 × 1600 and at 2.1 MP. Its figures fill
+`k_stamp`, `k_px`, `k_up` in the walkthrough; if `drawImage` of a `CanvasImageData` is missing or
+slower than 10 µs per stamp on Qt 6.11, stop and return to the architect (the fallback is
+`fillRect` squares for limbs and wall dots, an owner look question).
+
+**Painter API additions** (`core/stagepaint.mjs`, surface coordinates): `planStage`,
+`paintStagePartial`, `stageDone`, `createStagePaintState`; the Context2D subset of the stage
+painters is PR A's whitelist plus `drawImage`, `getImageData` and `createImageData` (new static
+test). `paintStage` stays the full arc painter used by geometry switches and by the B1a tests.
+
+**Open host follow-ups the owner waived for PR A** (to be run with the B1a host checks, by the
+owner, never by agents): the asleep run with a visible window (E-LEY3 asleep), E-LEY2 (the field
+keeps the focus after pokes), and E-LEY0 on the live locker (a broken module behind the
+`Loader`s leaves `mono-lock` working).
 
 ---
 
@@ -837,6 +932,7 @@ edited): `makeStage`, `driveStage(stage, band, from, to, stepMs, inputFn, onFram
 | T-STAGE (LEY30) | B1 | Canvas rect switches only on mode changes; bounds of §9.1 under 10 min storms incl. NaN/Infinity events; pacing of §9.2; watchdog → 15 fps → home |
 | T-FLASH-STAGE (LEY31) | B1, B2, B3, C | the PR A metric on **every** stage frame (at the stage's own frame times) inside the checked windows, rasterised by a new fast rasteriser in `mascot_helpers.mjs` on a downscaled 480 × 270 surface with windows scaled to it (`flash_metric.mjs` is reused read-only) |
 | T-RM-STAGE (LEY31) | B1a | reduced: the stage is never entered over 30 simulated minutes of pokes, pulls and resting pointers (stays `"notch"`, no swipe, no giant) |
+| T-PLAN-STAGE (LEY58) | B1a (extended per PR) | R1: an unchanged stage frame plans `null`; R2: boxes pixel-aligned, ≤ 8, never inside a keep-out rect; R3: coalescing in calm states, never before deep sleep; R5: no pixel change at rest between whole-dot steps; R7: partial + sprite paths equal `paintStage` within 2/255 after random scripts (Node rasteriser); per-mode arc-dot counters within §9.4 over scripted runs |
 | T-LIB (LEY34) | B2 | every library entry exists, ends within its bound, never throws on random input |
 | T-REPEAT (LEY35) | B2 | 10,000 picks per seed: no behaviour 3 times in a row; props penalised over the last 3; no throw reaction 3 times in a row |
 | T-REST (LEY36) | B2 | 30 simulated minutes without pointer: time spent in `REST_CLASS` ≥ 55 % (M7 "rests most of the time"); `REST_CLASS` (one constant) = stand, sit (doze included), sleepLie, meditate, yawn, sigh, rock, look, lookHand, think |
@@ -853,7 +949,7 @@ edited): `makeStage`, `driveStage(stage, band, from, to, stepMs, inputFn, onFram
 | T-GIANT-FAULT (LEY49) | C | an exception thrown by an injected painter → `faulted`, no wall; slow-frame storms → pitch, fps, then wall removed at once; one 300 ms frame → removed; feed `eyes: 0` → nothing drawn |
 | T-WALL (LEY50) | C | pitch and dot cap at 1280×720, 1920×1080, 3840×2160; grid origin constant across live frames; outline morph by parameters |
 | T-GIANT-BRAIN (LEY51) | C | library table, cooldowns, no activity among the last 2, rest share ≥ 50 % over 30 min without pointer, `heart` only on 14 February, `clock` only with a clock rect; pointer reactions on scripted paths; ripples ≤ 1 per 450 ms, dim dots only |
-| T-WALL-INCR (LEY52) | C | the per-dot map after N incremental frames equals a full repaint of frame N (random scripts); changed-dot cap; full repaint rules |
+| T-WALL-INCR (LEY52) | C | the pixels after N incremental frames (tile blit + stamps + class diff) equal a full arc repaint of frame N within 2/255 (random scripts); the static field is blitted once per live phase; no arc per frame in the live phase; changed-dot and morph caps; canvas ≤ 2.1 MP |
 | T-FLASH-GIANT (LEY53) | C | the WCAG metric on every frame (downscaled rasteriser of T-FLASH-STAGE) over enter, live, every activity, the alarm look, ripples, exits, a pull/exit/pull storm at the re-entry limit, and a storm of short pulls with spring-back |
 | T-PACE-GIANT (LEY54) | C | intervals of §9.2; deep sleep stops the timer; a keystroke in deep sleep still exits at once |
 
@@ -961,11 +1057,12 @@ present; recorded as E-LEY0 per PR.
 | LEY49 | Giant fault safety: exception, watchdog, feed loss remove the wall at once | C |
 | LEY50 | Pinned LED wall: pitch, dot cap, fixed grid, parameter morph | C |
 | LEY51 | Giant brain and library: rest share, cooldowns, non-repetition, pointer reactions, ripples | C |
-| LEY52 | Incremental wall painter equals a full repaint | C |
+| LEY52 | Wall painter: static field cached once, stamped dots, class diff; equals a full repaint | C |
 | LEY53 | Giant photosensitivity (WCAG general and red, ramps, re-entry limit) | C |
 | LEY54 | Giant pacing and deep sleep | C |
 | LEY55 | No key path into giant; hooks content-free and void; snippet declares the hooks | C |
 | LEY56 | Host checks E-LEY9 (typing and unlock while giant, alarm keeps it until a key), E-LEY10 (budgets) | C |
+| LEY58 | Stage paint discipline (no-op, dirty boxes, coalescing, sprites, no idle pixel motion, dot rates) and equivalence with the full painter | B1a (extended per PR) |
 | LEY57 | Owner's `mono-lock` integration (§16) applied by an agent to the mono-lock section of `/etc/nixos/home.nix` per stage I1–I3; NixOS rebuild by the owner (pending) | A/B1/C |
 
 ## 13. Owner rulings on the questions of revision 1 (2026-12-14, binding; resolved)
@@ -978,7 +1075,16 @@ present; recorded as E-LEY0 per PR.
 | O4 | Second `Canvas` | Not asked: one Canvas; a second one only after E-LEY6 measures a problem, and any PR A test edit then goes back to the owner first (§2.3, §10) |
 | O5 | Owner's locker integration | **Authorized**: agents may edit the **mono-lock section** of the owner's `home.nix` for this feature only, to wire the module, the hooks and the `Binding`s (§16). The owner rebuilds NixOS; agents never run `nixos-rebuild`, never restart `mono-lock.service` and never lock the session |
 
-No open owner question remains for this spec.
+Open owner question of revision 4:
+
+| # | Question | Default until answered |
+|---|---|---|
+| Q6 | The B1a red contract (`23703c61`) pins the companion Canvas to the **whole surface**: `mascot_stage.test.mjs` "LEY20 T-FALL … the Canvas covers the surface" and "LEY30 T-STAGE: the Canvas geometry changes only with the mode" (`companion: the whole surface`, `switches === 2`). Revision 4 prefers the smallest rectangle covering the active form, because the whole-surface texture upload (≈ 16 MB per paint at 2560 × 1600) may dominate once the dots are sprites. May the tester migrate these two assertions to "the Canvas covers the walker's bounding box (floor strip ∪ flight box, quantised)" if E-LEY6 or the §9.5 spike shows the upload over budget? | Keep the whole surface (tests unchanged); dirty boxes and sprites limit the raster work; ask again with the measured figures |
+
+No other test of `23703c61` conflicts with revision 4: the full painter `paintStage` keeps its
+behaviour (every call draws; the keep-out, palette and flash tests use it), and the new partial
+and sprite paths are additive, with their own tests (LEY58). `mascot_static.test.mjs` only needs
+`Core.paintStage(` to appear in `onPaint`, which the full-repaint branch keeps.
 
 ## 14. Documentation and ADR
 
@@ -1019,6 +1125,7 @@ tests, no new Rust, no new setting.
 | 1 | 2026-12-14 | First version; supersedes PR A spec §6/§7; owner rulings M1–M10 recorded, M10 safeguards (a)–(f) resolved with "shrink first" for (f) |
 | 2 | 2026-12-14 | Owner rulings O1–O5 on the revision 1 questions (§13): giant off in reduced motion; companion keep-out confirmed; the alarm no longer shrinks the giant (it reacts and stays until a key press); second Canvas only after measuring; agents authorized to integrate into the owner's mono-lock (§16, matrix LEY57). §0.2 (f), §2.3, §3.4, §7.1, §7.3, §7.4, §8, §10, §11, §12, §14 adjusted |
 | 3 | 2026-12-14 | Plan evaluation (`AI/plan_evaluator_report.md`, REVISION_REQUIRED): every finding resolved, see the table below |
+| 4 | 2026-12-14 | PR A merged (`02fa63ef`) after its paint-cost fix (`0d1d1697`): §9.5 paint discipline and measured cost model (R1–R7, sprites, measurement spike); §9.4 budgets re-derived per mode; §2.3 smallest covering Canvas (companion stays whole-surface pending Q6); §7.5 giant wall = static tile cached once + stamped dots + class diff, canvas ≤ 2.1 MP, doze breathing moved to the eye halos; T-PLAN-STAGE and LEY58 added, T-WALL-INCR pixel-compared; open PR A host follow-ups listed (asleep visible run, E-LEY2, E-LEY0 live) |
 
 ### Revision 3: plan-evaluator findings and their resolution
 
