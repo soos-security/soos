@@ -158,13 +158,16 @@ fn test_lka12_dependency_allow_lists() {
         table_keys(&lockstatus, "dependencies"),
         // GitHub #743 part 4 (spec §4.2.1, migration M1): soos-lockstatus reads the intruder
         // alarm signal through soos-intruder (one source of truth for `is_live` and `steps`).
+        // GitHub #840 (owner-authorized migration of 2026-12-14): `--watch --eyes` reads the
+        // lock-screen eyes setting through soos-lock-eyes.
         set(&[
             "soos-protocol",
             "nix",
             "getrandom",
             "thiserror",
             "clap",
-            "soos-intruder"
+            "soos-intruder",
+            "soos-lock-eyes"
         ])
     );
     assert_eq!(

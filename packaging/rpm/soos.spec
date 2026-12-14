@@ -66,6 +66,15 @@ for f in metadata.json extension.js stylesheet.css; do
 done
 install -d -m 0755 %{buildroot}%{_datadir}/soos/lockscreen
 install -m 0644 packaging/lockscreen/hyprlock-soos.conf %{buildroot}%{_datadir}/soos/lockscreen/hyprlock-soos.conf
+# The opt-in quickshell lock-screen eyes (GitHub #840, Docs/LOCKSCREEN_WIDGET.md section 14).
+install -d -m 0755 %{buildroot}%{_datadir}/soos/quickshell/SoosLockEyes/core
+for f in LockEyesFeed.qml LockEyesEyes.qml; do
+    install -m 0644 packaging/quickshell/SoosLockEyes/${f} \
+        %{buildroot}%{_datadir}/soos/quickshell/SoosLockEyes/${f}
+done
+for f in packaging/quickshell/SoosLockEyes/core/*.mjs; do
+    install -m 0644 ${f} %{buildroot}%{_datadir}/soos/quickshell/SoosLockEyes/core/$(basename ${f})
+done
 # Dedicated polkit actions for the pkexec dialogs of the soos binaries (GitHub #758).
 install -d -m 0755 %{buildroot}%{_datadir}/polkit-1/actions
 install -m 0644 packaging/polkit/org.soos.policy %{buildroot}%{_datadir}/polkit-1/actions/org.soos.policy
@@ -332,6 +341,8 @@ fi
 %dir %{_datadir}/soos
 %dir %{_datadir}/soos/lockscreen
 %{_datadir}/soos/lockscreen/hyprlock-soos.conf
+%dir %{_datadir}/soos/quickshell
+%{_datadir}/soos/quickshell/SoosLockEyes
 %{_datadir}/polkit-1/actions/org.soos.policy
 %{_datadir}/applications/io.github.soos_security.soos.desktop
 %{_datadir}/metainfo/io.github.soos_security.soos.metainfo.xml

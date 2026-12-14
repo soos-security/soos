@@ -1480,13 +1480,15 @@ fn test_spl13_companion_state_api_is_closed() {
         );
     }
 
-    // Only the companion, `soos-password-alerts` (PR 9) and `soos-push-core` (the push
-    // extraction) depend on it (spec section 4 graph).
+    // Only the companion, `soos-password-alerts` (PR 9), `soos-push-core` (the push
+    // extraction) and `soos-lock-eyes` (GitHub #840, owner-authorized migration of 2026-12-14:
+    // the atomic write of the lock-screen eyes setting) depend on it (spec section 4 graph).
     for (rel, manifest) in member_manifests() {
         if rel == "crates/remote/Cargo.toml"
             || rel == "crates/companion-state/Cargo.toml"
             || rel == "crates/password-alerts/Cargo.toml"
             || rel == "crates/push-core/Cargo.toml"
+            || rel == "crates/lock-eyes/Cargo.toml"
         {
             continue;
         }
@@ -1494,7 +1496,7 @@ fn test_spl13_companion_state_api_is_closed() {
             assert!(
                 !dependency_keys(&manifest, table).contains(&"soos-companion-state".to_string()),
                 "{rel} [{table}] must not depend on soos-companion-state (only soos-remote, \
-                 soos-password-alerts and soos-push-core do)"
+                 soos-password-alerts, soos-push-core and soos-lock-eyes do)"
             );
         }
     }

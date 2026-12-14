@@ -1,6 +1,15 @@
-// Public surface of the lock-screen eyes core (GitHub #840, spec section 5.1). TDD red stubs:
-// the developer implements every function; the Node contract suite in tests/lock-eyes fixes
-// their behaviour.
+// Public surface of the lock-screen eyes core (GitHub #840, spec AI/architect_spec_lock_eyes.md
+// section 5.1). Dependency-free ES modules shared by quickshell's QML engine and the Node
+// contract suite (tests/lock-eyes). Time is only the injected `nowMs`, randomness only the
+// controller's seeded rng; nothing here reads the wall clock, the environment or a file.
+
+import { CLASS, DEFAULT_DENSITY, DENSITIES, MAX_DT, MAX_STEP_MS, T } from "./constants.mjs";
+import { createRng } from "./rng.mjs";
+import { dotGrid } from "./geometry.mjs";
+import { createEyes, eyeShapes, stepEyes, classifyDot } from "./eyes.mjs";
+import { applyInputs, updateMood } from "./moods.mjs";
+import { stepFx } from "./fx.mjs";
+import { clockActive, deepSleep, frameIntervalMs, reportCost } from "./pacing.mjs";
 
 export * from "./constants.mjs";
 export { createRng } from "./rng.mjs";
@@ -10,27 +19,140 @@ export { classifyDot } from "./eyes.mjs";
 export { parseFeedLine } from "./feed.mjs";
 export { paintBand } from "./painter.mjs";
 
-export function createController(opts) { void opts; return {}; }
-export function tick(ctrl, nowMs, input) { void ctrl; void nowMs; void input; }
+function positive(v, fallback) {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+/// A controller for a W x H band at the top centre of a surfaceW x surfaceH lock surface.
+export function createController(opts) {
+  const o = opts !== null && typeof opts === "object" ? opts : {};
+  const density = DENSITIES.indexOf(o.density) >= 0 ? o.density : DEFAULT_DENSITY;
+  const W = positive(o.W, 760);
+  const H = positive(o.H, W / 7.6);
+  const rng = createRng(typeof o.seed === "number" && Number.isFinite(o.seed) ? o.seed : 1);
+  const grid = dotGrid(W, H, density);
+  const sim = createEyes({
+    W,
+    H,
+    surfaceW: positive(o.surfaceW, W),
+    surfaceH: positive(o.surfaceH, H),
+    reduced: o.reduced === true,
+    density,
+    grid,
+    rng,
+  });
+  return { sim };
+}
+
+/// Advances the simulation to `nowMs`; a non-finite or non-number time changes nothing.
+export function tick(ctrl, nowMs, input) {
+  if (ctrl === null || typeof ctrl !== "object" || !ctrl.sim) return;
+  if (typeof nowMs !== "number" || !Number.isFinite(nowMs)) return;
+  const sim = ctrl.sim;
+  if (sim.faulted) return;
+  let stepMs = 0;
+  if (sim.lastNow !== null) {
+    const d = nowMs - sim.lastNow;
+    stepMs = d > 0 ? Math.min(d, MAX_STEP_MS) : 0;
+  }
+  sim.lastNow = nowMs;
+  sim.simT += stepMs;
+  const dt = Math.min(MAX_DT, stepMs / 1000);
+  sim.dt = dt;
+  const inp = input !== null && typeof input === "object" ? input : {};
+  applyInputs(sim, inp);
+  const look = updateMood(sim);
+  stepEyes(sim, look, dt);
+  stepFx(sim, dt);
+}
+
+/// A pure snapshot of the current state; `{ fx: false }` classifies with the effect layer off.
 export function frame(ctrl, nowMs, opts) {
-  void ctrl; void nowMs; void opts;
+  void nowMs;
+  const sim = ctrl.sim;
+  const fxOn = !(opts !== null && typeof opts === "object" && opts.fx === false);
+  const g = sim.grid;
+  const n = g.count;
+  const eyes = eyeShapes(sim);
+  const cls = new Uint8Array(n);
+  const glow = new Float32Array(n);
+  const src = sim.fx.glow;
+  for (let i = 0; i < n; i++) {
+    const c = classifyDot(g.xs[i], g.ys[i], eyes);
+    cls[i] = c;
+    if (fxOn && c === CLASS.OFF) {
+      const v = src[i];
+      glow[i] = v > 0 ? (v < 1 ? v : 1) : 0;
+    }
+  }
+  const zs = [];
+  for (let k = 0; k < sim.zz.length && k < 6; k++) zs.push((sim.simT - sim.zz[k]) / T.zLife);
   return {
-    W: 0, H: 0, density: 0, step: 0, rows: 0, dotR: 0, count: 0,
-    xs: new Float32Array(0), ys: new Float32Array(0),
-    cls: new Uint8Array(0), glow: new Float32Array(0),
-    eyes: [], mood: "idle", alarm: false, reduced: false,
+    W: sim.W,
+    H: sim.H,
+    density: sim.density,
+    step: g.step,
+    rows: g.rows,
+    dotR: g.dotR,
+    count: n,
+    xs: g.xs,
+    ys: g.ys,
+    cls,
+    glow,
+    eyes,
+    mood: sim.mood,
+    alarm: sim.mood === "alarm",
+    reduced: sim.reduced,
+    zs,
   };
 }
+
 export function inspect(ctrl) {
-  void ctrl;
+  const sim = ctrl.sim;
   return {
-    mood: "idle", expr: null, roll: false, badStreak: 0, pokes: 0, fallRequested: false,
-    faulted: false, degraded: false, stretch: 0, shake: 0, hop: 0, blink: 0, lid: 0,
-    pupil: 1, gx: 0, gy: 0, tgx: 0, tgy: 0, body: [{ x: 0, y: 0 }, { x: 0, y: 0 }],
-    ripples: 0, sparks: 0, z: 0, dt: 0, pointer: null, remoteGlance: false,
-    night: false, deepSleep: false,
+    mood: sim.mood,
+    expr: sim.expr,
+    roll: sim.mood === "bad" && sim.badRoll,
+    badStreak: sim.badStreak,
+    pokes: sim.pokes.length,
+    fallRequested: sim.fallRequested,
+    faulted: sim.faulted,
+    degraded: sim.degraded,
+    stretch: sim.stretch,
+    shake: sim.shake,
+    hop: sim.hop,
+    blink: sim.blink,
+    lid: sim.s.lid,
+    pupil: sim.s.pupil,
+    gx: sim.gx,
+    gy: sim.gy,
+    tgx: sim.tgx,
+    tgy: sim.tgy,
+    body: [
+      { x: sim.body[0].x, y: sim.body[0].y },
+      { x: sim.body[1].x, y: sim.body[1].y },
+    ],
+    ripples: sim.fx.ripples.length,
+    sparks: sim.fx.sparks,
+    z: sim.zz.length,
+    dt: sim.dt,
+    pointer: sim.pointer === null ? null : { x: sim.pointer.x, y: sim.pointer.y },
+    remoteGlance: sim.remoteGlance,
+    night: sim.night,
+    deepSleep: deepSleep(sim),
   };
 }
-export function frameInterval(ctrl, nowMs) { void ctrl; void nowMs; return 16; }
-export function clockTimerActive(ctrl, nowMs) { void ctrl; void nowMs; return true; }
-export function reportFrameCost(ctrl, costMs) { void ctrl; void costMs; }
+
+export function frameInterval(ctrl, nowMs) {
+  void nowMs;
+  return frameIntervalMs(ctrl.sim);
+}
+
+export function clockTimerActive(ctrl, nowMs) {
+  void nowMs;
+  return clockActive(ctrl.sim);
+}
+
+export function reportFrameCost(ctrl, costMs) {
+  reportCost(ctrl.sim, costMs);
+}

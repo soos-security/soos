@@ -312,7 +312,15 @@ pub struct EyesWatchOptions {
 
 /// `--watch --eyes`: [`watch_with_options`] plus the `eyes` key, read through `eyes` every
 /// `soos_lock_eyes::EYES_WATCH_POLL_MS` on its own deadline; the daemon is never polled while
-/// `eyes` reads 0. TDD red stub: writes nothing.
+/// `eyes` reads 0.
+///
+/// Every iteration calls `keep_running` once, reads the setting when its 500 ms tick is due,
+/// reads the alarm (only with `options.alarm`) when its tick is due, polls the daemon (only
+/// while `eyes` is a density) when its delay has elapsed, writes at most one line, then sleeps
+/// until the earliest deadline that exists. The setting deadline always exists, so a sleep never
+/// exceeds 500 ms and never spins; the daemon deadline exists only while the eyes are on, and an
+/// absent deadline is never read as 0. While `eyes` is 0 the line is the unavailable view
+/// (`remote_view` false) with `"eyes":0`, and no daemon request or shared-cache lock happens.
 ///
 /// # Errors
 ///
@@ -326,6 +334,73 @@ pub fn watch_with_eyes<W: Write>(
     eyes: &mut dyn FnMut() -> u16,
     clock: &mut dyn WatchClock,
 ) -> std::io::Result<()> {
-    let _ = (source, out, keep_running, options, alarm, eyes, clock);
+    let line_options = WatchOptions {
+        remote_view: options.remote_view,
+        alarm: options.alarm,
+    };
+    let mut last: Option<(Presented, bool, u64, bool, bool, u16)> = None;
+    let mut view = LockView::UNAVAILABLE;
+    let mut alarm_on = false;
+    let mut eyes_value = 0_u16;
+    // `None`: due now (eyes, alarm) or not scheduled (daemon, while the eyes are off).
+    let mut next_eyes = None::<u64>;
+    let mut next_alarm = None::<u64>;
+    let mut next_poll = None::<u64>;
+    while keep_running() {
+        let now = clock.now_ms();
+        if next_eyes.is_none_or(|due| now >= due) {
+            eyes_value = eyes();
+            next_eyes = Some(now.saturating_add(soos_lock_eyes::EYES_WATCH_POLL_MS));
+            if eyes_value == 0 {
+                // Off: forget the daemon until a tick reads a density again.
+                next_poll = None;
+                view = LockView::UNAVAILABLE;
+            }
+        }
+        if options.alarm && next_alarm.is_none_or(|due| now >= due) {
+            alarm_on = alarm();
+            next_alarm = Some(now.saturating_add(ALARM_WATCH_POLL_MS));
+        }
+        if eyes_value > 0 && next_poll.is_none_or(|due| now >= due) {
+            let (polled, delay) = source.poll();
+            view = polled;
+            let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+            next_poll = Some(clock.now_ms().saturating_add(delay_ms));
+        }
+        let key = (
+            view.presented(),
+            view.available(),
+            view.sequence,
+            options.remote_view && view.remote_view,
+            options.alarm && alarm_on,
+            eyes_value,
+        );
+        if last != Some(key) {
+            let line = eyes_json(&view, line_options, alarm_on, eyes_value);
+            out.write_all(line.as_bytes())?;
+            out.flush()?;
+            last = Some(key);
+        }
+        // The earliest deadline that exists; the eyes deadline always does.
+        let mut wake = next_eyes.unwrap_or(now);
+        if options.alarm {
+            if let Some(due) = next_alarm {
+                wake = wake.min(due);
+            }
+        }
+        if eyes_value > 0 {
+            if let Some(due) = next_poll {
+                wake = wake.min(due);
+            }
+        }
+        clock.sleep(Duration::from_millis(wake.saturating_sub(clock.now_ms())));
+    }
     Ok(())
+}
+
+/// One `--watch --eyes` line with its newline: the keys of [`json_with_options`], then `eyes`.
+fn eyes_json(view: &LockView, options: WatchOptions, alarm: bool, eyes: u16) -> String {
+    let base = json_with_options(view, options, alarm);
+    let head = base.strip_suffix('}').unwrap_or(&base);
+    format!("{head},\"eyes\":{eyes}}}\n")
 }

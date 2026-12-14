@@ -21,8 +21,8 @@ pub const INTERVAL_OUTSIDE_WATCH: &str = "--interval-ms is accepted only with --
 /// Usage error of `--remote-view` outside `--watch`.
 pub const REMOTE_VIEW_OUTSIDE_WATCH: &str = "--remote-view is accepted only with --watch";
 /// Usage error of `--eyes` outside `--watch` (GitHub #840, spec `AI/architect_spec_lock_eyes.md`
-/// §4.1). TDD red stub: the developer sets the text and the check.
-pub const EYES_OUTSIDE_WATCH: &str = "";
+/// §4.1).
+pub const EYES_OUTSIDE_WATCH: &str = "--eyes is accepted only with --watch";
 
 /// clap id of [`Args::format`] (the field name). It must stay the exact id: clap 4.6
 /// `ArgMatches::value_source` panics on an unknown id in debug builds and returns `None` (a silent
@@ -104,7 +104,8 @@ impl Args {
     /// by its implicit `false` default. Checked in this order, the first violation wins:
     /// 1. `--alarm` outside `--watch`;
     /// 2. `--on-path` / `--off-path` outside `--alarm-frame`;
-    /// 3. `--remote-view` outside `--watch`.
+    /// 3. `--remote-view` outside `--watch`;
+    /// 4. `--eyes` outside `--watch`.
     ///
     /// `--format` and `--interval-ms` carry a default value, so only the value source tells an
     /// explicit flag from an absent one: [`Args::try_parse_checked`] checks them.
@@ -125,6 +126,9 @@ impl Args {
             return Err(
                 Self::command().error(ErrorKind::ArgumentConflict, REMOTE_VIEW_OUTSIDE_WATCH)
             );
+        }
+        if self.eyes && !self.watch {
+            return Err(Self::command().error(ErrorKind::ArgumentConflict, EYES_OUTSIDE_WATCH));
         }
         Ok(())
     }

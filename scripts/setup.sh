@@ -841,6 +841,8 @@ GNOME_EXT_SRC="${WORKSPACE_ROOT}/packaging/gnome-shell/${GNOME_EXTENSION_UUID}"
 GNOME_EXT_DIR="${PREFIX}/share/gnome-shell/extensions/${GNOME_EXTENSION_UUID}"
 HYPRLOCK_SNIPPET_SRC="${WORKSPACE_ROOT}/packaging/lockscreen/hyprlock-soos.conf"
 HYPRLOCK_SNIPPET="${PREFIX}/share/soos/lockscreen/hyprlock-soos.conf"
+LOCK_EYES_SRC="${WORKSPACE_ROOT}/packaging/quickshell/SoosLockEyes"
+LOCK_EYES_DIR="${PREFIX}/share/soos/quickshell/SoosLockEyes"
 LOCK_WIDGET_BIN="${PREFIX}/bin/soos-lock-widget"
 KILL_SWITCH="${SYSCONFDIR}/soos/disabled"
 STATE_DIR="${LOCALSTATEDIR}/lib/soos/state"
@@ -1473,6 +1475,15 @@ system_up_to_date() {
     fi
     if [[ -f "${HYPRLOCK_SNIPPET_SRC}" ]]; then
         cmp -s -- "${HYPRLOCK_SNIPPET_SRC}" "${HYPRLOCK_SNIPPET}" || return 1
+    fi
+    # The quickshell lock-screen eyes module (GitHub #840).
+    if [[ -d "${LOCK_EYES_SRC}" ]]; then
+        for name in LockEyesFeed.qml LockEyesEyes.qml; do
+            cmp -s -- "${LOCK_EYES_SRC}/${name}" "${LOCK_EYES_DIR}/${name}" || return 1
+        done
+        for name in "${LOCK_EYES_SRC}"/core/*.mjs; do
+            cmp -s -- "${name}" "${LOCK_EYES_DIR}/core/${name##*/}" || return 1
+        done
     fi
     cmp -s -- "${WORKSPACE_ROOT}/scripts/provision_master_key.sh" \
         "${PREFIX}/libexec/soos/provision-master-key" || return 1

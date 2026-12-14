@@ -710,6 +710,8 @@ mod tests {
             "bluez-pairing",
             // GitHub #743 Part 5: the UPower keyboard backlight client of soos-lights (36 -> 37).
             "kbd-backlight",
+            // GitHub #840: the opt-in setting of the lock-screen eyes (37 -> 38).
+            "lock-eyes",
         ];
 
         for crate_name in business_crates {

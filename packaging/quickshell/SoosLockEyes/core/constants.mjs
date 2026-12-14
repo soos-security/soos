@@ -1,10 +1,74 @@
 // Constants of the lock-screen eyes core (GitHub #840, spec AI/architect_spec_lock_eyes.md
-// sections 4.3, 5.1 and 5.10). TDD red phase: placeholder values; the developer sets the
-// spec values. DENSITIES and MAX_FEED_LINE are pinned to soos-lock-eyes and soos-lockstatus.
+// sections 3.1, 4.3, 5.3, 5.5, 5.10). DENSITIES and MAX_FEED_LINE are pinned to soos-lock-eyes
+// and soos-lockstatus by the invariant test_ley16_densities_pinned.
 
-export const DENSITIES = Object.freeze([]);
-export const DEFAULT_DENSITY = 0;
-export const MAX_FEED_LINE = 0;
+export const DENSITIES = Object.freeze([124, 160, 200]);
+export const DEFAULT_DENSITY = 124;
+export const MAX_FEED_LINE = 160;
 
 // Dot classes of the rasteriser (names fixed by the spec; values are internal).
 export const CLASS = Object.freeze({ OFF: 0, ON: 1, HEART: 2, EYE_DARK: 3, HALO_DIM: 4 });
+
+// Colours of the reference render (spec section 5.3).
+export const COLOURS = Object.freeze({
+  module: "#111113",
+  outline: "rgba(255,255,255,0.08)",
+  dim: "rgba(255,255,255,0.09)",
+  lit: "#ffffff",
+  alarm: "#ff5c5c",
+  heart: "#ff5b88",
+  halo: "rgba(255,255,255,0.16)",
+  haloScan: "rgba(255,255,255,0.22)",
+  haloAlarm: "rgba(255,80,80,0.2)",
+});
+
+// Feed states of soos-lockstatus (Docs/LOCKSCREEN_WIDGET.md section 2).
+export const FEED_STATES = Object.freeze(["idle", "scanning", "not_recognized", "awaiting_intent"]);
+
+// Timings (ms) of section 4.3.
+export const T = Object.freeze({
+  sleepDay: 20000,
+  sleepNight: 8000,
+  deepSleep: 300000,
+  miss: 1600,
+  bad: 1900,
+  roll: 2200,
+  ok: 2600,
+  badStreakReset: 60000,
+  blink: 190,
+  blinkReduced: 420,
+  doubleBlink: 280,
+  intentPeriod: 2500,
+  intentFirst: 300,
+  intentSecond: 860,
+  intentBlink: 420,
+  follow: 2500,
+  pokeWindow: 4000,
+  crossWindow: 1200,
+  cross: 1500,
+  glance: 600,
+  orbitEvery: 15000,
+  orbit: 1700,
+  zEvery: 1000,
+  zLife: 2400,
+  ripple: 1200,
+  rippleEvery: 800,
+  burst: 900,
+});
+
+// Bounds of section 5.10.
+export const MAX_RIPPLES = 8;
+export const MAX_Z = 6;
+export const MAX_POKES = 5;
+export const MAX_BAD_STREAK = 3;
+export const MAX_KEYS = 7;
+export const MAX_DT = 0.05;
+export const MAX_STEP_MS = 50;
+export const SLOW_FRAME_MS = 50;
+export const SLOW_FRAMES = 5;
+
+// Frame intervals (ms) of section 5.10.
+export const FRAME_FAST = 33;
+export const FRAME_IDLE = 50;
+export const FRAME_SLEEP = 100;
+export const FRAME_DEGRADED = 100;

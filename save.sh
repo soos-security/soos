@@ -268,6 +268,32 @@ else
     exit 1
 fi
 
+# The lock-screen eyes core (GitHub #840): the Node contract suite, as in the CI Lint job, and
+# the offscreen quickshell load probe of the QML module (never the live session). Each is
+# skipped with a warning when its tool is missing, like cargo-deny.
+if command -v node &> /dev/null; then
+    info "Running the lock-screen eyes core suite (node --test)..."
+    if ./scripts/lock_eyes_tests.sh; then
+        success "Lock-screen eyes core suite passed."
+    else
+        error "The lock-screen eyes core suite failed."
+        exit 1
+    fi
+else
+    warn "node is not installed locally — skipping the lock-screen eyes core suite."
+fi
+if command -v quickshell &> /dev/null; then
+    info "Loading the lock-screen eyes QML module offscreen..."
+    if ./scripts/lock_eyes_qml_check.sh; then
+        success "Lock-screen eyes QML module loads."
+    else
+        error "The lock-screen eyes QML module failed to load offscreen."
+        exit 1
+    fi
+else
+    warn "quickshell is not installed locally — skipping the lock-screen eyes QML probe."
+fi
+
 # ---------------------------------------------------------------------------
 # Step 4: Dependency & Security Auditing (cargo-deny)
 # ---------------------------------------------------------------------------

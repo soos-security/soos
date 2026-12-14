@@ -121,6 +121,15 @@ rustPlatform.buildRustPackage {
     done
     install -Dm644 packaging/lockscreen/hyprlock-soos.conf \
       "$out/share/soos/lockscreen/hyprlock-soos.conf"
+    # The opt-in quickshell lock-screen eyes (GitHub #840, Docs/LOCKSCREEN_WIDGET.md section
+    # 14); no NixOS option: the locker loads these files through constant file: URLs.
+    for f in LockEyesFeed.qml LockEyesEyes.qml; do
+      install -Dm644 "packaging/quickshell/SoosLockEyes/$f" \
+        "$out/share/soos/quickshell/SoosLockEyes/$f"
+    done
+    for f in packaging/quickshell/SoosLockEyes/core/*.mjs; do
+      install -Dm644 "$f" "$out/share/soos/quickshell/SoosLockEyes/core/$(basename "$f")"
+    done
 
     # Desktop entry, AppStream metainfo and icon of soos-gui (GitHub #361).
     install -Dm644 packaging/desktop/io.github.soos_security.soos.desktop "$out/share/applications/io.github.soos_security.soos.desktop"

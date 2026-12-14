@@ -360,6 +360,8 @@ pub fn capture_app(
         intruder_threshold: None,
         intruder_paths: crate::feature_control::FeaturePaths::system(),
         intruder_error: None,
+        lock_eyes: None,
+        lock_eyes_error: None,
         refresh_pending: false,
         // Captures are still images: reduced motion draws every widget at rest.
         motion: MotionControl::fixed(MotionPrefs::REDUCED),

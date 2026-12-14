@@ -1,6 +1,58 @@
-// Parser of one `soos-lockstatus --watch --remote-view --alarm --eyes` line. TDD red stub.
+// Parser of one `soos-lockstatus --watch --remote-view --alarm --eyes` line (spec sections 3.5,
+// 4.1, 4.2). Fail-off: a line over MAX_FEED_LINE UTF-8 bytes, invalid JSON, a missing key, a
+// wrong type or an `eyes` value outside {0, 124, 160, 200} gives `eyes: 0`; an unknown state is
+// idle. The result has exactly four typed fields.
+
+import { DENSITIES, FEED_STATES, MAX_FEED_LINE } from "./constants.mjs";
+
+function off() {
+  return { state: "idle", remoteView: false, alarm: false, eyes: 0 };
+}
+
+/// UTF-8 length of a string, counted by hand (no TextEncoder in QV4); stops past `limit`.
+function utf8Length(text, limit) {
+  let bytes = 0;
+  for (let i = 0; i < text.length && bytes <= limit; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) bytes += 1;
+    else if (c < 0x800) bytes += 2;
+    else if (c >= 0xd800 && c <= 0xdfff) bytes += 2; // half of a 4-byte pair
+    else bytes += 3;
+  }
+  return bytes;
+}
+
+function own(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+/// The feed state of a value: one of the four states, else idle.
+export function feedState(value) {
+  return typeof value === "string" && FEED_STATES.indexOf(value) >= 0 ? value : "idle";
+}
+
+/// Whether `value` is an accepted `eyes` value (0 or a density).
+export function validEyes(value) {
+  return value === 0 || (typeof value === "number" && DENSITIES.indexOf(value) >= 0);
+}
 
 export function parseFeedLine(text) {
-  void text;
-  return { state: "scanning", remoteView: true, alarm: true, eyes: 200 };
+  if (typeof text !== "string") return off();
+  if (utf8Length(text, MAX_FEED_LINE) > MAX_FEED_LINE) return off();
+  let v;
+  try {
+    v = JSON.parse(text);
+  } catch (e) {
+    return off();
+  }
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return off();
+  for (const key of ["state", "available", "sequence", "remote_view", "alarm", "eyes"]) {
+    if (!own(v, key)) return off();
+  }
+  if (typeof v.state !== "string") return off();
+  if (typeof v.available !== "boolean") return off();
+  if (typeof v.sequence !== "number" || !Number.isInteger(v.sequence) || v.sequence < 0) return off();
+  if (typeof v.remote_view !== "boolean" || typeof v.alarm !== "boolean") return off();
+  if (!validEyes(v.eyes)) return off();
+  return { state: feedState(v.state), remoteView: v.remote_view, alarm: v.alarm, eyes: v.eyes };
 }

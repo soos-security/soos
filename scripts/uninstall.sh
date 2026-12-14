@@ -824,7 +824,28 @@ elif [[ -d "${GNOME_EXT_DIR}" ]]; then
     fi
 fi
 LOCKSCREEN_SHARE_DIR="${SOOS_SHARE_DIR}/lockscreen"
+# The quickshell lock-screen eyes module (GitHub #840): the installed files one by one, then
+# the emptied directories; never through a symbolic link, never a recursive removal. The
+# user's own lock-eyes.toml (in their configuration directory) is left alone.
+QUICKSHELL_SHARE_DIR="${SOOS_SHARE_DIR}/quickshell"
+LOCK_EYES_DIR="${SOOS_SHARE_DIR}/quickshell/SoosLockEyes"
+LOCK_EYES_CORE_FILES=(constants.mjs eyes.mjs feed.mjs fx.mjs geometry.mjs index.mjs math.mjs moods.mjs pacing.mjs painter.mjs rng.mjs)
 if [[ "${SOOS_SHARE_LINKED}" == false ]]; then
+    if [[ -L "${QUICKSHELL_SHARE_DIR}" || -L "${LOCK_EYES_DIR}" || -L "${LOCK_EYES_DIR}/core" ]]; then
+        warn "${LOCK_EYES_DIR} goes through a symbolic link: not followed, left in place."
+    elif [[ -d "${LOCK_EYES_DIR}" ]]; then
+        for lock_eyes_core in "${LOCK_EYES_CORE_FILES[@]}"; do
+            rm -f "${LOCK_EYES_DIR}/core/${lock_eyes_core}"
+        done
+        rm -f "${LOCK_EYES_DIR}/LockEyesFeed.qml" "${LOCK_EYES_DIR}/LockEyesEyes.qml"
+        rmdir "${LOCK_EYES_DIR}/core" 2>/dev/null || true
+        if rmdir "${LOCK_EYES_DIR}" 2>/dev/null; then
+            success "Removed the quickshell lock-screen eyes ${LOCK_EYES_DIR}"
+        else
+            warn "Kept ${LOCK_EYES_DIR}: it holds files soos did not install."
+        fi
+        rmdir "${QUICKSHELL_SHARE_DIR}" 2>/dev/null || true
+    fi
     if [[ -f "${LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf" && ! -L "${LOCKSCREEN_SHARE_DIR}" ]]; then
         rm -f "${LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf"
         success "Removed the hyprlock snippet."

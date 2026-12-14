@@ -125,6 +125,11 @@ jobs:
           shellcheck --version | head -2
           shellcheck --severity=error "${scripts[@]}"
 
+      - name: Lock-screen eyes core (node --test)
+        # GitHub #840: the Node contract suite of the shared JS core, with the runner's own
+        # Node (>= 20); no setup step, no package manager, nothing downloaded.
+        run: ./scripts/lock_eyes_tests.sh
+
       - name: Candid review — layer 1 (deterministic invariants)
         run: ./scripts/candid_review.sh
 

@@ -56,6 +56,14 @@ package() {
             "${pkgdir}/usr/share/gnome-shell/extensions/soos-lockscreen@soos/${_f}"
     done
     install -Dm644 "packaging/lockscreen/hyprlock-soos.conf" "${pkgdir}/usr/share/soos/lockscreen/hyprlock-soos.conf"
+    # The opt-in quickshell lock-screen eyes (GitHub #840, Docs/LOCKSCREEN_WIDGET.md section 14).
+    for _f in LockEyesFeed.qml LockEyesEyes.qml; do
+        install -Dm644 "packaging/quickshell/SoosLockEyes/${_f}" \
+            "${pkgdir}/usr/share/soos/quickshell/SoosLockEyes/${_f}"
+    done
+    for _f in packaging/quickshell/SoosLockEyes/core/*.mjs; do
+        install -Dm644 "${_f}" "${pkgdir}/usr/share/soos/quickshell/SoosLockEyes/core/${_f##*/}"
+    done
     # Dedicated polkit actions for the pkexec dialogs of the soos binaries (GitHub #758).
     install -Dm644 "packaging/polkit/org.soos.policy" "${pkgdir}/usr/share/polkit-1/actions/org.soos.policy"
     # Desktop entry, AppStream metainfo and icon of soos-gui, named after its app id (GitHub #361).

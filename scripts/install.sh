@@ -411,6 +411,10 @@ TARGET_GNOME_EXT_DIR="${DESTDIR}${PREFIX}/share/gnome-shell/extensions/${GNOME_E
 TARGET_LOCKSCREEN_SHARE_DIR="${DESTDIR}${PREFIX}/share/soos/lockscreen"
 GNOME_EXTENSION_SRC="${WORKSPACE_ROOT}/packaging/gnome-shell/${GNOME_EXTENSION_UUID}"
 HYPRLOCK_SNIPPET_SRC="${WORKSPACE_ROOT}/packaging/lockscreen/hyprlock-soos.conf"
+# The opt-in lock-screen eyes QML module of quickshell (GitHub #840, Docs/LOCKSCREEN_WIDGET.md
+# section 14): loaded by the locker through Loaders with constant file: URLs.
+TARGET_LOCK_EYES_DIR="${DESTDIR}${PREFIX}/share/soos/quickshell/SoosLockEyes"
+LOCK_EYES_SRC="${WORKSPACE_ROOT}/packaging/quickshell/SoosLockEyes"
 # Dedicated polkit actions (GitHub #758): polkit reads only /usr/share/polkit-1/actions, and
 # the exec.path annotations name /usr/bin/soos-admin and /usr/bin/soos-enroll, so the file is
 # installed only with the /usr prefix.
@@ -500,7 +504,8 @@ else
 fi
 info "PAM Templates:      ${PAM_FAMILY:-invalid} (--distro ${DISTRO})"
 info "Lock screen:        ${TARGET_BIN_DIR}/soos-lockstatus, ${TARGET_BIN_DIR}/soos-lock-widget (when built),"
-info "                    ${TARGET_GNOME_EXT_DIR}, ${TARGET_LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf"
+info "                    ${TARGET_GNOME_EXT_DIR}, ${TARGET_LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf,"
+info "                    ${TARGET_LOCK_EYES_DIR}/ (quickshell eyes, opt-in)"
 if [[ "${PREFIX}" == "/usr" ]]; then
     info "Polkit actions:     ${TARGET_POLKIT_ACTIONS_DIR}/org.soos.policy"
 else
@@ -1104,6 +1109,25 @@ if [[ -f "${HYPRLOCK_SNIPPET_SRC}" ]]; then
     ensure_dir "${TARGET_LOCKSCREEN_SHARE_DIR}" 0755
     tracked_install 0644 "${HYPRLOCK_SNIPPET_SRC}" "${TARGET_LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf"
     success "Installed the hyprlock snippet ${TARGET_LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf"
+fi
+# quickshell lock-screen eyes (GitHub #840): LockEyesFeed.qml, LockEyesEyes.qml and core/*.mjs,
+# 0644 files in 0755 directories. Off until the user writes lock-eyes.toml (the GUI switch).
+if [[ -d "${LOCK_EYES_SRC}" ]]; then
+    for lock_eyes_dir in "$(dirname "${TARGET_LOCK_EYES_DIR}")" "${TARGET_LOCK_EYES_DIR}" "${TARGET_LOCK_EYES_DIR}/core"; do
+        if [[ -L "${lock_eyes_dir}" ]]; then
+            error "Refusing to install through the symbolic link ${lock_eyes_dir}"
+            exit 1
+        fi
+    done
+    ensure_dir "${TARGET_LOCK_EYES_DIR}/core" 0755
+    chmod 0755 "${TARGET_LOCK_EYES_DIR}" "${TARGET_LOCK_EYES_DIR}/core"
+    for lock_eyes_qml in LockEyesFeed.qml LockEyesEyes.qml; do
+        tracked_install 0644 "${LOCK_EYES_SRC}/${lock_eyes_qml}" "${TARGET_LOCK_EYES_DIR}/${lock_eyes_qml}"
+    done
+    for lock_eyes_core in "${LOCK_EYES_SRC}"/core/*.mjs; do
+        tracked_install 0644 "${lock_eyes_core}" "${TARGET_LOCK_EYES_DIR}/core/$(basename "${lock_eyes_core}")"
+    done
+    success "Installed the quickshell lock-screen eyes ${TARGET_LOCK_EYES_DIR}"
 fi
 
 # 4c. Dedicated polkit actions org.soos.admin and org.soos.enroll (GitHub #758): the dialogs of

@@ -63,8 +63,8 @@ pub const MAX_REMOTE_VIEW_JSON_LINE_BYTES: usize = 128;
 pub const MAX_ALARM_JSON_LINE_BYTES: usize = 144;
 
 /// Upper bound of one `--watch --eyes` line with its newline (GitHub #840, spec
-/// `AI/architect_spec_lock_eyes.md` §4.1: the worst case is 123 bytes). TDD red stub.
-pub const MAX_EYES_JSON_LINE_BYTES: usize = 1;
+/// `AI/architect_spec_lock_eyes.md` §4.1: the worst case is 123 bytes).
+pub const MAX_EYES_JSON_LINE_BYTES: usize = 160;
 
 /// Real UID of this process: the only UID an unprivileged client may ask about.
 #[must_use]
