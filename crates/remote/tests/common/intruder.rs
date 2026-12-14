@@ -502,11 +502,7 @@ pub async fn start_intruder(spec: IntruderSpec<'_>) -> IntruderRig {
     }
     let kill_switch = dir.path().join("disabled");
 
-    let mut text = if spec.no_rp_id {
-        format!("allowed_logins = [\"{LOGIN}\"]\n")
-    } else {
-        format!("allowed_logins = [\"{LOGIN}\"]\nrp_id = \"{HOST}\"\n")
-    };
+    let mut text = format!("allowed_logins = [\"{LOGIN}\"]\nrp_id = \"{HOST}\"\n");
     if spec.password_alerts {
         text.push_str("password_alerts = true\n");
     }
@@ -524,6 +520,12 @@ pub async fn start_intruder(spec: IntruderSpec<'_>) -> IntruderRig {
     config.socket_path = path.clone();
     config.poll_interval_ms = DEFAULT_POLL_INTERVAL_MS;
     config.auth.credentials_path = Some(store_path.clone());
+    if spec.no_rp_id {
+        // `ring = true` needs `rp_id` at parse time (RingRequiresRpId), so the rig parses the
+        // usual text and then clears the passkey relying party: the server runs with no
+        // `rp_id` configured.
+        config.auth.rp_id = None;
+    }
     config.intruder = IntruderConfig {
         enabled: spec.enabled,
         threshold: Threshold::new(spec.threshold).unwrap_or_default(),
