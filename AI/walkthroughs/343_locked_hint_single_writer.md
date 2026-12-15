@@ -64,3 +64,10 @@ cargo test --locked -p soos-invariants --all-features
 The exact unlock path that left the hint stuck on the reporter's machine is not identified: the locker is
 outside this repository. The documented bus-monitor procedure is how to find it; the locker or its hooks
 are then corrected by the one-writer rule. The inverse stuck state (#539) is not changed here.
+
+Update (2026-12-15): GitHub #706 is closed. The owner's host was fixed on the locker side by the
+one-writer rule: the `hypridle` `unlock_cmd` that wrote `SetLockedHint b false` was removed, and the
+quickshell mono-lock scene is now the single writer (it sets the hint when the `Display` session's active
+state changes and handles logind's `Unlock` signal). A live check on 2026-12-15 showed `LockedHint=no`
+with the session unlocked. The exact unlock path was never traced; removing the double writer resolved
+it. ADR 2026-12-11 item (5) records the outcome.
