@@ -137,7 +137,7 @@ only enqueues five taps. New properties: `keepOut`, `lockerHooks` (no effect in 
   lock_eyes`: 24 passed (13 `lock_eyes_contract`, 11 `lock_eyes_mascot_contract`).
 - `scripts/lock_eyes_qml_check.sh` (PR A): ready. `scripts/lock_eyes_mascot_qml_check.sh` (new,
   run by `./save.sh`): ready on quickshell 0.3.1 / Qt 6.11 after the fall, 31 stage paints, the
-  Canvas on the whole surface, the walker on the floor, not faulted.
+  Canvas around the companion (since §10; at first the whole surface), the walker on the floor, not faulted.
 - Node bench (informative, constraint 2): `stageTick` mean 2.4 µs, worst 0.60 ms over a 2 min
   companion run at 2560 × 1600; `stageFrame` worst 4.4 ms (a grid rebuild at a form change);
   `planStage` + `stageDone` worst 0.44 ms.
@@ -204,3 +204,33 @@ follows it (migration recorded in `AI/tester_contract_lock_eyes_b1a.md`, spec re
 - Offscreen re-measure, `--stage` (scale 2, software scene graph): resting 2.4 % (was 3.3–4.5),
   active 5.1 % (was 12.6–16.3), airborne 21.7 % (was 38–41); `--window` self-check offscreen at
   scale 1: band 3.2 %, resting 1.0 %, active 3.3 %, airborne 4.4 %. E-LEY6 on the host is next.
+
+## 11. Candid review 797e27d6 (CHANGES_REQUESTED) and the host E-LEY6 figures
+
+Host window bench (owner's Hyprland, eDP-1 2560 × 1600 at scale 1.6, `--window`, eyes off 0.2 %),
+after §10:
+
+| Mode | Over eyes off | §9.4 budget |
+|---|---|---|
+| band only | +2.6 % | PR A |
+| companion resting | +1.0 % | 1.5 % |
+| companion walking | +5.7 % (before the fix below) | 5 % (merge gate) |
+| companion airborne | +9.9 % | 15 % transient |
+
+- **Walking (MAJOR):** `ACTIVE_PAINT_MS` 66 → 80 ms. With 33 ms steps a walker now repaints every
+  third step (about 10 per second) instead of every second step (15 per second), a third fewer
+  uploads while walking. Offscreen `--stage` at scale 2, two runs: active 3.9 % and 7.2 % (noisy,
+  it also holds the landing and drag samples; 6.9–7.2 stage paints/s), resting 1.5–1.8 %, airborne
+  20.2–20.7 %. The owner reruns `--window` on the host.
+- **Why the bench band is +2.6 % and PR A's preview +0.6 %:** the bench scene. Loading PR A's own
+  `LockEyesEyes.qml` (main `02fa63ef`) in the same bench offscreen gives a band of 2.7–3.9 % (eyes
+  off 0.4–0.6 %), the same order as this branch's 3.9–4.7 % (eyes off 0.0–0.1 %); turning the
+  bench's 10 Hz state log off changed nothing (4.0–4.6 % against 4.1–4.4 %). In the bench the band
+  is rebuilt when the eyes turn on and measured from then on, awake at 20 fps for the whole
+  window after a full first paint; the preview figure was a settled band. The branch's own step
+  (the stage tick and the rectangles) may add up to about 1 % offscreen, within the run-to-run
+  noise.
+- Dead `"chunky"` branches removed from `AI/reference/mascot_forms_v14.html` (it still parses).
+- New test `tests/lock-eyes/mascot_canvas.test.mjs` (`LEY30 T-CANVAS`) pins the §2.3 follow rule;
+  the tester contract records it and that the Q6 edits landed in `a66e9a88` (owner, 2026-12-15).
+- Node suite 197/197; `soos-invariants lock_eyes` 24/24 on a fresh test binary.

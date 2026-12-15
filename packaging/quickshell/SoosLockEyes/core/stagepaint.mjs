@@ -31,12 +31,13 @@ const MAX_DOTS = 8192;
 export const COALESCE_DOTS = 8;
 export const COALESCE_MS = 500;
 export const CALM_PAINT_MS = 100;
-/// A morphing silhouette repaints at most every MORPH_PAINT_MS (R6, 15 fps), and so does a
-/// walker on the floor outside the calm states (walking, landing, reactions): every paint of
-/// the whole-surface Canvas uploads its whole image (section 9.5 measurement), so only the
-/// airborne transients and a drag paint at the 30 fps step rate.
+/// A morphing silhouette repaints at most every MORPH_PAINT_MS (R6, 15 fps), and a walker on
+/// the floor outside the calm states (walking, landing, reactions) at most every
+/// ACTIVE_PAINT_MS (12.5 fps, for the 5 % walking gate on the host): every paint uploads the
+/// whole Canvas image (section 9.5 measurement), so only the airborne transients and a drag
+/// paint at the 30 fps step rate.
 export const MORPH_PAINT_MS = 66;
-export const ACTIVE_PAINT_MS = 66;
+export const ACTIVE_PAINT_MS = 80;
 
 // The Canvas origin in surface px (spec section 2.3: the QML translates by -rect.x, -rect.y).
 // Set at the start of each paint call; 0 when the caller passes none (the Node tests paint a

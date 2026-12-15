@@ -120,3 +120,8 @@ that the companion Canvas covers only the companion and follows it.
   change only in "companion" mode (the Canvas follows the walker); `switches === 2` is kept and
   counts mode switches only.
 - New helper `boundsCompanion` in that file. No other assertion, test or helper is edited.
+- These edits landed in commit `a66e9a88` (developer agent, Phase 4), authorized by the owner on
+  2026-12-15; they are the only edits of an existing test in this contract.
+- Candid review `797e27d6` item 4 added a new test, `tests/lock-eyes/mascot_canvas.test.mjs`
+  (`LEY30 T-CANVAS`), which pins the follow rule: a side on the 32 px step, the walker's box always
+  inside, and a move only when that box leaves the square (4 px inside) or the size changes.

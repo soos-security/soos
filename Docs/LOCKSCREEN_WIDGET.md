@@ -1093,8 +1093,21 @@ function soosKeepOutRects() {
   the companion (owner ruling of 2026-12-15). Offscreen at device scale 2 with the software scene
   graph, over eyes off: about 6 % with the band only, 2.4 % with the companion resting, 5.1 %
   active and about 22 % in the airborne seconds (it was 3 to 4.5 %, 13 to 16 % and about 40 % with
-  a whole-surface Canvas). The budgets are 1.5 %, 5 % and 15 % (transient); the owner's host
-  check E-LEY6 (`scripts/lock_eyes_paint_bench.sh --window`) measures the real locker.
+  a whole-surface Canvas). The budgets are 1.5 %, 5 % and 15 % (transient). On the owner's host
+  (E-LEY6, `scripts/lock_eyes_paint_bench.sh --window`, Hyprland at scale 1.6, eyes off 0.2 %):
+
+  | Mode | Over eyes off | Budget |
+  |---|---|---|
+  | band only | +2.6 % | (PR A) |
+  | companion resting | +1.0 % | 1.5 % |
+  | companion walking | +5.7 % before the walking paints went from 15 to 12.5 per second | 5 % |
+  | companion airborne | +9.9 % | 15 % (transient) |
+
+  The bench's band figure is higher than the +0.6 % PR A measured in the `mono-lock` preview
+  because of the bench scene, not the band code: the same bench loading PR A's own
+  `LockEyesEyes.qml` gives the same order offscreen. In the bench the band is rebuilt when the
+  eyes turn on and measured from then on, awake and repainting at 20 fps for the whole window,
+  starting with a full paint, while the preview measurement ran on a settled band.
 - **If a locker ever dies while the session is locked**: switch to a text console, roll the system
   back to the previous generation (on NixOS `sudo nixos-rebuild switch --rollback`), restart the
   locker's user service, and unlock with the password. `loginctl unlock-session` only helps while
