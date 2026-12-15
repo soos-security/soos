@@ -72,3 +72,16 @@ export const FRAME_FAST = 33;
 export const FRAME_IDLE = 50;
 export const FRAME_SLEEP = 100;
 export const FRAME_DEGRADED = 100;
+
+// Gestures and stage bounds of the lock-screen mascot (spec
+// AI/architect_spec_lock_eyes_mascot.md sections 3.3, 3.3a and 3.4; values of mockup v27).
+export const PULL_TAP_PX = 6;
+export const PULL_GO = 0.35;
+export const PULL_FLICK = 2.2;
+export const PULL_RUBBER = 0.9;
+export const PULL_FLICK_MIN = 0.05;
+export const DOUBLE_TAP_MS = 400;
+export const DOUBLE_TAP_PX = 12;
+export const HOLD_TAP_MS = 220;
+export const POINTER_QUEUE_CAP = 32;
+export const MAX_KEEP_OUT = 4;

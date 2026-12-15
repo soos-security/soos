@@ -33,6 +33,7 @@ export {
   reportStageCost,
   bandVisible,
   inspectStage,
+  takeFallRequest,
 } from "./stage.mjs";
 export { createPointerQueue, pushPointerEvent, takePointerEvents } from "./gesture.mjs";
 export { lerpShape, insideShape } from "./shape.mjs";
@@ -207,13 +208,6 @@ export function inspect(ctrl) {
     night: sim.night,
     deepSleep: deepSleep(sim),
   };
-}
-
-/// Returns the band's pending fall request (the 5th poke) and clears it (spec
-/// AI/architect_spec_lock_eyes_mascot.md section 2.2). Phase 2 stub (TDD red).
-export function takeFallRequest(ctrl) {
-  void ctrl;
-  return false;
 }
 
 export function frameInterval(ctrl, nowMs) {
