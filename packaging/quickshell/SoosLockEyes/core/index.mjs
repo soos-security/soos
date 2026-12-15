@@ -37,7 +37,14 @@ export {
 export { createPointerQueue, pushPointerEvent, takePointerEvents } from "./gesture.mjs";
 export { lerpShape, insideShape } from "./shape.mjs";
 export { PAD, PAD_W, COMPANION_SCALE, createShackle, stepShackle } from "./padlock.mjs";
-export { paintStage } from "./stagepaint.mjs";
+export {
+  paintStage,
+  createStagePaintState,
+  planStage,
+  paintStagePartial,
+  stageDone,
+  invalidateStagePaint,
+} from "./stagepaint.mjs";
 
 function positive(v, fallback) {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback;

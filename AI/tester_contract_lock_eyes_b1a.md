@@ -69,3 +69,39 @@ None. The only edits outside the new files are additive:
 ### Flakiness check
 
 Every new test is deterministic: seeded worlds, an injected time base, and no wall clock.
+
+## Addendum — LEY58 paint discipline (spec revision 4 §9.5, auditor gate G1)
+
+This addendum is new tests only. No test of `23703c61` and no PR A test is edited.
+
+`tests/lock-eyes/mascot_paint.test.mjs` (T-PLAN-STAGE) has 8 tests: 7 red and 1 rasteriser oracle that passes. The tests use `tests/lock-eyes/mascot_paint_helpers.mjs`:
+- an RGBA raster with alpha, used for sprites captured with `getImageData` and blitted with `drawImage`;
+- a recording context limited to PR A's whitelist plus `drawImage`, `getImageData` and `createImageData`.
+
+Each rule is covered as follows:
+- **R1:** the first plan is full; an unchanged frame plans `null`; `invalidateStagePaint` makes the next plan full.
+- **R2:**
+  - at most 8 boxes, on the `pixel` grid (1, 0.5 and 1/1.5), non-overlapping and inside the surface;
+  - full paints happen only after a geometry switch, a lost canvas or an alarm look change;
+  - every keep-out rectangle part that a box touches is cleared after the last draw.
+- **R3:** calm paints (`stand`, `sit`, `look`) are at least 100 ms apart; a canvas older than 600 ms equals a full paint of the current frame.
+- **R4:**
+  - an airborne body is painted with `drawImage`;
+  - static check: the sprite methods appear only in `core/stagepaint.mjs`, never in the body of `paintStage`, and `putImageData` never appears.
+- **R5/R6:**
+  - partial paints stay within ≤ 400 arc-dots/s at rest and ≤ 1,300 arc-dots/s active or airborne (one arc-dot = 2 arcs);
+  - while walking, at most 15 dotted repaints in any 1 s. This already enforces B1b's limb cap.
+- **R7:** after scripted and random runs, the accumulated canvas is compared with a fresh `paintStage` of the same frame:
+  - exact outside the walker bbox grown by 3 px;
+  - inside it, at most 2 % of pixels may differ by more than 2/255 (blits under rotation are resampled).
+- **QML (static):**
+  - `step()` calls `Core.planStage`;
+  - `repaintAll()` calls `Core.invalidateStagePaint`;
+  - `onPaint` calls `Core.paintStagePartial`, then `Core.stageDone`, and routes the cost to `Core.reportStageCost`.
+
+API pinned beyond §9.5, documented in the helper header:
+- the plan is `null`, `{ full: true }` or `{ full: false, boxes: [{ x0, y0, x1, y1 }] }`, in surface px;
+- `stageDone(stage, frame, nowMs)`;
+- `invalidateStagePaint(stage)`, a new name, added because §9.5 lists none for `repaintAll()`.
+
+Stubs were added in `core/stagepaint.mjs`. `planStage` always returns a full plan; the other stubs are no-ops.
