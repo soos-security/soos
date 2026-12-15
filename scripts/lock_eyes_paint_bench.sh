@@ -26,6 +26,19 @@
 # airborne (wobble, fall, fly), resting (stand, sit, look) or active (everything else), for the
 # section 9.4 budgets. The companion run is capped at 25 s.
 #
+# With `--window` (a developer run on a real desktop, never in CI or a script) the same probe
+# scene opens as a normal 1600 x 1000 quickshell FloatingWindow on the current Wayland session:
+# WAYLAND_DISPLAY and XDG_RUNTIME_DIR are kept (the compositor's socket), HOME and the XDG config,
+# data, cache and state directories stay private. A fake feed, no sound, no session lock: closing
+# the window ends it, and it closes itself at the end. It forces each mode through the core's
+# state for SOOS_BENCH_MODE_S seconds (default 60): eyes off (the baseline), band only, companion
+# resting (stand held), companion active (walking from edge to edge) and companion airborne (a
+# throw loop), and prints the quickshell CPU of each mode (the first 6 s of a mode, the fall
+# included, are skipped),
+# with the airborne seconds of the throw loop also counted on their own. It runs no test seam
+# other than the probe's `debugFall()` and synthesized pointer events, plus direct writes to the
+# walker's behaviour; it installs nothing.
+#
 # Isolation as the offscreen probe of PR A (auditor constraint 36): the offscreen platform,
 # every display variable removed, HOME and every XDG directory inside a `mktemp -d` removed by
 # a trap, at most 10 s per scenario. Never the live session, never a sound. Without quickshell
@@ -196,6 +209,207 @@ QML
       }' "$dir/states.txt" "$samples"
   done
 }
+
+window_bench() {
+  local core="$ROOT/packaging/quickshell/SoosLockEyes/core/index.mjs"
+  local module="$ROOT/packaging/quickshell/SoosLockEyes/LockEyesEyes.qml"
+  local mode_s="${SOOS_BENCH_MODE_S:-60}"
+  if ! [[ "$mode_s" =~ ^[0-9]+$ ]] || ((mode_s < 5 || mode_s > 600)); then
+    echo "error: SOOS_BENCH_MODE_S must be 5 to 600 seconds." >&2
+    exit 1
+  fi
+  local cap=$((5 * mode_s + 30))
+  local dir="$TMP/window"
+  mkdir -p "$dir"
+  cat >"$dir/shell.qml" <<QML
+import QtQuick
+import Quickshell
+import "file://$core" as Core
+
+FloatingWindow {
+    id: win
+    implicitWidth: 1600
+    implicitHeight: 1000
+    color: "black"
+    title: "soos mascot paint bench"
+
+    readonly property var modes: ["off", "band", "resting", "active", "airborne"]
+    readonly property int modeMs: $mode_s * 1000
+    property real started: Date.now()
+    property int index: -1
+    property real modeStart: 0
+    property int throwStep: 0
+
+    QtObject {
+        id: fakeFeed
+        property string state: "idle"
+        property bool remoteView: false
+        property bool alarm: false
+        property int eyes: 0
+    }
+
+    Loader {
+        id: probe
+        anchors.fill: parent
+        source: "file://$module"
+    }
+
+    Binding {
+        target: probe.item
+        property: "feed"
+        value: fakeFeed
+        when: probe.item !== null
+    }
+
+    Binding {
+        target: probe.item
+        property: "probe"
+        value: true
+        when: probe.item !== null
+    }
+
+    // A tiny corner rectangle, so the default central keep-out never moves the walker.
+    Binding {
+        target: probe.item
+        property: "keepOut"
+        value: [{ x: 0, y: 0, w: 4, h: 4, kind: "" }]
+        when: probe.item !== null
+    }
+
+    function send(type, x, y) {
+        const it = probe.item;
+        if (Core.pushPointerEvent(it.queue, { type: type, x: x, y: y, t: Date.now() }))
+            it.step(0);
+    }
+
+    // Holds behaviour \`type\` on a walker standing on the floor.
+    function hold(w, type, target) {
+        const now = probe.item.stage.simT;
+        w.beh = { type: type, t0: now, dur: 1e12, target: target, fast: false, stomps: 0, doze: false, nextLook: now, gx: 0, gy: 0 };
+    }
+
+    Timer {
+        interval: 100
+        repeat: true
+        running: true
+        onTriggered: {
+            const it = probe.item;
+            const now = Date.now();
+            if (win.index < 0 || now - win.modeStart >= win.modeMs) {
+                win.index += 1;
+                if (win.index >= win.modes.length) {
+                    console.log("bench-window done");
+                    Qt.quit();
+                    return;
+                }
+                win.modeStart = now;
+                fakeFeed.eyes = win.modes[win.index] === "off" ? 0 : 124;
+                console.log("bench-mode " + now + " " + win.modes[win.index]);
+            }
+            if (!it || it.faulted || it.stage === null)
+                return;
+            const mode = win.modes[win.index];
+            const st = it.stage;
+            const w = st.walker;
+            console.log("bench-state " + now + " " + mode + " " + it.stageMode + " " + (w === null ? "-" : w.state) + " " + it.stagePaints);
+            if (mode === "band" || mode === "off")
+                return;
+            if (it.stageMode === "notch") {
+                if (it.paints > 0 && now - win.modeStart > 300 && (now % 3000) < 100)
+                    it.debugFall();
+                return;
+            }
+            if (w === null)
+                return;
+            // The landing pause is skipped: the walker stands at once.
+            if ((mode === "resting" || mode === "active") && (w.state === "impact" || w.state === "stunned")) {
+                w.state = "ground";
+                w.t0 = st.simT;
+                win.hold(w, "stand", NaN);
+            }
+            if (mode === "resting" && w.state === "ground" && (w.beh === null || w.beh.type !== "stand"))
+                win.hold(w, "stand", NaN);
+            if (mode === "active" && w.state === "ground" && (w.beh === null || w.beh.type !== "walk"))
+                win.hold(w, "walk", w.x < win.width / 2 ? win.width * 0.85 : win.width * 0.15);
+            if (mode === "airborne") {
+                // Skip the landing pause, then throw it up again from where it stands.
+                if (w.state === "impact" || w.state === "stunned") {
+                    w.state = "ground";
+                    w.t0 = st.simT;
+                    win.hold(w, "stand", NaN);
+                }
+                if (w.state === "ground" && win.throwStep === 0) {
+                    win.throwStep = 1;
+                    win.send("press", w.x, w.y);
+                    win.send("move", w.x + 40, w.y - 120);
+                } else if (win.throwStep === 1) {
+                    win.throwStep = 0;
+                    const dir = w.x < win.width / 2 ? 1 : -1;
+                    win.send("move", w.x + dir * 120, w.y - 260);
+                    win.send("release", w.x + dir * 160, w.y - 300);
+                }
+            }
+        }
+    }
+}
+QML
+  local log="$dir/out.log"
+  local samples="$dir/samples.txt"
+  : >"$samples"
+  local -a envs=(HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/config" XDG_DATA_HOME="$TMP/data"
+    XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state")
+  if [[ "${SOOS_BENCH_OFFSCREEN:-0}" == "1" ]]; then
+    # Self-check of the script: the same run offscreen, away from any session.
+    env -u WAYLAND_DISPLAY -u DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u SWAYSOCK "${envs[@]}" \
+      QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software XDG_RUNTIME_DIR="$TMP/runtime" \
+      timeout "$cap" quickshell -p "$dir/shell.qml" >"$log" 2>&1 &
+  else
+    if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+      echo "error: --window needs a Wayland session (WAYLAND_DISPLAY is empty)." >&2
+      exit 1
+    fi
+    echo "Opening a ${mode_s} s x 5 benchmark window (about $((5 * mode_s + 5)) s); close it to stop." >&2
+    env "${envs[@]}" timeout "$cap" quickshell -p "$dir/shell.qml" >"$log" 2>&1 &
+  fi
+  local pid=$!
+  sleep 0.5
+  local qs
+  qs="$(pgrep -P "$pid" | head -n 1 || true)"
+  [[ -n "$qs" ]] || qs="$pid"
+  while kill -0 "$pid" 2>/dev/null; do
+    printf '%s %s\n' "$(date +%s%3N)" "$(cpu_ticks "$qs" || echo 0)" >>"$samples"
+    sleep 1
+  done
+  wait "$pid" 2>/dev/null || true
+  grep -o 'bench-\(mode\|state\) .*' "$log" >"$dir/states.txt" || true
+  grep -q 'bench-window done' "$log" || echo "warning: the window closed before the last mode ended" >&2
+  awk -v clk="$clk" '
+    FNR == NR {
+      if ($1 == "bench-mode") { mt[++nm] = $2; mn[nm] = $3 }
+      else { st_t[++ns] = $2; st_c[ns] = ($5 ~ /^(wobble|fall|fly|held)$/) ? "airborne" : "other" }
+      next
+    }
+    { t[++n] = $1; k[n] = $2 }
+    END {
+      for (i = 1; i < n; i++) {
+        mid = (t[i] + t[i + 1]) / 2; m = ""; ms0 = 0; c = "";
+        for (j = 1; j <= nm; j++) if (mt[j] <= mid) { m = mn[j]; ms0 = mt[j] }
+        if (m == "" || mid - ms0 < 6000) continue;
+        for (j = 1; j <= ns; j++) if (st_t[j] <= mid) c = st_c[j];
+        dt = t[i + 1] - t[i]; dk = k[i + 1] - k[i];
+        ms[m] += dt; tk[m] += dk;
+        if (m == "airborne" && c == "airborne") { ams += dt; atk += dk }
+      }
+      split("off band resting active airborne", order, " ");
+      for (i = 1; i <= 5; i++) { m = order[i]; if (ms[m] > 0) printf "window %-9s cpu %5.1f %% of one core over %5.1f s\n", m, tk[m] * 100000 / clk / ms[m], ms[m] / 1000 }
+      if (ams > 0) printf "window %-9s cpu %5.1f %% of one core over %5.1f s (airborne samples of the throw loop only)\n", "in-flight", atk * 100000 / clk / ams, ams / 1000;
+    }' "$dir/states.txt" "$samples"
+}
+
+if [[ "${1:-}" == "--window" ]]; then
+  window_bench
+  exit 0
+fi
 
 if [[ "${1:-}" == "--stage" ]]; then
   stage_bench
