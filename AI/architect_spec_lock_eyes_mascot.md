@@ -223,8 +223,9 @@ stage consumes it in the following `stageTick`, after `Core.inspect` would run i
 - **Smallest covering rectangle** (revision 4): the Canvas covers only the active form —
   `"notch"`: the band; a pull: the band ∪ the blind's bounding box, height quantised to 1/8 of
   the surface (≤ 8 resizes per pull); a paw swipe: the band ∪ the paw's maximum-reach box (fixed
-  per swipe); `"companion"`: the whole surface (pinned by the B1a red contract `23703c61`, see
-  owner question Q6, §13); `"giant"`: the whole surface, with the canvas resolution capped
+  per swipe); `"companion"`: a square around the walker's drawn box plus a 48 px margin, on a
+  32 px step, clamped to the surface, moved only when the walker leaves it (owner ruling on Q6 of
+  2026-12-15, revision 5; a move repaints the whole new rectangle with blits); `"giant"`: the whole surface, with the canvas resolution capped
   (§9.5 W3). `paintStage`/`paintStagePartial` keep surface coordinates; the QML translates by
   `-rect.x, -rect.y`.
 - The switch happens at most twice per transition (enter, leave), never per frame. Returning to
@@ -1074,11 +1075,13 @@ present; recorded as E-LEY0 per PR.
 | O4 | Second `Canvas` | Not asked: one Canvas; a second one only after E-LEY6 measures a problem, and any PR A test edit then goes back to the owner first (§2.3, §10) |
 | O5 | Owner's locker integration | **Authorized**: agents may edit the **mono-lock section** of the owner's `home.nix` for this feature only, to wire the module, the hooks and the `Binding`s (§16). The owner rebuilds NixOS; agents never run `nixos-rebuild`, never restart `mono-lock.service` and never lock the session |
 
-Open owner question of revision 4:
+Owner question of revision 4, answered on 2026-12-15 (revision 5):
 
 | # | Question | Default until answered |
 |---|---|---|
 | Q6 | The B1a red contract (`23703c61`) pins the companion Canvas to the **whole surface**: `mascot_stage.test.mjs` "LEY20 T-FALL … the Canvas covers the surface" and "LEY30 T-STAGE: the Canvas geometry changes only with the mode" (`companion: the whole surface`, `switches === 2`). Revision 4 prefers the smallest rectangle covering the active form, because the whole-surface texture upload (≈ 16 MB per paint at 2560 × 1600) may dominate once the dots are sprites. May the tester migrate these two assertions to "the Canvas covers the walker's bounding box (floor strip ∪ flight box, quantised)" if E-LEY6 or the §9.5 spike shows the upload over budget? | Keep the whole surface (tests unchanged); dirty boxes and sprites limit the raster work; ask again with the measured figures |
+
+**Ruling on Q6 (owner, 2026-12-15)**, after the host window bench on the owner's Hyprland (2560 × 1600, scale 1.6; over eyes off: band 2.7 %, resting 1.6 %, walking 11.2 %, airborne 17.7 %): the two whole-surface assertions may change, and only them, so that the companion Canvas covers only the companion's area (the smallest rectangle around the active form, its shackle, limbs and shadow, plus a margin) and follows it as it moves.
 
 No other test of `23703c61` conflicts with revision 4: the full painter `paintStage` keeps its
 behaviour (every call draws; the keep-out, palette and flash tests use it), and the new partial
@@ -1125,6 +1128,7 @@ tests, no new Rust, no new setting.
 | 2 | 2026-12-14 | Owner rulings O1–O5 on the revision 1 questions (§13): giant off in reduced motion; companion keep-out confirmed; the alarm no longer shrinks the giant (it reacts and stays until a key press); second Canvas only after measuring; agents authorized to integrate into the owner's mono-lock (§16, matrix LEY57). §0.2 (f), §2.3, §3.4, §7.1, §7.3, §7.4, §8, §10, §11, §12, §14 adjusted |
 | 3 | 2026-12-14 | Plan evaluation (`AI/plan_evaluator_report.md`, REVISION_REQUIRED): every finding resolved, see the table below |
 | 4 | 2026-12-14 | PR A merged (`02fa63ef`) after its paint-cost fix (`0d1d1697`): §9.5 paint discipline and measured cost model (R1–R7, sprites, measurement spike); §9.4 budgets re-derived per mode; §2.3 smallest covering Canvas (companion stays whole-surface pending Q6); §7.5 giant wall = static tile cached once + stamped dots + class diff, canvas ≤ 2.1 MP, doze breathing moved to the eye halos; T-PLAN-STAGE and LEY58 added, T-WALL-INCR pixel-compared; open PR A host follow-ups listed (asleep visible run, E-LEY2, E-LEY0 live) |
+| 5 | 2026-12-15 | Owner ruling on Q6: the companion Canvas is a square around the walker (48 px margin, 32 px step) that follows it instead of the whole surface (§2.3); the two whole-surface assertions of `23703c61` (T-FALL "the Canvas covers the surface", T-STAGE "companion: the whole surface" with its geometry-changes-only-with-the-mode check, `switches === 2` kept for mode switches) are migrated to bound the companion; the painters take the Canvas origin; a moved Canvas repaints its whole rectangle |
 
 ### Revision 3: plan-evaluator findings and their resolution
 

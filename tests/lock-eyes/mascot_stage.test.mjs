@@ -36,6 +36,16 @@ import {
 const sameRect = (a, b, tol = 1) =>
   Math.abs(a.x - b.x) <= tol && Math.abs(a.y - b.y) <= tol && Math.abs(a.w - b.w) <= tol && Math.abs(a.h - b.h) <= tol;
 
+/// The companion Canvas (owner ruling of 2026-12-15 on Q6): inside the surface, around the
+/// walker's drawn box, and smaller than the surface.
+function boundsCompanion(r, bbox) {
+  return (
+    r.x >= 0 && r.y >= 0 && r.x + r.w <= SW && r.y + r.h <= SH &&
+    r.x <= bbox.x && r.y <= bbox.y && r.x + r.w >= bbox.x + bbox.w && r.y + r.h >= bbox.y + bbox.h &&
+    r.w * r.h < SW * SH
+  );
+}
+
 function bandRect(w) {
   return { x: w.bandX, y: 0, w: w.bandW, h: w.bandH };
 }
@@ -109,7 +119,8 @@ test("LEY20 T-FALL: the 5th poke shows squeeze + fallRequested, the next step is
   assert.ok(next.walker.y < w.bandH * 1.5, "it peels off where the notch is");
   assert.ok(Math.abs(next.walker.x - p.x) < w.bandW * 0.25);
   assert.equal(Core.inspect(w.band).fallRequested, false, "the request was consumed");
-  assert.ok(sameRect(Core.stageCanvasRect(w.stage), { x: 0, y: 0, w: SW, h: SH }), "the Canvas covers the surface");
+  // Owner ruling of 2026-12-15 (Q6): the companion Canvas covers the companion, not the surface.
+  assert.ok(boundsCompanion(Core.stageCanvasRect(w.stage), next.walker.bbox), "the Canvas covers the companion only");
 });
 
 test("LEY20 T-FALL: wobble 620 ms, then a fall with an upward kick and a 6-9 rad/s spin, then the floor", () => {
@@ -286,11 +297,13 @@ test("LEY30 T-STAGE: the Canvas geometry changes only with the mode", () => {
   const check = () => {
     const r = Core.stageCanvasRect(w.stage);
     const m = Core.stageMode(w.stage);
+    // Owner ruling of 2026-12-15 (Q6): the companion Canvas follows the companion; only the mode
+    // switches between the band and the companion are counted.
     if (!sameRect(r, prevRect, 0)) {
-      assert.notEqual(m, prevMode, "the Canvas rectangle changed without a mode change");
-      switches++;
+      assert.ok(m !== prevMode || m === "companion", "the Canvas rectangle changed without a mode change outside the companion");
+      if (m !== prevMode) switches++;
     }
-    if (m === "companion") assert.ok(sameRect(r, { x: 0, y: 0, w: SW, h: SH }, 0), "companion: the whole surface");
+    if (m === "companion") assert.ok(boundsCompanion(r, Core.inspectStage(w.stage).walker.bbox), "companion: the Canvas bounds the companion");
     if (m === "notch") assert.ok(sameRect(r, bandRect(w)), "notch: the band");
     prevRect = r;
     prevMode = m;

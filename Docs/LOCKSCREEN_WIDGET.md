@@ -1079,8 +1079,9 @@ function soosKeepOutRects() {
 - **Hooks.** The three hooks of §14.3 keep their guarded form. The module also has a
   `lockerHooks` property for the giant mode of a later PR; in this version it changes nothing.
 - **Reduced motion**: the band never falls off; there is no companion at all.
-- **Paint discipline.** The companion is painted on the same single `Canvas`, which covers the
-  whole surface while it is out and shrinks back to the band when it is home. A frame that changes
+- **Paint discipline.** The companion is painted on the same single `Canvas`, which while it is
+  out is a square around the companion (a 48 px margin) that follows it, and shrinks back to the
+  band when it is home; a move repaints the square from cached sprites. A frame that changes
   nothing paints nothing; a change repaints only pixel-aligned boxes around the companion (its
   body is a cached sprite, drawn at whole pixels and quarter turns); resting changes (a blink, a
   glance) wait up to 0.5 s and paint at most 10 times a second; the floor states paint at most
@@ -1088,13 +1089,12 @@ function soosKeepOutRects() {
   follow the 30 fps step rate. While its outline morphs (notch to padlock and back) the body is a
   plain silhouette with its lit eyes and shackle. Five slow stage frames in a row cap the stage at
   15 fps, five more send the companion home at once; an exception removes the module.
-- **Cost (measured offscreen, not yet on the host).** Quickshell at device scale 2 on a
-  2560 × 1600 surface with the software scene graph, over eyes off: about 6 % with the band only,
-  3 to 4.5 % with the companion resting, 13 to 16 % active and about 40 % during the airborne
-  seconds. Every paint of the whole-surface `Canvas` re-uploads its whole image (about 11 ms per
-  paint in the same setup), which dominates; the budgets are 1.5 %, 5 % and 15 %. The owner's
-  host check E-LEY6 measures it on the real locker, and the companion canvas size is an open owner
-  question.
+- **Cost.** Every paint uploads the whole `Canvas` image, so the companion's Canvas covers only
+  the companion (owner ruling of 2026-12-15). Offscreen at device scale 2 with the software scene
+  graph, over eyes off: about 6 % with the band only, 2.4 % with the companion resting, 5.1 %
+  active and about 22 % in the airborne seconds (it was 3 to 4.5 %, 13 to 16 % and about 40 % with
+  a whole-surface Canvas). The budgets are 1.5 %, 5 % and 15 % (transient); the owner's host
+  check E-LEY6 (`scripts/lock_eyes_paint_bench.sh --window`) measures the real locker.
 - **If a locker ever dies while the session is locked**: switch to a text console, roll the system
   back to the previous generation (on NixOS `sudo nixos-rebuild switch --rollback`), restart the
   locker's user service, and unlock with the password. `loginctl unlock-session` only helps while

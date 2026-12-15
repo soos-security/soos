@@ -62,7 +62,7 @@ Item {
     property bool stepAgain: false
 
     // The Canvas and MouseArea rectangles, applied from step() only (Core.stageCanvasRect and
-    // Core.stageHitRect): the band in "notch" mode, the surface and the walker in "companion".
+    // Core.stageHitRect): the band in "notch" mode, squares around the walker in "companion".
     property real canvasX: 0
     property real canvasY: 0
     property real canvasW: 0
@@ -359,8 +359,8 @@ Item {
 
     Canvas {
         id: band
-        // The band rectangle in "notch" mode, the whole surface in "companion" mode (at 0, 0,
-        // so the stage painters draw in surface coordinates without a translation).
+        // The band rectangle in "notch" mode; in "companion" mode a square around the walker
+        // that follows it (the stage painters take its origin).
         x: root.canvasX
         y: root.canvasY
         z: 1
@@ -400,10 +400,11 @@ Item {
                 if (!root.stage || !root.lastStageFrame || !root.stagePlan)
                     return;
                 const before = Core.stageMode(root.stage);
+                // The painters draw in surface coordinates; the Canvas sits at (canvasX, canvasY).
                 if (root.stagePlan.full)
-                    Core.paintStage(ctx, root.lastStageFrame);
+                    Core.paintStage(ctx, root.lastStageFrame, root.canvasX, root.canvasY);
                 else
-                    Core.paintStagePartial(ctx, root.lastStageFrame, root.stagePlan);
+                    Core.paintStagePartial(ctx, root.lastStageFrame, root.stagePlan, root.canvasX, root.canvasY);
                 Core.stageDone(root.stage, root.lastStageFrame, root.elapsedMs);
                 root.stagePlan = null;
                 const paintMs = Date.now() - start;

@@ -33,6 +33,11 @@ const SLOW_STAGE_MS = 50;
 const SLOW_STAGE_FRAMES = 5;
 const MAX_STAGE_STEP_MS = 100;
 const MAX_PHYSICS_DT = 0.05;
+// The companion Canvas (owner ruling of 2026-12-15 on Q6): a square around the walker's drawn
+// box plus this margin on each side, its side on a 32 px step; it moves only when the box leaves
+// it (4 px inside) and shrinks only below 3/4 of its side.
+const CANVAS_MARGIN = 48;
+const CANVAS_STEP = 32;
 
 function positive(v, fallback) {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback;
@@ -84,6 +89,7 @@ export function createStage(opts) {
     visual: createVisual(),
     frame: null,
     hit: { x: 0, y: 0, w: 0, h: 0 },
+    canvas: { x: 0, y: 0, w: 0, h: 0 },
   };
   setKeepOut(stage, []);
   stage.frame = {
@@ -98,6 +104,7 @@ export function createStage(opts) {
     keepOutKey: stage.keepOutKey,
     lookKey: "",
     walker: null,
+    canvas: null,
   };
   return stage;
 }
@@ -151,6 +158,35 @@ function enterCompanion(stage) {
   stage.mode = "companion";
   stage.walker = createWalker(stage, stage.simT);
   stage.paint = createStagePaintState();
+  stage.canvas.w = 0;
+  stage.canvas.h = 0;
+  followCanvas(stage);
+}
+
+/// Keeps the companion Canvas around the walker: the smallest square (on a 32 px step) around
+/// its drawn box with a margin, clamped to the surface, moved only when the box leaves it. A
+/// change marks the canvas content as moved (the next plan repaints the whole rectangle).
+function followCanvas(stage) {
+  const w = stage.walker;
+  if (w === null) return;
+  const b = walkerVisual(stage, w, stage.visual).bbox;
+  const c = stage.canvas;
+  const need = Math.ceil((Math.max(b.w, b.h) + 2 * CANVAS_MARGIN) / CANVAS_STEP) * CANVAS_STEP;
+  let side = c.w;
+  if (!(side >= need) || need < side * 0.75) side = need;
+  const cw = Math.min(stage.surfaceW, side);
+  const ch = Math.min(stage.surfaceH, side);
+  const inside = b.x >= c.x + 4 && b.y >= c.y + 4 && b.x + b.w <= c.x + c.w - 4 && b.y + b.h <= c.y + c.h - 4;
+  if (cw === c.w && ch === c.h && inside) return;
+  const x = Math.round(Math.min(Math.max(0, b.x + b.w / 2 - cw / 2), stage.surfaceW - cw));
+  const y = Math.round(Math.min(Math.max(0, b.y + b.h / 2 - ch / 2), stage.surfaceH - ch));
+  if (x === c.x && y === c.y && cw === c.w && ch === c.h) return;
+  c.x = x;
+  c.y = y;
+  c.w = cw;
+  c.h = ch;
+  stage.paint.moved = true;
+  stage.paint.clean = false;
 }
 
 /// Back to the notch: the band shows again, the Canvas shrinks to it, sprites are dropped.
@@ -226,6 +262,7 @@ export function stageTick(stage, band, nowMs, input) {
     }
     if (stepMs === 0) home = stepWalker(stage, w, now, 0);
     if (home === "home") goNotch(stage);
+    else followCanvas(stage);
   }
   return out;
 }
@@ -249,6 +286,7 @@ export function stageFrame(stage, nowMs) {
     return fr;
   }
   fr.walker = walkerVisual(stage, w, stage.visual);
+  fr.canvas = stage.canvas;
   fr.state = w.state;
   fr.calm = w.state === "ground" && w.beh !== null && CALM.indexOf(w.beh.type) >= 0;
   // Paint pacing (section 9.5 R6): airborne transients and a drag at the step rate, the rest of
@@ -266,11 +304,12 @@ function bandRect(stage) {
   return { x: stage.bandX, y: 0, w: stage.bandW, h: stage.bandH };
 }
 
-/// The Canvas rectangle: the band in "notch" mode, the whole surface in "companion" mode.
+/// The Canvas rectangle: the band in "notch" mode; in "companion" mode a square around the walker
+/// that follows it (owner ruling of 2026-12-15 on Q6), clamped to the surface.
 export function stageCanvasRect(stage) {
   if (!isStage(stage)) return { x: 0, y: 0, w: 0, h: 0 };
-  if (stage.mode === "notch") return bandRect(stage);
-  return { x: 0, y: 0, w: stage.surfaceW, h: stage.surfaceH };
+  if (stage.mode === "notch" || stage.walker === null) return bandRect(stage);
+  return { x: stage.canvas.x, y: stage.canvas.y, w: stage.canvas.w, h: stage.canvas.h };
 }
 
 /// The MouseArea rectangle (section 3.2): the band in "notch" mode; the band's box and the

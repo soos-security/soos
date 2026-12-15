@@ -105,3 +105,18 @@ API pinned beyond §9.5, documented in the helper header:
 - `invalidateStagePaint(stage)`, a new name, added because §9.5 lists none for `repaintAll()`.
 
 Stubs were added in `core/stagepaint.mjs`. `planStage` always returns a full plan; the other stubs are no-ops.
+
+## Owner-authorized migration — Q6 (2026-12-15)
+
+Owner ruling of 2026-12-15 on spec question Q6, after the host window bench on the owner's
+Hyprland (band 2.7 %, resting 1.6 %, walking 11.2 %, airborne 17.7 % over eyes off): the two
+whole-surface assertions of `tests/lock-eyes/mascot_stage.test.mjs` change, and nothing else, so
+that the companion Canvas covers only the companion and follows it.
+
+- LEY20 T-FALL: "the Canvas covers the surface" becomes "the Canvas covers the companion only":
+  inside the surface, containing the walker's drawn box, smaller than the surface.
+- LEY30 T-STAGE: "companion: the whole surface" becomes "companion: the Canvas bounds the
+  companion" (same bound). In the same check, a rectangle change is now allowed without a mode
+  change only in "companion" mode (the Canvas follows the walker); `switches === 2` is kept and
+  counts mode switches only.
+- New helper `boundsCompanion` in that file. No other assertion, test or helper is edited.

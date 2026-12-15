@@ -178,3 +178,29 @@ console, run `sudo nixos-rebuild switch --rollback` (previous generation), then 
 service from that console as the owner (`systemctl --user -M <owner>@ restart mono-lock`; the
 previous scene relocks from its state file, which `allow_session_lock_restore` permits), and unlock
 with the password. `loginctl unlock-session` only helps while the locker still runs.
+
+## 10. Q6 ruling: the companion Canvas follows the companion (2026-12-15)
+
+Host window bench (`scripts/lock_eyes_paint_bench.sh --window`, run by the owner on Hyprland,
+eDP-1 2560 × 1600 at scale 1.6, over eyes off at 0.2 %): band 2.7 %, resting 1.6 %, walking
+11.2 %, airborne 17.7 % (in flight 17.6 %). **Owner ruling of 2026-12-15**: only the two
+whole-surface assertions may change, so that the companion Canvas covers the companion's area and
+follows it (migration recorded in `AI/tester_contract_lock_eyes_b1a.md`, spec revision 5).
+
+- `stageCanvasRect` in "companion" mode: a square around the walker's drawn box plus 48 px on
+  each side, its side on a 32 px step, clamped to the surface; it moves only when the box leaves it
+  (4 px inside) and shrinks only below 3/4 of its side. A change marks the canvas content as moved.
+- `planStage` after a move: one or two boxes (the last walker box and the whole new rectangle),
+  never held back; the partial path blits the cached sprite (capture from the canvas is refused
+  after a move). A resize still goes through `repaintAll()` (a full paint).
+- `paintStage` and `paintStagePartial` take the Canvas origin (optional, 0 in the Node tests):
+  every `setTransform` subtracts it and `getImageData` reads Canvas pixels; the QML passes
+  `canvasX`, `canvasY`. Keep-out and box clears stay in surface coordinates through that
+  transform. The `MouseArea` and its hit test are unchanged.
+- Check: a Node emulation of the moving Canvas (moves keep the pixels, resizes start blank)
+  painted 634 frames of a fall and a throw loop with 185 moves and equals a full paint in Canvas
+  coordinates every time. Node suite 196/196; both probes ready (the mascot probe now checks a
+  Canvas smaller than the surface around the walker).
+- Offscreen re-measure, `--stage` (scale 2, software scene graph): resting 2.4 % (was 3.3–4.5),
+  active 5.1 % (was 12.6–16.3), airborne 21.7 % (was 38–41); `--window` self-check offscreen at
+  scale 1: band 3.2 %, resting 1.0 %, active 3.3 %, airborne 4.4 %. E-LEY6 on the host is next.

@@ -8,7 +8,7 @@
 # sound) and sets the probe-only property `probe: true` with a Binding. Once the band has
 # painted, it calls `debugFall()`, which only enqueues five synthesized taps on the notch through
 # the pointer queue. It passes only on the fixed ready line: the stage reached "companion", the
-# Canvas covers the surface and painted (`stagePaints > 0`), the walker stands on the floor, and
+# Canvas follows the companion (smaller than the surface) and painted (`stagePaints > 0`), the walker stands on the floor, and
 # nothing faulted, within 10 s.
 #
 # It never touches the live session: the offscreen platform, the display variables removed,
@@ -101,7 +101,8 @@ FloatingWindow {
             }
             const w = it.stage !== null ? it.stage.walker : null;
             if (win.fell && it.stageMode === "companion" && it.stagePaints > 0
-                    && it.canvasW === win.width && it.canvasH === win.height
+                    && it.canvasW > 0 && it.canvasW * it.canvasH < win.width * win.height
+                    && it.canvasX <= w.x && w.x <= it.canvasX + it.canvasW
                     && w !== null && w.state === "ground") {
                 console.log("soos-lock-eyes-mascot-probe: stage paints " + it.stagePaints);
                 console.log("$READY");

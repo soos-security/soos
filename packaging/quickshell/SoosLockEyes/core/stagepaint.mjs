@@ -38,8 +38,29 @@ export const CALM_PAINT_MS = 100;
 export const MORPH_PAINT_MS = 66;
 export const ACTIVE_PAINT_MS = 66;
 
+// The Canvas origin in surface px (spec section 2.3: the QML translates by -rect.x, -rect.y).
+// Set at the start of each paint call; 0 when the caller passes none (the Node tests paint a
+// whole-surface raster).
+let OX = 0;
+let OY = 0;
+
+function setOrigin(ox, oy) {
+  OX = typeof ox === "number" && Number.isFinite(ox) ? ox : 0;
+  OY = typeof oy === "number" && Number.isFinite(oy) ? oy : 0;
+}
+
+/// The identity of surface coordinates on this Canvas.
+function setBase(ctx) {
+  ctx.setTransform(1, 0, 0, 1, -OX, -OY);
+}
+
 function setPose(ctx, v) {
-  ctx.setTransform(QC[v.rq], QS[v.rq], -QS[v.rq], QC[v.rq], v.ox, v.oy);
+  ctx.setTransform(QC[v.rq], QS[v.rq], -QS[v.rq], QC[v.rq], v.ox - OX, v.oy - OY);
+}
+
+/// getImageData ignores the transform: Canvas pixels.
+function capture(ctx, c) {
+  return ctx.getImageData(c.x0 - OX, c.y0 - OY, c.w, c.h);
 }
 
 function bodyPath(ctx, S) {
@@ -145,14 +166,16 @@ function drawWalker(ctx, v, alarm) {
       ctx.fill();
     }
   }
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  setBase(ctx);
 }
 
 /// Paints a whole stage frame on the whole-surface Canvas: clears it, draws the walker with
-/// arcs, then clears every keep-out rectangle (section 3.4). Never blits.
-export function paintStage(ctx, fr) {
+/// arcs, then clears every keep-out rectangle (section 3.4). Never blits. `ox`, `oy`: the
+/// Canvas origin in surface px (optional, 0).
+export function paintStage(ctx, fr, ox, oy) {
   if (fr === null || typeof fr !== "object") return;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  setOrigin(ox, oy);
+  setBase(ctx);
   ctx.globalAlpha = 1;
   ctx.clearRect(0, 0, fr.W, fr.H);
   if (fr.walker !== null && typeof fr.walker === "object") drawWalker(ctx, fr.walker, fr.alarm === true);
@@ -168,6 +191,7 @@ export function paintStage(ctx, fr) {
 export function createStagePaintState() {
   return {
     painted: false,
+    moved: false,
     lookKey: "",
     keepOutKey: "",
     ox: 0,
@@ -314,6 +338,14 @@ export function planStage(stage, fr, nowMs, pixel) {
   st.px = px;
   if (!st.painted || st.lookKey !== fr.lookKey) return { full: true };
   const v = fr.walker;
+  // The Canvas followed the companion: its old pixels moved with it. Repaint the whole new Canvas
+  // rectangle (and the last walker box, for a whole-surface raster), never held back.
+  const cr = fr.canvas;
+  if (st.moved && cr !== null && typeof cr === "object" && v !== null && typeof v === "object") {
+    const nb = alignBox({ x: cr.x, y: cr.y, w: cr.w, h: cr.h }, px, fr.W, fr.H);
+    const boxes = st.box !== null && !meets(st.box, nb) ? [st.box, nb] : [st.box === null ? nb : { x0: Math.min(st.box.x0, nb.x0), y0: Math.min(st.box.y0, nb.y0), x1: Math.max(st.box.x1, nb.x1), y1: Math.max(st.box.y1, nb.y1) }];
+    return { full: false, boxes, kind: "walker", st };
+  }
   if (v === null || typeof v !== "object") {
     if (st.box === null) return null;
     return { full: false, boxes: [st.box], kind: "clear", st };
@@ -383,9 +415,9 @@ function blit(ctx, e, v) {
   const d = (((v.rq - e.rq) % 4) + 4) % 4;
   const c = QC[d];
   const s = QS[d];
-  ctx.setTransform(c, s, -s, c, v.ox - (c * e.ox - s * e.oy), v.oy - (s * e.ox + c * e.oy));
+  ctx.setTransform(c, s, -s, c, v.ox - (c * e.ox - s * e.oy) - OX, v.oy - (s * e.ox + c * e.oy) - OY);
   ctx.drawImage(e.img, e.cap.x0, e.cap.y0, e.cap.w, e.cap.h);
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  setBase(ctx);
 }
 
 /// Repaints the eye boxes of a static walker: body colour, then its dots inside the boxes.
@@ -414,26 +446,27 @@ function paintEyes(ctx, v, boxes, alarm) {
     ctx.fillStyle = col.lit;
     ctx.fill();
   }
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  setBase(ctx);
 }
 
 /// Repaints only `plan.boxes` (see planStage): sprites of the rigid walker are blitted with
 /// drawImage (R4) and captured with getImageData; every keep-out rectangle part a box touches is
 /// cleared last.
-export function paintStagePartial(ctx, fr, plan) {
+export function paintStagePartial(ctx, fr, plan, ox, oy) {
   if (fr === null || typeof fr !== "object" || plan === null || typeof plan !== "object" || plan.full === true) return;
   const boxes = Array.isArray(plan.boxes) ? plan.boxes : [];
   const st = plan.st !== null && typeof plan.st === "object" ? plan.st : null;
   const v = fr.walker;
   const alarm = fr.alarm === true;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  setOrigin(ox, oy);
+  setBase(ctx);
   ctx.globalAlpha = 1;
   if (plan.kind === "eyes" && v !== null && typeof v === "object") {
     paintEyes(ctx, v, boxes, alarm);
     if (st !== null && v.dotted && findSprite(st, v.spriteKey) === null) {
       const cap = captureBox(v, fr.W, fr.H);
       const b = { x0: cap.x0, y0: cap.y0, x1: cap.x0 + cap.w, y1: cap.y0 + cap.h };
-      if (!touchesKeepOut(b, fr.keepOut)) putSprite(st, v.spriteKey, ctx.getImageData(cap.x0, cap.y0, cap.w, cap.h), cap, v.ox, v.oy, v.rq);
+      if (!touchesKeepOut(b, fr.keepOut)) putSprite(st, v.spriteKey, capture(ctx, cap), cap, v.ox, v.oy, v.rq);
     }
   } else {
     let entry = null;
@@ -442,7 +475,7 @@ export function paintStagePartial(ctx, fr, plan) {
       // The canvas still shows this very sprite at the last pose: capture it before clearing.
       if (entry === null && st.dotted && st.clean && st.cap !== null && st.spriteKey === v.spriteKey) {
         const c = st.cap;
-        entry = putSprite(st, v.spriteKey, ctx.getImageData(c.x0, c.y0, c.w, c.h), c, st.ox, st.oy, st.rq);
+        entry = putSprite(st, v.spriteKey, capture(ctx, c), c, st.ox, st.oy, st.rq);
       }
     }
     for (let k = 0; k < boxes.length; k++) {
@@ -456,7 +489,7 @@ export function paintStagePartial(ctx, fr, plan) {
         drawWalker(ctx, v, alarm);
         if (st !== null && v.dotted) {
           const cap = captureBox(v, fr.W, fr.H);
-          putSprite(st, v.spriteKey, ctx.getImageData(cap.x0, cap.y0, cap.w, cap.h), cap, v.ox, v.oy, v.rq);
+          putSprite(st, v.spriteKey, capture(ctx, cap), cap, v.ox, v.oy, v.rq);
         }
       }
     }
@@ -484,6 +517,7 @@ export function stageDone(stage, fr, nowMs) {
   if (fr === null || typeof fr !== "object") return;
   const st = stage.paint;
   st.painted = true;
+  st.moved = false;
   st.lookKey = fr.lookKey;
   st.keepOutKey = fr.keepOutKey;
   st.at = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : st.at;
