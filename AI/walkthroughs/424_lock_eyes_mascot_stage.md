@@ -1,0 +1,180 @@
+# Walkthrough 424 — Lock-screen mascot, PRs B0 and B1a: the padlock companion stage
+
+GitHub #840 (Linear SOOS-63). Branch `feat/lock-eyes-mascot`, rebased on `main` with PR A
+(`02fa63ef`, walkthrough 423). Spec `AI/architect_spec_lock_eyes_mascot.md` revision 4, plan
+evaluation `5e0f2fad`, red contract `23703c61` with the LEY58 addendum `9932d4ab`
+(`AI/tester_contract_lock_eyes_b1a.md`), audit `AI/auditor_constraints_lock_eyes_b1a.md`
+(CLEARED, constraints 1 to 41, gate G1 satisfied by the addendum). Matrix LEY20–LEY22, LEY26,
+LEY28–LEY33 and LEY58. Follows walkthrough 423.
+
+## 1. What the owner asked
+
+The band of PR A becomes a polymorphic mascot (rulings M1–M10, O1–O5 of 2026-12-14): the fifth
+poke peels the notch off into the "Classic" padlock (no mouth, a plain white shackle), which lives
+at the bottom of the screen, can be dragged, shaken, thrown and put back near the top, and keeps the
+locker's field, status, clock and buttons clear. B0 ships the reference mockups; B1a ships the stage
+without limbs (B1b adds them), with the paint discipline that PR A had to learn (§9.5).
+
+## 2. B0: the trimmed reference mockups (constraint 37)
+
+`AI/reference/lock_eyes_mascot_v27.html` and `AI/reference/mascot_forms_v14.html`, copied from the
+maintainer's handoff folder with the header "Reference mockup for GitHub #840 — not shipped, not
+loaded by any code; the spec wins on conflict". Removed: the font links (preconnect included), the
+sunglasses expression with its button, help row, dot classes and `shadesGeom`, the window key
+listener (Konami sequence and the `G` toggle; the help row no longer mentions `G`), the Tall, Chunky
+and Slim candidates; the form study's shape case is now `loupe`. Both scripts still parse
+(`node --check`), 241 KB and 47 KB. Docs only, not packaged or referenced.
+
+## 3. The measurement spike first (§9.5, constraint 32)
+
+`scripts/lock_eyes_paint_bench.sh` (first developer commit) runs one quickshell 0.3.1 / Qt 6.11
+process per scenario, offscreen with the software scene graph, `QT_SCALE_FACTOR=2` on a
+1280 × 800 window (2560 × 1600 device pixels), PR A's isolation (display variables removed,
+`HOME` and XDG directories in a `mktemp -d`, 10 s cap), and samples the process CPU time from
+`/proc/<pid>/stat`. Figures on this host (30 fps requested; the arc scenario only reached 13.6 fps):
+
+| Scenario | CPU of one core | Derived |
+|---|---|---|
+| idle window | 0.2 % | — |
+| 1,000 arcs per paint (400 × 400 canvas) | 91.5 % at 13.6 paints/s | `k_arc` ≈ 63 µs per arc (one 1,000-disc path) |
+| 1,000 `drawImage` stamps of a `CanvasImageData` | 21.8 % | `k_stamp` ≈ 5.2 µs, under the 10 µs gate: no return to the architect |
+| one 200 × 200 sprite blit under rotation | 12.2 % | ≈ 2.0 ms per blit |
+| `clearRect` 200 × 200 (400 × 400 canvas) | 6.2 % | `k_px` + small upload ≈ 2.1 ms per paint |
+| 1 × 1 paint, whole-surface canvas (4.1 MP) | 32.5 % | `k_up` ≈ 10.8 ms per paint (≈ 2.6 ns per device pixel) |
+| the same on 2.1 MP | 23.0 % | ≈ 7.7 ms per paint |
+| whole surface with `canvasSize` at half | 83.2 % | ≈ 27.7 ms: the software renderer scales the image, so the allowed mitigation is worse here |
+
+`getImageData(0, 0, 20, 20)` returns 20 × 20 at scale 2, and `drawImage` of a `CanvasImageData`
+works on this engine; the painter always passes the destination size, so it is right either way.
+
+**Q6 (whole-surface companion canvas), re-asked with these figures.** `k_up` × the companion paint
+rates exceeds every §9.4 companion budget on this setup: 2 paints/s resting ≈ 2.2 % (budget 1.5 %),
+15 fps ≈ 16 % (budget 5 %), 30 fps airborne ≈ 32 % (budget 15 %), from the upload alone. The
+red contract's two whole-surface assertions are kept (owner default), no test is edited, and the
+reduced `canvasSize` mitigation was measured and rejected (worse offscreen). The real locker uses
+the GL scene graph, where the cost is a texture upload instead; E-LEY6 decides.
+
+## 4. B1a: the stage (core)
+
+New modules (2,234 lines, more than the ≈ 1,000 target because the paint discipline lives here too):
+
+- `core/gesture.mjs`: the bounded queue (32; a move replaces a trailing move; overflow drops the
+  oldest move, then the oldest press–release pair, never a lone press or release; `dropped`
+  saturates; only press, release and cancel ask for a step) and the gesture machine decided on
+  release (a tap on the notch pokes in its release step; travel over 6 px is a cancelled tap; a press
+  during a gesture cancels it; cancel drops a held walker with zero velocity). The event clock uses
+  only the events' own `t`: deltas clamped to [1, 1000] ms; a non-finite `t` is previous + 1, and a
+  non-increasing `t` lands 1 ms after the previous event and becomes the new reference (a drag
+  delivered in one late step keeps its speed).
+- `core/shape.mjs`: `{cx, y0, wt, wb, h, rt, rb}`, `lerpShape` clamped to the §4.1 bounds for any
+  `t`, analytic `insideShape` (trapezoid plus rounded corners).
+- `core/padlock.mjs`: `PAD`, `PAD_W`, `COMPANION_SCALE`, the three shackle springs (4 sub-steps,
+  reduced = a steady pose).
+- `core/pointer.mjs`: the velocity estimator (≤ 32 samples, ≤ 1.5 s); throws use the last 100 ms.
+- `core/walker.mjs`: wobble (620 ms) → fall (gravity 3.2 H, `pk` and the scale over 500 ms, the
+  shackle after `pk` 0.55, wall bounces, airborne ≤ 6 s) → impact → stunned → ground (limbless:
+  every landing is an impact in B1a); held (approach k 22, also by the events' clock), shake
+  (dizzy + 0.2, annoyed + 0.05 per reversal), throw (clamps 4 W, 8 U, 14 rad/s), tap → `poked`,
+  release above 34 % → fly home (pack, crouch, jump, spread into the notch; `pk` monotonic, the
+  back-out overshoot on the scale only).
+- `core/brain.mjs`: mood, the weighted pick with the history penalty, stand / walk (hop, no legs) /
+  sit / look / home (weight 0 before 40 s on the floor, then 0.07 + 0.004 (s − 40)), and the free
+  floor spans outside the keep-out rectangles. A walker standing in a rectangle walks off it once a
+  poke or the landing grumble is over (well inside the 3 s grace); with no free span, or none reached
+  within 10 s, it flies home (constraint 24's fallback).
+- `core/stage.mjs`: `createStage` (own rng `seed ^ 0x9e3779b9`), `stageTick` (the fall request,
+  then the events in order, then ≤ 4 sub-steps of 25 ms; returns the band's input with `pokes`),
+  keep-out validation (first 4, copied, invalid dropped, kinds, central default), geometry, hit test,
+  pacing (33 / 50 ms; ≥ 66 ms once capped), the stage watchdog (5 slow → 15 fps, 5 more → home at
+  once), `inspectStage`; `takeFallRequest` replaces the stub in `index.mjs`.
+- `core/stagepaint.mjs`: `paintStage` (full arcs; ends with a `clearRect` of every keep-out
+  rectangle) and the LEY58 discipline below.
+
+## 5. Paint discipline (R1–R7) and the deviations it needs
+
+- **Exact sprites.** The walker is drawn at whole surface pixels and at quarter turns
+  (`setTransform` entries 0 and ±1). A sprite captured with `getImageData` (after an arc render, or
+  from the canvas when the last pose is intact and clear of keep-out rectangles) and blitted with
+  `drawImage` under the quarter turn between two poses lands every pixel centre on a sprite pixel
+  centre, so the partial path equals `paintStage` exactly (R7), also airborne (R4). The physics keep
+  a continuous rotation (landing classes, spin); **only the drawn rotation is quantised**, so the
+  wobble and the drag tilt are not drawn. This is a visual deviation from the mockup's smooth spin
+  for the owner's E-LEY5 look check.
+- **Morphs as silhouettes.** While the outline morphs (the fall's notch → padlock, the shackle
+  growing, the flight home) the body is drawn without its dim dots: the outline, the lit eyes
+  without halos and a solid white shackle, at most 15 fps. The dots return when the form settles.
+- **Plans.** `planStage` returns null for an unchanged frame; a full plan only on a fresh canvas
+  (mode switch, `invalidateStagePaint`) or a look change (alarm red); else the old and new walker
+  boxes on the `pixel` grid (merged when they overlap), or up to two boxes around changed eye dots of
+  a static walker, grown until no drawn dot crosses an edge and kept inside the body. Calm states
+  (stand, sit, look) paint ≥ 100 ms apart and hold ≤ 8-dot changes up to 500 ms; the other floor
+  states paint at most 15 times a second (added after the stage measurement, §7); airborne states
+  and a drag follow the step rate. Every box ends with a `clearRect` of the keep-out parts it
+  touches.
+
+## 6. QML (`LockEyesEyes.qml`)
+
+One `Canvas`, one `MouseArea`, one `HoverHandler` (PR A items unchanged); PR A's `onClicked` is
+gone. `onPressed` starts with `mouse.accepted = false`, maps to surface coordinates and accepts only
+`Core.stageAccepts(...) === true`; the four handlers enqueue `{type, x, y, t: Date.now()}` and step
+only when `pushPointerEvent` asks. The Canvas and `MouseArea` rectangles come from
+`stageCanvasRect` / `stageHitRect`, applied from `step()`, which is not re-entrant (one extra step
+at most). `step()` keeps PR A's `Core.tick` → `Core.faulted` → `Core.frame` order (the band frame is
+built only while the band shows), plans the stage, and requests a paint only for a plan. `onPaint`
+paints the band in "notch" mode as PR A; in "companion" mode `paintStage` or `paintStagePartial`,
+`stageDone`, the band's own cost to `reportFrameCost`, `faulted`, the stage cost to
+`reportStageCost`, `stagePaints`, and a `Qt.callLater(root.step, 0)` when the stage watchdog
+changed the mode inside the paint. Hooks are single `try` blocks; `keystroke()` restarts the
+one-shot `keyBackstop` Timer (1 s, giant only) and steps when the stage is out. `fault()` drops
+the stage (sprites included) and stops the backstop. `debugFall()` is gated on `probe === true` and
+only enqueues five taps. New properties: `keepOut`, `lockerHooks` (no effect in B1a), `probe`.
+
+## 7. Evidence
+
+- `time scripts/lock_eyes_tests.sh`: 196 tests, 196 pass (71 of them the mascot suites), **14.3 s** wall
+  (user 52 s) on this host, under the 45 s budget.
+- `CARGO_TARGET_DIR=…/soos/target nix develop --command cargo test --locked -p soos-invariants
+  lock_eyes`: 24 passed (13 `lock_eyes_contract`, 11 `lock_eyes_mascot_contract`).
+- `scripts/lock_eyes_qml_check.sh` (PR A): ready. `scripts/lock_eyes_mascot_qml_check.sh` (new,
+  run by `./save.sh`): ready on quickshell 0.3.1 / Qt 6.11 after the fall, 31 stage paints, the
+  Canvas on the whole surface, the walker on the floor, not faulted.
+- Node bench (informative, constraint 2): `stageTick` mean 2.4 µs, worst 0.60 ms over a 2 min
+  companion run at 2560 × 1600; `stageFrame` worst 4.4 ms (a grid rebuild at a form change);
+  `planStage` + `stageDone` worst 0.44 ms.
+- Offscreen stage CPU, `scripts/lock_eyes_paint_bench.sh --stage` (scale 2, software scene graph,
+  over eyes off 0.0–0.1 %), two runs:
+
+| Mode | Measured | Stage paints/s | §9.4 budget |
+|---|---|---|---|
+| notch (band only) | 5.8–6.6 % | 0 | PR A (host +0.6 %) |
+| companion resting | 3.3–4.5 % | 1.5 | ≤ 1.5 % |
+| companion active | 12.6–16.3 % (20 % before the 15 fps floor cap) | 7.7 | ≤ 5 % |
+| companion airborne | 38–41 % | 20 | ≤ 15 % transient |
+
+  Every companion mode is over budget offscreen; the per-paint cost (≈ 11–20 ms of whole-surface
+  image work in the software renderer) dominates, not the arcs. This is the Q6 question with
+  figures; E-LEY6 on the GL host is pending.
+- Greps (constraints 33, 34): no `Process`, `Image`, `Text`, `FontLoader`, URL, `Clipboard`,
+  file API, `Loader`, `Behavior`, animation, `ShaderEffect`, `layer.enabled`, sound or `console`
+  token in the module and the new core modules; no `Qt.Key_`, `Keys.` or `focus:`; no `...`,
+  `flat(`, `fromEntries`, `replaceAll` or `??` in the new modules; the probe scripts contain no
+  `Process`, `paplay`, `pw-play`, `loginctl`, `hyprctl`, `swaymsg` or `WAYLAND_DISPLAY=`.
+
+## 8. Not done here (owner-gated or later PRs)
+
+- Stage I2 of §16 (the owner's `mono-lock` keep-out wiring) is **not applied**: `/etc/nixos` has
+  uncommitted owner changes, and the stage is a separate, owner-gated step (constraint 38). No
+  `mono-lock` diff exists for this walkthrough.
+- E-LEY5 (look and feel, including the quarter-turn rotation and the morph silhouettes) and E-LEY6
+  (budgets) on the owner's host; the PR A follow-ups the owner waived (asleep visible run, E-LEY2,
+  E-LEY0 live).
+- B1b (limbs, landings with limbs, sit and look poses), B2, B3, C. The shackle unlock springs exist
+  and are tested, but the walker uses them only from B2 (joy reactions).
+
+## 9. Recovery (constraint 40; agents never run these)
+
+If a broken locker scene ever leaves a locked session with a **dead** locker: switch to a text
+console, run `sudo nixos-rebuild switch --rollback` (previous generation), then restart the locker
+service from that console as the owner (`systemctl --user -M <owner>@ restart mono-lock`; the
+previous scene relocks from its state file, which `allow_session_lock_restore` permits), and unlock
+with the password. `loginctl unlock-session` only helps while the locker still runs.

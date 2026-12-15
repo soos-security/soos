@@ -870,7 +870,8 @@ sonar rings and sparkles drawn only on the background dots, never on the eyes), 
 intent prompt (a slow double blink), a face that was not recognised, the intruder alarm vignette
 (steady red eyes), the remote camera view line (a glance up at the camera), the locker's own wrong
 password and unlock, and the clock (night owl lids, a few date eggs). Poking the band makes it
-wobble, then dizzy, then squeeze its eyes shut. **Off by default.**
+wobble, then dizzy, then squeeze its eyes shut; the fifth poke peels it off into a small padlock
+companion that lives at the bottom of the screen until it climbs back (§14.7). **Off by default.**
 
 ### 14.1 Turning it on and off
 
@@ -951,17 +952,24 @@ Binding {
 
 `Quickshell.screens[0]` is the default for the main monitor; a locker whose field lives on another
 output compares with its own screen instead. The `Binding` hands the feed to the eyes and re-binds
-when the feed reloads. The optional hooks are written so that a missing or broken module is a
-no-op, for example in the locker's failed-password handler:
+when the feed reloads. Each optional hook call is the **first statement** of its caller, on
+one line inside its own guard, so that a missing, half-destroyed or broken module, or anything it
+throws, is a no-op and the locker's own code (the unlock, the key) always runs:
 
 ```js
-if (soosEyesLoader.item) soosEyesLoader.item.passwordRejected()
+try { if (soosEyesLoader.item) soosEyesLoader.item.passwordRejected(); } catch (e) {}
+try { if (soosEyesLoader.item) soosEyesLoader.item.unlocking(); } catch (e) {}
+try { if (soosEyesLoader.item) soosEyesLoader.item.keystroke(); } catch (e) {}
 ```
 
-(`unlocking()` and `keystroke()` the same way.) The module itself takes no keyboard focus, has no
-key handler and no text input: its only input items are a passive `HoverHandler` (the eyes follow
-the pointer) and one `MouseArea` that exactly covers the band (pokes). Outside the band every
-pointer event reaches the locker unchanged, and the password field keeps the keyboard focus.
+The first one goes in the locker's failed-password handler, the second in its unlock handler, the
+third at the top of its key handler (every key, before any early return). Inside the module each
+hook body is itself a single `try` block that only sets a bounded counter. The module takes no
+keyboard focus, has no key handler and no text input: its only input items are a passive
+`HoverHandler` (the eyes follow the pointer) and one `MouseArea` over the band (pokes) and, once
+the band has fallen off, over the padlock companion (§14.7). It accepts only a press on the band's
+outline or on the companion; every other pointer event reaches the locker unchanged, and the
+password field keeps the keyboard focus.
 
 **The owner's `mono-lock` scene**: part A inside `ShellRoot { id: root`, next to the part A of the
 §12 vignette; part B inside `WlSessionLockSurface { id: surf`, after the §12 part C; rebuild, then
@@ -978,12 +986,14 @@ mkdir -p ~/.config/soos && printf 'enabled = true\n' > ~/.config/soos/lock-eyes.
 ### 14.4 Motion, light and sound
 
 - **Reduced motion** (`SOOS_REDUCE_MOTION=1` in the locker's environment, as §8): slow gaze, no
-  stretch, shake, hop, jelly, sweep, ripples, sparks, darting or jitter; longer blinks.
+  stretch, shake, hop, jelly, sweep, ripples, sparks, darting or jitter; longer blinks; the band
+  never falls off (no companion, pokes still poke).
 - **Photosensitivity**: nothing flashes. A blink is 190 ms (420 ms reduced) and at most two
   happen per second; the alarm red is steady and its halo breathes once every 2.4 s; the scan
   effects only touch background dots. The Node suite checks every mood against the WCAG 2.3.1
   general and red flash thresholds and a stricter band-local rule (no change of the band's mean
-  brightness faster than 3 per second).
+  brightness faster than 3 per second), and runs the same checks on every frame of the companion
+  (peel off, fall, throw, flight home, alarm and wrong-password reactions).
 - **Sound**: none, ever. The module has no sound element and runs no audio program.
 
 ### 14.5 Cost and fail-safe
@@ -1013,4 +1023,79 @@ band drops to 10 fps, and five more remove it, with no further frame or repaint)
   exit animation; most lockers drop the surface at once.
 - Host checks pending on the owner's machine: the offscreen load probe and a deliberately broken
   module (E-LEY0), the look and reactions (E-LEY1), focus kept after pokes (E-LEY2), the CPU cost
-  measured on quickshell (E-LEY3) and the switch while a preview runs (E-LEY4).
+  measured on quickshell (E-LEY3) and the switch while a preview runs (E-LEY4); for the companion,
+  its look and feel (E-LEY5) and its CPU budgets (E-LEY6, §14.7).
+
+### 14.7 The padlock companion
+
+Spec `AI/architect_spec_lock_eyes_mascot.md` (PR B1a), matrix LEY20–LEY33 and LEY58. The fifth
+poke within 4 s peels the band off: the notch wobbles, falls while it shrinks into a small
+"Classic" padlock (a square body with the two eyes, no mouth, a plain white shackle that grows out
+on the way down), lands at the bottom of the screen and stays there as a companion. It stands,
+sits, looks around (its eyes follow a pointer seen in the last 1.2 s) and hop-walks; arms and legs
+come with a later PR. Drag it to carry it; shake it and it gets dizzy; let it go while moving and it
+is thrown (it bounces off the screen edges and lands within 6 s); drop it in the top third of the
+screen and it packs its shackle, jumps up and spreads back into the band. After 40 s on the floor it
+may also go home by itself.
+
+- **Cosmetic only.** The companion is not in the authentication path and needs no key to leave;
+  presses outside it (and outside the band) reach the locker unchanged, the password field keeps
+  the keyboard focus, and every failure removes it with the rest of the module (§14.5).
+- **Keep-out rectangles.** The companion keeps the field, the status line, the clock and the
+  locker's buttons clear. A locker passes at most 4 rectangles in surface coordinates,
+  `{ x, y, w, h, kind }`, with an optional `Binding`; `kind` is `"field"` or `"clock"` (any other
+  value, or none, is a plain rectangle; later PRs use the two named ones); an entry with a
+  non-finite, zero or negative size is dropped, and when no entry is valid the central 50 % × 50 %
+  of the screen is kept clear. A companion that lands in a rectangle (grown by one dot pitch) walks
+  off it within 3 s, it never walks into one, and when no free floor is left it goes home. Every
+  painted frame clears the rectangles last, so even a companion thrown across the field never
+  hides it.
+
+```qml
+// Optional (Docs/LOCKSCREEN_WIDGET.md section 14.7): rectangles the companion keeps clear.
+Binding {
+    target: soosEyesLoader.item
+    when: soosEyesLoader.item !== null
+    property: "keepOut"
+    value: root.soosKeepOutRects()
+}
+```
+
+  `soosKeepOutRects()` is a locker function that never throws, for example:
+
+```js
+function soosKeepOutRects() {
+    try {
+        const p = field.mapToItem(null, 0, 0);
+        return [{ x: p.x, y: p.y, w: field.width, h: field.height, kind: "field" }];
+    } catch (e) {
+        return [];
+    }
+}
+```
+
+  (`mapToItem(null, …)` gives surface coordinates when the eyes fill the lock surface, as part B
+  does; the value refreshes only when a property it reads changes.)
+- **Hooks.** The three hooks of §14.3 keep their guarded form. The module also has a
+  `lockerHooks` property for the giant mode of a later PR; in this version it changes nothing.
+- **Reduced motion**: the band never falls off; there is no companion at all.
+- **Paint discipline.** The companion is painted on the same single `Canvas`, which covers the
+  whole surface while it is out and shrinks back to the band when it is home. A frame that changes
+  nothing paints nothing; a change repaints only pixel-aligned boxes around the companion (its
+  body is a cached sprite, drawn at whole pixels and quarter turns); resting changes (a blink, a
+  glance) wait up to 0.5 s and paint at most 10 times a second; the floor states paint at most
+  15 times a second, and only the airborne moments (the fall, a throw, the flight home, a drag)
+  follow the 30 fps step rate. While its outline morphs (notch to padlock and back) the body is a
+  plain silhouette with its lit eyes and shackle. Five slow stage frames in a row cap the stage at
+  15 fps, five more send the companion home at once; an exception removes the module.
+- **Cost (measured offscreen, not yet on the host).** Quickshell at device scale 2 on a
+  2560 × 1600 surface with the software scene graph, over eyes off: about 6 % with the band only,
+  3 to 4.5 % with the companion resting, 13 to 16 % active and about 40 % during the airborne
+  seconds. Every paint of the whole-surface `Canvas` re-uploads its whole image (about 11 ms per
+  paint in the same setup), which dominates; the budgets are 1.5 %, 5 % and 15 %. The owner's
+  host check E-LEY6 measures it on the real locker, and the companion canvas size is an open owner
+  question.
+- **If a locker ever dies while the session is locked**: switch to a text console, roll the system
+  back to the previous generation (on NixOS `sudo nixos-rebuild switch --rollback`), restart the
+  locker's user service, and unlock with the password. `loginctl unlock-session` only helps while
+  the locker still runs.

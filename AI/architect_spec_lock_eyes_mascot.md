@@ -956,8 +956,7 @@ edited): `makeStage`, `driveStage(stage, band, from, to, stepMs, inputFn, onFram
 Runtime: the whole suite (PR A + new) ≤ 90 s on the CI runner and ≤ 45 s on the owner's host
 (flash windows are short scripted runs rasterised on every frame at 480 × 270; long runs never
 rasterise);
-long runs step the simulation without rasterising (one rasterised frame per simulated second),
-as PR A.
+long runs step the simulation without rasterising, as PR A.
 
 ### 11.2 Rust static invariants (`tests/invariants/src/lock_eyes_mascot_contract.rs`, new)
 
