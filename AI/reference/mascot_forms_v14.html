@@ -1,0 +1,542 @@
+<!-- Reference mockup for GitHub #840 — not shipped, not loaded by any code; the spec wins on conflict.
+     Trimmed copy of the owner-approved mockup (AI/architect_spec_lock_eyes_mascot.md section 0.3): no
+     external font, no hidden keyboard egg or key toggle, only the Classic padlock candidate. -->
+<title>Soos Mascot Forms</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: a short intro, then one card per base-form candidate (live LED stage, morph control, icon sizes), two columns on wide screens. */
+:root {
+  --bg: #0b0b0c;
+  --panel: #141416;
+  --line: rgba(255, 255, 255, 0.10);
+  --fg: #ececec;
+  --muted: #9b9ba2;
+  --white: #f5f5f5;
+  --font-ui: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  color-scheme: dark;
+}
+html { background: var(--bg); }
+body {
+  background: var(--bg); color: var(--fg); font-family: var(--font-ui);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 24px 56px;
+}
+.wrap { max-width: 1180px; margin: 0 auto; display: grid; gap: 20px; }
+header { display: grid; gap: 6px; }
+header h1 { font-size: 22px; margin: 0; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
+header p { color: var(--muted); margin: 0; max-width: 74ch; line-height: 1.5; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+@media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 10px; min-width: 0; }
+.card h2 { margin: 0; font-size: 16px; font-weight: 600; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.card h2 span { font-family: var(--font-mono); font-size: 11px; color: var(--muted); font-weight: 400; letter-spacing: 0.04em; text-transform: uppercase; }
+.card p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.stage { width: 100%; aspect-ratio: 16 / 10; max-width: 100%; background: #000; border-radius: 8px; display: block; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.icons { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.icons figure { margin: 0; display: grid; gap: 4px; justify-items: center; }
+.icons canvas { display: block; border-radius: 6px; }
+.icons figcaption { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); }
+button {
+  font: inherit; font-size: 13px; color: var(--fg); background: transparent;
+  border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; cursor: pointer;
+}
+button:hover { border-color: rgba(255, 255, 255, 0.3); }
+button:focus-visible { outline: 2px solid var(--white); outline-offset: 2px; }
+.state { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.note { color: var(--muted); font-size: 12.5px; line-height: 1.5; margin: 0; max-width: 80ch; }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Soos mascot: the padlock, round 14</h1>
+    <p>The padlock is the form it takes when it moves around the screen. Each stage is a screen. <b>Lock screen</b>: it packs its arms, legs and shackle into its body, jumps up and spreads into the notch at the top. <b>Walk</b>: the notch sags and peels off, shrinks into the padlock, falls, grows its shackle on the way down, lands with a squash, then pushes itself up on dotted legs and strolls around with a real gait, arms swinging. When it stops it does something with its hands, never twice the same in a row: waves, shrugs, puts its hands on its hips, scratches the side of its head, claps or crosses its arms. The arms are attached to the sides of the body: everyday poses keep them beside it; only clapping and crossing bring the hands over the front of the body. <b>Giant</b>: from the notch it takes a breath and grows into the full-screen LED wall. <b>Moods</b> cycles happy (the shackle springs up and makes a half turn, like a real padlock opening), alarm and sleepy. The tiles show the padlock at 64, 32 and 16 pixels and as a sticker.</p>
+  </header>
+  <section class="grid" id="grid" aria-label="Candidates"></section>
+  <p class="note">Mockup only, nothing from the soos repository. The lock-screen notch and the LED wall are the same in every version on purpose: only the base form changes. The shackle folds away when it becomes the notch or the wall, and comes back when it returns to its base form.</p>
+</div>
+
+<script>
+(() => {
+  const CANDIDATES = [
+    { id: "classic", pad: { ratio: 1.0, sw: 0.66, th: 0.13, leg: 0.22, rad: 0.12, mouth: false }, name: "Classic", tag: "the padlock everyone draws",
+      desc: "A square-ish body under a tall round shackle, just the eyes. The padlock as everyone draws it, so it reads as a lock before it reads as a face." },
+  ];
+  const BODY = "#121214", DIM = "rgba(255,255,255,0.10)", LIT = "#ffffff";
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const ease = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const rand = (a, b) => a + Math.random() * (b - a);
+
+  // Rounded polygon: corners replaced by arcs of radius r (clamped to the edges).
+  function rounded(pts, radii) {
+    const out = [], n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n];
+      const r = Array.isArray(radii) ? radii[i] : radii;
+      const v1 = [p0[0] - p1[0], p0[1] - p1[1]], v2 = [p2[0] - p1[0], p2[1] - p1[1]];
+      const l1 = Math.hypot(...v1), l2 = Math.hypot(...v2);
+      const rr = Math.min(r, l1 * 0.45, l2 * 0.45);
+      if (rr < 0.5) { out.push(p1); continue; }
+      const a = [p1[0] + (v1[0] / l1) * rr, p1[1] + (v1[1] / l1) * rr], b = [p1[0] + (v2[0] / l2) * rr, p1[1] + (v2[1] / l2) * rr];
+      for (let k = 0; k <= 6; k++) { const t = k / 6, u = 1 - t; out.push([u * u * a[0] + 2 * u * t * p1[0] + t * t * b[0], u * u * a[1] + 2 * u * t * p1[1] + t * t * b[1]]); }
+    }
+    return out;
+  }
+  // Resample a closed polygon to n points spread evenly along its perimeter (so shapes can morph).
+  function resample(poly, n) {
+    const segs = []; let total = 0;
+    for (let i = 0; i < poly.length; i++) { const a = poly[i], b = poly[(i + 1) % poly.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]); segs.push([a, b, l]); total += l; }
+    const out = []; let si = 0, acc = 0;
+    // start at the top-left-most point so every shape starts in the same place
+    for (let k = 0; k < n; k++) {
+      const d = (k / n) * total;
+      while (si < segs.length - 1 && acc + segs[si][2] < d) { acc += segs[si][2]; si++; }
+      const [a, b, l] = segs[si], t = l ? (d - acc) / l : 0;
+      out.push([lerp(a[0], b[0], t), lerp(a[1], b[1], t)]);
+    }
+    return out;
+  }
+  // Ported from the lock-eyes companion mockup: two-bone IK, damped springs with sub-steps, weighted pick that avoids repeats.
+  function ik(ax, ay, tx, ty, l1, l2, bend) {
+    let dx = tx - ax, dy = ty - ay, d = Math.hypot(dx, dy);
+    const reach = Math.max(1e-3, l1 + l2 - 1e-3);
+    if (d > reach) { tx = ax + (dx / d) * reach; ty = ay + (dy / d) * reach; d = reach; }
+    d = Math.max(d, Math.abs(l1 - l2) + 1e-3);
+    const base = Math.atan2(ty - ay, tx - ax), c = clamp((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1), a = base + bend * Math.acos(c);
+    return { jx: ax + Math.cos(a) * l1, jy: ay + Math.sin(a) * l1, ex: tx, ey: ty };
+  }
+  function springStep(o, kx, ky, target, k, damp, dt) {
+    const c = 2 * Math.sqrt(k) * damp, n = Math.max(1, Math.ceil(dt / 0.008)), h = dt / n;
+    for (let i = 0; i < n; i++) { o[ky] += (k * (target - o[kx]) - c * o[ky]) * h; o[kx] += o[ky] * h; }
+  }
+  function pick(options, history) {
+    const ws = options.map(([name, w]) => [name, Math.max(0, w) * (history.includes(name) ? 0.08 : 1)]);
+    let r = Math.random() * ws.reduce((a, [, w]) => a + w, 0);
+    for (const [name, w] of ws) { r -= w; if (r <= 0) return name; }
+    return ws[ws.length - 1][0];
+  }
+  const segDist = (x, y, ax, ay, bx, by) => { const vx = bx - ax, vy = by - ay, l2 = vx * vx + vy * vy, t = l2 ? clamp(((x - ax) * vx + (y - ay) * vy) / l2, 0, 1) : 0; return Math.hypot(x - ax - vx * t, y - ay - vy * t); };
+  const inPoly = (x, y, poly) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j]; if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c; } return c; };
+  const bbox = (poly) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of poly) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2 }; };
+
+  // Base shapes, in a box of width w and height h centred at (cx, cy). All start at the top-left corner, clockwise.
+  function baseShape(id, cx, cy, w, h, opt) {
+    const X = (u) => cx + u * w / 2, Y = (v) => cy + v * h / 2;
+    switch (id) {
+      case "padlock": return rounded([[X(-1), Y(-1)], [X(1), Y(-1)], [X(1), Y(1)], [X(-1), Y(1)]], w * (opt ? opt.rad : 0.15));
+      case "keyhole": { const pts = [], R = 0.62, cyc = -0.32, al = Math.acos(0.3 / R); for (let k = 0; k <= 40; k++) { const a = Math.PI - al + (k / 40) * (Math.PI + 2 * al); pts.push([X(Math.cos(a) * R), Y(cyc + Math.sin(a) * R * 0.62)]); } pts.push([X(0.62), Y(0.95)], [X(-0.62), Y(0.95)]); return rounded(pts, w * 0.04); }
+      case "peek": { const pts = [[X(-0.95), Y(-0.95)], [X(0.95), Y(-0.95)]]; for (let k = 0; k <= 30; k++) { const a = (k / 30) * Math.PI; pts.push([X(0.95 * Math.cos(a)), Y(-0.95 + 1.6 * Math.sin(a))]); } return pts; }
+      case "bracket": return rounded([[X(-0.8), Y(-0.8)], [X(0.8), Y(-0.8)], [X(0.8), Y(0.8)], [X(-0.8), Y(0.8)]], w * 0.1);
+      case "chunky": return rounded([[X(-1), Y(-0.85)], [X(1), Y(-0.85)], [X(0.72), Y(0.85)], [X(-0.72), Y(0.85)]], [w * 0.06, w * 0.06, w * 0.3, w * 0.3]);
+      case "notch": return rounded([[X(-1), Y(-0.7)], [X(1), Y(-0.7)], [X(0.62), Y(0.7)], [X(-0.62), Y(0.7)]], [w * 0.03, w * 0.03, w * 0.14, w * 0.14]);
+      case "shield": return rounded([[X(-0.9), Y(-0.85)], [X(0.9), Y(-0.85)], [X(0.85), Y(0.1)], [X(0), Y(0.95)], [X(-0.85), Y(0.1)]], [w * 0.06, w * 0.06, w * 0.18, w * 0.12, w * 0.18]);
+      case "loupe": return rounded([[X(-0.82), Y(-0.82)], [X(0.82), Y(-0.82)], [X(0.82), Y(0.82)], [X(-0.82), Y(0.82)]], w * 0.24);
+      case "drop": { const pts = [[X(-0.62), Y(-0.75)], [X(0.62), Y(-0.75)]]; for (let k = 0; k <= 24; k++) { const a = (k / 24) * Math.PI; const r = Math.pow(Math.abs(Math.cos(a)), 0.5) * Math.sign(Math.cos(a)); pts.push([X(0.95 * r), Y(-0.2 + 0.95 * Math.pow(Math.sin(a), 0.7))]); } return rounded(pts, w * 0.08); }
+      case "twin": return rounded([[X(-0.62), Y(-0.78)], [X(0.62), Y(-0.78)], [X(0.62), Y(-0.62)], [X(-0.62), Y(-0.62)]], w * 0.03);
+    }
+    return [];
+  }
+  const bandShape = (W, H) => rounded([[W * 0.06, 0], [W * 0.94, 0], [W * 0.78, H * 0.16], [W * 0.22, H * 0.16]], [0, 0, H * 0.06, H * 0.06]);
+  const wallShape = (W, H) => [[0, 0], [W, 0], [W, H], [0, H]];
+  const N = 120;
+
+  class Mascot {
+    constructor(c, card) {
+      this.c = c; this.cv = card.querySelector("canvas.stage"); this.ctx = this.cv.getContext("2d");
+      this.stateEl = card.querySelector(".state");
+      this.gx = 0; this.gy = 0; this.tgx = 0; this.tgy = 0; this.nextLook = 0; this.blinkAt = 1e9; this.nextBlink = performance.now() + rand(800, 2500);
+      this.hopAt = -1e9; this.nextHop = performance.now() + rand(3000, 7000);
+      this.mode = "walk"; this.anim = null; this.queue = []; this.x = 0; this.walk = null;
+      this.resize(); new ResizeObserver(() => this.resize()).observe(this.cv);
+      card.querySelector(".b-notch").addEventListener("click", () => this.goTo("notch"));
+      card.querySelector(".b-walk").addEventListener("click", () => this.goTo("walk"));
+      card.querySelector(".b-wall").addEventListener("click", () => this.goTo("wall"));
+      card.querySelector(".b-react").addEventListener("click", () => { const seq = ["happy", "alarm", "sleepy", "idle"]; this.mood = seq[(seq.indexOf(this.mood || "idle") + 1) % seq.length]; });
+    }
+    resize() {
+      const r = this.cv.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2);
+      this.W = Math.max(1, r.width); this.H = Math.max(1, r.height);
+      this.cv.width = Math.round(this.W * dpr); this.cv.height = Math.round(this.H * dpr);
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.pitch = Math.max(3.2, this.W / 120);
+      if (!this.x || this.x > this.W) { this.x = this.W / 2; this.walk = null; }
+    }
+    // Every form is one parametric outline: a trapezoid with a top width, a bottom width, a height and corner radii.
+    // Morphs interpolate these numbers (never polygon points), so the outline stays clean in every frame.
+    shapeOf(P) { return rounded([[P.cx - P.wt / 2, P.y0], [P.cx + P.wt / 2, P.y0], [P.cx + P.wb / 2, P.y0 + P.h], [P.cx - P.wb / 2, P.y0 + P.h]], [P.rt, P.rt, P.rb, P.rb]); }
+    dims() {
+      const W = this.W, H = this.H, pd = this.c.pad, T = pd.ratio + pd.sw / 2 + pd.leg + pd.th / 2;
+      const bw = Math.min(W * 0.2, (H * 0.5) / (T + 0.3)), bh = bw * pd.ratio;
+      const LW = Math.max(this.pitch * 0.42, bw * 0.021), Lb = bw * 0.27, Ab = bw * 0.25, ankleH = LW * 3.1;
+      // standH: hip-to-floor height when standing, knees a little bent (legs at 92 % of their reach)
+      return { W, H, pd, bw, bh, floor: H * 0.95, LW, Lb, Ab, ankleH, standH: Lb * 2 * 0.975 + ankleH - LW * 2 };
+    }
+    padP(x, lift = 0, sx = 1, sy = 1, top = null) {
+      const { bw, bh, floor, pd } = this.dims(), w = bw * sx, h = bh * sy;
+      return { cx: x, y0: top === null ? floor - h - lift : top, wt: w, wb: w, h, rt: bw * pd.rad * Math.min(sx, sy), rb: bw * pd.rad * Math.min(sx, sy) };
+    }
+    bandP(s = 1) { const W = this.W, H = this.H; return { cx: W / 2, y0: 0, wt: W * 0.62 * s, wb: W * 0.4 * s, h: H * 0.16 * s, rt: 0, rb: H * 0.06 * s }; }
+    wallP() { return { cx: this.W / 2, y0: 0, wt: this.W, wb: this.W, h: this.H, rt: 0, rb: 0 }; }
+    goTo(target) {
+      this.queue = [];
+      const from = this.anim ? this.anim.to : this.mode;
+      const path = { walk: { notch: ["climb"], wall: ["climb", "grow"] }, notch: { walk: ["detach"], wall: ["grow"] }, wall: { notch: ["shrink"], walk: ["shrink", "detach"] } };
+      const steps = (path[from] || {})[target] || [];
+      this.queue.push(...steps);
+      if (!this.anim) this.nextAnim(performance.now());
+    }
+    nextAnim(now) {
+      const kind = this.queue.shift();
+      if (!kind) { this.anim = null; return; }
+      const dur = reduced ? 1 : { detach: 1900, climb: 1700, grow: 1500, shrink: 1200 }[kind];
+      const to = { detach: "walk", climb: "notch", grow: "wall", shrink: "notch" }[kind];
+      this.anim = { kind, t0: now, dur, to, x0: this.x, landed: false };
+    }
+    current(now) {
+      const W = this.W, H = this.H, d = this.dims(), A = this.anim;
+      const mix = (P, Q, t) => { const o = {}; for (const k in P) o[k] = lerp(P[k], Q[k], t); return o; };
+      const easeOut = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3), easeIn = (t) => Math.pow(clamp(t, 0, 1), 2), inOut = (t) => { t = clamp(t, 0, 1); return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; };
+      const back = (t) => { t = clamp(t, 0, 1); const c1 = 1.5, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
+      const topPad = this.padP(W / 2, 0, 1, 1, H * 0.02);
+      if (A) {
+        const t = clamp((now - A.t0) / A.dur, 0, 1);
+        if (t >= 1) { this.mode = A.to; if (A.to === "walk") { this.x = W / 2; this.walk = null; } this.nextAnim(now); return this.current(now); }
+        if (A.kind === "detach") {
+          if (t < 0.22) { const a = t / 0.22, sag = Math.sin(Math.PI * a) * 0.18; this.tgy = 0.8; const B = this.bandP(); B.h *= 1 + sag; B.wb *= 1 - sag * 0.5; return { P: B, k: { base: 0, band: 1, wall: 0 }, g: 0, label: "peeling off" }; }
+          if (t < 0.5) { const b = inOut((t - 0.22) / 0.28); return { P: mix(this.bandP(), topPad, b), k: { base: b, band: 1 - b, wall: 0 }, g: 0, label: "shrinking into the padlock" }; }
+          if (t < 0.8) { const f = (t - 0.5) / 0.3, y = lerp(H * 0.02, d.floor - d.bh, easeIn(f)); this.tgy = 0.4; return { P: this.padP(W / 2, 0, 1 - 0.07 * f, 1 + 0.14 * f, y), k: { base: 1, band: 0, wall: 0 }, g: clamp((f - 0.15) / 0.6, 0, 1), label: "falling" }; }
+          if (!A.landed) { A.landed = true; this.hopAt = now - 600; }
+          const l = (t - 0.8) / 0.2, sq = Math.sin(Math.PI * Math.min(1, l * 1.6)) * (1 - l * 0.5);
+          this.tgy = 0;
+          return { P: this.padP(W / 2, 0, 1 + 0.16 * sq, 1 - 0.2 * sq), k: { base: 1, band: 0, wall: 0 }, g: 1, label: "landing" };
+        }
+        if (A.kind === "climb") {
+          const x = lerp(A.x0, W / 2, inOut(t / 0.3));
+          if (t < 0.3) { const r = easeOut(t / 0.3), gl = (A.gl0 === undefined ? (A.gl0 = this.gl || 0) : A.gl0) * (1 - r); return { P: this.padP(x, d.standH * gl), k: { base: 1, band: 0, wall: 0 }, g: 1 - r, limbs: { gl, phase: 0, amp: 0, dir: 1, t: now }, label: "packing its limbs and shackle" }; }
+          if (t < 0.42) { const c = Math.sin(Math.PI * (t - 0.3) / 0.12); this.tgy = -0.8; return { P: this.padP(W / 2, 0, 1 + 0.12 * c, 1 - 0.18 * c), k: { base: 1, band: 0, wall: 0 }, g: 0, label: "crouching" }; }
+          if (t < 0.7) { const j = easeOut((t - 0.42) / 0.28); return { P: this.padP(W / 2, 0, 1 - 0.08 * (1 - j), 1 + 0.15 * (1 - j), lerp(d.floor - d.bh, H * 0.02, j)), k: { base: 1, band: 0, wall: 0 }, g: 0, label: "jumping up" }; }
+          const sp = back((t - 0.7) / 0.3); this.tgy = 0;
+          return { P: mix(topPad, this.bandP(), sp), k: { base: clamp(1 - sp, 0, 1), band: clamp(sp, 0, 1), wall: 0 }, g: 0, label: "spreading into the notch" };
+        }
+        if (A.kind === "grow") {
+          if (t < 0.2) { const a = Math.sin((Math.PI / 2) * (t / 0.2)); return { P: this.bandP(1 - 0.1 * a), k: { base: 0, band: 1, wall: 0 }, g: 0, label: "taking a breath" }; }
+          const gx = inOut((t - 0.2) / 0.8);
+          return { P: mix(this.bandP(0.9), this.wallP(), gx), k: { base: 0, band: 1 - gx, wall: gx }, g: 0, label: "growing" };
+        }
+        if (A.kind === "shrink") { const sx = inOut(t); return { P: mix(this.wallP(), this.bandP(), sx), k: { base: 0, band: sx, wall: 1 - sx }, g: 0, label: "shrinking back" }; }
+      }
+      if (this.mode === "notch") { const b = this.bandP(); b.h *= 1 + (reduced ? 0 : Math.sin(now / 900) * 0.02); return { P: b, k: { base: 0, band: 1, wall: 0 }, g: 0, label: "lock-screen notch" }; }
+      if (this.mode === "wall") return { P: this.wallP(), k: { base: 0, band: 0, wall: 1 }, g: 0, label: "giant LED wall" };
+      // walking: it stands up on its legs, then strolls across the floor with a real gait, pausing to look around
+      const w = this.walk || (this.walk = { x: this.x, tx: this.x, phase: 0, amp: 0, pause: now + 1100, t: now, born: now });
+      const dts = clamp((now - w.t) / 1000, 0, 0.05); w.t = now;
+      const gl = reduced ? 1 : easeOut((now - w.born) / 600);
+      this.gl = gl;
+      const moving = gl > 0.99 && now > w.pause && Math.abs(w.tx - w.x) > 2 && !reduced;
+      w.amp += ((moving ? 1 : 0) - w.amp) * (1 - Math.exp(-8 * dts));
+      if (moving) {
+        const dir = Math.sign(w.tx - w.x), v = d.bw * 0.85 * w.amp, step = Math.min(Math.abs(w.tx - w.x), v * dts);
+        w.x += dir * step; w.dir = dir; w.phase += (step / (d.bw * 0.32)) * Math.PI; this.tgx = dir * 0.85; this.nextLook = now + 800;
+      } else if (gl > 0.99 && now > w.pause && Math.abs(w.tx - w.x) <= 2) {
+        w.tx = rand(W * 0.15, W * 0.85); if (Math.random() < 0.5) w.pause = now + rand(1400, 3600);
+      }
+      const bob = Math.abs(Math.sin(w.phase)) * d.bh * 0.05 * w.amp;
+      this.x = w.x;
+      return { P: this.padP(w.x, d.standH * gl + bob), k: { base: 1, band: 0, wall: 0 }, g: 1, limbs: { gl, phase: w.phase, amp: w.amp, dir: w.dir || 1, t: now, idle: !moving && gl > 0.99 }, label: gl < 0.99 ? "standing up" : moving ? "walking around" : "looking around" };
+    }
+    // Limbs, rebuilt on the companion mockup: hips under the body, two-bone IK legs (knees forward when walking, slightly
+    // bowed at rest), shoes resting on the floor, two-bone arms from behind the shoulders with spring follow-through and round
+    // hands. Each arm goes to the front layer (over the body) or the back layer (hidden by it) depending on what it is doing.
+    buildLimbs(L, bb, now) {
+      const d = this.dims(), LW = d.LW, gl = L.gl, f = L.dir || 1, ground = d.floor, Lb = d.Lb * gl, A = d.Ab * gl;
+      const dt = clamp((now - (this.limbT || now)) / 1000, 0, 0.05); this.limbT = now;
+      const back = { caps: [], circles: [], ells: [] }, front = { caps: [], circles: [], ells: [] };
+      const sp = this.limbS || (this.limbS = [0, 1, 2, 3].map(() => ({ x: 0, y: 0, vx: 0, vy: 0, init: false })));
+      const filt = (i, tx, ty, k, damp) => { const o = sp[i]; if (!o.init) { o.x = tx; o.y = ty; o.init = true; } springStep(o, "x", "vx", tx, k, damp, dt); springStep(o, "y", "vy", ty, k, damp, dt); return [o.x, o.y]; };
+      // gesture brain: when it stops walking it does something with its hands, never the same thing twice in a row
+      let G = this.gest;
+      if (!L.idle) G = this.gest = null;
+      else if (!G || now - G.t0 > G.dur) {
+        this.gHist = this.gHist || [];
+        const name = pick([["hang", 3], ["wave", 2], ["akimbo", 2], ["clap", 2], ["cross", 2], ["scratch", 1.5], ["shrug", 1.5]], this.gHist);
+        this.gHist.unshift(name); this.gHist.length = Math.min(this.gHist.length, 3);
+        G = this.gest = { name, t0: now, dur: { hang: 2200, wave: 2200, akimbo: 2600, clap: 1900, cross: 2800, scratch: 2000, shrug: 1300 }[name], side: Math.random() < 0.5 ? -1 : 1 };
+      }
+      const gn = G ? G.name : null, at = G ? now - G.t0 : 0;
+      // legs
+      const stride = d.bw * 0.34 * L.amp, lift = d.bh * 0.16 * L.amp, walking = L.amp > 0.05;
+      for (const i of [0, 1]) {
+        const side = i ? 1 : -1, hx = bb.cx + side * bb.w * 0.2, hy = bb.y1 - LW * 2;
+        const s2 = ((L.phase + i * Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+        let tx = hx + side * Lb * 0.06, ty = ground - d.ankleH, fa = 0;
+        if (walking) {
+          if (s2 < Math.PI) tx = hx + f * stride * (0.5 - s2 / Math.PI);
+          else { const u = (s2 - Math.PI) / Math.PI, e = u * u * (3 - 2 * u); tx = hx + f * stride * (-0.5 + e); ty -= lift * Math.sin(Math.PI * u); fa = -0.25 * f * Math.sin(Math.PI * u); }
+          tx = lerp(hx + side * Lb * 0.12, tx, L.amp);
+        }
+        if (gn === "clap" || gn === "wave") ty -= Math.max(0, Math.sin(at / 160 + i * Math.PI)) * Lb * 0.06; // a little bounce
+        ty = Math.min(ty, ground - d.ankleH);
+        const leg = ik(hx, hy, tx, ty, Lb, Lb, walking ? -f : -side);
+        back.caps.push([hx, hy, leg.jx, leg.jy, LW * 3.8], [leg.jx, leg.jy, leg.ex, leg.ey, LW * 3.3]);
+        const toe = walking ? f : side, ca = Math.cos(fa), sa = Math.sin(fa), ox = toe * LW * 2.3, oy = LW * 0.35;
+        back.ells.push([leg.ex + ox * ca - oy * sa, leg.ey + ox * sa + oy * ca, LW * 5.4 * Math.max(0.5, gl), LW * 2.9, fa, 1]);
+      }
+      // arms — one rule, always the same: the arms are attached to the side edges of the body.
+      //  * Everyday poses (hanging, walking swing, waving, hands on hips, shrug, scratching the side of its head) keep the hand
+      //    outside the body and the elbow pointing away from it, so the arm is simply beside the body, never hidden.
+      //  * Only gestures that need the front of the body (clapping, crossing the arms) bring the hand over it; such an arm is
+      //    drawn over the body from the moment its hand crosses the body's edge, so it is never seen popping between layers.
+      const chestY = bb.y0 + bb.h * 0.8, edge = bb.w / 2, out = LW * 3.4; // chest below the eyes
+      for (const i of [0, 1]) {
+        const side = i ? 1 : -1, sx = bb.cx + side * edge, sy = bb.y0 + bb.h * 0.62;
+        let tx = sx + side * A * 0.45, ty = sy + A * 1.5, bend = -side, k = 260, damp = 0.8, frontGesture = false;
+        if (walking) {
+          const sw = Math.sin(L.phase + (i ? 0 : Math.PI)) * L.amp;
+          tx = sx + side * A * 0.4 + f * sw * A * 0.5; ty = sy + A * 1.55 - Math.abs(sw) * A * 0.25;
+        } else if (gn === "wave" && side === G.side) { tx = sx + side * A * 1.0 + Math.sin(at / 120) * A * 0.35; ty = sy - A * 1.2; k = 500; bend = side; }
+        else if (gn === "akimbo") { tx = sx + side * LW * 2; ty = bb.y1 - bb.h * 0.12; } // hands on its hips, elbows out
+        else if (gn === "scratch" && side === G.side) { tx = sx + side * LW * 2.5; ty = bb.y0 + bb.h * 0.1 + Math.sin(at / 45) * bb.h * 0.03; bend = side; k = 600; }
+        else if (gn === "shrug") { const q = Math.sin(Math.PI * clamp(at / 1100, 0, 1)); tx = sx + side * A * (0.6 + q * 0.7); ty = sy + A * (0.6 - q * 0.9); }
+        else if (gn === "clap") { const c = Math.max(0, Math.sin(at / 110)); tx = bb.cx + side * (bb.w * 0.07 + c * bb.w * 0.12); ty = chestY; k = 900; damp = 0.6; frontGesture = true; }
+        else if (gn === "cross") { tx = bb.cx - side * bb.w * 0.18; ty = chestY + side * LW * 2.5; frontGesture = true; }
+        if (!frontGesture && side * (tx - bb.cx) < edge + out) tx = bb.cx + side * (edge + out); // everyday hands never enter the body
+        [tx, ty] = filt(2 + i, tx, ty, k, damp);
+        ty = Math.min(ty, ground - LW * 3);
+        const arm = ik(sx, sy, tx, ty, A, A, bend);
+        const layer = frontGesture && side * (arm.ex - bb.cx) < edge ? front : back;
+        layer.caps.push([sx, sy, arm.jx, arm.jy, LW * 3.0], [arm.jx, arm.jy, arm.ex, arm.ey, LW * 2.7]);
+        layer.circles.push([arm.ex, arm.ey, LW * 2.85 * Math.max(0.5, gl) + LW * 0.6]);
+      }
+      return { back, front };
+    }
+    rasterLimbs(ctx, Ls, bb, poly, hideInBody) {
+      const p = this.pitch, dr = p * 0.36, ground = this.dims().floor;
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      const grow = (x, y, r) => { minX = Math.min(minX, x - r); maxX = Math.max(maxX, x + r); minY = Math.min(minY, y - r); maxY = Math.max(maxY, y + r); };
+      for (const [ax, ay, bx, by, r] of Ls.caps) { grow(ax, ay, r); grow(bx, by, r); }
+      for (const [x, y, r] of Ls.circles) grow(x, y, r);
+      for (const [x, y, rx, ry] of Ls.ells) grow(x, y, Math.max(rx, ry));
+      if (!Number.isFinite(minX)) return;
+      const ox = (bb.cx % p) - p / 2, oy = (bb.cy % p) - p / 2, lit = new Path2D(), halo = new Path2D();
+      for (let j = Math.floor((minY - oy) / p); j <= Math.ceil((maxY - oy) / p); j++) for (let i = Math.floor((minX - ox) / p); i <= Math.ceil((maxX - ox) / p); i++) {
+        const x = ox + i * p, y = oy + j * p;
+        let on = false;
+        for (const [ax, ay, bx, by, r] of Ls.caps) if (segDist(x, y, ax, ay, bx, by) <= r) { on = true; break; }
+        if (!on) for (const [qx, qy, r] of Ls.circles) if ((x - qx) ** 2 + (y - qy) ** 2 <= r * r) { on = true; break; }
+        if (!on) for (const [qx, qy, rx, ry, a, fl] of Ls.ells) { const dx = x - qx, dy = y - qy, u = dx * Math.cos(a) + dy * Math.sin(a), v = -dx * Math.sin(a) + dy * Math.cos(a); if ((u / rx) ** 2 + (v / ry) ** 2 <= 1 && (!(fl & 1) || y <= ground + p * 0.2)) { on = true; break; } }
+        if (!on || (hideInBody && inPoly(x, y, poly))) continue;
+        lit.moveTo(x + dr, y); lit.arc(x, y, dr, 0, Math.PI * 2); halo.moveTo(x + dr * 1.9, y); halo.arc(x, y, dr * 1.9, 0, Math.PI * 2);
+      }
+      ctx.fillStyle = "rgba(255,255,255,0.12)"; ctx.fill(halo); ctx.fillStyle = LIT; ctx.fill(lit);
+    }
+    update(now, dt) {
+      if (now > this.nextLook) { this.tgx = rand(-1, 1); this.tgy = rand(-0.6, 0.6); this.nextLook = now + rand(900, 2600); }
+      const kk = 1 - Math.exp(-(reduced ? 4 : 12) * dt);
+      this.gx += (this.tgx - this.gx) * kk; this.gy += (this.tgy - this.gy) * kk;
+      if (now > this.nextBlink) { this.blinkAt = now; this.nextBlink = now + rand(2200, 5200); }
+    }
+    render(now) {
+      const ctx = this.ctx, W = this.W, H = this.H, c = this.c;
+      ctx.clearRect(0, 0, W, H);
+      const cur = this.current(now);
+      this.stateEl.textContent = cur.label + (this.mood && this.mood !== "idle" ? " · " + this.mood : "");
+      const poly = this.shapeOf(cur.P);
+      const bb = bbox(poly);
+      const hasBody = c.id !== "bracket" || cur.k.base < 0.999;
+      const LB = c.pad && cur.limbs && cur.limbs.gl > 0.02 ? this.buildLimbs(cur.limbs, bb, now) : null;
+      if (LB) this.rasterLimbs(ctx, LB.back, bb, poly, true);
+      // body plate
+      if (hasBody) {
+        ctx.save(); ctx.globalAlpha = c.id === "bracket" ? 1 - cur.k.base : 1;
+        ctx.fillStyle = BODY; ctx.beginPath(); poly.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.08)"; ctx.lineWidth = 1; ctx.stroke(); ctx.restore();
+      }
+      // eyes: size and spacing follow the current shape
+      const big = cur.k.base * (c.pad ? 1.3 : c.id === "chunky" ? 1.35 : c.id === "keyhole" ? 0.9 : 1.15) + (1 - cur.k.base);
+      const eh = c.pad ? Math.max(this.pitch * 7, lerp(clamp(Math.min(bb.h * 0.5, bb.w * 0.22), H * 0.05, H * 0.45), bb.w * 0.31, cur.k.base)) : clamp(Math.min(bb.h * 0.5, bb.w * 0.22) * big, H * 0.05, H * 0.45), ew = eh * 0.56;
+      const sep = c.pad ? Math.max(ew * 1.25, lerp(clamp(bb.w * 0.16, ew * 1.35, eh * 1.2), bb.w * 0.2, cur.k.base)) : clamp(bb.w * (c.id === "keyhole" ? 0.17 : 0.16), ew * 1.35, eh * 1.2);
+      const kb = cur.k.base;
+      const eyeCy = c.pad ? lerp(bb.cy, bb.y0 + bb.h * (c.pad.mouth ? 0.38 : 0.46), kb) : c.id === "bracket" && kb > 0.5 ? bb.cy : c.id === "keyhole" ? lerp(bb.cy, bb.y0 + bb.h * 0.3, kb) : c.id === "peek" ? lerp(bb.cy, bb.y1 - bb.h * 0.42, kb) : c.id === "padlock" ? lerp(bb.cy, bb.cy + bb.h * 0.05, kb) : bb.cy;
+      const mood = this.mood || "idle";
+      const bl = (now - this.blinkAt) / 190, blink = bl >= 0 && bl < 1 ? Math.sin(Math.PI * bl) : 0;
+      const wide = mood === "alarm" ? 1.15 : 1;
+      const eyes = [-1, 1].map((s) => ({ x: bb.cx + s * sep + this.gx * ew * 0.35, y: eyeCy + this.gy * eh * 0.08, rx: (ew / 2) * wide, ry: (eh / 2) * wide * (1 - 0.9 * blink), pr: ew * (mood === "alarm" ? 0.15 : 0.24) }));
+      const inEye = (x, y, e) => { const st = Math.max(0, e.ry - e.rx), dy = Math.abs(y - e.y), dx = Math.abs(x - e.x); return dy <= st ? dx <= e.rx : dx * dx + (dy - st) ** 2 <= e.rx * e.rx; };
+      // LED grid
+      const p = this.pitch * lerp(1, 1.6, cur.k.wall), r = p * 0.36;
+      const lit = new Path2D(), dim = new Path2D(), halo = new Path2D(), rim = new Path2D();
+      const x0 = Math.max(0, bb.x0), x1 = Math.min(W, bb.x1), y0 = Math.max(0, Math.min(bb.y0, eyes[0].y - eh)), y1 = Math.min(H, Math.max(bb.y1, eyes[0].y + eh));
+      const ox = (bb.cx % p) - p / 2, oy = (bb.cy % p) - p / 2;
+      for (let y = Math.floor((y0 - oy) / p) * p + oy; y <= y1; y += p) {
+        for (let x = Math.floor((x0 - ox) / p) * p + ox; x <= x1; x += p) {
+          let on = false;
+          for (const e of eyes) if (inEye(x, y, e)) {
+            const px = e.x + this.gx * (e.rx - e.pr) * 0.8, py = e.y + this.gy * (e.ry - e.pr) * 0.6;
+            on = (x - px) ** 2 + (y - py) ** 2 > e.pr * e.pr || blink > 0.6;
+            if (mood === "happy") on = false;
+            // sleepy: heavy lids, only the lower half of the eye glows, no pupil
+            if (mood === "sleepy") on = y > e.y + e.ry * 0.05;
+          }
+          if (c.brow && cur.k.base > 0.5 && inPoly(x, y, poly)) on = true;
+          // happy: closed, smiling eyes — a thick upside-down U (^ ^), a bit wider than the open eye
+          if (mood === "happy") for (const e of eyes) { const ro = e.rx * 1.45, tk = Math.max(p * 1.8, e.rx * 0.62), acy = e.y + e.ry * 0.25, dd = Math.hypot(x - e.x, y - acy); if ((y <= acy && dd <= ro && dd >= ro - tk) || (y > acy && y <= acy + tk * 0.5 && Math.abs(Math.abs(x - e.x) - (ro - tk / 2)) <= tk / 2)) on = true; }
+          if (c.pad && c.pad.mouth && kb > 0.5) { const kr = bb.w * 0.075, ky = bb.y0 + bb.h * 0.7, dx = x - bb.cx, dy = y - ky; const ks = mood === "alarm" ? 1.5 : mood === "happy" ? 1.15 : 1, kk = kr * ks;
+            if (mood === "alarm") { if (dx * dx + (dy - kk * 0.6) ** 2 <= kk * kk) on = true; }
+            else if (dx * dx + dy * dy <= kk * kk || (mood !== "sleepy" && dy > 0 && dy < kk * 2.6 && Math.abs(dx) <= kk * (0.45 + 0.35 * dy / (kk * 2.6)))) on = true; }
+          if (on) { lit.moveTo(x + r, y); lit.arc(x, y, r, 0, Math.PI * 2); halo.moveTo(x + r * 1.9, y); halo.arc(x, y, r * 1.9, 0, Math.PI * 2); }
+          else if (hasBody && c.id !== "bracket" && inPoly(x, y, poly)) {
+            if (c.pad && kb > 0.5 && (y < bb.y0 + p * 1.6 || y > bb.y1 - p * 1.1)) { rim.moveTo(x + r, y); rim.arc(x, y, r, 0, Math.PI * 2); }
+            else { dim.moveTo(x + r, y); dim.arc(x, y, r, 0, Math.PI * 2); }
+          }
+          else if (c.id === "bracket" && cur.k.base < 0.999 && inPoly(x, y, poly)) { dim.moveTo(x + r, y); dim.arc(x, y, r, 0, Math.PI * 2); }
+        }
+      }
+      ctx.fillStyle = DIM; ctx.fill(dim); ctx.fillStyle = "rgba(255,255,255,0.26)"; ctx.fill(rim); ctx.fillStyle = "rgba(255,255,255,0.14)"; ctx.fill(halo); ctx.fillStyle = LIT; ctx.fill(lit);
+      // padlock shackle, a real unlock: it springs up out of the body, then swings around the axis of its left leg
+      // (a 3D rotation seen from the front), and on locking it swings back first, then drops in. It rattles when it hops.
+      if (c.pad && cur.g > 0.01) {
+        const pd = c.pad;
+        const th = Math.max(p * 1.5, bb.w * pd.th), R = bb.w * pd.sw / 2 - th / 2, legL = bb.w * pd.leg;
+        const sh = this.sh || (this.sh = { lift: 0, vl: 0, rot: 0, vr: 0, rat: 0, vrat: 0, t: now });
+        const dts = clamp((now - sh.t) / 1000, 0, 0.05); sh.t = now;
+        const unlocked = mood === "happy", liftMax = legL * 0.45 + bb.w * 0.12;
+        for (let i = 0; i < 4; i++) {
+          const d = dts / 4;
+          const liftT = unlocked || sh.rot > 0.12 ? liftMax : 0;
+          const rotT = unlocked && sh.lift > liftMax * 0.85 ? Math.PI : 0;
+          sh.vl += ((liftT - sh.lift) * 190 - sh.vl * 14) * d; sh.lift += sh.vl * d;
+          sh.vr += ((rotT - sh.rot) * 55 - sh.vr * 15) * d; sh.rot += sh.vr * d;
+          sh.vrat += (-sh.rat * 520 - sh.vrat * 10) * d; sh.rat += sh.vrat * d;
+        }
+        const hp2 = (now - this.hopAt) / 600; if (hp2 > 0.95 && hp2 < 1.05 && !sh.kicked) { sh.vrat -= bb.w * 0.9; sh.kicked = true; } if (hp2 > 1.2) sh.kicked = false;
+        const lift = Math.max(0, sh.lift), baseY = bb.y0 + p * 0.5 + (1 - cur.g) * (legL + R * 2 + th + Math.max(0, sh.lift)), archY = baseY - legL - lift - sh.rat, lx = bb.cx - R;
+        const cr = Math.cos(sh.rot), sr = Math.sin(sh.rot);
+        // centre line of the tube in its own plane, then turned around the vertical axis x = lx and projected to the front
+        const line = [], step = p / 3;
+        for (let y = baseY; y >= archY; y -= step) line.push([lx, y]);
+        for (let a = 0; a <= Math.PI; a += step / R) line.push([bb.cx - Math.cos(a) * R, archY - Math.sin(a) * R]);
+        const rBottom = baseY - lift; // the right leg leaves the body as soon as it lifts
+        for (let y = archY; y <= rBottom; y += step) line.push([bb.cx + R, y]);
+        const ox2 = (bb.cx % p) - p / 2, oy2 = (bb.cy % p) - p / 2, best = new Map(), h = th / 2 - p * 0.15;
+        for (const [X, Y] of line) {
+          const x = lx + (X - lx) * cr, z = (X - lx) * sr; // z > 0: away from the viewer
+          const gx0 = Math.ceil((x - h - ox2) / p), gx1 = Math.floor((x + h - ox2) / p), gy0 = Math.ceil((Y - h - oy2) / p), gy1 = Math.floor((Y + h - oy2) / p);
+          for (let gy = gy0; gy <= gy1; gy++) for (let gx = gx0; gx <= gx1; gx++) {
+            const px = gx * p + ox2, py = gy * p + oy2, dd = Math.hypot(px - x, py - Y);
+            if (dd > h) continue;
+            const key = gx * 100000 + gy, prev = best.get(key);
+            if (!prev || z < prev.z - p || (Math.abs(z - prev.z) <= p && dd < prev.d)) best.set(key, { x: px, y: py, d: dd, z });
+          }
+        }
+        const core = new Path2D(), edge = new Path2D(), back = new Path2D(), glow = new Path2D();
+        for (const q of best.values()) {
+          if (q.y > bb.y0 + p * 0.2 && inPoly(q.x, q.y, poly)) continue; // the body hides what is inside it
+          const P = core;
+          P.moveTo(q.x + r, q.y); P.arc(q.x, q.y, r, 0, Math.PI * 2); glow.moveTo(q.x + r * 1.9, q.y); glow.arc(q.x, q.y, r * 1.9, 0, Math.PI * 2);
+        }
+        ctx.fillStyle = "rgba(255,255,255,0.10)"; ctx.fill(glow);
+        ctx.fillStyle = "rgba(255,255,255,0.45)"; ctx.fill(back); ctx.fillStyle = "rgba(255,255,255,0.72)"; ctx.fill(edge); ctx.fillStyle = LIT; ctx.fill(core);
+        ctx.globalAlpha = 1;
+      }
+      if (LB) this.rasterLimbs(ctx, LB.front, bb, poly, false); // arms working in front of the body cover it
+      // peek: the edge it hangs from and two gripping hands
+      if (c.hands && cur.k.base > 0.05) {
+        ctx.globalAlpha = cur.k.base; ctx.fillStyle = "rgba(255,255,255,0.35)"; ctx.fillRect(0, bb.y0 - 2, W, 2); ctx.fillStyle = LIT; ctx.beginPath();
+        for (const s of [-1, 1]) { const hxc = bb.cx + s * bb.w * 0.32; for (let yy = -p; yy <= p * 1.5; yy += p) for (let xx = -p * 2; xx <= p * 2; xx += p) if ((xx / (p * 2.4)) ** 2 + (yy / (p * 1.8)) ** 2 <= 1) { ctx.moveTo(hxc + xx + r, bb.y0 + yy); ctx.arc(hxc + xx, bb.y0 + yy, r, 0, Math.PI * 2); } }
+        ctx.fill(); ctx.globalAlpha = 1;
+      }
+      // bracket face: two tall brackets that close in on a scan and spring open when happy
+      if (c.brackets && c.id === "bracket" && cur.k.base > 0.05) {
+        ctx.globalAlpha = cur.k.base; ctx.fillStyle = LIT; ctx.beginPath();
+        const gap = sep + ew * (mood === "happy" ? 2.2 : mood === "alarm" ? 1.25 : 1.7), hh = eh * 1.05, arm = ew * 0.9, th = Math.max(p, ew * 0.18);
+        for (const sx of [-1, 1]) { const x0b = bb.cx + sx * gap; for (let y = eyeCy - hh; y <= eyeCy + hh; y += p) for (let t = 0; t < th; t += p) { ctx.moveTo(x0b - sx * t + r, y); ctx.arc(x0b - sx * t, y, r, 0, Math.PI * 2); } for (const sy of [-1, 1]) for (let t = 0; t <= arm; t += p) for (let u = 0; u < th; u += p) { const X = x0b - sx * t, Y = eyeCy + sy * (hh - u); ctx.moveTo(X + r, Y); ctx.arc(X, Y, r, 0, Math.PI * 2); } }
+        ctx.fill(); ctx.globalAlpha = 1;
+      }
+      // face-scan brackets around the eyes (loupe)
+      if (c.brackets && c.id !== "bracket" && cur.k.base > 0.05) {
+        ctx.globalAlpha = cur.k.base; ctx.fillStyle = LIT;
+        const bx = sep + ew * 1.25, by = eh * 0.95, arm = eh * 0.38; ctx.beginPath();
+        for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+          const cx0 = bb.cx + sx * bx, cy0 = eyeCy + sy * by;
+          for (let t = 0; t <= arm; t += p) { ctx.moveTo(cx0 - sx * t + r, cy0); ctx.arc(cx0 - sx * t, cy0, r, 0, Math.PI * 2); ctx.moveTo(cx0 + r, cy0 - sy * t); ctx.arc(cx0, cy0 - sy * t, r, 0, Math.PI * 2); }
+        }
+        ctx.fill(); ctx.globalAlpha = 1;
+      }
+      // stubby feet in the base form
+      if (c.feet && cur.k.base > 0.05) {
+        ctx.globalAlpha = cur.k.base; ctx.fillStyle = LIT; ctx.beginPath();
+        const fy = bb.y1 + p * 1.2, fx = bb.w * 0.22, fw = Math.max(p * 3, bb.w * 0.11), fh = p * 2;
+        for (const s of [-1, 1]) for (let yy = 0; yy < fh; yy += p) for (let xx = -fw / 2; xx <= fw / 2; xx += p) { const X = bb.cx + s * fx + xx, Y = fy + yy; ctx.moveTo(X + r, Y); ctx.arc(X, Y, r, 0, Math.PI * 2); }
+        ctx.fill(); ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  // Icon tiles: solid silhouettes, the way the form would be printed or used as an app icon.
+  function drawIcon(cv, id, size, mode) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2), ctx = cv.getContext("2d");
+    cv.width = size * dpr; cv.height = size * dpr; cv.style.width = size + "px"; cv.style.height = size + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const light = mode === "light", sticker = mode === "sticker";
+    ctx.fillStyle = light ? "#eeeef0" : sticker ? "#2b2b31" : "#000"; ctx.fillRect(0, 0, size, size);
+    const body = light ? "#141416" : sticker ? "#141416" : "#f5f5f5", eye = light ? "#f5f5f5" : sticker ? "#f5f5f5" : "#000";
+    const pd = (CANDIDATES.find((c) => c.id === id) || {}).pad;
+    if (pd) return drawPadIcon(ctx, size, pd, light, sticker);
+    const w = size * 0.72, h = { padlock: w * 0.78, keyhole: w * 1.15, peek: w * 0.62, bracket: w * 0.6, chunky: w * 0.62 }[id] || w * 0.7;
+    const cy = id === "padlock" ? size * 0.6 : id === "peek" ? size * 0.2 + h / 2 : id === "keyhole" ? size * 0.52 : size * 0.5;
+    const poly = baseShape(id, size / 2, cy, w, h), bb = bbox(poly);
+    const path = () => { ctx.beginPath(); poly.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.closePath(); };
+    const ink = id === "bracket" ? (light ? "#141416" : sticker ? "#f5f5f5" : "#f5f5f5") : body;
+    if (sticker && id !== "bracket") { ctx.strokeStyle = "#f5f5f5"; ctx.lineWidth = Math.max(1.5, size * 0.07); ctx.lineJoin = "round"; path(); ctx.stroke(); }
+    if (id !== "bracket") { ctx.fillStyle = body; path(); ctx.fill(); }
+    if (id === "padlock") { ctx.strokeStyle = sticker ? "#f5f5f5" : body; ctx.lineWidth = Math.max(1.5, size * 0.09); ctx.beginPath(); ctx.arc(size / 2, bb.y0, bb.w * 0.3, Math.PI, 0); ctx.stroke(); }
+    if (id === "peek") { ctx.fillStyle = ink; ctx.fillRect(size * 0.06, bb.y0 - Math.max(1, size * 0.03), size * 0.88, Math.max(1, size * 0.03)); for (const s of [-1, 1]) { ctx.beginPath(); ctx.ellipse(size / 2 + s * bb.w * 0.32, bb.y0, Math.max(1, size * 0.07), Math.max(1, size * 0.05), 0, 0, Math.PI * 2); ctx.fill(); } }
+    const eh = Math.min(bb.h * 0.5, bb.w * 0.22) * (id === "chunky" ? 1.35 : id === "keyhole" ? 0.9 : id === "bracket" ? 1.0 : 1.15), ew = eh * 0.55, sep = Math.max(ew * 1.35, bb.w * 0.16);
+    const ey = id === "keyhole" ? bb.y0 + bb.h * 0.3 : id === "peek" ? bb.y1 - bb.h * 0.42 : id === "padlock" ? bb.cy + bb.h * 0.05 : bb.cy;
+    ctx.fillStyle = id === "bracket" ? ink : eye;
+    for (const s of [-1, 1]) { ctx.beginPath(); ctx.roundRect(size / 2 + s * sep - ew / 2, ey - eh / 2, ew, eh, ew / 2); ctx.fill(); }
+    if (id === "bracket") { ctx.strokeStyle = ink; ctx.lineWidth = Math.max(1.2, size * 0.07); const gx = sep + ew * 1.7, hh = eh * 1.05, arm = ew * 0.9; ctx.beginPath(); for (const sx of [-1, 1]) { const x = size / 2 + sx * gx; ctx.moveTo(x - sx * arm, ey - hh); ctx.lineTo(x, ey - hh); ctx.lineTo(x, ey + hh); ctx.lineTo(x - sx * arm, ey + hh); } ctx.stroke(); }
+    if (id === "chunky") { ctx.fillStyle = body; const fw = Math.max(1, bb.w * 0.14), fh = Math.max(1, size * 0.05); for (const s of [-1, 1]) { ctx.beginPath(); ctx.roundRect(size / 2 + s * bb.w * 0.22 - fw / 2, bb.y1 + size * 0.03, fw, fh, fh / 2); ctx.fill(); } }
+  }
+
+  function drawPadIcon(ctx, size, pd, light, sticker) {
+    const body = light || sticker ? "#141416" : "#f5f5f5", eye = light || sticker ? "#f5f5f5" : "#000", line = sticker ? "#f5f5f5" : body;
+    const T = pd.ratio + pd.sw / 2 + pd.leg + pd.th / 2, w = Math.min(size * 0.66, (size * 0.86) / T), h = w * pd.ratio, top = (size - w * T) / 2;
+    const bx = size / 2 - w / 2, by = top + w * (T - pd.ratio), th = Math.max(1.4, w * pd.th), R = w * pd.sw / 2 - th / 2, archY = by - w * pd.leg;
+    ctx.lineCap = "butt"; ctx.strokeStyle = line; ctx.lineWidth = th; ctx.beginPath(); ctx.moveTo(size / 2 - R, by + 1); ctx.lineTo(size / 2 - R, archY); ctx.arc(size / 2, archY, R, Math.PI, 0); ctx.lineTo(size / 2 + R, by + 1); ctx.stroke();
+    if (sticker) { ctx.strokeStyle = "#f5f5f5"; ctx.lineWidth = Math.max(1.5, size * 0.07); ctx.beginPath(); ctx.roundRect(bx, by, w, h, w * pd.rad); ctx.stroke(); }
+    ctx.fillStyle = body; ctx.beginPath(); ctx.roundRect(bx, by, w, h, w * pd.rad); ctx.fill();
+    const eh = w * 0.31, ew = eh * 0.56, sep = Math.max(ew * 1.35, w * 0.2), ey = by + h * (pd.mouth ? 0.38 : 0.46);
+    ctx.fillStyle = eye; for (const s of [-1, 1]) { ctx.beginPath(); ctx.roundRect(size / 2 + s * sep - ew / 2, ey - eh / 2, ew, eh, ew / 2); ctx.fill(); }
+    if (pd.mouth && size >= 32) { const kr = w * 0.075, ky = by + h * 0.7; ctx.beginPath(); ctx.arc(size / 2, ky, kr, 0, Math.PI * 2); ctx.moveTo(size / 2 - kr * 0.45, ky); ctx.lineTo(size / 2 + kr * 0.45, ky); ctx.lineTo(size / 2 + kr * 0.8, ky + kr * 2.6); ctx.lineTo(size / 2 - kr * 0.8, ky + kr * 2.6); ctx.fill(); }
+  }
+
+  function bw0(bb) { return bb.w; }
+  const grid = document.getElementById("grid"), mascots = [];
+  for (const c of CANDIDATES) {
+    const card = document.createElement("article");
+    card.className = "card";
+    card.innerHTML = `
+      <h2>${c.name} <span>${c.tag}</span></h2>
+      <canvas class="stage" role="img" aria-label="${c.name} mascot in LED dots"></canvas>
+      <div class="row"><span style="display:flex;gap:8px"><button type="button" class="b-walk">Walk</button><button type="button" class="b-notch">Lock screen</button><button type="button" class="b-wall">Giant</button><button type="button" class="b-react">Moods</button></span><span class="state" aria-live="polite">base form</span></div>
+      <div class="icons" aria-label="Icon sizes"></div>
+      <p>${c.desc}</p>`;
+    grid.appendChild(card);
+    const icons = card.querySelector(".icons");
+    for (const mode of ["dark", "light", "sticker"]) for (const size of mode === "sticker" ? [64] : [64, 32, 16]) {
+      const fig = document.createElement("figure"), cv = document.createElement("canvas");
+      fig.appendChild(cv); const cap = document.createElement("figcaption"); cap.textContent = `${size} ${mode}`; fig.appendChild(cap);
+      icons.appendChild(fig); drawIcon(cv, c.id, size, mode);
+    }
+    mascots.push(new Mascot(c, card));
+  }
+  let last = performance.now();
+  const frame = (now) => { const dt = Math.min((now - last) / 1000, 0.05); last = now; for (const m of mascots) { m.update(now, dt); m.render(now); } requestAnimationFrame(frame); };
+  requestAnimationFrame(frame);
+})();
+</script>
