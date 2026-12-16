@@ -1031,12 +1031,23 @@ band drops to 10 fps, and five more remove it, with no further frame or repaint)
 Spec `AI/architect_spec_lock_eyes_mascot.md` (PR B1a), matrix LEY20–LEY33 and LEY58. The fifth
 poke within 4 s peels the band off: the notch wobbles, falls while it shrinks into a small
 "Classic" padlock (a square body with the two eyes, no mouth, a plain white shackle that grows out
-on the way down), lands at the bottom of the screen and stays there as a companion. It stands,
-sits, looks around (its eyes follow a pointer seen in the last 1.2 s) and hop-walks; arms and legs
-come with a later PR. Drag it to carry it; shake it and it gets dizzy; let it go while moving and it
-is thrown (it bounces off the screen edges and lands within 6 s); drop it in the top third of the
-screen and it packs its shackle, jumps up and spreads back into the band. After 40 s on the floor it
-may also go home by itself.
+on the way down), lands dazed under orbiting stars, grows dotted legs and arms, and lives at the
+bottom of the screen as a companion. It is the owner-approved mockup's own code
+(`AI/reference/lock_eyes_mascot_v27.html`, its `Walker` class and the eye model it uses, ported to
+`core/mascot_walker.mjs` and `core/mascot_eyes.mjs` with the mockup's constants, timings and
+weights): a small brain (energy, annoyance, dizziness) picks each next move from the whole library
+(resting, fidgets, walks and runs, tricks, a dozen props pulled from behind its back, music,
+skateboard, climbing onto the clock, leaning on the field), limbs on springs and inverse
+kinematics with the arm rule (hands beside the body in everyday poses, over it only for the
+gestures that need its front), legs always behind, at most two limbs on the floor when it lies;
+the shackle springs open on joy. It reacts to soos: scanning (it looks up and points), an unlock
+(cheers, runs home), a wrong password or a missed face (facepalm or stomp), the intruder alarm
+(panics), each new minute (points at the clock); its eyes follow a pointer seen in the last
+1.2 s and it may walk over, wave or offer a high five. Drag it to carry it; shake it and it gets
+dizzy; let it go while moving and it is thrown (it spins, bounces off the edges and lands on its
+feet, its bottom or its back); drop it in the top third of the screen and it packs its limbs and
+shackle, jumps up and spreads back into the band. After 40 s on the floor it may also go home by
+itself. The pointer games (catch, pet, tickle, peekaboo…) and the giant wall are later PRs.
 
 - **Cosmetic only.** The companion is not in the authentication path and needs no key to leave;
   presses outside it (and outside the band) reach the locker unchanged, the password field keeps
@@ -1044,12 +1055,13 @@ may also go home by itself.
 - **Keep-out rectangles.** The companion keeps the field, the status line, the clock and the
   locker's buttons clear. A locker passes at most 4 rectangles in surface coordinates,
   `{ x, y, w, h, kind }`, with an optional `Binding`; `kind` is `"field"` or `"clock"` (any other
-  value, or none, is a plain rectangle; later PRs use the two named ones); an entry with a
+  value, or none, is a plain rectangle; the companion climbs onto the `"clock"` (feet above it)
+  and leans next to the `"field"`); an entry with a
   non-finite, zero or negative size is dropped, and when no entry is valid the central 50 % × 50 %
   of the screen is kept clear. A companion that lands in a rectangle (grown by one dot pitch) walks
-  off it within 3 s, it never walks into one, and when no free floor is left it goes home. Every
-  painted frame clears the rectangles last, so even a companion thrown across the field never
-  hides it.
+  off it (it runs when the free floor is far), it never picks a walk across one, and when no free
+  floor is left it goes home. No dot and no part of its body plate is ever drawn on a rectangle,
+  so even a companion thrown across the field never hides it.
 
 ```qml
 // Optional (Docs/LOCKSCREEN_WIDGET.md section 14.7): rectangles the companion keeps clear.
@@ -1079,41 +1091,46 @@ function soosKeepOutRects() {
 - **Hooks.** The three hooks of §14.3 keep their guarded form. The module also has a
   `lockerHooks` property for the giant mode of a later PR; in this version it changes nothing.
 - **Reduced motion**: the band never falls off; there is no companion at all.
-- **Paint discipline.** The companion is painted on the same single `Canvas`, which while it is
-  out is a square around the companion (a 24 px margin) that follows it, and shrinks back to the
-  band when it is home; a move repaints the square from cached sprites. A frame that changes
-  nothing paints nothing; a change repaints only pixel-aligned boxes around the companion (its
-  body is a cached sprite, drawn at whole pixels and quarter turns); resting changes (a blink, a
-  glance) wait up to 0.5 s and paint at most 10 times a second; the walk and every other floor
-  state, like the airborne moments (the fall, a throw, the flight home, a drag), follow the
-  30 fps step rate. Sprites are read in device pixels and drawn back one to one, the Canvas and the
-  companion sit on the device-pixel grid, and the Canvas moves only once the image painted for
-  its new place is shown, so the dots stay sharp and whole, with no trail, on a fractional scale
-  such as 1.6. While its outline morphs (notch to padlock and back) the body is a
-  plain silhouette with its lit eyes and shackle. Five slow stage frames in a row cap the stage at
-  15 fps, five more send the companion home at once; an exception removes the module.
-- **Cost.** Every paint uploads the whole `Canvas` image, so the companion's Canvas covers only
-  the companion (owner ruling of 2026-12-15). Offscreen at device scale 2 with the software scene
-  graph, over eyes off: about 6 % with the band only, 2.4 % with the companion resting, 5.1 %
-  active and about 22 % in the airborne seconds (it was 3 to 4.5 %, 13 to 16 % and about 40 % with
-  a whole-surface Canvas). The budgets are 1.5 %, 15 % (owner ruling of 2026-12-16: a smooth
-  30 fps walk, it was 5 %) and 15 % (transient). On the owner's host (E-LEY6,
-  `scripts/lock_eyes_paint_bench.sh --window`, Hyprland at scale 1.6, eyes off 0.1 %, window fully
-  visible, final code: 24 px square Canvas on the device grid, device-pixel sprites, 30 fps floor
-  states):
+- **Renderer.** The band stays the single `Canvas` of §14.5. The companion is not painted on it:
+  its drawing code (the mockup's, unchanged) runs against a recording context
+  (`core/mascot_canvas.mjs`) where every arc becomes a dot record, and a GPU dot renderer shows
+  the records (`core/mascot_plan.mjs`): one pooled QtQuick `Image` per dot sharing a small disc
+  texture generated once as a PNG `data:` URL (`core/mascot_texture.mjs`; no file, no second
+  Canvas), the body plate a `Shape`, the sleepy "z" a `Text`. The dots of the limbs and the shadow
+  sit in a frame at the walker's grid origin and the body's dots in an offscreen picture of the
+  body, so a companion that walks moves a few items, not every dot; a dot that stays where it is
+  keeps its item and only changed properties are written. The translucent glows around the lit
+  dots are rendered offscreen and composited with their alpha, so overlapping glows are lit once,
+  as a canvas fill does. The pools are capped (a dot past a pool's cap is dropped, never an
+  error). The mockup's two per-dot rasterisers run as faster twins (`core/mascot_fast.mjs`) that
+  the Node suite compares with the mockup's own, frame after frame.
+- **Pacing and watchdog.** 30 fps while it moves, 20 fps in a resting behaviour (standing,
+  sitting, looking around, sighing, meditating, sleeping, leaning) with nothing flying around;
+  five steps in a row over 50 ms cap it at 15 fps, five more send it home at once; an exception
+  removes the module for the rest of the lock.
+- **Cost.** On the owner's host (`scripts/lock_eyes_paint_bench.sh --window`, Hyprland at scale
+  1.6, quickshell 0.3.1, Qt 6.11, a 1600 × 1000 floating window, a field keep-out rectangle,
+  measured unlocked, one core):
 
-  | Mode | Over eyes off | Budget |
+  | Mode | CPU of one core | Budget (B1a) |
   |---|---|---|
-  | band only | +3.2 % | (PR A) |
-  | companion resting | +0.9 % | 1.5 % |
-  | companion walking | +10.9 % | 15 % |
-  | companion airborne | +10.0 % | 15 % (transient) |
+  | eyes off | 0.0–0.7 % | — |
+  | band only | 4.6–5.2 % | (PR A) |
+  | companion resting (standing, 20 fps) | 17.4 % | 1.5 % |
+  | companion walking (30 fps) | 30–35 % | 15 % |
+  | companion airborne (throw loop) | 43 % | 15 % (transient) |
+  | free run | 31 % | — |
 
-  The bench's band figure is higher than the +0.6 % PR A measured in the `mono-lock` preview
-  because of the bench scene, not the band code: the same bench loading PR A's own
-  `LockEyesEyes.qml` gives the same order offscreen. In the bench the band is rebuilt when the
-  eyes turn on and measured from then on, awake and repainting at 20 fps for the whole window,
-  starting with a full paint, while the preview measurement ran on a settled band.
+  These are intermediate figures (walkthrough 425 §6): they predate the last JavaScript
+  optimisations (cached limb and eye cells, single-pass planning), which brought the core's own
+  time per frame, measured in quickshell's engine offscreen, to about 3.5 ms resting and 4.7 ms in
+  a free run; the final host check is pending.
+
+  The budgets of B1a (1.5 % resting, 15 % walking and airborne) were set for a limbless body. The
+  ported companion runs the mockup's full simulation and drawing every frame in the locker's
+  JavaScript engine (about twenty times slower than a browser's on this code); most of the cost
+  is that JavaScript, not the rendering. The owner accepted a small overrun to keep the mockup's
+  quality; the figures above are the real ones.
 - **If a locker ever dies while the session is locked**: switch to a text console, roll the system
   back to the previous generation (on NixOS `sudo nixos-rebuild switch --rollback`), restart the
   locker's user service, and unlock with the password. `loginctl unlock-session` only helps while
