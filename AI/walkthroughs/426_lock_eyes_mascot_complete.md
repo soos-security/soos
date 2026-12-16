@@ -59,8 +59,8 @@ Notch only; never with reduced motion, the companion out, the wall shown or a pu
 - **Persistent scanning** (coordinator, 2026-12-16; the host reports `scanning` for as long as the
   camera looks): taken literally, safeguard (f) and the entry gate would make giant mode
   impossible on the owner's host. The feed exit is therefore edge-triggered, and a scan older than
-  `GIANT_SCAN_REACT_MS` (4 s) neither blocks the pull nor keeps the giant in its scan look. This is
-  an open owner question (§9).
+  `GIANT_SCAN_REACT_MS` (4 s) neither blocks the pull nor keeps the giant in its scan look.
+  Approved by the owner on 2026-12-16.
 
 ## 5. The wall renderer (`core/wall.mjs`)
 
@@ -147,16 +147,16 @@ its ring, the padlock icons, the heart, the doze.
 
 ## 9. Open questions (owner)
 
-1. Safeguard (f) vs the host's continuous `scanning`: is the edge-triggered exit (a new scan, a
-   missed face or an intent request shrinks the wall; a scan that persists does not) right?
+1. Resolved (owner, 2026-12-16): safeguard (f) is edge-triggered as built: only a new
+   transition into a non-idle state, or the remote view turning on, shrinks the wall.
 2. Vsync stepping of the giant's idle activities (search, slow blink, roll…): keep (smooth, about
    7 % of JS) or step them at 33 ms?
 
-## 10. Stage I3 of the owner's `mono-lock` (not applied)
+## 10. Stage I3 of the owner's `mono-lock` (applied in c41d7e5)
 
-`git -C /etc/nixos status --short` was not empty (`M flake.lock`), so, as the stage rules require,
-nothing was edited and nothing committed. The change to apply once the work tree is clean, in the
-mono-lock section of `/etc/nixos/home.nix`, next to the existing `keepOut` Bindings:
+Applied by the coordinator in `/etc/nixos` commit `c41d7e5` (the agent's run found the work tree
+not clean, `M flake.lock`, and left it untouched): in the mono-lock section of
+`/etc/nixos/home.nix`, next to the existing `keepOut` Bindings,
 
 ```diff
 +                Binding {
@@ -167,8 +167,7 @@ mono-lock section of `/etc/nixos/home.nix`, next to the existing `keepOut` Bindi
 +                }
 ```
 
-and the same in the preview window with `soosEyesPreviewLoader`. Then
-`git -C /etc/nixos commit -am "soos lock-eyes: stage I3 (PR C)"`; the owner rebuilds.
+and the same in the preview window with `soosEyesPreviewLoader`. The owner rebuilds.
 Rollback: `sudo nixos-rebuild switch --rollback` (previous generation), source
-`git -C /etc/nixos revert --no-edit <stage-commit>`; with a dead locker on a locked session,
-switch to a TTY and run `loginctl unlock-session`.
+`git -C /etc/nixos revert --no-edit c41d7e5`; with a dead locker on a locked session, switch to a
+TTY and run `loginctl unlock-session`.
