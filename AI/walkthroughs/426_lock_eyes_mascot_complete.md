@@ -177,3 +177,19 @@ and the same in the preview window with `soosEyesPreviewLoader`. The owner rebui
 Rollback: `sudo nixos-rebuild switch --rollback` (previous generation), source
 `git -C /etc/nixos revert --no-edit c41d7e5`; with a dead locker on a locked session, switch to a
 TTY and run `loginctl unlock-session`.
+
+## 11. Hover pass-through fix (owner report, 2026-12-16)
+
+Report: the locker's dot field that follows the pointer stopped following while the companion
+module was loaded; only a click showed the dots, and they did not follow. Reproduced offscreen
+with `qmltestrunner` (`tests/lock-eyes/qml/tst_lock_eyes_hover.qml`): a hover-enabled
+`MouseArea` under the module got zero `positionChanged` and `containsMouse` false in band,
+giant and companion modes. A control scene isolated the cause: Qt 6.11 delivers hover along one
+parent chain, so any `HoverHandler` on an item above the locker (even with `blocking: false`)
+hides hover from the locker; the module's `MouseArea` (`hoverEnabled: false`) was not the cause.
+
+Fix: the module's `HoverHandler` is parented to `root.Window.contentItem` (the common
+ancestor), `blocking: false`, its point mapped back with `root.mapFromItem`, a new
+`pointerInside` restricted to the module's rectangle, and `Component.onDestruction` puts it
+back under the module. Tests: `tests/lock-eyes/hover_passthrough.test.mjs` (static) and
+`scripts/lock_eyes_hover_check.sh` (offscreen, fails on the old module, passes now).

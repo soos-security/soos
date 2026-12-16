@@ -5,7 +5,8 @@
 // Everything else runs in the shared core (core/*.mjs).
 //
 // Safety (spec AI/architect_spec_lock_eyes_mascot.md sections 3, 9; auditor constraints of PR A
-// and B1a): no item takes the keyboard; the only input items are a passive HoverHandler and one
+// and B1a): no item takes the keyboard; the only input items are a passive, non-blocking
+// HoverHandler on the window's content item (it never hides hover from the locker) and one
 // left-button MouseArea whose rectangle follows the stage, which refuses every press outside
 // the mascot (it reaches the locker unchanged); no network, sound, file write or child program;
 // the canvas repaints only from a step; any exception in the core or the painter hides the
@@ -319,7 +320,7 @@ Item {
             feed: f ? { state: f.state, remoteView: f.remoteView, alarm: f.alarm, eyes: f.eyes } : null,
             wall: root.wall,
             pointer: root.pointer,
-            pointerInside: hover.hovered,
+            pointerInside: root.pointerInside,
             events: root.portOut ? [] : events,
             mascotEvents: root.portOut ? events : [],
             keepOut: root.keepOut,
@@ -784,19 +785,45 @@ Item {
         }
     }
 
+    // Passive pointer sense that never blocks the locker's own hover (owner report of
+    // 2026-12-16): Qt Quick delivers hover along one parent chain only, so a HoverHandler on this
+    // item, blocking or not, hid every hover and move from the locker items under the module
+    // (its dot field that follows the pointer). Parented to the window's content item, the
+    // common ancestor of the module and the locker, it is hovered together with whatever the
+    // locker hovers. Its position is mapped back to this item; it goes back under this item when
+    // the module is destroyed (the locker's Loader may unload it), so nothing outlives it.
     HoverHandler {
         id: hover
+        parent: root.Window.contentItem !== null ? root.Window.contentItem : root
         acceptedButtons: Qt.NoButton
+        blocking: false
+        enabled: !root.faulted
         onPointChanged: {
-            if (!hover.hovered)
+            if (!root.pointerInside)
                 return;
-            const p = hover.point.position;
-            if (isFinite(p.x) && isFinite(p.y)) {
-                root.pointer = { x: p.x, y: p.y };
-                root.nudge();
+            try {
+                const q = hover.point.position;
+                const p = hover.parent === root ? q : root.mapFromItem(hover.parent, q.x, q.y);
+                if (isFinite(p.x) && isFinite(p.y)) {
+                    root.pointer = { x: p.x, y: p.y };
+                    root.nudge();
+                }
+            } catch (e) {
+                root.fault();
             }
         }
     }
+
+    // Whether the pointer hovers this item (the handler sits on the window's content item).
+    readonly property bool pointerInside: {
+        if (!hover.hovered)
+            return false;
+        const q = hover.point.position;
+        const p = hover.parent === root ? q : root.mapFromItem(hover.parent, q.x, q.y);
+        return isFinite(p.x) && isFinite(p.y) && p.x >= 0 && p.y >= 0 && p.x < root.width && p.y < root.height;
+    }
+
+    Component.onDestruction: hover.parent = root
 
     // One dot of the companion: a pooled Image of its container's disc texture.
     Component {

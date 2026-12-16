@@ -1252,3 +1252,17 @@ Binding {
   live resting about 1.5 ms, dozing about 1.8 ms, the knock about 4.5 ms. Host budgets (owner
   check E-LEY10, pending): giant idle ≤ 10 %, giant active ≤ 30 % of one core.
 - **OLED.** A giant wall left asleep is static: an OLED screen should still blank (DPMS).
+
+### 14.10 Hover stays the locker's
+
+The module never takes hover or pointer moves from the locker under it, in every mode (band,
+companion out, held, pull, giant): only presses it accepts on the notch, the companion or the
+wall are its own. Qt Quick delivers hover along one parent chain only, so a `HoverHandler` on the
+module's own item, `blocking` or not, hid every hover from the locker's items below it (the
+owner's dot field that follows the pointer only reacted to clicks). The module's one passive
+`HoverHandler` (`acceptedButtons: Qt.NoButton`, `blocking: false`) therefore sits on the window's
+content item, the common ancestor of the module and the locker, maps its point back into the
+module for the pointer games, and goes back under the module when the module is destroyed.
+`scripts/lock_eyes_hover_check.sh` reproduces it offscreen with `qmltestrunner` (set
+`QMLTESTRUNNER`, and on NixOS a `QT_PLUGIN_PATH` holding the qtbase plugins); without
+`qmltestrunner` it warns and exits 0.
