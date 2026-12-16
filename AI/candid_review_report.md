@@ -1,142 +1,123 @@
 # Candid Review Report
 
 - **Date**: 2026-12-16
-- **Target Branch**: `feat/lock-eyes-mascot`
-- **Base (merge-base)**: `5c623f42`
-- **Reviewed-Diff-Fingerprint**: `6800e536bdfd5ec3683ec5e0622bd5737e0448fb95e623941ce5331549eb9864`
-- **Audited Files**: AI/BACKLOG.md AI/DECISIONS.md AI/VERIFICATION_MATRIX.md AI/architect_spec_lock_eyes.md AI/architect_spec_lock_eyes_mascot.md AI/auditor_constraints_lock_eyes_b1a.md AI/candid_review_report.md AI/plan_evaluator_report.md AI/reference/lock_eyes_mascot_v27.html AI/reference/mascot_forms_v14.html AI/tester_contract_lock_eyes_b1a.md AI/walkthroughs/424_lock_eyes_mascot_stage.md Docs/LOCKSCREEN_WIDGET.md packaging/quickshell/SoosLockEyes/LockEyesEyes.qml packaging/quickshell/SoosLockEyes/core/brain.mjs packaging/quickshell/SoosLockEyes/core/constants.mjs packaging/quickshell/SoosLockEyes/core/gesture.mjs packaging/quickshell/SoosLockEyes/core/index.mjs packaging/quickshell/SoosLockEyes/core/padlock.mjs packaging/quickshell/SoosLockEyes/core/pointer.mjs packaging/quickshell/SoosLockEyes/core/shape.mjs packaging/quickshell/SoosLockEyes/core/stage.mjs packaging/quickshell/SoosLockEyes/core/stagepaint.mjs packaging/quickshell/SoosLockEyes/core/walker.mjs save.sh scripts/lock_eyes_mascot_qml_check.sh scripts/lock_eyes_paint_bench.sh tests/invariants/src/lib.rs tests/invariants/src/lock_eyes_mascot_contract.rs tests/lock-eyes/mascot_canvas.test.mjs tests/lock-eyes/mascot_flash.test.mjs tests/lock-eyes/mascot_gesture.test.mjs tests/lock-eyes/mascot_helpers.mjs tests/lock-eyes/mascot_hidpi.test.mjs tests/lock-eyes/mascot_keepout.test.mjs tests/lock-eyes/mascot_paint.test.mjs tests/lock-eyes/mascot_paint_helpers.mjs tests/lock-eyes/mascot_shape.test.mjs tests/lock-eyes/mascot_stage.test.mjs tests/lock-eyes/mascot_static.test.mjs 
+- **Target Branch**: `feat/lock-eyes-mascot-port`
+- **Base (merge-base)**: `f20e2b0f`
+- **Reviewed-Diff-Fingerprint**: `3abda7aff73d3c18ae9bcf7a9ae3b0220751fd90cd1094b954127f72c23bfd29`
+- **Audited Files**: `AI/architect_spec_lock_eyes_mascot.md`, `AI/walkthroughs/425_lock_eyes_mascot_port.md`,
+  `Docs/LOCKSCREEN_WIDGET.md`, `packaging/quickshell/SoosLockEyes/LockEyesEyes.qml`,
+  `packaging/quickshell/SoosLockEyes/core/index.mjs`, `core/mascot.mjs`, `core/mascot_canvas.mjs`,
+  `core/mascot_eyes.mjs`, `core/mascot_fast.mjs`, `core/mascot_plan.mjs`, `core/mascot_texture.mjs`,
+  `core/mascot_walker.mjs`, `scripts/lock_eyes_mascot_qml_check.sh`, `scripts/lock_eyes_paint_bench.sh`,
+  `scripts/uninstall.sh`, `tests/lock-eyes/mascot_port.test.mjs`
 
 ## 1. Executive Summary
 
-Second review of PRs B0 and B1a of the lock-screen mascot (GitHub #840), after the previous
-CHANGES_REQUESTED review was acted on (`863628a0`) and the HiDPI host fix (`fe10ca4a`). The
-focus was the device-pixel math of `core/stagepaint.mjs` (capture, blit, edgeBox), the device
-grid of `core/stage.mjs` (followCanvas) and `core/walker.mjs` (pose), and the deferred Canvas
-position of `LockEyesEyes.qml` (shownX/shownY from onPainted). The math is correct, no
-pre-existing test was weakened, the Node suite passes (202/202, `nix develop --command
-scripts/lock_eyes_tests.sh`, run by the reviewer). Two MINOR robustness findings and one
-SUGGESTION, no CRITICAL or MAJOR. cargo was not run by the reviewer (another build was running);
-the invariant crate diff is additions only.
+The branch ports the reference mockup's padlock companion (`Walker`, eye model) onto the lock
+screen, drawn by a GPU dot renderer (pooled QtQuick `Image` items, a `Shape` plate, `Text` "z"s)
+instead of the Canvas, and draws a resting companion only on visible changes. The diff is
+confined to the opt-in lock-eyes QML/JS module, its docs, two dev scripts and the uninstaller's
+core file list. No Rust, PAM, daemon, IPC or packaging security surface changes. Owner rulings
+(CPU budgets walking <= 27 %, airborne <= 34 %, free run <= 28 %, resting ~5 %; near-verbatim
+mockup port; B1a unused paths kept) are taken as given. No blocking finding.
 
 ## 2. Test Changes
 
 Mechanical listing from `target/candid_diff.patch`:
-- Removed or changed assertion lines (`^-.*assert`): none against `origin/main`.
-  `git diff origin/main...HEAD --stat -- tests/invariants tests/lock-eyes`: 13 files,
-  3551 insertions, 0 deletions. `tests/invariants/src/lib.rs` only adds
-  `mod lock_eyes_mascot_contract`.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none. The two "skipping" lines
-  are in `scripts/lock_eyes_mascot_qml_check.sh` and `scripts/lock_eyes_paint_bench.sh` (no
-  quickshell installed), host-only tools, not tests.
-- Within the branch, `8d51bb66` changed two assertions of `tests/lock-eyes/mascot_stage.test.mjs`
-  (T-FALL "the Canvas covers the surface", T-STAGE "companion: the whole surface"); this is the
-  owner-authorized Q6 migration (spec §Q6 ruling of 2026-12-15, revision 5), scoped to exactly
-  those assertions; `switches` is still counted for mode changes. Justified.
-- `863628a0` adds `mascot_canvas.test.mjs`; `fe10ca4a` adds `mascot_hidpi.test.mjs` (new,
-  not a migration). No existing test touched by either commit.
-- `mascot_hidpi.test.mjs` fails against plausible wrong code: a logical getImageData box (non
-  integer or too small at 1.6), a logical destination box (`dw !== img.width`), a pose scale not
-  1/dpr, an off-grid Canvas or pose, and a read before clear after a Canvas move.
+- Test files touched: `tests/lock-eyes/mascot_port.test.mjs` only, status **A** (added).
+  `git diff --name-status origin/main..HEAD -- tests/` lists that single added file.
+- Removed or changed assertions (`^-` with assert/test): none.
+- New escape hatches (`ignore`, `should_panic`, tolerance): none.
+- Inline test modules: none (no Rust).
+- `scripts/lock_eyes_mascot_qml_check.sh` (the offscreen probe) changes its ready condition from
+  the B1a stage walker to the ported companion (`portOut`, `stagePaints > 0`, more than 100 dots
+  shown, walker on the floor, no fault). This is a re-targeting to the new renderer, not a
+  weakening: the companion that runs is now the ported one, and the new condition is at least as
+  strict (it requires visible dots).
+
+New tests (13) cover the recording shim, planner slots, plate cut, PNG texture validity, fast
+rasteriser equivalence with the mockup's, brain library, home return, determinism (same seed
+same frames, other seed differs), fuzzing (no throw, no fault, walker on surface), keep-out (no
+dot, glyph or plate on a rectangle; floor under one left within 3 s), pool caps per density,
+limb rules and resting draw discipline. Each can fail against a plausible wrong implementation.
+
+Runs: `nix develop --command scripts/lock_eyes_tests.sh` -> 215 pass, 0 fail.
+`cargo test --locked -p soos-invariants lock_eyes` -> 25 passed, 0 failed.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- capture: the read is `floor((c.x0-OX)*d)` .. `ceil((c.x0-OX+c.w)*d)` device px, and `cap`
-  is that grown box back in surface px (`OX + x0/d`). blit: with R the quarter-turn rotation,
-  the new transform maps sprite pixel i to `R*(k*i) + t + R*cap.x0` = `R*(cap.x0 + i/d) + t`,
-  identical to the old logical mapping `R*(cap.x0 + i*cap.w/w) + t` when Qt's ratio is d, but
-  1:1 in device pixels. OX cancels: cap is stored in surface px, tx subtracts the current OX.
-  PASS.
-- Sprite captured at one ratio and blitted at another: blit uses the sprite's own `cap.d`.
-  PASS.
-- followCanvas step search: at d = 1, 1.25, 1.5, 1.6, 5/3, 1.75, 1.8, 2, 2.4 the loop finds a
-  32k px side that is whole in device px within k <= 5. At d = 16/15 (Hyprland scale 1.066667)
-  none exists: see finding 1. Bounded loop (5 iterations). PASS otherwise.
-- edgeBox margin: probe at 1.6 while walking (600 steps): halo extent e = 3.7 px, minimum
-  clearance between the halo box and the Canvas edge 10.6 px; 6 Canvas moves. The 4 px
-  "inside" hysteresis of followCanvas uses the bare bbox, so it covers the halo only because
-  e < 4: see SUGGESTION.
-- Capture-before-clear disabled for `plan.moved`: `st.moved` stays true until `stageDone`, so
-  every plan computed between a move and the next paint carries `moved`. PASS.
-- Pacing: `ACTIVE_PAINT_MS` 30 with a 33 ms step = every step, as the owner ruling of
-  2026-12-16 requires; spec §9.4 and Docs §14.7 carry the 15 % budget; host figures +10.9 %
-  walking, +10.0 % airborne. PASS.
-- QML deferred position: `paintX` is latched at the start of `onPaint` from the same
-  `canvasX` the painters use; `onPainted` copies it to `shownX`. A moved Canvas always yields
-  a non-null plan (st.moved), so an onPaint that returns early on a null plan cannot latch a
-  moved origin with stale content in companion mode. A coalesced requestPaint latches the
-  latest origin with the latest plan. The hit area follows `stageHitRect` (walker logic), so it
-  can lead the shown image by one frame only. Faulted: onPaint returns before latching and the
-  Canvas is removed. Width/height still bind to canvasW/H immediately: see finding 2.
-- Scope: matches spec revision 6 and walkthrough 424 §12; no giant mode or later-PR content.
+- Fall hand-off: `LockEyesEyes.qml:303` takes the band's fall request before `stageTick`; when
+  `mascotStart` refuses (reduced motion, faulted, already out) the request is consumed and the
+  band stays on the notch. With reduced motion no fall is the expected outcome. PASS.
+- Return home: `mascotTick` returns "home" when the walker is removed; the QML clears `portOut`
+  and hides every pool; the watchdog (`reportMascotCost`: 5 slow frames cap at 15 fps, 5 more
+  send it home) goes through `mascotActive` false -> same path. PASS.
+- Pointer routing: while out, events go only to the companion (`mascotEvents`), the stage gets
+  none; the hit rect becomes the whole surface only while held (so a drag can follow), else the
+  clamped body box. `mascotAccepts` swallows exceptions to false. PASS.
+- Keep-out: dots (per-dot test when the group box meets a rectangle), glyph boxes and plate
+  pieces are cut against the validated rectangles (max 4, central fallback); walk targets are
+  clamped to the current free span, a walker standing in one walks/runs out, home when no floor
+  is free. Tested by T-PORT-KEEPOUT. PASS.
+- uninstall.sh: `LOCK_EYES_CORE_FILES` now lists exactly the 26 files present in `core/`
+  (seven new `mascot*.mjs` added). PASS.
 
 ### PAM Concurrency & Deadlines
-No Rust, PAM or daemon code changed. N/A, PASS.
+- Not touched: no change under `crates/`. PASS (N/A).
 
-### Panic Safety & Fail-Closed
-- Every QML handler that calls core code is wrapped in try/catch that calls `fault()` (canvas
-  removed, no further frame); no exception reaches the locker. `devicePerSurfacePx` and
-  `edgeBox` validate their numbers. No `while` loop in the changed core modules. PASS.
-- No focus, `Keys`, `forceActiveFocus` or `Process` added; the MouseArea accepts only a press
-  that `stageAccepts`, `hoverEnabled: false`, `preventStealing: false`. PASS.
+### Panic Safety & Fail-Closed (lock-screen safety)
+- Every core entry (`mascotStart`, `mascotTick`) runs under try/catch, faults the companion and
+  always resets the seeded RNG in `finally`; the QML `step()` calls them inside its existing
+  try/catch, and a faulted companion calls `root.fault()` which hides the module for the rest of
+  the lock. Pool creation (`scene` `Component.onCompleted`) is wrapped and faults on error.
+- No focus, `Keys`, `forceActiveFocus`, audio, network, `Process` or file write in the added
+  QML/JS (grep of the patch). The `MouseArea` keeps `preventStealing: false` and only accepts
+  presses on the companion. PASS.
+- Bounded loops: sub-steps <= 3 x 50 ms with the step clamped to 100 ms; events <= 64; pointer
+  history <= 64; walk target retries <= 20; pool slots <= each pool's cap; recorder caps
+  (16,000 dots, 512 groups, 8 polygons, 16 texts, 256 polygon points); slot hash tables sized
+  from caps. See the angle-wrap SUGGESTION for loops inherited from the mockup. PASS.
+- Non-finite walker state throws -> fault. Determinism: `Math.random`/`performance.now` replaced
+  by the seeded stream and the injected step time (T-PORT-DETERMINISM, LEY15 static checks). PASS.
 
 ### Test Integrity & Anti-Weakening
-See section 2. PASS.
+- Only an added test file under `tests/`; no existing test edited. PASS.
 
 ### Memory, Bounds & Secrets
-Sprite cache bounded by MAX_SPRITES with LRU replacement; capture boxes clamped to the surface
-and at least 1x1; no logging of frames or input. PASS.
+- Item pools: `Image` items created lazily, never beyond `Core.POOLS[p].cap`, reused across frames
+  and only hidden on home/rebuild (no churn). Dot texture is a generated in-memory PNG data URL
+  per colour, built once. No secrets, frames or credentials involved; the companion reads only
+  the band's mood and wrong-password streak count (no password content). PASS.
 
 ### Supply Chain & Automation
-`save.sh` adds the lock-eyes Node run; the two new scripts are host-only and exit cleanly
-without quickshell. No dependency, workflow or deny change. PASS.
+- `scripts/lock_eyes_paint_bench.sh`: the new Hyprland block runs only for `--window` (not
+  offscreen) and dispatches `setfloating`, `pin`, `resizewindowpixel`, `movewindowpixel` only on
+  the address of the client titled "soos mascot paint bench" (its own window), never the focused
+  one. See the MINOR finding. No dependency, CI or hook change. PASS.
 
 ### English-Only Policy
-All code, comments, docs and commit messages in English. PASS.
+- No non-ASCII French text in the patch; comments, docs and walkthrough are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `packaging/quickshell/SoosLockEyes/core/stage.mjs:201` — on a scale with no 32k px
-  side (k <= 5) whole in device pixels (Hyprland 1.066667 = 16/15), `whole(c.w)` is never true,
-  so `onGrid` is permanently false and the hysteresis is bypassed: the reviewer's probe saw the
-  Canvas move on 599 of 600 walking steps (6/600 at 1.6), each a whole-rectangle repaint.
-  Correction: derive `onGrid` from x and y only (or from w against the fallback `stepPx`), so
-  an un-gridable side still keeps the move-only-when-leaving rule.
-- **[MINOR]** `packaging/quickshell/SoosLockEyes/LockEyesEyes.qml:371-376` — x/y are deferred to
-  onPainted but width/height still bind to canvasW/canvasH at once, so on a companion square
-  resize (or a notch <-> companion switch) the resized Canvas shows for one frame at the old
-  origin. Correction: latch paintW/paintH with paintX/paintY and bind width/height to the shown
-  values, or document the single-frame glitch as accepted.
-- **[SUGGESTION]** `packaging/quickshell/SoosLockEyes/core/stage.mjs:208` — the 4 px "inside"
-  margin uses the bare bbox, while clears and captures use `edgeBox` (halo 1 + 1.9 dr = 3.7 px
-  today). The halo stays inside the Canvas only because 3.7 < 4; a larger dot radius would clip
-  halos at the Canvas edge and cache a clipped sprite. Use the same edge growth in the inside
-  test. Also, the doc comment at line 167 now sits above `devicePerSurfacePx` instead of
-  `followCanvas`, and says "rectangle" for a square.
-
-### Delta Re-Review (working tree after the first report)
-- `core/stage.mjs` followCanvas: `stepWhole` records whether a 32k px side (k <= 5) is whole in
-  device pixels; when none is, `onGrid` checks only the origin. Reviewer probe: at 16/15 the
-  Canvas moves on 7 of 600 walking steps (was 599); at 1.6 still 6/600; halo clearance 10.5 px.
-  Finding 1 resolved. Residual edge case (not a finding): a square clamped to a surface side
-  that is not whole in device pixels would still count as off the grid; not reachable on a
-  compositor whose logical size is whole in device pixels.
-- `LockEyesEyes.qml`: the one-frame resize at the old origin is documented as accepted, with the
-  reason (the image must be resized before it is painted). Finding 2 accepted as documented.
-- Doc comment moved above followCanvas and says "square". The 4 px inside rule is kept because
-  the T-CANVAS contract pins it; the SUGGESTION stays open as optional (halo 3.7 px < 4 px today).
-- Node suite rerun by the reviewer on the delta: 202/202.
-
-### Delta Re-Review 2 (commit 774138a0, uninstall list)
-- `scripts/uninstall.sh` LOCK_EYES_CORE_FILES now names the 19 files present in
-  `packaging/quickshell/SoosLockEyes/core/` (reviewer compared it to `ls`: equal). Removal stays
-  file by file, no recursive delete, symlink guard unchanged. Install paths (PKGBUILD, RPM spec,
-  nix/package.nix) copy `core/*.mjs` by glob, so they already ship the new modules.
-- New invariant `test_ley32_uninstall_lists_every_core_file` compares the sorted list with the
-  sorted `core/*.mjs` directory listing for exact equality: it fails on a missing or an extra
-  entry. Pure addition; no existing test changed. Not run by the reviewer (cargo excluded on
-  request); the author reports `cargo test -p soos-invariants -- lock_eyes lockscreen_installer`
-  44/44.
+- **[MINOR]** `scripts/lock_eyes_paint_bench.sh:381` and `:391` — under `set -euo pipefail`, a
+  failing `hyprctl` or the Python one-liner (e.g. no monitor reported as focused -> `IndexError`)
+  aborts the script while the backgrounded `timeout quickshell` keeps the bench window open for
+  up to `6 * mode_s + 30` s. Suggest `|| true` on both substitutions (and skip the move when
+  `at` is empty). Dev-only script; non-blocking.
+- **[SUGGESTION]** `scripts/lock_eyes_paint_bench.sh:381` — the window is found by title only;
+  a second concurrent bench (or any window with the same title) could be the one moved. Matching
+  also on the quickshell PID (`c['pid']`) would make "only its own window" strict.
+- **[SUGGESTION]** `packaging/quickshell/SoosLockEyes/core/mascot_walker.mjs:1556` — the
+  mockup's angle-wrap `while` loops are bounded only by `|rot - D.rot| / 2*pi`; the display
+  spring snaps `D.rot` in airborne states so the gap stays small, and non-finite values exit at
+  once, but a huge finite `rot` (beyond ~1e16) would not change under `-= 2*pi`. Unreachable with
+  the clamped steps today; an iteration cap (or an `atan2`-based wrap) would make the bound
+  explicit if this code is ever touched.
+- **[SUGGESTION]** `packaging/quickshell/SoosLockEyes/LockEyesEyes.qml:303` — the fall request is
+  consumed even when `mascotStart` refuses; harmless now (reduced motion keeps the notch), worth
+  a one-line comment so a later change does not expect the stage to still see it.
 
 ## 5. Final Verdict
 
