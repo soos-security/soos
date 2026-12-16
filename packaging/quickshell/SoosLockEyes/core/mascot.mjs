@@ -12,8 +12,9 @@
 //   - the pointer: a press on the companion grabs it, a move drags it, a release throws or
 //     drops it (the mockup's grab, pointer and release); the hover position feeds its curiosity;
 //     the pointer games of a later PR (B3) stay off;
-//   - keep-out (section 14.7): the locker's rectangles are never drawn over (mascot_plan.mjs);
-//     on the floor the companion never picks a walk target across one, walks off one it stands
+//   - keep-out (section 14.7): with `clipKeepOut` (the core default) the locker's rectangles
+//     are never drawn over (mascot_plan.mjs); the lock screen turns it off (owner ruling of
+//     2026-12-16: the companion is always drawn whole, over everything); on the floor the companion never picks a walk target across one, walks off one it stands
 //     in, and goes home when no floor is free; the clock it climbs onto and the field it leans
 //     on come from the rectangles of kind "clock" and "field", its feet staying above the clock;
 //   - fail-safe: any exception faults the companion (the QML then removes the module for this
@@ -45,6 +46,10 @@ const CAPPED_MS = 66;
 const SLOW_MS = 50;
 const SLOW_FRAMES = 5;
 const MAX_EVENTS = 64;
+// LOCK SCREEN: the mockup's look up at a scan ends only when the scan does; a host that reports
+// `scanning` for minutes would pin it there. It ends after this long (the mockup's band scan
+// lasts about as long) and the library resumes; only a new scan starts another.
+export const LOOK_UP_MAX_MS = 2800;
 const MAX_HISTORY = 64;
 
 function finite(v) {
@@ -123,6 +128,13 @@ class LockWalker extends Walker {
   drawBody(ctx, now, o) {
     if (this.s.slowDraw === true) return super.drawBody(ctx, now, o);
     return fastDrawBody(this, ctx, now, o);
+  }
+  // LOCK SCREEN: a look up at a scan is bounded (LOOK_UP_MAX_MS); the mood stays "scan", so the
+  // triggers start no other one until a new transition into it.
+  brain(now, dt, g, eye) {
+    const b = this.beh;
+    if (b && b.type === "lookUp" && now - b.t0 >= LOOK_UP_MAX_MS) this.beh = null;
+    return super.brain(now, dt, g, eye);
   }
   // LOCK SCREEN: the pointer games are a later PR (B3).
   pointerPlay() {
@@ -216,6 +228,8 @@ export function createMascot(opts) {
   return {
     isMascot: true,
     reduced: o.reduced === true,
+    // Whether the plan hides what meets a keep-out rectangle (true unless false is given).
+    clipKeepOut: o.clipKeepOut !== false,
     density,
     bandW,
     bandH,
@@ -441,7 +455,10 @@ export function mascotTick(m, nowMs, input) {
     m.restSig = sig;
     m.restAt = now;
     w.render(now);
-    planFrame(m.plan, m.rec.frame, m.keepOut);
+    // The lock screen draws the companion whole, over everything (clipKeepOut false); the
+    // behavioural keep-out above is unchanged.
+    if (typeof inp.clipKeepOut === "boolean") m.clipKeepOut = inp.clipKeepOut;
+    planFrame(m.plan, m.rec.frame, m.clipKeepOut ? m.keepOut : []);
     m.frames = Math.min(m.frames + 1, 1000000000);
     m.fresh = false;
     return "frame";
@@ -497,6 +514,12 @@ export function mascotHitRect(m) {
   const y0 = Math.max(0, w.y - bR * 0.5 - bw * 0.75 - 4);
   const y1 = Math.min(m.surfaceH, w.y + bR * 0.5 + w.geo().thigh * 2 + 4);
   return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
+}
+
+/// Whether the companion moves enough to be stepped on every display frame (vsync, the QML's
+/// FrameAnimation): out, not capped, not in a resting behaviour (mascotInterval is FRAME_MS).
+export function mascotSmooth(m) {
+  return mascotInterval(m) === FRAME_MS;
 }
 
 /// The step interval while the companion is out: 33 ms (30 fps), 50 ms in a resting behaviour

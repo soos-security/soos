@@ -1040,7 +1040,8 @@ weights): a small brain (energy, annoyance, dizziness) picks each next move from
 skateboard, climbing onto the clock, leaning on the field), limbs on springs and inverse
 kinematics with the arm rule (hands beside the body in everyday poses, over it only for the
 gestures that need its front), legs always behind, at most two limbs on the floor when it lies;
-the shackle springs open on joy. It reacts to soos: scanning (it looks up and points), an unlock
+the shackle springs open on joy. It reacts to soos: scanning (it looks up and points, for at most
+2.8 s even when the host reports `scanning` for minutes; only a new scan starts another), an unlock
 (cheers, runs home), a wrong password or a missed face (facepalm or stomp), the intruder alarm
 (panics), each new minute (points at the clock); its eyes follow a pointer seen in the last
 1.2 s and it may walk over, wave or offer a high five. Drag it to carry it; shake it and it gets
@@ -1060,8 +1061,12 @@ itself. The pointer games (catch, pet, tickle, peekaboo…) and the giant wall a
   non-finite, zero or negative size is dropped, and when no entry is valid the central 50 % × 50 %
   of the screen is kept clear. A companion that lands in a rectangle (grown by one dot pitch) walks
   off it (it runs when the free floor is far), it never picks a walk across one, and when no free
-  floor is left it goes home. No dot and no part of its body plate is ever drawn on a rectangle,
-  so even a companion thrown across the field never hides it.
+  floor is left it goes home. The rectangles shape where it walks, not what is drawn: on the lock
+  screen the companion is always drawn whole, over everything (owner ruling of 2026-12-16; its
+  layer sits above every other item of the module). It takes no input, so a press next to it
+  still reaches the field. The core keeps the older cut as an option (`clipKeepOut: true`, the
+  default of `createMascot`, used by the Node suite), which the module turns off with its
+  `clipKeepOut: false` property.
 
 ```qml
 // Optional (Docs/LOCKSCREEN_WIDGET.md section 14.7): rectangles the companion keeps clear.
@@ -1104,7 +1109,11 @@ function soosKeepOutRects() {
   as a canvas fill does. The pools are capped (a dot past a pool's cap is dropped, never an
   error). The mockup's two per-dot rasterisers run as faster twins (`core/mascot_fast.mjs`) that
   the Node suite compares with the mockup's own, frame after frame.
-- **Pacing and watchdog.** 30 fps while it moves, 20 fps in a resting behaviour (standing,
+- **Pacing and watchdog.** While it moves (walking, a trick, flying, held) a `FrameAnimation`
+  steps it on every display frame (vsync, 60 Hz on the owner's host) with the real frame time,
+  clamped to 100 ms; the mockup's simulation takes any time step (sub-stepped by 50 ms at most),
+  so every display frame shows a new pose. Before, a 33 ms timer stepped it, so it moved at
+  30 fps at best. 20 fps on the frame timer in a resting behaviour (standing,
   sitting, looking around, sighing, meditating, sleeping, leaning) with nothing flying around.
   At rest (standing, a dozing or sulking sit, asleep on its side) the simulation still runs every
   step with the mockup's timings, but a step is drawn only when its eyes or behaviour change (a
@@ -1131,7 +1140,11 @@ function soosKeepOutRects() {
   JavaScript, not the rendering. The owner accepted the walking, airborne and free-run figures
   to keep the mockup's quality; resting is cut by drawing only visible changes (above): offscreen,
   the companion's JavaScript at rest went from 3.7 ms a step at 20 drawn frames a second to
-  1.7 ms a step at about 6 (the host figure is pending).
+  1.7 ms a step at about 6 (the host figure is pending). Stepping it at the display rate
+  (walkthrough 427) roughly doubles the frames while it moves; offscreen (software scene graph,
+  one core) walking went from 30 to about 52 drawn frames a second and from 63 % to 96 % of a
+  core, so the walking and free-run figures above will rise on the host (the owner prefers the
+  smoothness; the host figure is pending).
 - **If a locker ever dies while the session is locked**: switch to a text console, roll the system
   back to the previous generation (on NixOS `sudo nixos-rebuild switch --rollback`), restart the
   locker's user service, and unlock with the password. `loginctl unlock-session` only helps while

@@ -31,6 +31,10 @@ Item {
     property var keepOut: []
     // Set by the locker's author when it calls the three hooks below (giant mode, PR C).
     property bool lockerHooks: false
+    // Whether the companion's drawing is cut on the keep-out rectangles. Off on the lock screen
+    // (owner ruling of 2026-12-16): the companion is always drawn whole, over everything; its
+    // walks still keep clear of the rectangles (Docs/LOCKSCREEN_WIDGET.md section 14.7).
+    property bool clipKeepOut: false
     // Only the offscreen probe sets this (scripts/lock_eyes_mascot_qml_check.sh); lockers never do.
     property bool probe: false
 
@@ -104,6 +108,9 @@ Item {
     property var mascot: null
     property bool portOut: false
     property int mascotMs: 0
+    // True while the companion moves (walking, flying, held, an active behaviour): it is then
+    // stepped on every display frame by `motion` with the real frame time, not by the timer.
+    property bool mascotSmooth: false
     readonly property var dotTex: Core.dotTextures()
     // Per pool (Core.POOLS order): its container item and its Image items by slot.
     property var poolHolders: []
@@ -190,6 +197,7 @@ Item {
         root.mascot = null;
         root.portOut = false;
         root.mascotMs = 0;
+        root.mascotSmooth = false;
         root.lastFrame = null;
         root.lastStageFrame = null;
         root.plan = null;
@@ -208,6 +216,7 @@ Item {
         root.mascot = null;
         root.portOut = false;
         root.mascotMs = 0;
+        root.mascotSmooth = false;
         root.hidePools();
         root.lastFrame = null;
         root.lastStageFrame = null;
@@ -319,6 +328,7 @@ Item {
                         pointer: inp.pointer,
                         pointerInside: inp.pointerInside,
                         keepOut: root.keepOut,
+                        clipKeepOut: root.clipKeepOut,
                         wall: root.wall,
                         band: Core.bandState(root.ctrl)
                     });
@@ -338,6 +348,7 @@ Item {
                     }
                 }
                 root.mascotMs = Core.mascotInterval(root.mascot);
+                root.mascotSmooth = root.portOut && Core.mascotSmooth(root.mascot);
                 const mode = root.portOut ? "companion" : Core.stageMode(root.stage);
                 // The band's frame is built and planned only while the band is shown.
                 if (mode === "notch") {
@@ -555,8 +566,18 @@ Item {
         id: frameTimer
         interval: Math.max(33, root.tickMs)
         repeat: true
-        running: root.ctrl !== null && !root.faulted && root.tickMs > 0
+        running: root.ctrl !== null && !root.faulted && root.tickMs > 0 && !motion.running
         onTriggered: root.step(frameTimer.interval)
+    }
+
+    // The moving companion is stepped on every display frame (vsync) with the real time since
+    // the last one, clamped to 100 ms: the mockup's simulation takes any time step (sub-stepped
+    // by 50 ms at most), so it is drawn at the display rate. Resting, the band and the stage keep
+    // the frame timer and its pacing.
+    FrameAnimation {
+        id: motion
+        running: root.ctrl !== null && !root.faulted && root.portOut && root.mascotSmooth
+        onTriggered: root.step(Math.max(1, Math.min(100, motion.frameTime * 1000)))
     }
 
     Timer {
@@ -624,7 +645,9 @@ Item {
     Item {
         id: scene
         anchors.fill: parent
-        z: 1
+        // Above every other item of the module: the companion is drawn over everything (it
+        // takes no input, so presses still reach the MouseArea and the locker).
+        z: 100
         visible: root.portOut && !root.faulted
 
         Item {
