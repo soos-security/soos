@@ -67,7 +67,9 @@ Item {
     property real canvasY: 0
     // Where the Canvas item is shown: the origin of the last paint, applied once Qt has shown it.
     // With Canvas.Cooperative a new position is applied at once but the new image a frame later,
-    // so a Canvas moved with its paint showed a clipped, offset companion while it flew.
+    // so a Canvas moved with its paint showed a clipped, offset companion while it flew. The size
+    // cannot wait (the image must be resized before it is painted): on a resize (a mode switch,
+    // a morph) the resized Canvas shows at its old place for one frame, accepted.
     property real shownX: 0
     property real shownY: 0
     property real paintX: 0

@@ -164,15 +164,15 @@ function enterCompanion(stage) {
   followCanvas(stage);
 }
 
-/// Keeps the companion Canvas around the walker: the smallest rectangle (on a 32 px step) around
-/// its drawn box with a margin, clamped to the surface, moved only when the box leaves it. A
-/// change marks the canvas content as moved (the next plan repaints the whole rectangle).
 /// Device pixels per surface px, from the last paint plan's pixel (1 before the first plan).
 export function devicePerSurfacePx(stage) {
   const p = stage !== null && typeof stage === "object" && stage.paint !== null && typeof stage.paint === "object" ? stage.paint.px : 1;
   return typeof p === "number" && Number.isFinite(p) && p > 0 && p <= 1 ? 1 / p : 1;
 }
 
+/// Keeps the companion Canvas around the walker: the smallest square (on a 32 px step, see
+/// below) around its drawn box with a margin, clamped to the surface, moved only when the box
+/// leaves it. A change marks the canvas content as moved (the next plan repaints it whole).
 function followCanvas(stage) {
   const w = stage.walker;
   if (w === null) return;
@@ -187,18 +187,22 @@ function followCanvas(stage) {
   // 1, 1.25, 1.5 and 2), and the origin is snapped to the device grid.
   const d = devicePerSurfacePx(stage);
   let stepPx = CANVAS_STEP;
+  let stepWhole = false;
   for (let k = 1; k <= 5; k++) {
     // bound: 5 multiples
     const dev = CANVAS_STEP * k * d;
     if (Math.abs(dev - Math.round(dev)) < 1e-6) {
       stepPx = CANVAS_STEP * k;
+      stepWhole = true;
       break;
     }
   }
   const need = Math.ceil((Math.max(b.w, b.h) + 2 * CANVAS_MARGIN) / stepPx) * stepPx;
   // A Canvas placed before the scale was known (the first plan brings it) is placed again.
   const whole = (n) => Math.abs(n * d - Math.round(n * d)) < 1e-6;
-  const onGrid = whole(c.x) && whole(c.y) && whole(c.w) && whole(c.h);
+  // At a scale where no step is whole in device pixels (16/15, say) only the origin is checked,
+  // or the Canvas would count as off the grid and move on every step.
+  const onGrid = whole(c.x) && whole(c.y) && (!stepWhole || (whole(c.w) && whole(c.h)));
   let side = c.w;
   if (!onGrid || !(side >= need) || need < side * 0.75) side = need;
   const sw = side;
