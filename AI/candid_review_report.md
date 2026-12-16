@@ -1,137 +1,88 @@
 # Candid Review Report
 
 - **Date**: 2026-12-16
-- **Target Branch**: `feat/lock-eyes-mascot-port`
-- **Base (merge-base)**: `f20e2b0f`
-- **Reviewed-Diff-Fingerprint**: `df29277caa42ba62cf268300a39203b9fcd82de980cf0b660d1f46c58c36af1a`
-- **Audited Files**: `AI/architect_spec_lock_eyes_mascot.md`, `AI/walkthroughs/425_lock_eyes_mascot_port.md`,
-  `Docs/LOCKSCREEN_WIDGET.md`, `packaging/quickshell/SoosLockEyes/LockEyesEyes.qml`,
-  `packaging/quickshell/SoosLockEyes/core/index.mjs`, `core/mascot.mjs`, `core/mascot_canvas.mjs`,
-  `core/mascot_eyes.mjs`, `core/mascot_fast.mjs`, `core/mascot_plan.mjs`, `core/mascot_texture.mjs`,
-  `core/mascot_walker.mjs`, `scripts/lock_eyes_mascot_qml_check.sh`, `scripts/lock_eyes_paint_bench.sh`,
-  `scripts/uninstall.sh`, `tests/lock-eyes/mascot_port.test.mjs`
+- **Target Branch**: `fix/lock-eyes-mascot-feel`
+- **Base (merge-base)**: `4fc5fe85`
+- **Reviewed-Diff-Fingerprint**: `63914468adcb9e376b0531c5496fc3812c5907aa0a388ca675529aed5eddd895`
+- **Audited Files**: `AI/walkthroughs/427_lock_eyes_mascot_feel.md`, `Docs/LOCKSCREEN_WIDGET.md`,
+  `packaging/quickshell/SoosLockEyes/LockEyesEyes.qml`,
+  `packaging/quickshell/SoosLockEyes/core/index.mjs`,
+  `packaging/quickshell/SoosLockEyes/core/mascot.mjs`, `tests/lock-eyes/mascot_feel.test.mjs`
 
 ## 1. Executive Summary
 
-The branch ports the reference mockup's padlock companion (`Walker`, eye model) onto the lock
-screen, drawn by a GPU dot renderer (pooled QtQuick `Image` items, a `Shape` plate, `Text` "z"s)
-instead of the Canvas, and draws a resting companion only on visible changes. The diff is
-confined to the opt-in lock-eyes QML/JS module, its docs, two dev scripts and the uninstaller's
-core file list. No Rust, PAM, daemon, IPC or packaging security surface changes. Owner rulings
-(CPU budgets walking <= 27 %, airborne <= 34 %, free run <= 28 %, resting ~5 %; near-verbatim
-mockup port; B1a unused paths kept) are taken as given. No blocking finding.
+Three lock-screen companion changes (GitHub #840 owner feedback): the companion is drawn whole
+over the keep-out rectangles on the lock screen (`clipKeepOut: false`, scene layer at `z: 100`),
+the scan look-up is bounded to 2.8 s (`LOOK_UP_MAX_MS`), and a moving companion is stepped by a
+`FrameAnimation` at the display rate with a clamped frame time. Drawing over everything, the
+60 Hz motion cost and the 2.8 s bound are owner rulings and are not findings. No CRITICAL or
+MAJOR defect found; one SUGGESTION.
 
 ## 2. Test Changes
 
-Mechanical listing from `target/candid_diff.patch`:
-- Test files touched: `tests/lock-eyes/mascot_port.test.mjs` only, status **A** (added).
-  `git diff --name-status origin/main..HEAD -- tests/` lists that single added file.
-- Removed or changed assertions (`^-` with assert/test): none.
-- New escape hatches (`ignore`, `should_panic`, tolerance): none.
-- Inline test modules: none (no Rust).
-- `scripts/lock_eyes_mascot_qml_check.sh` (the offscreen probe) changes its ready condition from
-  the B1a stage walker to the ported companion (`portOut`, `stagePaints > 0`, more than 100 dots
-  shown, walker on the floor, no fault). This is a re-targeting to the new renderer, not a
-  weakening: the companion that runs is now the ported one, and the new condition is at least as
-  strict (it requires visible dots).
-
-New tests (13) cover the recording shim, planner slots, plate cut, PNG texture validity, fast
-rasteriser equivalence with the mockup's, brain library, home return, determinism (same seed
-same frames, other seed differs), fuzzing (no throw, no fault, walker on surface), keep-out (no
-dot, glyph or plate on a rectangle; floor under one left within 3 s), pool caps per density,
-limb rules and resting draw discipline. Each can fail against a plausible wrong implementation.
-
-Runs: `nix develop --command scripts/lock_eyes_tests.sh` -> 215 pass, 0 fail.
-`cargo test --locked -p soos-invariants lock_eyes` -> 25 passed, 0 failed.
+- `git diff origin/main..HEAD -- tests/` lists one file, status `A`:
+  `tests/lock-eyes/mascot_feel.test.mjs` (T-FEEL-OVER, T-FEEL-SCAN, T-FEEL-SMOOTH, T-FEEL-QML).
+- Removed or changed assertions (`^-` with `assert`/`test(`): none.
+- New escape hatches (`skip`, `todo`, `.only`): none.
+- The core default `clipKeepOut` stays `true` (`o.clipKeepOut !== false`), so the existing
+  T-PORT-KEEPOUT contract still exercises the clipping path unchanged.
+- The new file is picked up by the `tests/lock-eyes/*.test.mjs` glob of `scripts/lock_eyes_tests.sh`.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Fall hand-off: `LockEyesEyes.qml:303` takes the band's fall request before `stageTick`; when
-  `mascotStart` refuses (reduced motion, faulted, already out) the request is consumed and the
-  band stays on the notch. With reduced motion no fall is the expected outcome. PASS.
-- Return home: `mascotTick` returns "home" when the walker is removed; the QML clears `portOut`
-  and hides every pool; the watchdog (`reportMascotCost`: 5 slow frames cap at 15 fps, 5 more
-  send it home) goes through `mascotActive` false -> same path. PASS.
-- Pointer routing: while out, events go only to the companion (`mascotEvents`), the stage gets
-  none; the hit rect becomes the whole surface only while held (so a drag can follow), else the
-  clamped body box. `mascotAccepts` swallows exceptions to false. PASS.
-- Keep-out: dots (per-dot test when the group box meets a rectangle), glyph boxes and plate
-  pieces are cut against the validated rectangles (max 4, central fallback); walk targets are
-  clamped to the current free span, a walker standing in one walks/runs out, home when no floor
-  is free. Tested by T-PORT-KEEPOUT. PASS.
-- uninstall.sh: `LOCK_EYES_CORE_FILES` now lists exactly the 26 files present in `core/`
-  (seven new `mascot*.mjs` added). PASS.
+- FrameAnimation lifecycle: `motion.running` requires `ctrl !== null && !faulted && portOut &&
+  mascotSmooth`. `fault()` and the reset path both set `mascotSmooth = false`; `mascotSmooth` is
+  recomputed every step as `portOut && Core.mascotSmooth(mascot)`, which is false at rest
+  (CALM_MS), when capped (CAPPED_MS) and when in (interval 0). So it stops at rest, when capped,
+  when faulted and when the companion goes in. PASS.
+- Timer hand-off: `frameTimer.running` gains `&& !motion.running`, so exactly one driver steps at
+  a time; when motion stops the timer resumes; the `stepping`/`stepAgain` re-entrancy guard is
+  unchanged. Tried: both drivers firing together -> impossible by the binding. PASS.
+- dt: `Math.max(1, Math.min(100, frameTime * 1000))`, a first frame of 0 gives 1 ms, a stall gives
+  100 ms (the simulation sub-steps by 50 ms). PASS (see SUGGESTION on NaN).
+- Scan bound: `LockWalker.brain` clears a `lookUp` behaviour older than 2800 ms; the walker's
+  `triggers` only start `lookUp` on a mood transition (`mood !== this.lastMood`), and `lastMood`
+  stays "scan", so a held scan does not restart it; a new scan (mood leaves and re-enters "scan")
+  does. Tried: 10-minute held scan -> covered by T-FEEL-SCAN. PASS.
+- Keep-out: the behavioural keep-out (walk targets, walk-off, go home) is unchanged; only
+  `planFrame` receives `[]` when `clipKeepOut` is false. Matches the documented owner ruling. PASS.
 
 ### PAM Concurrency & Deadlines
-- Not touched: no change under `crates/`. PASS (N/A).
+- No Rust, no PAM, no daemon change. N/A.
 
-### Panic Safety & Fail-Closed (lock-screen safety)
-- Every core entry (`mascotStart`, `mascotTick`) runs under try/catch, faults the companion and
-  always resets the seeded RNG in `finally`; the QML `step()` calls them inside its existing
-  try/catch, and a faulted companion calls `root.fault()` which hides the module for the rest of
-  the lock. Pool creation (`scene` `Component.onCompleted`) is wrapped and faults on error.
-- No focus, `Keys`, `forceActiveFocus`, audio, network, `Process` or file write in the added
-  QML/JS (grep of the patch). The `MouseArea` keeps `preventStealing: false` and only accepts
-  presses on the companion. PASS.
-- Bounded loops: sub-steps <= 3 x 50 ms with the step clamped to 100 ms; events <= 64; pointer
-  history <= 64; walk target retries <= 20; pool slots <= each pool's cap; recorder caps
-  (16,000 dots, 512 groups, 8 polygons, 16 texts, 256 polygon points); slot hash tables sized
-  from caps. See the angle-wrap SUGGESTION for loops inherited from the mockup. PASS.
-- Non-finite walker state throws -> fault. Determinism: `Math.random`/`performance.now` replaced
-  by the seeded stream and the injected step time (T-PORT-DETERMINISM, LEY15 static checks). PASS.
+### Panic Safety & Fail-Closed
+- `step()` still wraps the whole tick in `try { ... } catch (e) { root.fault(); break; }`; the
+  FrameAnimation handler only calls `step()`. A fault hides `scene` (`visible: ... && !faulted`)
+  and stops both drivers. The locker's authentication path is not touched. PASS.
 
 ### Test Integrity & Anti-Weakening
-- Only an added test file under `tests/`; no existing test edited. PASS.
+- Only an added test file; no existing assertion removed or loosened. The new tests would fail
+  against plausible wrong implementations (clip still on, unbounded look-up, timer-only stepping,
+  QML not wired). `nix develop --command scripts/lock_eyes_tests.sh`: 219 pass, 0 fail.
+  `cargo test --locked -p soos-invariants lock_eyes`: 25 pass. PASS.
 
 ### Memory, Bounds & Secrets
-- Item pools: `Image` items created lazily, never beyond `Core.POOLS[p].cap`, reused across frames
-  and only hidden on home/rebuild (no churn). Dot texture is a generated in-memory PNG data URL
-  per colour, built once. No secrets, frames or credentials involved; the companion reads only
-  the band's mood and wrong-password streak count (no password content). PASS.
+- Input safety: the `z: 100` `scene` subtree holds only `Item`, `Shape` and `Image` children;
+  no MouseArea, handler, `focus` or `Keys` is added, so it takes no input and presses fall through
+  to the module's MouseArea (`z: 2`, left button, stage rectangle only) and to the locker. The
+  `z` only orders siblings inside the module item; the locker's own password field is outside it.
+  Tried: a press on the companion over the password field -> not consumed by the scene. PASS.
+- No new allocation path, no logging, no frames or credentials. PASS.
 
 ### Supply Chain & Automation
-- `scripts/lock_eyes_paint_bench.sh`: the new Hyprland block runs only for `--window` (not
-  offscreen) and dispatches `setfloating`, `pin`, `resizewindowpixel`, `movewindowpixel` only on
-  the address of the client titled "soos mascot paint bench" (its own window), never the focused
-  one. See the MINOR finding. No dependency, CI or hook change. PASS.
+- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. N/A.
 
 ### English-Only Policy
-- No non-ASCII French text in the patch; comments, docs and walkthrough are English. PASS.
+- Code, comments, docs, walkthrough and commit message are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `scripts/lock_eyes_paint_bench.sh:381` and `:391` — under `set -euo pipefail`, a
-  failing `hyprctl` or the Python one-liner (e.g. no monitor reported as focused -> `IndexError`)
-  aborts the script while the backgrounded `timeout quickshell` keeps the bench window open for
-  up to `6 * mode_s + 30` s. Suggest `|| true` on both substitutions (and skip the move when
-  `at` is empty). Dev-only script; non-blocking.
-- **[SUGGESTION]** `scripts/lock_eyes_paint_bench.sh:381` — the window is found by title only;
-  a second concurrent bench (or any window with the same title) could be the one moved. Matching
-  also on the quickshell PID (`c['pid']`) would make "only its own window" strict.
-- **[SUGGESTION]** `packaging/quickshell/SoosLockEyes/core/mascot_walker.mjs:1556` — the
-  mockup's angle-wrap `while` loops are bounded only by `|rot - D.rot| / 2*pi`; the display
-  spring snaps `D.rot` in airborne states so the gap stays small, and non-finite values exit at
-  once, but a huge finite `rot` (beyond ~1e16) would not change under `-= 2*pi`. Unreachable with
-  the clamped steps today; an iteration cap (or an `atan2`-based wrap) would make the bound
-  explicit if this code is ever touched.
-- **[SUGGESTION]** `packaging/quickshell/SoosLockEyes/LockEyesEyes.qml:303` — the fall request is
-  consumed even when `mascotStart` refuses; harmless now (reduced motion keeps the notch), worth
-  a one-line comment so a later change does not expect the stage to still see it.
-
-## 4b. Delta Re-Review (8d2089d3..d52c4e69)
-
-- `core/mascot_walker.mjs:1556`: `if (!(Math.abs(tr - D.rot) < 1e6)) tr = D.rot;` before the
-  wrap loops. NaN, infinite or huge gaps fall back to `D.rot`; a NaN `D.rot` makes both loop
-  conditions false at once; otherwise each loop runs at most about 1e6 / (2*pi) times, in
-  practice once or twice. Mockup behaviour is unchanged for every reachable angle. The angle-wrap
-  SUGGESTION above is RESOLVED.
-- `scripts/lock_eyes_paint_bench.sh:381-395`: `|| addr=""` and `|| at=""` on the substitutions,
-  `|| true` on every `hyprctl dispatch`, and the move is skipped when `at` is empty. A failing
-  hyprctl or python no longer aborts the script with the window left open. The MINOR above is
-  RESOLVED. The dispatches still target only the bench window's address. `bash -n` passes.
-- `scripts/lock_eyes_tests.sh` after the delta: 215 pass, 0 fail. No test file touched.
-- The title-only window match and the fall-request comment remain open SUGGESTIONS (non-blocking).
+- **[SUGGESTION]** `packaging/quickshell/SoosLockEyes/LockEyesEyes.qml` (FrameAnimation
+  `onTriggered`) — `Math.max(1, Math.min(100, x))` propagates NaN if `frameTime` were ever
+  non-finite, adding NaN to `root.elapsedMs`. Qt reports a finite `frameTime`, and `mascotTick`
+  ignores a non-finite time, so this is defensive only; a `Number.isFinite` guard (fallback
+  16.7 ms) would make the bound unconditional.
 
 ## 5. Final Verdict
 
