@@ -30,14 +30,16 @@
 # scene opens as a normal 1600 x 1000 quickshell FloatingWindow on the current Wayland session:
 # WAYLAND_DISPLAY and XDG_RUNTIME_DIR are kept (the compositor's socket), HOME and the XDG config,
 # data, cache and state directories stay private. A fake feed, no sound, no session lock: closing
-# the window ends it, and it closes itself at the end. It forces each mode through the core's
-# state for SOOS_BENCH_MODE_S seconds (default 60): eyes off (the baseline), band only, companion
-# resting (stand held), companion active (walking from edge to edge) and companion airborne (a
-# throw loop), and prints the quickshell CPU of each mode (the first 6 s of a mode, the fall
-# included, are skipped),
-# with the airborne seconds of the throw loop also counted on their own. It runs no test seam
-# other than the probe's `debugFall()` and synthesized pointer events, plus direct writes to the
-# walker's behaviour; it installs nothing.
+# the window ends it, and it closes itself at the end. On Hyprland it floats, pins and places the
+# bench window over the focused monitor (frames are not delivered to a tiled test window). It
+# forces each mode of the ported companion (walkthrough 425) for SOOS_BENCH_MODE_S seconds
+# (default 60), with a field keep-out rectangle: eyes off (the baseline), band only, companion
+# resting (standing, left of the field), companion walking (back and forth on the free floor),
+# companion airborne (a throw loop) and a free run (its own brain), and prints the quickshell CPU
+# of each mode (the first 6 s of a mode, the fall included, are skipped), with the airborne
+# seconds of the throw loop also counted on their own. It runs no test seam other than the
+# probe's `debugFall()` and synthesized pointer events, plus direct calls on the walker (its
+# behaviour, its landing skipped); it installs nothing.
 #
 # Isolation as the offscreen probe of PR A (auditor constraint 36): the offscreen platform,
 # every display variable removed, HOME and every XDG directory inside a `mktemp -d` removed by
@@ -143,7 +145,8 @@ FloatingWindow {
             if (!it)
                 return;
             const t = Date.now() - win.started;
-            const w = it.stage !== null ? it.stage.walker : null;
+            // The companion is the ported mockup (Core.createMascot) since walkthrough 425.
+            const w = it.mascot !== null && it.mascot.sim ? it.mascot.sim.walker : null;
             const state = w === null ? "-" : w.state;
             const beh = w === null || w.beh === null ? "-" : w.beh.type;
             console.log("bench-state " + Date.now() + " " + it.stageMode + " " + state + " " + beh + " " + it.stagePaints + " " + it.faulted);
@@ -218,7 +221,7 @@ window_bench() {
     echo "error: SOOS_BENCH_MODE_S must be 5 to 600 seconds." >&2
     exit 1
   fi
-  local cap=$((5 * mode_s + 30))
+  local cap=$((6 * mode_s + 30))
   local dir="$TMP/window"
   mkdir -p "$dir"
   cat >"$dir/shell.qml" <<QML
@@ -233,7 +236,7 @@ FloatingWindow {
     color: "black"
     title: "soos mascot paint bench"
 
-    readonly property var modes: ["off", "band", "resting", "active", "airborne"]
+    readonly property var modes: ["off", "band", "resting", "walking", "airborne", "free"]
     readonly property int modeMs: $mode_s * 1000
     property real started: Date.now()
     property int index: -1
@@ -268,11 +271,11 @@ FloatingWindow {
         when: probe.item !== null
     }
 
-    // A tiny corner rectangle, so the default central keep-out never moves the walker.
+    // A field-sized rectangle low in the middle, as a locker passes its password field.
     Binding {
         target: probe.item
         property: "keepOut"
-        value: [{ x: 0, y: 0, w: 4, h: 4, kind: "" }]
+        value: [{ x: 600, y: 780, w: 400, h: 44, kind: "field" }]
         when: probe.item !== null
     }
 
@@ -282,10 +285,17 @@ FloatingWindow {
             it.step(0);
     }
 
-    // Holds behaviour \`type\` on a walker standing on the floor.
-    function hold(w, type, target) {
-        const now = probe.item.stage.simT;
-        w.beh = { type: type, t0: now, dur: 1e12, target: target, fast: false, stomps: 0, doze: false, nextLook: now, gx: 0, gy: 0 };
+    // The landing sequence is skipped: the companion stands at once, limbs out, on the floor
+    // left of the field (its keep-out rectangle blocks the floor under it).
+    function standUp(w, now) {
+        w.grow = 1;
+        w.armGrow = 1;
+        w.armSides = null;
+        w.x = 300;
+        w.y = w.geo().standY;
+        w.rot = 0;
+        w.to("ground", now);
+        w.begin("stand", now, { dur: 1e12 });
     }
 
     Timer {
@@ -306,38 +316,29 @@ FloatingWindow {
                 fakeFeed.eyes = win.modes[win.index] === "off" ? 0 : 124;
                 console.log("bench-mode " + now + " " + win.modes[win.index]);
             }
-            if (!it || it.faulted || it.stage === null)
+            if (!it || it.faulted || it.mascot === null)
                 return;
             const mode = win.modes[win.index];
-            const st = it.stage;
-            const w = st.walker;
-            console.log("bench-state " + now + " " + mode + " " + it.stageMode + " " + (w === null ? "-" : w.state) + " " + it.stagePaints);
+            const w = it.mascot.sim ? it.mascot.sim.walker : null;
+            const sim = it.mascot.simT;
+            console.log("bench-state " + now + " " + mode + " " + it.stageMode + " " + (w === null ? "-" : w.state) + " " + it.stagePaints + " " + (w !== null && w.beh ? w.beh.type : "-") + " " + it.mascotCost + " " + it.applyCost);
             if (mode === "band" || mode === "off")
                 return;
-            if (it.stageMode === "notch") {
+            if (!it.portOut) {
                 if (it.paints > 0 && now - win.modeStart > 300 && (now % 3000) < 100)
                     it.debugFall();
                 return;
             }
-            if (w === null)
+            if (w === null || mode === "free")
                 return;
-            // The landing pause is skipped: the walker stands at once.
-            if ((mode === "resting" || mode === "active") && (w.state === "impact" || w.state === "stunned")) {
-                w.state = "ground";
-                w.t0 = st.simT;
-                win.hold(w, "stand", NaN);
-            }
+            if (w.state === "impact" || w.state === "stunned" || w.state === "grow")
+                win.standUp(w, sim);
             if (mode === "resting" && w.state === "ground" && (w.beh === null || w.beh.type !== "stand"))
-                win.hold(w, "stand", NaN);
-            if (mode === "active" && w.state === "ground" && (w.beh === null || w.beh.type !== "walk"))
-                win.hold(w, "walk", w.x < win.width / 2 ? win.width * 0.85 : win.width * 0.15);
+                w.begin("stand", sim, { dur: 1e12 });
+            if (mode === "walking" && w.state === "ground" && (w.beh === null || w.beh.type !== "walk"))
+                w.begin("walk", sim, { target: w.x < 330 ? 520 : 140 });
             if (mode === "airborne") {
-                // Skip the landing pause, then throw it up again from where it stands.
-                if (w.state === "impact" || w.state === "stunned") {
-                    w.state = "ground";
-                    w.t0 = st.simT;
-                    win.hold(w, "stand", NaN);
-                }
+                // Throw it up again from where it stands.
                 if (w.state === "ground" && win.throwStep === 0) {
                     win.throwStep = 1;
                     win.send("press", w.x, w.y);
@@ -368,10 +369,29 @@ QML
       echo "error: --window needs a Wayland session (WAYLAND_DISPLAY is empty)." >&2
       exit 1
     fi
-    echo "Opening a ${mode_s} s x 5 benchmark window (about $((5 * mode_s + 5)) s); close it to stop." >&2
+    echo "Opening a ${mode_s} s x 6 benchmark window (about $((6 * mode_s + 5)) s); close it to stop." >&2
     env "${envs[@]}" timeout "$cap" quickshell -p "$dir/shell.qml" >"$log" 2>&1 &
   fi
   local pid=$!
+  if [[ "${SOOS_BENCH_OFFSCREEN:-0}" != "1" ]] && command -v hyprctl >/dev/null 2>&1; then
+    # Hyprland delivers frames to a tiled test window only once it is floating, pinned and
+    # placed on the monitor: float, pin and centre the bench window (it alone).
+    local addr="" i
+    for i in $(seq 1 40); do
+      addr="$(hyprctl clients -j | python3 -c "import json,sys;[print(c['address']) for c in json.load(sys.stdin) if c['title']=='soos mascot paint bench']" | head -n 1)"
+      [[ -n "$addr" ]] && break
+      sleep 0.25
+    done
+    if [[ -n "$addr" ]]; then
+      hyprctl dispatch setfloating "address:$addr" >/dev/null
+      hyprctl dispatch pin "address:$addr" >/dev/null
+      hyprctl dispatch resizewindowpixel exact 1600 1000,"address:$addr" >/dev/null
+      # Centred on the focused monitor (its origin on a 1600 x 1000 logical monitor).
+      local at
+      at="$(hyprctl monitors -j | python3 -c "import json,sys;m=[m for m in json.load(sys.stdin) if m['focused']][0];print(int(m['x']+max(0,(m['width']/m['scale']-1600)/2)),int(m['y']+max(0,(m['height']/m['scale']-1000)/2)))")"
+      hyprctl dispatch movewindowpixel exact "$at","address:$addr" >/dev/null
+    fi
+  fi
   sleep 0.5
   local qs
   qs="$(pgrep -P "$pid" | head -n 1 || true)"
@@ -400,8 +420,8 @@ QML
         ms[m] += dt; tk[m] += dk;
         if (m == "airborne" && c == "airborne") { ams += dt; atk += dk }
       }
-      split("off band resting active airborne", order, " ");
-      for (i = 1; i <= 5; i++) { m = order[i]; if (ms[m] > 0) printf "window %-9s cpu %5.1f %% of one core over %5.1f s\n", m, tk[m] * 100000 / clk / ms[m], ms[m] / 1000 }
+      split("off band resting walking airborne free", order, " ");
+      for (i = 1; i <= 6; i++) { m = order[i]; if (ms[m] > 0) printf "window %-9s cpu %5.1f %% of one core over %5.1f s\n", m, tk[m] * 100000 / clk / ms[m], ms[m] / 1000 }
       if (ams > 0) printf "window %-9s cpu %5.1f %% of one core over %5.1f s (airborne samples of the throw loop only)\n", "in-flight", atk * 100000 / clk / ams, ams / 1000;
     }' "$dir/states.txt" "$samples"
 }
