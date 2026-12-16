@@ -386,7 +386,8 @@ export class GiantSim extends MascotSim {
     return {
       dim: o.dim, q4, rad, radT, pitch, r: pitch * 0.32,
       // The LED wall is pinned to the screen once the outline fills it: only the eyes move across it.
-      gx0: lerp(shx + pitch / 2, pitch / 2, m), gy0: lerp(shy + pitch / 2, pitch / 2, m),
+      // LOCK SCREEN: exactly pitch / 2 once the morph is done (no rounding drift of the lerp).
+      gx0: m >= 1 ? pitch / 2 : lerp(shx + pitch / 2, pitch / 2, m), gy0: m >= 1 ? pitch / 2 : lerp(shy + pitch / 2, pitch / 2, m),
       classify, boxes, waves: GG.waves, waveR: Math.max(sW, sH) * 1.1, now,
       breath: o.breath || 0, alarm: this.mood === "alarm", hand: o.hand, ripples: GG.ripples || [], handSide: GG.handSide,
     };
