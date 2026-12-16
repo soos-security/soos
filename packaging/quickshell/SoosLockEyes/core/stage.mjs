@@ -35,8 +35,9 @@ const MAX_STAGE_STEP_MS = 100;
 const MAX_PHYSICS_DT = 0.05;
 // The companion Canvas (owner ruling of 2026-12-15 on Q6): a square around the walker's drawn
 // box plus this margin on each side, its side on a 32 px step; it moves only when the box leaves
-// it (4 px inside) and shrinks only below 3/4 of its side.
-const CANVAS_MARGIN = 48;
+// it (4 px inside) and shrinks only below 3/4 of its side. Revision 6: the margin went from 48 to
+// 24 px (host walking gate); a rectangle was tried and resized on every throw and spin.
+const CANVAS_MARGIN = 24;
 const CANVAS_STEP = 32;
 
 function positive(v, fallback) {
@@ -163,23 +164,52 @@ function enterCompanion(stage) {
   followCanvas(stage);
 }
 
-/// Keeps the companion Canvas around the walker: the smallest square (on a 32 px step) around
+/// Keeps the companion Canvas around the walker: the smallest rectangle (on a 32 px step) around
 /// its drawn box with a margin, clamped to the surface, moved only when the box leaves it. A
 /// change marks the canvas content as moved (the next plan repaints the whole rectangle).
+/// Device pixels per surface px, from the last paint plan's pixel (1 before the first plan).
+export function devicePerSurfacePx(stage) {
+  const p = stage !== null && typeof stage === "object" && stage.paint !== null && typeof stage.paint === "object" ? stage.paint.px : 1;
+  return typeof p === "number" && Number.isFinite(p) && p > 0 && p <= 1 ? 1 / p : 1;
+}
+
 function followCanvas(stage) {
   const w = stage.walker;
   if (w === null) return;
   const b = walkerVisual(stage, w, stage.visual).bbox;
   const c = stage.canvas;
-  const need = Math.ceil((Math.max(b.w, b.h) + 2 * CANVAS_MARGIN) / CANVAS_STEP) * CANVAS_STEP;
+  // One square for every state: a spinning walker (quarter turns swap its width and height)
+  // never resizes it, and a resize reallocates the Canvas image (host airborne gate, section
+  // 9.4); the tight margin keeps the area each paint uploads small (host walking gate).
+  // On a fractional screen scale (1.6) the Canvas must sit and end on whole device pixels, or
+  // every clear and blit lands mid-pixel and leaves antialiased slivers of old frames: the side
+  // step is the smallest multiple of 32 px that is whole in device pixels (160 at 1.6, 32 at
+  // 1, 1.25, 1.5 and 2), and the origin is snapped to the device grid.
+  const d = devicePerSurfacePx(stage);
+  let stepPx = CANVAS_STEP;
+  for (let k = 1; k <= 5; k++) {
+    // bound: 5 multiples
+    const dev = CANVAS_STEP * k * d;
+    if (Math.abs(dev - Math.round(dev)) < 1e-6) {
+      stepPx = CANVAS_STEP * k;
+      break;
+    }
+  }
+  const need = Math.ceil((Math.max(b.w, b.h) + 2 * CANVAS_MARGIN) / stepPx) * stepPx;
+  // A Canvas placed before the scale was known (the first plan brings it) is placed again.
+  const whole = (n) => Math.abs(n * d - Math.round(n * d)) < 1e-6;
+  const onGrid = whole(c.x) && whole(c.y) && whole(c.w) && whole(c.h);
   let side = c.w;
-  if (!(side >= need) || need < side * 0.75) side = need;
-  const cw = Math.min(stage.surfaceW, side);
-  const ch = Math.min(stage.surfaceH, side);
+  if (!onGrid || !(side >= need) || need < side * 0.75) side = need;
+  const sw = side;
+  const sh = side;
+  const cw = Math.min(stage.surfaceW, sw);
+  const ch = Math.min(stage.surfaceH, sh);
   const inside = b.x >= c.x + 4 && b.y >= c.y + 4 && b.x + b.w <= c.x + c.w - 4 && b.y + b.h <= c.y + c.h - 4;
-  if (cw === c.w && ch === c.h && inside) return;
-  const x = Math.round(Math.min(Math.max(0, b.x + b.w / 2 - cw / 2), stage.surfaceW - cw));
-  const y = Math.round(Math.min(Math.max(0, b.y + b.h / 2 - ch / 2), stage.surfaceH - ch));
+  if (onGrid && cw === c.w && ch === c.h && inside) return;
+  const snap = (val, max) => Math.max(0, Math.min(Math.round(val * d), Math.floor(max * d + 1e-9)) / d);
+  const x = snap(Math.min(Math.max(0, b.x + b.w / 2 - cw / 2), stage.surfaceW - cw), stage.surfaceW - cw);
+  const y = snap(Math.min(Math.max(0, b.y + b.h / 2 - ch / 2), stage.surfaceH - ch), stage.surfaceH - ch);
   if (x === c.x && y === c.y && cw === c.w && ch === c.h) return;
   c.x = x;
   c.y = y;

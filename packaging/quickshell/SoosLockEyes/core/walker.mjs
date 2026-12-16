@@ -650,8 +650,11 @@ export function walkerVisual(stage, w, v) {
   const sp = stage.bandStep * w.scale;
   const settled = (w.pk === 0 || w.pk === 1) && (w.shk === 0 || w.shk === 1) && (w.scale === 1 || w.scale === COMPANION_SCALE);
   v.dotted = settled && w.state !== "fly";
-  v.ox = Math.round(w.x);
-  v.oy = Math.round(w.y);
+  // The pose sits on the device-pixel grid (whole px at scale 1, 1/1.6 px at 1.6), so a blit
+  // and the Canvas origin share one grid and no edge lands mid-pixel.
+  const px = stage.paint !== null && typeof stage.paint === "object" && typeof stage.paint.px === "number" && stage.paint.px > 0 && stage.paint.px <= 1 ? stage.paint.px : 1;
+  v.ox = Math.round(w.x / px) * px;
+  v.oy = Math.round(w.y / px) * px;
   v.rq = w.rq;
   v.sp = sp;
   v.dr = 0.4 * sp;

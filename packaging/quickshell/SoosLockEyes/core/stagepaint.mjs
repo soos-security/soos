@@ -33,11 +33,11 @@ export const COALESCE_MS = 500;
 export const CALM_PAINT_MS = 100;
 /// A morphing silhouette repaints at most every MORPH_PAINT_MS (R6, 15 fps), and a walker on
 /// the floor outside the calm states (walking, landing, reactions) at most every
-/// ACTIVE_PAINT_MS (12.5 fps, for the 5 % walking gate on the host): every paint uploads the
-/// whole Canvas image (section 9.5 measurement), so only the airborne transients and a drag
-/// paint at the 30 fps step rate.
+/// ACTIVE_PAINT_MS: owner ruling of 2026-12-16, a smooth walk over the 5 % budget: the floor
+/// states paint at the 30 fps step rate like the airborne ones (the gate only absorbs timer
+/// jitter); the calm states stay coalesced.
 export const MORPH_PAINT_MS = 66;
-export const ACTIVE_PAINT_MS = 80;
+export const ACTIVE_PAINT_MS = 30;
 
 // The Canvas origin in surface px (spec section 2.3: the QML translates by -rect.x, -rect.y).
 // Set at the start of each paint call; 0 when the caller passes none (the Node tests paint a
@@ -59,9 +59,20 @@ function setPose(ctx, v) {
   ctx.setTransform(QC[v.rq], QS[v.rq], -QS[v.rq], QC[v.rq], v.ox - OX, v.oy - OY);
 }
 
-/// getImageData ignores the transform: Canvas pixels.
-function capture(ctx, c) {
-  return ctx.getImageData(c.x0 - OX, c.y0 - OY, c.w, c.h);
+/// getImageData ignores the transform and reads the Canvas image in device pixels (Qt scales
+/// the image by the screen's device pixel ratio: at 1.6 a logical box read as is returns only
+/// its top-left 1/1.6, and every blit of that sprite showed a cut padlock). `px` is one device
+/// pixel in surface px; the read covers the box grown to whole device pixels, and the returned
+/// `cap` is that grown box in surface px, which blit draws the data into.
+function capture(ctx, c, px) {
+  const d = 1 / validPixel(px);
+  const x0 = Math.floor((c.x0 - OX) * d + 1e-6);
+  const y0 = Math.floor((c.y0 - OY) * d + 1e-6);
+  const x1 = Math.ceil((c.x0 - OX + c.w) * d - 1e-6);
+  const y1 = Math.ceil((c.y0 - OY + c.h) * d - 1e-6);
+  const w = Math.max(1, x1 - x0);
+  const h = Math.max(1, y1 - y0);
+  return { img: ctx.getImageData(x0, y0, w, h), cap: { x0: OX + x0 / d, y0: OY + y0 / d, w: w / d, h: h / d, d } };
 }
 
 function bodyPath(ctx, S) {
@@ -242,12 +253,21 @@ function touchesKeepOut(b, keepOut) {
   return false;
 }
 
-/// The whole-pixel capture box of a walker (its drawn box, clamped to the surface).
+/// The drawn box of a walker grown by the halo of its lit dots (1.9 dot radii around a dot
+/// centre) plus one pixel of antialiasing: a clear or capture that stopped at the exact box left
+/// faint lines of old halos and edges on the host.
+function edgeBox(v) {
+  const e = 1 + (typeof v.dr === "number" && Number.isFinite(v.dr) && v.dr > 0 ? 1.9 * v.dr : 0);
+  return { x: v.bbox.x - e, y: v.bbox.y - e, w: v.bbox.w + 2 * e, h: v.bbox.h + 2 * e };
+}
+
+/// The whole-pixel capture box of a walker (its drawn box and edge, clamped to the surface).
 function captureBox(v, W, H) {
-  const x0 = Math.max(0, Math.floor(v.bbox.x));
-  const y0 = Math.max(0, Math.floor(v.bbox.y));
-  const x1 = Math.min(Math.floor(W), Math.ceil(v.bbox.x + v.bbox.w));
-  const y1 = Math.min(Math.floor(H), Math.ceil(v.bbox.y + v.bbox.h));
+  const b = edgeBox(v);
+  const x0 = Math.max(0, Math.floor(b.x));
+  const y0 = Math.max(0, Math.floor(b.y));
+  const x1 = Math.min(Math.floor(W), Math.ceil(b.x + b.w));
+  const y1 = Math.min(Math.floor(H), Math.ceil(b.y + b.h));
   return { x0, y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
 }
 
@@ -345,7 +365,7 @@ export function planStage(stage, fr, nowMs, pixel) {
   if (st.moved && cr !== null && typeof cr === "object" && v !== null && typeof v === "object") {
     const nb = alignBox({ x: cr.x, y: cr.y, w: cr.w, h: cr.h }, px, fr.W, fr.H);
     const boxes = st.box !== null && !meets(st.box, nb) ? [st.box, nb] : [st.box === null ? nb : { x0: Math.min(st.box.x0, nb.x0), y0: Math.min(st.box.y0, nb.y0), x1: Math.max(st.box.x1, nb.x1), y1: Math.max(st.box.y1, nb.y1) }];
-    return { full: false, boxes, kind: "walker", st };
+    return { full: false, boxes, kind: "walker", st, moved: true };
   }
   if (v === null || typeof v !== "object") {
     if (st.box === null) return null;
@@ -376,7 +396,7 @@ export function planStage(stage, fr, nowMs, pixel) {
     const boxes = eyeBoxes(st, v, px);
     if (boxes !== null) return { full: false, boxes, kind: "eyes", st };
   }
-  const nb = alignBox(v.bbox, px, fr.W, fr.H);
+  const nb = alignBox(edgeBox(v), px, fr.W, fr.H);
   let boxes;
   if (st.box === null) boxes = [nb];
   else if (meets(st.box, nb)) {
@@ -397,8 +417,10 @@ function findSprite(st, key) {
   return null;
 }
 
-function putSprite(st, key, img, cap, ox, oy, rq) {
-  if (img === null || typeof img !== "object") return null;
+function putSprite(st, key, got, ox, oy, rq) {
+  if (got === null || typeof got !== "object" || got.img === null || typeof got.img !== "object") return null;
+  const img = got.img;
+  const cap = got.cap;
   st.uses = Math.min(st.uses + 1, Number.MAX_SAFE_INTEGER);
   const entry = { key, img, cap, ox, oy, rq, used: st.uses };
   if (st.sprites.length < MAX_SPRITES) st.sprites.push(entry);
@@ -416,8 +438,14 @@ function blit(ctx, e, v) {
   const d = (((v.rq - e.rq) % 4) + 4) % 4;
   const c = QC[d];
   const s = QS[d];
-  ctx.setTransform(c, s, -s, c, v.ox - (c * e.ox - s * e.oy) - OX, v.oy - (s * e.ox + c * e.oy) - OY);
-  ctx.drawImage(e.img, e.cap.x0, e.cap.y0, e.cap.w, e.cap.h);
+  const tx = v.ox - (c * e.ox - s * e.oy) - OX;
+  const ty = v.oy - (s * e.ox + c * e.oy) - OY;
+  // The data is in device pixels: scale the pose by 1 / ratio and draw it at its natural size,
+  // so each sprite pixel lands on one device pixel (a logical destination box made Qt shrink the
+  // data and blow it up again, which blurred every dot into a ring).
+  const k = 1 / (typeof e.cap.d === "number" && e.cap.d > 0 ? e.cap.d : 1);
+  ctx.setTransform(c * k, s * k, -s * k, c * k, tx + c * e.cap.x0 - s * e.cap.y0, ty + s * e.cap.x0 + c * e.cap.y0);
+  ctx.drawImage(e.img, 0, 0, e.img.width, e.img.height);
   setBase(ctx);
 }
 
@@ -467,16 +495,18 @@ export function paintStagePartial(ctx, fr, plan, ox, oy) {
     if (st !== null && v.dotted && findSprite(st, v.spriteKey) === null) {
       const cap = captureBox(v, fr.W, fr.H);
       const b = { x0: cap.x0, y0: cap.y0, x1: cap.x0 + cap.w, y1: cap.y0 + cap.h };
-      if (!touchesKeepOut(b, fr.keepOut)) putSprite(st, v.spriteKey, capture(ctx, cap), cap, v.ox, v.oy, v.rq);
+      if (!touchesKeepOut(b, fr.keepOut)) putSprite(st, v.spriteKey, capture(ctx, cap, st.px), v.ox, v.oy, v.rq);
     }
   } else {
     let entry = null;
     if (st !== null && v !== null && typeof v === "object" && v.dotted) {
       entry = findSprite(st, v.spriteKey);
       // The canvas still shows this very sprite at the last pose: capture it before clearing.
-      if (entry === null && st.dotted && st.clean && st.cap !== null && st.spriteKey === v.spriteKey) {
+      // Never after the Canvas moved: its old pixels moved with it, so that box now holds a
+      // shifted mix (the owner saw four eyes and a cut shackle cached as a sprite).
+      if (entry === null && plan.moved !== true && st.dotted && st.clean && st.cap !== null && st.spriteKey === v.spriteKey) {
         const c = st.cap;
-        entry = putSprite(st, v.spriteKey, capture(ctx, c), c, st.ox, st.oy, st.rq);
+        entry = putSprite(st, v.spriteKey, capture(ctx, c, st.px), st.ox, st.oy, st.rq);
       }
     }
     for (let k = 0; k < boxes.length; k++) {
@@ -490,7 +520,7 @@ export function paintStagePartial(ctx, fr, plan, ox, oy) {
         drawWalker(ctx, v, alarm);
         if (st !== null && v.dotted) {
           const cap = captureBox(v, fr.W, fr.H);
-          putSprite(st, v.spriteKey, capture(ctx, cap), cap, v.ox, v.oy, v.rq);
+          putSprite(st, v.spriteKey, capture(ctx, cap, st.px), v.ox, v.oy, v.rq);
         }
       }
     }
@@ -536,7 +566,7 @@ export function stageDone(stage, fr, nowMs) {
   st.eyeKey = v.eyeKey;
   st.spriteKey = v.spriteKey;
   st.dotted = v.dotted;
-  st.box = alignBox(v.bbox, st.px, fr.W, fr.H);
+  st.box = alignBox(edgeBox(v), st.px, fr.W, fr.H);
   st.cap = captureBox(v, fr.W, fr.H);
   st.clean = !touchesKeepOut({ x0: st.cap.x0, y0: st.cap.y0, x1: st.cap.x0 + st.cap.w, y1: st.cap.y0 + st.cap.h }, Array.isArray(fr.keepOut) ? fr.keepOut : []);
   const n = Math.min(v.n, MAX_DOTS);

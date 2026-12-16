@@ -65,6 +65,13 @@ Item {
     // Core.stageHitRect): the band in "notch" mode, squares around the walker in "companion".
     property real canvasX: 0
     property real canvasY: 0
+    // Where the Canvas item is shown: the origin of the last paint, applied once Qt has shown it.
+    // With Canvas.Cooperative a new position is applied at once but the new image a frame later,
+    // so a Canvas moved with its paint showed a clipped, offset companion while it flew.
+    property real shownX: 0
+    property real shownY: 0
+    property real paintX: 0
+    property real paintY: 0
     property real canvasW: 0
     property real canvasH: 0
     property real hitX: 0
@@ -361,8 +368,8 @@ Item {
         id: band
         // The band rectangle in "notch" mode; in "companion" mode a square around the walker
         // that follows it (the stage painters take its origin).
-        x: root.canvasX
-        y: root.canvasY
+        x: root.shownX
+        y: root.shownY
         z: 1
         width: root.canvasW
         height: root.canvasH
@@ -373,9 +380,15 @@ Item {
         onCanvasSizeChanged: root.repaintAll()
         onAvailableChanged: root.repaintAll()
         onVisibleChanged: root.repaintAll()
+        onPainted: {
+            root.shownX = root.paintX;
+            root.shownY = root.paintY;
+        }
         onPaint: {
             if (!root.ctrl || root.faulted)
                 return;
+            root.paintX = root.canvasX;
+            root.paintY = root.canvasY;
             const start = Date.now();
             try {
                 const ctx = band.getContext("2d");

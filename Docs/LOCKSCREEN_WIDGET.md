@@ -1080,28 +1080,34 @@ function soosKeepOutRects() {
   `lockerHooks` property for the giant mode of a later PR; in this version it changes nothing.
 - **Reduced motion**: the band never falls off; there is no companion at all.
 - **Paint discipline.** The companion is painted on the same single `Canvas`, which while it is
-  out is a square around the companion (a 48 px margin) that follows it, and shrinks back to the
+  out is a square around the companion (a 24 px margin) that follows it, and shrinks back to the
   band when it is home; a move repaints the square from cached sprites. A frame that changes
   nothing paints nothing; a change repaints only pixel-aligned boxes around the companion (its
   body is a cached sprite, drawn at whole pixels and quarter turns); resting changes (a blink, a
-  glance) wait up to 0.5 s and paint at most 10 times a second; the floor states paint at most
-  15 times a second, and only the airborne moments (the fall, a throw, the flight home, a drag)
-  follow the 30 fps step rate. While its outline morphs (notch to padlock and back) the body is a
+  glance) wait up to 0.5 s and paint at most 10 times a second; the walk and every other floor
+  state, like the airborne moments (the fall, a throw, the flight home, a drag), follow the
+  30 fps step rate. Sprites are read in device pixels and drawn back one to one, the Canvas and the
+  companion sit on the device-pixel grid, and the Canvas moves only once the image painted for
+  its new place is shown, so the dots stay sharp and whole, with no trail, on a fractional scale
+  such as 1.6. While its outline morphs (notch to padlock and back) the body is a
   plain silhouette with its lit eyes and shackle. Five slow stage frames in a row cap the stage at
   15 fps, five more send the companion home at once; an exception removes the module.
 - **Cost.** Every paint uploads the whole `Canvas` image, so the companion's Canvas covers only
   the companion (owner ruling of 2026-12-15). Offscreen at device scale 2 with the software scene
   graph, over eyes off: about 6 % with the band only, 2.4 % with the companion resting, 5.1 %
   active and about 22 % in the airborne seconds (it was 3 to 4.5 %, 13 to 16 % and about 40 % with
-  a whole-surface Canvas). The budgets are 1.5 %, 5 % and 15 % (transient). On the owner's host
-  (E-LEY6, `scripts/lock_eyes_paint_bench.sh --window`, Hyprland at scale 1.6, eyes off 0.2 %):
+  a whole-surface Canvas). The budgets are 1.5 %, 15 % (owner ruling of 2026-12-16: a smooth
+  30 fps walk, it was 5 %) and 15 % (transient). On the owner's host (E-LEY6,
+  `scripts/lock_eyes_paint_bench.sh --window`, Hyprland at scale 1.6, eyes off 0.1 %, window fully
+  visible, final code: 24 px square Canvas on the device grid, device-pixel sprites, 30 fps floor
+  states):
 
   | Mode | Over eyes off | Budget |
   |---|---|---|
-  | band only | +2.6 % | (PR A) |
-  | companion resting | +1.0 % | 1.5 % |
-  | companion walking | +5.7 % before the walking paints went from 15 to 12.5 per second | 5 % |
-  | companion airborne | +9.9 % | 15 % (transient) |
+  | band only | +3.2 % | (PR A) |
+  | companion resting | +0.9 % | 1.5 % |
+  | companion walking | +10.9 % | 15 % |
+  | companion airborne | +10.0 % | 15 % (transient) |
 
   The bench's band figure is higher than the +0.6 % PR A measured in the `mono-lock` preview
   because of the bench scene, not the band code: the same bench loading PR A's own

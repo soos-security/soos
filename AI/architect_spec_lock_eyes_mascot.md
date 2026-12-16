@@ -223,8 +223,10 @@ stage consumes it in the following `stageTick`, after `Core.inspect` would run i
 - **Smallest covering rectangle** (revision 4): the Canvas covers only the active form —
   `"notch"`: the band; a pull: the band ∪ the blind's bounding box, height quantised to 1/8 of
   the surface (≤ 8 resizes per pull); a paw swipe: the band ∪ the paw's maximum-reach box (fixed
-  per swipe); `"companion"`: a square around the walker's drawn box plus a 48 px margin, on a
-  32 px step, clamped to the surface, moved only when the walker leaves it (owner ruling on Q6 of
+  per swipe); `"companion"`: a square around the walker's drawn box plus a 24 px margin, on a
+  32 px step, or the smallest multiple of 32 px that is whole in device pixels (160 at scale
+  1.6), with its origin on the device-pixel grid (revision 6: 48 px before; a rectangle was tried
+  and resized the Canvas on every throw and spin), clamped to the surface, moved only when the walker leaves it (owner ruling on Q6 of
   2026-12-15, revision 5; a move repaints the whole new rectangle with blits); `"giant"`: the whole surface, with the canvas resolution capped
   (§9.5 W3). `paintStage`/`paintStagePartial` keep surface coordinates; the QML translates by
   `-rect.x, -rect.y`.
@@ -798,7 +800,7 @@ output; quickshell CPU over eyes off, one core; the compositor's CPU recorded al
 |---|---|---|
 | notch (PR A, measured) | awake +0.6 % (budget +3 %), asleep pending | — |
 | companion resting (stand, sit, look) | ≤ +1.5 % | ≤ 400 arc-dots/s; body moves only in whole-dot steps ≤ 2 Hz |
-| companion active (walk, behaviours, games) | ≤ +5 % | body as a cached sprite blit (§9.5 S1); limbs ≤ 15 fps; ≤ 1,300 arc-dots/s |
+| companion active (walk, behaviours, games) | ≤ +15 % (owner ruling 2026-12-16: smooth 30 fps walk; was +5 %) | body as a cached sprite blit (§9.5 S1); 30 fps |
 | companion airborne (fall, throw, fly; ≤ 6 s) | ≤ +15 % transient | sprite blits only, 30 fps |
 | companion asleep | ≤ +0.5 % | coalesced like the band |
 | pull, paw swipe (≤ 1 s) | ≤ +20 % transient | — |
@@ -1129,6 +1131,7 @@ tests, no new Rust, no new setting.
 | 3 | 2026-12-14 | Plan evaluation (`AI/plan_evaluator_report.md`, REVISION_REQUIRED): every finding resolved, see the table below |
 | 4 | 2026-12-14 | PR A merged (`02fa63ef`) after its paint-cost fix (`0d1d1697`): §9.5 paint discipline and measured cost model (R1–R7, sprites, measurement spike); §9.4 budgets re-derived per mode; §2.3 smallest covering Canvas (companion stays whole-surface pending Q6); §7.5 giant wall = static tile cached once + stamped dots + class diff, canvas ≤ 2.1 MP, doze breathing moved to the eye halos; T-PLAN-STAGE and LEY58 added, T-WALL-INCR pixel-compared; open PR A host follow-ups listed (asleep visible run, E-LEY2, E-LEY0 live) |
 | 5 | 2026-12-15 | Owner ruling on Q6: the companion Canvas is a square around the walker (48 px margin, 32 px step) that follows it instead of the whole surface (§2.3); the two whole-surface assertions of `23703c61` (T-FALL "the Canvas covers the surface", T-STAGE "companion: the whole surface" with its geometry-changes-only-with-the-mode check, `switches === 2` kept for mode switches) are migrated to bound the companion; the painters take the Canvas origin; a moved Canvas repaints its whole rectangle |
+| 6 | 2026-12-15 | Host walking gate (E-LEY3, §9.4): the first fully visible run measured walking at +7.2 % (budget 5 %) with the 352 px square Canvas, whose whole image every walking paint uploads; the companion Canvas margin goes from 48 to 24 px (67 % of the area; a rectangle was tried and resized the Canvas twice per throw, doubling the airborne cost); sprites are read in device pixels and blitted 1:1 (at scale 1.6 a logical read cut the padlock and a logical destination blurred every dot); owner ruling of 2026-12-16: the floor states paint at 30 fps for a smooth walk, and the active budget becomes ≤ +15 % |
 
 ### Revision 3: plan-evaluator findings and their resolution
 

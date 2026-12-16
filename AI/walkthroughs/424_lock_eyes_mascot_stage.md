@@ -187,7 +187,7 @@ eDP-1 2560 × 1600 at scale 1.6, over eyes off at 0.2 %): band 2.7 %, resting 1.
 whole-surface assertions may change, so that the companion Canvas covers the companion's area and
 follows it (migration recorded in `AI/tester_contract_lock_eyes_b1a.md`, spec revision 5).
 
-- `stageCanvasRect` in "companion" mode: a square around the walker's drawn box plus 48 px on
+- `stageCanvasRect` in "companion" mode: a square around the walker's drawn box plus 24 px on
   each side, its side on a 32 px step, clamped to the surface; it moves only when the box leaves it
   (4 px inside) and shrinks only below 3/4 of its side. A change marks the canvas content as moved.
 - `planStage` after a move: one or two boxes (the last walker box and the whole new rectangle),
@@ -234,3 +234,70 @@ after §10:
 - New test `tests/lock-eyes/mascot_canvas.test.mjs` (`LEY30 T-CANVAS`) pins the §2.3 follow rule;
   the tester contract records it and that the Q6 edits landed in `a66e9a88` (owner, 2026-12-15).
 - Node suite 197/197; `soos-invariants lock_eyes` 24/24 on a fresh test binary.
+
+## 12. Host E-LEY6 on a fully visible window, two host bugs, owner rulings (2026-12-16)
+
+Runs 1–5 were invalid (window hidden, off-screen, or the session locked). The first fully visible
+run (floating, pinned, moved by the monitor's layout offset 684,438) measured over eyes off 0.1 %:
+band +2.9 %, resting +1.1 %, walking +7.2 % (budget 5 %), airborne +10.5 %.
+
+- **Walking:** the 352 px square Canvas uploads its whole image on every walking paint. The margin
+  went from 48 to 24 px (a 288 px square, 67 % of the area). A rectangle per side was tried first:
+  walking +5.0 %, but every throw and every quarter-turn spin resized the Canvas (92 resizes a
+  minute in the Node throw loop, 0 with a square), and a resize reallocates the image: airborne
+  doubled to +20–24 %. The square keeps 0 resizes.
+- **Host bug 1, cut padlock (seen by the owner):** Qt's `getImageData` reads the Canvas image in
+  device pixels. At scale 1.6 a logical capture box held only the top-left 1/1.6 of the padlock, and
+  every blit of that cached sprite showed a cut companion. Reproduced in an offscreen Qt scene at
+  `QT_SCALE_FACTOR=1.6`. `capture` now reads the box scaled to whole device pixels.
+- **Host bug 2, blurred dots:** drawing that device-pixel data into a logical destination box made
+  Qt shrink and re-enlarge it, so every dot became a ring. `blit` now draws the data at its natural
+  size under the pose scaled by 1 / ratio, which maps it one to one onto device pixels (checked in
+  the same Qt scene, quarter turns included). New test `tests/lock-eyes/mascot_hidpi.test.mjs`
+  (scales 1, 1.25, 1.6, 2) fails on the old code and passes now; the Node rasters run at scale 1,
+  which is why the suite missed both.
+- **Host bug 3, ghost eyes (seen by the owner: four eyes and a cut shackle):** the shortcut
+  that captures "the sprite still on the canvas at its last pose" ran after the Canvas had moved,
+  when its old pixels had moved with it, and cached a shifted mix that every later blit showed.
+  A plan after a move is marked `moved` and never reads the canvas before repainting it.
+- **Host bug 4, slivers and faint lines:** at scale 1.6 a Canvas on a whole logical pixel sits on
+  a fractional device pixel (713 × 1.6 = 1140.8), so clears and blits landed mid-pixel and old
+  edges survived as antialiased slivers; and the lit dots' halo (1.9 dot radii) reached past the
+  walker's box, so old halos were never cleared. The Canvas origin and the walker's pose are
+  snapped to the device grid, the Canvas side step is the smallest multiple of 32 px that is
+  whole in device pixels (160 at 1.6, 32 at 1, 1.25, 1.5 and 2), and the clear and capture boxes
+  grow by the halo plus one pixel.
+- **Host bug 5, clipped companion in flight:** with `Canvas.Cooperative` Qt applies a new item
+  position at once but shows the new image a frame later, so a Canvas moved every frame showed
+  the companion clipped and offset. The Canvas item now sits at `shownX`/`shownY`, the origin of
+  the last paint, applied from `onPainted`.
+- Bugs 3–5 were found with rapid on-screen captures of the window bench (the offscreen software
+  renderer is synchronous and showed none of them), and checked fixed the same way; a Node replay
+  on a retained raster that moves with the Canvas shows zero leftover pixels against a fresh paint
+  over 6,400 walking and throw frames. `mascot_hidpi.test.mjs` pins the device-pixel reads, the
+  1:1 blits, the device grid and the no-read-after-move rule.
+- **Owner rulings of 2026-12-16:** the floor states paint at the 30 fps step rate (smooth walk)
+  and the active budget becomes +15 %; ship this base now, limbs and the library follow.
+
+Final host run (same placement, final code):
+
+| Mode | Over eyes off | §9.4 budget |
+|---|---|---|
+| band only | +3.2 % | PR A |
+| companion resting | +0.9 % | 1.5 % |
+| companion walking (30 fps) | +10.9 % | 15 % (owner ruling) |
+| companion airborne | +10.0 % | 15 % transient |
+
+Integration stage I1 + I2 into the owner's `mono-lock` (`/etc/nixos/home.nix`, spec §16): the
+owner's uncommitted changes were first committed locally as `5b94bc3` (owner's choice), then the
+stage as `6a3e21f`: part A (feed Loader, `soosEyes`, `soosEyesItem`), the three guarded hooks as the
+first statements of `key`, `fail` and `succeed`, part B (eyes Loader, feed, keep-out and
+`soosEyesItem` Bindings) on the lock surface (main screen only) and in the preview window
+(`soosEyesPreviewLoader`, `soosPreviewFace`), and `soosKeepOutRects()` / `soosKeepOut` in `Face`
+(field, clock, centre column, bottom row). Module path `${pkgs.soos}/share/soos/quickshell/SoosLockEyes`.
+`nix-instantiate --parse` passes; the extracted scene, probed offscreen with `MONO_LOCK_PREVIEW=1`
+and a temporary HOME whose feed reports `eyes:124`, stays alive 10 s with no QML error, like the
+unmodified scene. The preview's `Process` items run nothing that locks, unlocks or plays sound.
+Rollback: `sudo nixos-rebuild switch --rollback`; source: `git -C /etc/nixos revert 6a3e21f`; a
+dead locker on a locked session: a TTY, then `loginctl unlock-session`.
+
