@@ -10,8 +10,9 @@
 //     password or missed face, unlock) and the wrong-password streak, the wall clock's minute
 //     and the date eggs;
 //   - the pointer: a press on the companion grabs it, a move drags it, a release throws or
-//     drops it (the mockup's grab, pointer and release); the hover position feeds its curiosity;
-//     the pointer games of a later PR (B3) stay off;
+//     drops it (the mockup's grab, pointer and release); the hover position feeds its curiosity
+//     and the mockup's pointer games (catch with a dotted trophy, pet, tickle, flinch, inspect,
+//     peekaboo, cuddle; PR B3), kept on the free floor they start from;
 //   - keep-out (section 14.7): with `clipKeepOut` (the core default) the locker's rectangles
 //     are never drawn over (mascot_plan.mjs); the lock screen turns it off (owner ruling of
 //     2026-12-16: the companion is always drawn whole, over everything); on the floor the companion never picks a walk target across one, walks off one it stands
@@ -50,6 +51,8 @@ const MAX_EVENTS = 64;
 // `scanning` for minutes would pin it there. It ends after this long (the mockup's band scan
 // lasts about as long) and the library resumes; only a new scan starts another.
 export const LOOK_UP_MAX_MS = 2800;
+// The mockup's pointer games (Walker.pointerPlay), kept on their floor span.
+const GAMES = ["catch", "pet", "tickle", "flinch", "inspect", "search", "cuddle"];
 const MAX_HISTORY = 64;
 
 function finite(v) {
@@ -136,10 +139,6 @@ class LockWalker extends Walker {
     if (b && b.type === "lookUp" && now - b.t0 >= LOOK_UP_MAX_MS) this.beh = null;
     return super.brain(now, dt, g, eye);
   }
-  // LOCK SCREEN: the pointer games are a later PR (B3).
-  pointerPlay() {
-    return false;
-  }
   // The companion's floor box relative to its centre: its arms beside it, its shackle on top.
   floorBox() {
     const g = this.geo();
@@ -173,7 +172,20 @@ class LockWalker extends Walker {
     }
   }
   update(now, dt) {
+    // LOCK SCREEN: a pointer game (stalking, a leap, a step while petted, an inspection) never
+    // takes it off the free floor it started from (keep-out).
+    let span = null;
+    if (this.state === "ground" && this.beh && GAMES.indexOf(this.beh.type) >= 0) {
+      const spans = this.spans();
+      const i = spanAt(spans, this.x);
+      if (i >= 0) span = [spans[i] + 2, spans[i + 1] - 2];
+    }
     const eye = super.update(now, dt);
+    if (span !== null && this.state === "ground" && this.beh && GAMES.indexOf(this.beh.type) >= 0 && span[1] > span[0]) {
+      this.x = clamp(this.x, span[0], span[1]);
+      if (finite(this.beh.x1)) this.beh.x1 = clamp(this.beh.x1, span[0], span[1]);
+      if (this.beh.spot && finite(this.beh.spot.x) && this.beh.type === "inspect") this.beh.spot = { x: clamp(this.beh.spot.x, span[0], span[1]), y: this.beh.spot.y };
+    }
     // LOCK SCREEN: off a keep-out rectangle (running when it is far), home when no floor is
     // free; a walk home already on its way is left alone.
     if (this.state === "ground" && !this.platform && !(this.beh && (this.beh.keepOut || this.beh.home))) {
@@ -285,7 +297,7 @@ function applyClockAndField(m, sim) {
   }
 }
 
-function wallTime(wall) {
+export function wallTime(wall) {
   if (wall === null || typeof wall !== "object") return "now";
   if (wall.month === 2 && wall.day === 14) return "val";
   if (wall.hour === 3 && wall.minute === 14) return "pi";
