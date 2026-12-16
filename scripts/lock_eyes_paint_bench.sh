@@ -378,18 +378,20 @@ QML
     # placed on the monitor: float, pin and centre the bench window (it alone).
     local addr="" i
     for i in $(seq 1 40); do
-      addr="$(hyprctl clients -j | python3 -c "import json,sys;[print(c['address']) for c in json.load(sys.stdin) if c['title']=='soos mascot paint bench']" | head -n 1)"
+      addr="$(hyprctl clients -j | python3 -c "import json,sys;[print(c['address']) for c in json.load(sys.stdin) if c['title']=='soos mascot paint bench']" | head -n 1)" || addr=""
       [[ -n "$addr" ]] && break
       sleep 0.25
     done
     if [[ -n "$addr" ]]; then
-      hyprctl dispatch setfloating "address:$addr" >/dev/null
-      hyprctl dispatch pin "address:$addr" >/dev/null
-      hyprctl dispatch resizewindowpixel exact 1600 1000,"address:$addr" >/dev/null
+      hyprctl dispatch setfloating "address:$addr" >/dev/null || true
+      hyprctl dispatch pin "address:$addr" >/dev/null || true
+      hyprctl dispatch resizewindowpixel exact 1600 1000,"address:$addr" >/dev/null || true
       # Centred on the focused monitor (its origin on a 1600 x 1000 logical monitor).
       local at
-      at="$(hyprctl monitors -j | python3 -c "import json,sys;m=[m for m in json.load(sys.stdin) if m['focused']][0];print(int(m['x']+max(0,(m['width']/m['scale']-1600)/2)),int(m['y']+max(0,(m['height']/m['scale']-1000)/2)))")"
-      hyprctl dispatch movewindowpixel exact "$at","address:$addr" >/dev/null
+      at="$(hyprctl monitors -j | python3 -c "import json,sys;m=[m for m in json.load(sys.stdin) if m['focused']][0];print(int(m['x']+max(0,(m['width']/m['scale']-1600)/2)),int(m['y']+max(0,(m['height']/m['scale']-1000)/2)))")" || at=""
+      if [[ -n "$at" ]]; then
+        hyprctl dispatch movewindowpixel exact "$at","address:$addr" >/dev/null || true
+      fi
     fi
   fi
   sleep 0.5

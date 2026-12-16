@@ -1553,7 +1553,8 @@ class Walker {
     if (snap) { D.y = this.y; D.vy = 0; D.rot = this.rot; D.vr = 0; springStep(D, "sq", "vsq", this.sq, 520, 0.22, dt); }
     else {
       springStep(D, "y", "vy", this.y, 420, 0.55, dt);
-      let tr = this.rot; while (tr - D.rot > Math.PI) tr -= Math.PI * 2; while (tr - D.rot < -Math.PI) tr += Math.PI * 2;
+      let tr = this.rot; if (!(Math.abs(tr - D.rot) < 1e6)) tr = D.rot; // lock-screen bound: a non-finite or huge angle must not spin the loops below
+      while (tr - D.rot > Math.PI) tr -= Math.PI * 2; while (tr - D.rot < -Math.PI) tr += Math.PI * 2;
       springStep(D, "rot", "vr", tr, 300, 0.6, dt);
       springStep(D, "sq", "vsq", this.sq, 520, 0.22, dt);
     }
