@@ -7,9 +7,9 @@
 # checkout through a Loader with a fake feed object (no helper program, no session lock, no
 # sound) and sets the probe-only property `probe: true` with a Binding. Once the band has
 # painted, it calls `debugFall()`, which only enqueues five synthesized taps on the notch through
-# the pointer queue. It passes only on the fixed ready line: the stage reached "companion", the
-# Canvas follows the companion (smaller than the surface) and painted (`stagePaints > 0`), the walker stands on the floor, and
-# nothing faulted, within 10 s.
+# the pointer queue. It passes only on the fixed ready line: the companion is out ("companion"),
+# its GPU dot renderer applied frames (`stagePaints > 0`) with dots shown, the band's Canvas is
+# hidden, the walker stands on the floor, and nothing faulted, within 10 s.
 #
 # It never touches the live session: the offscreen platform, the display variables removed,
 # and a private HOME and XDG runtime, config, data, cache and state directories inside the
@@ -99,11 +99,15 @@ FloatingWindow {
                 it.debugFall();
                 return;
             }
-            const w = it.stage !== null ? it.stage.walker : null;
-            if (win.fell && it.stageMode === "companion" && it.stagePaints > 0
-                    && it.canvasW > 0 && it.canvasW * it.canvasH < win.width * win.height
-                    && it.canvasX <= w.x && w.x <= it.canvasX + it.canvasW
-                    && w !== null && w.state === "ground") {
+            const w = it.mascot !== null && it.mascot.sim ? it.mascot.sim.walker : null;
+            let shown = 0;
+            for (const items of it.poolItems)
+                for (const d of items)
+                    if (d.visible)
+                        shown++;
+            if (win.fell && it.stageMode === "companion" && it.portOut && it.stagePaints > 0
+                    && shown > 100 && w !== null && w.state === "ground") {
+                console.log("soos-lock-eyes-mascot-probe: dots shown " + shown);
                 console.log("soos-lock-eyes-mascot-probe: stage paints " + it.stagePaints);
                 console.log("$READY");
                 Qt.quit();

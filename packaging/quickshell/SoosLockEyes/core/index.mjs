@@ -47,6 +47,33 @@ export {
   invalidateStagePaint,
 } from "./stagepaint.mjs";
 
+// The padlock companion ported from the reference mockup and its GPU dot renderer (GitHub #840,
+// Docs/LOCKSCREEN_WIDGET.md section 14.7): LockEyesEyes.qml runs it instead of the stage's own
+// walker once the band falls off.
+export {
+  createMascot,
+  mascotStart,
+  mascotTick,
+  mascotFrame,
+  mascotActive,
+  mascotFaulted,
+  mascotAccepts,
+  mascotHitRect,
+  mascotInterval,
+  reportMascotCost,
+  mascotHome,
+  inspectMascot,
+  mascotWalker,
+} from "./mascot.mjs";
+export { POOLS, POOL_TOTAL, REC, M_X, M_Y, M_SIZE, M_OPACITY, M_SHOW, M_HIDE } from "./mascot_plan.mjs";
+export { dotTextures } from "./mascot_texture.mjs";
+
+/// The band's soos state for the companion: its mood and the wrong-password streak.
+export function bandState(ctrl) {
+  if (ctrl === null || typeof ctrl !== "object" || ctrl.sim === null || typeof ctrl.sim !== "object") return null;
+  return { mood: ctrl.sim.mood, badStreak: ctrl.sim.badStreak };
+}
+
 function positive(v, fallback) {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback;
 }

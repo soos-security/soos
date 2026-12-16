@@ -10,8 +10,14 @@
 // the mascot (it reaches the locker unchanged); no network, sound, file write or child program;
 // the canvas repaints only from a step; any exception in the core or the painter hides the
 // canvas and stops every timer for the rest of this lock.
+//
+// Once the band falls off, the padlock companion is the reference mockup's own code (core
+// mascot*.mjs) drawn by a GPU dot renderer: one pooled Image per dot sharing a disc texture,
+// the body plate a Shape, the sleepy "z" a Text, all moved by property changes from step()
+// (Docs/LOCKSCREEN_WIDGET.md section 14.7). The stage keeps the notch and its pokes.
 
 import QtQuick
+import QtQuick.Shapes
 import Quickshell
 import "core/index.mjs" as Core
 
@@ -50,7 +56,18 @@ Item {
     property int frameMs: 0
     property int stageMs: 0
     // The frame timer runs at the smaller non-zero interval of the band and the stage.
-    readonly property int tickMs: (root.frameMs > 0 && root.stageMs > 0) ? Math.min(root.frameMs, root.stageMs) : Math.max(root.frameMs, root.stageMs)
+    // While the companion is out it sets the pace alone (the band is hidden and only keeps its
+    // moods); otherwise the smaller non-zero interval of the band and the stage.
+    readonly property int tickMs: {
+        if (root.portOut)
+            return root.mascotMs;
+        let v = 0;
+        for (const ms of [root.frameMs, root.stageMs]) {
+            if (ms > 0 && (v === 0 || ms < v))
+                v = ms;
+        }
+        return v;
+    }
     property bool clockOn: false
     property real stepCost: 0
     property real bandCost: 0
@@ -82,6 +99,26 @@ Item {
     property real hitH: 0
 
     property var wall: null
+
+    // The padlock companion (Core.createMascot) and its GPU dot renderer.
+    property var mascot: null
+    property bool portOut: false
+    property int mascotMs: 0
+    readonly property var dotTex: Core.dotTextures()
+    // Per pool (Core.POOLS order): its container item and its Image items by slot.
+    property var poolHolders: []
+    property var poolItems: []
+    property var textItems: []
+    property var platePaths: []
+    property var strokePaths: []
+    property color plateFill: "#111113"
+    property color plateStroke: "transparent"
+    property real plateStrokeW: 1
+    property int plateVersion: -1
+    // The companion's own cost of the last step: the core (simulation, recording, plan) and the
+    // item updates (ms; the bench reads them).
+    property real mascotCost: 0
+    property real applyCost: 0
     property var pointer: null
     property var queue: Core.createPointerQueue()
     property real lastPressX: 0
@@ -150,6 +187,9 @@ Item {
         root.faulted = true;
         root.ctrl = null;
         root.stage = null;
+        root.mascot = null;
+        root.portOut = false;
+        root.mascotMs = 0;
         root.lastFrame = null;
         root.lastStageFrame = null;
         root.plan = null;
@@ -165,6 +205,10 @@ Item {
     function rebuild() {
         root.ctrl = null;
         root.stage = null;
+        root.mascot = null;
+        root.portOut = false;
+        root.mascotMs = 0;
+        root.hidePools();
         root.lastFrame = null;
         root.lastStageFrame = null;
         root.plan = null;
@@ -195,6 +239,15 @@ Item {
                 surfaceW: root.width,
                 surfaceH: root.height
             });
+            root.mascot = Core.createMascot({
+                seed: seed,
+                reduced: root.reduced,
+                density: root.density,
+                bandW: root.bandW,
+                bandH: root.bandH,
+                surfaceW: root.width,
+                surfaceH: root.height
+            });
             root.queue = Core.createPointerQueue();
             root.elapsedMs = 0;
             root.readWall();
@@ -207,12 +260,15 @@ Item {
 
     function input() {
         const f = root.feed;
+        const events = Core.takePointerEvents(root.queue);
+        // While the companion is out its pointer events are its own; the stage sees none.
         const out = {
             feed: f ? { state: f.state, remoteView: f.remoteView, alarm: f.alarm, eyes: f.eyes } : null,
             wall: root.wall,
             pointer: root.pointer,
             pointerInside: hover.hovered,
-            events: Core.takePointerEvents(root.queue),
+            events: root.portOut ? [] : events,
+            mascotEvents: root.portOut ? events : [],
             keepOut: root.keepOut,
             lockerHooks: root.lockerHooks,
             keystrokes: root.pendingStrokes,
@@ -242,8 +298,13 @@ Item {
             const start = Date.now();
             try {
                 root.elapsedMs += advance;
-                // The stage takes the pointer queue and the fall request, then the band ticks.
-                const bandInput = Core.stageTick(root.stage, root.ctrl, root.elapsedMs, root.input());
+                // The band's fall request (its fifth poke, from the last step) peels the
+                // companion off before the stage could take it: the stage stays on the notch.
+                if (!root.portOut && Core.takeFallRequest(root.ctrl) && Core.mascotStart(root.mascot, root.ctrl, root.elapsedMs))
+                    root.portOut = true;
+                const inp = root.input();
+                // The stage takes the pointer queue, then the band ticks.
+                const bandInput = Core.stageTick(root.stage, root.ctrl, root.elapsedMs, inp);
                 const mid = Date.now();
                 Core.tick(root.ctrl, root.elapsedMs, bandInput);
                 // The core's watchdog may have faulted it: remove the canvas, no further frame.
@@ -251,7 +312,33 @@ Item {
                     root.fault();
                     break;
                 }
-                const mode = Core.stageMode(root.stage);
+                if (root.portOut) {
+                    const m0 = Date.now();
+                    const r = Core.mascotTick(root.mascot, root.elapsedMs, {
+                        events: inp.mascotEvents,
+                        pointer: inp.pointer,
+                        pointerInside: inp.pointerInside,
+                        keepOut: root.keepOut,
+                        wall: root.wall,
+                        band: Core.bandState(root.ctrl)
+                    });
+                    if (Core.mascotFaulted(root.mascot)) {
+                        root.fault();
+                        break;
+                    }
+                    const m1 = Date.now();
+                    root.mascotCost = m1 - m0;
+                    if (r === "frame") {
+                        root.applyMascot();
+                        root.applyCost = Date.now() - m1;
+                        root.stagePaints = Math.min(root.stagePaints + 1, 1000000);
+                    } else if (r === "home" || !Core.mascotActive(root.mascot)) {
+                        root.portOut = false;
+                        root.hidePools();
+                    }
+                }
+                root.mascotMs = Core.mascotInterval(root.mascot);
+                const mode = root.portOut ? "companion" : Core.stageMode(root.stage);
                 // The band's frame is built and planned only while the band is shown.
                 if (mode === "notch") {
                     root.lastFrame = Core.frame(root.ctrl, root.elapsedMs);
@@ -264,7 +351,7 @@ Item {
                 root.clockOn = Core.clockTimerActive(root.ctrl, root.elapsedMs);
                 root.bandCost = Date.now() - mid;
                 const r = Core.stageCanvasRect(root.stage);
-                const h = Core.stageHitRect(root.stage);
+                const h = root.portOut ? Core.mascotHitRect(root.mascot) : Core.stageHitRect(root.stage);
                 root.stageMode = mode;
                 root.canvasX = r.x;
                 root.canvasY = r.y;
@@ -274,7 +361,7 @@ Item {
                 root.hitY = h.y;
                 root.hitW = h.w;
                 root.hitH = h.h;
-                if (mode !== "notch") {
+                if (mode !== "notch" && !root.portOut) {
                     root.lastStageFrame = Core.stageFrame(root.stage, root.elapsedMs);
                     root.stagePlan = Core.planStage(root.stage, root.lastStageFrame, root.elapsedMs, root.pixel);
                 } else {
@@ -288,6 +375,8 @@ Item {
                 break;
             }
             root.stepCost = Date.now() - start;
+            if (root.portOut)
+                Core.reportMascotCost(root.mascot, root.stepCost);
             // Only a visible change repaints (and so makes the locker's window draw a frame).
             if (root.stageMode === "notch") {
                 if (root.plan !== null)
@@ -300,6 +389,147 @@ Item {
             advance = 0;
         }
         root.stepping = false;
+    }
+
+    // Hides every pooled item of the companion (back home, a rebuild); the plan starts over.
+    function hidePools() {
+        for (let p = 0; p < root.poolItems.length; p++) {
+            const items = root.poolItems[p];
+            for (let i = 0; i < items.length; i++)
+                items[i].visible = false;
+            if (root.poolHolders[p])
+                root.poolHolders[p].visible = false;
+        }
+        for (let i = 0; i < root.textItems.length; i++)
+            root.textItems[i].visible = false;
+        root.platePaths = [];
+        root.strokePaths = [];
+        root.plateVersion = -1;
+    }
+
+    // The Image of slot `s` of pool `p`, created on first use (at most the pool's cap).
+    function poolItem(p, s) {
+        const items = root.poolItems[p];
+        const holder = root.poolHolders[p];
+        if (!holder || s >= Core.POOLS[p].cap)
+            return null;
+        while (items.length <= s) {
+            // bound: the pool's cap
+            const it = dotComponent.createObject(holder, { visible: false });
+            if (it === null)
+                return null;
+            items.push(it);
+        }
+        return items[s];
+    }
+
+    // Applies the companion's planned frame: three frame items, then only the changed dots,
+    // the plate when it changed, and the "z" texts.
+    function applyMascot() {
+        const P = Core.mascotFrame(root.mascot);
+        if (P === null)
+            return;
+        backFrame.x = P.back.x;
+        backFrame.y = P.back.y;
+        frontFrame.x = P.back.x;
+        frontFrame.y = P.back.y;
+        // The body (its plate and its offscreen picture of dots) on the device pixel grid.
+        const px = root.pixel;
+        bodyFrame.x = Math.round(P.body.x / px) * px;
+        bodyFrame.y = Math.round(P.body.y / px) * px;
+        bodyFrame.rotation = P.body.rot;
+        const L = P.bodyLayer;
+        bodyLayer.visible = L.show;
+        bodyLayer.x = Math.round(L.x / px) * px;
+        bodyLayer.y = Math.round(L.y / px) * px;
+        bodyLayer.width = L.w;
+        bodyLayer.height = L.h;
+        for (let p = 0; p < P.pools.length && p < root.poolHolders.length; p++) {
+            // bound: the fixed pools
+            const pool = P.pools[p];
+            const holder = root.poolHolders[p];
+            // Body pools sit in the body's picture, at their place relative to it.
+            const bx = pool.def.frame === "body" ? L.x : 0;
+            const by = pool.def.frame === "body" ? L.y : 0;
+            if (pool.def.layer) {
+                holder.x = pool.ox + pool.rx - bx;
+                holder.y = pool.oy + pool.ry - by;
+                holder.width = pool.rw;
+                holder.height = pool.rh;
+                holder.opacity = pool.opacity;
+                holder.tint = pool.tint;
+            } else {
+                holder.x = pool.ox - bx;
+                holder.y = pool.oy - by;
+            }
+            holder.visible = pool.count > 0;
+            const c = pool.changes;
+            const n = pool.nChanges;
+            for (let k = 0; k < n; k++) {
+                // bound: the pool's cap, twice
+                const o = k * Core.REC;
+                const mask = c[o + 5];
+                const it = root.poolItem(p, c[o]);
+                if (it === null)
+                    continue;
+                if (mask & Core.M_HIDE) {
+                    it.visible = false;
+                    continue;
+                }
+                if (mask & Core.M_X)
+                    it.x = c[o + 1];
+                if (mask & Core.M_Y)
+                    it.y = c[o + 2];
+                if (mask & Core.M_SIZE) {
+                    it.width = c[o + 3];
+                    it.height = c[o + 3];
+                }
+                if (mask & Core.M_OPACITY)
+                    it.opacity = c[o + 4];
+                if (mask & Core.M_SHOW)
+                    it.visible = true;
+            }
+        }
+        const pl = P.plate;
+        if (!pl.show) {
+            if (root.plateVersion !== -1) {
+                root.platePaths = [];
+                root.strokePaths = [];
+                root.plateVersion = -1;
+            }
+        } else if (pl.version !== root.plateVersion) {
+            const paths = [];
+            for (const piece of pl.pieces) {
+                // bound: 16 pieces
+                const pts = [];
+                for (let i = 0; i + 1 < piece.length; i += 2)
+                    pts.push(Qt.point(piece[i], piece[i + 1]));
+                if (pts.length > 0)
+                    pts.push(pts[0]);
+                paths.push(pts);
+            }
+            root.plateFill = Qt.rgba(pl.fill[0] / 255, pl.fill[1] / 255, pl.fill[2] / 255, pl.fillAlpha);
+            root.plateStroke = pl.stroke ? Qt.rgba(pl.strokeRgb[0] / 255, pl.strokeRgb[1] / 255, pl.strokeRgb[2] / 255, pl.strokeAlpha) : "transparent";
+            root.plateStrokeW = pl.strokeWidth;
+            root.platePaths = paths;
+            root.strokePaths = pl.stroke ? paths : [];
+            root.plateVersion = pl.version;
+        }
+        for (let i = 0; i < root.textItems.length; i++) {
+            // bound: 8 texts
+            const t = root.textItems[i];
+            const d = i < P.texts.length ? P.texts[i] : null;
+            if (d === null) {
+                t.visible = false;
+                continue;
+            }
+            t.text = d.text;
+            t.font.pixelSize = Math.max(1, d.size);
+            t.x = d.x;
+            t.y = d.y - t.baselineOffset;
+            t.opacity = d.opacity;
+            t.visible = true;
+        }
     }
 
     // An input while the frame timer is stopped (deep sleep) runs one step at once.
@@ -366,6 +596,105 @@ Item {
         }
     }
 
+    // One dot of the companion: a pooled Image of its container's disc texture.
+    Component {
+        id: dotComponent
+        Image {
+            source: parent ? parent.tex : ""
+            smooth: true
+            mipmap: true
+            asynchronous: false
+        }
+    }
+
+    // A container of one pool: a plain item, or (a glow) an offscreen layer composited with
+    // the fill's alpha, so overlapping glows are lit once, as a canvas fills a path.
+    Component {
+        id: holderComponent
+        Item {
+            property string tint: "white"
+            property bool glow: false
+            readonly property string tex: root.dotTex[tint] !== undefined ? root.dotTex[tint] : root.dotTex.white
+            layer.enabled: glow
+            visible: false
+        }
+    }
+
+    // The companion (core mascot*.mjs): back limbs and shadow, the body, then the front.
+    Item {
+        id: scene
+        anchors.fill: parent
+        z: 1
+        visible: root.portOut && !root.faulted
+
+        Item {
+            id: backFrame
+        }
+        Item {
+            id: bodyFrame
+            Shape {
+                id: plate
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    fillColor: root.plateFill
+                    strokeColor: "transparent"
+                    fillRule: ShapePath.WindingFill
+                    PathMultiline {
+                        paths: root.platePaths
+                    }
+                }
+                ShapePath {
+                    fillColor: "transparent"
+                    strokeColor: root.plateStroke
+                    strokeWidth: root.plateStrokeW
+                    PathMultiline {
+                        paths: root.strokePaths
+                    }
+                }
+            }
+            // The body's dots, the shackle and their glows, rendered offscreen and moved as one
+            // picture: walking or bobbing moves one item, not every dot.
+            Item {
+                id: bodyLayer
+                visible: false
+                layer.enabled: true
+                layer.smooth: true
+            }
+        }
+        Item {
+            id: frontFrame
+            Repeater {
+                model: 8
+                delegate: Text {
+                    z: 10
+                    visible: false
+                    color: "white"
+                    font.family: "JetBrains Mono"
+                    font.pixelSize: 10
+                    Component.onCompleted: root.textItems.push(this)
+                }
+            }
+        }
+
+        Component.onCompleted: {
+            try {
+                const holders = [];
+                const items = [];
+                for (let p = 0; p < Core.POOLS.length; p++) {
+                    // bound: the fixed pools
+                    const def = Core.POOLS[p];
+                    const parentItem = def.frame === "back" ? backFrame : def.frame === "body" ? bodyLayer : frontFrame;
+                    holders.push(holderComponent.createObject(parentItem, { glow: def.layer }));
+                    items.push([]);
+                }
+                root.poolHolders = holders;
+                root.poolItems = items;
+            } catch (e) {
+                root.fault();
+            }
+        }
+    }
+
     Canvas {
         id: band
         // The band rectangle in "notch" mode; in "companion" mode a square around the walker
@@ -375,7 +704,7 @@ Item {
         z: 1
         width: root.canvasW
         height: root.canvasH
-        visible: root.ctrl !== null && !root.faulted
+        visible: root.ctrl !== null && !root.faulted && !root.portOut
         renderStrategy: Canvas.Cooperative
         renderTarget: Canvas.Image
         // A canvas that lost or resized its image is painted whole again.
@@ -448,7 +777,7 @@ Item {
         z: 2
         width: root.hitW
         height: root.hitH
-        enabled: !root.faulted && root.stage !== null && band.visible
+        enabled: !root.faulted && root.stage !== null && (band.visible || root.portOut)
         acceptedButtons: Qt.LeftButton
         preventStealing: false
         hoverEnabled: false
@@ -458,7 +787,7 @@ Item {
                 const p = root.surfacePoint(mouse.x, mouse.y);
                 if (p === null || root.stage === null)
                     return;
-                mouse.accepted = Core.stageAccepts(root.stage, p.x, p.y) === true;
+                mouse.accepted = (root.portOut ? Core.mascotAccepts(root.mascot, p.x, p.y) : Core.stageAccepts(root.stage, p.x, p.y)) === true;
                 if (!mouse.accepted)
                     return;
                 root.lastPressX = p.x;
