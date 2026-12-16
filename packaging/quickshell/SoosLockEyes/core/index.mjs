@@ -34,7 +34,17 @@ export {
   bandVisible,
   inspectStage,
   takeFallRequest,
+  stageWall,
+  wallShown,
+  pawShown,
+  stageFaulted,
+  inspectGiant,
+  stageGiant,
+  giantAllowed,
 } from "./stage.mjs";
+// Giant mode and the paw (PR C): the pinned wall renderer's pools and textures.
+export { WALL_POOLS, WALL_POOL_TOTAL } from "./wall.mjs";
+export { GIANT_REENTRY_MS, GIANT_FAST_MS, wallPitch } from "./giant.mjs";
 export { createPointerQueue, pushPointerEvent, takePointerEvents } from "./gesture.mjs";
 export { lerpShape, insideShape } from "./shape.mjs";
 export { PAD, PAD_W, COMPANION_SCALE, createShackle, stepShackle } from "./padlock.mjs";
@@ -67,7 +77,7 @@ export {
   mascotWalker,
 } from "./mascot.mjs";
 export { POOLS, POOL_TOTAL, REC, M_X, M_Y, M_SIZE, M_OPACITY, M_SHOW, M_HIDE } from "./mascot_plan.mjs";
-export { dotTextures } from "./mascot_texture.mjs";
+export { dotTextures, fogTexture } from "./mascot_texture.mjs";
 
 /// The band's soos state for the companion: its mood and the wrong-password streak.
 export function bandState(ctrl) {

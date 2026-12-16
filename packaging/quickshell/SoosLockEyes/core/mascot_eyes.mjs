@@ -2,8 +2,9 @@
 // `EyeSim` (AI/reference/lock_eyes_mascot_v27.html) that the companion's eyes need while it is
 // out of the notch: the mood reactions, the gaze, blinks and lids, the eye springs, the shape of
 // each eye (`eyes`) and the per-dot classifier the padlock body maps onto (`classifyMapped`,
-// `classifyEye`). Ported line by line with the mockup's constants and timings. Left out: the
-// band's own drawing, its scan effects, the notch paw swipe and the giant wall (later PR), the
+// `classifyEye`). Ported line by line with the mockup's constants and timings, the giant's
+// lines of `update` and `eyes` included (the giant wall itself is core/giant.mjs, a subclass).
+// Left out: the band's own drawing, its scan effects, the notch paw swipe (core/swipe.mjs), the
 // pokes (the band of PR A handles them) and the DOM.
 //
 // Edits against the mockup: `Math.random()` is `RND()` (a seeded stream set per step with
@@ -88,6 +89,7 @@ export class MascotSim {
     this.pointer = null; this.followUntil = 0; this.lastInteract = now; this.pokes = [];
     this.pointerScreen = null; this.pointerOut = null; this.pointerBack = 0; this.ptrHist = []; this.minuteTick = 0;
     this.uL = 0; this.uR = 0;
+    this.giant = null; this.gNow = null;
     this.resize(opts.cols);
   }
   // The mockup's resize(), without the band's dot list: the pitch, the dot radius and the scale
@@ -205,7 +207,9 @@ export class MascotSim {
       }
     }
 
-    const w = this.walker ? this.walker.update(now, dt) : null;
+    const gd = this.giant ? this.giantState(now) : null;
+    if (gd) this.lastInteract = now;
+    const w = this.walker && !gd ? this.walker.update(now, dt) : null;
     if (this.walker && this.walker.done) this.endWalk();
     if (w && this.walker) {
       this.tgx = w.gx; this.tgy = w.gy; happy = Math.max(happy, w.happy); slant = Math.max(slant, w.slant);
@@ -215,7 +219,14 @@ export class MascotSim {
       this.walkEye = w.mode; this.walkNow = w;
     } else { this.walkNow = null; this.walkEye = null; }
 
-    if (!w && this.pointer && now < this.followUntil && (this.mood === "idle" || this.mood === "scan") && (!this.expr || this.expr === "cross")) {
+    if (gd) {
+      if (gd.gx !== null) this.tgx = gd.gx;
+      if (gd.gy !== null) this.tgy = gd.gy;
+      slant = Math.max(slant, gd.slant); happy = Math.max(happy, gd.happy); cross = Math.max(cross, gd.cross || 0);
+      if (gd.widen > 1) { widen = gd.widen; pupil = 0.82; }
+      lidBase = Math.max(lidBase, gd.lid); winkR = Math.max(winkR, gd.wink);
+    }
+    if (!w && !gd && this.pointer && now < this.followUntil && (this.mood === "idle" || this.mood === "scan") && (!this.expr || this.expr === "cross")) {
       this.tgx = this.pointer.gx; this.tgy = this.pointer.gy;
     }
 
@@ -245,14 +256,15 @@ export class MascotSim {
     this.uR = Math.max(s.lid, this.blink, winkR);
 
     const speed = Math.hypot(this.gx - this.pgx, this.gy - this.pgy) / Math.max(dt, 1e-3);
-    this.stretch = approach(this.stretch, rm ? 0 : clamp(speed * 0.045, 0, 0.28), 14, dt);
+    this.stretch = approach(this.stretch, rm || this.giant ? 0 : clamp(speed * 0.045, 0, 0.28), 14, dt);
     const breathe = rm ? 0 : Math.sin(now / 1100) * H * 0.018;
     const jitter = this.mood === "alarm" && !rm ? 1 : 0;
     this.body.forEach((b, i) => {
       const side = i === 0 ? -1 : 1;
       const tx = this.gx * H * 0.22 + this.shake * H * 0.3 - side * s.cross * H * 0.16 + side * s.derp * H * 0.12 + jitter * this.jit.x * H * 0.05;
       const ty = this.gy * H * 0.08 + breathe + s.sink * H * 0.07 - hop * H * 0.1 + jitter * this.jit.y * H * 0.02;
-      const K = rm ? 40 : (i === 0 ? 150 : 120), C = rm ? 26 : 12, h = Math.min(dt, 0.04);
+      // Giant: critically damped, so the eyes glide to a stop without any rebound.
+      const K = rm ? 40 : this.giant ? 70 : (i === 0 ? 150 : 120), C = rm ? 26 : this.giant ? 2 * Math.sqrt(70) : 12, h = Math.min(dt, 0.04);
       b.vx += (K * (tx - b.x) - C * b.vx) * h;
       b.vy += (K * (ty - b.y) - C * b.vy) * h;
       b.x += b.vx * h; b.y += b.vy * h;
@@ -268,7 +280,7 @@ export class MascotSim {
     return [-1, 1].map((side, i) => {
       const b = this.body[i];
       // Perspective only enlarges the near eye a little; the far eye never shrinks.
-      const par = G.reduced ? 1 : 1 + 0.06 * Math.max(0, this.gx * side);
+      const par = G.reduced || this.giant ? 1 : 1 + 0.06 * Math.max(0, this.gx * side);
       let sx = s.widen * par, sy = s.widen * par;
       if (horiz) { sx *= 1 + this.stretch; sy *= 1 - this.stretch * 0.5; }
       else { sy *= 1 + this.stretch * 0.7; sx *= 1 - this.stretch * 0.15; }

@@ -1,7 +1,9 @@
 // Stage controller of the lock-screen mascot (GitHub #840, spec
 // AI/architect_spec_lock_eyes_mascot.md sections 2.2, 2.3, 3.2-3.4, 4.7, 9.1-9.3): owns the
-// mode (notch or companion in PR B1a; giant arrives with PR C), the single Canvas geometry,
-// the pointer gestures, the keep-out rectangles, the walker and the stage watchdog.
+// mode (notch, companion, giant), the single Canvas geometry, the pointer gestures, the
+// keep-out rectangles, the walker and the stage watchdog. PR C adds the pull from the notch,
+// the giant wall (giant.mjs, wall.mjs) with every exit of owner ruling M10, and the notch paw
+// swipe (swipe.mjs).
 //
 // Pure: time is the injected `nowMs` and the events' own `t`, randomness the stage's own
 // `createRng(seed ^ 0x9e3779b9)` stream (PR A's band frame hashes are unchanged). The band
@@ -28,6 +30,14 @@ import {
   walkerVisual,
 } from "./walker.mjs";
 import { createStagePaintState } from "./stagepaint.mjs";
+import { PULL_TAP_PX, PULL_GO, PULL_FLICK, PULL_FLICK_MIN, DOUBLE_TAP_MS, DOUBLE_TAP_PX } from "./constants.mjs";
+import { eyeShapes, classifyDot, kick } from "./eyes.mjs";
+import { setRandom } from "./mascot_eyes.mjs";
+import { clamp } from "./math.mjs";
+import { mockupMood, wallTime } from "./mascot.mjs";
+import { GiantSim, GIANT_REENTRY_MS, GIANT_FAST_MS, pullAmount, pullViewOf, wallPitch, eyeBox } from "./giant.mjs";
+import { createWall, planWall, planPaw } from "./wall.mjs";
+import { createSwipe, updateSwipe, pawDots } from "./swipe.mjs";
 
 const SLOW_STAGE_MS = 50;
 const SLOW_STAGE_FRAMES = 5;
@@ -91,6 +101,32 @@ export function createStage(opts) {
     frame: null,
     hit: { x: 0, y: 0, w: 0, h: 0 },
     canvas: { x: 0, y: 0, w: 0, h: 0 },
+    // PR C: the pull, the giant wall and the paw swipe (their own seeded stream, so the stage's
+    // walker stream is unchanged).
+    giantRng: createRng((seed ^ 0x2c1b3c6d) >>> 0),
+    lockerHooks: false,
+    feedState: "idle",
+    feedSince: 0,
+    remoteView: false,
+    bandMood: "idle",
+    bandMoodSince: 0,
+    pull: null,
+    pullBack: null,
+    giant: null,
+    wall: null,
+    wallOn: false,
+    lastExit: -Infinity,
+    lastTap: null,
+    ptr: null,
+    ptrHist: [],
+    ptrOut: null,
+    swipe: createSwipe(),
+    pawOn: false,
+    pitchScale: 1,
+    giantSlow: 0,
+    giantLevel: 0,
+    faulted: false,
+    entries: 0,
   };
   setKeepOut(stage, []);
   stage.frame = {
@@ -266,8 +302,22 @@ export function stageTick(stage, band, nowMs, input) {
     stage.pointer = { x: p.x, y: p.y };
     stage.pointerAt = now;
   }
+  // PR C: the locker's hooks, the feed and the pointer for the pull, the giant and the paw.
+  let giantFault = false;
+  try {
+    giantInputs(stage, band, inp, now);
+  } catch (e) {
+    giantFault = true;
+  }
   const api = {
     notchHit: (x, y) => stage.mode === "notch" && insideModule(x - stage.bandX, y, stage.notchShape),
+    wallHit: (x, y) => wallAccepts(stage, x, y),
+    pullStart: (y, t, dir) => pullStart(stage, band, y, t, dir, now),
+    pullMove: (y, t) => pullMove(stage, y, t),
+    pullRelease: (y, t) => pullRelease(stage, y, t),
+    pullCancel: () => springBack(stage, now),
+    enterGiant: (k) => enterGiant(stage, band, k, now, inp),
+    wallTap: (x, y, t) => wallTap(stage, x, y, t, now),
     walkerHit: (x, y) => stage.mode === "companion" && walkerHit(stage, stage.walker, x, y),
     grab: (x, y, t) => grab(stage, stage.walker, x, y, t, now),
     drag: (x, y, t) => drag(stage, stage.walker, x, y, t),
@@ -297,6 +347,18 @@ export function stageTick(stage, band, nowMs, input) {
     if (stepMs === 0) home = stepWalker(stage, w, now, 0);
     if (home === "home") goNotch(stage);
     else followCanvas(stage);
+  }
+  if (!giantFault) {
+    try {
+      giantStep(stage, band, inp, now, stepMs);
+    } catch (e) {
+      giantFault = true;
+    }
+  }
+  // Safeguard (d): an exception removes the wall at once and faults the module for this lock.
+  if (giantFault) {
+    stage.faulted = true;
+    removeGiant(stage, band, now);
   }
   return out;
 }
@@ -350,6 +412,8 @@ export function stageCanvasRect(stage) {
 /// walker's hit box, clamped to the surface, in "companion" mode.
 export function stageHitRect(stage) {
   if (!isStage(stage)) return { x: 0, y: 0, w: 0, h: 0 };
+  // PR C: the whole surface while the wall is up or a pull is held.
+  if (stage.mode === "giant" || stage.pull !== null) return { x: 0, y: 0, w: stage.surfaceW, h: stage.surfaceH };
   if (stage.mode === "notch" || stage.walker === null) return bandRect(stage);
   const h = walkerHitRect(stage.walker, stage.hit);
   const x0 = Math.max(0, Math.min(stage.bandX, h.x));
@@ -364,6 +428,7 @@ export function stageHitRect(stage) {
 export function stageAccepts(stage, x, y) {
   if (!isStage(stage) || !finite(x) || !finite(y)) return false;
   if (stage.mode === "notch") return insideModule(x - stage.bandX, y, stage.notchShape);
+  if (stage.mode === "giant") return wallAccepts(stage, x, y);
   return walkerHit(stage, stage.walker, x, y);
 }
 
@@ -372,6 +437,7 @@ export function stageAccepts(stage, x, y) {
 /// stage watchdog capped it.
 export function stageInterval(stage, nowMs) {
   void nowMs;
+  if (isStage(stage) && (stage.mode === "giant" || stage.wallOn || stage.pawOn || stage.pull !== null || stage.pullBack !== null)) return giantInterval(stage);
   if (!isStage(stage) || stage.mode !== "companion" || stage.walker === null) return 0;
   const w = stage.walker;
   const calm = w.state === "ground" && w.beh !== null && CALM.indexOf(w.beh.type) >= 0;
@@ -384,6 +450,10 @@ export function stageInterval(stage, nowMs) {
 export function reportStageCost(stage, costMs) {
   if (!isStage(stage) || stage.mode === "notch") return;
   if (typeof costMs !== "number" || !Number.isFinite(costMs) || costMs < 0) return;
+  if (stage.mode === "giant") {
+    giantWatchdog(stage, costMs);
+    return;
+  }
   if (costMs <= SLOW_STAGE_MS) {
     stage.slowCount = 0;
     return;
@@ -396,7 +466,50 @@ export function reportStageCost(stage, costMs) {
 }
 
 export function bandVisible(stage) {
-  return !isStage(stage) || stage.mode === "notch";
+  return !isStage(stage) || (stage.mode === "notch" && !stage.wallOn);
+}
+
+/// The stage interval of the pull, the paw and giant mode (spec section 9.2): 50 ms while the
+/// wall grows or shrinks, 33 ms with a live pointer, an activity, ripples, a pull or the paw,
+/// 66 ms at rest, 100 ms in a doze, 0 once asleep (deep sleep; a key or the pointer wakes it).
+function giantInterval(stage) {
+  const G = stage.giant;
+  let iv = 33;
+  if (G !== null && G.giant !== null && stage.pull === null && G.pull === null && G.pullBack === null) {
+    const Gs = G.giant;
+    const now = stage.simT;
+    if (Gs.phase !== "live") iv = 50;
+    else if (Gs.deep && now - Gs.deepAt > 3000) return 0;
+    else {
+      const p = G.pointerScreen;
+      const live = p !== null && p !== undefined && !G.pointerOut && now - p.t < 4000;
+      const busy = live || Gs.waves.length > 0 || Gs.ripples.length > 0 || (Gs.glance && now - Gs.glance.t < 900) || G.blink > 0;
+      const act = Gs.act ? Gs.act.name : "rest";
+      if (busy || (act !== "rest" && act !== "doze")) iv = 33;
+      else iv = act === "doze" ? 100 : 66;
+    }
+  }
+  return stage.capped ? Math.max(iv, 66) : iv;
+}
+
+/// The giant's watchdog (spec section 9.3): 5 frames over 50 ms raise the pitch 1.5 times, 5
+/// more cap it at 15 fps, 5 more, or one frame over 250 ms, remove the wall at once.
+function giantWatchdog(stage, costMs) {
+  if (costMs > 250) {
+    removeGiant(stage, null, stage.simT);
+    return;
+  }
+  if (costMs <= SLOW_STAGE_MS) {
+    stage.giantSlow = 0;
+    return;
+  }
+  stage.giantSlow = Math.min(stage.giantSlow + 1, 1000000);
+  if (stage.giantSlow < SLOW_STAGE_FRAMES) return;
+  stage.giantSlow = 0;
+  stage.giantLevel++;
+  if (stage.giantLevel === 1) stage.pitchScale = 1.5;
+  else if (stage.giantLevel === 2) stage.capped = true;
+  else removeGiant(stage, null, stage.simT);
 }
 
 export function inspectStage(stage) {
@@ -441,4 +554,440 @@ export function inspectStage(stage) {
     keepOut,
     pitch: stage.pitch,
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// PR C: the pull from the notch, giant mode and the paw swipe (spec sections 6 and 7).
+// ---------------------------------------------------------------------------------------------
+
+// A scan reaction of the giant lasts this long: the host reports `scanning` for as long as the
+// camera looks, so a persistent scan neither keeps the giant staring nor blocks the pull.
+export const GIANT_SCAN_REACT_MS = 4000;
+
+function bandSim(band) {
+  return band !== null && typeof band === "object" && band.sim !== null && typeof band.sim === "object" ? band.sim : null;
+}
+
+/// The band's mood as the giant sees it: a scan only for its first GIANT_SCAN_REACT_MS.
+function giantMood(stage, now) {
+  const m = mockupMood(stage.bandMood);
+  if (m === "scan" && now - stage.bandMoodSince > GIANT_SCAN_REACT_MS) return "idle";
+  return m;
+}
+
+/// Whether the pull may enter giant mode now (spec section 7.1; every gate must hold).
+export function giantAllowed(stage, now) {
+  if (!isStage(stage) || stage.faulted || stage.reduced || stage.mode !== "notch" || stage.lockerHooks !== true) return false;
+  const m = stage.bandMood;
+  const staleScan = m === "scan" && now - stage.bandMoodSince > GIANT_SCAN_REACT_MS;
+  if (m !== "idle" && m !== "sleep" && !staleScan) return false;
+  if (stage.alarm || stage.remoteView) return false;
+  if (stage.feedState !== "idle" && !(stage.feedState === "scanning" && now - stage.feedSince > GIANT_SCAN_REACT_MS)) return false;
+  return now - stage.lastExit >= GIANT_REENTRY_MS;
+}
+
+function giantInputs(stage, band, inp, now) {
+  const sim = bandSim(band);
+  const prevHooks = stage.lockerHooks;
+  stage.lockerHooks = inp.lockerHooks === true;
+  const f = inp.feed !== null && typeof inp.feed === "object" ? inp.feed : null;
+  const state = f !== null && typeof f.state === "string" ? f.state : "idle";
+  const remote = f !== null && f.remoteView === true;
+  // Safeguard (f): a change of the feed into a state other than idle, or the remote view
+  // turning on, shrinks the giant (a state that persists does not, see GIANT_SCAN_REACT_MS).
+  const feedEdge = (state !== stage.feedState && state !== "idle") || (remote && !stage.remoteView);
+  if (state !== stage.feedState) {
+    stage.feedState = state;
+    stage.feedSince = now;
+  }
+  stage.remoteView = remote;
+  const mood = sim !== null && typeof sim.mood === "string" ? sim.mood : "idle";
+  if (mood !== stage.bandMood) {
+    stage.bandMood = mood;
+    stage.bandMoodSince = now;
+  }
+  // The hover pointer: its time is when it last moved.
+  const p = inp.pointer;
+  if (inp.pointerInside === true && p !== null && typeof p === "object" && finite(p.x) && finite(p.y)) {
+    if (stage.ptr === null || stage.ptr.x !== p.x || stage.ptr.y !== p.y) {
+      stage.ptr = { x: p.x, y: p.y, t: now };
+      stage.ptrHist.push({ x: p.x, y: p.y, t: now });
+      if (stage.ptrOut !== null) stage.ptrOut = null;
+    }
+  } else if (stage.ptr !== null && stage.ptrOut === null) {
+    stage.ptrOut = now;
+  }
+  for (let k = 0; k < 64 && (stage.ptrHist.length > 32 || (stage.ptrHist.length > 0 && now - stage.ptrHist[0].t > 1500)); k++) stage.ptrHist.shift();
+  const keys = finite(inp.keystrokes) && inp.keystrokes > 0;
+  const rejected = finite(inp.passwordRejected) && inp.passwordRejected > 0;
+  // A key or a wrong password during a pull: it springs back and its release is refused.
+  if ((keys || rejected || inp.unlocking === true) && stage.pull !== null && stage.pull.dir > 0) {
+    stage.gestures.active = stage.gestures.active !== null ? { kind: "refused", x0: 0, y0: 0, t0: 0, travel: 0 } : null;
+    if (inp.unlocking === true) {
+      stage.pull = null;
+      stage.pullBack = null;
+    } else springBack(stage, now);
+  }
+  if (inp.unlocking === true) stage.pullBack = null;
+  const G = stage.giant;
+  if (G === null) return;
+  // Unlocking removes the wall in this very step (safeguard (c)).
+  if (inp.unlocking === true) {
+    removeGiant(stage, band, now);
+    return;
+  }
+  const fast = keys || rejected || feedEdge || (prevHooks && !stage.lockerHooks) || !stage.lockerHooks;
+  if (fast) {
+    if (stage.gestures.active !== null && (stage.gestures.active.kind === "push" || stage.gestures.active.kind === "wall")) {
+      stage.gestures.active = { kind: "refused", x0: 0, y0: 0, t0: 0, travel: 0 };
+    }
+    G.pull = null;
+    G.exitGiant(now, 0, GIANT_FAST_MS);
+  }
+}
+
+function wallAccepts(stage, x, y) {
+  const G = stage.giant;
+  if (stage.mode !== "giant" || G === null || G.giant === null) return false;
+  return G.giant.phase === "live" && x >= 0 && y >= 0 && x <= stage.surfaceW && y <= stage.surfaceH;
+}
+
+function pullStart(stage, band, y, t, dir, now) {
+  if (dir > 0) {
+    if (!giantAllowed(stage, now)) return false;
+    stage.pull = { dir: 1, y0: y, d: 0, moved: false, hist: [[t, y]] };
+    stage.pullBack = null;
+    return true;
+  }
+  const G = stage.giant;
+  if (G === null || G.giant === null || G.giant.phase !== "live") return false;
+  G.pull = { dir: -1, y0: y, d: 0, moved: false, hist: [[t, y]] };
+  G.pullBack = null;
+  return true;
+}
+
+function activePull(stage) {
+  if (stage.pull !== null) return stage.pull;
+  return stage.giant !== null ? stage.giant.pull : null;
+}
+
+function pullMove(stage, y, t) {
+  const P = activePull(stage);
+  if (P === null) return;
+  P.d = Math.max(0, (y - P.y0) * P.dir);
+  P.hist.push([t, y]);
+  for (let k = 0; k < 64 && P.hist.length > 2 && t - P.hist[0][0] > 120; k++) P.hist.shift();
+  if (P.hist.length > 64) P.hist.splice(0, P.hist.length - 64);
+  if (P.d > PULL_TAP_PX) P.moved = true;
+}
+
+/// The release of a pull (the mockup's `releasePull`): { go, k, dir }.
+function pullRelease(stage, y, t) {
+  const P = activePull(stage);
+  if (P === null) return { go: false, k: 0, dir: 0 };
+  pullMove(stage, y, t);
+  const sH = stage.surfaceH;
+  const a = P.hist[0], b = P.hist[P.hist.length - 1], v = ((b[1] - a[1]) * P.dir) / Math.max(16, b[0] - a[0]) * 1000; // px/s in the pull direction
+  const go = P.d > sH * PULL_GO || (v > sH * PULL_FLICK && P.d >= sH * PULL_FLICK_MIN);
+  const k = clamp(pullAmount(sH, P.d) / sH, 0, 1);
+  const now = stage.simT;
+  if (P.dir > 0) {
+    if (!go) springBack(stage, now);
+    else stage.pullK = k;
+    return { go, k, dir: 1 };
+  }
+  const G = stage.giant;
+  G.pull = null;
+  if (go) G.exitGiant(now, k);
+  else G.pullBack = { t0: now, s0: pullAmount(sH, P.d), dir: -1 };
+  return { go: false, k, dir: -1 };
+}
+
+/// A pull that is let go short of the threshold, cancelled or refused springs back (750 ms).
+function springBack(stage, now) {
+  const P = stage.pull;
+  stage.pull = null;
+  if (P !== null && P.dir > 0 && P.moved) stage.pullBack = { t0: now, s0: pullAmount(stage.surfaceH, P.d), dir: 1 };
+  const G = stage.giant;
+  if (G !== null && G.pull !== null) {
+    const Q = G.pull;
+    G.pull = null;
+    if (Q.moved) G.pullBack = { t0: now, s0: pullAmount(stage.surfaceH, Q.d), dir: -1 };
+  }
+}
+
+/// The only entry into giant mode (spec section 7.1, safeguard (e)): called by the gesture core
+/// on a completed pull from the notch. Every gate is checked again here.
+function enterGiant(stage, band, k, now, inp) {
+  const P = stage.pull;
+  stage.pull = null;
+  if (!giantAllowed(stage, now) || P === null || P.dir <= 0) {
+    if (P !== null && P.moved) stage.pullBack = { t0: now, s0: pullAmount(stage.surfaceH, P.d), dir: 1 };
+    return false;
+  }
+  const sim = bandSim(band);
+  setRandom(stage.giantRng.next);
+  try {
+    const G = new GiantSim({ W: stage.bandW, H: stage.bandH, sW: stage.surfaceW, sH: stage.surfaceH, cols: stage.density, now });
+    G.bandTop = 0;
+    if (sim !== null) {
+      for (const key of ["gx", "gy", "tgx", "tgy", "pgx", "pgy"]) if (finite(sim[key])) G[key] = sim[key];
+      if (sim.s !== null && typeof sim.s === "object") for (const key of Object.keys(G.s)) if (finite(sim.s[key])) G.s[key] = sim.s[key];
+      if (Array.isArray(sim.body)) {
+        for (let i = 0; i < 2 && i < sim.body.length; i++) {
+          for (const key of ["x", "y", "vx", "vy"]) if (finite(sim.body[i][key])) G.body[i][key] = sim.body[i][key];
+        }
+      }
+      G.G.badStreak = finite(sim.badStreak) ? sim.badStreak : 0;
+    }
+    G.G.time = wallTime(inp.wall);
+    G.wallPitch = wallPitch(stage.surfaceW, stage.surfaceH) * stage.pitchScale;
+    G.mood = giantMood(stage, now);
+    G.moodStart = now;
+    G.lastMood = G.mood;
+    applyGiantRects(stage, G);
+    G.startGiant(now, k);
+    if (stage.wall === null) stage.wall = newWall(stage);
+    stage.giant = G;
+    stage.mode = "giant";
+    stage.pullBack = null;
+    stage.lastTap = null;
+    stage.giantSlow = 0;
+    stage.entries = Math.min(stage.entries + 1, 1000000);
+    cancelPaw(stage);
+    return true;
+  } finally {
+    setRandom(null);
+  }
+}
+
+function applyGiantRects(stage, G) {
+  G.clockEl = null;
+  for (const r of stage.keepOut) {
+    if (r.kind === "clock") {
+      const box = { left: r.x, top: r.y, width: r.w, height: r.h };
+      G.clockEl = { getBoundingClientRect: () => box };
+      break;
+    }
+  }
+}
+
+/// A tap on the live wall: a ripple and a glance; a second tap within 400 ms and 12 px shrinks
+/// it (the mockup's click and double-click; taps are never delayed).
+function wallTap(stage, x, y, t, now) {
+  const G = stage.giant;
+  if (G === null || G.giant === null) return;
+  G.giantClick(x, y, now);
+  const L = stage.lastTap;
+  if (L !== null && t - L.t <= DOUBLE_TAP_MS && Math.hypot(x - L.x, y - L.y) <= DOUBLE_TAP_PX) {
+    stage.lastTap = null;
+    G.exitGiant(now);
+    return;
+  }
+  stage.lastTap = { x, y, t };
+}
+
+/// The wall goes at once (unlocking, a fault, the watchdog): no animation, the notch is back.
+function removeGiant(stage, band, now) {
+  const G = stage.giant;
+  stage.giant = null;
+  stage.pull = null;
+  stage.pullBack = null;
+  if (stage.mode === "giant") stage.mode = "notch";
+  if (G !== null) stage.lastExit = now;
+  if (stage.wall !== null) planWall(stage.wall, null);
+  stage.wallOn = false;
+  void band;
+}
+
+/// The shrink ended: the notch shows again with the giant's gaze, and a little kick.
+function finishGiant(stage, band, now) {
+  const G = stage.giant;
+  const sim = bandSim(band);
+  if (G !== null && sim !== null) {
+    for (const key of ["gx", "gy", "tgx", "tgy", "pgx", "pgy"]) if (finite(G[key])) sim[key] = G[key];
+    for (let i = 0; i < 2; i++) for (const key of ["x", "y", "vx", "vy"]) if (finite(G.body[i][key])) sim.body[i][key] = G.body[i][key];
+    kick(sim, 0, -0.1);
+  }
+  removeGiant(stage, band, now);
+}
+
+function newWall(stage) {
+  return createWall(stage.surfaceW, stage.surfaceH, wallPitch(stage.surfaceW, stage.surfaceH), stage.bandW, stage.bandH, stage.bandW / stage.density);
+}
+
+function cancelPaw(stage) {
+  stage.swipe.swipe = null;
+}
+
+function giantStep(stage, band, inp, now, stepMs) {
+  const sim = bandSim(band);
+  const G = stage.giant;
+  if (G !== null) {
+    setRandom(stage.giantRng.next);
+    try {
+      const mood = giantMood(stage, now);
+      if (mood !== G.lastMood) {
+        G.lastMood = mood;
+        G.setMood(mood, now);
+        if (G.giant !== null) G.giant.lastInput = now;
+      }
+      if (sim !== null && finite(sim.badStreak)) G.G.badStreak = sim.badStreak;
+      G.G.time = wallTime(inp.wall);
+      G.pointerScreen = stage.ptr;
+      G.ptrHist = stage.ptrHist;
+      G.pointerOut = stage.ptrOut;
+      applyGiantRects(stage, G);
+      G.wallPitch = wallPitch(stage.surfaceW, stage.surfaceH) * stage.pitchScale;
+      let left = stepMs / 1000;
+      let t = now - stepMs;
+      for (let k = 0; k < 3 && left > 1e-9 && G.giant !== null; k++) {
+        const dt = Math.min(left, 0.05);
+        left -= dt;
+        t += dt * 1000;
+        G.now = t;
+        G.update(t, dt);
+      }
+      G.now = now;
+      if (G.giant === null || G.ended) {
+        finishGiant(stage, band, now);
+      } else {
+        if (stepMs === 0 && G.gNow === null) G.update(now, 0);
+        for (const key of ["gx", "gy"]) if (!finite(G[key])) throw new Error("giant state");
+      }
+    } finally {
+      setRandom(null);
+    }
+  }
+  // The view of this step: the giant, a pull or its spring back, or nothing.
+  let view = null;
+  if (stage.giant !== null && stage.giant.gNow !== null) {
+    view = stage.giant.wallView(now);
+  } else if (stage.mode === "notch" && sim !== null) {
+    let s = null;
+    if (stage.pull !== null && stage.pull.moved && !stage.reduced) s = pullAmount(stage.surfaceH, stage.pull.d);
+    else if (stage.pullBack !== null && stage.pullBack.dir > 0) {
+      const t = now - stage.pullBack.t0;
+      if (t > 750) {
+        stage.pullBack = null;
+        kick(sim, 0, -0.04);
+      } else s = stage.pullBack.s0 * Math.exp(-t / 140) * Math.cos(t / 75);
+    }
+    if (s !== null) view = bandWallView(stage, sim, s, now);
+  }
+  if (view !== null && stage.wall === null) stage.wall = newWall(stage);
+  if (stage.wall !== null) planWall(stage.wall, view);
+  stage.wallOn = view !== null;
+  // The paw swipe: the notch only, nothing else on screen.
+  const blocked = stage.reduced || stage.mode !== "notch" || view !== null || inp.companion === true || stage.pull !== null;
+  const g = {
+    sW: stage.surfaceW,
+    W: stage.bandW,
+    H: stage.bandH,
+    bandTop: 0,
+    now,
+    pointer: stage.ptr,
+    pointerOut: stage.ptrOut !== null,
+    idle: sim !== null && sim.mood === "idle" && !sim.expr,
+    blocked,
+    step: sim !== null && sim.grid ? sim.grid.step : stage.bandW / stage.density,
+    dotR: sim !== null && sim.grid ? sim.grid.dotR : stage.bandW / stage.density * 0.4,
+  };
+  if (blocked) cancelPaw(stage);
+  setRandom(stage.giantRng.next);
+  let look = null;
+  try {
+    look = updateSwipe(stage.swipe, g);
+  } finally {
+    setRandom(null);
+  }
+  if (look !== null && sim !== null) {
+    if (look === "start") kick(sim, 0, 0.03);
+    const L = look === "start" ? updateSwipe(stage.swipe, g) : look;
+    if (L !== null && typeof L === "object") {
+      sim.pointerGx = L.gx;
+      sim.pointerGy = L.gy;
+      sim.followUntil = sim.simT + 200;
+    }
+  }
+  const dots = pawDots(stage.swipe, g);
+  if (dots !== null || stage.pawOn) {
+    if (stage.wall === null) stage.wall = newWall(stage);
+    planPaw(stage.wall, dots);
+  } else if (stage.wall !== null) planPaw(stage.wall, null);
+  stage.pawOn = dots !== null;
+}
+
+/// The pull view of the band (the mockup's `pullView` drawn by `renderGiant`): the band's own
+/// eyes (PR A's controller), scaled with the pull.
+function bandWallView(stage, sim, s, now) {
+  const geo = { sW: stage.surfaceW, sH: stage.surfaceH, W: stage.bandW, H: stage.bandH, bandTop: 0, step: sim.grid ? sim.grid.step : stage.bandW / stage.density };
+  const o = pullViewOf(geo, s);
+  const Z = o.z, W = stage.bandW, H = stage.bandH;
+  const shx = o.cx - (W / 2) * Z, shy = o.cy - (H / 2) * Z;
+  const eyes = eyeShapes(sim);
+  const dotR = sim.grid ? sim.grid.dotR : 1;
+  const classify = (X, Y) => {
+    const c = classifyDot((X - shx) / Z, (Y - shy) / Z, eyes);
+    return c === 1 ? 1 : c === 2 ? 2 : 0;
+  };
+  return {
+    dim: o.dim, q4: o.q4, rad: o.rad, radT: o.radT, pitch: o.pitch, r: o.pitch * 0.32,
+    gx0: shx + o.pitch / 2, gy0: shy + o.pitch / 2,
+    classify, boxes: [eyeBox(eyes[0], dotR, Z, shx, shy), eyeBox(eyes[1], dotR, Z, shx, shy)],
+    waves: [], waveR: 0, now, breath: 0, alarm: sim.mood === "alarm", hand: null, ripples: [], handSide: 1,
+  };
+}
+
+/// The wall renderer's state (wall.mjs) when something of it is shown or must be hidden, else
+/// null. LockEyesEyes.qml applies its pools' changes.
+export function stageWall(stage) {
+  return isStage(stage) ? stage.wall : null;
+}
+
+/// Whether the wall (giant, a pull or its spring back) is on screen: the band hides.
+export function wallShown(stage) {
+  return isStage(stage) && stage.wallOn === true;
+}
+
+/// Whether the paw swipe is on screen.
+export function pawShown(stage) {
+  return isStage(stage) && stage.pawOn === true;
+}
+
+/// Whether an exception of the giant faulted the stage (the QML then removes the module).
+export function stageFaulted(stage) {
+  return isStage(stage) && stage.faulted === true;
+}
+
+/// A snapshot of the pull and the giant for tests and the bench.
+export function inspectGiant(stage) {
+  if (!isStage(stage)) return { mode: "notch", phase: null, pulling: false, springing: false, wallOn: false };
+  const G = stage.giant;
+  const Gs = G !== null ? G.giant : null;
+  return {
+    mode: stage.mode,
+    phase: Gs !== null ? Gs.phase : null,
+    outMs: Gs !== null ? Gs.outMs : 0,
+    act: Gs !== null && Gs.act ? Gs.act.name : null,
+    deep: Gs !== null && Gs.deep === true,
+    pulling: stage.pull !== null || (G !== null && G.pull !== null),
+    springing: stage.pullBack !== null || (G !== null && G.pullBack !== null),
+    wallOn: stage.wallOn === true,
+    pawOn: stage.pawOn === true,
+    dots: stage.wall !== null ? stage.wall.shownDots : 0,
+    mood: G !== null ? G.mood : null,
+    alarm: G !== null && G.mood === "alarm",
+    waves: Gs !== null ? Gs.waves.length : 0,
+    pitchScale: stage.pitchScale,
+    level: stage.giantLevel,
+    entries: stage.entries,
+    lastExit: stage.lastExit,
+    faulted: stage.faulted,
+  };
+}
+
+/// Test and bench seam: the live giant simulation (never used by the renderer or the QML).
+export function stageGiant(stage) {
+  return isStage(stage) ? stage.giant : null;
 }

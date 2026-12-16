@@ -15,6 +15,13 @@
 // mascot*.mjs) drawn by a GPU dot renderer: one pooled Image per dot sharing a disc texture,
 // the body plate a Shape, the sleepy "z" a Text, all moved by property changes from step()
 // (Docs/LOCKSCREEN_WIDGET.md section 14.7). The stage keeps the notch and its pokes.
+//
+// Giant mode (PR C, section 14.11): pulled down out of the notch like a blind, the eyes fill a
+// pinned LED wall over the whole screen (the field included, owner ruling M10). Its dots are the
+// same pooled Images in a lattice item that moves and scales with the wall (core/wall.mjs), so a
+// pinned wall changes only the dots that change. Only for a locker that declares `lockerHooks`;
+// the first key, a wrong password, unlocking or a new feed state shrink or remove it, and the
+// module still never sees a key: the locker calls keystroke().
 
 import QtQuick
 import QtQuick.Shapes
@@ -65,6 +72,9 @@ Item {
     readonly property int tickMs: {
         if (root.portOut)
             return root.mascotMs;
+        // The giant wall paces itself (the hidden band only keeps its moods).
+        if (root.stageMode === "giant")
+            return root.stageMs;
         let v = 0;
         for (const ms of [root.frameMs, root.stageMs]) {
             if (ms > 0 && (v === 0 || ms < v))
@@ -112,6 +122,15 @@ Item {
     // stepped on every display frame by `motion` with the real frame time, not by the timer.
     property bool mascotSmooth: false
     readonly property var dotTex: Core.dotTextures()
+    readonly property string fogTex: Core.fogTexture()
+    // Giant mode, the pull and the paw (Core.stageWall): shown flags and the pools of core/wall.mjs.
+    property bool wallOn: false
+    property bool pawOn: false
+    property var wallHolders: []
+    property var wallItems: []
+    property var wallPaths: []
+    property int wallVersion: -1
+    property real wallCost: 0
     // Per pool (Core.POOLS order): its container item and its Image items by slot.
     property var poolHolders: []
     property var poolItems: []
@@ -176,6 +195,25 @@ Item {
         }
     }
 
+    // Probe only: a pull of the notch 40 % down the screen through the pointer queue.
+    function debugGiant() {
+        if (root.probe !== true)
+            return;
+        try {
+            const x = root.width / 2;
+            const y = root.bandH * 0.35;
+            const t = Date.now();
+            Core.pushPointerEvent(root.queue, { type: "press", x: x, y: y, t: t });
+            Core.pushPointerEvent(root.queue, { type: "move", x: x, y: y + root.height * 0.2, t: t + 100 });
+            root.step(0);
+            Core.pushPointerEvent(root.queue, { type: "move", x: x, y: y + root.height * 0.4, t: t + 200 });
+            Core.pushPointerEvent(root.queue, { type: "release", x: x, y: y + root.height * 0.4, t: t + 300 });
+            root.step(0);
+        } catch (e) {
+            root.fault();
+        }
+    }
+
     function repaintAll() {
         if (!root.ctrl || root.faulted)
             return;
@@ -198,6 +236,8 @@ Item {
         root.portOut = false;
         root.mascotMs = 0;
         root.mascotSmooth = false;
+        root.wallOn = false;
+        root.pawOn = false;
         root.lastFrame = null;
         root.lastStageFrame = null;
         root.plan = null;
@@ -218,6 +258,7 @@ Item {
         root.mascotMs = 0;
         root.mascotSmooth = false;
         root.hidePools();
+        root.hideWall();
         root.lastFrame = null;
         root.lastStageFrame = null;
         root.plan = null;
@@ -280,6 +321,7 @@ Item {
             mascotEvents: root.portOut ? events : [],
             keepOut: root.keepOut,
             lockerHooks: root.lockerHooks,
+            companion: root.portOut,
             keystrokes: root.pendingStrokes,
             passwordRejected: root.pendingRejected,
             unlocking: root.pendingUnlock
@@ -314,6 +356,14 @@ Item {
                 const inp = root.input();
                 // The stage takes the pointer queue, then the band ticks.
                 const bandInput = Core.stageTick(root.stage, root.ctrl, root.elapsedMs, inp);
+                // An exception of the giant faulted the stage: the wall goes with the module.
+                if (Core.stageFaulted(root.stage)) {
+                    root.fault();
+                    break;
+                }
+                const w0 = Date.now();
+                root.applyWall(Core.stageWall(root.stage));
+                root.wallCost = Date.now() - w0;
                 const mid = Date.now();
                 Core.tick(root.ctrl, root.elapsedMs, bandInput);
                 // The core's watchdog may have faulted it: remove the canvas, no further frame.
@@ -372,7 +422,7 @@ Item {
                 root.hitY = h.y;
                 root.hitW = h.w;
                 root.hitH = h.h;
-                if (mode !== "notch" && !root.portOut) {
+                if (mode === "companion" && !root.portOut) {
                     root.lastStageFrame = Core.stageFrame(root.stage, root.elapsedMs);
                     root.stagePlan = Core.planStage(root.stage, root.lastStageFrame, root.elapsedMs, root.pixel);
                 } else {
@@ -388,6 +438,15 @@ Item {
             root.stepCost = Date.now() - start;
             if (root.portOut)
                 Core.reportMascotCost(root.mascot, root.stepCost);
+            // The giant's watchdog (pitch, 15 fps, then the wall goes at once).
+            if (root.stageMode === "giant") {
+                Core.reportStageCost(root.stage, root.stepCost);
+                if (Core.stageMode(root.stage) !== "giant") {
+                    root.wallOn = Core.wallShown(root.stage);
+                    root.applyWall(Core.stageWall(root.stage));
+                    root.stageMode = Core.stageMode(root.stage);
+                }
+            }
             // Only a visible change repaints (and so makes the locker's window draw a frame).
             if (root.stageMode === "notch") {
                 if (root.plan !== null)
@@ -540,6 +599,122 @@ Item {
             t.y = d.y - t.baselineOffset;
             t.opacity = d.opacity;
             t.visible = true;
+        }
+    }
+
+    // Hides every item of the wall and the paw (a rebuild).
+    function hideWall() {
+        for (let p = 0; p < root.wallItems.length; p++) {
+            const items = root.wallItems[p];
+            for (let i = 0; i < items.length; i++)
+                items[i].visible = false;
+        }
+        root.wallPaths = [];
+        root.wallVersion = -1;
+        root.wallOn = false;
+        root.pawOn = false;
+    }
+
+    // The Image of slot `s` of wall pool `p`, created on first use (at most the pool's cap).
+    function wallItem(p, s) {
+        const items = root.wallItems[p];
+        const holder = root.wallHolders[p];
+        if (!holder || s >= Core.WALL_POOLS[p].cap)
+            return null;
+        while (items.length <= s) {
+            // bound: the pool's cap
+            const it = dotComponent.createObject(holder.inner, { visible: false });
+            if (it === null)
+                return null;
+            items.push(it);
+        }
+        return items[s];
+    }
+
+    // Applies the wall's planned changes (core/wall.mjs): the lattice item, the dim, the plate,
+    // the fist and its fog, then only the changed dots of each pool.
+    function applyWall(W) {
+        if (W === null) {
+            root.wallOn = false;
+            root.pawOn = false;
+            return;
+        }
+        root.wallOn = Core.wallShown(root.stage);
+        root.pawOn = Core.pawShown(root.stage);
+        wallDim.opacity = W.dimRect;
+        wallLattice.x = W.lattice.x;
+        wallLattice.y = W.lattice.y;
+        wallLattice.scale = W.lattice.scale;
+        wallHand.x = W.hand.x;
+        wallHand.y = W.hand.y;
+        wallHand.visible = W.hand.show;
+        wallFog.visible = W.fog.show;
+        wallFog.x = W.fog.x;
+        wallFog.y = W.fog.y;
+        wallFog.width = W.fog.size;
+        wallFog.height = W.fog.size;
+        if (!W.plate.show) {
+            if (root.wallVersion !== -1) {
+                root.wallPaths = [];
+                root.wallVersion = -1;
+            }
+        } else if (W.plate.version !== root.wallVersion) {
+            const paths = [];
+            for (const piece of W.plate.pieces) {
+                // bound: one outline
+                const pts = [];
+                for (let i = 0; i + 1 < piece.length; i += 2)
+                    pts.push(Qt.point(piece[i], piece[i + 1]));
+                if (pts.length > 0)
+                    pts.push(pts[0]);
+                paths.push(pts);
+            }
+            root.wallPaths = paths;
+            root.wallVersion = W.plate.version;
+        }
+        for (let p = 0; p < W.pools.length && p < root.wallHolders.length; p++) {
+            // bound: the fixed wall pools
+            const pool = W.pools[p];
+            const holder = root.wallHolders[p];
+            holder.opacity = pool.opacity;
+            holder.tint = pool.tint;
+            if (pool.def.layer && (holder.width !== pool.rw || holder.height !== pool.rh || holder.x !== pool.rx || holder.y !== pool.ry)) {
+                // A new rectangle: the offscreen layer is made again at its new size.
+                holder.glow = false;
+                holder.x = pool.rx;
+                holder.y = pool.ry;
+                holder.width = pool.rw;
+                holder.height = pool.rh;
+                holder.glow = true;
+            }
+            holder.visible = pool.shown > 0;
+            const c = pool.changes;
+            const n = pool.nChanges;
+            for (let k = 0; k < n; k++) {
+                // bound: the pool's cap, twice
+                const o = k * Core.REC;
+                const mask = c[o + 5];
+                const it = root.wallItem(p, c[o]);
+                if (it === null)
+                    continue;
+                if (mask & Core.M_HIDE) {
+                    it.visible = false;
+                    continue;
+                }
+                if (mask & Core.M_X)
+                    it.x = c[o + 1];
+                if (mask & Core.M_Y)
+                    it.y = c[o + 2];
+                if (mask & Core.M_SIZE) {
+                    it.width = c[o + 3];
+                    it.height = c[o + 3];
+                }
+                if (mask & Core.M_OPACITY)
+                    it.opacity = c[o + 4];
+                if (mask & Core.M_SHOW)
+                    it.visible = true;
+            }
+            pool.nChanges = 0;
         }
     }
 
@@ -727,7 +902,7 @@ Item {
         z: 1
         width: root.canvasW
         height: root.canvasH
-        visible: root.ctrl !== null && !root.faulted && !root.portOut
+        visible: root.ctrl !== null && !root.faulted && !root.portOut && !root.wallOn
         renderStrategy: Canvas.Cooperative
         renderTarget: Canvas.Image
         // A canvas that lost or resized its image is painted whole again.
@@ -793,6 +968,89 @@ Item {
         }
     }
 
+    // A container of one wall pool (core/wall.mjs); a glow pool is an offscreen layer of its
+    // rectangle only, its items placed inside it.
+    Component {
+        id: wallHolderComponent
+        Item {
+            property string tint: "white"
+            property bool glow: false
+            readonly property string tex: root.dotTex[tint] !== undefined ? root.dotTex[tint] : root.dotTex.white
+            property alias inner: innerItem
+            layer.enabled: glow
+            layer.smooth: true
+            visible: false
+            Item {
+                id: innerItem
+                readonly property string tex: parent.tex
+            }
+        }
+    }
+
+    // Giant mode, the pull and the paw: the dim, the plate, the lattice of dots, the fist.
+    Item {
+        id: wallScene
+        anchors.fill: parent
+        z: 1
+        visible: (root.wallOn || root.pawOn) && !root.faulted
+
+        Rectangle {
+            id: wallDim
+            anchors.fill: parent
+            color: "black"
+            visible: root.wallOn
+        }
+        Shape {
+            id: wallPlate
+            visible: root.wallOn
+            ShapePath {
+                fillColor: "#111113"
+                strokeColor: "transparent"
+                fillRule: ShapePath.WindingFill
+                PathMultiline {
+                    paths: root.wallPaths
+                }
+            }
+        }
+        Item {
+            id: wallLattice
+            visible: root.wallOn
+            transformOrigin: Item.TopLeft
+        }
+        Image {
+            id: wallFog
+            visible: false
+            source: root.fogTex
+            opacity: 0.05
+            smooth: true
+        }
+        Item {
+            id: wallHand
+            visible: false
+        }
+        Item {
+            id: wallFree
+        }
+
+        Component.onCompleted: {
+            try {
+                const holders = [];
+                const items = [];
+                for (let p = 0; p < Core.WALL_POOLS.length; p++) {
+                    // bound: the fixed wall pools
+                    const def = Core.WALL_POOLS[p];
+                    const parentItem = def.frame === "lattice" ? wallLattice : def.frame === "hand" ? wallHand : wallFree;
+                    holders.push(wallHolderComponent.createObject(parentItem, { glow: def.layer }));
+                    items.push([]);
+                }
+                root.wallHolders = holders;
+                root.wallItems = items;
+            } catch (e) {
+                root.fault();
+            }
+        }
+    }
+
     MouseArea {
         id: area
         x: root.hitX
@@ -800,7 +1058,7 @@ Item {
         z: 2
         width: root.hitW
         height: root.hitH
-        enabled: !root.faulted && root.stage !== null && (band.visible || root.portOut)
+        enabled: !root.faulted && root.stage !== null && (band.visible || root.portOut || root.wallOn)
         acceptedButtons: Qt.LeftButton
         preventStealing: false
         hoverEnabled: false

@@ -86,10 +86,32 @@ export function discPixels(r, g, b, size) {
   return raw;
 }
 
-/// A PNG file (bytes) of a size x size disc of colour (r, g, b).
-export function discPng(r, g, b, size) {
+/// The raw scanlines of a white radial ramp: alpha 255 at the centre to 0 at the edge (the
+/// knocking fist's fog of giant mode, a canvas radial gradient).
+export function fogPixels(size) {
   const n = size;
-  const raw = discPixels(r, g, b, n);
+  const rowLen = n * 4 + 1;
+  const raw = new Uint8Array(rowLen * n);
+  const c = n / 2;
+  for (let y = 0; y < n; y++) {
+    raw[y * rowLen] = 0;
+    for (let x = 0; x < n; x++) {
+      const d = Math.hypot(x + 0.5 - c, y + 0.5 - c) / c;
+      const o = y * rowLen + 1 + x * 4;
+      raw[o] = 255;
+      raw[o + 1] = 255;
+      raw[o + 2] = 255;
+      raw[o + 3] = Math.round(Math.max(0, 1 - d) * 255);
+    }
+  }
+  return raw;
+}
+
+/// A PNG file (bytes) of a size x size disc of colour (r, g, b) (or of `pixels`, its raw
+/// scanlines).
+export function discPng(r, g, b, size, pixels) {
+  const n = size;
+  const raw = pixels !== undefined ? pixels : discPixels(r, g, b, n);
   // zlib stream: header, stored blocks of at most 65535 bytes, Adler-32.
   const blocks = Math.max(1, Math.ceil(raw.length / 65535));
   const zlen = 2 + raw.length + blocks * 5 + 4;
@@ -153,4 +175,12 @@ export function dotTextures() {
     pink: discUrl(255, 91, 136),
     glowRed: discUrl(255, 80, 80),
   };
+}
+
+let FOG = null;
+
+/// The `data:` URL of the fog texture (cached).
+export function fogTexture() {
+  if (FOG === null) FOG = "data:image/png;base64," + base64(discPng(255, 255, 255, 64, fogPixels(64)));
+  return FOG;
 }

@@ -6,7 +6,10 @@
 // immediate step. The stage consumes the whole queue in arrival order in one step. Every
 // gesture is decided here, on release (no click handler in the QML): a tap on the notch is one
 // poke in its release step, a tap on the walker pokes it, a drag holds it, a release throws it
-// or flies it home, a cancel drops what is pending.
+// or flies it home, a cancel drops what is pending. PR C: a press on the notch dragged down
+// past PULL_TAP_PX pulls it like a blind (release: giant mode past 35 % of the screen or on a
+// flick, else it springs back); on the live giant wall a tap sends a ripple (two quick taps
+// shrink it) and a drag up pushes it back; a key during a pull refuses its release.
 
 import { HOLD_TAP_MS, POINTER_QUEUE_CAP, PULL_TAP_PX } from "./constants.mjs";
 
@@ -130,6 +133,7 @@ export function cancelGesture(g, api) {
   const a = g.active;
   g.active = null;
   if (a !== null && a.kind === "walker") api.drop();
+  if (a !== null && (a.kind === "pull" || a.kind === "push") && typeof api.pullCancel === "function") api.pullCancel();
 }
 
 /// Consumes `events` in arrival order. `api` gives the hit tests and the walker actions:
@@ -148,6 +152,7 @@ export function consumeEvents(g, events, api) {
     if (ev.type === "press") {
       if (a !== null) cancelGesture(g, api);
       if (api.notchHit(ev.x, ev.y)) g.active = { kind: "notch", x0: ev.x, y0: ev.y, t0: t, travel: 0 };
+      else if (typeof api.wallHit === "function" && api.wallHit(ev.x, ev.y)) g.active = { kind: "wall", x0: ev.x, y0: ev.y, t0: t, travel: 0 };
       else if (api.walkerHit(ev.x, ev.y) && api.grab(ev.x, ev.y, t)) g.active = { kind: "walker", x0: ev.x, y0: ev.y, t0: t, travel: 0 };
       continue;
     }
@@ -155,16 +160,32 @@ export function consumeEvents(g, events, api) {
     a.travel = Math.max(a.travel, Math.hypot(ev.x - a.x0, ev.y - a.y0));
     if (ev.type === "move") {
       if (a.kind === "walker") api.drag(ev.x, ev.y, t);
+      else if (a.kind === "notch" && ev.y - a.y0 > PULL_TAP_PX && typeof api.pullStart === "function" && api.pullStart(a.y0, a.t0, 1)) {
+        a.kind = "pull";
+        api.pullMove(ev.y, t);
+      } else if (a.kind === "wall" && a.y0 - ev.y > PULL_TAP_PX && api.pullStart(a.y0, a.t0, -1)) {
+        a.kind = "push";
+        api.pullMove(ev.y, t);
+      } else if (a.kind === "pull" || a.kind === "push") api.pullMove(ev.y, t);
       continue;
     }
     g.active = null;
     if (ev.type === "cancel") {
       if (a.kind === "walker") api.drop();
+      else if (a.kind === "pull" || a.kind === "push") api.pullCancel();
       continue;
     }
     // Release: the decision is taken here, never by a click handler (M9).
     if (a.kind === "notch") {
       if (a.travel <= PULL_TAP_PX) pokes++;
+    } else if (a.kind === "pull" || a.kind === "push") {
+      const r = api.pullRelease(ev.y, t);
+      // The only call site of giant mode's entry (spec section 7.1, safeguard (e)).
+      if (r.go && r.dir > 0) api.enterGiant(r.k);
+    } else if (a.kind === "wall") {
+      if (a.travel <= PULL_TAP_PX) api.wallTap(ev.x, ev.y, t);
+    } else if (a.kind === "refused") {
+      // A key, a wrong password or the unlock ended this gesture: its release does nothing.
     } else {
       api.release(ev.x, ev.y, t, t - a.t0 < HOLD_TAP_MS && a.travel <= PULL_TAP_PX);
     }
