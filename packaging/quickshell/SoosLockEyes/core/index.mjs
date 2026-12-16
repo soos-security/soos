@@ -37,6 +37,7 @@ export {
   stageWall,
   wallShown,
   pawShown,
+  wallSmooth,
   stageFaulted,
   inspectGiant,
   stageGiant,

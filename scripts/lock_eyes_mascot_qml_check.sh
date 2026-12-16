@@ -6,7 +6,9 @@
 # Writes a probe shell.qml into a temporary directory that loads LockEyesEyes.qml of this
 # checkout through a Loader with a fake feed object (no helper program, no session lock, no
 # sound) and sets the probe-only property `probe: true` with a Binding. Once the band has
-# painted, it calls `debugFall()`, which only enqueues five synthesized taps on the notch through
+# painted, it first calls `debugGiant()` (with `lockerHooks: true`), which only enqueues a
+# synthesized pull of the notch, waits for the giant wall's dots, and checks that one
+# `keystroke()` shrinks it back to the notch within 500 ms (PR C). Then it calls `debugFall()`, which only enqueues five synthesized taps on the notch through
 # the pointer queue. It passes only on the fixed ready line: the companion is out ("companion"),
 # its GPU dot renderer applied frames (`stagePaints > 0`) with dots shown, the band's Canvas is
 # hidden, the walker stands on the floor, and nothing faulted, within 10 s.
@@ -47,6 +49,8 @@ FloatingWindow {
     color: "black"
 
     property bool fell: false
+    property int giantStep: 0
+    property real keyAt: 0
 
     QtObject {
         id: fakeFeed
@@ -76,6 +80,13 @@ FloatingWindow {
         when: probe.item !== null
     }
 
+    Binding {
+        target: probe.item
+        property: "lockerHooks"
+        value: true
+        when: probe.item !== null
+    }
+
     Timer {
         interval: 50
         repeat: true
@@ -94,7 +105,40 @@ FloatingWindow {
                 Qt.quit();
                 return;
             }
-            if (!win.fell && it.paints > 0) {
+            // PR C: the giant wall, pulled through the queue, then one key shrinks it.
+            if (win.giantStep === 0 && it.paints > 0) {
+                win.giantStep = 1;
+                it.debugGiant();
+                return;
+            }
+            if (win.giantStep === 1) {
+                let wallDots = 0;
+                for (const items of it.wallItems)
+                    for (const d of items)
+                        if (d.visible)
+                            wallDots++;
+                if (it.stageMode === "giant" && it.wallOn && wallDots > 500) {
+                    console.log("soos-lock-eyes-mascot-probe: giant wall dots " + wallDots);
+                    win.giantStep = 2;
+                    win.keyAt = Date.now();
+                    it.keystroke();
+                }
+                return;
+            }
+            if (win.giantStep === 2) {
+                if (it.stageMode === "notch" && !it.wallOn) {
+                    console.log("soos-lock-eyes-mascot-probe: giant shrank in " + (Date.now() - win.keyAt) + " ms");
+                    win.giantStep = Date.now() - win.keyAt <= 500 ? 3 : 9;
+                } else if (Date.now() - win.keyAt > 500) {
+                    win.giantStep = 9;
+                }
+                if (win.giantStep === 9) {
+                    console.log("soos-lock-eyes-mascot-probe: the giant did not shrink within 500 ms");
+                    Qt.quit();
+                }
+                return;
+            }
+            if (win.giantStep === 3 && !win.fell && Date.now() - win.keyAt > 1200) {
                 win.fell = true;
                 it.debugFall();
                 return;
@@ -105,7 +149,7 @@ FloatingWindow {
                 for (const d of items)
                     if (d.visible)
                         shown++;
-            if (win.fell && it.stageMode === "companion" && it.portOut && it.stagePaints > 0
+            if (win.fell && win.giantStep === 3 && it.stageMode === "companion" && it.portOut && it.stagePaints > 0
                     && shown > 100 && w !== null && w.state === "ground") {
                 console.log("soos-lock-eyes-mascot-probe: dots shown " + shown);
                 console.log("soos-lock-eyes-mascot-probe: stage paints " + it.stagePaints);

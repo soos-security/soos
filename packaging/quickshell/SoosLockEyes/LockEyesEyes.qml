@@ -16,7 +16,7 @@
 // the body plate a Shape, the sleepy "z" a Text, all moved by property changes from step()
 // (Docs/LOCKSCREEN_WIDGET.md section 14.7). The stage keeps the notch and its pokes.
 //
-// Giant mode (PR C, section 14.11): pulled down out of the notch like a blind, the eyes fill a
+// Giant mode (PR C, section 14.9): pulled down out of the notch like a blind, the eyes fill a
 // pinned LED wall over the whole screen (the field included, owner ruling M10). Its dots are the
 // same pooled Images in a lattice item that moves and scales with the wall (core/wall.mjs), so a
 // pinned wall changes only the dots that change. Only for a locker that declares `lockerHooks`;
@@ -131,6 +131,8 @@ Item {
     property var wallPaths: []
     property int wallVersion: -1
     property real wallCost: 0
+    // The wall animates (Core.wallSmooth): stepped on every display frame, as the companion.
+    property bool wallSmooth: false
     // Per pool (Core.POOLS order): its container item and its Image items by slot.
     property var poolHolders: []
     property var poolItems: []
@@ -238,6 +240,7 @@ Item {
         root.mascotSmooth = false;
         root.wallOn = false;
         root.pawOn = false;
+        root.wallSmooth = false;
         root.lastFrame = null;
         root.lastStageFrame = null;
         root.plan = null;
@@ -399,6 +402,7 @@ Item {
                 }
                 root.mascotMs = Core.mascotInterval(root.mascot);
                 root.mascotSmooth = root.portOut && Core.mascotSmooth(root.mascot);
+                root.wallSmooth = !root.portOut && Core.wallSmooth(root.stage);
                 const mode = root.portOut ? "companion" : Core.stageMode(root.stage);
                 // The band's frame is built and planned only while the band is shown.
                 if (mode === "notch") {
@@ -613,6 +617,7 @@ Item {
         root.wallVersion = -1;
         root.wallOn = false;
         root.pawOn = false;
+        root.wallSmooth = false;
     }
 
     // The Image of slot `s` of wall pool `p`, created on first use (at most the pool's cap).
@@ -747,11 +752,12 @@ Item {
 
     // The moving companion is stepped on every display frame (vsync) with the real time since
     // the last one, clamped to 100 ms: the mockup's simulation takes any time step (sub-stepped
-    // by 50 ms at most), so it is drawn at the display rate. Resting, the band and the stage keep
-    // the frame timer and its pacing.
+    // by 50 ms at most), so it is drawn at the display rate. The giant wall too while it animates
+    // (the pull, the grow and the shrink, a live pointer, ripples, an activity: Core.wallSmooth).
+    // Resting, the band and the stage keep the frame timer and its pacing.
     FrameAnimation {
         id: motion
-        running: root.ctrl !== null && !root.faulted && root.portOut && root.mascotSmooth
+        running: root.ctrl !== null && !root.faulted && ((root.portOut && root.mascotSmooth) || root.wallSmooth)
         onTriggered: root.step(Math.max(1, Math.min(100, motion.frameTime * 1000)))
     }
 

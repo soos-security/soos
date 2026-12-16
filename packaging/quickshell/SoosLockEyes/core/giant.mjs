@@ -1,5 +1,5 @@
 // Giant mode of the lock-screen mascot (GitHub #840, spec AI/architect_spec_lock_eyes_mascot.md
-// section 7, Docs/LOCKSCREEN_WIDGET.md section 14.11): the reference mockup's giant LED wall
+// section 7, Docs/LOCKSCREEN_WIDGET.md section 14.9): the reference mockup's giant LED wall
 // (AI/reference/lock_eyes_mascot_v27.html, `EyeSim`: `pullAmount`, `pullView`, `startGiant`,
 // `exitGiant`, `endGiant`, `giantGeom`, `giantState`, `giantWave`, `giantBrain`,
 // `giantOverlay` and the wall part of `renderGiant`), ported line by line with its constants,

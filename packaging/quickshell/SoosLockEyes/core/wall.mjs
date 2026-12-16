@@ -1,6 +1,6 @@
 // The pinned LED wall renderer of giant mode (GitHub #840, spec
 // AI/architect_spec_lock_eyes_mascot.md sections 7.2 and 7.5, Docs/LOCKSCREEN_WIDGET.md section
-// 14.11): turns a wall view (giant.mjs `wallView`, the pull view, the notch paw swipe) into
+// 14.9): turns a wall view (giant.mjs `wallView`, the pull view, the notch paw swipe) into
 // property changes of pooled QtQuick Image items (LockEyesEyes.qml), as the companion's renderer
 // (mascot_plan.mjs) does, with the same change records (slot, x, y, size, opacity, mask).
 //

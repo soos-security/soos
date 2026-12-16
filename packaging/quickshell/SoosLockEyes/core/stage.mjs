@@ -950,6 +950,16 @@ export function wallShown(stage) {
   return isStage(stage) && stage.wallOn === true;
 }
 
+/// Whether the wall animates (the pull, its spring back, the grow and the shrink, a live pointer,
+/// ripples, an activity, the paw): the QML then steps it on every display frame (vsync, as the
+/// moving companion); resting, dozing, asleep or capped it keeps the frame timer's pacing.
+export function wallSmooth(stage) {
+  if (!isStage(stage) || stage.capped) return false;
+  if (!(stage.mode === "giant" || stage.wallOn || stage.pawOn || stage.pull !== null || stage.pullBack !== null)) return false;
+  const iv = giantInterval(stage);
+  return iv > 0 && iv <= 50;
+}
+
 /// Whether the paw swipe is on screen.
 export function pawShown(stage) {
   return isStage(stage) && stage.pawOn === true;

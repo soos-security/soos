@@ -1,5 +1,5 @@
 // The notch paw swipe of the lock-screen mascot (GitHub #840, spec
-// AI/architect_spec_lock_eyes_mascot.md section 6, Docs/LOCKSCREEN_WIDGET.md section 14.12): the
+// AI/architect_spec_lock_eyes_mascot.md section 6, Docs/LOCKSCREEN_WIDGET.md section 14.8): the
 // reference mockup's `updateSwipe` and `renderSwipe` (AI/reference/lock_eyes_mascot_v27.html),
 // ported line by line. Rarely, a pointer resting right below the notch gets a little dotted paw
 // reaching down at it: one roll per resting pointer and a 12 s cooldown, so it stays a surprise.

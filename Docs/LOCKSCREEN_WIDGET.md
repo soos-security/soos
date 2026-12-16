@@ -1048,7 +1048,8 @@ the shackle springs open on joy. It reacts to soos: scanning (it looks up and po
 dizzy; let it go while moving and it is thrown (it spins, bounces off the edges and lands on its
 feet, its bottom or its back); drop it in the top third of the screen and it packs its limbs and
 shackle, jumps up and spreads back into the band. After 40 s on the floor it may also go home by
-itself. The pointer games (catch, pet, tickle, peekaboo…) and the giant wall are later PRs.
+itself. It also plays with the pointer (§14.8), and the notch can be pulled down into a giant LED
+wall (§14.9).
 
 - **Cosmetic only.** The companion is not in the authentication path and needs no key to leave;
   presses outside it (and outside the band) reach the locker unchanged, the password field keeps
@@ -1093,8 +1094,8 @@ function soosKeepOutRects() {
 
   (`mapToItem(null, …)` gives surface coordinates when the eyes fill the lock surface, as part B
   does; the value refreshes only when a property it reads changes.)
-- **Hooks.** The three hooks of §14.3 keep their guarded form. The module also has a
-  `lockerHooks` property for the giant mode of a later PR; in this version it changes nothing.
+- **Hooks.** The three hooks of §14.3 keep their guarded form. A locker that wires all three
+  declares it with the `lockerHooks` property (§14.9); only then can the giant mode be pulled.
 - **Reduced motion**: the band never falls off; there is no companion at all.
 - **Renderer.** The band stays the single `Canvas` of §14.5. The companion is not painted on it:
   its drawing code (the mockup's, unchanged) runs against a recording context
@@ -1149,3 +1150,101 @@ function soosKeepOutRects() {
   back to the previous generation (on NixOS `sudo nixos-rebuild switch --rollback`), restart the
   locker's user service, and unlock with the password. `loginctl unlock-session` only helps while
   the locker still runs.
+
+
+### 14.8 Pointer games and the notch paw
+
+Spec `AI/architect_spec_lock_eyes_mascot.md` §6, matrix LEY42–LEY45 (PR B3). The companion plays
+the mockup's own pointer games (`Walker.pointerPlay`), picked by its brain with a cooldown each,
+at least 2.5 s between any two, the last two rarely repeated, gated by its mood:
+
+| Game | Trigger | What it does | Cooldown |
+|---|---|---|---|
+| catch | the pointer resting low on the screen or near it (one roll per resting pointer) | notices, crouches and wiggles, stalks, leaps; caught: holds up a dotted copy of the arrow (the trophy); missed: looks around and grumbles; too high: a few jumps, then a shrug | 14 s |
+| pet | slow strokes over its head | leans in with happy eyes, then follows a little | 8 s |
+| tickle | fast wiggles over its body | squirms and giggles, pushes the pointer away; annoyed: stomps instead | 9 s |
+| flinch | the pointer rushing at it | ducks and covers; twice within 20 s: a suspicious stare | 4 s |
+| inspect | the pointer resting far away for 2.5 s | looks, sometimes walks over to study the spot | 16 s |
+| peekaboo | the pointer leaves the screen while it watched | searches with a hand over its eyes, waves when it comes back | 9 s |
+| cuddle | the pointer resting on it for 1.8–5 s, not annoyed | hugs it and dozes; any move wakes it | 25 s |
+
+A game never takes it off the free floor it started from (keep-out, §14.7): a stalk or an
+inspection stops at the edge of a blocked floor. The real pointer is never moved, hidden or
+reshaped: the trophy is dots, and the module has no cursor property.
+
+**The notch paw.** Rarely, a pointer resting 0.7–6 s just below the notch (0.2 to 2.6 band
+heights below it, within 30 % of the band's width of its centre) gets a little dotted paw with
+toe beans reaching down at it and swatting (1 s; one roll per resting pointer, 55 %, then 12 s of
+cooldown), while the eyes look at it. The notch only (not while the companion is out, the wall
+is shown or a pull is held), never with reduced motion. It takes no input.
+
+### 14.9 Giant mode
+
+Spec `AI/architect_spec_lock_eyes_mascot.md` §7 and owner ruling M10, matrix LEY46–LEY57 (PR C).
+The mockup's giant mode (`startGiant`, `giantState`, `giantBrain`, `giantOverlay`, `renderGiant`,
+`pullView`), ported to `core/giant.mjs` with its constants, timings and weights.
+
+- **Entry, only by a pull.** Press on the notch and drag down: the notch is pulled like a blind,
+  its bottom edge following the pointer with a rubber band and the eyes growing with it. Let go
+  past 35 % of the screen height, or flick down (faster than 2.2 heights a second over the last
+  120 ms, with at least 5 % of travel), and it opens into a full-screen LED wall; let go earlier
+  and it springs back into the notch with a small wobble. A press that moves 6 px or less is still
+  a poke. It never starts by itself, never from the companion on the floor, and only when every
+  gate holds: the locker declared its hooks (`lockerHooks`, below), no reduced motion, the band
+  idle or asleep, no wrong password, no new face scan, no intruder alarm, no remote view, and at
+  least 1 s since the last giant ended.
+- **The wall.** The eyes fill the screen on a pinned LED wall (one dot every `max(6, width/112)`
+  px, at most 12,000 dots), dark `#111113` over a 90 % black dim. **It covers the whole lock
+  screen, the password field included** (owner ruling M10); keyboard focus never leaves the
+  field. It never ends by itself and has its own resting-heavy brain: a long search for you
+  beyond the glass, slow blinks, a doze with slow breathing in the dot brightness, a wink, rolling
+  eyes, a yawn with a soft ripple, a glance at the clock (with a `"clock"` keep-out rectangle), a
+  dotted fist knocking on the glass, the eyes becoming two padlocks, a heart on 14 February. With
+  the pointer it follows it with huge eyes, squints when it comes close, widens when it moves
+  fast, flinches when it rushes at an eye, and goes cross-eyed when it rests between them. A tap
+  sends a ring of brighter dim dots from the tap (at most one new ring every 0.45 s). After 300 s
+  without input its eyes close and its timer stops.
+- **Exits.** Push the wall up (press anywhere on it, drag up past 35 % or flick up; short of it
+  the wall falls back) or double-tap it (two taps within 400 ms and 12 px): it shrinks back into
+  the notch in 2 s. **Any key** (Escape included) starts a 400 ms shrink in the same step, and the
+  key still reaches the password field: the module never sees it, the locker's own `keystroke()`
+  call tells it. A wrong password, a new feed state other than idle (a new face scan, a missed
+  face, an intent request) and the remote view shrink it the same way; unlocking removes it in
+  the same step, with no animation. The intruder alarm does not: the eyes turn steady red and
+  dart, and the wall stays until a key or an exit gesture (the §12 vignette stays above it).
+  If the locker stops declaring its hooks, it shrinks. A scan the host keeps reporting for minutes
+  is a reaction of a few seconds, not a reason to stay shrunk.
+- **Safeguards.** It is cosmetic: not in the authentication path, no hook is awaited, every hook
+  is a single `try` block, and any exception, a watchdog fault or the feed going away removes the
+  wall at once. A wall still up 1 s after a key removes the whole module for this lock.
+- **Locker requirement.** Giant mode exists only for a locker that calls `keystroke()` on every
+  key press, Escape included (the first statement of its key handler, §14.3), `passwordRejected()`
+  and `unlocking()`, and declares it:
+
+```qml
+// Required for giant mode (Docs/LOCKSCREEN_WIDGET.md section 14.9): this locker calls
+// keystroke() on every key press (Escape included), passwordRejected() and unlocking().
+Binding {
+    target: soosEyesLoader.item
+    when: soosEyesLoader.item !== null
+    property: "lockerHooks"
+    value: true
+}
+```
+
+  `lockerHooks` is the author's declaration: declaring it without the `keystroke()` call breaks
+  the first-key exit. Without it, a pull springs back and giant mode never opens.
+- **Renderer.** The wall uses the companion's GPU dot renderer (`core/wall.mjs`): every dot of the
+  lattice is one pooled `Image` in a lattice item that moves and scales with the wall while it
+  grows, shrinks or is pulled, so those frames move one item; a pinned live wall writes only the
+  dots whose class changes (the eyes, the ripples), and only the dots of the eyes' boxes are
+  classified. The dim is a `Rectangle`, the outline a `Shape`.
+- **Pacing.** While it animates (the pull, the grow and the shrink, a live pointer, ripples, an
+  activity) it is stepped on every display frame like the moving companion; resting at 15 fps,
+  dozing at 10 fps, and no timer in its deep sleep. Watchdog: five steps over 50 ms raise the
+  pitch 1.5 times, five more cap it at 15 fps, five more or a single step over 250 ms remove it.
+- **Cost** (offscreen, quickshell's engine, the core plus the item updates per step, scale 1.6,
+  1600 × 1000): pull about 1.9 ms, grow and shrink about 5–6 ms, live with a pointer about 3.2 ms,
+  live resting about 1.5 ms, dozing about 1.8 ms, the knock about 4.5 ms. Host budgets (owner
+  check E-LEY10, pending): giant idle ≤ 10 %, giant active ≤ 30 % of one core.
+- **OLED.** A giant wall left asleep is static: an OLED screen should still blank (DPMS).
