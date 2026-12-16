@@ -290,6 +290,13 @@ if command -v quickshell &> /dev/null; then
         error "The lock-screen eyes QML module failed to load offscreen."
         exit 1
     fi
+    info "Running the lock-screen mascot stage offscreen..."
+    if ./scripts/lock_eyes_mascot_qml_check.sh; then
+        success "Lock-screen mascot stage runs offscreen."
+    else
+        error "The lock-screen mascot stage failed offscreen."
+        exit 1
+    fi
 else
     warn "quickshell is not installed locally — skipping the lock-screen eyes QML probe."
 fi

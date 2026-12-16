@@ -2194,9 +2194,13 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 > **Branch**: `feat/lock-eyes-companion` (PR A)
 > **Spec**: `AI/architect_spec_lock_eyes.md` (revision 2)
 > **ADR**: 2026-12-14 "Opt-In Lock-Screen Eyes Companion" (added with PR A)
-> **VERIFICATION_MATRIX**: LEY0–LEY19 (PR A), LEY20–LEY39 (PR B), LEY40–LEY49 (PR C)
+> **VERIFICATION_MATRIX**: LEY0–LEY19 (PR A); mascot PRs of `AI/architect_spec_lock_eyes_mascot.md`: LEY32 mockup part (B0), LEY20–LEY22, LEY26, LEY28–LEY32 and LEY58 (B1a), LEY22 landing part, LEY23–LEY25, LEY27 and LEY33 (B1b), LEY34–LEY41 (B2), LEY42–LEY45 (B3), LEY46–LEY56 (C), LEY57 (the owner's `mono-lock` integration)
 > **Status**: specified; owner rulings of 2026-12-14: opt-in, off by default; toggles are the `soos-gui` switch and the config file only; main monitor only; sunglasses easter egg dropped.
 
 - [ ] **#840.A** — opt-in setting crate `soos-lock-eyes`, `soos-lockstatus --watch --eyes`, `soos-gui` switch, quickshell `Loader`-plugged band with eyes and every soos-state reaction, shared JS core with the Node contract suite (LEY0–LEY19)
-- [ ] **#840.B** — the fallen companion: fall, IK limbs, mood-driven library of about 50 animations with props, shake, throw, drag back (LEY20–LEY39)
-- [ ] **#840.C** — giant easter egg and the extras that need the locker's clock and field rectangles (LEY40–LEY49)
+- [ ] **#840.B0** — trimmed reference mockups in `AI/reference/` (LEY32 mockup part)
+- [ ] **#840.B1a** — the padlock companion stage: one Canvas that switches band and surface, the ordered pointer queue and gesture core, the pointer fail-safe and guarded hooks, keep-out rectangles, the Classic padlock and its parameter morphs, the shackle, poke 5 to peel off, fall, land, drag, throw and fly home, a minimal brain, the stage watchdog and the paint discipline (LEY20–LEY22, LEY26, LEY28–LEY32, LEY58)
+- [ ] **#840.B1b** — IK limbs, the arm rule, grounded poses, gait, landings with limbs, sit and look (LEY22 landing part, LEY23–LEY25, LEY27, LEY33)
+- [ ] **#840.B2** — the behaviour library, soos-state reactions and the clock and field extras (LEY34–LEY41)
+- [ ] **#840.B3** — pointer games and the notch paw swipe (LEY42–LEY45)
+- [ ] **#840.C** — giant LED wall mode and its safeguards (LEY46–LEY56)

@@ -1,93 +1,128 @@
 # Plan Evaluation Report
-- **Date**: 2026-12-14 (re-evaluation of revision 2, commit `c1ef68b9`; revision 1 `f373a364` was REVISION_REQUIRED with 5 MAJOR and 6 MINOR findings)
-- **Issue**: Lock-screen eyes companion, opt-in (GitHub #840, Linear SOOS-63; `AI/BACKLOG.md` section "Lock-Screen Eyes Companion (GitHub #840)" added in revision 2)
-- **Branch**: `feat/lock-eyes-companion`
-- **Base commit**: `6d691b4e`
-- **Plan**: `AI/architect_spec_lock_eyes.md` revision 2, with owner rulings R1–R3 of 2026-12-14:
-  - R1: the `soos-gui` switch and the config file are the only toggles.
-  - R2: the eyes show on the main monitor only.
-  - R3: the sunglasses easter egg is dropped.
 
-## 1. Coverage Matrix
+- **Date**: 2026-12-14 (this re-evaluates revision 3, commit `f35b043e`; revision 2 at `b370d3be` was REVISION_REQUIRED with 1 BLOCKING, 3 MAJOR and 16 MINOR findings, report `6448db3f`)
+- **Issue**: Lock-screen mascot: padlock companion and giant mode (GitHub #840, Linear SOOS-63; `AI/BACKLOG.md` section "Lock-Screen Eyes Companion (GitHub #840)")
+- **Branch**: `feat/lock-eyes-mascot` (based on `feat/lock-eyes-companion`, PR #842, not merged)
+- **Base commit**: `6d691b4e` (`origin/main`); evaluated head `f35b043e`
+- **Plan**: `AI/architect_spec_lock_eyes_mascot.md` revision 3
+  - New PR cut: B0, B1a, B1b, B2, B3, C.
+  - New parts: the §3.3a pointer queue, the §3.6 hook guards, and the staged `mono-lock` procedure of §16.
+- **Checked against**:
+  - `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/BACKLOG.md`, `AI/VERIFICATION_MATRIX.md`;
+  - the PR A code and tests on this branch;
+  - `AI/auditor_constraints_lock_eyes_a.md`;
+  - the owner's `/etc/nixos/home.nix`, read only and not edited.
 
-| Acceptance line (issue #840, owner comments, rulings R1–R3) | Spec element | Status |
-|---|---|---|
-| soos component, quickshell first, reusable and documented | §1.1, §5.2 (Loader plugging), §11 | Covered |
-| swaylock and hyprlock assessed | §1.1 | Covered |
-| Random gaze and reactions (scan, recognised via the locker's unlock, wrong password, alarm, others) | §4.2, §4.3 | Covered; no recognised state (ADR 2026-10-13 item (2)) |
-| Reads only states soos exposes, no camera image | §4.2 | Covered |
-| Opt-in, off by default, off at any time; R1 toggles | §3.1, §3.3, §3.4 | Covered |
-| R2 main monitor only | §5.2 part B `active` (`surf.screen === Quickshell.screens[0]`, locker override documented) | Covered (finding 4: host check) |
-| R3 sunglasses dropped | §4.2, §5.6, T-POKE | Covered |
-| Fail-safe: a crash or missing helper leaves the lock screen unchanged | §3.5, §5.2, LEY0, E-LEY0 | Covered (verified, §2) |
-| Reduced motion, photosensitivity | §5.8, §5.9, T-RM, T-FLASH | Covered (finding 1: test power) |
-| Bounded cost, no busy loop | §5.10 (20 fps awake idle, timers stopped in deep sleep, E-LEY3 merge gate on QV4), §4.1 (no daemon poll while off) | Covered |
-| Deterministic, never audible, no bystander leak | §4.3, §5.1, §8, T-RNG, LEY15 | Covered |
-| Phases A/B/C and matrix rows | §1.2, §10 (LEY0–LEY49) | Covered |
+## 1. Coverage Matrix: revision 2 findings
 
-## 2. Re-verification of the revision-1 findings
+Each finding was verified in the spec body, not only in the §15 table.
 
-| # | Revision-1 finding | Revision-2 resolution | Verified how | Result |
-|---|---|---|---|---|
-| 1 | MAJOR: a static import can take the locker down | §5.2: no `qmldir` and no `import "SoosLockEyes"`; two locker-side `Loader`s with constant `file:` URLs, `active` gated on `SOOS_LOCK_EYES !== "0"` (and `soosEyes > 0` for part B); no `Loader` inside the module; LEY0, E-LEY0, `test_ley15_plugging_snippet_uses_loaders` | Re-probed on the owner's quickshell 0.3.1 / Qt 6.11.1, offscreen, with three `Loader`s using absolute `file:` URLs: <br>• a module whose `.mjs` contains `async function` gives `status` 3 (Error); <br>• a missing `file:///nonexistent/.../LockEyesFeed.qml` gives 3; <br>• a good module gives 1 (Ready) and runs its core; <br>• in every case the root still loads ("root loaded"). <br>With `SOOS_LOCK_EYES=0` no `Loader` loads anything and the root loads. | Resolved |
-| 2 | MAJOR: wrong dialect, no check on the real engine | F4 records the probed facts; §5.1 sets "ES2016 plus verified features" and bans `async`, `await`, `for await`, object rest/spread, `?.`, `??`, class fields, `#private`, BigInt, lookbehind and named groups, `import.meta` and `import(`. `scripts/lock_eyes_qml_check.sh` runs an offscreen quickshell probe (fixed ready line, 10 s cap) from `./save.sh`; E-LEY0 is recorded per PR because CI has no quickshell | The allowed list matches my probes: typed arrays, `Map`, `**`, generators, template literals and array rest work; ES classes (constructor, getter, static) also load on Qt 6.11.1, probed now. The banned list covers both constructs I saw fail (`async function`, object spread) | Resolved |
-| 3 | MAJOR: the node directory argument fails, no runtime budget | §9.4: shell glob with `nullglob`, exit 1 on an empty list, `node --test "${files[@]}"`, Node ≥ 20 floor; §9.2: ≤ 90 s on CI (≤ 45 s on the host). T-BOUNDS steps without rasterising (1 frame per simulated second); T-EYES uses 60 s at 10 Hz samples; T-FLASH uses 20 s per mood. `test_ley16_ci_runs_node_suite` pins the glob and the guard | On Node 24, the glob form passes and the directory form fails (probed in revision 1) | Resolved |
-| 4 | MAJOR: the API change would edit immutable tests | §4.1: additive `EyesWatchOptions` + `watch_with_eyes(.., eyes: &mut dyn FnMut() -> u16, ..)`. `WatchOptions` and `watch_with_options` stay byte for byte; `main.rs` calls the new function only with `--eyes`. §9.1: "all new tests live in new files; no existing lockstatus test file is edited" | `lockstatus_alarm_tests.rs:528-529, 721, 931` only use `WatchOptions { remote_view, alarm }` and `watch_with_options`, both unchanged. Only `main.rs` builds `WatchOptions` outside the tests | Resolved |
-| 5 | MAJOR: T-SCAN cannot pass | §5.5 and §9.2: the same simulation frame is classified with fx on and off; the eye-class sets (`ON`, `HEART`, `EYE_DARK`) must be identical and no eye-class dot may carry glow | The comparison is no longer affected by the scan pupil size. It fails if glow leaks onto an eye dot or if an effect reclassifies an eye dot | Resolved |
-| 6 | MINOR: no tick without `--alarm` | §4.1: own 500 ms deadline; `test_ley4_eyes_tick_without_alarm_flag` (2000 ms interval, 4 s back-off) | — | Resolved |
-| 7 | MINOR: 123 bytes | §4.1 | — | Resolved |
-| 8 | MINOR: watcher and writer | §3.2: owner and mode re-checked on every fstat; stamp widened (ctime, mode, uid); `set_enabled` reads the density under `<path>.lock`; `write_atomic` seam kept as is; three new tests | — | Resolved |
-| 9 | MINOR: T-FLASH versus WCAG | §5.9: WCAG pairs, 10° window, 25 % area, saturated-red rule; double blink at most 2 flashes per second | — | Resolved, but see new finding 1 |
-| 10 | MINOR: cost | §5.10: 20 fps awake idle; clock timer stopped in deep sleep; E-LEY3 measured on QV4 is the merge gate of PR A (≤ +3 % awake idle, ≤ +1 % asleep, fallback to 15 fps); §4.1: no daemon poll while off; idle cost documented | — | Resolved |
-| 11 | MINOR: paths and coverage | `./save.sh`, Docs §14, `Docs/GUI_APPLICATION.md`, arch/rpm/deb packaging in LEY16, LMF5-style `test_ley4_feed_argv_accepted`, backlog entry | Backlog diff checked | Resolved |
+| # | Finding (rev. 2) | Where resolved in the body | Status |
+|---|---|---|---|
+| 1 | BLOCKING: a throwing hook blocks the unlock or drops keys | §3.6: module hooks are single `try` blocks; locker calls are `try { if (…) …hook(); } catch (e) {}` as the first statement. §16 I1 (2)–(4) use the guarded form. §0.2 (b)(c) were rewritten. Static `test_ley55_hooks_never_throw` and `test_ley55_locker_hook_calls_guarded` added; E-LEY9 adds a throwing hook on a preview copy | **Resolved** |
+| 2 | MAJOR: one event of each kind per step | §2.2 `events` input; §3.3a FIFO of `{type, x, y, t}` (32 entries, arrival order, `step(0)` on release, cancel and 8 pending). §3.3 handles a release and the next press in one step, and a press during an active gesture cancels the old one first. T-GESTURE and T-PULL-POKE add two taps in one step and 30 taps at 8 Hz; T-GIANT-EXIT adds a double tap whose release and press share a step | **Resolved** (see new finding N4) |
+| 3 | MAJOR: §16 deadlock and no load-safety net | §16 steps 1–7: stages are applied from the PR branch before the merge, on a clean work tree, with local commits before and after. Checks: `nix-instantiate --parse`, an offscreen scene probe in preview mode, distinct preview ids. The owner then runs `is-active` and a preview. Rollback is written down | **Resolved** (see new findings N1–N3) |
+| 4 | MAJOR: pointer fail-safe not pinned | §3.1–§3.2: `mouse.accepted = false` first, then `stageAccepts` inside `try` (a throw faults). `enabled` is bound to `!root.faulted && stage !== null`. `fault()` drops the stage; `rebuild()` recreates it in `"notch"`. The other handlers only enqueue, inside `try`. Static `test_ley32_mascot_pointer_failsafe` | **Resolved** |
+| 5 | Keystroke details | `keystroke()` runs `step(0)` outside `"notch"`, pinned statically. A key during the grow reverses into the fast shrink; a key during a pull springs it back and refuses the release (§7.1, §7.4, T-GIANT-EXIT) | Resolved |
+| 6 | QML backstop, dynamic `lockerHooks` | §7.4 backstop; §3.5 `lockerHooks` false → shrink | Resolved (see N5 on where the check runs) |
+| 7 | Watchdog routing, timer rule | §2.3 cost routing keeps the `reportFrameCost` → `faulted` order that `review_fixes` pins; §9.2 takes the minimum of the non-zero intervals | Resolved |
+| 8 | Image upload, full clears | §9.4: compositor CPU recorded, dirty-rectangle clears (≤ 8), a half-resolution `canvasSize` fallback | Resolved |
+| 9 | Flash and long-run budget | Every frame is rasterised at 480 × 270 by a new rasteriser; 250 ms steps for the 24 h run; a short-pull storm added | Resolved (leftover sentence, N6) |
+| 10 | PR A test traps | §10 "Traps" (`Loader` count, "copied into", "lens", "shades"); §0.3 rewords the magnifier in the mockups | Resolved |
+| 11 | Reduced-motion contradictions | §4.7 and §6: the stage is never entered in reduced motion; T-RM-STAGE and T-HOME rewritten | Resolved |
+| 12 | Probe entry points | §11.3: `debugFall()` and `debugGiant()` only enqueue synthesized events and are gated on `probe === true`; `test_ley55_probe_entry_points_gated` | Resolved |
+| 13 | Bookkeeping | §14 backlog rewrite in B1a; the mockups move to LEY32 (B0); LEY41 = E-LEY7 only; `REST_CLASS` listed; PR A constraints 19 and 25 superseded (§3.6) | Resolved |
+| 14 | Size of B1 | §1: B0 (docs only), B1a ≈ 1,000 lines, B1b ≈ 900 lines | Resolved |
+| 15 | I2 leaves interactive UI uncovered | I2 adds `foot` (verified: `id: foot` exists at home.nix line 1529); any other `kind` is a plain keep-out; the function's `try` returns `[]` | Resolved |
+| 16 | Alarm composite, static wall | §8 | Resolved |
+| 17 | Accidental flick | `PULL_FLICK_MIN = 0.05`; jitter case in T-GIANT-ENTRY | Resolved |
+| 18 | Time base | §3.3a: `t = Date.now()` from QML; deltas clamped to [1, 1000] ms | Resolved |
+| 19 | E-LEY9 incomplete | §11.4 additions | Resolved |
+| 20 | C depends on B3 | §1, §7.3: `core/pointer.mjs` base created in B1a | Resolved |
 
-## 3. Pillar Analysis (revision 2)
+Owner rulings M1–M10, O1–O5 and safeguards (a)–(f) stay mapped as in the revision 2 report.
 
-### Pillar 1 — Architecture & threat model
-- Failure scenario: the soos package is missing, garbage-collected, or ships a core that QV4 rejects. The part A and B `Loader`s go to Error and the locker loads normally (probed). PASS.
-- Failure scenario: an existing `--watch` consumer changes. `--eyes` is opt-in, plain lines stay byte for byte (LEY4), and the GNOME, hyprlock and waybar argv are unchanged. PASS.
-- Failure scenario: a success oracle. No recognised state; `ok` follows the locker's unlock. PASS.
+What changed for the safeguards:
+- **(a) and (c)** now hold on the locker side as well.
+- **(d)** is pinned on the QML side by the pointer fail-safe and the cost routing.
 
-### Pillar 2 — PAM deadline & concurrency
-- No PAM or daemon change. While the setting is off, `--eyes` now makes no daemon request at all, which is less load than an always-on poller. The setting read is non-blocking (`O_NONBLOCK`, `fstat`), with a FIFO test. PASS.
+No PR A test needs editing.
 
-### Pillar 3 — Panic safety & fail-closed
-- Load errors stay inside the `Loader`. Runtime exceptions in the core or painter set `faulted`. A crash of the feed process gives `eyes = 0`, then back-off. `faulted` lasts the rest of the lock and resets on the next one. PASS.
+## 2. Facts Verified Against Code (new or changed in revision 3)
+
+| Fact cited by the plan | Location | Actual | Match |
+|---|---|---|---|
+| `review_fixes` order: `reportFrameCost(` then `faulted(` in `onPaint`, before the next `MouseArea` token | `tests/lock-eyes/review_fixes.test.mjs` | as cited; §2.3 keeps it | Yes |
+| PR A hook bodies are not pinned by any PR A test | `lock_eyes_contract.rs`, `tests/lock-eyes/*` | only `step` and `accept` bodies are read | Yes (wrapping them in `try` is free) |
+| mono-lock ids `pill`, `clock`, `centre`, `foot` | `/etc/nixos/home.nix` lines 1127, 1151, 1257, 1529 | all present inside `component Face` | Yes |
+| `/etc/nixos` is a git work tree the agent's user can write | `ls -ld`, `git -C /etc/nixos` | owner `belzebuth`; **the tree is dirty today** (`configuration.nix`, `flake.nix`, `flake.lock`, `home.nix` modified, one staged file) | Step 1 will stop and ask, as designed |
+| Unlock from a TTY with `loginctl unlock-session` | home.nix `lockCmd` comment; mono-lock `dbus-monitor` on `Session.Unlock` | logind's `Unlock` is handled **by mono-lock itself**; Hyprland does not act on it. `misc:allow_session_lock_restore = true` (home.nix line 6854) lets a restarted locker take over | Recovery path wrong for a **dead** locker (N1) |
+| Preview mode starts no lock and no unlock process | home.nix: `dbus-monitor` and the state-file `test` run only when `!root.preview`; `onActiveChanged` returns in preview; PAM only on submit; `WlSessionLock.locked: !root.preview && root.active` | as stated; `capsCheck` (`sh` reading `/sys/class/leds`) runs | Yes |
+| The flake builds soos from `git+file:///home/belzebuth/Documents/soos` | `/etc/nixos/flake.nix` line 62 | as cited; the override replaces the **whole** soos input | Yes (N3) |
+
+## 3. Pillar Analysis (re-run on the revised and new parts)
+
+### Pillar 1 — Architecture and threat model
+- Scenario: `unlocking()` throws inside `succeed()`. The guard swallows it and `reallySucceed()` runs. PASS.
+- Scenario: the PR branch build is deployed before the merge through `--override-input soos`. It also replaces `pam_soos.so` (used by `sudo`) and the daemon with unmerged code. This is acceptable with the owner's knowledge, but it is unstated. N3 (MINOR).
+
+### Pillar 2 — Concurrency and the locker's GUI thread
+- Scenario: a 1,000 Hz mouse drags the walker. With "8 pending events → `step(0)`", the stage steps and requests a paint about 125 times a second, above the 33 ms frame budget. N4 (MINOR).
+- Scenario: the release of tap 1 and the press of tap 2 fall in one step. They are processed in arrival order: two pokes. PASS.
+
+### Pillar 3 — Fail-closed and stuck wall
+- Scenario: `stageAccepts` throws. `accepted` is already false, and the module faults. PASS.
+- Scenario: a core bug keeps `giant` while the frame timer is 0. The backstop "1 s after a keystroke" needs a clock of its own to run. N5 (MINOR).
+- Scenario: a broken scene and a dead locker while the session is locked. The documented `loginctl unlock-session` does nothing (Hyprland ignores it, and the listener is the dead locker). N1 (MINOR: the probe and the unlocked-rebuild rule make this unlikely, but the recovery text must be right).
+- Scenario: the scene probe passes, but the lock-surface copy has a runtime binding error. In preview mode `WlSessionLock` is not locked, so the surface delegate is compiled but never instantiated. Compile errors (syntax, unknown type, duplicate id) are caught; binding errors in the lock copy are not. Such errors are non-fatal (the eyes stay off) and are caught by the owner's host checks. N2 (MINOR).
 
 ### Pillar 4 — Dependencies
-- The `soos-lock-eyes` crate is justified and uses no new external crate. No npm and no `setup-node`. PASS.
+- No change. PASS.
 
 ### Pillar 5 — Data confidentiality
-- Owner and mode are checked on every poll. The read-modify-write runs under the lock. Writes are 0600, atomic and symlink-safe. Nothing is logged and nothing is audible. The core sees no key values. PASS.
+- Scenario: the queue carries key data. It carries only pointer type, coordinates and time, and hooks keep no arguments. PASS.
+- Scenario: the scene probe reads the owner's data. It runs with a temporary `HOME` and XDG directories, so the setting is off and the preview feed reads nothing real. PASS.
 
 ### Pillar 6 — Test integrity
-- No existing test is edited (finding 4 resolved), and the impossible T-SCAN is fixed.
-- Remaining gap: in PR A, the T-FLASH general-flash part cannot fail (new finding 1).
+- No PR A test is edited, and the traps are documented. The new tests can fail against plausible wrong implementations:
+  - fixed-order event handling fails the "release + press in one step" double tap;
+  - an unguarded hook fails `test_ley55_hooks_never_throw`;
+  - a flick without minimum travel fails the jitter case.
+- PASS.
 
-## 4. Findings (revision 2)
+## 4. Findings (revision 3)
 
-1. **[MINOR] The T-FLASH general-flash rule cannot fail for the PR A band.**
-   - The WCAG window is 341 × 256 px scaled by `width / 1024`: 639 × 480 = 307 k px on 1080p, so the 25 % threshold is ≈ 77 k px.
-   - The band is at most 0.44 × 1920 × (W / 7.6) ≈ 845 × 111 px, so it covers at most 639 × 111 ≈ 71 k px of any window (about 23 %).
-   - On a 1024-wide screen: 341 × 59 ≈ 20 k px against a 21.8 k px threshold.
-   - Result: a regression that strobes the whole band at 10 Hz (for example a burst ring repeating every frame) would still pass. Only the saturated-red rule can fail.
-   - **Required for the tester:** keep the WCAG metric and add a band-local guard: band mean relative luminance shows ≤ 3 flashes (pairs ≥ 0.10) in any 1 s. This is the owner's "no fast flashing" constraint. §5.9 already confirms the reference passes it (double blink ≤ 2 per second, and an eye is a small fraction of the band). State in §5.9 that the 25 % window rule is vacuous for the band and binding only from PR B/C (walker, giant).
-2. **[MINOR] Remove the "copied into the locker" option for `LockEyesFeed.qml`** (§5.2 file table).
-   - The feed imports `core/index.mjs` relatively.
-   - A copied feed in the locker's own configuration either loses that import or becomes a static import, which is exactly the failure mode of revision-1 finding 1.
-   - **Required:** "loaded by the locker's part A `Loader` only", to match the snippet and the LEY15 invariant.
-3. **[MINOR] One leftover "ES2017 modules"** in the §5.1 lead sentence, line 375. Align it with "ES2016 plus verified features".
-4. **[MINOR] Host check for R2 and feed rebinding.**
-   - Add to E-LEY1: confirm on the owner's mono-lock that `surf.screen === Quickshell.screens[0]` selects the monitor with the password field, or document the override the owner uses.
-   - Prefer a binding (`Binding { target: soosEyesLoader.item; property: "feed"; value: soosEyesFeedLoader.item }`) over the one-shot `onLoaded` assignment. The `soosEyes > 0` gating makes the one-shot form safe today, but a binding cannot go stale if the gating changes in PR B or C.
-5. **[PASS notes]**
-   - Every MAJOR of revision 1 is resolved and was re-verified on the owner's Qt 6.11.1, on Node 24, and against the immutable lockstatus tests.
-   - The owner rulings R1–R3 are applied consistently in §0.1, §3.3, §4.2, §5.2, §5.6, the ADR draft and the backlog entry.
-   - Nothing is audible, and no host check plays sound.
+All revision 2 findings are resolved (§1). Six new findings, all MINOR, are to be applied by the B1a developer and by the agent doing stage I1. Each fix is local and needs no spec revision cycle.
+
+1. **[MINOR] N1 — the dead-locker recovery path is wrong.**
+   - Problem: §16 step 6 says to run `loginctl unlock-session` from a TTY "if a broken scene ever leaves a locked session with a dead locker". On this host, logind's `Unlock` is consumed by mono-lock's own `dbus-monitor`, and Hyprland does not act on it, so with a dead locker it does nothing.
+   - Replace it with this sequence, from a TTY:
+     - `sudo nixos-rebuild switch --rollback`;
+     - `systemctl --user -M belzebuth@ restart mono-lock`. The previous scene relocks from its state file, which `misc:allow_session_lock_restore = true` allows;
+     - unlock with the password.
+   - Keep `loginctl unlock-session` only for a live locker.
+
+2. **[MINOR] N2 — the scene probe does not instantiate the lock-surface copy.** In preview mode `WlSessionLock` stays unlocked, so the I1–I3 bindings inside `WlSessionLockSurface` are compiled but never evaluated. Make the lock and preview copies textually identical except for the ids, so that the preview run exercises the same bindings, and record that `diff` in the walkthrough. Also say what the probe stubs replace: the module path, and `soos-lockstatus` (a missing binary in the temporary `PATH` is fine).
+
+3. **[MINOR] N3 — owner-facing details of the staged procedure.**
+   - (a) `--override-input soos …?ref=<branch>` deploys the whole PR build, including `pam_soos.so` for `sudo` and the daemon, not only the QML. Write this in the step-5 owner note.
+   - (b) The `/etc/nixos` tree is dirty today, so step 1 stops until the owner commits his own changes.
+   - (c) Step 4's `git commit -am` should be `git commit -- home.nix`, so that a file the owner modifies between steps 1 and 4 is never committed by the agent.
+
+4. **[MINOR] N4 — moves flood the queue.** Coalesce consecutive `move`s: a new `move` replaces a queued `move` that is last in the queue. Trigger an immediate `step(0)` only on `press`, `release` and `cancel`, not on "8 pending". Also, the "drop the oldest complete press–release pair" overflow rule loses a tap. State that it is unreachable, since every release steps at once, or drop it. Add a T-GESTURE case: a 1,000 Hz move stream for 1 s causes at most about 30 steps beyond the frame timer's.
+
+5. **[MINOR] N5 — where the backstop runs.** The "still giant 1 s after a keystroke → `fault()`" check needs its own one-shot QML `Timer` (1 s, restarted by `keystroke()`, checking `Core.stageMode`). The frame timer may be at 0, and the check must not depend on the suspect core step. Pin it with a static test.
+
+6. **[MINOR] N6 — leftover sentence in §11.1.** "Long runs step the simulation without rasterising (one rasterised frame per simulated second)" contradicts the new "long runs never rasterise". Delete the parenthesis.
 
 ## 5. Verdict
-VALIDATION_VERDICT: APPROVED
 
-Approved with no CRITICAL or MAJOR finding. Minor findings 1–4 are conditions for Phase 2:
-- The tester adds the band-local flash guard (finding 1).
-- The developer applies findings 2–4 to the shipped QML, the docs snippet and the spec text. No re-evaluation is needed.
+Revision 3 resolves every finding of revision 2 in the body of the spec, not only in the §15 table:
+- the hook guards (§3.6, I1);
+- the ordered pointer queue (§3.3a);
+- the pinned pointer fail-safe (§3.1–§3.2);
+- the staged, probed and reversible `mono-lock` procedure (§16).
+
+The safeguards against lock-out now hold on both sides of the hook boundary. No PR A test needs editing. The six new findings are MINOR. They are fixes to wording and implementation detail, and the B1a tester and developer and the stage I1 agent apply them.
+
+VALIDATION_VERDICT: APPROVED
