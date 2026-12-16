@@ -60,6 +60,7 @@ export {
   mascotAccepts,
   mascotHitRect,
   mascotInterval,
+  mascotSmooth,
   reportMascotCost,
   mascotHome,
   inspectMascot,
