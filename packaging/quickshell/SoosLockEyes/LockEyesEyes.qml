@@ -166,7 +166,11 @@ Item {
     function unlocking() {
         try {
             root.pendingUnlock = true;
-            root.nudge();
+            // Like keystroke(): the giant wall goes in this step, not at the next tick.
+            if (root.stage !== null && Core.stageMode(root.stage) !== "notch")
+                root.step(0);
+            else
+                root.nudge();
         } catch (e) {}
     }
     function keystroke() {
@@ -436,21 +440,22 @@ Item {
                 }
                 root.stageMs = Core.stageInterval(root.stage, root.elapsedMs);
                 root.stageCost = Math.max(0, Date.now() - start - root.bandCost);
+                root.stepCost = Date.now() - start;
+                if (root.portOut)
+                    Core.reportMascotCost(root.mascot, root.stepCost);
+                // The giant's watchdog (pitch, 15 fps, then the wall goes at once). Inside the
+                // try: a throw here faults the module instead of leaving `stepping` stuck.
+                if (root.stageMode === "giant") {
+                    Core.reportStageCost(root.stage, root.stepCost);
+                    if (Core.stageMode(root.stage) !== "giant") {
+                        root.wallOn = Core.wallShown(root.stage);
+                        root.applyWall(Core.stageWall(root.stage));
+                        root.stageMode = Core.stageMode(root.stage);
+                    }
+                }
             } catch (e) {
                 root.fault();
                 break;
-            }
-            root.stepCost = Date.now() - start;
-            if (root.portOut)
-                Core.reportMascotCost(root.mascot, root.stepCost);
-            // The giant's watchdog (pitch, 15 fps, then the wall goes at once).
-            if (root.stageMode === "giant") {
-                Core.reportStageCost(root.stage, root.stepCost);
-                if (Core.stageMode(root.stage) !== "giant") {
-                    root.wallOn = Core.wallShown(root.stage);
-                    root.applyWall(Core.stageWall(root.stage));
-                    root.stageMode = Core.stageMode(root.stage);
-                }
             }
             // Only a visible change repaints (and so makes the locker's window draw a frame).
             if (root.stageMode === "notch") {

@@ -9,7 +9,7 @@
 // `createRng(seed ^ 0x9e3779b9)` stream (PR A's band frame hashes are unchanged). The band
 // controller is never ticked here: `stageTick` returns the band's input of the same step.
 
-import { DEFAULT_DENSITY, DENSITIES, MAX_KEEP_OUT } from "./constants.mjs";
+import { DEFAULT_DENSITY, DENSITIES, MAX_KEEP_OUT, T } from "./constants.mjs";
 import { createRng } from "./rng.mjs";
 import { insideModule, moduleShape } from "./geometry.mjs";
 import { cancelGesture, consumeEvents, createGestures } from "./gesture.mjs";
@@ -561,8 +561,9 @@ export function inspectStage(stage) {
 // ---------------------------------------------------------------------------------------------
 
 // A scan reaction of the giant lasts this long: the host reports `scanning` for as long as the
-// camera looks, so a persistent scan neither keeps the giant staring nor blocks the pull.
-export const GIANT_SCAN_REACT_MS = 4000;
+// camera looks, so a persistent scan neither keeps the giant staring nor blocks the pull. The
+// same window as the band's scan look (T.scanLook), so the giant and the band agree.
+export const GIANT_SCAN_REACT_MS = T.scanLook;
 
 function bandSim(band) {
   return band !== null && typeof band === "object" && band.sim !== null && typeof band.sim === "object" ? band.sim : null;

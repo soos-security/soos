@@ -193,3 +193,7 @@ ancestor), `blocking: false`, its point mapped back with `root.mapFromItem`, a n
 `pointerInside` restricted to the module's rectangle, and `Component.onDestruction` puts it
 back under the module. Tests: `tests/lock-eyes/hover_passthrough.test.mjs` (static) and
 `scripts/lock_eyes_hover_check.sh` (offscreen, fails on the old module, passes now).
+
+Review MINORs in the same PR: `GIANT_SCAN_REACT_MS` is `T.scanLook`; the giant watchdog calls of
+`step()` run inside its try; `unlocking()` steps at once outside the notch like `keystroke()`
+(`tests/lock-eyes/review_minors_giant.test.mjs`).
