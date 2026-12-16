@@ -649,3 +649,33 @@ fn test_ley28_snippet_documents_keep_out() {
         assert!(section.contains(token), "Docs §14 explains `{token}`");
     }
 }
+
+/// LEY32 (uninstall): `scripts/uninstall.sh` removes the module's core files one by one (never a
+/// recursive removal), so its list must name exactly the files of
+/// `packaging/quickshell/SoosLockEyes/core/`; a new core file missing from it left
+/// `share/soos` behind after an uninstall (LKI4 on PR #846).
+#[test]
+fn test_ley32_uninstall_lists_every_core_file() {
+    let script = read("scripts/uninstall.sh");
+    let line = script
+        .lines()
+        .find(|l| l.starts_with("LOCK_EYES_CORE_FILES=("))
+        .unwrap_or_else(|| panic!("LOCK_EYES_CORE_FILES missing from scripts/uninstall.sh"));
+    let inner = line
+        .trim_start_matches("LOCK_EYES_CORE_FILES=(")
+        .trim_end_matches(')');
+    let mut listed: Vec<String> = inner.split_whitespace().map(str::to_owned).collect();
+    listed.sort();
+    let dir = workspace_root().join("packaging/quickshell/SoosLockEyes/core");
+    let mut present: Vec<String> = fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".mjs"))
+        .collect();
+    present.sort();
+    assert_eq!(
+        listed, present,
+        "uninstall.sh LOCK_EYES_CORE_FILES == core/*.mjs"
+    );
+}

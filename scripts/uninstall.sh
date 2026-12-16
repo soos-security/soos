@@ -829,7 +829,7 @@ LOCKSCREEN_SHARE_DIR="${SOOS_SHARE_DIR}/lockscreen"
 # user's own lock-eyes.toml (in their configuration directory) is left alone.
 QUICKSHELL_SHARE_DIR="${SOOS_SHARE_DIR}/quickshell"
 LOCK_EYES_DIR="${SOOS_SHARE_DIR}/quickshell/SoosLockEyes"
-LOCK_EYES_CORE_FILES=(constants.mjs eyes.mjs feed.mjs fx.mjs geometry.mjs index.mjs math.mjs moods.mjs pacing.mjs painter.mjs rng.mjs)
+LOCK_EYES_CORE_FILES=(brain.mjs constants.mjs eyes.mjs feed.mjs fx.mjs geometry.mjs gesture.mjs index.mjs math.mjs moods.mjs pacing.mjs padlock.mjs painter.mjs pointer.mjs rng.mjs shape.mjs stage.mjs stagepaint.mjs walker.mjs)
 if [[ "${SOOS_SHARE_LINKED}" == false ]]; then
     if [[ -L "${QUICKSHELL_SHARE_DIR}" || -L "${LOCK_EYES_DIR}" || -L "${LOCK_EYES_DIR}/core" ]]; then
         warn "${LOCK_EYES_DIR} goes through a symbolic link: not followed, left in place."
