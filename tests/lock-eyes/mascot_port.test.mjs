@@ -525,3 +525,49 @@ test("T-PORT-RULES: hands stay outside the body in everyday poses; at most two l
   assert.ok(checked > 400, `checked ${checked} hands`);
   assert.ok(lying > 0, "saw it lying");
 });
+
+test("T-PORT-REST: at rest only visible changes are drawn (eyes every step, slow drifts every 200 ms)", () => {
+  const m = make(5);
+  let frames0 = 0;
+  let skipped0 = 0;
+  let blinkSteps = 0;
+  let blinkDrawn = 0;
+  let maxGap = 0;
+  let lastDrawn = 0;
+  for (let t = 0; t <= 40000; t += 50) {
+    const before = Core.inspectMascot(m).frames;
+    Core.mascotTick(m, t, { keepOut: [FIELD] });
+    const w = Core.mascotWalker(m);
+    if (["impact", "stunned", "grow"].includes(w.state)) {
+      w.grow = 1;
+      w.armGrow = 1;
+      w.armSides = null;
+      w.x = 300;
+      w.y = w.geo().standY;
+      w.rot = 0;
+      w.to("ground", m.simT);
+    }
+    if (w.state === "ground" && (!w.beh || w.beh.type !== "stand")) w.begin("stand", m.simT, { dur: 1e12 });
+    const i = Core.inspectMascot(m);
+    if (t === 20000) {
+      frames0 = i.frames;
+      skipped0 = i.skipped;
+      lastDrawn = t;
+    }
+    if (t <= 20000) continue;
+    const drawn = i.frames > before;
+    if (drawn) lastDrawn = t;
+    maxGap = Math.max(maxGap, t - lastDrawn);
+    if (m.sim.blink > 0) {
+      blinkSteps++;
+      if (drawn) blinkDrawn++;
+    }
+  }
+  const i = Core.inspectMascot(m);
+  const perS = (i.frames - frames0) / 20;
+  assert.ok(i.skipped - skipped0 > 100, `steps skipped at rest: ${i.skipped - skipped0}`);
+  assert.ok(perS >= 5 && perS <= 12, `drawn ${perS} times a second at rest`);
+  assert.ok(maxGap <= 200, `a drift is drawn at least every 200 ms (gap ${maxGap})`);
+  assert.ok(blinkSteps > 0 && blinkDrawn === blinkSteps, `every blink step drawn (${blinkDrawn}/${blinkSteps})`);
+  assert.equal(Core.mascotInterval(m), 50, "the step rate (the mockup's timing) is unchanged");
+});

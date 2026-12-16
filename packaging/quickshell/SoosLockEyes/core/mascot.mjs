@@ -33,6 +33,14 @@ const FRAME_MS = 33;
 // The resting behaviours step at 20 fps (a blink still takes four frames), as the band rests.
 const CALM_MS = 50;
 const CALM = ["stand", "sit", "look", "stare", "sigh", "meditate", "sleepLie", "lean"];
+// Resting (standing, looking around, a dozing or sulking sit, asleep on its side, nothing
+// flying): the simulation runs every step, but it is drawn on every step only while its eyes
+// move (a glance, a blink, a lid, a mood or expression change, a new behaviour); its slow drifts
+// (breathing, the limbs' settling springs, a fraction of a pixel a step) are drawn every
+// REST_REFRESH_MS. The mockup's timings are unchanged: only drawing steps are skipped.
+const REST = ["stand", "look", "sit", "sleepLie"];
+const REST_UNIT = 0.01;
+const REST_REFRESH_MS = 200;
 const CAPPED_MS = 66;
 const SLOW_MS = 50;
 const SLOW_FRAMES = 5;
@@ -231,6 +239,9 @@ export function createMascot(opts) {
     faulted: false,
     frames: 0,
     fresh: false,
+    restSig: null,
+    restAt: -Infinity,
+    skipped: 0,
   };
 }
 
@@ -422,6 +433,13 @@ export function mascotTick(m, nowMs, input) {
     }
     const w = sim.walker;
     if (!finite(w.x) || !finite(w.y) || !finite(w.rot)) throw new Error("walker state");
+    const sig = restSignature(m, sim, w);
+    if (sig !== null && sig === m.restSig && now - m.restAt < REST_REFRESH_MS) {
+      m.skipped = Math.min(m.skipped + 1, 1000000000);
+      return "";
+    }
+    m.restSig = sig;
+    m.restAt = now;
     w.render(now);
     planFrame(m.plan, m.rec.frame, m.keepOut);
     m.frames = Math.min(m.frames + 1, 1000000000);
@@ -433,6 +451,22 @@ export function mascotTick(m, nowMs, input) {
   } finally {
     setRandom(null);
   }
+}
+
+/// The fast-changing part of what a resting companion shows (its eyes and its behaviour), rounded
+/// to REST_UNIT; null when it is not resting (then every step is drawn).
+export function restSignature(m, sim, w) {
+  const b = w.beh;
+  if (m.held || w.state !== "ground" || b === null || REST.indexOf(b.type) < 0) return null;
+  if (b.type === "sit" && !(b.doze || b.sulk)) return null;
+  if (b.type === "look") return null;
+  if (w.particles.length > 0 || w.zz.length > 0 || w.decor.length > 0 || w.shakeAmt > 0 || w.dizzy > 0.35 || w.gait) return null;
+  const u = (v) => Math.round(v / REST_UNIT);
+  const S = sim.s;
+  let k = b.type + "|" + b.t0 + "|" + w.facing + "|" + sim.mood + "|" + sim.walkEye + "|" + sim.expr + "|" + u(sim.tgx) + "|" + u(sim.tgy);
+  k += "|" + u(sim.gx) + "|" + u(sim.gy) + "|" + u(sim.blink) + "|" + u(sim.uL) + "|" + u(sim.uR) + "|" + u(sim.stretch);
+  k += "|" + u(S.lid) + "|" + u(S.slant) + "|" + u(S.happy) + "|" + u(S.pupil) + "|" + u(S.cross) + "|" + u(S.derp) + "|" + u(S.widen) + "|" + u(S.sink);
+  return k;
 }
 
 /// The plan of the last frame (mascot_plan.mjs), or null.
@@ -520,6 +554,7 @@ export function inspectMascot(m) {
     dots: m.plan.dots,
     dropped: m.plan.dropped + m.rec.dropped,
     frames: m.frames,
+    skipped: m.skipped,
     simT: m.simT,
     keepOut: m.keepOut.map((r) => ({ x: r.x, y: r.y, w: r.w, h: r.h, kind: r.kind })),
   };

@@ -1105,32 +1105,33 @@ function soosKeepOutRects() {
   error). The mockup's two per-dot rasterisers run as faster twins (`core/mascot_fast.mjs`) that
   the Node suite compares with the mockup's own, frame after frame.
 - **Pacing and watchdog.** 30 fps while it moves, 20 fps in a resting behaviour (standing,
-  sitting, looking around, sighing, meditating, sleeping, leaning) with nothing flying around;
-  five steps in a row over 50 ms cap it at 15 fps, five more send it home at once; an exception
-  removes the module for the rest of the lock.
+  sitting, looking around, sighing, meditating, sleeping, leaning) with nothing flying around.
+  At rest (standing, a dozing or sulking sit, asleep on its side) the simulation still runs every
+  step with the mockup's timings, but a step is drawn only when its eyes or behaviour change (a
+  glance, a blink, a lid, a mood), and its slow drifts (breathing, settling limbs, under half a
+  device pixel per step) every 200 ms: about 6 drawn frames a second instead of 20. Five steps in
+  a row over 50 ms cap it at 15 fps, five more send it home at once; an exception removes the
+  module for the rest of the lock.
 - **Cost.** On the owner's host (`scripts/lock_eyes_paint_bench.sh --window`, Hyprland at scale
   1.6, quickshell 0.3.1, Qt 6.11, a 1600 × 1000 floating window, a field keep-out rectangle,
-  measured unlocked, one core):
+  measured unlocked, 40 s a mode, one core), and the budgets the owner set on 2026-12-16 from it
+  (the B1a budgets, 1.5 % resting and 15 % walking and airborne, were for a limbless body):
 
-  | Mode | CPU of one core | Budget (B1a) |
+  | Mode | Measured (`46531398`) | Budget |
   |---|---|---|
-  | eyes off | 0.0–0.7 % | — |
-  | band only | 4.6–5.2 % | (PR A) |
-  | companion resting (standing, 20 fps) | 17.4 % | 1.5 % |
-  | companion walking (30 fps) | 30–35 % | 15 % |
-  | companion airborne (throw loop) | 43 % | 15 % (transient) |
-  | free run | 31 % | — |
+  | eyes off | 0.3 % | — |
+  | band only | 3.6 % | (PR A) |
+  | companion resting | 18.4 % (every step drawn) | ≈ 5 % |
+  | companion walking | 25.4 % | ≤ 27 % |
+  | companion airborne | 32.3 % | ≤ 34 % (transient) |
+  | free run | 25.9 % | ≤ 28 % |
 
-  These are intermediate figures (walkthrough 425 §6): they predate the last JavaScript
-  optimisations (cached limb and eye cells, single-pass planning), which brought the core's own
-  time per frame, measured in quickshell's engine offscreen, to about 3.5 ms resting and 4.7 ms in
-  a free run; the final host check is pending.
-
-  The budgets of B1a (1.5 % resting, 15 % walking and airborne) were set for a limbless body. The
-  ported companion runs the mockup's full simulation and drawing every frame in the locker's
-  JavaScript engine (about twenty times slower than a browser's on this code); most of the cost
-  is that JavaScript, not the rendering. The owner accepted a small overrun to keep the mockup's
-  quality; the figures above are the real ones.
+  The ported companion runs the mockup's full simulation and drawing in the locker's JavaScript
+  engine (about twenty times slower than a browser's on this code); most of the cost is that
+  JavaScript, not the rendering. The owner accepted the walking, airborne and free-run figures
+  to keep the mockup's quality; resting is cut by drawing only visible changes (above): offscreen,
+  the companion's JavaScript at rest went from 3.7 ms a step at 20 drawn frames a second to
+  1.7 ms a step at about 6 (the host figure is pending).
 - **If a locker ever dies while the session is locked**: switch to a text console, roll the system
   back to the previous generation (on NixOS `sudo nixos-rebuild switch --rollback`), restart the
   locker's user service, and unlock with the password. `loginctl unlock-session` only helps while

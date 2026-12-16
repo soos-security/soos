@@ -136,6 +136,11 @@ pending and will be done by the coordinator.
 The JavaScript dominates: with the item updates switched off, walking still cost about 22 % in
 an early run; the mockup's full simulation and drawing per frame is the price of the port.
 
+Coordinator's host check of `46531398`/`f403834d` (unlocked, 40 s a mode): eyes off 0.3 %, band
+3.6 %, resting 18.4 %, walking 25.4 %, airborne 32.3 %, free run 25.9 %. Owner ruling of
+2026-12-16: ship this quality; walking, airborne and free run become the budgets (≤ 27 %, ≤ 34 %,
+≤ 28 %); resting is cut to about 5 % with no visible change (§8).
+
 Captures: only offscreen ones (`grabToImage` at `QT_SCALE_FACTOR=1.6`, software scene graph):
 standing, jumping jacks and the grow sequence cut by a field keep-out rectangle; limbs attached,
 eyes in place, no residue. Host `grim` captures are pending with the host check.
@@ -149,3 +154,21 @@ eyes in place, no residue. Host `grim` captures are pending with the host check.
   top edge; leaning only on a reachable field; a far keep-out escape runs.
 - Out of scope: pointer games (B3), the paw swipe and the giant wall (C).
 - Pacing: 20 fps in resting behaviours.
+
+## 8. Resting: draw only visible changes
+
+At rest (standing, a dozing or sulking sit, asleep on its side, nothing flying) the mockup's
+simulation still runs every 50 ms step with its own timings; `mascotTick` draws a step only when
+the fast part of what it shows changed (gaze and its target, blink, lids, the eye shape
+parameters, mood, expression, behaviour; rounded to 0.01), and otherwise every 200 ms for the
+slow drifts (breathing moves the body at most 1.6 px a second, so a 200 ms step is under half a
+device pixel; the limbs' settling springs). Looking around (a continuous sweep), a swinging sit
+and the doze z's keep every step drawn. `T-PORT-REST` checks it: more than 100 skipped steps in
+20 s of standing, 5 to 12 drawn frames a second, no gap over 200 ms, every blink step drawn, the
+step rate unchanged. Offscreen in quickshell's engine (forced stand, 20 s): 3.74 ms a step and
+20 drawn frames a second before, 1.68 ms a step and about 6.2 drawn frames a second after; the
+item updates and the scene graph shrink in the same proportion. Host check pending
+(coordinator).
+
+The bench's `--window` placement moves only the bench window, by its address
+(`movewindowpixel … ,address:`), never the focused window.
