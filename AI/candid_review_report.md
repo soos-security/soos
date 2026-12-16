@@ -3,7 +3,7 @@
 - **Date**: 2026-12-16
 - **Target Branch**: `feat/lock-eyes-mascot-port`
 - **Base (merge-base)**: `f20e2b0f`
-- **Reviewed-Diff-Fingerprint**: `3abda7aff73d3c18ae9bcf7a9ae3b0220751fd90cd1094b954127f72c23bfd29`
+- **Reviewed-Diff-Fingerprint**: `df29277caa42ba62cf268300a39203b9fcd82de980cf0b660d1f46c58c36af1a`
 - **Audited Files**: `AI/architect_spec_lock_eyes_mascot.md`, `AI/walkthroughs/425_lock_eyes_mascot_port.md`,
   `Docs/LOCKSCREEN_WIDGET.md`, `packaging/quickshell/SoosLockEyes/LockEyesEyes.qml`,
   `packaging/quickshell/SoosLockEyes/core/index.mjs`, `core/mascot.mjs`, `core/mascot_canvas.mjs`,
@@ -118,6 +118,20 @@ Runs: `nix develop --command scripts/lock_eyes_tests.sh` -> 215 pass, 0 fail.
 - **[SUGGESTION]** `packaging/quickshell/SoosLockEyes/LockEyesEyes.qml:303` — the fall request is
   consumed even when `mascotStart` refuses; harmless now (reduced motion keeps the notch), worth
   a one-line comment so a later change does not expect the stage to still see it.
+
+## 4b. Delta Re-Review (8d2089d3..d52c4e69)
+
+- `core/mascot_walker.mjs:1556`: `if (!(Math.abs(tr - D.rot) < 1e6)) tr = D.rot;` before the
+  wrap loops. NaN, infinite or huge gaps fall back to `D.rot`; a NaN `D.rot` makes both loop
+  conditions false at once; otherwise each loop runs at most about 1e6 / (2*pi) times, in
+  practice once or twice. Mockup behaviour is unchanged for every reachable angle. The angle-wrap
+  SUGGESTION above is RESOLVED.
+- `scripts/lock_eyes_paint_bench.sh:381-395`: `|| addr=""` and `|| at=""` on the substitutions,
+  `|| true` on every `hyprctl dispatch`, and the move is skipped when `at` is empty. A failing
+  hyprctl or python no longer aborts the script with the window left open. The MINOR above is
+  RESOLVED. The dispatches still target only the bench window's address. `bash -n` passes.
+- `scripts/lock_eyes_tests.sh` after the delta: 215 pass, 0 fail. No test file touched.
+- The title-only window match and the fall-request comment remain open SUGGESTIONS (non-blocking).
 
 ## 5. Final Verdict
 
