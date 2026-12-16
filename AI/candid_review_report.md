@@ -3,7 +3,7 @@
 - **Date**: 2026-12-16
 - **Target Branch**: `feat/lock-eyes-mascot`
 - **Base (merge-base)**: `5c623f42`
-- **Reviewed-Diff-Fingerprint**: `a06595318d86568ef3e0fd388a7c3829ac4e85cda305f3772686d6518929233b`
+- **Reviewed-Diff-Fingerprint**: `6800e536bdfd5ec3683ec5e0622bd5737e0448fb95e623941ce5331549eb9864`
 - **Audited Files**: AI/BACKLOG.md AI/DECISIONS.md AI/VERIFICATION_MATRIX.md AI/architect_spec_lock_eyes.md AI/architect_spec_lock_eyes_mascot.md AI/auditor_constraints_lock_eyes_b1a.md AI/candid_review_report.md AI/plan_evaluator_report.md AI/reference/lock_eyes_mascot_v27.html AI/reference/mascot_forms_v14.html AI/tester_contract_lock_eyes_b1a.md AI/walkthroughs/424_lock_eyes_mascot_stage.md Docs/LOCKSCREEN_WIDGET.md packaging/quickshell/SoosLockEyes/LockEyesEyes.qml packaging/quickshell/SoosLockEyes/core/brain.mjs packaging/quickshell/SoosLockEyes/core/constants.mjs packaging/quickshell/SoosLockEyes/core/gesture.mjs packaging/quickshell/SoosLockEyes/core/index.mjs packaging/quickshell/SoosLockEyes/core/padlock.mjs packaging/quickshell/SoosLockEyes/core/pointer.mjs packaging/quickshell/SoosLockEyes/core/shape.mjs packaging/quickshell/SoosLockEyes/core/stage.mjs packaging/quickshell/SoosLockEyes/core/stagepaint.mjs packaging/quickshell/SoosLockEyes/core/walker.mjs save.sh scripts/lock_eyes_mascot_qml_check.sh scripts/lock_eyes_paint_bench.sh tests/invariants/src/lib.rs tests/invariants/src/lock_eyes_mascot_contract.rs tests/lock-eyes/mascot_canvas.test.mjs tests/lock-eyes/mascot_flash.test.mjs tests/lock-eyes/mascot_gesture.test.mjs tests/lock-eyes/mascot_helpers.mjs tests/lock-eyes/mascot_hidpi.test.mjs tests/lock-eyes/mascot_keepout.test.mjs tests/lock-eyes/mascot_paint.test.mjs tests/lock-eyes/mascot_paint_helpers.mjs tests/lock-eyes/mascot_shape.test.mjs tests/lock-eyes/mascot_stage.test.mjs tests/lock-eyes/mascot_static.test.mjs 
 
 ## 1. Executive Summary
@@ -126,6 +126,17 @@ All code, comments, docs and commit messages in English. PASS.
 - Doc comment moved above followCanvas and says "square". The 4 px inside rule is kept because
   the T-CANVAS contract pins it; the SUGGESTION stays open as optional (halo 3.7 px < 4 px today).
 - Node suite rerun by the reviewer on the delta: 202/202.
+
+### Delta Re-Review 2 (commit 774138a0, uninstall list)
+- `scripts/uninstall.sh` LOCK_EYES_CORE_FILES now names the 19 files present in
+  `packaging/quickshell/SoosLockEyes/core/` (reviewer compared it to `ls`: equal). Removal stays
+  file by file, no recursive delete, symlink guard unchanged. Install paths (PKGBUILD, RPM spec,
+  nix/package.nix) copy `core/*.mjs` by glob, so they already ship the new modules.
+- New invariant `test_ley32_uninstall_lists_every_core_file` compares the sorted list with the
+  sorted `core/*.mjs` directory listing for exact equality: it fails on a missing or an extra
+  entry. Pure addition; no existing test changed. Not run by the reviewer (cargo excluded on
+  request); the author reports `cargo test -p soos-invariants -- lock_eyes lockscreen_installer`
+  44/44.
 
 ## 5. Final Verdict
 
