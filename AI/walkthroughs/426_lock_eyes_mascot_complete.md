@@ -62,6 +62,12 @@ Notch only; never with reduced motion, the companion out, the wall shown or a pu
   `GIANT_SCAN_REACT_MS` (4 s) neither blocks the pull nor keeps the giant in its scan look.
   Approved by the owner on 2026-12-16.
 
+- **Scan window** (owner ruling of 2026-12-16): the band's mood is "scan" only for
+  `T.scanLook` = 5.5 s after each transition into `scanning` (`moods.mjs`, `scanStart`); after it
+  the mood is computed as if idle. 5.5 s keeps PR A's T-MOODS and T-SCAN contracts, which pin the
+  scan look for 4–5 s, unchanged. The companion's look up and the giant follow the band's mood.
+  New test `scan_window.test.mjs`. No face-detected signal is added to the protocol.
+
 ## 5. The wall renderer (`core/wall.mjs`)
 
 Spec §7.5 assumed a Canvas painter; the companion moved to pooled QtQuick `Image` items in PR #847,

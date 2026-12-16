@@ -54,6 +54,10 @@ export const T = Object.freeze({
   ripple: 1200,
   rippleEvery: 800,
   burst: 900,
+  // The scan look lasts this long after each transition into `scanning` (owner ruling of
+  // 2026-12-16: the host reports `scanning` for the whole lock; afterwards the mood is computed
+  // as if idle until the state leaves scanning and enters it again).
+  scanLook: 5500,
 });
 
 // Bounds of section 5.10.

@@ -23,6 +23,7 @@ export function createEyes(opts) {
     dt: 0,
     feed: { state: "idle", remoteView: false, alarm: false, eyes: opts.density },
     intentStart: 0,
+    scanStart: 0,
     wall: null,
     night: false,
     pi: false,

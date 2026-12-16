@@ -994,6 +994,10 @@ mkdir -p ~/.config/soos && printf 'enabled = true\n' > ~/.config/soos/lock-eyes.
   general and red flash thresholds and a stricter band-local rule (no change of the band's mean
   brightness faster than 3 per second), and runs the same checks on every frame of the companion
   (peel off, fall, throw, flight home, alarm and wrong-password reactions).
+- **Scanning**: soos reports `scanning` for as long as the camera looks, often the whole lock.
+  The scan look (the band's sweep, ripples and sparkles, the companion's look up, the giant's
+  scan look) lasts 5.5 s after each switch into `scanning` (`T.scanLook`); then the eyes behave
+  as when idle (and fall asleep) until the state leaves `scanning` and enters it again.
 - **Sound**: none, ever. The module has no sound element and runs no audio program.
 
 ### 14.5 Cost and fail-safe

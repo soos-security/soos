@@ -99,6 +99,7 @@ function applyFeed(sim, f) {
       sim.missUntil = sim.simT + T.miss;
     }
     if (next.state === "awaiting_intent") sim.intentStart = sim.simT;
+    if (next.state === "scanning") sim.scanStart = sim.simT;
   }
   if (next.remoteView && !cur.remoteView) sim.nextGlance = sim.simT + sim.rng.range(4000, 8000);
   sim.feed = next;
@@ -179,7 +180,8 @@ export function pushRipple(sim, ripple) {
 export function moodOf(sim) {
   const now = sim.simT;
   if (sim.feed.alarm) return "alarm";
-  if (sim.feed.state === "scanning") return "scan";
+  // The scan look only for T.scanLook after the transition into scanning; then as if idle.
+  if (sim.feed.state === "scanning" && now - sim.scanStart < T.scanLook) return "scan";
   if (sim.feed.state === "awaiting_intent") return "intent";
   if (now < sim.badUntil) return "bad";
   if (now < sim.missUntil) return "miss";
