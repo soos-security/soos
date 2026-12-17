@@ -517,8 +517,9 @@ fn test_rbs_s6_no_new_dependency() {
         "soos-companion-http",
         "zbus",
         "zeroize",
-        "p256",
-        "sha2",
+        // GitHub #671 (Planned Contract Migration, spec rule 6): `p256` and `sha2` left with
+        // the passkey store and the web sessions for `soos-companion-credentials`.
+        "soos-companion-credentials",
         // GitHub #671 PR 1 (Planned Contract Migration, spec rule 6): `ciborium`, `getrandom`,
         // `hmac` and `aes-gcm` left with the web cryptography for `soos-web-crypto`.
         "base64ct",

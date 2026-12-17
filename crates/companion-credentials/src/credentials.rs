@@ -25,13 +25,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use soos_companion_state::{check_parent_dir, read_owned_file, try_lock_file, write_atomic};
 
-use crate::auth::RandomSource;
 use crate::passkey_watch::PasskeyWatch;
-use crate::webauthn::{b64url_decode, b64url_encode};
-use crate::{
-    MAX_CREDENTIAL_ID_BYTES, MAX_CREDENTIAL_STORE_BYTES, MAX_PASSKEYS, STORE_LOCK_TIMEOUT_MS,
-    USER_HANDLE_BYTES,
-};
+use crate::{MAX_CREDENTIAL_STORE_BYTES, MAX_PASSKEYS, STORE_LOCK_TIMEOUT_MS};
+use soos_web_crypto::webauthn::{b64url_decode, b64url_encode};
+use soos_web_crypto::RandomSource;
+use soos_web_crypto::{MAX_CREDENTIAL_ID_BYTES, USER_HANDLE_BYTES};
 
 /// Interval between two non-blocking lock attempts.
 pub const STORE_LOCK_RETRY_MS: u64 = 25;

@@ -22,6 +22,7 @@ members = [
     "crates/companion-http",
     "crates/power-supply",
     "crates/companion-state",
+    "crates/companion-credentials",
     "crates/password-alerts",
     "crates/push-core",
     "crates/ring",
@@ -197,9 +198,12 @@ soos-companion-http = { path = "crates/companion-http", version = "0.1.0" }
 # only soos-remote depends on it
 soos-power-supply = { path = "crates/power-supply", version = "0.1.0" }
 # Owner-checked state files of soos-remote (bounded reads, atomic writes under a lock) and
-# the clock and future aliases of its seams (GitHub #671); soos-remote, soos-password-alerts
-# and soos-push-core depend on it
+# the clock and future aliases of its seams (GitHub #671); soos-remote, soos-password-alerts,
+# soos-push-core and soos-companion-credentials depend on it
 soos-companion-state = { path = "crates/companion-state", version = "0.1.0" }
+# Owner credentials of soos-remote (passkey store file, passkey-set baseline watch, enrolment
+# code file, web sessions; GitHub #671); only soos-remote depends on it
+soos-companion-credentials = { path = "crates/companion-credentials", version = "0.1.0" }
 # Failed-password alerts of soos-remote (journal parser and classifier, correlation, bounded
 # history, acknowledgement file; GitHub #671); soos-remote and soos-push-core depend on it
 soos-password-alerts = { path = "crates/password-alerts", version = "0.1.0" }

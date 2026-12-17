@@ -27,9 +27,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::auth::RandomSource;
 use crate::{MAX_PASSKEYS, MAX_PASSKEY_BASELINE_BYTES};
 use soos_companion_state::{check_parent_dir, read_owned_file, write_atomic};
+use soos_web_crypto::RandomSource;
 
 /// The only baseline format version.
 const BASELINE_VERSION: u32 = 1;

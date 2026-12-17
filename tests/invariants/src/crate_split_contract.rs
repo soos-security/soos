@@ -1,7 +1,7 @@
 //! Split of `soos-remote` and `soos-daemon` (GitHub #671, split part; spec
 //! AI/architect_spec_split_remote_daemon.md; ADRs 2026-12-10 "Split of `soos-remote` Into Domain
 //! Crates" and "Split of `soos-daemon`: Admission Crate and Test-Binary Consolidation"; rows
-//! SPL1-SPL4, SPL7, SPL11-SPL20).
+//! SPL1-SPL4, SPL7, SPL11-SPL22).
 //!
 //! The extraction PRs add their own checks here (SPL1-SPL17). This first part keeps the owner's
 //! decisions and the amended crate-granularity rule from drifting out of the documents every
@@ -189,7 +189,8 @@ fn test_spl19_granularity_rule_counts_src_lines() {
 // crate extracted from `soos-daemon` (SPL1-SPL4, SPL7, SPL15); PR 8: `soos-companion-state`
 // (SPL1-SPL4, SPL13; it moves no constant, so SPL7 has nothing to add); PR 10:
 // `soos-presence-core` (SPL1-SPL4, SPL7, SPL16, SPL17); the push extraction: `soos-push-core`
-// (SPL1-SPL4, SPL7, SPL20).
+// (SPL1-SPL4, SPL7, SPL20); the owner credentials: `soos-companion-credentials` (SPL1-SPL4,
+// SPL7, SPL22).
 // ---------------------------------------------------------------------------------------
 
 /// One crate extracted from `crates/remote` or `crates/daemon`.
@@ -207,7 +208,7 @@ struct Extracted {
 }
 
 /// Every crate extracted so far, in the order of spec section 6.
-const EXTRACTED: [Extracted; 9] = [
+const EXTRACTED: [Extracted; 10] = [
     Extracted {
         dir: "crates/web-crypto",
         package: "soos-web-crypto",
@@ -281,6 +282,15 @@ const EXTRACTED: [Extracted; 9] = [
         soos_deps: &["soos-admission", "soos-policy"],
         family: &DAEMON_FAMILY_SRC_DIRS,
     },
+    // The owner credentials (ADR 2026-12-17 "Extraction of `soos-companion-credentials` From
+    // `soos-remote`").
+    Extracted {
+        dir: "crates/companion-credentials",
+        package: "soos-companion-credentials",
+        doc: "Docs/COMPANION_CREDENTIALS_CRATE.md",
+        soos_deps: &["soos-companion-state", "soos-web-crypto"],
+        family: &REMOTE_FAMILY_SRC_DIRS,
+    },
 ];
 
 /// The presence modules moved from `crates/daemon/src/presence` to `crates/presence-core/src` by
@@ -314,7 +324,7 @@ const ADMISSION_MODULES: [&str; 8] = [
 
 /// The `soos-*` crates `soos-remote` may depend on in `[dependencies]`: the pre-split set plus
 /// every crate extracted from it (spec section 4 graph).
-const REMOTE_SOOS_DEPS: [&str; 12] = [
+const REMOTE_SOOS_DEPS: [&str; 13] = [
     "soos-protocol",
     "soos-push-protocol",
     "soos-ring",
@@ -326,6 +336,7 @@ const REMOTE_SOOS_DEPS: [&str; 12] = [
     "soos-companion-state",
     "soos-password-alerts",
     "soos-push-core",
+    "soos-companion-credentials",
     // GitHub #679: locate the PC on request (ADR 2026-12-12 "Locate the PC on Request From the
     // Phone: a Narrow Exception to the No-Location Rule").
     "soos-locate",
@@ -431,6 +442,29 @@ const PUSH_CORE_CONSTANTS: [&str; 9] = [
     "MAX_OFFLINE_INTERVALS",
     "OFFLINE_MIN_INTERVAL_MS",
     "OFFLINE_UNMONITORED_RELEASE_TICKS",
+];
+
+/// The moved constants of the owner-credentials extraction, each defined once in
+/// `crates/companion-credentials/src/lib.rs`: the passkey store, web-session, enrolment-code,
+/// store-lock and passkey baseline bounds the moved code reads (ADR 2026-12-17 "Extraction of
+/// `soos-companion-credentials` From `soos-remote`").
+const COMPANION_CREDENTIALS_CONSTANTS: [&str; 16] = [
+    "MAX_PASSKEYS",
+    "MAX_CREDENTIAL_STORE_BYTES",
+    "MAX_WEB_SESSIONS",
+    "WEB_SESSION_IDLE_MS",
+    "WEB_SESSION_EVICT_IDLE_MS",
+    "WEB_SESSION_ABSOLUTE_MS",
+    "SESSION_TOKEN_BYTES",
+    "SESSION_COOKIE_NAME",
+    "SESSION_COOKIE_ATTRIBUTES",
+    "ENROLL_CODE_LEN",
+    "ENROLL_CODE_ALPHABET",
+    "ENROLL_CODE_TTL_S",
+    "ENROLL_CODE_FILE_NAME",
+    "MAX_ENROLL_CODE_FILE_BYTES",
+    "STORE_LOCK_TIMEOUT_MS",
+    "MAX_PASSKEY_BASELINE_BYTES",
 ];
 
 /// Dependency keys of a manifest table (`name = …`, `name.workspace = true`).
@@ -731,6 +765,7 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/password-alerts/src/alerts.rs",
         "crates/push-core/src/push.rs",
         "crates/push-core/src/offline.rs",
+        "crates/companion-credentials/src/credentials.rs",
     ] {
         assert!(
             family.iter().any(|(rel, _)| rel == moved),
@@ -850,6 +885,10 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/push-core/src/planted.rs",
         "pub fn planted() { let _ = rand::thread_rng(); }\n",
     );
+    write(
+        "crates/companion-credentials/src/planted.rs",
+        "pub fn planted() { let _ = rand::thread_rng(); }\n",
+    );
     let files = family_rust_files_under(&fixture, &REMOTE_FAMILY_SRC_DIRS);
     let _ = std::fs::remove_dir_all(&fixture);
     let caught: Vec<&str> = files
@@ -860,6 +899,7 @@ fn test_spl4_family_scans_cover_extracted_crates() {
     assert_eq!(
         caught,
         vec![
+            "crates/companion-credentials/src/planted.rs",
             "crates/companion-state/src/planted.rs",
             "crates/password-alerts/src/planted.rs",
             "crates/power-supply/src/planted.rs",
@@ -982,6 +1022,11 @@ fn test_spl7_moved_constants_are_single_sourced() {
             "crates/push-core",
             "soos_push_core",
             &PUSH_CORE_CONSTANTS[..],
+        ),
+        (
+            "crates/companion-credentials",
+            "soos_companion_credentials",
+            &COMPANION_CREDENTIALS_CONSTANTS[..],
         ),
     ] {
         let lib_rel = format!("{dir}/src/lib.rs");
@@ -1446,8 +1491,10 @@ fn test_spl13_companion_state_api_is_closed() {
         }
     }
     for (rel, reexport) in [
+        // `credentials.rs` moved verbatim to `soos-companion-credentials` (ADR 2026-12-17
+        // "Extraction of `soos-companion-credentials` From `soos-remote`"; path migration only).
         (
-            "crates/remote/src/credentials.rs",
+            "crates/companion-credentials/src/credentials.rs",
             "pub use soos_companion_state::{FileStamp, StoreLock};",
         ),
         (
@@ -1464,7 +1511,7 @@ fn test_spl13_companion_state_api_is_closed() {
             "{rel} keeps the former public path: {reexport}"
         );
     }
-    let credentials = strip_comments(&read("crates/remote/src/credentials.rs"));
+    let credentials = strip_comments(&read("crates/companion-credentials/src/credentials.rs"));
     let mapping = credentials
         .find("impl From<StateFileError> for StoreError")
         .map(|at| &credentials[at..])
@@ -1481,14 +1528,17 @@ fn test_spl13_companion_state_api_is_closed() {
     }
 
     // Only the companion, `soos-password-alerts` (PR 9), `soos-push-core` (the push
-    // extraction) and `soos-lock-eyes` (GitHub #840, owner-authorized migration of 2026-12-14:
-    // the atomic write of the lock-screen eyes setting) depend on it (spec section 4 graph).
+    // extraction), `soos-lock-eyes` (GitHub #840, owner-authorized migration of 2026-12-14:
+    // the atomic write of the lock-screen eyes setting) and `soos-companion-credentials` (the
+    // owner-credentials extraction: the stores that already used it moved there) depend on it
+    // (spec section 4 graph).
     for (rel, manifest) in member_manifests() {
         if rel == "crates/remote/Cargo.toml"
             || rel == "crates/companion-state/Cargo.toml"
             || rel == "crates/password-alerts/Cargo.toml"
             || rel == "crates/push-core/Cargo.toml"
             || rel == "crates/lock-eyes/Cargo.toml"
+            || rel == "crates/companion-credentials/Cargo.toml"
         {
             continue;
         }
@@ -1496,7 +1546,8 @@ fn test_spl13_companion_state_api_is_closed() {
             assert!(
                 !dependency_keys(&manifest, table).contains(&"soos-companion-state".to_string()),
                 "{rel} [{table}] must not depend on soos-companion-state (only soos-remote, \
-                 soos-password-alerts, soos-push-core and soos-lock-eyes do)"
+                 soos-password-alerts, soos-push-core, soos-lock-eyes and \
+                 soos-companion-credentials do)"
             );
         }
     }
@@ -2190,6 +2241,169 @@ fn test_spl20_push_core_owns_the_tokio_free_push_domain() {
             assert!(
                 !dependency_keys(&manifest, table).contains(&"soos-push-core".to_string()),
                 "{rel} [{table}] must not depend on soos-push-core (only soos-remote does)"
+            );
+        }
+    }
+}
+
+/// The modules moved whole from `crates/remote/src` to `crates/companion-credentials/src` (ADR
+/// 2026-12-17 "Extraction of `soos-companion-credentials` From `soos-remote`"); the companion
+/// re-exports each one at its former path (spec rule 2).
+const COMPANION_CREDENTIALS_MODULES: [&str; 4] =
+    ["credentials", "enroll", "passkey_watch", "websession"];
+
+#[test]
+fn test_spl22_companion_credentials_owns_the_owner_credentials() {
+    // The four modules moved whole; the companion keeps their paths through one re-export.
+    for module in COMPANION_CREDENTIALS_MODULES {
+        let moved = format!("crates/companion-credentials/src/{module}.rs");
+        assert!(exists(&moved), "{moved} must exist");
+        let former = format!("crates/remote/src/{module}.rs");
+        assert!(
+            !exists(&former),
+            "{former} moved to soos-companion-credentials"
+        );
+    }
+    let remote_lib = strip_comments(&read("crates/remote/src/lib.rs"));
+    assert!(
+        remote_lib.contains(
+            "pub use soos_companion_credentials::{credentials, enroll, passkey_watch, websession};"
+        ),
+        "crates/remote/src/lib.rs keeps the former module paths (spec rule 2)"
+    );
+    for module in COMPANION_CREDENTIALS_MODULES {
+        assert!(
+            !remote_lib.contains(&format!("mod {module};")),
+            "crates/remote/src/lib.rs no longer declares the module {module}"
+        );
+    }
+    let lib = strip_comments(&read("crates/companion-credentials/src/lib.rs"));
+    let mut modules: Vec<&str> = lib
+        .lines()
+        .filter_map(|line| line.strip_prefix("pub mod "))
+        .collect();
+    modules.sort_unstable();
+    assert_eq!(
+        modules,
+        vec!["credentials;", "enroll;", "passkey_watch;", "websession;"],
+        "soos-companion-credentials exposes exactly its four modules"
+    );
+
+    // Single source: no other file of the family defines a moved item again.
+    for (rel, content) in remote_family_rust_files() {
+        if rel.starts_with("crates/companion-credentials/") {
+            continue;
+        }
+        let code = strip_comments(&content);
+        for definition in [
+            "struct CredentialStore",
+            "struct PasskeyFile",
+            "struct PasskeyRecord",
+            "enum StoreError",
+            "struct TransportSet",
+            "struct PasskeyWatch",
+            "struct PasskeySetChange",
+            "struct EnrollCode",
+            "enum EnrollError",
+            "enum IssueCodeError",
+            "fn issue_code(",
+            "struct WebSessionStore",
+            "enum WebSessionError",
+            "fn suspend_aware_now(",
+        ] {
+            assert!(
+                !code.contains(definition),
+                "{rel} must not define `{definition}` again (single source: \
+                 soos-companion-credentials)"
+            );
+        }
+    }
+
+    // The crate never logs, spawns, opens a socket or talks to the bus; tokio is used for its
+    // monotonic `Instant` only.
+    for (rel, content) in
+        crate::remote_companion_contract::rust_files("crates/companion-credentials/src")
+    {
+        let code = strip_comments(production_part(&content));
+        for forbidden in [
+            "tracing",
+            "std::process",
+            "Command::new(",
+            "zbus",
+            "soos_remote",
+            "UnixStream",
+            "UnixListener",
+            "spawn",
+            "SystemTime",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "{rel} must not use {forbidden} (no logging, spawn, socket, bus or wall clock)"
+            );
+        }
+        let tokio_uses: Vec<&str> = code
+            .lines()
+            .filter(|line| line.contains("tokio"))
+            .map(str::trim)
+            .collect();
+        for line in tokio_uses {
+            assert_eq!(
+                line, "use tokio::time::Instant;",
+                "{rel}: tokio is used for its monotonic Instant only"
+            );
+        }
+    }
+
+    // Its dependencies: the moved code's own, without a feature, dev or build table.
+    let manifest = read("crates/companion-credentials/Cargo.toml");
+    let mut deps = dependency_keys(&manifest, "dependencies");
+    deps.sort();
+    assert_eq!(
+        deps,
+        vec![
+            "nix",
+            "p256",
+            "serde",
+            "serde_json",
+            "sha2",
+            "soos-companion-state",
+            "soos-web-crypto",
+            "subtle",
+            "thiserror",
+            "tokio",
+            "zeroize",
+        ],
+        "soos-companion-credentials [dependencies]"
+    );
+    for table in ["features", "dev-dependencies", "build-dependencies"] {
+        assert!(
+            toml_table(&manifest, table).is_empty(),
+            "soos-companion-credentials has no [{table}]"
+        );
+    }
+
+    // `p256` and `sha2` left the companion with the store and the sessions.
+    let remote = read("crates/remote/Cargo.toml");
+    for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        for key in dependency_keys(&remote, table) {
+            assert!(
+                !["p256", "sha2"].contains(&key.as_str()),
+                "crates/remote [{table}] must not regain {key} (moved to soos-companion-credentials)"
+            );
+        }
+    }
+
+    // Only the companion depends on it (spec section 4 graph).
+    for (rel, manifest) in member_manifests() {
+        if rel == "crates/remote/Cargo.toml" || rel == "crates/companion-credentials/Cargo.toml" {
+            continue;
+        }
+        for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            assert!(
+                !dependency_keys(&manifest, table)
+                    .contains(&"soos-companion-credentials".to_string()),
+                "{rel} [{table}] must not depend on soos-companion-credentials (only soos-remote \
+                 does)"
             );
         }
     }

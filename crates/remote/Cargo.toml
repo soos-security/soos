@@ -34,11 +34,12 @@ zbus = { workspace = true }
 zeroize = { workspace = true }
 # In-house WebAuthn passkeys (ADR 2026-10-06, spec §3.4): pure-Rust RustCrypto only. The
 # verifier, the Web Push crypto and the CSPRNG seam live in soos-web-crypto (GitHub #671).
-p256 = { workspace = true }
-sha2 = { workspace = true }
 base64ct = { workspace = true }
 subtle = { workspace = true }
 soos-web-crypto = { workspace = true }
+# The passkey store, the passkey-set watch, the enrolment code file and the web sessions live
+# in soos-companion-credentials (GitHub #671), with `p256` and `sha2`.
+soos-companion-credentials = { workspace = true }
 # The battery level's power-supply reader lives in soos-power-supply (GitHub #671).
 soos-power-supply = { workspace = true }
 # Owner-checked state files and the clock and future aliases (GitHub #671 PR 8).

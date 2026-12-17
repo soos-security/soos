@@ -39,12 +39,14 @@ fn passkey_sources() -> Vec<(String, String)> {
     for module in [
         "crates/remote/src/auth.rs",
         "crates/remote/src/challenge.rs",
-        "crates/remote/src/credentials.rs",
-        "crates/remote/src/enroll.rs",
+        // GitHub #671: the store, the enrolment code and the web sessions moved to
+        // `soos-companion-credentials` (ADR 2026-12-17; path migration only).
+        "crates/companion-credentials/src/credentials.rs",
+        "crates/companion-credentials/src/enroll.rs",
         // GitHub #671 PR 1: the verifier and the CSPRNG seam moved to `soos-web-crypto`.
         "crates/web-crypto/src/webauthn.rs",
         "crates/web-crypto/src/random.rs",
-        "crates/remote/src/websession.rs",
+        "crates/companion-credentials/src/websession.rs",
     ] {
         assert!(
             files.iter().any(|(rel, _)| rel == module),
@@ -104,11 +106,15 @@ fn test_rmc_s13_passkey_dependencies_are_pure_rust() {
     );
     // GitHub #671 PR 1 (Planned Contract Migration, spec rule 6): the verifier moved to
     // `crates/web-crypto` with `ciborium` and `getrandom`; `p256`, `sha2`, `base64ct` and
-    // `subtle` are used by both manifests and asserted on both.
+    // `subtle` are used by both manifests and asserted on both. The owner-credentials
+    // extraction (ADR 2026-12-17, same rule): `p256` and `sha2` left `crates/remote` with the
+    // passkey store and the web sessions and are asserted on `crates/companion-credentials`
+    // (SPL22 asserts that `crates/remote` does not regain them); `base64ct` and `subtle` stay.
     for (rel, names) in [
+        ("crates/remote/Cargo.toml", &["base64ct", "subtle"][..]),
         (
-            "crates/remote/Cargo.toml",
-            &["p256", "sha2", "base64ct", "subtle"][..],
+            "crates/companion-credentials/Cargo.toml",
+            &["p256", "sha2", "subtle"][..],
         ),
         (
             "crates/web-crypto/Cargo.toml",
@@ -296,7 +302,9 @@ fn test_rmc_s16_csprng_is_getrandom_only() {
 /// attribute exists anywhere in the crate or its assets.
 #[test]
 fn test_rmc_s17_cookie_attributes() {
-    let lib = strip_comments(&read("crates/remote/src/lib.rs"));
+    // GitHub #671: the cookie constants moved to `soos-companion-credentials` (ADR 2026-12-17;
+    // spec rule 3, path migration only).
+    let lib = strip_comments(&read("crates/companion-credentials/src/lib.rs"));
     assert!(lib.contains("pub const SESSION_COOKIE_NAME: &str = \"__Host-soos_session\";"));
     assert!(lib.contains(
         "pub const SESSION_COOKIE_ATTRIBUTES: &str = \"Path=/; Secure; HttpOnly; SameSite=Strict\";"

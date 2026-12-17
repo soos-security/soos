@@ -1,107 +1,92 @@
 # Candid Review Report
 
 - **Date**: 2026-12-17
-- **Target Branch**: `fix/lights-panicked-saving-restore`
-- **Base (merge-base)**: `c5b4550d`
-- **Reviewed-Diff-Fingerprint**: `5372bc797f605e18a15c24b9760ba8ad88702c424761276cb06fbfb4ba53248f`
-- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/429_lights_panicked_saving_restore.md`, `Docs/LIGHTS_CRATE.md`, `crates/lights/src/lifecycle.rs`, `crates/lights/tests/lifecycle_tests.rs`
+- **Target Branch**: `chore/remote-next-extraction`
+- **Base (merge-base)**: `3c317dd0`
+- **Reviewed-Diff-Fingerprint**: `74e1969e9ff8f3b170096579e7c5bb81fd2515207917ba90a52db5d26f46e336`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_extract_companion_credentials.md`, `AI/architect_spec_split_remote_daemon.md`, `AI/walkthroughs/430_extract_companion_credentials.md`, `Cargo.lock`, `Cargo.toml`, `Docs/COMPANION_CREDENTIALS_CRATE.md`, `Docs/README.md`, `Docs/REMOTE_COMPANION.md`, `crates/companion-credentials/Cargo.toml`, `crates/companion-credentials/src/{lib,credentials,enroll,passkey_watch,websession}.rs`, `crates/remote/Cargo.toml`, `crates/remote/src/lib.rs`, `crates/remote/src/{credentials,enroll,passkey_watch,websession}.rs` (deleted), `tests/invariants/src/{crate_split_contract,lib,remote_battery_contract,remote_companion_contract,remote_direct_biometric_contract,remote_passkey_contract}.rs`
 
 ## 1. Executive Summary
 
-GitHub #836 (auditor finding P-3 of Part 6): a restore thread that panicked was joined as
-`Restore::Failed`, so a saving entry was never spent and the 5 s idle retry could write the
-device flash again. The diff splits `restore_all` into a thin production wrapper and
-`run_restores` (thread spawn, join and panic classification, with the per-device restore as a
-closure), adds the pure `panicked_verdict`, the `entry_saves` helper, a per-thread
-`saving_seen: AtomicBool` that `restore_device` sets before any write, and a doc-hidden test seam
-`restore_pass_for_test`. A panicked saving entry now yields `SavingUnverified` (fixed WARN, then
-`feed_guard` spends it outside the threads); any other panicked entry stays `Failed`. Five new
-`test_ita62b_*` tests; no existing test touched. No CRITICAL or MAJOR finding.
+GitHub #671 extraction of `soos-companion-credentials` from `soos-remote`. Verified with
+`git diff -M origin/main...HEAD`: the four modules are renames at 98-99 % similarity, and the
+only hunks in each are the `use` blocks (`crate::auth::RandomSource` / `RandomError` and
+`crate::webauthn::b64url_*` replaced by the identical `soos_web_crypto` items that
+`crates/remote/src/auth.rs:42` and `crates/remote/src/lib.rs` already re-exported, so trait and
+type identity is unchanged). The 16 constants removed from `crates/remote/src/lib.rs` reappear
+in `crates/companion-credentials/src/lib.rs` with identical values, types and doc lines, and the
+two compile-time asserts (`WEB_SESSION_EVICT_IDLE_MS < WEB_SESSION_IDLE_MS`,
+`MAX_PASSKEYS * 67 + 64 <= MAX_PASSKEY_BASELINE_BYTES`) moved with them. The former paths are
+re-exported (`pub use soos_companion_credentials::{credentials, enroll, passkey_watch,
+websession}` and the constant list). `p256`/`sha2` left `crates/remote/Cargo.toml`; no remaining
+`p256::`/`sha2::` use in `crates/remote` (tests included). The moved modules had no inline test
+modules; their tests in `crates/remote/tests` reach them through the re-exports. The pattern
+matches the push-core extraction (d6e197e2). No behaviour change found. `crates/remote/src` is
+now 19,028 lines, below the 20,000 threshold, as AGENTS.md states.
 
-## 2. Test Changes
+## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-Mechanical listing from the frozen patch:
-- Test files touched: `crates/lights/tests/lifecycle_tests.rs` only, appended hunk (`@@ -1543,3 +1543,138 @@`), 135 added lines, 0 removed.
-- Removed or changed assertions / `#[test]`: none (the patch has 11 removed lines, all in `crates/lights/src/lifecycle.rs`).
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
-- Inline `mod tests` changes: none.
+- Removed check lines: only the two `const _: () = assert!(..)` in `crates/remote/src/lib.rs`
+  (moved verbatim to the new lib.rs) and comment/doc text. No `#[test]` removed.
+- No new `#[ignore]`, `should_panic`, tolerance or `#[cfg(any())]`.
+- `remote_passkey_contract.rs` RMC-S13: the `p256`/`sha2` workspace-dependency assertion moved
+  from `crates/remote/Cargo.toml` to `crates/companion-credentials/Cargo.toml` (same property on
+  the crate that now uses them; forbidden-crate scans still cover every listed manifest; SPL22
+  adds that `crates/remote` must not regain them). Same-property migration.
+- RMC-S17: cookie constants read from the new lib.rs, where they are now defined; the exact same
+  literals are asserted. `passkey_sources()`: paths migrated, still asserts each file exists.
+- `remote_direct_biometric_contract.rs`: `CREDENTIALS` path migrated only.
+- `remote_battery_contract.rs` RBS-S6: the allow-list of remote dependencies swaps `p256`,`sha2`
+  for `soos-companion-credentials` (narrower: two third-party crates out, one in-house crate in).
+- `remote_companion_contract.rs`: family scan dirs extended (wider coverage); the RMC-S4 leaf
+  rule allows the new in-house crate and applies the forbidden list to its manifest (stricter).
+- `crate_split_contract.rs`: new crate added to `EXTRACTED`, `REMOTE_SOOS_DEPS`, the SPL4 plant
+  fixture, the SPL7 constant list and the SPL13 consumer list; new SPL22 test. All additive.
+- `tests/invariants/src/lib.rs`: crate added to `test_business_crates_forbid_unsafe_code`.
 
-No existing test changed (acceptance line 3 holds). The new tests are additive.
+All changes are Planned Contract Migrations (spec rule 6) or additions; no weakening found.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Index alignment: `run_restores` uses `pos` for `items`, `seen`, `hints`, `spent` and `all`. All
-  three callers build `items` one per record device in order (`recover_once_with` loops
-  `0..record.devices.len()`; `deactivate_with` uses the activation items as before; the seam maps
-  `all`). The old code already relied on `all.get(pos)` in `restore_device`. PASS.
-- `saving` definition: `restore_device` computes `current mode auto-saves || stored mode
-  auto-saves`; the join-side classification is `saving_seen || entry_saves(stored mode)`. The flag
-  is stored right after the same expression, before `saving && spent` and before the first
-  `encode_update_mode`/`send`, so a panic after any write is always classified saving. A
-  stored-non-saving entry whose panic happens before the device read wrote nothing, so `Failed`
-  (retry) is correct. PASS.
-- Spawn failure stays `Failed` (nothing ran). PASS.
-- `recover_once_with` overrides `Vanished` after `run_restores`; `feed_guard` runs after the
-  override, as before. PASS (see MINOR 1 for the log ordering).
-- Activations: `deactivate_with` still passes `spent = &[]`, so the activation's own restore
-  always writes; a panic there now spends the id, which only makes the later idle replays
-  read-only, consistent with acceptance line 1. `RESTORE_MAX_AGE_S` untouched. PASS.
-- `recover_base_copy` calls `restore_device` on the service thread with a local flag; a panic
-  there unwinds to `run`'s `catch_unwind`, which ends the process with exit 1, so there is no
-  same-process retry. Behaviour unchanged. PASS.
-- Guard update stays outside the threads (Part 6 constraint 5): `feed_guard` is called by the
-  callers after the join. No double WARN: `SavingGuard::spend` logs only `memory full`. PASS.
+Scenarios: a constant value silently changed during the move (all 16 compared line by line:
+PASS); a `RandomSource` trait split into two distinct traits (both paths resolve to the
+`soos_web_crypto` item: PASS); a moved module keeping a `crate::` reference to a remote-only
+item (grep: none: PASS); a dependency cycle (the new crate depends only on
+`soos-companion-state` and `soos-web-crypto`, never on `soos-remote`: PASS). PASS.
 
 ### PAM Concurrency & Deadlines
-Not applicable (no change in `crates/pam`). The restore threads keep the same deadline-clipped
-I/O; `run_restores` adds no blocking call. The seam computes its own `RESTORE_DEADLINE_MS`
-deadline. PASS.
+No `crates/pam` change. PASS.
 
 ### Panic Safety & Fail-Closed
-- No new `unwrap`/`expect`/`panic!`/indexing in production: `get(pos)`, `copied().flatten()`,
-  `is_some_and`. The `panic!` calls are inside test closures only. PASS.
-- `match panicked_verdict(saving)` maps `Restored` to `Failed` (unreachable arm, fail-safe). PASS.
-- Fail direction: the unknown (panic) maps to the conservative "spent, read-only" side for a
-  saving entry, never to `Restored` or a record deletion. PASS.
+Code bodies unchanged; no new `unwrap`/`expect`/indexing introduced. PASS.
 
 ### Test Integrity & Anti-Weakening
-- `test_ita62b_panicked_saving_restore_is_spent_and_never_rewritten` would fail against the old
-  `unwrap_or(Restore::Failed)` (guard not spent, second pass writes). It also checks zero
-  `UPDATEMODE`/`UPDATELEDS`, the record kept and privacy of the log.
-- `test_ita62b_panic_after_the_device_read_as_saving_is_spent` uses a non-saving stored mode
-  (G502), so it fails against an implementation that ignores `saving_seen`.
-- `test_ita62b_panicked_non_saving_restore_keeps_retrying` fails against an implementation that
-  spends every panic.
-- The seam runs the production `run_restores` and `feed_guard`; it does not reimplement them, so
-  the tests exercise the real join path. PASS.
+See section 2. Every modified assertion keeps its property; SPL22 adds new checks. PASS.
 
 ### Memory, Bounds & Secrets
-One `AtomicBool` and one `Option<u32>` per record entry (bounded by the record, itself bounded
-at 2 MiB / `MAX_CONTROLLERS`). The panic payload is dropped, never logged. WARN text is the
-existing fixed constant plus a device index. No file I/O change. PASS.
+Bounds, `Zeroizing`, constant-time comparison and owner-checked file I/O moved unchanged;
+SPL22 forbids `tracing`, spawn, sockets and the wall clock in the new crate. PASS.
 
 ### Supply Chain & Automation
-No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. PASS.
+No new third-party crate (all workspace-pinned, already in `Cargo.lock`);
+`#![forbid(unsafe_code)]` and `[lints] workspace = true` present; tokio limited to workspace
+features already in use. PASS.
 
 ### English-Only Policy
-Code, comments, docs, matrix row and walkthrough are English. PASS.
+All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/lights/src/lifecycle.rs:705-714` — the panicked-saving WARN `light saving
-  restore not repeated` is emitted inside `run_restores`, before `recover_once_with` overrides a
-  no-hint entry to `Vanished` (`lifecycle.rs` ~1755). For a vanished saving entry whose thread
-  panicked, the log says "not repeated" although the entry ends `Vanished` and is not spent.
-  Unreachable today (no panic path) and harmless (log only); optional: skip the WARN when the
-  hint is `None`, or log it where the final result is known.
-- **[SUGGESTION]** `crates/lights/src/lifecycle.rs:726-761` — `restore_pass_for_test` and
-  `panicked_verdict` are `pub #[doc(hidden)]` items compiled into the production library rather
-  than behind a test feature. This follows the existing precedent (`pending_delays_ms`) and the
-  seam is never called by the service, so it adds no panic path; noted for API hygiene only.
-- **[SUGGESTION]** `crates/lights/tests/lifecycle_tests.rs:1551` — a `use` declaration placed
-  mid-file after the earlier tests; compiles fine, could be merged into the top import block.
+- **[MINOR]** `AI/VERIFICATION_MATRIX.md` (SPL1, SPL2, SPL3, SPL4, SPL7 rows): the edit replaced
+  "and the push extraction" with "the push extraction ... and the owner-credentials extraction"
+  without a separating comma ("walkthrough 380) the push extraction"). Add the comma.
+- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md` SPL7 row: the italic note lists the constants
+  moved by PR 9 and the push extraction but not the 16 moved here (only SPL22 mentions them);
+  add one sentence for consistency.
 
 ## 5. Final Verdict
+
+No CRITICAL or MAJOR finding.
 
 **VERDICT: APPROVED**

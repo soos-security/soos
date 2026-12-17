@@ -296,6 +296,10 @@ and on `zbus` and are not proposed now.
 Done after PR 9: ADR 2026-12-12 "Extraction of `soos-push-core` From `soos-remote`" (spec
 `AI/architect_spec_extract_push_core.md`, walkthrough 395) moves the Tokio-free part of `push.rs` and the notice
 vocabulary of `offline.rs` to `soos-push-core`; the runtime, the dispatcher and the `zbus` poller stay.
+Done after the push extraction, once `crates/remote/src` passed the threshold again (20,452 lines): ADR 2026-12-17
+"Extraction of `soos-companion-credentials` From `soos-remote`" (spec `AI/architect_spec_extract_companion_credentials.md`,
+walkthrough 430) moves `credentials.rs`, `passkey_watch.rs`, `enroll.rs` and `websession.rs` whole to
+`soos-companion-credentials` (19,028 lines left).
 
 Acceptance per PR (numbered; matrix rows in parentheses):
 
