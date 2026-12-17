@@ -58,6 +58,13 @@ export const T = Object.freeze({
   // 2026-12-16: the host reports `scanning` for the whole lock; afterwards the mood is computed
   // as if idle until the state leaves scanning and enters it again).
   scanLook: 5500,
+  // Cooldown between two scan looks (owner ruling of 2026-12-17: the host restarts its scan in
+  // cycles, so each restart is a new transition). The first cooldown runs from the start of a
+  // look; each look granted while cycling doubles it up to scanCooldownMax; a feed that stays out
+  // of scanning for scanCooldownReset starts over.
+  scanCooldown: 12000,
+  scanCooldownMax: 300000,
+  scanCooldownReset: 60000,
 });
 
 // Bounds of section 5.10.

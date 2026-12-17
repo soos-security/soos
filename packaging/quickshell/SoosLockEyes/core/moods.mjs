@@ -99,7 +99,8 @@ function applyFeed(sim, f) {
       sim.missUntil = sim.simT + T.miss;
     }
     if (next.state === "awaiting_intent") sim.intentStart = sim.simT;
-    if (next.state === "scanning") sim.scanStart = sim.simT;
+    if (next.state === "scanning") startScan(sim);
+    else if (cur.state === "scanning") sim.scanLeft = sim.simT;
   }
   if (next.remoteView && !cur.remoteView) sim.nextGlance = sim.simT + sim.rng.range(4000, 8000);
   sim.feed = next;
@@ -174,6 +175,31 @@ export function pushRipple(sim, ripple) {
   const list = sim.fx.ripples;
   list.push(ripple);
   if (list.length > MAX_RIPPLES) sim.fx.ripples = list.slice(list.length - MAX_RIPPLES);
+}
+
+/// A transition into scanning: a scan look only once its cooldown is over (T.scanCooldown,
+/// doubling while the host keeps cycling, reset after T.scanCooldownReset out of scanning).
+/// Whether a transition into scanning at band time `now` gets a scan look (shared with the
+/// giant's feed edge in stage.mjs, which must decide in the band's clock).
+export function scanLookDue(sim, now) {
+  if (now - sim.scanLeft >= T.scanCooldownReset) return true;
+  return !(now < sim.scanQuietUntil);
+}
+
+function startScan(sim) {
+  const now = sim.simT;
+  if (now - sim.scanLeft >= T.scanCooldownReset) {
+    sim.scanCooldown = T.scanCooldown;
+    sim.scanQuietUntil = -Infinity;
+  }
+  if (!(sim.scanCooldown > 0)) sim.scanCooldown = T.scanCooldown;
+  if (!scanLookDue(sim, now)) {
+    sim.scanStart = -Infinity;
+    return;
+  }
+  sim.scanStart = now;
+  sim.scanQuietUntil = now + sim.scanCooldown;
+  sim.scanCooldown = Math.min(sim.scanCooldown * 2, T.scanCooldownMax);
 }
 
 /// The mood of the current state by priority.

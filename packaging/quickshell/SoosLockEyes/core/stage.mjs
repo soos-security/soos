@@ -35,6 +35,8 @@ import { eyeShapes, classifyDot, kick } from "./eyes.mjs";
 import { setRandom } from "./mascot_eyes.mjs";
 import { clamp } from "./math.mjs";
 import { mockupMood, wallTime } from "./mascot.mjs";
+import { scanLookDue } from "./moods.mjs";
+import { MAX_STEP_MS } from "./constants.mjs";
 import { GiantSim, GIANT_REENTRY_MS, GIANT_FAST_MS, pullAmount, pullViewOf, wallPitch, eyeBox } from "./giant.mjs";
 import { createWall, planWall, planPaw } from "./wall.mjs";
 import { createSwipe, updateSwipe, pawDots } from "./swipe.mjs";
@@ -596,7 +598,12 @@ function giantInputs(stage, band, inp, now) {
   const remote = f !== null && f.remoteView === true;
   // Safeguard (f): a change of the feed into a state other than idle, or the remote view
   // turning on, shrinks the giant (a state that persists does not, see GIANT_SCAN_REACT_MS).
-  const feedEdge = (state !== stage.feedState && state !== "idle") || (remote && !stage.remoteView);
+  // A scan restart in cooldown (the band grants no new scan look, T.scanCooldown) is not an
+  // edge. Decided with the band's own rule in the band's clock (sim.simT; the stage clock drifts
+  // from it). The band ticks after the stage, up to MAX_STEP_MS later, so the check looks that
+  // far ahead: it never misses a look the band grants (at worst it shrinks 50 ms early).
+  const quietScan = state === "scanning" && sim !== null && Number.isFinite(sim.simT) && !scanLookDue(sim, sim.simT + MAX_STEP_MS);
+  const feedEdge = (state !== stage.feedState && state !== "idle" && !quietScan) || (remote && !stage.remoteView);
   if (state !== stage.feedState) {
     stage.feedState = state;
     stage.feedSince = now;
