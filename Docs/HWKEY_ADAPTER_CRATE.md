@@ -49,6 +49,9 @@ file, the CTAP2 transport over hidraw, enrolment and the removal monitor. ADR 20
 All are root only. The daemon's hidraw access (`DeviceAllow=char-hidraw rw`) is a drop-in written
 by the setup slice when the feature is enabled; without it the removal monitor never arms.
 
+To build a key yourself from a Raspberry Pi Pico 2 and the pico-fido firmware, and to use it
+with these commands, see [Build Your Own FIDO2 Security Key](DIY_SECURITY_KEY.md) (GitHub #818).
+
 ## Tests
 
 `crates/hwkey-adapter/tests/it` (one binary): `mock_flow_tests` (HWK8: every mode end to end,
