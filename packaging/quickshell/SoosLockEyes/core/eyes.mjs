@@ -26,7 +26,6 @@ export function createEyes(opts) {
     scanStart: 0,
     scanQuietUntil: -Infinity,
     scanCooldown: 0,
-    scanLooks: 0,
     scanLeft: -Infinity,
     wall: null,
     night: false,

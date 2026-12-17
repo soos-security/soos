@@ -66,3 +66,16 @@ test("scan cooldown: the first scan after a quiet minute always looks, and the c
   r.run("idle", Core.T.scanCooldown);
   assert.equal(r.run("scanning", 2000), 1, "after the first cooldown it looks again");
 });
+
+test("scan cooldown: a quiet minute clears even a long pending cooldown", () => {
+  const c = band(5);
+  const r = runner(c);
+  r.run("idle", 1000);
+  // Cycle long enough for the cooldown to reach its 5 minute cap.
+  for (let k = 0; k < 120; k += 1) {
+    r.run("scanning", 5000);
+    r.run("idle", 1000);
+  }
+  r.run("idle", Core.T.scanCooldownReset + 10_000);
+  assert.equal(r.run("scanning", 2000), 1, "the first scan after a quiet minute looks at once");
+});

@@ -179,15 +179,24 @@ export function pushRipple(sim, ripple) {
 
 /// A transition into scanning: a scan look only once its cooldown is over (T.scanCooldown,
 /// doubling while the host keeps cycling, reset after T.scanCooldownReset out of scanning).
+/// Whether a transition into scanning at band time `now` gets a scan look (shared with the
+/// giant's feed edge in stage.mjs, which must decide in the band's clock).
+export function scanLookDue(sim, now) {
+  if (now - sim.scanLeft >= T.scanCooldownReset) return true;
+  return !(now < sim.scanQuietUntil);
+}
+
 function startScan(sim) {
   const now = sim.simT;
-  if (!(sim.scanCooldown > 0) || now - sim.scanLeft >= T.scanCooldownReset) sim.scanCooldown = T.scanCooldown;
-  if (now < sim.scanQuietUntil) {
+  if (!(sim.scanCooldown > 0) || now - sim.scanLeft >= T.scanCooldownReset) {
+    sim.scanCooldown = T.scanCooldown;
+    sim.scanQuietUntil = -Infinity;
+  }
+  if (!scanLookDue(sim, now)) {
     sim.scanStart = -Infinity;
     return;
   }
   sim.scanStart = now;
-  sim.scanLooks = (sim.scanLooks + 1) % 1000000;
   sim.scanQuietUntil = now + sim.scanCooldown;
   sim.scanCooldown = Math.min(sim.scanCooldown * 2, T.scanCooldownMax);
 }
