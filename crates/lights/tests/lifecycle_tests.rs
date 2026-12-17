@@ -1543,3 +1543,138 @@ fn test_ita62_failed_first_send_is_not_an_attempt() {
     );
     assert_eq!(read_record(dir.path(), common::uid()), Ok(None));
 }
+
+// ---------------------------------------------------------------------------------------
+// GitHub #836 (auditor finding P-3 of Part 6, matrix ITA62b): a panicked restore thread
+// ---------------------------------------------------------------------------------------
+
+use soos_lights::lifecycle::{panicked_verdict, restore_pass_for_test};
+
+/// The planted record's entries (the input of the panicking restore pass).
+fn planted_entries(dir: &tempfile::TempDir) -> Vec<soos_lights::record::RecordDevice> {
+    read_record(dir.path(), common::uid())
+        .unwrap()
+        .unwrap()
+        .devices
+}
+
+/// ITA62b (#836): the pure classification of a panicked restore thread: a saving entry is
+/// spent (the conservative side), any other entry keeps the `Failed` retry.
+#[test]
+fn test_ita62b_panicked_verdict_classification() {
+    assert_eq!(panicked_verdict(true), RestoreVerdict::SavingUnverified);
+    assert_eq!(panicked_verdict(false), RestoreVerdict::Failed);
+}
+
+/// ITA62b (#836): a saving entry (the Legion's auto-saving `Static`) whose restore thread
+/// panics is spent by the pass; the idle replays of the same process then only read the
+/// device (`Held`) and never write it.
+#[test]
+fn test_ita62b_panicked_saving_restore_is_spent_and_never_rewritten() {
+    let original = fixtures::legion(4);
+    let server = FakeServer::with(
+        vec![alarmed(&original, fixtures::LEGION_DIRECT)],
+        Behaviour::default(),
+    );
+    let now = now_unix_ms();
+    let (dir, opts) = planted(&server, std::slice::from_ref(&original), now);
+    let log = RecLog::default();
+    let mut guard = SavingGuard::default();
+    let id = identity_hash(&original);
+    restore_pass_for_test(&planted_entries(&dir), 4, &mut guard, &log, |_, _| {
+        panic!("injected restore panic (test seam)")
+    });
+    assert!(guard.is_spent(&id), "a panicked saving restore is spent");
+    assert_eq!(log.count_containing(HELD), 1, "{:?}", log.all());
+    for (pass, at) in [(1, now), (2, now + 5000), (3, now + 10_000)] {
+        assert_eq!(
+            recover_once_with(&opts, at, &log, &mut guard),
+            RecoveryOutcome::Held,
+            "pass {pass}"
+        );
+    }
+    assert_eq!(writes0(&server), (0, 0), "no write after the panic");
+    let kept = read_record(dir.path(), common::uid()).unwrap().unwrap();
+    assert_eq!(kept.devices.len(), 1);
+    assert_eq!(kept.devices[0].id, id);
+    assert_private(&log);
+}
+
+/// ITA62b (#836): a non-saving entry (the G502 `Static`) whose restore thread panics keeps
+/// today's `Failed` retry: nothing is spent and the next idle replay writes and restores it.
+#[test]
+fn test_ita62b_panicked_non_saving_restore_keeps_retrying() {
+    let original = fixtures::g502();
+    let server = FakeServer::with(
+        vec![alarmed(&original, fixtures::G502_DIRECT)],
+        Behaviour::default(),
+    );
+    let now = now_unix_ms();
+    let (dir, opts) = planted(&server, std::slice::from_ref(&original), now);
+    let log = RecLog::default();
+    let mut guard = SavingGuard::default();
+    restore_pass_for_test(&planted_entries(&dir), 4, &mut guard, &log, |_, _| {
+        panic!("injected restore panic (test seam)")
+    });
+    assert!(guard.is_empty(), "a non-saving entry is never spent");
+    assert_eq!(log.count_containing(HELD), 0);
+    assert_eq!(
+        recover_once_with(&opts, now, &log, &mut guard),
+        RecoveryOutcome::Restored
+    );
+    assert!(writes0(&server).0 >= 1, "the retry writes");
+    assert_eq!(
+        visible_state(&server.devices()[0]),
+        visible_state(&original)
+    );
+    assert_eq!(read_record(dir.path(), common::uid()), Ok(None));
+}
+
+/// ITA62b (#836): an entry whose stored mode does not save, but whose device mode was read
+/// as saving before the panic (the restore marked it), is spent too.
+#[test]
+fn test_ita62b_panic_after_the_device_read_as_saving_is_spent() {
+    let original = fixtures::g502();
+    let dir = runtime_dir();
+    write_record(
+        dir.path(),
+        common::uid(),
+        &record_of(std::slice::from_ref(&original), now_unix_ms(), 4, 6742),
+    )
+    .unwrap();
+    let log = RecLog::default();
+    let mut guard = SavingGuard::default();
+    restore_pass_for_test(&planted_entries(&dir), 4, &mut guard, &log, |_, saving| {
+        saving.store(true, Ordering::SeqCst);
+        panic!("injected restore panic after the saving read (test seam)")
+    });
+    assert!(guard.is_spent(&identity_hash(&original)));
+}
+
+/// ITA62b (#836): the seam runs the production join path; a restore that returns normally
+/// keeps today's classification (a verified restore clears, a saving attempt spends).
+#[test]
+fn test_ita62b_seam_keeps_the_normal_verdicts() {
+    let original = fixtures::legion(4);
+    let dir = runtime_dir();
+    write_record(
+        dir.path(),
+        common::uid(),
+        &record_of(std::slice::from_ref(&original), now_unix_ms(), 4, 6742),
+    )
+    .unwrap();
+    let entries = planted_entries(&dir);
+    let id = identity_hash(&original);
+    let log = RecLog::default();
+    let mut guard = SavingGuard::default();
+    restore_pass_for_test(&entries, 4, &mut guard, &log, |_, _| {
+        RestoreVerdict::SavingUnverified
+    });
+    assert!(guard.is_spent(&id));
+    restore_pass_for_test(&entries, 4, &mut guard, &log, |_, _| {
+        RestoreVerdict::Restored
+    });
+    assert!(!guard.is_spent(&id));
+    restore_pass_for_test(&entries, 4, &mut guard, &log, |_, _| RestoreVerdict::Failed);
+    assert!(guard.is_empty());
+}

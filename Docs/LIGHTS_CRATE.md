@@ -298,6 +298,14 @@ be owned by the user with no group or other access):
   more saturates it (every saving restore of the idle replays is then held, WARN `light saving
   restore memory full` once per process). The base copy keeps a spent entry with no write
   whatever the device shows. Residual R-9.
+- **Panicked restore (GitHub #836).** `restore_device` has no panic path; as defence in depth, a
+  restore thread that panics is classified when it is joined (`panicked_verdict`). A saving entry
+  (its stored mode auto-saves, or the restore had read the device's mode as saving before the
+  panic, which is always before any write) counts as a spent attempt: WARN `light saving restore
+  not repeated <index>` (the index when known) and the idle replays of the process only read it.
+  Any other entry stays `Failed` with the 5 s retry. Activations still always write, and
+  `RESTORE_MAX_AGE_S` is unchanged. A doc-hidden test seam (`restore_pass_for_test`) runs the
+  production join and memory update with an injected restore; the service never calls it.
 - Reads use `O_NOFOLLOW | O_NONBLOCK`, check the owner and `mode & 0o077 == 0`, and stop at 2 MiB.
 - **Content (Part 3b).** Each entry is the device's after-alarm state computed before any write:
   the snapshot as read for a readable device (for a saving base, its **real base**, read before

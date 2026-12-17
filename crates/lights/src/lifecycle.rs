@@ -398,6 +398,20 @@ pub fn restore_verdict(saving: bool, first_send_ok: bool, verified: bool) -> Res
 // Restore
 // ---------------------------------------------------------------------------------------
 
+/// Classifies a restore thread that panicked (GitHub #836, auditor finding P-3 of Part 6): a
+/// `saving` entry is `SavingUnverified` (spent: a write may have been handed over before the
+/// panic, so the idle replays only read it afterwards); any other entry is `Failed` (today's
+/// retry).
+#[doc(hidden)]
+#[must_use]
+pub fn panicked_verdict(saving: bool) -> RestoreVerdict {
+    if saving {
+        RestoreVerdict::SavingUnverified
+    } else {
+        RestoreVerdict::Failed
+    }
+}
+
 /// The outcome of one device restore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Restore {
@@ -462,7 +476,9 @@ fn locate(
 /// `spent` is the caller's memory of the entry (Part 6 R6-1): a spent saving entry that does
 /// not show its snapshot is `Held` with no write. Every return after the encoding goes
 /// through [`restore_verdict`], so an attempt (the first `UPDATEMODE` send returned `Ok`) on
-/// a saving entry that does not verify is `SavingUnverified`.
+/// a saving entry that does not verify is `SavingUnverified`. `saving_seen` is set once the
+/// entry is known to be saving, before any write, so the joining thread can classify a panic
+/// after that point (GitHub #836).
 #[allow(
     clippy::too_many_arguments,
     reason = "the restore inputs are independent; a struct would only rename them"
@@ -476,6 +492,7 @@ fn restore_device(
     limit: Instant,
     log: &dyn Log,
     spent: bool,
+    saving_seen: &AtomicBool,
 ) -> Restore {
     let Some(snap) = all.get(pos) else {
         return Restore::Failed;
@@ -510,6 +527,9 @@ fn restore_device(
         return Restore::Failed;
     }
     let saving = current.modes.get(mode_index).is_some_and(auto_saves) || auto_saves(&mode);
+    if saving {
+        saving_seen.store(true, Ordering::SeqCst);
+    }
     if saving && spent {
         return Restore::Held;
     }
@@ -582,6 +602,14 @@ struct RestoreItem {
     driver: Option<Worker>,
 }
 
+/// Whether a record entry's stored mode auto-saves. A stored mode that does not parse reads
+/// `false`: `restore_device` refuses it before any write.
+fn entry_saves(entry: &RecordDevice, protocol: u32) -> bool {
+    from_hex(&entry.mode)
+        .and_then(|raw| parse_mode_record(&raw, protocol).ok())
+        .is_some_and(|mode| auto_saves(&mode))
+}
+
 /// Restores every record device in parallel scoped threads, all I/O clipped to `deadline`;
 /// a device whose driver has not ended by then is not touched (auditor constraints C19,
 /// C20). Every thread is bounded by the deadline (connect, reads and writes are clipped to
@@ -597,11 +625,60 @@ fn restore_all(
     log: &dyn Log,
     spent: &[bool],
 ) -> Vec<Restore> {
-    thread::scope(|scope| {
+    run_restores(
+        protocol,
+        all,
+        items,
+        deadline,
+        log,
+        spent,
+        |hint, pos, spent, saving_seen| {
+            restore_device(
+                endpoint,
+                protocol,
+                hint,
+                all,
+                pos,
+                deadline,
+                log,
+                spent,
+                saving_seen,
+            )
+        },
+    )
+}
+
+/// The thread and join half of [`restore_all`], with the per-device restore as a parameter
+/// (the production `restore_device`, or the test seam of GitHub #836). A thread that could
+/// not be spawned is `Failed` (nothing ran). A thread that panicked is classified by
+/// [`panicked_verdict`]: saving when the stored mode auto-saves or the restore had marked the
+/// entry saving before the panic; a spent saving entry logs WARN `light saving restore not
+/// repeated` (with the index hint when known).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the restore inputs are independent; a struct would only rename them"
+)]
+fn run_restores<F>(
+    protocol: u32,
+    all: &[RecordDevice],
+    items: Vec<RestoreItem>,
+    deadline: Instant,
+    log: &dyn Log,
+    spent: &[bool],
+    restore: F,
+) -> Vec<Restore>
+where
+    F: Fn(Option<u32>, usize, bool, &AtomicBool) -> Restore + Sync,
+{
+    let hints: Vec<Option<u32>> = items.iter().map(|item| item.hint).collect();
+    let seen: Vec<AtomicBool> = items.iter().map(|_| AtomicBool::new(false)).collect();
+    let restore = &restore;
+    let joined: Vec<Option<thread::Result<Restore>>> = thread::scope(|scope| {
         let handles: Vec<_> = items
             .into_iter()
+            .zip(&seen)
             .enumerate()
-            .map(|(pos, item)| {
+            .map(|(pos, (item, saving_seen))| {
                 let spawned = thread::Builder::new()
                     .name("lights-restore".to_owned())
                     .spawn_scoped(scope, move || {
@@ -611,18 +688,76 @@ fn restore_all(
                                 return Restore::Failed;
                             }
                         }
-                        restore_device(
-                            endpoint, protocol, item.hint, all, pos, deadline, log, spent,
-                        )
+                        restore(item.hint, pos, spent, saving_seen)
                     });
                 spawned.ok()
             })
             .collect();
-        handles
-            .into_iter()
-            .map(|h| h.map_or(Restore::Failed, |h| h.join().unwrap_or(Restore::Failed)))
-            .collect()
-    })
+        handles.into_iter().map(|h| h.map(|h| h.join())).collect()
+    });
+    joined
+        .into_iter()
+        .enumerate()
+        .map(|(pos, result)| match result {
+            None => Restore::Failed,
+            Some(Ok(restore)) => restore,
+            Some(Err(_)) => {
+                let saving = seen.get(pos).is_some_and(|s| s.load(Ordering::SeqCst))
+                    || all.get(pos).is_some_and(|e| entry_saves(e, protocol));
+                match panicked_verdict(saving) {
+                    RestoreVerdict::SavingUnverified => {
+                        match hints.get(pos).copied().flatten() {
+                            Some(index) => {
+                                log.warn(&with_index(WARN_SAVING_RESTORE_HELD, index));
+                            }
+                            None => log.warn(WARN_SAVING_RESTORE_HELD),
+                        }
+                        Restore::SavingUnverified
+                    }
+                    RestoreVerdict::Restored | RestoreVerdict::Failed => Restore::Failed,
+                }
+            }
+        })
+        .collect()
+}
+
+/// Test seam of GitHub #836 (never called by the service): one restore pass over `all` through
+/// the production thread, join and panic classification of [`restore_all`] and the production
+/// memory update, with `restore(pos, saving_seen)` in place of the device restore. A test
+/// injects a panic here; production code has no panic path.
+#[doc(hidden)]
+pub fn restore_pass_for_test<F>(
+    all: &[RecordDevice],
+    protocol: u32,
+    guard: &mut SavingGuard,
+    log: &dyn Log,
+    restore: F,
+) where
+    F: Fn(usize, &AtomicBool) -> RestoreVerdict + Sync,
+{
+    let items = all
+        .iter()
+        .map(|_| RestoreItem {
+            hint: None,
+            driver: None,
+        })
+        .collect();
+    let spent: Vec<bool> = all.iter().map(|d| guard.is_spent(&d.id)).collect();
+    let deadline = later(Instant::now(), RESTORE_DEADLINE_MS);
+    let results = run_restores(
+        protocol,
+        all,
+        items,
+        deadline,
+        log,
+        &spent,
+        |_, pos, _, saving_seen| match restore(pos, saving_seen) {
+            RestoreVerdict::Restored => Restore::Restored,
+            RestoreVerdict::Failed => Restore::Failed,
+            RestoreVerdict::SavingUnverified => Restore::SavingUnverified,
+        },
+    );
+    feed_guard(guard, all, &results, log);
 }
 
 /// Updates the memory after a restore pass, outside the restore threads (Part 6, auditor
@@ -1010,6 +1145,7 @@ pub(crate) fn recover_base_copy(
             deadline,
             log,
             false,
+            &AtomicBool::new(false),
         ) {
             Restore::Restored => {
                 guard.clear(&entry.id);

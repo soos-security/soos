@@ -1,97 +1,106 @@
 # Candid Review Report
 
 - **Date**: 2026-12-17
-- **Target Branch**: `chore/pico-fido-key-guide`
+- **Target Branch**: `fix/lights-panicked-saving-restore`
 - **Base (merge-base)**: `c5b4550d`
-- **Reviewed-Diff-Fingerprint**: `04d00244a5210eefaafda0140d169ca419c91b283bc8bcd4a4324a41ffe8a256`
-- **Audited Files**: `AI/walkthroughs/428_diy_security_key_guide.md`, `Docs/DIY_SECURITY_KEY.md`,
-  `Docs/HWKEY_ADAPTER_CRATE.md`, `Docs/README.md`, `README.md`
+- **Reviewed-Diff-Fingerprint**: `5372bc797f605e18a15c24b9760ba8ad88702c424761276cb06fbfb4ba53248f`
+- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/429_lights_panicked_saving_restore.md`, `Docs/LIGHTS_CRATE.md`, `crates/lights/src/lifecycle.rs`, `crates/lights/tests/lifecycle_tests.rs`
 
 ## 1. Executive Summary
 
-Documentation-only change for GitHub #818: a guide to build a FIDO2 key from a Raspberry Pi Pico 2
-with pico-fido v8.0 and use it with soos, plus index links. Every soos command, flag, default,
-config key, PAM argument and user-visible message in the guide was checked against the code and
-the reference docs and matches. Security advice is consistent with the ADRs and is candid about
-the limits (no secure element, irreversible fuses, RP2350 challenge results). No code, test,
-configuration or automation file changes. One MINOR documentation gap was found in the first
-pass and is fixed in this diff; no open finding.
+GitHub #836 (auditor finding P-3 of Part 6): a restore thread that panicked was joined as
+`Restore::Failed`, so a saving entry was never spent and the 5 s idle retry could write the
+device flash again. The diff splits `restore_all` into a thin production wrapper and
+`run_restores` (thread spawn, join and panic classification, with the per-device restore as a
+closure), adds the pure `panicked_verdict`, the `entry_saves` helper, a per-thread
+`saving_seen: AtomicBool` that `restore_device` sets before any write, and a doc-hidden test seam
+`restore_pass_for_test`. A panicked saving entry now yields `SavingUnverified` (fixed WARN, then
+`feed_guard` spends it outside the threads); any other panicked entry stays `Failed`. Five new
+`test_ita62b_*` tests; no existing test touched. No CRITICAL or MAJOR finding.
 
 ## 2. Test Changes
 
-Mechanical listing of the frozen patch: no test files, no removed or changed assertions, no new
-escape hatches, no inline test modules. Nothing to justify. The new Docs page is indexed in
-`Docs/README.md` (required by `test_docs_index_lists_every_docs_page`).
+Mechanical listing from the frozen patch:
+- Test files touched: `crates/lights/tests/lifecycle_tests.rs` only, appended hunk (`@@ -1543,3 +1543,138 @@`), 135 added lines, 0 removed.
+- Removed or changed assertions / `#[test]`: none (the patch has 11 removed lines, all in `crates/lights/src/lifecycle.rs`).
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
+- Inline `mod tests` changes: none.
+
+No existing test changed (acceptance line 3 holds). The new tests are additive.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-Checked each claim against the source:
-- `soos-admin key enroll --user --label [--device hidrawN]`, `list`, `revoke <key-id>`, `purge`:
-  `crates/admin-cli/src/args.rs` `KeyAction` - PASS. "Needs a terminal", PIN without echo, then
-  touch: `args.rs` doc and `hwkey.rs` `require_terminal` - PASS. Label `pico2` matches
-  `[A-Za-z0-9._-]{1,32}` - PASS. Output "key id, user, label" (`main.rs:526`) - PASS.
-- "the key has no PIN set: set one first" (`enroll.rs:80`), credProtect / CTAP 2.1
-  (`enroll.rs:83`), PIN 4 to 63 (`hwkey.rs:61`, `pin_protocol.rs:34`) - PASS.
-- 8 active keys per user (`crates/hwkey/src/record.rs` `MAX_KEYS_PER_USER = 8`), 3 minimum
-  retries (`mode.rs` `KEY_MIN_PIN_RETRIES = 3`) - PASS.
-- `[hwkey] mode` values and semantics, `lock_on_removal` default false, `connection_timeout_ms`
-  5000 (range 100..=10000), "Security Key Unlock" status line: `Docs/DAEMON.md` and
-  `admin-cli/src/main.rs:80` - PASS.
-- PIN protocol 2 required, unlock does not arm removal lock, `DevicePolicy=closed` until the
-  setup slice: ADR 2026-12-12 "Physical Security Key PIN Blind Relay and Unlock Modes" items (1)
-  and (8), `packaging/soos-daemon.service:80` - PASS.
-- `key_pin` PAM line, `timeout_ms=5000`, prompts `Security key PIN: `, `[soos] Touch the security
-  key now.`, `[soos] Security key verified. Unlocking...`, `[soos] Security key not accepted.`:
-  `Docs/PAM_MODULE.md` lines 135-155, 203-204 - PASS.
-- Upstream spot-check (`gh api`): v8.0 published 2026-08-23, `pico_fido_pico2-8.0.uf2` size
-  893440 and SHA-256 `97116184...c168` match; `MAX_PIN_RETRIES 8` in `src/fido/fido.h` at v8.0 -
-  PASS.
-- Scenario tried: a reader adds `key_pin` to `sudo` as advised in §6.4. With the default
-  `[auth] elevation = "deny"`, the daemon refuses every privilege-granting service before the key
-  path ("after every gate ... elevation", `Docs/DAEMON.md` `[hwkey] mode`), so the key never
-  works on `sudo`/`su` until `elevation = "allow"`. The guide does not say so: MINOR (fails closed
-  to the password, no security impact). Re-review: fixed at `Docs/DIY_SECURITY_KEY.md:276-278`,
-  which now states that `sudo`, `su` and polkit need `[auth] elevation = "allow"`, that the
-  default `"deny"` refuses before the key, and points to `Docs/DAEMON.md` `[auth]` for the
-  trade-off. Accurate, does not push the reader to weaken the default. RESOLVED.
+- Index alignment: `run_restores` uses `pos` for `items`, `seen`, `hints`, `spent` and `all`. All
+  three callers build `items` one per record device in order (`recover_once_with` loops
+  `0..record.devices.len()`; `deactivate_with` uses the activation items as before; the seam maps
+  `all`). The old code already relied on `all.get(pos)` in `restore_device`. PASS.
+- `saving` definition: `restore_device` computes `current mode auto-saves || stored mode
+  auto-saves`; the join-side classification is `saving_seen || entry_saves(stored mode)`. The flag
+  is stored right after the same expression, before `saving && spent` and before the first
+  `encode_update_mode`/`send`, so a panic after any write is always classified saving. A
+  stored-non-saving entry whose panic happens before the device read wrote nothing, so `Failed`
+  (retry) is correct. PASS.
+- Spawn failure stays `Failed` (nothing ran). PASS.
+- `recover_once_with` overrides `Vanished` after `run_restores`; `feed_guard` runs after the
+  override, as before. PASS (see MINOR 1 for the log ordering).
+- Activations: `deactivate_with` still passes `spent = &[]`, so the activation's own restore
+  always writes; a panic there now spends the id, which only makes the later idle replays
+  read-only, consistent with acceptance line 1. `RESTORE_MAX_AGE_S` untouched. PASS.
+- `recover_base_copy` calls `restore_device` on the service thread with a local flag; a panic
+  there unwinds to `run`'s `catch_unwind`, which ends the process with exit 1, so there is no
+  same-process retry. Behaviour unchanged. PASS.
+- Guard update stays outside the threads (Part 6 constraint 5): `feed_guard` is called by the
+  callers after the join. No double WARN: `SavingGuard::spend` logs only `memory full`. PASS.
 
 ### PAM Concurrency & Deadlines
-No PAM code change. The recommended `timeout_ms=5000` is inside the clamped 10-5000 range and
-matches `Docs/PAM_MODULE.md`. PASS.
+Not applicable (no change in `crates/pam`). The restore threads keep the same deadline-clipped
+I/O; `run_restores` adds no blocking call. The seam computes its own `RESTORE_DEADLINE_MS`
+deadline. PASS.
 
 ### Panic Safety & Fail-Closed
-No code. The guide states every refusal falls back to the password and that lock on removal
-never unlocks, consistent with the ADR. PASS.
+- No new `unwrap`/`expect`/`panic!`/indexing in production: `get(pos)`, `copied().flatten()`,
+  `is_some_and`. The `panic!` calls are inside test closures only. PASS.
+- `match panicked_verdict(saving)` maps `Restored` to `Failed` (unreachable arm, fail-safe). PASS.
+- Fail direction: the unknown (panic) maps to the conservative "spent, read-only" side for a
+  saving entry, never to `Restored` or a record deletion. PASS.
 
 ### Test Integrity & Anti-Weakening
-No test touched. PASS.
+- `test_ita62b_panicked_saving_restore_is_spent_and_never_rewritten` would fail against the old
+  `unwrap_or(Restore::Failed)` (guard not spent, second pass writes). It also checks zero
+  `UPDATEMODE`/`UPDATELEDS`, the record kept and privacy of the log.
+- `test_ita62b_panic_after_the_device_read_as_saving_is_spent` uses a non-saving stored mode
+  (G502), so it fails against an implementation that ignores `saving_seen`.
+- `test_ita62b_panicked_non_saving_restore_keeps_retrying` fails against an implementation that
+  spends every panic.
+- The seam runs the production `run_restores` and `feed_guard`; it does not reimplement them, so
+  the tests exercise the real join path. PASS.
 
 ### Memory, Bounds & Secrets
-Security advice checked: `key_pin` explicitly forbidden on `swaylock` / `swaylock-plugin` with
-the correct reason (password sent as PIN, retries spent); PIN reuse warned against; secure boot
-and secure lock flagged irreversible with upstream's conservative rule and the consequence that
-secure boot locks the board to upstream-signed firmware; honest limits cite the RP2350 challenge
-results and upstream threat model and recommend a certified key when an equipped attacker is in
-scope; the RP2040 is excluded. No secret, credential or firmware binary in the repository. PASS.
+One `AtomicBool` and one `Option<u32>` per record entry (bounded by the record, itself bounded
+at 2 MiB / `MAX_CONTROLLERS`). The panic payload is dropped, never logged. WARN text is the
+existing fixed constant plus a device index. No file I/O change. PASS.
 
 ### Supply Chain & Automation
-No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook changes. The firmware is fetched by the
-reader from upstream with a pinned SHA-256 check and a stop on mismatch. PASS.
+No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. PASS.
 
 ### English-Only Policy
-All text English; no emojis (only typographic em dash, ellipsis and section signs, as used
-elsewhere in `Docs/`). Internal anchors (`#8-honest-limits`, `#61-...`, `#43-...`, `#63-...`,
-`#66-...`, `#7-other-uses-websites-and-ssh`, `#10-...`, `#2-hardware`, `#4-hardening`,
-`#41-the-presence-button`) all match headings; linked Docs pages exist. PASS.
+Code, comments, docs, matrix row and walkthrough are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR, RESOLVED in this diff]** `Docs/DIY_SECURITY_KEY.md:342` (§6.4) — recommends `key_pin` on `sudo` and `su`,
-  but with the default `[auth] elevation = "deny"` the daemon refuses those services before the
-  key path, so the key never unlocks them. Add one sentence: for `sudo`, `su` and polkit the
-  key also needs `[auth] elevation = "allow"` in `/etc/soos/daemon.toml` (`Docs/DAEMON.md`
-  `[auth]`), with its documented trade-off. Not blocking: the behaviour fails closed.
+- **[MINOR]** `crates/lights/src/lifecycle.rs:705-714` — the panicked-saving WARN `light saving
+  restore not repeated` is emitted inside `run_restores`, before `recover_once_with` overrides a
+  no-hint entry to `Vanished` (`lifecycle.rs` ~1755). For a vanished saving entry whose thread
+  panicked, the log says "not repeated" although the entry ends `Vanished` and is not spent.
+  Unreachable today (no panic path) and harmless (log only); optional: skip the WARN when the
+  hint is `None`, or log it where the final result is known.
+- **[SUGGESTION]** `crates/lights/src/lifecycle.rs:726-761` — `restore_pass_for_test` and
+  `panicked_verdict` are `pub #[doc(hidden)]` items compiled into the production library rather
+  than behind a test feature. This follows the existing precedent (`pending_delays_ms`) and the
+  seam is never called by the service, so it adds no panic path; noted for API hygiene only.
+- **[SUGGESTION]** `crates/lights/tests/lifecycle_tests.rs:1551` — a `use` declaration placed
+  mid-file after the earlier tests; compiles fine, could be merged into the top import block.
 
 ## 5. Final Verdict
 
