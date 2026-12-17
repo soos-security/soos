@@ -596,7 +596,10 @@ function giantInputs(stage, band, inp, now) {
   const remote = f !== null && f.remoteView === true;
   // Safeguard (f): a change of the feed into a state other than idle, or the remote view
   // turning on, shrinks the giant (a state that persists does not, see GIANT_SCAN_REACT_MS).
-  const feedEdge = (state !== stage.feedState && state !== "idle") || (remote && !stage.remoteView);
+  // A scan restart in cooldown (the band grants no new scan look before sim.scanQuietUntil,
+  // T.scanCooldown) is not an edge; the band ticks after the stage with the same rule.
+  const quietScan = state === "scanning" && sim !== null && Number.isFinite(sim.scanQuietUntil) && now < sim.scanQuietUntil;
+  const feedEdge = (state !== stage.feedState && state !== "idle" && !quietScan) || (remote && !stage.remoteView);
   if (state !== stage.feedState) {
     stage.feedState = state;
     stage.feedSince = now;

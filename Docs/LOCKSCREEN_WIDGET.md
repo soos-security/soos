@@ -998,6 +998,12 @@ mkdir -p ~/.config/soos && printf 'enabled = true\n' > ~/.config/soos/lock-eyes.
   The scan look (the band's sweep, ripples and sparkles, the companion's look up, the giant's
   scan look) lasts 5.5 s after each switch into `scanning` (`T.scanLook`); then the eyes behave
   as when idle (and fall asleep) until the state leaves `scanning` and enters it again.
+  A host that restarts its scan in cycles would replay the look in a loop, so a new look waits
+  for a cooldown (owner ruling of 2026-12-17): 12 s from the start of the previous look
+  (`T.scanCooldown`), doubled at each look while the scan keeps cycling, up to 5 minutes
+  (`T.scanCooldownMax`), and back to 12 s once the feed stays out of `scanning` for 60 s
+  (`T.scanCooldownReset`). A scan restart inside the cooldown is not a new feed state for the
+  giant either, so it does not shrink the wall.
 - **Sound**: none, ever. The module has no sound element and runs no audio program.
 
 ### 14.5 Cost and fail-safe

@@ -197,3 +197,16 @@ back under the module. Tests: `tests/lock-eyes/hover_passthrough.test.mjs` (stat
 Review MINORs in the same PR: `GIANT_SCAN_REACT_MS` is `T.scanLook`; the giant watchdog calls of
 `step()` run inside its try; `unlocking()` steps at once outside the notch like `keystroke()`
 (`tests/lock-eyes/review_minors_giant.test.mjs`).
+
+## 12. Scan look cooldown (owner report, 2026-12-17)
+
+After rebuilding #849 the owner saw the scan look replay in a loop: the host restarts its face
+scan in cycles, and each restart was a new transition into `scanning`. `moods.mjs` now grants a
+scan look only once its cooldown is over: `T.scanCooldown` (12 s) from the start of the previous
+look, doubled at each look granted while cycling, up to `T.scanCooldownMax` (5 min), and reset
+after `T.scanCooldownReset` (60 s) out of `scanning`. The 12 s first cooldown keeps the existing
+`scan_window` contract (a new transition 14.5 s after a look looks again). The giant's feed edge
+(safeguard (f)) ignores a scan restart inside the cooldown, decided in the same step from the
+band's `scanQuietUntil`, so LEY48 still shrinks the wall in the same step on a real new scan.
+New test: `tests/lock-eyes/scan_cooldown.test.mjs` (a scan restarting every 6 s for 10 minutes
+looks at most 9 times; the first scan after a quiet minute looks at once).

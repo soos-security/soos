@@ -99,7 +99,8 @@ function applyFeed(sim, f) {
       sim.missUntil = sim.simT + T.miss;
     }
     if (next.state === "awaiting_intent") sim.intentStart = sim.simT;
-    if (next.state === "scanning") sim.scanStart = sim.simT;
+    if (next.state === "scanning") startScan(sim);
+    else if (cur.state === "scanning") sim.scanLeft = sim.simT;
   }
   if (next.remoteView && !cur.remoteView) sim.nextGlance = sim.simT + sim.rng.range(4000, 8000);
   sim.feed = next;
@@ -174,6 +175,21 @@ export function pushRipple(sim, ripple) {
   const list = sim.fx.ripples;
   list.push(ripple);
   if (list.length > MAX_RIPPLES) sim.fx.ripples = list.slice(list.length - MAX_RIPPLES);
+}
+
+/// A transition into scanning: a scan look only once its cooldown is over (T.scanCooldown,
+/// doubling while the host keeps cycling, reset after T.scanCooldownReset out of scanning).
+function startScan(sim) {
+  const now = sim.simT;
+  if (!(sim.scanCooldown > 0) || now - sim.scanLeft >= T.scanCooldownReset) sim.scanCooldown = T.scanCooldown;
+  if (now < sim.scanQuietUntil) {
+    sim.scanStart = -Infinity;
+    return;
+  }
+  sim.scanStart = now;
+  sim.scanLooks = (sim.scanLooks + 1) % 1000000;
+  sim.scanQuietUntil = now + sim.scanCooldown;
+  sim.scanCooldown = Math.min(sim.scanCooldown * 2, T.scanCooldownMax);
 }
 
 /// The mood of the current state by priority.
