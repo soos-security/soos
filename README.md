@@ -475,6 +475,7 @@ Detailed guides and specifications are maintained in the [`Docs/`](Docs/) direct
 | [**CI/CD & Security Auditing**](Docs/CI_CD_AND_SECURITY.md) | Quality gates, `cargo-deny` dependency audits, and Docker PAM sandbox testing. |
 | [**Development Workflow & Branching**](Docs/DEVELOPMENT_WORKFLOW.md) | Topic branch rules, multi-agent TDD cycle, PR loop, and automated review. |
 | [**Conventional Commits Specification**](Docs/COMMIT_CONVENTION.md) | Standardized commit message format and git hook enforcement rules. |
+| [**Build Your Own FIDO2 Security Key**](Docs/DIY_SECURITY_KEY.md) | A Raspberry Pi Pico 2 with the open-source pico-fido firmware as the physical key of soos: flashing, hardening, enrolment, and its honest limits. |
 
 Architecture and security reference:
 
