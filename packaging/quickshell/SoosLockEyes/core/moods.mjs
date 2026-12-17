@@ -188,10 +188,11 @@ export function scanLookDue(sim, now) {
 
 function startScan(sim) {
   const now = sim.simT;
-  if (!(sim.scanCooldown > 0) || now - sim.scanLeft >= T.scanCooldownReset) {
+  if (now - sim.scanLeft >= T.scanCooldownReset) {
     sim.scanCooldown = T.scanCooldown;
     sim.scanQuietUntil = -Infinity;
   }
+  if (!(sim.scanCooldown > 0)) sim.scanCooldown = T.scanCooldown;
   if (!scanLookDue(sim, now)) {
     sim.scanStart = -Infinity;
     return;
