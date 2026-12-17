@@ -698,6 +698,9 @@ mod tests {
             "presence-core",
             // GitHub #671: the tokio-free Web Push domain of soos-remote.
             "push-core",
+            // GitHub #671: the owner credentials of soos-remote (passkey store, passkey-set
+            // watch, enrolment code file, web sessions).
+            "companion-credentials",
             // GitHub #743 part 3: the intruder alarm lights through OpenRGB.
             "lights",
             // GitHub #679: locate the PC on request (redacted fix, gate, GeoClue2 adapter).

@@ -1,0 +1,33 @@
+[package]
+name = "soos-companion-credentials"
+description = "Owner credentials of the soos remote companion: the passkey store file, the passkey-set baseline watch, the one-time enrolment code file and the web sessions (GitHub #671)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The SEC1 public-key check of a stored passkey (pure-Rust RustCrypto, ADR 2026-10-06).
+p256 = { workspace = true }
+# Credential id, enrolment code and session token digests.
+sha2 = { workspace = true }
+# Constant-time comparison of session token hashes.
+subtle = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+# `time` only: the monotonic `Instant` of the web-session lifetimes (paused-time tests stay
+# valid); never `process`.
+tokio = { workspace = true }
+# `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC` of the suspend-aware web-session clock.
+nix = { workspace = true, features = ["time"] }
+# The owner-checked state files and their exclusive lock.
+soos-companion-state = { workspace = true }
+# The CSPRNG seam, base64url and the WebAuthn credential-id and user-handle bounds.
+soos-web-crypto = { workspace = true }
+
+[lints]
+workspace = true

@@ -23,8 +23,9 @@
 > framing constants in `crates/companion-http/src/lib.rs`, the battery reader constants in
 > `crates/power-supply/src/lib.rs`, the journal parsing and alert history bounds in
 > `crates/password-alerts/src/lib.rs` (with the lock-screen bounds), and the push store and
-> scheduler bounds and the offline history bounds in `crates/push-core/src/lib.rs`, all
-> re-exported, GitHub #671),
+> scheduler bounds and the offline history bounds in `crates/push-core/src/lib.rs`, and the
+> passkey store, web-session, enrolment-code and passkey baseline bounds in
+> `crates/companion-credentials/src/lib.rs`, all re-exported, GitHub #671),
 > `crates/web-crypto/src` (WebAuthn verification, Web Push encryption, CSPRNG seam), `crates/preview-jpeg/src`
 > (the JPEG path of the live camera view, its constants and `CameraWidth`, re-exported),
 > `crates/companion-http/src/http.rs` (HTTP/1.1 parsing and response encoding),
@@ -40,7 +41,9 @@
 > reading classifier, the tracker, the network store and the view types of section 2j,
 > re-exported at their former paths; the sender socket client, the push runtime and the
 > dispatcher stay in `crates/remote/src/push.rs`, the bus reads and the offline runtime in
-> `crates/remote/src/offline.rs`), `crates/remote/src/config.rs`
+> `crates/remote/src/offline.rs`), `crates/companion-credentials/src` (the passkey store file,
+> the passkey-set baseline watch, the enrolment code file and the web sessions, re-exported at
+> their former paths), `crates/remote/src/config.rs`
 > (configuration keys), `crates/remote/src/server.rs` (request handling). If this document and
 > the code disagree, report the drift: the invariant `remote_companion_contract` pins the parts
 > of this page the acceptance criteria rely on (matrix rows RMC1–RMC44, walkthroughs 185, 186
@@ -418,7 +421,7 @@ allow_unlock = true               # optional, section 2a
    this session clock to their paused clock with the test-only hook
    `ServerState::with_session_clock`, never used by the service, GitHub #769). When the 4 sessions are taken, a new sign-in with a passkey takes over the least
    recently used session of that same passkey that has been idle for at least a minute
-   (`WEB_SESSION_EVICT_IDLE_MS` = 60 000 ms in `crates/remote/src/lib.rs`): a session whose
+   (`WEB_SESSION_EVICT_IDLE_MS` = 60 000 ms in `crates/companion-credentials/src/lib.rs`): a session whose
    cookie was lost (the Android app keeps it in memory only, and a killed app process cannot sign
    out) no longer locks the owner out for 15 minutes. A session of another passkey, or one used
    within the last minute, is never taken over; the refusal is then `429 too_many_sessions`

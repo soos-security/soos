@@ -19,11 +19,11 @@ use subtle::ConstantTimeEq;
 use tokio::time::Instant;
 use zeroize::Zeroizing;
 
-use crate::webauthn::{b64url_decode, b64url_encode};
 use crate::{
     MAX_WEB_SESSIONS, SESSION_COOKIE_ATTRIBUTES, SESSION_COOKIE_NAME, SESSION_TOKEN_BYTES,
     WEB_SESSION_ABSOLUTE_MS, WEB_SESSION_EVICT_IDLE_MS, WEB_SESSION_IDLE_MS,
 };
+use soos_web_crypto::webauthn::{b64url_decode, b64url_encode};
 
 /// `now` moved forward by the time the machine spent suspended, `boot_ms - mono_ms`
 /// (`CLOCK_BOOTTIME` minus `CLOCK_MONOTONIC`, GitHub #610). Adds nothing when `boot_ms` is not

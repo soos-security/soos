@@ -4012,6 +4012,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-companion-credentials"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "soos-companion-state",
+ "soos-web-crypto",
+ "subtle",
+ "thiserror 2.0.20",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "soos-companion-http"
 version = "0.1.0"
 dependencies = [
@@ -4450,13 +4467,12 @@ dependencies = [
  "base64ct",
  "clap",
  "nix",
- "p256",
  "png",
  "proptest",
  "qrcodegen",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "soos-companion-credentials",
  "soos-companion-http",
  "soos-companion-state",
  "soos-intruder",

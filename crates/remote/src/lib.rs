@@ -53,8 +53,9 @@ pub use soos_preview_jpeg::camera_jpeg;
 pub mod camera_slot;
 pub mod challenge;
 pub mod config;
-pub mod credentials;
-pub mod enroll;
+// The owner credentials (passkey store, passkey-set watch, enrolment code file, web sessions)
+// moved to `soos-companion-credentials` (GitHub #671); the paths stay.
+pub use soos_companion_credentials::{credentials, enroll, passkey_watch, websession};
 // The HTTP framing moved to `soos-companion-http` (GitHub #671); the path stays.
 pub use soos_companion_http::http;
 pub mod identity;
@@ -64,7 +65,6 @@ pub mod logging;
 pub mod logind;
 pub mod lost_mode;
 pub mod offline;
-pub mod passkey_watch;
 pub mod phone;
 pub mod process_guard;
 pub mod push;
@@ -78,7 +78,6 @@ pub mod socket;
 pub mod status;
 // The web cryptography moved to `soos-web-crypto` (GitHub #671); the paths stay.
 pub use soos_web_crypto::{webauthn, webpush};
-pub mod websession;
 
 /// Oldest Tailscale release whose header handling was verified (it deletes client copies of
 /// `Tailscale-User-Login` and `Tailscale-Funnel-Request` before setting them): the owner host
@@ -232,38 +231,28 @@ pub const CHALLENGE_TTL_MS: u64 = 120_000;
 pub const WEBAUTHN_TIMEOUT_MS: u64 = 120_000;
 /// Pending challenges per authenticated pool (the Funnel unlock pool: per web session).
 pub const MAX_PENDING_CHALLENGES: usize = 4;
+// Passkey store, web-session and enrolment-code bounds: defined once in
+// `soos-companion-credentials` (GitHub #671), re-exported here.
+pub use soos_companion_credentials::{
+    ENROLL_CODE_ALPHABET, ENROLL_CODE_FILE_NAME, ENROLL_CODE_LEN, ENROLL_CODE_TTL_S,
+    MAX_CREDENTIAL_STORE_BYTES, MAX_ENROLL_CODE_FILE_BYTES, MAX_PASSKEYS,
+    MAX_PASSKEY_BASELINE_BYTES, MAX_WEB_SESSIONS, SESSION_COOKIE_ATTRIBUTES, SESSION_COOKIE_NAME,
+    SESSION_TOKEN_BYTES, STORE_LOCK_TIMEOUT_MS, WEB_SESSION_ABSOLUTE_MS, WEB_SESSION_EVICT_IDLE_MS,
+    WEB_SESSION_IDLE_MS,
+};
 /// Pending challenges of one tailnet unlock or camera-view pool, all callers together: each
 /// allowed login holds at most `MAX_PENDING_CHALLENGES` of them (review PTSN-03, GitHub #584).
 pub const MAX_PENDING_TAILNET_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_ALLOWED_LOGINS;
-/// Stored passkeys.
-pub const MAX_PASSKEYS: usize = 4;
-/// Credential store file bound.
-pub const MAX_CREDENTIAL_STORE_BYTES: usize = 16_384;
 /// Default credential store file name (sibling of `remote.toml`).
 pub const CREDENTIALS_FILE_NAME: &str = "remote-passkeys.json";
 /// Explicit `credentials_path` bound.
 pub const MAX_CREDENTIALS_PATH_LEN: usize = 4096;
-/// Live web sessions.
-pub const MAX_WEB_SESSIONS: usize = 4;
-/// Web session idle lifetime.
-pub const WEB_SESSION_IDLE_MS: u64 = 900_000;
-/// Idle time after which a login with the same passkey may take over a session on a full
-/// table (least recently used first; review XDOS-02).
-pub const WEB_SESSION_EVICT_IDLE_MS: u64 = 60_000;
 /// Pending Funnel unlock challenges in total (each web session holds at most
 /// `MAX_PENDING_CHALLENGES` of them; review RWAN-01).
 pub const MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
 /// Pending Funnel camera-view challenges in total (each web session holds at most
 /// `MAX_PENDING_CHALLENGES` of them; review RWAN-01, GitHub #614).
 pub const MAX_PENDING_FUNNEL_CAMERA_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
-/// Web session absolute lifetime (also the cookie `Max-Age`).
-pub const WEB_SESSION_ABSOLUTE_MS: u64 = 28_800_000;
-/// Session token length.
-pub const SESSION_TOKEN_BYTES: usize = 32;
-/// Session cookie name.
-pub const SESSION_COOKIE_NAME: &str = "__Host-soos_session";
-/// Session cookie attributes (never a `Domain`).
-pub const SESSION_COOKIE_ATTRIBUTES: &str = "Path=/; Secure; HttpOnly; SameSite=Strict";
 /// Failed verifications per limiter key per window.
 pub const MAX_AUTH_FAILURES: u32 = 5;
 /// Failure window.
@@ -272,23 +261,11 @@ pub const AUTH_FAILURE_WINDOW_MS: u64 = 300_000;
 pub const MAX_OPTIONS_PER_WINDOW: u32 = 10;
 /// Options window.
 pub const OPTIONS_WINDOW_MS: u64 = 60_000;
-/// Enrollment code symbols.
-pub const ENROLL_CODE_LEN: usize = 10;
-/// Enrollment code alphabet (Crockford base32).
-pub const ENROLL_CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-/// Enrollment code lifetime (s).
-pub const ENROLL_CODE_TTL_S: u64 = 300;
 /// Wrong codes against one code file.
 pub const MAX_ENROLL_CODE_ATTEMPTS: u32 = 3;
-/// Enrollment code file name (socket directory).
-pub const ENROLL_CODE_FILE_NAME: &str = "enroll-code";
-/// Enrollment code file bound.
-pub const MAX_ENROLL_CODE_FILE_BYTES: usize = 256;
 /// Request file of `soos-remote sessions revoke-all` (socket directory, GitHub #749): the
 /// service ends every web session when it finds and removes it.
 pub const SESSIONS_REVOKE_FILE_NAME: &str = "sessions-revoke";
-/// Bounded store lock acquisition.
-pub const STORE_LOCK_TIMEOUT_MS: u64 = 500;
 /// `rp.name`, `user.name` and `user.displayName`.
 pub const RP_NAME: &str = "soos";
 /// `X-Soos-Action` of `POST /api/auth/unlock/options`.
@@ -362,7 +339,6 @@ const _: () = assert!(MAX_ANONYMOUS_BODY_READS_PER_HINT <= MAX_ANONYMOUS_BODY_RE
 const _: () = assert!(MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT < MAX_ANONYMOUS_FUNNEL_CONNECTIONS);
 const _: () =
     assert!(MAX_ANONYMOUS_BODY_READS_PER_HINT <= MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT);
-const _: () = assert!(WEB_SESSION_EVICT_IDLE_MS < WEB_SESSION_IDLE_MS);
 const _: () = assert!(MAX_FUNNEL_SSE_STREAMS < MAX_SSE_STREAMS);
 const _: () = assert!(MAX_LOGIN_CHALLENGES_PER_HINT < MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES);
 const _: () = assert!(FUNNEL_REFUSAL_LINGER_MS < RESPONSE_WRITE_TIMEOUT_MS);
@@ -812,8 +788,6 @@ const _: () = assert!(!const_bytes_eq(
 pub const SERVICE_LOG_DIRECTIVE: &str = "info";
 /// Baseline of the last passkey set seen by the service (sibling of the credential store).
 pub const PASSKEY_BASELINE_FILE_NAME: &str = "remote-passkeys-seen.json";
-/// Largest passkey baseline file.
-pub const MAX_PASSKEY_BASELINE_BYTES: usize = 1024;
 /// Kind label of an activity notice (passkey set changed, Funnel unlock); ASCII letters only,
 /// derived like [`PUSH_TOPIC`].
 pub const PUSH_ACTIVITY_TOPIC: &str = "soosactivity";
@@ -822,8 +796,6 @@ pub const ACTIVITY_PUSH_MIN_INTERVAL_MS: u64 = 60_000;
 /// At most one `remote unlock refused` audit line per this interval.
 pub const UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS: u64 = 5_000;
 
-// One digest line of 64 hex digits plus quotes and a comma per passkey, plus the frame.
-const _: () = assert!(MAX_PASSKEYS * 67 + 64 <= MAX_PASSKEY_BASELINE_BYTES);
 const _: () = assert!(PUSH_ACTIVITY_TOPIC.len() <= soos_push_protocol::MAX_TOPIC_LEN);
 const _: () = assert!(is_ascii_alphanumeric_topic(PUSH_ACTIVITY_TOPIC.as_bytes()));
 const _: () = assert!(!const_bytes_eq(

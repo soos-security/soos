@@ -15,11 +15,11 @@ use sha2::{Digest, Sha256};
 use soos_companion_state::{read_owned_file, write_atomic, StateFileError};
 use zeroize::Zeroizing;
 
-use crate::auth::{RandomError, RandomSource};
 use crate::{
     ENROLL_CODE_ALPHABET, ENROLL_CODE_FILE_NAME, ENROLL_CODE_LEN, ENROLL_CODE_TTL_S,
     MAX_ENROLL_CODE_FILE_BYTES,
 };
+use soos_web_crypto::{RandomError, RandomSource};
 
 /// Longest raw input accepted by [`normalized_code_hash`].
 const MAX_CODE_INPUT_BYTES: usize = 32;

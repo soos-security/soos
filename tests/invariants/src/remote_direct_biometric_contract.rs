@@ -25,7 +25,8 @@ const APP_JS: &str = "crates/remote/assets/app.js";
 const SERVER: &str = "crates/remote/src/server.rs";
 const RING_HANDLERS: &str = "crates/remote/src/server/ring_handlers.rs";
 const ROUTES: &str = "crates/remote/src/routes.rs";
-const CREDENTIALS: &str = "crates/remote/src/credentials.rs";
+// Moved to `soos-companion-credentials` (GitHub #671, ADR 2026-12-17; path migration only).
+const CREDENTIALS: &str = "crates/companion-credentials/src/credentials.rs";
 const REMOTE_DOC: &str = "Docs/REMOTE_COMPANION.md";
 const ADR_TITLE: &str =
     "[2026-10-12] Named Credentials on Authenticated Passkey Ceremonies of `soos-remote`";
