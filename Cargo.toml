@@ -35,6 +35,7 @@ members = [
     "crates/locate",
     "crates/intent",
     "crates/proximity",
+    "crates/sonar",
     "crates/hwkey",
     "crates/hwkey-adapter",
     "crates/ctap-pin",

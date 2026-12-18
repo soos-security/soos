@@ -742,6 +742,8 @@ mod tests {
             "kbd-backlight",
             // GitHub #840: the opt-in setting of the lock-screen eyes (37 -> 38).
             "lock-eyes",
+            // GitHub #819: the pure DSP of the experimental ultrasonic sonar (40 -> 41).
+            "sonar",
         ];
 
         for crate_name in business_crates {
@@ -4493,6 +4495,11 @@ mod remote_brand_reveal_contract;
 /// `std` only, no I/O or logging, only the daemon may depend on it, docs page, trees, ADR.
 #[cfg(test)]
 mod intent_crate_contract;
+
+/// `soos-sonar` crate rules (GitHub #819, ADR 2026-12-19, matrix SON16-SON20): forbid unsafe,
+/// `std` only, no audio, file or network I/O, no dependent yet, the restrict-only rule, docs.
+#[cfg(test)]
+mod sonar_crate_contract;
 
 /// Intruder alarm (GitHub #743, spec AI/architect_spec_intruder_alarm.md): part 1a `ia1a`, the
 /// NixOS stable lock-screen path option (matrix ITA3).

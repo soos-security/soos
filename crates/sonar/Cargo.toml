@@ -1,0 +1,17 @@
+[package]
+name = "soos-sonar"
+description = "Pure DSP of the experimental opt-in ultrasonic sonar presence sensing of soos (GitHub #819): chirp generation, matched-filter echo profile, empty-room calibration with an SNR gate, presence verdict with hysteresis and an approach/leave trend; std only, no I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+workspace = true
