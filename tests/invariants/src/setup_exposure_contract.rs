@@ -129,7 +129,10 @@ fn test_stx_s1_tailscale_call_allowlist() {
             false,
         ),
         ("run_bounded 30 tailscale up </dev/null &\n", false),
-        ("x=\"$(run_bounded 10 tailscale serve status --json 2>/dev/null)\"\n", false),
+        (
+            "x=\"$(run_bounded 10 tailscale serve status --json 2>/dev/null)\"\n",
+            false,
+        ),
         ("command -v tailscale >/dev/null 2>&1\n", false),
     ] {
         assert_eq!(
@@ -140,7 +143,11 @@ fn test_stx_s1_tailscale_call_allowlist() {
     }
     let helper = read_repo(HELPER);
     let bad = disallowed_tailscale_calls(&helper);
-    assert!(bad.is_empty(), "{HELPER} runs Tailscale commands outside the allow-list:\n{}", bad.join("\n"));
+    assert!(
+        bad.is_empty(),
+        "{HELPER} runs Tailscale commands outside the allow-list:\n{}",
+        bad.join("\n")
+    );
     for word in [
         "serve reset",
         "funnel reset",
@@ -151,7 +158,10 @@ fn test_stx_s1_tailscale_call_allowlist() {
         "logout",
         "localhost:",
     ] {
-        assert!(!code_of_helper().contains(word), "{HELPER} never contains `{word}`");
+        assert!(
+            !code_of_helper().contains(word),
+            "{HELPER} never contains `{word}`"
+        );
     }
     // setup.sh itself still runs only the version query (SET3, SET41 and SCN2/3/6 unchanged).
     let setup = read_repo("scripts/setup.sh");
@@ -189,7 +199,11 @@ fn test_stx_s2_curl_dig_and_jq_forms() {
         match name.as_str() {
             "curl" => {
                 curls += 1;
-                assert_eq!(rest.first().map(String::as_str), Some("-q"), "-q first: {text}");
+                assert_eq!(
+                    rest.first().map(String::as_str),
+                    Some("-q"),
+                    "-q first: {text}"
+                );
                 for forbidden in ["-k", "--insecure", "-L", "--location", "-x", "--proxy"] {
                     assert!(!rest.iter().any(|w| w == forbidden), "{forbidden}: {text}");
                 }
@@ -213,14 +227,23 @@ fn test_stx_s2_curl_dig_and_jq_forms() {
                     && text.contains("--fail")
                     && text.contains("--output ${file}")
                     && text.ends_with("${url}");
-                assert!(probe ^ key, "curl is the probe form or the key form: {text}");
+                assert!(
+                    probe ^ key,
+                    "curl is the probe form or the key form: {text}"
+                );
             }
             "dig" => {
                 digs += 1;
-                assert!(text.contains("+short") && text.contains("+time=") && text.contains("+tries="), "{text}");
+                assert!(
+                    text.contains("+short") && text.contains("+time=") && text.contains("+tries="),
+                    "{text}"
+                );
                 let ns = text.ends_with("NS ts.net");
                 let a = text.contains("+norecurse") && text.contains("@${ns} ${host} A");
-                assert!(ns ^ a, "dig is the NS ts.net or the @<ns> <host> A form: {text}");
+                assert!(
+                    ns ^ a,
+                    "dig is the NS ts.net or the @<ns> <host> A form: {text}"
+                );
             }
             "jq" => {
                 jqs += 1;
@@ -244,8 +267,14 @@ fn test_stx_s2_curl_dig_and_jq_forms() {
     assert_eq!(curls, 2, "the probe and the key download");
     assert_eq!(digs, 2, "NS ts.net and @<ns> <host> A");
     assert_eq!(jqs, 2, "status and serve status");
-    assert!(!helper.contains("| sh") && !helper.contains("|sh"), "never curl | sh");
-    assert!(!helper.contains("install.sh"), "never Tailscale's install.sh");
+    assert!(
+        !helper.contains("| sh") && !helper.contains("|sh"),
+        "never curl | sh"
+    );
+    assert!(
+        !helper.contains("install.sh"),
+        "never Tailscale's install.sh"
+    );
 }
 
 /// STX3 (STX-S3): pinned bounds, strict mode, no `eval`/`source`; root-only and user-only
@@ -274,9 +303,15 @@ fn test_stx_s3_constants_strict_mode_and_callers() {
         "readonly KEY_MAX_BYTES=65536",
         &format!("readonly TAILSCALE_REPO_KEY_FPR=\"{FPR}\""),
     ] {
-        assert!(helper.lines().any(|l| l.trim() == constant), "{HELPER} must declare `{constant}`");
+        assert!(
+            helper.lines().any(|l| l.trim() == constant),
+            "{HELPER} must declare `{constant}`"
+        );
     }
-    for line in helper.lines().filter(|l| l.trim_start().starts_with("readonly ")) {
+    for line in helper
+        .lines()
+        .filter(|l| l.trim_start().starts_with("readonly "))
+    {
         if let Some((_, value)) = line.split_once('=') {
             assert_ne!(value.trim(), "0", "no zero bound: {line}");
         }
@@ -284,28 +319,67 @@ fn test_stx_s3_constants_strict_mode_and_callers() {
     let helper_code = code_of_helper();
     assert!(helper_code.contains("set -euo pipefail") && helper_code.contains("export LC_ALL=C"));
     for forbidden in ["eval ", "source ", "set -x", ". /", "--arg "] {
-        assert!(!helper_code.contains(forbidden), "{HELPER} never uses `{forbidden}`");
+        assert!(
+            !helper_code.contains(forbidden),
+            "{HELPER} never uses `{forbidden}`"
+        );
     }
     assert!(helper.starts_with("#!/usr/bin/env bash\n"));
-    let mode = fs::metadata(workspace_root().join(HELPER)).unwrap().permissions().mode();
+    let mode = fs::metadata(workspace_root().join(HELPER))
+        .unwrap()
+        .permissions()
+        .mode();
     assert_eq!(mode & 0o111, 0o111, "{HELPER} is executable");
 
     let h = Hx::new("callers");
     for args in [
-        &["expose", "--uid", "1000", "--user", "alice", "--mode", "funnel", "--recover", "yes"][..],
-        &["prepare", "--action", "start", "--family", "arch", "--sysconfdir", "/etc", "--sign-in", "no"][..],
+        &[
+            "expose",
+            "--uid",
+            "1000",
+            "--user",
+            "alice",
+            "--mode",
+            "funnel",
+            "--recover",
+            "yes",
+        ][..],
+        &[
+            "prepare",
+            "--action",
+            "start",
+            "--family",
+            "arch",
+            "--sysconfdir",
+            "/etc",
+            "--sign-in",
+            "no",
+        ][..],
     ] {
         let out = h.run(args, false);
         assert_eq!(code(&out), 2, "{args:?} as a user: {}", text(&out));
     }
     for args in [
-        &["probe", "--host", HOST, "--expect", "any", "--window", "ingress"][..],
-        &["fetch-key", "--id", "ubuntu", "--codename", "noble", "--out", "/tmp"][..],
+        &[
+            "probe", "--host", HOST, "--expect", "any", "--window", "ingress",
+        ][..],
+        &[
+            "fetch-key",
+            "--id",
+            "ubuntu",
+            "--codename",
+            "noble",
+            "--out",
+            "/tmp",
+        ][..],
     ] {
         let out = h.run(args, true);
         assert_eq!(code(&out), 2, "{args:?} as root: {}", text(&out));
     }
-    assert!(h.log_lines().iter().all(|l| !l.contains(" curl ") && !l.contains(" tailscale ")));
+    assert!(h
+        .log_lines()
+        .iter()
+        .all(|l| !l.contains(" curl ") && !l.contains(" tailscale ")));
 }
 
 /// STX4 (STX-S4, OD-Q1): the repository install uses the family's official method: fixed
@@ -327,18 +401,31 @@ fn test_stx_s4_repository_install_is_pinned() {
         assert!(helper.contains(needle), "{HELPER} must contain {needle}");
     }
     let body = |name: &str| {
-        let start = helper.find(&format!("\n{name}() {{")).unwrap_or_else(|| panic!("{name}"));
+        let start = helper
+            .find(&format!("\n{name}() {{"))
+            .unwrap_or_else(|| panic!("{name}"));
         let end = helper[start + 1..].find("\n}\n").unwrap() + start + 1;
         helper[start..end].to_string()
     };
     let install = body("install_package");
-    let check = install.find("key_fingerprint_ok").expect("fingerprint check");
+    let check = install
+        .find("key_fingerprint_ok")
+        .expect("fingerprint check");
     for write in ["write_file", "rpm --import", "apt-get", "install -d"] {
         let at = install.find(write).unwrap_or_else(|| panic!("{write}"));
         assert!(check < at, "the fingerprint is compared before `{write}`");
     }
-    for root_mode in ["install_package", "mode_prepare", "mode_expose", "recover_stuck", "sign_in"] {
-        assert!(!body(root_mode).contains("curl "), "{root_mode} never runs curl (root)");
+    for root_mode in [
+        "install_package",
+        "mode_prepare",
+        "mode_expose",
+        "recover_stuck",
+        "sign_in",
+    ] {
+        assert!(
+            !body(root_mode).contains("curl "),
+            "{root_mode} never runs curl (root)"
+        );
     }
     assert!(body("mode_fetch_key").contains("is_root && usage_error"));
 }
@@ -490,7 +577,8 @@ impl Hx {
             std::env::split_paths(&path_var)
                 .map(|d| d.join(tool))
                 .find(|p| {
-                    fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                    fs::metadata(p)
+                        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
                 })
         };
         for tool in SAFE.iter().chain(["jq"].iter()) {
@@ -534,7 +622,14 @@ impl Hx {
             "ID=ubuntu\nVERSION_CODENAME=noble\nPRETTY_NAME=\"Ubuntu 24.04\"\n",
         )
         .unwrap();
-        Self { dir, stubs, state, log, etc, out }
+        Self {
+            dir,
+            stubs,
+            state,
+            log,
+            etc,
+            out,
+        }
     }
 
     fn touch(&self, name: &str, content: &str) {
@@ -543,7 +638,11 @@ impl Hx {
 
     fn run(&self, args: &[&str], root: bool) -> Output {
         fs::write(&self.log, "").unwrap();
-        let path = format!("{}:{}", self.stubs.display(), self.dir.join("tools").display());
+        let path = format!(
+            "{}:{}",
+            self.stubs.display(),
+            self.dir.join("tools").display()
+        );
         Command::new(self.dir.join("tools/bash"))
             .arg(workspace_root().join(HELPER))
             .args(args)
@@ -559,12 +658,26 @@ impl Hx {
     }
 
     fn log_lines(&self) -> Vec<String> {
-        fs::read_to_string(&self.log).unwrap().lines().map(str::to_string).collect()
+        fs::read_to_string(&self.log)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
 
     fn expose(&self, mode: &str, recover: &str) -> Output {
         self.run(
-            &["expose", "--uid", "1000", "--user", "alice", "--mode", mode, "--recover", recover],
+            &[
+                "expose",
+                "--uid",
+                "1000",
+                "--user",
+                "alice",
+                "--mode",
+                mode,
+                "--recover",
+                recover,
+            ],
             true,
         )
     }
@@ -586,7 +699,11 @@ impl Drop for Hx {
 }
 
 fn text(out: &Output) -> String {
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
 }
 
 fn code(out: &Output) -> i32 {
@@ -634,17 +751,29 @@ fn test_stx_b3_detect_reads_identity_handler_and_tagged_node() {
     ] {
         assert!(t.lines().any(|l| l == line), "{line}:\n{t}");
     }
-    assert!(h.log_lines().iter().all(|l| l.ends_with("status --json --peers=false") || l.ends_with("serve status --json")));
+    assert!(h
+        .log_lines()
+        .iter()
+        .all(|l| l.ends_with("status --json --peers=false") || l.ends_with("serve status --json")));
 
     h.ours(true);
     let t = text(&h.run(&["detect", "--uid", "1000"], false));
-    assert!(t.contains("handler=ours\n") && t.contains("funnel=on\n"), "{t}");
+    assert!(
+        t.contains("handler=ours\n") && t.contains("funnel=on\n"),
+        "{t}"
+    );
     let t = text(&h.run(&["detect", "--uid", "1001"], false));
-    assert!(t.contains("handler=foreign\n"), "another uid's socket is foreign:\n{t}");
+    assert!(
+        t.contains("handler=foreign\n"),
+        "another uid's socket is foreign:\n{t}"
+    );
 
     h.touch("ts_tags", "[\"tag:server\"]");
     let t = text(&h.run(&["detect", "--uid", "1000"], false));
-    assert!(t.contains("tagged=yes\n") && t.contains("login=\n") && !t.contains(LOGIN), "{t}");
+    assert!(
+        t.contains("tagged=yes\n") && t.contains("login=\n") && !t.contains(LOGIN),
+        "{t}"
+    );
     fs::remove_file(h.state.join("ts_tags")).unwrap();
 
     h.touch("ts_no_funnel_cap", "");
@@ -652,8 +781,15 @@ fn test_stx_b3_detect_reads_identity_handler_and_tagged_node() {
 
     h.touch("ts_state", "NeedsLogin");
     let t = text(&h.run(&["detect", "--uid", "1000"], false));
-    assert!(t.contains("state=NeedsLogin\n") && t.contains("handler=unknown\n"), "{t}");
-    assert_eq!(calls(&h.log_lines(), "serve status"), 0, "serve status only when Running");
+    assert!(
+        t.contains("state=NeedsLogin\n") && t.contains("handler=unknown\n"),
+        "{t}"
+    );
+    assert_eq!(
+        calls(&h.log_lines(), "serve status"),
+        0,
+        "serve status only when Running"
+    );
 
     h.touch("ts_empty", "");
     assert!(text(&h.run(&["detect", "--uid", "1000"], false)).contains("state=unavailable\n"));
@@ -671,8 +807,16 @@ fn test_stx_b4_expose_changes_only_what_is_needed() {
     let h = Hx::new("expose");
     h.ours(true);
     let out = h.expose("funnel", "yes");
-    assert!(text(&out).contains("[OK] tailscale: already exposed through Funnel"), "{}", text(&out));
-    assert!(change_calls(&h.log_lines()).is_empty(), "{:?}", h.log_lines());
+    assert!(
+        text(&out).contains("[OK] tailscale: already exposed through Funnel"),
+        "{}",
+        text(&out)
+    );
+    assert!(
+        change_calls(&h.log_lines()).is_empty(),
+        "{:?}",
+        h.log_lines()
+    );
 
     let h = Hx::new("expose_none");
     let out = h.expose("funnel", "yes");
@@ -681,22 +825,41 @@ fn test_stx_b4_expose_changes_only_what_is_needed() {
     let changes = change_calls(&h.log_lines());
     assert_eq!(
         changes,
-        vec!["uid=0 tailscale funnel --bg --yes unix:/run/user/1000/soos-remote/remote.sock".to_string()],
+        vec![
+            "uid=0 tailscale funnel --bg --yes unix:/run/user/1000/soos-remote/remote.sock"
+                .to_string()
+        ],
         "{t}"
     );
-    assert!(t.contains("[OK] tailscale: exposed through Funnel at https://pc.tail1234.ts.net/"), "{t}");
-    assert!(t.contains("[OK] funnel: reachable from the Internet"), "{t}");
+    assert!(
+        t.contains("[OK] tailscale: exposed through Funnel at https://pc.tail1234.ts.net/"),
+        "{t}"
+    );
+    assert!(
+        t.contains("[OK] funnel: reachable from the Internet"),
+        "{t}"
+    );
     let lines = h.log_lines();
-    for l in lines.iter().filter(|l| l.contains(" curl ") || l.contains(" dig ")) {
+    for l in lines
+        .iter()
+        .filter(|l| l.contains(" curl ") || l.contains(" dig "))
+    {
         assert!(l.starts_with("uid=1000 "), "probes run as the user: {l}");
     }
     let probe = lines.iter().find(|l| l.contains(" curl ")).expect("probe");
-    assert!(probe.contains("--resolve pc.tail1234.ts.net:443:176.58.90.") && probe.contains("https://pc.tail1234.ts.net/"), "{probe}");
+    assert!(
+        probe.contains("--resolve pc.tail1234.ts.net:443:176.58.90.")
+            && probe.contains("https://pc.tail1234.ts.net/"),
+        "{probe}"
+    );
 
     let h = Hx::new("expose_foreign");
     h.touch("serve.json", "{\"TCP\":{\"443\":{\"HTTPS\":true}},\"Web\":{\"pc.tail1234.ts.net:443\":{\"Handlers\":{\"/\":{\"Proxy\":\"http://127.0.0.1:8080\"}}}}}");
     let t = text(&h.expose("funnel", "yes"));
-    assert!(t.contains("already serves something else; setup never replaces it"), "{t}");
+    assert!(
+        t.contains("already serves something else; setup never replaces it"),
+        "{t}"
+    );
     assert!(change_calls(&h.log_lines()).is_empty());
 
     let h = Hx::new("expose_off");
@@ -707,18 +870,31 @@ fn test_stx_b4_expose_changes_only_what_is_needed() {
         vec!["uid=0 tailscale funnel --https=443 off".to_string()],
         "{t}"
     );
-    assert!(t.contains("[OK] tailscale: exposed on the tailnet only"), "{t}");
-    assert!(!h.log_lines().iter().any(|l| l.contains(" curl ")), "no probe without Funnel");
+    assert!(
+        t.contains("[OK] tailscale: exposed on the tailnet only"),
+        "{t}"
+    );
+    assert!(
+        !h.log_lines().iter().any(|l| l.contains(" curl ")),
+        "no probe without Funnel"
+    );
 
     let h = Hx::new("expose_noapply");
     h.touch("ts_no_apply", "");
     let t = text(&h.expose("serve", "yes"));
-    assert!(t.contains("[FAIL] tailscale: configuration not applied") && t.contains("tailscale serve --bg unix:/run/user/1000/soos-remote/remote.sock"), "{t}");
+    assert!(
+        t.contains("[FAIL] tailscale: configuration not applied")
+            && t.contains("tailscale serve --bg unix:/run/user/1000/soos-remote/remote.sock"),
+        "{t}"
+    );
 
     let h = Hx::new("expose_down");
     h.touch("ts_state", "Stopped");
     let t = text(&h.expose("funnel", "yes"));
-    assert!(t.contains("connection is DOWN") && change_calls(&h.log_lines()).is_empty(), "{t}");
+    assert!(
+        t.contains("connection is DOWN") && change_calls(&h.log_lines()).is_empty(),
+        "{t}"
+    );
 }
 
 /// STX7 (spec 7.4, STX-B5): the probe classifies each curl outcome; tailnet (100.x) and
@@ -726,7 +902,12 @@ fn test_stx_b4_expose_changes_only_what_is_needed() {
 #[test]
 fn test_stx_b5_probe_classification() {
     let probe = |h: &Hx, window: &str, expect: &str| {
-        let out = h.run(&["probe", "--host", HOST, "--expect", expect, "--window", window], false);
+        let out = h.run(
+            &[
+                "probe", "--host", HOST, "--expect", expect, "--window", window,
+            ],
+            false,
+        );
         assert_eq!(code(&out), 0, "{}", text(&out));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
@@ -753,9 +934,16 @@ fn test_stx_b5_probe_classification() {
     h.touch("dig_a", "100.101.102.103\n10.0.0.1\n192.168.1.4\n");
     h.touch("curl_seq", "0 200\n");
     assert_eq!(probe(&h, "e2e", "200"), "result=unverified:pending");
-    assert!(!h.log_lines().iter().any(|l| l.contains(" curl ")), "a private address is never probed");
+    assert!(
+        !h.log_lines().iter().any(|l| l.contains(" curl ")),
+        "a private address is never probed"
+    );
     for l in h.log_lines().iter().filter(|l| l.contains(" dig ")) {
-        assert!(l.ends_with("NS ts.net") || (l.contains("+norecurse") && l.ends_with("pc.tail1234.ts.net A")), "{l}");
+        assert!(
+            l.ends_with("NS ts.net")
+                || (l.contains("+norecurse") && l.ends_with("pc.tail1234.ts.net A")),
+            "{l}"
+        );
     }
 }
 
@@ -769,11 +957,27 @@ fn test_stx_b6_stuck_funnel_reconnected_once() {
     let t = text(&h.expose("funnel", "yes"));
     let lines = h.log_lines();
     assert_eq!(calls(&lines, "uid=0 tailscale down"), 1, "{t}");
-    assert_eq!(lines.iter().filter(|l| l.ends_with("uid=0 tailscale up")).count(), 1, "{t}");
-    let down = lines.iter().position(|l| l.ends_with("tailscale down")).unwrap();
-    let up = lines.iter().position(|l| l.ends_with("tailscale up")).unwrap();
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.ends_with("uid=0 tailscale up"))
+            .count(),
+        1,
+        "{t}"
+    );
+    let down = lines
+        .iter()
+        .position(|l| l.ends_with("tailscale down"))
+        .unwrap();
+    let up = lines
+        .iter()
+        .position(|l| l.ends_with("tailscale up"))
+        .unwrap();
     assert!(down < up);
-    assert!(t.contains("[OK] funnel: reachable after reconnecting Tailscale"), "{t}");
+    assert!(
+        t.contains("[OK] funnel: reachable after reconnecting Tailscale"),
+        "{t}"
+    );
 
     let h = Hx::new("stuck_forever");
     h.ours(true);
@@ -793,10 +997,19 @@ fn test_stx_b7_failed_up_reports_connection_down() {
     h.touch("stuck", "");
     h.touch("ts_up_fail", "");
     let t = text(&h.expose("funnel", "yes"));
-    assert!(t.contains("[FAIL] tailscale: the connection is DOWN - run: sudo tailscale up"), "{t}");
-    assert!(t.contains("requires mentioning all non-default flags"), "{t}");
+    assert!(
+        t.contains("[FAIL] tailscale: the connection is DOWN - run: sudo tailscale up"),
+        "{t}"
+    );
+    assert!(
+        t.contains("requires mentioning all non-default flags"),
+        "{t}"
+    );
     let lines = h.log_lines();
-    assert_eq!(lines.iter().filter(|l| l.ends_with("tailscale up")).count(), 1);
+    assert_eq!(
+        lines.iter().filter(|l| l.ends_with("tailscale up")).count(),
+        1
+    );
     assert_eq!(calls(&lines, "tailscale down"), 1);
 }
 
@@ -808,7 +1021,10 @@ fn test_stx_b8_no_recovery_without_consent() {
     h.ours(true);
     h.touch("stuck", "");
     let t = text(&h.expose("funnel", "no"));
-    assert!(t.contains("[FAIL] funnel: stuck") && t.contains("sudo tailscale down"), "{t}");
+    assert!(
+        t.contains("[FAIL] funnel: stuck") && t.contains("sudo tailscale down"),
+        "{t}"
+    );
     let lines = h.log_lines();
     assert_eq!(calls(&lines, "tailscale down"), 0);
     assert!(!lines.iter().any(|l| l.ends_with("tailscale up")));
@@ -824,7 +1040,10 @@ fn test_stx_b11_hung_tailscale_is_bounded() {
     let out = h.run(&["detect", "--uid", "1000"], false);
     let took = start.elapsed().as_secs();
     assert!(text(&out).contains("state=unavailable\n"), "{}", text(&out));
-    assert!((9..=30).contains(&took), "cut at TS_QUERY_TIMEOUT_S, took {took} s");
+    assert!(
+        (9..=30).contains(&took),
+        "cut at TS_QUERY_TIMEOUT_S, took {took} s"
+    );
 }
 
 /// STX12 (OD-Q1, STX-B14): the install per family: arch from its own repository; debian and
@@ -835,20 +1054,57 @@ fn test_stx_b14_install_per_family() {
     let etc = |h: &Hx| h.etc.display().to_string();
     let h = Hx::new("inst_arch");
     fs::remove_file(h.stubs.join("tailscale")).unwrap();
-    let out = h.run(&["prepare", "--action", "install", "--family", "arch", "--sysconfdir", &etc(&h), "--sign-in", "no"], true);
+    let out = h.run(
+        &[
+            "prepare",
+            "--action",
+            "install",
+            "--family",
+            "arch",
+            "--sysconfdir",
+            &etc(&h),
+            "--sign-in",
+            "no",
+        ],
+        true,
+    );
     let t = text(&out);
     let lines = h.log_lines();
-    let pkg = lines.iter().position(|l| l == "uid=0 pacman -S --needed --noconfirm tailscale").expect(&t);
-    let unit = lines.iter().position(|l| l == "uid=0 systemctl enable --now tailscaled.service").expect(&t);
+    let pkg = lines
+        .iter()
+        .position(|l| l == "uid=0 pacman -S --needed --noconfirm tailscale")
+        .expect(&t);
+    let unit = lines
+        .iter()
+        .position(|l| l == "uid=0 systemctl enable --now tailscaled.service")
+        .expect(&t);
     assert!(pkg < unit, "{t}");
-    assert!(!lines.iter().any(|l| l.contains(" curl ")), "no download as root");
+    assert!(
+        !lines.iter().any(|l| l.contains(" curl ")),
+        "no download as root"
+    );
 
     let h = Hx::new("inst_deb");
     fs::remove_file(h.stubs.join("tailscale")).unwrap();
     let key = h.out.join("tailscale-repo.gpg");
     fs::write(&key, "stub-key").unwrap();
     let k = key.display().to_string();
-    let out = h.run(&["prepare", "--action", "install", "--family", "debian", "--sysconfdir", &etc(&h), "--sign-in", "no", "--key", &k], true);
+    let out = h.run(
+        &[
+            "prepare",
+            "--action",
+            "install",
+            "--family",
+            "debian",
+            "--sysconfdir",
+            &etc(&h),
+            "--sign-in",
+            "no",
+            "--key",
+            &k,
+        ],
+        true,
+    );
     let t = text(&out);
     let list = fs::read_to_string(h.etc.join("apt/sources.list.d/tailscale.list")).expect(&t);
     assert_eq!(
@@ -858,11 +1114,23 @@ fn test_stx_b14_install_per_family() {
             etc(&h)
         )
     );
-    assert_eq!(fs::read_to_string(h.etc.join("apt/keyrings/tailscale-archive-keyring.gpg")).unwrap(), "stub-key");
+    assert_eq!(
+        fs::read_to_string(h.etc.join("apt/keyrings/tailscale-archive-keyring.gpg")).unwrap(),
+        "stub-key"
+    );
     let lines = h.log_lines();
-    let update = lines.iter().position(|l| l == "uid=0 apt-get update").expect(&t);
-    let install = lines.iter().position(|l| l == "uid=0 apt-get install -y tailscale").expect(&t);
-    let unit = lines.iter().position(|l| l.ends_with("systemctl enable --now tailscaled.service")).expect(&t);
+    let update = lines
+        .iter()
+        .position(|l| l == "uid=0 apt-get update")
+        .expect(&t);
+    let install = lines
+        .iter()
+        .position(|l| l == "uid=0 apt-get install -y tailscale")
+        .expect(&t);
+    let unit = lines
+        .iter()
+        .position(|l| l.ends_with("systemctl enable --now tailscaled.service"))
+        .expect(&t);
     assert!(update < install && install < unit);
 
     let h = Hx::new("inst_bad");
@@ -871,24 +1139,73 @@ fn test_stx_b14_install_per_family() {
     let key = h.out.join("tailscale-repo.gpg");
     fs::write(&key, "stub-key").unwrap();
     let k = key.display().to_string();
-    let out = h.run(&["prepare", "--action", "install", "--family", "debian", "--sysconfdir", &etc(&h), "--sign-in", "no", "--key", &k], true);
+    let out = h.run(
+        &[
+            "prepare",
+            "--action",
+            "install",
+            "--family",
+            "debian",
+            "--sysconfdir",
+            &etc(&h),
+            "--sign-in",
+            "no",
+            "--key",
+            &k,
+        ],
+        true,
+    );
     let t = text(&out);
-    assert!(t.contains("does not match the pinned fingerprint") && t.contains("nothing was written"), "{t}");
+    assert!(
+        t.contains("does not match the pinned fingerprint") && t.contains("nothing was written"),
+        "{t}"
+    );
     assert!(!h.etc.join("apt").exists(), "nothing written");
-    assert!(!h.log_lines().iter().any(|l| l.contains("apt-get") || l.contains("systemctl")), "{t}");
+    assert!(
+        !h.log_lines()
+            .iter()
+            .any(|l| l.contains("apt-get") || l.contains("systemctl")),
+        "{t}"
+    );
 
     let h = Hx::new("inst_fed");
     fs::remove_file(h.stubs.join("tailscale")).unwrap();
     let key = h.out.join("tailscale-repo.gpg");
     fs::write(&key, "stub-key").unwrap();
     let k = key.display().to_string();
-    let out = h.run(&["prepare", "--action", "install", "--family", "fedora", "--sysconfdir", &etc(&h), "--sign-in", "no", "--key", &k], true);
+    let out = h.run(
+        &[
+            "prepare",
+            "--action",
+            "install",
+            "--family",
+            "fedora",
+            "--sysconfdir",
+            &etc(&h),
+            "--sign-in",
+            "no",
+            "--key",
+            &k,
+        ],
+        true,
+    );
     let t = text(&out);
     let repo = fs::read_to_string(h.etc.join("yum.repos.d/tailscale.repo")).expect(&t);
-    assert!(repo.contains("gpgcheck=1\n") && repo.contains("repo_gpgcheck=1\n") && repo.contains("baseurl=https://pkgs.tailscale.com/stable/fedora/$basearch\n"), "{repo}");
+    assert!(
+        repo.contains("gpgcheck=1\n")
+            && repo.contains("repo_gpgcheck=1\n")
+            && repo.contains("baseurl=https://pkgs.tailscale.com/stable/fedora/$basearch\n"),
+        "{repo}"
+    );
     let lines = h.log_lines();
-    assert!(lines.iter().any(|l| l.starts_with("uid=0 rpm --import ")), "{t}");
-    assert!(lines.iter().any(|l| l == "uid=0 dnf install -y tailscale"), "{t}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("uid=0 rpm --import ")),
+        "{t}"
+    );
+    assert!(
+        lines.iter().any(|l| l == "uid=0 dnf install -y tailscale"),
+        "{t}"
+    );
 }
 
 /// STX13 (OD-Q1, STX-B15): the first sign-in runs plain `up` and polls the state until
@@ -898,24 +1215,84 @@ fn test_stx_b15_sign_in_is_polled_and_bounded() {
     let etc = |h: &Hx| h.etc.display().to_string();
     let h = Hx::new("login");
     h.touch("ts_state", "NeedsLogin");
-    let out = h.run(&["prepare", "--action", "login", "--family", "arch", "--sysconfdir", &etc(&h), "--sign-in", "yes"], true);
+    let out = h.run(
+        &[
+            "prepare",
+            "--action",
+            "login",
+            "--family",
+            "arch",
+            "--sysconfdir",
+            &etc(&h),
+            "--sign-in",
+            "yes",
+        ],
+        true,
+    );
     let t = text(&out);
-    assert!(t.contains("https://login.tailscale.com/a/abc123") && t.contains("[OK] tailscale: connected"), "{t}");
-    assert_eq!(h.log_lines().iter().filter(|l| l.as_str() == "uid=0 tailscale up").count(), 1);
+    assert!(
+        t.contains("https://login.tailscale.com/a/abc123")
+            && t.contains("[OK] tailscale: connected"),
+        "{t}"
+    );
+    assert_eq!(
+        h.log_lines()
+            .iter()
+            .filter(|l| l.as_str() == "uid=0 tailscale up")
+            .count(),
+        1
+    );
 
     let h = Hx::new("login_never");
     h.touch("ts_state", "NeedsLogin");
     h.touch("ts_login_never", "");
-    let out = h.run(&["prepare", "--action", "login", "--family", "arch", "--sysconfdir", &etc(&h), "--sign-in", "yes"], true);
+    let out = h.run(
+        &[
+            "prepare",
+            "--action",
+            "login",
+            "--family",
+            "arch",
+            "--sysconfdir",
+            &etc(&h),
+            "--sign-in",
+            "yes",
+        ],
+        true,
+    );
     let t = text(&out);
     assert_eq!(code(&out), 0, "{t}");
-    assert!(t.contains("[SKIP] tailscale: not signed in within 10 minutes"), "{t}");
-    assert_eq!(calls(&h.log_lines(), "status --json"), 301, "one read, then polled every 2 s for 600 s at most");
+    assert!(
+        t.contains("[SKIP] tailscale: not signed in within 10 minutes"),
+        "{t}"
+    );
+    assert_eq!(
+        calls(&h.log_lines(), "status --json"),
+        301,
+        "one read, then polled every 2 s for 600 s at most"
+    );
 
     let h = Hx::new("login_notty");
     h.touch("ts_state", "NeedsLogin");
-    let t = text(&h.run(&["prepare", "--action", "login", "--family", "arch", "--sysconfdir", &etc(&h), "--sign-in", "no"], true));
-    assert!(t.contains("sudo tailscale up") && !h.log_lines().iter().any(|l| l.ends_with("tailscale up")), "{t}");
+    let t = text(&h.run(
+        &[
+            "prepare",
+            "--action",
+            "login",
+            "--family",
+            "arch",
+            "--sysconfdir",
+            &etc(&h),
+            "--sign-in",
+            "no",
+        ],
+        true,
+    ));
+    assert!(
+        t.contains("sudo tailscale up")
+            && !h.log_lines().iter().any(|l| l.ends_with("tailscale up")),
+        "{t}"
+    );
 }
 
 /// STX14 (OD-Q1, migration M15): the repository key is downloaded as the user from the exact
@@ -924,25 +1301,79 @@ fn test_stx_b15_sign_in_is_polled_and_bounded() {
 fn test_stx_m15_key_fetched_as_user_from_pinned_url() {
     let h = Hx::new("fetch");
     let o = h.out.display().to_string();
-    let out = h.run(&["fetch-key", "--id", "ubuntu", "--codename", "noble", "--out", &o], false);
+    let out = h.run(
+        &[
+            "fetch-key",
+            "--id",
+            "ubuntu",
+            "--codename",
+            "noble",
+            "--out",
+            &o,
+        ],
+        false,
+    );
     let t = text(&out);
     assert_eq!(code(&out), 0, "{t}");
     assert!(t.contains(&format!("key={o}/tailscale-repo.gpg")), "{t}");
-    let curl = h.log_lines().into_iter().find(|l| l.contains(" curl ")).expect("curl");
-    assert!(curl.starts_with("uid=1000 curl -q ") && curl.ends_with(" https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg"), "{curl}");
-    assert!(curl.contains("--proto =https --proto-redir =https") && curl.contains("--max-filesize 65536"), "{curl}");
+    let curl = h
+        .log_lines()
+        .into_iter()
+        .find(|l| l.contains(" curl "))
+        .expect("curl");
+    assert!(
+        curl.starts_with("uid=1000 curl -q ")
+            && curl.ends_with(" https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg"),
+        "{curl}"
+    );
+    assert!(
+        curl.contains("--proto =https --proto-redir =https")
+            && curl.contains("--max-filesize 65536"),
+        "{curl}"
+    );
 
-    let out = h.run(&["fetch-key", "--id", "fedora", "--codename", "x", "--out", &o], false);
+    let out = h.run(
+        &[
+            "fetch-key",
+            "--id",
+            "fedora",
+            "--codename",
+            "x",
+            "--out",
+            &o,
+        ],
+        false,
+    );
     assert_eq!(code(&out), 0);
-    assert!(h.log_lines().iter().any(|l| l.ends_with(" https://pkgs.tailscale.com/stable/fedora/repo.gpg")));
+    assert!(h
+        .log_lines()
+        .iter()
+        .any(|l| l.ends_with(" https://pkgs.tailscale.com/stable/fedora/repo.gpg")));
 
     h.touch("gpg_fpr", "1111111111111111111111111111111111111111");
-    let out = h.run(&["fetch-key", "--id", "debian", "--codename", "bookworm", "--out", &o], false);
+    let out = h.run(
+        &[
+            "fetch-key",
+            "--id",
+            "debian",
+            "--codename",
+            "bookworm",
+            "--out",
+            &o,
+        ],
+        false,
+    );
     assert_eq!(code(&out), 1, "{}", text(&out));
-    assert!(!h.out.join("tailscale-repo.gpg").exists(), "a key that does not match is deleted");
+    assert!(
+        !h.out.join("tailscale-repo.gpg").exists(),
+        "a key that does not match is deleted"
+    );
 
     for (id, codename) in [("arch", "x"), ("ubuntu", "No-ble"), ("ubuntu", "../x")] {
-        let out = h.run(&["fetch-key", "--id", id, "--codename", codename, "--out", &o], false);
+        let out = h.run(
+            &["fetch-key", "--id", id, "--codename", codename, "--out", &o],
+            false,
+        );
         assert_eq!(code(&out), 2, "{id} {codename}");
     }
 }
@@ -953,7 +1384,10 @@ fn test_stx_m15_key_fetched_as_user_from_pinned_url() {
 fn test_stx_hint_prints_the_manual_steps() {
     let h = Hx::new("hint");
     for (reason, needle) in [
-        ("down", "[FAIL] tailscale: the connection is DOWN - run: sudo tailscale up"),
+        (
+            "down",
+            "[FAIL] tailscale: the connection is DOWN - run: sudo tailscale up",
+        ),
         ("logged_out", "sudo tailscale up"),
         ("missing", "https://tailscale.com/download/linux"),
         ("funnel_off", "sudo tailscale funnel --https=443 off"),
@@ -983,7 +1417,11 @@ fn test_stx_docs_adr_matrix_and_walkthrough() {
     let walkthrough = read_repo("AI/walkthroughs/432_setup_tailscale_exposure.md");
     assert!(walkthrough.contains("setup_exposure.sh"));
     let research = read_repo("AI/research_funnel.md");
-    for needle in ["6.b Hairpin", "176.58.90.145", "2F625B3A774B946822EDDBEEB1547A3DDAAF03C6"] {
+    for needle in [
+        "6.b Hairpin",
+        "176.58.90.145",
+        "2F625B3A774B946822EDDBEEB1547A3DDAAF03C6",
+    ] {
         assert!(research.contains(needle), "{needle}");
     }
     let remote = read_repo("Docs/REMOTE_COMPANION.md");

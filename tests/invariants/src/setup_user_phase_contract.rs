@@ -147,15 +147,27 @@ fn test_set_u1_static_rules_of_the_user_phase() {
             unquoted
         })
         .collect();
-    assert_eq!(executed.len(), 1, "one executed enroll-code call: {executed:?}");
+    assert_eq!(
+        executed.len(),
+        1,
+        "one executed enroll-code call: {executed:?}"
+    );
     let call = executed[0];
     for bad in ["|", ">", "<", "$(", "`"] {
-        assert!(!call.contains(bad), "the code reaches the terminal directly: {call}");
+        assert!(
+            !call.contains(bad),
+            "the code reaches the terminal directly: {call}"
+        );
     }
-    let start = text.find("\nshow_enroll_code() {").expect("show_enroll_code");
+    let start = text
+        .find("\nshow_enroll_code() {")
+        .expect("show_enroll_code");
     let end = text[start + 1..].find("\n}\n").unwrap() + start + 1;
     let body = &text[start..end];
-    assert!(body.contains(call.trim()), "the call is inside show_enroll_code");
+    assert!(
+        body.contains(call.trim()),
+        "the call is inside show_enroll_code"
+    );
     for guard in [
         "\"${INTERACTIVE}\" == true",
         "\"${LOCAL_SEAT}\" == true",
@@ -883,7 +895,10 @@ fn assert_no_forbidden_calls(lines: &[String]) {
                     || line.contains(" https://pkgs.tailscale.com/stable/debian/"))
                     && line.ends_with(".noarmor.gpg")
                     || line.ends_with(" https://pkgs.tailscale.com/stable/fedora/repo.gpg"));
-            assert!(user && (probe || key), "curl only as the user's probe or key download: {line}");
+            assert!(
+                user && (probe || key),
+                "curl only as the user's probe or key download: {line}"
+            );
         }
         for forbidden in ["pam-auth-update", "authselect", "usermod"] {
             assert_ne!(
@@ -3374,15 +3389,25 @@ fn test_stx_b1_dry_run_with_running_tailscale_only_reads() {
     let out = h.run(&["--dry-run"]);
     let t = text(&out);
     assert_eq!(code(&out), 0, "{t}");
-    assert!(t.contains(&format!("node {RP_ID}")) && t.contains("login from this PC's Tailscale account"), "{t}");
+    assert!(
+        t.contains(&format!("node {RP_ID}"))
+            && t.contains("login from this PC's Tailscale account"),
+        "{t}"
+    );
     assert!(t.contains("[PLAN] tailscale:"), "{t}");
     assert!(!t.contains(LOGIN), "the login is never printed:\n{t}");
     let lines = h.log_lines();
     assert!(lines.iter().all(|l| is_read_only_call(l)), "{lines:?}");
     let ts = tailscale_calls(&lines);
-    assert!(ts.contains(&"status --json --peers=false".to_string()) && ts.contains(&"serve status --json".to_string()), "{ts:?}");
     assert!(
-        lines.iter().all(|l| !matches!(l.split_whitespace().nth(1), Some("dig" | "curl"))),
+        ts.contains(&"status --json --peers=false".to_string())
+            && ts.contains(&"serve status --json".to_string()),
+        "{ts:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .all(|l| !matches!(l.split_whitespace().nth(1), Some("dig" | "curl"))),
         "no probe in a dry run: {lines:?}"
     );
     assert_eq!(before, h.snapshot(), "a dry run writes nothing");
@@ -3404,11 +3429,20 @@ fn test_stx_b2_yes_without_identity_uses_the_detected_identity() {
     assert!(!t.contains(LOGIN), "the login is never printed:\n{t}");
     let lines = h.log_lines();
     assert_no_forbidden_calls(&lines);
-    assert!(lines.iter().all(|l| !l.contains(LOGIN)), "never in a command line: {lines:?}");
+    assert!(
+        lines.iter().all(|l| !l.contains(LOGIN)),
+        "never in a command line: {lines:?}"
+    );
     let escalate = &lines[find_line(&lines, &["uid=1000 sudo", "--system-phase"])];
-    assert!(!escalate.contains(LOGIN) && !escalate.contains(RP_ID) && !escalate.contains("--rp-id"), "{escalate}");
+    assert!(
+        !escalate.contains(LOGIN) && !escalate.contains(RP_ID) && !escalate.contains("--rp-id"),
+        "{escalate}"
+    );
     // The harness runtime directory is not /run/user/<uid>: the exposure stays printed.
-    assert!(t.contains("[PLAN] tailscale: printed only - the companion socket is outside /run/user/"), "{t}");
+    assert!(
+        t.contains("[PLAN] tailscale: printed only - the companion socket is outside /run/user/"),
+        "{t}"
+    );
     assert!(!escalate.contains("--tailscale-expose"), "{escalate}");
 }
 
@@ -3427,9 +3461,19 @@ fn test_stx_b12_configured_identity_wins_over_detection() {
         fs::read_to_string(h.remote_toml()).expect("remote.toml"),
         managed_remote([true, false, true, true, true, true, false, true])
     );
-    assert!(t.contains("[WARN]") && t.contains("The configured login differs from this PC's Tailscale account"), "{t}");
-    assert!(t.contains("differs from this PC's Tailscale name other.tail1234.ts.net"), "{t}");
-    assert!(!t.contains("other.login@example.com") && !t.contains(LOGIN), "{t}");
+    assert!(
+        t.contains("[WARN]")
+            && t.contains("The configured login differs from this PC's Tailscale account"),
+        "{t}"
+    );
+    assert!(
+        t.contains("differs from this PC's Tailscale name other.tail1234.ts.net"),
+        "{t}"
+    );
+    assert!(
+        !t.contains("other.login@example.com") && !t.contains(LOGIN),
+        "{t}"
+    );
 }
 
 /// STX20 (STX-B9, STX-B16): `--no-tailscale` reads only the version and prints the old plan
@@ -3441,7 +3485,13 @@ fn test_stx_b9_no_tailscale_and_unreadable_state_change_nothing() {
     let t = text(&out);
     assert_eq!(code(&out), 0, "{t}");
     assert!(t.contains("[PLAN] tailscale: printed only - setup runs no tailscale serve or funnel command; the steps are printed at the end"), "{t}");
-    assert!(tailscale_calls(&h.log_lines()).iter().all(|c| c.starts_with("version")), "{:?}", h.log_lines());
+    assert!(
+        tailscale_calls(&h.log_lines())
+            .iter()
+            .all(|c| c.starts_with("version")),
+        "{:?}",
+        h.log_lines()
+    );
 
     let h = Harness::new("stx_unread");
     let out = h.run_companion(&[]);
@@ -3451,9 +3501,15 @@ fn test_stx_b9_no_tailscale_and_unreadable_state_change_nothing() {
     assert_no_forbidden_calls(&lines);
     let escalate = &lines[find_line(&lines, &["uid=1000 sudo", "--system-phase"])];
     assert!(!escalate.contains("--tailscale-"), "{escalate}");
-    assert!(!has_line(&lines, &["pacman -S", "tailscale"]) && !tailscale_calls(&lines).contains(&"up".to_string()));
+    assert!(
+        !has_line(&lines, &["pacman -S", "tailscale"])
+            && !tailscale_calls(&lines).contains(&"up".to_string())
+    );
     assert!(t.contains("the Tailscale state cannot be read"), "{t}");
-    assert!(t.contains("tailscale funnel --bg unix:"), "the printed steps stay:\n{t}");
+    assert!(
+        t.contains("tailscale funnel --bg unix:"),
+        "the printed steps stay:\n{t}"
+    );
 }
 
 /// Runs `call` in bash with the named setup.sh functions loaded (no other part of setup.sh
@@ -3467,7 +3523,9 @@ fn run_functions(names: &[&str], prelude: &str, call: &str, stdin: &str) -> Outp
             setup.display()
         ));
     }
-    script.push_str("info() { printf '[INFO]  %s\\n' \"$*\"; }\nwarn() { printf '[WARN]  %s\\n' \"$*\"; }\n");
+    script.push_str(
+        "info() { printf '[INFO]  %s\\n' \"$*\"; }\nwarn() { printf '[WARN]  %s\\n' \"$*\"; }\n",
+    );
     script.push_str("plan() { printf '[PLAN] %s: %s - %s\\n' \"$1\" \"$2\" \"$3\"; }\n");
     script.push_str(prelude);
     script.push('\n');
@@ -3484,14 +3542,23 @@ fn run_functions(names: &[&str], prelude: &str, call: &str, stdin: &str) -> Outp
         .spawn()
         .expect("bash");
     use std::io::Write as _;
-    child.stdin.take().expect("stdin").write_all(stdin.as_bytes()).expect("write");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write");
     child.wait_with_output().expect("wait")
 }
 
 /// STX21 (spec 7.2, STX-B13, OD-Q1 triggers): the exposure decision table.
 #[test]
 fn test_stx_decide_exposure_table() {
-    const NAMES: [&str; 3] = ["decide_exposure", "tailscale_install_supported", "decide_recovery"];
+    const NAMES: [&str; 3] = [
+        "decide_exposure",
+        "tailscale_install_supported",
+        "decide_recovery",
+    ];
     let base = "NO_TAILSCALE=false; EXPOSURE_HELPER_OK=true; ONLY_PHASE=''; TSD_STATE=Running; \
                 TSD_HANDLER=none; TSD_HTTPS=yes; TSD_FUNNEL_CAP=yes; COMPANION_RUN=true; \
                 CONFIG_ACTION=create; REMOTE_CONFIG=/x/remote.toml; TARGET_UID=1000; \
@@ -3505,7 +3572,11 @@ fn test_stx_decide_exposure_table() {
             "decide_exposure; printf '%s|%s|%s|%s' \"$EXPOSE\" \"$TS_SETUP\" \"$FUNNEL_UNAVAILABLE\" \"$EXPOSE_REASON\"",
             "",
         );
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8_lossy(&out.stdout).to_string()
     };
     for (extra, want) in [
@@ -3533,14 +3604,31 @@ fn test_stx_decide_exposure_table() {
         assert!(got.starts_with(want), "{extra:?}: {got:?} must start with {want:?}");
     }
     let recover = |extra: &str| {
-        let out = run_functions(&NAMES, &format!("{base}; {extra}"), "decide_recovery; printf '%s|%s' \"$TS_RECOVER\" \"$TS_RECOVER_NOTE\"", "");
+        let out = run_functions(
+            &NAMES,
+            &format!("{base}; {extra}"),
+            "decide_recovery; printf '%s|%s' \"$TS_RECOVER\" \"$TS_RECOVER_NOTE\"",
+            "",
+        );
         String::from_utf8_lossy(&out.stdout).to_string()
     };
     assert_eq!(recover(""), "yes|");
-    assert_eq!(recover("SSH_CONNECTION='192.168.1.20 50000 192.168.1.2 22'"), "yes|");
-    assert_eq!(recover("SSH_CONNECTION='100.101.102.103 50000 100.64.0.2 22'"), "no|SSH over the tailnet");
-    assert_eq!(recover("SSH_CONNECTION='fd7a:115c:a1e0::5 50000 fd7a:115c:a1e0::2 22'"), "no|SSH over the tailnet");
-    assert_eq!(recover("SSH_CONNECTION='?? 1 2 3'"), "no|SSH session of unknown origin");
+    assert_eq!(
+        recover("SSH_CONNECTION='192.168.1.20 50000 192.168.1.2 22'"),
+        "yes|"
+    );
+    assert_eq!(
+        recover("SSH_CONNECTION='100.101.102.103 50000 100.64.0.2 22'"),
+        "no|SSH over the tailnet"
+    );
+    assert_eq!(
+        recover("SSH_CONNECTION='fd7a:115c:a1e0::5 50000 fd7a:115c:a1e0::2 22'"),
+        "no|SSH over the tailnet"
+    );
+    assert_eq!(
+        recover("SSH_CONNECTION='?? 1 2 3'"),
+        "no|SSH session of unknown origin"
+    );
     assert_eq!(recover("NO_TS_RECOVER=true"), "no|--no-tailscale-recover");
 }
 
@@ -3562,8 +3650,16 @@ fn test_stx_b17_first_funnel_exposure_asks_y_n() {
     assert_eq!(ask("", "\n"), "serve|yes");
     assert_eq!(ask("", "y\n\n"), "funnel|yes");
     assert_eq!(ask("", "y\nn\n"), "funnel|no");
-    assert_eq!(ask("TSD_HANDLER=ours; TSD_FUNNEL=on", "n\n"), "funnel|no", "only the consent is asked");
-    assert_eq!(ask("INTERACTIVE=false", "n\nn\n"), "funnel|yes", "--yes asks nothing");
+    assert_eq!(
+        ask("TSD_HANDLER=ours; TSD_FUNNEL=on", "n\n"),
+        "funnel|no",
+        "only the consent is asked"
+    );
+    assert_eq!(
+        ask("INTERACTIVE=false", "n\nn\n"),
+        "funnel|yes",
+        "--yes asks nothing"
+    );
 }
 
 /// STX23 (spec 7.6, 7.7, 4.1, STX-B10): the outcome after the companion phase comes from the
@@ -3580,7 +3676,13 @@ fn test_stx_b10_outcome_and_exit_precedence() {
         "case \"$1\" in\n  detect) printf 'state=%s\\nhandler=%s\\nfunnel=%s\\n' \"$H_STATE\" \"$H_HANDLER\" \"$H_FUNNEL\" ;;\n  probe) printf 'result=%s\\n' \"$H_RESULT\" ;;\n  hint) echo \"hint $2\" ;;\nesac\n",
     )
     .unwrap();
-    const NAMES: [&str; 5] = ["exposure_outcome", "exposure_detect", "final_exit_code", "valid_rp_id", "valid_login"];
+    const NAMES: [&str; 5] = [
+        "exposure_outcome",
+        "exposure_detect",
+        "final_exit_code",
+        "valid_rp_id",
+        "valid_login",
+    ];
     let run = |extra: &str| {
         let out = run_functions(
             &NAMES,
@@ -3596,21 +3698,47 @@ fn test_stx_b10_outcome_and_exit_precedence() {
         String::from_utf8_lossy(&out.stdout).to_string()
     };
     let t = run("");
-    assert!(t.contains(&format!("[OK] companion: https://{RP_ID}/ answers from the Internet")) && t.ends_with("exit=0 5 3"), "{t}");
+    assert!(
+        t.contains(&format!(
+            "[OK] companion: https://{RP_ID}/ answers from the Internet"
+        )) && t.ends_with("exit=0 5 3"),
+        "{t}"
+    );
     let t = run("H_RESULT=answered:502");
-    assert!(t.contains("[WARN]") && t.contains("journalctl --user -u soos-remote") && t.contains("hint unverified") && t.ends_with("exit=8 5 3"), "{t}");
+    assert!(
+        t.contains("[WARN]")
+            && t.contains("journalctl --user -u soos-remote")
+            && t.contains("hint unverified")
+            && t.ends_with("exit=8 5 3"),
+        "{t}"
+    );
     let t = run("H_STATE=Stopped");
     assert!(t.contains("hint down") && t.ends_with("exit=8 5 3"), "{t}");
     let t = run("H_FUNNEL=off");
-    assert!(t.contains("[FAIL] funnel: not configured") && t.ends_with("exit=8 5 3"), "{t}");
+    assert!(
+        t.contains("[FAIL] funnel: not configured") && t.ends_with("exit=8 5 3"),
+        "{t}"
+    );
     let t = run("H_HANDLER=unknown");
-    assert!(t.contains("answers from the Internet") && t.ends_with("exit=0 5 3"), "a handler the user cannot read is judged by the probe: {t}");
+    assert!(
+        t.contains("answers from the Internet") && t.ends_with("exit=0 5 3"),
+        "a handler the user cannot read is judged by the probe: {t}"
+    );
     let t = run("EXPOSE=serve; H_FUNNEL=off");
-    assert!(t.contains("is published on the tailnet") && t.ends_with("exit=0 5 3"), "{t}");
+    assert!(
+        t.contains("is published on the tailnet") && t.ends_with("exit=0 5 3"),
+        "{t}"
+    );
     let t = run("EXPOSE=serve; FUNNEL_UNAVAILABLE=true");
-    assert!(t.ends_with("exit=8 5 3"), "Funnel requested without the attribute: {t}");
+    assert!(
+        t.ends_with("exit=8 5 3"),
+        "Funnel requested without the attribute: {t}"
+    );
     let t = run("EXPOSE=printed; H_STATE=Stopped");
-    assert!(t.ends_with("exit=0 5 3") && !t.contains("hint"), "a printed run never changes the exit code: {t}");
+    assert!(
+        t.ends_with("exit=0 5 3") && !t.contains("hint"),
+        "a printed run never changes the exit code: {t}"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -3624,7 +3752,11 @@ fn test_stx_b18_enroll_code_only_when_guarded() {
     fs::create_dir_all(&dir).unwrap();
     write_exec(
         &dir.join("soos-remote"),
-        &format!("#!{}\n[[ \"$1\" == enroll-code ]] && echo 'CODE-424242' && touch '{}/called'\n", bash_path().display(), dir.display()),
+        &format!(
+            "#!{}\n[[ \"$1\" == enroll-code ]] && echo 'CODE-424242' && touch '{}/called'\n",
+            bash_path().display(),
+            dir.display()
+        ),
     );
     let run = |extra: &str| {
         let _ = fs::remove_file(dir.join("called"));
@@ -3634,11 +3766,26 @@ fn test_stx_b18_enroll_code_only_when_guarded() {
             "show_enroll_code",
             "",
         );
-        (String::from_utf8_lossy(&out.stdout).to_string(), dir.join("called").exists())
+        (
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            dir.join("called").exists(),
+        )
     };
     let (t, called) = run("");
-    assert!(called && t.contains("CODE-424242") && t.contains("turn the Tailscale VPN ON") && t.contains(&format!("https://{RP_ID}/")), "{t}");
-    for extra in ["INTERACTIVE=false", "LOCAL_SEAT=false", "COMPANION_OK=false", "TSD_HANDLER=none", "TSD_STATE=Stopped"] {
+    assert!(
+        called
+            && t.contains("CODE-424242")
+            && t.contains("turn the Tailscale VPN ON")
+            && t.contains(&format!("https://{RP_ID}/")),
+        "{t}"
+    );
+    for extra in [
+        "INTERACTIVE=false",
+        "LOCAL_SEAT=false",
+        "COMPANION_OK=false",
+        "TSD_HANDLER=none",
+        "TSD_STATE=Stopped",
+    ] {
         let (t, called) = run(extra);
         assert!(!called && !t.contains("CODE"), "{extra}: {t}");
     }
