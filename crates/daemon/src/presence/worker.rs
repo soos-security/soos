@@ -106,6 +106,9 @@ pub enum ScanOutcome {
     /// The proximity gate refused at the re-check before `UnlockSession` (GitHub #683): the
     /// owner's paired phone left during the scan; nothing is unlocked.
     ProximityRefused,
+    /// The security key mode requires the key (GitHub #817): refused at the last check before
+    /// `UnlockSession`; nothing is unlocked.
+    KeyModeRefused,
 }
 
 /// Result of one tick.
@@ -254,6 +257,14 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     /// Absence watch of the maximum security mode (GitHub #811, `[presence] absence_lock`):
     /// `None` (the default) never samples an unlocked session.
     absence: Option<soos_presence_core::absence_lock::AbsenceWatch>,
+    /// Whether the security key mode lets presence unlock (GitHub #817; decided in `main.rs` by
+    /// the key crate's `KeyMode::allows_presence_unlock`): `true` (the default, mode `off`)
+    /// changes nothing.
+    key_mode_allows_presence: bool,
+    /// The mode's configuration name, for the one log line (an enum name only).
+    key_mode_name: &'static str,
+    /// Whether the key-mode refusal was already logged (once per worker).
+    key_mode_noticed: bool,
     /// Set by the absence watch step of the current tick; a tick that does not reach it
     /// forgets the followed period.
     absence_followed: bool,
@@ -324,6 +335,9 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             last_intent_notice: None,
             proximity: None,
             absence: None,
+            key_mode_allows_presence: true,
+            key_mode_name: "off",
+            key_mode_noticed: false,
             absence_followed: false,
         }
     }
@@ -488,6 +502,37 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
     ) -> Self {
         self.absence = config.watch();
         self
+    }
+
+    /// Wires the security key mode (GitHub #817, review of PR #864): `allows_presence_unlock`
+    /// is `KeyMode::allows_presence_unlock` of the configured mode and `mode_name` its
+    /// configuration name. When it is `false` (`key_only`, `key_and_face`) a tick with a locked
+    /// session is skipped before the template read, the attempt and any camera wake
+    /// ([`SkipReason::KeyModeRequiresKey`]), and it is asked again right before `UnlockSession`
+    /// ([`ScanOutcome::KeyModeRefused`]). The lock side (the absence lock of an unlocked
+    /// session) is unchanged.
+    #[must_use]
+    pub fn with_key_mode(mut self, allows_presence_unlock: bool, mode_name: &'static str) -> Self {
+        self.key_mode_allows_presence = allows_presence_unlock;
+        self.key_mode_name = mode_name;
+        self
+    }
+
+    /// `true` when the security key mode forbids presence unlock; logs it once (the mode name
+    /// only).
+    fn key_mode_refuses(&mut self) -> bool {
+        if self.key_mode_allows_presence {
+            return false;
+        }
+        if !self.key_mode_noticed {
+            self.key_mode_noticed = true;
+            info!(
+                key_mode = self.key_mode_name,
+                "Presence auto-unlock is off while the security key mode requires the key; \
+                 sessions unlock with the key (or the password)"
+            );
+        }
+        true
     }
 
     /// `true` when a wired proximity gate refuses presence unlock now.
@@ -854,6 +899,11 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             }
             return self.skip(SkipReason::NoLockedSession);
         }
+        // 5b. Security key mode (GitHub #817): a mode that requires the key never lets presence
+        // unlock; before any template read, attempt or camera wake.
+        if self.key_mode_refuses() {
+            return self.skip(SkipReason::KeyModeRequiresKey);
+        }
         // 6. Grace and scan interval.
         let due = self
             .tracker
@@ -1017,7 +1067,8 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             | ScanOutcome::AwaitingAbsence
             | ScanOutcome::CameraChanged
             | ScanOutcome::IntentNotConfirmed
-            | ScanOutcome::ProximityRefused => Some(ScanEnd::NotRecognized),
+            | ScanOutcome::ProximityRefused
+            | ScanOutcome::KeyModeRefused => Some(ScanEnd::NotRecognized),
         };
         match end {
             Some(end) => published.finish(end, (self.clock_fn)().ok()),
@@ -1347,6 +1398,11 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         // The phone may have left during the scan (GitHub #683).
         if self.proximity_refuses() {
             return ScanOutcome::ProximityRefused;
+        }
+        // The last check before the unlock: a mode that requires the key never lets the face
+        // alone unlock (GitHub #817).
+        if self.key_mode_refuses() {
+            return ScanOutcome::KeyModeRefused;
         }
         // The captures may come from another device if the camera changed (GitHub #491).
         if self.pipeline.camera.identity_changes() != camera_epoch {

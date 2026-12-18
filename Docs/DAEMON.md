@@ -1159,6 +1159,16 @@ is rendered as `Allow` / `FaceMatch`; a wrong PIN, a blocked key or no enrolled 
 `PolicyRefused`, a key timeout `Unavailable` / `Timeout`, a malformed relay message
 `ProtocolError` / `MalformedRequest`. Logs carry enums only.
 
+**Presence auto-unlock in a key mode** (review of PR #864): presence verifies the face only and
+can neither ask for a touch nor relay a PIN, so `key_only` and `key_and_face` never let it unlock
+(`soos_hwkey::KeyMode::allows_presence_unlock`). `main.rs` passes `[hwkey] mode` to the presence
+worker (`with_key_mode`): a tick with a locked session is skipped with `key_mode_requires_key`
+before the template read, the attempt and any camera wake, and the mode is checked again right
+before the single `UnlockSession` call (`ScanOutcome::KeyModeRefused`). The refusal is logged
+once, with the mode name only. The lock side is unchanged: the absence lock of an unlocked
+session and the walk-away lock keep locking. `off` and `fallback` unlock as before. This closes a
+gap that predates the GUI row branch: since #817 PR 3, a key mode gated only the PAM path.
+
 ## 8c. Setting the Security Key Unlock Up (GitHub #817 PR 5)
 
 `sudo soos-admin key-unlock <mode> [--plain-stick on|off] [--config <daemon.toml>]` is the only
@@ -1176,9 +1186,9 @@ on|off]`, also with `--only-phase presence`) runs it, checks the file with
 failure (a failed restore is reported `NOT restored` and retried by the rollback). An existing
 drop-in of either name without the packaged marker line `# soos-daemon drop-in: ` is an
 administrator's own file: setup never overwrites or removes it and reports the step `not
-applied`. With `key_only` or `key_and_face` the face alone no longer unlocks, presence unlock
-included, until a key is enrolled for the account (`KeyMissing`); the password keeps working, and
-setup says so. Setup never asks for a PIN and never writes a pad: enrol the keys yourself with
+applied`. With `key_only` or `key_and_face` the face alone no longer unlocks (`KeyMissing`) and
+presence auto-unlock is off (section 8b); until a key is enrolled for the account only the
+password unlocks, and setup says so. Setup never asks for a PIN and never writes a pad: enrol the keys yourself with
 `sudo soos-admin key enroll --user <user> --label <name>` (PIN, then touch) and, with the plain
 stick, `sudo soos-admin key enroll-stick --user <user> --label usb --uuid <filesystem UUID>
 --accept-copy-risk`. A key mode needs `[dispatcher] connection_timeout_ms` of at least 5000 and the

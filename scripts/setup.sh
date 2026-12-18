@@ -4125,9 +4125,10 @@ absence_lock_restore() {
     fi
 }
 
-# Undoes the step after a failure. When the restore worked, the journal entry and the backup are
-# dropped and ABSENCE_LOCK_UNDONE reads "restored"; when it failed, both are kept so the rollback
-# of the failed phase retries the restore, ABSENCE_LOCK_UNDONE says so, and it returns 1.
+# Undoes the step after a failure. When the restore worked, the journal entry is dropped and
+# ABSENCE_LOCK_UNDONE reads "restored"; when it failed, the entry is kept so the rollback of the
+# failed phase retries the restore, ABSENCE_LOCK_UNDONE says so, and it returns 1. The backup
+# itself is removed by the EXIT trap in both cases (on_exit_system), after any rollback.
 ABSENCE_LOCK_UNDONE=""
 absence_lock_abort() {
     if absence_lock_restore; then
@@ -4360,10 +4361,11 @@ key_unlock_notes() {
     fi
     info "Security key unlock: enrol each key yourself (setup never asks for a PIN): sudo soos-admin key enroll --user ${TARGET_USER} --label <name> (enter the key's PIN, then touch it); a second key as a backup is recommended"
     info "Security key unlock: the key search and the touch need [dispatcher] connection_timeout_ms of at least 5000 and the PAM timeout_ms raised to match; soos-admin status flags a short one (key unlocks then fail closed; the password always works)"
-    # Every mode but fallback (off returned above) needs the key: without an enrolled one the
-    # face is refused (KeyMissing of soos-hwkey).
+    # Every mode but fallback (off returned above) needs the key: the face alone is refused
+    # (KeyMissing of soos-hwkey) and presence auto-unlock never unlocks (it cannot ask for the
+    # key; KeyMode::allows_presence_unlock).
     if [[ "${mode}" != fallback ]]; then
-        warn "Security key unlock (${mode}): until a key is enrolled for ${TARGET_USER}, the face alone no longer unlocks, presence unlock included; the password keeps working"
+        warn "Security key unlock (${mode}): the face alone no longer unlocks and presence auto-unlock is off in this mode (the absence lock still locks); until a key is enrolled for ${TARGET_USER} only the password unlocks; the password keeps working"
     fi
     if [[ "${stick}" == on ]]; then
         info "Plain stick: sudo soos-admin key enroll-stick --user ${TARGET_USER} --label usb --uuid <filesystem UUID from lsblk -o NAME,UUID,MOUNTPOINT> --accept-copy-risk (setup never writes the pad)"

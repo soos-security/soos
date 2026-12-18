@@ -6023,8 +6023,9 @@ fn test_hwu8_failed_restore_is_reported_and_retried() {
     assert!(!fail.contains("nothing changed"), "{fail}");
 }
 
-/// HWU9: `key_only` and `key_and_face` tell the owner that the face (presence included) stops
-/// unlocking until a key is enrolled and that the password keeps working; `fallback` does not.
+/// HWU9: `key_only` and `key_and_face` tell the owner that the face alone no longer unlocks, that
+/// presence auto-unlock is off in the mode, that only the password unlocks until a key is
+/// enrolled, and that the password keeps working; `fallback` does not.
 #[test]
 fn test_hwu9_key_modes_warn_that_the_face_alone_stops() {
     let h = Harness::new("hwkey_notes");
@@ -6037,9 +6038,9 @@ fn test_hwu9_key_modes_warn_that_the_face_alone_stops() {
         let out = h.run(&["--yes", "--key-unlock", mode]);
         let t = text(&out);
         assert_eq!(code(&out), 0, "{t}");
-        let note = t
-            .contains("until a key is enrolled for alice, the face alone no longer unlocks")
-            && t.contains("presence unlock included")
+        let note = t.contains(
+            "the face alone no longer unlocks and presence auto-unlock is off in this mode",
+        ) && t.contains("until a key is enrolled for alice only the password unlocks")
             && t.contains("the password keeps working");
         assert_eq!(note, warned, "{mode}: {t}");
     }

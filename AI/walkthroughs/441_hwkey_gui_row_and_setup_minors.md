@@ -4,7 +4,7 @@
 - **Issue**: GitHub #817 (last code piece) — **Branch**: `feat/hwkey-gui-row`
 - **ADR**: 2026-12-18 "Physical Security Key Sandbox Drop-ins and Review Follow-ups", amendment
   of the last code piece
-- **Matrix criteria**: HWG1–HWG4, HWU7–HWU10, ABL14, HWK37 (HWK17 and HWP8 stay pending: owner hardware
+- **Matrix criteria**: HWG1–HWG4, HWU7–HWU10, ABL14, HWK37–HWK40 (HWK17 and HWP8 stay pending: owner hardware
   check)
 
 ## 1. Context
@@ -34,9 +34,19 @@ suggestion for the wizard. The absence lock step of PR #859 had the same failed-
   (and the key step's backups) only when the restore worked. Otherwise the FAIL line says
   `NOT restored: the rollback retries it; check …`, and the kept entry makes the rollback of the
   failed phase retry the restore.
-- **Notes**: `key_unlock_notes` warns, for every mode but `fallback`, that until a key is enrolled
-  the face alone no longer unlocks, presence unlock included, and that the password keeps
-  working.
+- **Notes**: `key_unlock_notes` warns, for every mode but `fallback`, that the face alone no
+  longer unlocks and presence auto-unlock is off in the mode (the absence lock still locks), that
+  until a key is enrolled only the password unlocks, and that the password keeps working.
+- **Key modes gate presence auto-unlock** (candid review MAJOR): the presence worker started on
+  `[presence] enabled` alone and never read `[hwkey]`, so in `key_only` and `key_and_face` a
+  matched face still unlocked the session through logind, bypassing the key. The gap predates
+  this branch (#817 PR 3 gated only the PAM path). The pure decision
+  `soos_hwkey::KeyMode::allows_presence_unlock` (`off`, `fallback`: yes; `key_only`,
+  `key_and_face`: no) is read by the worker (`with_key_mode`, wired from `config.hwkey.mode` in
+  `main.rs`) twice: a tick with a locked session is skipped with `key_mode_requires_key` before the
+  template read and any camera wake, and the single `UnlockSession` call is preceded by the same
+  check (`ScanOutcome::KeyModeRefused`). Logged once with the mode name. The absence lock and the
+  walk-away lock are unchanged. The GUI labels now say `no presence unlock`.
 - **Status file group**: `soos_daemon::hwkey::write_status` gives `hwkey-status` the group of
   the runtime directory before the rename, exactly as the proximity status file does
   (`root:soos 0640` in production; a failed re-grouping keeps the creator's group). Without it the
@@ -50,12 +60,18 @@ suggestion for the wizard. The absence lock step of PR #859 had the same failed-
   read), HWG3 (rows, enums only, hidden while off), HWG4 (throttled poll).
 - `tests/invariants/src/setup_contract.rs`: HWU7 (foreign drop-in untouched, marked one
   replaced), HWU8 and ABL14 (failed restore reported and retried by the rollback), HWU9 (the
-  face-stops warning). The harness gained `STUB_DROP_BACKUPS`: the fake `soos-admin` and
+  warning). The harness gained `STUB_DROP_BACKUPS`: the fake `soos-admin` and
   `soos-daemon --check-config` remove setup's `daemon.toml` backups so the restore must fail.
   The fake `soos-admin key-unlock` now checks `STUB_KEY_UNLOCK_RC` after parsing its arguments
-  (same outcome for every call setup makes). No assertion was migrated.
+  (same outcome for every call setup makes). No pre-existing assertion was migrated.
 - `crates/setup-tui/tests/it/key_unlock_tests.rs`: HWU10.
 - `crates/daemon/tests/it/hwkey_removal_tests.rs`: HWK37 (mirrors PXY43).
+- `crates/hwkey/tests/it/mode_tests.rs`: HWK38; `crates/daemon/tests/it/presence_key_mode_tests.rs`:
+  HWK39; `tests/invariants/src/hwkey_setup_contract.rs`: HWK40.
+- Migrated on this branch (both suites are new here): HWU9 now expects the corrected warning
+  (`the face alone no longer unlocks and presence auto-unlock is off in this mode`, `until a key is
+  enrolled for alice only the password unlocks`) instead of `presence unlock included`, which
+  described a gate that did not exist; HWG3 expects the new `key_only` / `key_and_face` labels.
 
 ## 4. Remaining
 

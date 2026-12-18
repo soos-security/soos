@@ -61,6 +61,10 @@ pub enum SkipReason {
     /// The proximity gate refused: the owner's paired phone is not near (GitHub #683,
     /// `[proximity] gate`), checked before the lid, the attempt and any camera wake.
     ProximityGate,
+    /// The security key mode requires the key (`key_only`, `key_and_face`): presence, which
+    /// verifies the face only, never unlocks (GitHub #817, review of PR #864), checked before the
+    /// template read, the attempt and any camera wake.
+    KeyModeRequiresKey,
 }
 
 impl SkipReason {
@@ -93,6 +97,7 @@ impl SkipReason {
             Self::PresenceNotEnabled => "presence_not_enabled",
             Self::PeriodVetoCap => "period_veto_cap",
             Self::ProximityGate => "proximity_gate",
+            Self::KeyModeRequiresKey => "key_mode_requires_key",
         }
     }
 }

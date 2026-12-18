@@ -458,7 +458,13 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         // light during this lock period.
         .with_absence_arm()
         // GitHub #811: opt-in maximum security mode (`[presence] absence_lock = "on"`).
-        .with_absence_lock(config.presence_absence_lock);
+        .with_absence_lock(config.presence_absence_lock)
+        // GitHub #817: `key_only` and `key_and_face` require the key, which presence cannot
+        // ask for: presence never unlocks then (the absence lock keeps locking).
+        .with_key_mode(
+            config.hwkey.mode.allows_presence_unlock(),
+            config.hwkey.mode.as_str(),
+        );
         if config.presence_absence_lock.mode == AbsenceLockMode::On {
             info!(
                 delay_s = config.presence_absence_lock.delay_s,

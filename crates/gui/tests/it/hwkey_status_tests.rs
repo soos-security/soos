@@ -169,8 +169,14 @@ fn test_hwg3_rows_show_enums_only() {
 
     let mut all = Vec::new();
     for (mode, expected) in [
-        (KeyUnlockView::KeyOnly, "key only (the face is not used)"),
-        (KeyUnlockView::KeyAndFace, "key and face"),
+        (
+            KeyUnlockView::KeyOnly,
+            "key only (face not used to unlock; no presence unlock)",
+        ),
+        (
+            KeyUnlockView::KeyAndFace,
+            "key and face (no presence unlock)",
+        ),
         (
             KeyUnlockView::Fallback,
             "fallback (key when the camera is unavailable)",

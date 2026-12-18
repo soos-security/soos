@@ -207,8 +207,11 @@ pub fn hwkey_rows(view: HwkeyView) -> [HwkeyRow; 2] {
     let row = |label, value, tone| HwkeyRow { label, value, tone };
     let (mode, mode_tone) = match view.mode {
         KeyUnlockView::Off => ("off", RowTone::Muted),
-        KeyUnlockView::KeyOnly => ("key only (the face is not used)", RowTone::Good),
-        KeyUnlockView::KeyAndFace => ("key and face", RowTone::Good),
+        KeyUnlockView::KeyOnly => (
+            "key only (face not used to unlock; no presence unlock)",
+            RowTone::Good,
+        ),
+        KeyUnlockView::KeyAndFace => ("key and face (no presence unlock)", RowTone::Good),
         KeyUnlockView::Fallback => (
             "fallback (key when the camera is unavailable)",
             RowTone::Good,

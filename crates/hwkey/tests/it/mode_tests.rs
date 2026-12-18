@@ -224,3 +224,19 @@ fn test_hwk6_mode_names_roundtrip() {
     assert_eq!(KeyMode::Off.as_str(), "off");
     assert!(PolicyError::PlainStickNeedsFace.to_string().is_ascii());
 }
+
+/// HWK38 (review of PR #864): presence auto-unlock, which verifies the face only, is allowed in
+/// `off` and `fallback` and never in the modes that require the key.
+#[test]
+fn test_hwk38_key_modes_forbid_presence_unlock() {
+    use soos_hwkey::KeyMode;
+    for (mode, allowed) in [
+        (KeyMode::Off, true),
+        (KeyMode::Fallback, true),
+        (KeyMode::KeyOnly, false),
+        (KeyMode::KeyAndFace, false),
+    ] {
+        assert_eq!(mode.allows_presence_unlock(), allowed, "{mode:?}");
+    }
+    assert_eq!(KeyMode::ALL.len(), 4, "every mode is covered above");
+}

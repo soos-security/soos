@@ -533,8 +533,8 @@ While a security key unlock mode or the lock on removal is set, or the daemon pu
 `/run/soos/hwkey-status`, the Live Inspection telemetry card shows two rows under the proximity
 rows:
 
-- **Key Unlock:** `[hwkey] mode` of `/etc/soos/daemon.toml`: `off`, `key only (the face is not
-  used)`, `key and face`, `fallback (key when the camera is unavailable)` (green while a mode is
+- **Key Unlock:** `[hwkey] mode` of `/etc/soos/daemon.toml`: `off`, `key only (face not used to
+  unlock; no presence unlock)`, `key and face (no presence unlock)`, `fallback (key when the camera is unavailable)` (green while a mode is
   set), or `unknown` (unreadable file, invalid TOML, a value this version does not name).
 - **Key Removal Lock:** the daemon's live state when it publishes one: `on, armed (key present)`
   (green), `on, armed (key removed: locking)` (red), `on, disarmed (no enrolled key verified
