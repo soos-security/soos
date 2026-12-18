@@ -3,7 +3,7 @@
 - **Date**: 2026-12-18
 - **Target Branch**: `chore/soos-cli-wording`
 - **Base (merge-base)**: `a71fbc91` (equals `origin/main` after `git fetch`)
-- **Reviewed-Diff-Fingerprint**: `d934f803fc555ec11c5c9f7201ba24b467c5ea02485fb51bb3fcd4c2b4870f37`
+- **Reviewed-Diff-Fingerprint**: `80b909581550180de2030971082d7f7f15661003d13af71cf54582f0b61fe129`
 - **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/446_soos_entry_point_wording.md,
   Docs/DAEMON.md, Docs/ENROLLMENT_CLI.md, Docs/GUI_APPLICATION.md, Docs/LOCKSCREEN_WIDGET.md,
   Docs/NETWORK_LOCK.md, Docs/PACKAGING_AND_PROVISIONING.md, Docs/REMOTE_COMPANION.md, README.md,
@@ -21,7 +21,8 @@ A wording sweep (GitHub #832 PR 4): user-facing text names the desktop app "the 
 or its command `soos` instead of `soos-gui`; `setup.sh` gains one summary line naming `soos` and
 `soos-cli`; README Quick Start gains the `soos-cli admin|enroll` forms. No control flow, constant
 used as a key, or protocol string changed. Every migrated assertion is equivalent or stricter. One
-MINOR side effect of the generated `remote.toml` comment change is recorded below. No CRITICAL or
+MINOR side effect of the generated `remote.toml` comment change was found in the first pass
+(fingerprint `d934f803…`) and is now documented by commit `490b550a` (re-review delta below). No CRITICAL or
 MAJOR finding.
 
 ## 2. Test Changes (mechanical listing)
@@ -73,8 +74,19 @@ All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `scripts/setup.sh:2114` (with `scripts/setup.sh:3407`) — changing the comment that `render_remote_config` writes makes the `cmp -s` check fail for every existing setup-managed `remote.toml`, so the first `setup.sh` re-run after this change plans "rewrite ... (backup ...)" instead of "already done" and does not take the `UNITS_CURRENT=true` shortcut (setup.sh:3439). The rewrite keeps the same keys and values (the parser skips comments), so it is a one-time, benign change, but it contradicts walkthrough 446 line 8 "Behaviour: unchanged". Suggested: note the one-time rewrite in the walkthrough/ADR amendment; no code change needed.
+- **[MINOR, RESOLVED in 490b550a]** `scripts/setup.sh:2114` (with `scripts/setup.sh:3407`) — changing the comment that `render_remote_config` writes makes the `cmp -s` check fail for every existing setup-managed `remote.toml`, so the first `setup.sh` re-run after this change plans "rewrite ... (backup ...)" instead of "already done" and does not take the `UNITS_CURRENT=true` shortcut (setup.sh:3439). The rewrite keeps the same keys and values (the parser skips comments), so it is a one-time, benign change, but it contradicts walkthrough 446 line 8 "Behaviour: unchanged". Suggested: note the one-time rewrite in the walkthrough/ADR amendment; no code change needed.
 - **[SUGGESTION]** `Docs/PACKAGING_AND_PROVISIONING.md` "Install prefix and `soos` (GitHub #318)" reads oddly as a heading-like phrase; "the soos desktop app" would read better. Optional.
+
+## 4b. Re-review of the Delta (commit `490b550a`)
+
+`git diff e87b4f02 490b550a`: docs only, two lines. Walkthrough 446 line 8 and the ADR amendment
+"[2026-12-18] Wording Sweep of the Entry Points" now state that the first `scripts/setup.sh` run
+after this change finds an existing setup-managed `remote.toml` different (`cmp -s`), plans its
+rewrite with a backup and reruns the companion unit step, keys and values unchanged. Checked against
+`scripts/setup.sh:2562` (marker-only managed detection, comments skipped), `:3407` (`cmp -s`) and
+`:3439` (`UNITS_CURRENT` shortcut): accurate. English only; no code, test or fixture change. The
+MINOR finding above is **RESOLVED** (documented; no code change required). The SUGGESTION stays
+optional.
 
 ## 5. Final Verdict
 
