@@ -25,6 +25,9 @@
 #   verify      scripts/wait_daemon_ready.sh and soos-admin camera list (root)
 #   enrollment  daemon stopped, soos-enroll enroll --username <user>, daemon
 #               started again; from a local seat only (root)
+#   pam         --pam on|off, on by default: scripts/pam_activate.sh activates the
+#               family's PAM profile once the daemon is healthy and the user has a
+#               face template (snapshot first, rollback on any failure; root)
 #   state       <localstatedir>/lib/soos/state/setup.json, bounded, no secret (root)
 #   preview     camera view, daemon side: <sysconfdir>/soos/daemon.toml [preview]
 #               created only when the file is absent (root)
@@ -47,10 +50,11 @@
 #
 # The phone companion (GitHub #400, PR 2 of #362; ADR 2026-10-15 "Setup User Phase:
 # Phone Companion Profile With Default-On Features") runs after the root half, as the
-# session owner, only when setup was started as that user. This version never
-# activates PAM and never changes the Tailscale configuration (later PRs of #362). It
-# only reports, read-only, whether the family's PAM stack already calls pam_soos.so
-# (scripts/pam_stack_probe.sh, GitHub #623).
+# session owner, only when setup was started as that user. It never changes the Tailscale
+# configuration. The PAM stack is read through scripts/pam_stack_probe.sh (GitHub #623) and
+# edited only by scripts/pam_activate.sh in the pam phase (owner decision of 2026-12-13,
+# ADR 2026-12-18 "Setup Activates the Distribution PAM Profile by Default"): the shared stack
+# of the family only, never the GDM stack or another service file.
 # =============================================================================
 
 set -euo pipefail
@@ -81,6 +85,7 @@ readonly EXIT_USAGE=2
 readonly EXIT_INCOMPLETE=3
 readonly EXIT_REFUSED=4
 readonly EXIT_COMPANION=5
+readonly EXIT_PAM=6
 readonly EXIT_BUILD=40
 readonly EXIT_NOT_READY=70
 
@@ -211,6 +216,8 @@ detected() { printf '[DETECT] %s\n' "$*"; }
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKSPACE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PAM_PROBE="${SCRIPT_DIR}/pam_stack_probe.sh"
+# The only script that edits the shared PAM stack (pam phase, GitHub #707).
+PAM_HELPER="${SCRIPT_DIR}/pam_activate.sh"
 SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
 
 ASSUME_YES=false
@@ -220,6 +227,8 @@ ENROLL=true
 ENROLL_OTHER_USER=false
 PRESENCE=""
 LOCK_WIDGET=""
+# --pam on|off (GitHub #707): empty means "not given": on, unless the state file records off.
+PAM_OPT=""
 SKIP_PACKAGES=false
 REINSTALL=false
 # --only-phase (GitHub #707 third slice, #707.8): one phase retried alone; allow-list in the
@@ -248,9 +257,10 @@ Usage: $(basename "$0") [OPTIONS]
 Installs soos from this checkout in one command: build dependencies, verified Rust
 toolchain, release build, system install (scripts/install.sh --start), socket access
 for the user, presence auto-unlock state, daemon health and camera check, and face
-enrollment when run from a local seat. Re-running it is safe: finished phases are
-reported as "already done". Setup never activates PAM: it only reports whether
-the PAM stack of the distribution already calls pam_soos.so.
+enrollment when run from a local seat, then activation of the distribution's PAM
+profile (--pam off skips it). Re-running it is safe: finished phases are reported
+as "already done". The PAM step checks first, records a snapshot of the PAM
+stack, keeps the password prompt and restores the stack on any failure.
 
 Options:
   -y, --yes                Non-interactive: do not ask for confirmation (required
@@ -279,11 +289,26 @@ Options:
                            only when <sysconfdir> is /etc (the GNOME extension
                            reads /etc/soos/lockwidget.disable), otherwise the
                            exact command is printed and reported not applied
+  --pam <on|off>           Activate the distribution's PAM profile, on by default
+                           (no question): after the enrollment, when the daemon
+                           is healthy, the user has a face template and
+                           pam_soos.so and the family's template are installed.
+                           Arch: the documented system-auth edit (stock pambase
+                           stack only); Debian/Ubuntu: the soos and soos-notify
+                           pam-configs profiles enabled; Fedora/RHEL: the
+                           custom/soos profile selected with the current
+                           features (local profile only); the exact commands
+                           are in scripts/pam_activate.sh. A snapshot is taken first, the result
+                           is checked, and any failure restores the stack (exit
+                           6). The password prompt stays; the GDM stack and
+                           other service files are never touched. off skips the
+                           step and is recorded: later runs keep it until --pam
+                           on is given
   --skip-packages          Do not install missing packages (the command is printed)
   --reinstall              Run scripts/install.sh even when the install looks complete
   --only-phase <PHASE>     Run one phase alone on an installed soos, to retry it;
                            PHASE is enrollment, companion, lockscreen, access,
-                           presence or lock-widget. No package, toolchain,
+                           presence, lock-widget or pam. No package, toolchain,
                            build or system install step runs, and no phase
                            other than PHASE. enrollment: the daemon check and
                            the face enrollment only (one escalation); it also
@@ -295,11 +320,11 @@ Options:
                            a full run sets up. lockscreen: the lock-screen step
                            only, as you, never as root (no escalation); it reads
                            the lock widget state the system phase recorded.
-                           access, presence, lock-widget: that root step only
-                           (one escalation), on an installed and verified
+                           access, presence, lock-widget, pam: that root step
+                           only (one escalation), on an installed and verified
                            system; a failure rolls back that step only.
                            presence also takes --presence, lock-widget also
-                           takes --lock-widget. Each also takes --yes,
+                           takes --lock-widget, pam also takes --pam. Each also takes --yes,
                            --dry-run, --user, --distro and the directory
                            options, nothing else
   --distro <FAMILY>        Package family: debian, fedora or arch (default:
@@ -386,6 +411,8 @@ Exit codes:
       build of this run are kept)
   5   installed, but the phone companion setup failed (its changes of this run
       were rolled back; the face install is kept)
+  6   installed, but the PAM activation failed (the PAM stack was restored to
+      its content before the step; nothing else rolled back)
   40  build failed (nothing installed)
   70  installed, but the daemon is not ready (nothing rolled back)
   129 hangup (HUP), 131 quit (QUIT): as 130 and 143
@@ -516,6 +543,14 @@ while [[ $# -gt 0 ]]; do
             esac
             shift 2
             ;;
+        --pam)
+            require_value "$@"
+            case "$2" in
+                on|off) PAM_OPT="$2" ;;
+                *) usage_error "--pam takes on or off: '$2'" ;;
+            esac
+            shift 2
+            ;;
         --skip-packages)
             SKIP_PACKAGES=true
             shift
@@ -530,8 +565,8 @@ while [[ $# -gt 0 ]]; do
             # AI/architect_spec_setup_phase_model.md section 1,
             # AI/architect_spec_setup_root_phase_retry.md section 1).
             case "$2" in
-                enrollment|companion|lockscreen|access|presence|lock-widget) ONLY_PHASE="$2" ;;
-                *) usage_error "--only-phase takes enrollment, companion, lockscreen, access, presence or lock-widget: '$2'" ;;
+                enrollment|companion|lockscreen|access|presence|lock-widget|pam) ONLY_PHASE="$2" ;;
+                *) usage_error "--only-phase takes enrollment, companion, lockscreen, access, presence, lock-widget or pam: '$2'" ;;
             esac
             shift 2
             ;;
@@ -621,10 +656,10 @@ IS_ROOT=false
 
 # True for the root flag phases run alone (GitHub #707.8 second PR, spec
 # AI/architect_spec_setup_root_phase_retry.md): access, presence and lock widget, each with a
-# rollback journal of its own.
+# rollback journal of its own, and pam (GitHub #707), whose rollback is its helper's own.
 phase_root_flag() {
     case "${ONLY_PHASE}" in
-        access|presence|lock-widget) return 0 ;;
+        access|presence|lock-widget|pam) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -776,11 +811,13 @@ ask_features() {
 # --only-phase changes no other phase: an option that would is refused (spec
 # AI/architect_spec_setup_phase_model.md section 3.2, AI/architect_spec_setup_root_phase_retry.md
 # section 2). The companion options belong to the companion, --enroll-other-user to the
-# enrollment, --presence to the presence phase, --lock-widget to the lock widget phase.
+# enrollment, --presence to the presence phase, --lock-widget to the lock widget phase, --pam to
+# the pam phase.
 if [[ -n "${ONLY_PHASE}" ]]; then
     if [[ "${ENROLL}" != true || "${REINSTALL}" == true || "${SKIP_PACKAGES}" == true \
             || ( "${ONLY_PHASE}" != presence && -n "${PRESENCE}" ) \
             || ( "${ONLY_PHASE}" != lock-widget && -n "${LOCK_WIDGET}" ) \
+            || ( "${ONLY_PHASE}" != pam && -n "${PAM_OPT}" ) \
             || "${NO_REMOTE}" == true \
             || ( "${ONLY_PHASE}" != companion && "${COMPANION_OPTS}" == true ) \
             || ( "${ONLY_PHASE}" != enrollment && "${ENROLL_OTHER_USER}" == true ) \
@@ -790,6 +827,7 @@ if [[ -n "${ONLY_PHASE}" ]]; then
             companion) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --distro, the directory options and the phone companion options" ;;
             presence) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --presence, --distro and the directory options" ;;
             lock-widget) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --lock-widget, --distro and the directory options" ;;
+            pam) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --pam, --distro and the directory options" ;;
             *) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --distro and the directory options" ;;
         esac
     fi
@@ -2905,6 +2943,7 @@ root_phase_missing() {
 PREV_GROUP_ADDED=false
 PREV_FLAG_CREATED=false
 PREV_LW_FLAG_CREATED=false
+PREV_PAM_OFF=false
 STATE_REFUSE_CODE="${EXIT_USAGE}"
 
 state_invalid() {
@@ -2917,6 +2956,7 @@ read_state() {
     PREV_GROUP_ADDED=false
     PREV_FLAG_CREATED=false
     PREV_LW_FLAG_CREATED=false
+    PREV_PAM_OFF=false
     [[ -L "${STATE_DIR}" ]] && state_invalid "its directory is a symbolic link"
     [[ -L "${STATE_FILE}" ]] && state_invalid "it is a symbolic link"
     [[ -e "${STATE_FILE}" ]] || return 0
@@ -2956,6 +2996,10 @@ read_state() {
                 ;;
             enrolled) [[ "${value}" == true || "${value}" == false ]] || state_invalid "invalid enrolled" ;;
             pam_stack) [[ "${value}" == '"active"' || "${value}" == '"gdm"' ]] || state_invalid "invalid pam_stack" ;;
+            pam)
+                [[ "${value}" == '"off"' ]] || state_invalid "invalid pam"
+                PREV_PAM_OFF=true
+                ;;
             group_added_by_setup)
                 [[ "${value}" == true || "${value}" == false ]] || state_invalid "invalid ${key}"
                 [[ "${value}" == true ]] && PREV_GROUP_ADDED=true
@@ -2970,10 +3014,24 @@ read_state() {
     return 0
 }
 
+# The pam phase opt-in of the root half: --pam when given, else off when the state file records
+# an earlier --pam off, else on (the owner default of 2026-12-13).
+PAM_MODE="on"
+resolve_pam_mode() {
+    if [[ -n "${PAM_OPT}" ]]; then
+        PAM_MODE="${PAM_OPT}"
+    elif [[ "${PREV_PAM_OFF}" == true ]]; then
+        PAM_MODE="off"
+    else
+        PAM_MODE="on"
+    fi
+}
+
 # Read-only root checks of the system half (symbolic links are never followed).
 root_preflight() {
     local path
     read_state
+    resolve_pam_mode
     for path in "${SYSCONFDIR}/soos" "${PRESENCE_FLAG}" "${LOCK_WIDGET_FLAG}"; do
         if [[ -L "${path}" ]]; then
             error "${path} is a symbolic link; refusing to follow it"
@@ -3000,6 +3058,11 @@ write_state() {
     fi
     if [[ -e "${LOCK_WIDGET_FLAG}" || -L "${LOCK_WIDGET_FLAG}" ]]; then
         lock_keys+=$'  "lock_widget": "off",\n'
+    fi
+    # The pam opt-in is written only when off (GitHub #707), so a default file keeps its
+    # format-1 content exactly.
+    if [[ "${PAM_MODE}" == off ]]; then
+        lock_keys+=$'  "pam": "off",\n'
     fi
     # Written only while the PAM stack calls pam_soos.so (GitHub #623), so a default file keeps
     # its format-1 content exactly.
@@ -3421,6 +3484,7 @@ daemon_ready() {
 }
 
 CAMERA_OK=false
+DAEMON_HEALTHY=false
 phase_verify() {
     if ! daemon_ready; then
         printf '[FAIL] verify: the daemon is not ready (journalctl -u soos-daemon.service)\n'
@@ -3429,6 +3493,7 @@ phase_verify() {
         fi
         return 1
     fi
+    DAEMON_HEALTHY=true
     info "Camera report (metadata only, no frame captured):"
     if run_bounded "${CAMERA_TIMEOUT_S}" "${ADMIN_BIN}" camera list --config "${SYSCONFDIR}/soos/daemon.toml"; then
         CAMERA_OK=true
@@ -3506,6 +3571,94 @@ phase_enrollment() {
     fi
 }
 
+# pam phase (GitHub #707, owner decision of 2026-12-13; ADR 2026-12-18 "Setup Activates the
+# Distribution PAM Profile by Default"): activates the family's PAM profile once the daemon is
+# healthy and TARGET_USER has a face template. Every unmet condition is a skip with its reason,
+# never a failure. scripts/pam_activate.sh does the edit: probe, snapshot (scripts/
+# pam_snapshot.sh), the family command, post-check, and the restore on any failure. Returns 1
+# only when the helper failed (the stack restored, or the restore incomplete: PAM_RESTORE_OK).
+PAM_ACTIVATED_NOW=false
+PAM_SKIP_REASON=""
+PAM_FAIL_REASON=""
+PAM_RESTORE_OK=true
+pam_skip() {
+    PAM_SKIP_REASON="$1"
+    printf '[SKIP] pam: %s\n' "$1"
+}
+phase_pam() {
+    local out="" rc=0 verdict text
+    if [[ "${PAM_MODE}" != on ]]; then
+        pam_skip "--pam off (the PAM stack is left as it is)"
+        return 0
+    fi
+    probe_pam_stack
+    case "${PAM_STACK_STATUS}" in
+        active)
+            printf '[DONE] pam: already done (pam_soos.so in %s)\n' "${PAM_STACK_FILE}"
+            return 0
+            ;;
+        unreadable)
+            pam_skip "cannot read ${PAM_STACK_FILE}"
+            return 0
+            ;;
+        unchecked)
+            pam_skip "${PAM_PROBE#"${WORKSPACE_ROOT}"/} did not answer"
+            return 0
+            ;;
+    esac
+    if [[ "${DAEMON_HEALTHY}" != true ]]; then
+        pam_skip "the daemon is not healthy"
+    elif [[ -z "${TARGET_UID}" || ! -e "$(template_path)" ]]; then
+        pam_skip "${TARGET_USER} has no face template yet (enroll first: $(enroll_command), then: sudo ./scripts/setup.sh --only-phase pam --user ${TARGET_USER})"
+    elif [[ ! -f "${PAM_DIR}/pam_soos.so" ]]; then
+        pam_skip "pam_soos.so is not installed in ${PAM_DIR}"
+    elif ! pam_template_present; then
+        pam_skip "the ${FAMILY} PAM template of soos is not installed"
+    elif [[ ! -f "${PAM_HELPER}" ]]; then
+        pam_skip "${PAM_HELPER#"${WORKSPACE_ROOT}"/} is missing"
+    fi
+    [[ -z "${PAM_SKIP_REASON}" ]] || return 0
+    info "Activating the ${FAMILY} PAM profile (snapshot first; the stack is restored on any failure; the password prompt stays)"
+    out="$(bash "${PAM_HELPER}" --family "${FAMILY}" --sysconfdir "${SYSCONFDIR}" --localstatedir "${LOCALSTATEDIR}")" || rc=$?
+    out="${out##*$'\n'}"
+    verdict="${out%%$'\t'*}"
+    text=""
+    [[ "${out}" == *$'\t'* ]] && text="${out#*$'\t'}"
+    text="${text//[[:cntrl:]]/?}"
+    case "${rc}:${verdict}" in
+        0:active)
+            printf '[DONE] pam: already done (pam_soos.so in %s)\n' "${text}"
+            ;;
+        0:done)
+            PAM_ACTIVATED_NOW=true
+            printf '[DONE] pam: %s\n' "${text}"
+            ;;
+        3:skip)
+            pam_skip "${text}"
+            ;;
+        *)
+            [[ "${rc}" -eq 4 ]] && PAM_RESTORE_OK=false
+            PAM_FAIL_REASON="${text:-scripts/pam_activate.sh failed (exit ${rc})}"
+            printf '[FAIL] pam: %s\n' "${PAM_FAIL_REASON}"
+            probe_pam_stack
+            return 1
+            ;;
+    esac
+    probe_pam_stack
+    return 0
+}
+
+# Ends the root half after a failed pam phase: the state file is written, the fixed error names
+# what happened, nothing else is rolled back (exit 6).
+finish_pam_failed() {
+    if [[ "${PAM_RESTORE_OK}" == true ]]; then
+        error "PAM activation FAILED; the PAM stack was restored to its content before the step, the password prompt is unchanged. Nothing else was rolled back. Retry later with: sudo ./scripts/setup.sh --only-phase pam --user ${TARGET_USER}, or keep it off with --pam off."
+    else
+        error "PAM activation FAILED and the PAM stack could NOT be restored automatically: follow the [FAIL] pam line above now, before you log out; to turn face authentication off at once: sudo touch ${KILL_SWITCH_READ_FLAG}"
+    fi
+    finish_with_state "${EXIT_PAM}"
+}
+
 print_summary() {
     echo ""
     info "Summary:"
@@ -3519,11 +3672,17 @@ print_summary() {
         print_lockscreen_lines
     fi
     case "${PAM_STACK_STATUS}" in
-        active) info "  PAM: active in ${PAM_STACK_FILE}: an enrolled face is accepted now by every service that includes this stack (activated outside setup; see Docs/DISTRIBUTION_DEPLOYMENT.md to roll it back)." ;;
+        active)
+            if [[ "${PAM_ACTIVATED_NOW}" == true ]]; then
+                info "  PAM: activated by setup in ${PAM_STACK_FILE}: an enrolled face is accepted now by every service that includes this stack; the password prompt stays (rollback: sudo ./scripts/uninstall.sh --keep-data, or Docs/DISTRIBUTION_DEPLOYMENT.md)."
+            else
+                info "  PAM: active in ${PAM_STACK_FILE}: an enrolled face is accepted now by every service that includes this stack (rollback: Docs/DISTRIBUTION_DEPLOYMENT.md)."
+            fi
+            ;;
         gdm-active) info "  PAM: active for the GDM login only in ${PAM_STACK_FILE} (set up by soos-admin gdm): an enrolled face is accepted now at the GDM password prompt; the shared ${FAMILY} stack has no pam_soos.so rule (soos-admin gdm disable rolls it back)." ;;
         unreadable) info "  PAM: unknown (setup cannot read ${PAM_STACK_FILE}): if it calls pam_soos.so, an enrolled face is accepted now by every service that includes it." ;;
         unchecked) info "  PAM: not checked (${PAM_PROBE#"${WORKSPACE_ROOT}"/} did not answer): if the stack calls pam_soos.so, an enrolled face is accepted now by every service that includes it." ;;
-        *) info "  PAM is not activated by this version: no pam_soos.so rule in the shared ${FAMILY} stack or in the GDM stack; see Docs/DISTRIBUTION_DEPLOYMENT.md (test before activating)." ;;
+        *) info "  PAM is not activated: no pam_soos.so rule in the shared ${FAMILY} stack or in the GDM stack (${PAM_FAIL_REASON:-${PAM_SKIP_REASON:-the pam phase did not run}}); see Docs/DISTRIBUTION_DEPLOYMENT.md." ;;
     esac
     if [[ -n "${COMPANION_SKIP}" ]]; then
         info "  Phone companion: skipped (${COMPANION_SKIP})."
@@ -3583,6 +3742,14 @@ run_root_phase_only() {
         error "${missing} (the system phase has not finished): run setup without --only-phase first; nothing was changed."
         exit "${STATE_REFUSE_CODE}"
     fi
+    if [[ "${ONLY_PHASE}" == pam ]]; then
+        # The helper restores its own edit; the daemon health is checked first (read-only).
+        if daemon_ready; then
+            DAEMON_HEALTHY=true
+        fi
+        phase_pam || finish_pam_failed
+        finish_with_state 0
+    fi
     JOURNAL=()
     ROLLBACK_ARMED=true
     case "${ONLY_PHASE}" in
@@ -3638,7 +3805,12 @@ run_system_phase() {
     phase_enrollment
     if [[ "${NOT_READY_AFTER_ENROLL}" == true ]]; then
         finish_with_state "${EXIT_NOT_READY}"
-    elif [[ "${ENROLL_FAILED}" == true ]]; then
+    fi
+    # The pam phase runs after the enrollment (it needs the template); its helper rolls back
+    # its own edit, so the journal of the other phases is no longer armed.
+    ROLLBACK_ARMED=false
+    phase_pam || finish_pam_failed
+    if [[ "${ENROLL_FAILED}" == true ]]; then
         finish_with_state "${EXIT_INCOMPLETE}"
     fi
     finish_with_state 0
@@ -3781,6 +3953,36 @@ fi
 
 plan() { printf '[PLAN] %s: %s - %s\n' "$1" "$2" "$3"; }
 
+# The plan lines of the pam phase (GitHub #707): the full run and --only-phase pam. The root half
+# decides at run time; an earlier --pam off recorded in the state file is kept without --pam.
+plan_pam() {
+    local action note=""
+    [[ -z "${PAM_OPT}" ]] && note="; an earlier --pam off recorded by setup is kept"
+    case "${FAMILY}" in
+        arch) action="scripts/pam_activate.sh: add the two pam_soos.so rules of packaging/pam/arch/system-auth.snippet to the shared system-auth stack (stock pambase stack only; backup system-auth.soos-backup)" ;;
+        debian) action="scripts/pam_activate.sh: enable the soos and soos-notify pam-configs profiles" ;;
+        *) action="scripts/pam_activate.sh: select the custom/soos profile with the current features (from the local profile only; previous selection recorded)" ;;
+    esac
+    if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
+        plan PAM "already active" "pam_soos.so in ${PAM_STACK_FILE} (setup leaves it as it is)"
+        return 0
+    fi
+    if [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
+        plan PAM "active for the GDM login only" "pam_soos.so in ${PAM_STACK_FILE} (set up by soos-admin gdm; setup never edits the GDM stack)"
+    fi
+    if [[ "${PAM_OPT}" == off ]]; then
+        plan pam "skipped (--pam off)" "the PAM stack is left as it is; activate later with --only-phase pam --pam on (Docs/DISTRIBUTION_DEPLOYMENT.md)"
+        return 0
+    fi
+    case "${PAM_STACK_STATUS}" in
+        unreadable|unchecked)
+            plan pam "skipped (the PAM stack cannot be checked)" "$(pam_stack_detected)"
+            return 0
+            ;;
+    esac
+    plan pam "will run" "${action}, after the enrollment, when the daemon is healthy and ${TARGET_USER} has a face template; snapshot of the PAM stack first, checked after, restored on any failure; the password prompt stays${note}"
+}
+
 # The plan lines of the root flag phases: printed by the full run and by --only-phase <phase>
 # (spec AI/architect_spec_setup_root_phase_retry.md section 5).
 plan_access() {
@@ -3850,6 +4052,7 @@ if [[ -n "${ONLY_PHASE}" ]]; then
         enrollment) plan "other phases" "not run (--only-phase ${ONLY_PHASE})" "packages, toolchain, build, system install, access, presence, lock widget, lock screen and companion stay as they are" ;;
         companion) plan "other phases" "not run (--only-phase ${ONLY_PHASE})" "packages, toolchain, build, system install, access, presence, lock widget, push sender, camera view (daemon), verify, enrollment and lock screen stay as they are; no escalation" ;;
         access|presence|lock-widget) plan "other phases" "not run (--only-phase ${ONLY_PHASE})" "packages, toolchain, build, system install, the other root steps, push sender, camera view (daemon), verify, enrollment, lock screen and companion stay as they are; one escalation; a failure rolls back this phase only" ;;
+        pam) plan "other phases" "not run (--only-phase ${ONLY_PHASE})" "packages, toolchain, build, system install, access, presence, lock widget, push sender, camera view (daemon), enrollment, lock screen and companion stay as they are; one escalation; a failure restores the PAM stack only" ;;
         *) plan "other phases" "not run (--only-phase ${ONLY_PHASE})" "packages, toolchain, build, system install, access, presence, lock widget, verify, enrollment and companion stay as they are; no escalation" ;;
     esac
 else
@@ -3897,6 +4100,7 @@ elif phase_root_flag; then
         access) plan_access ;;
         presence) plan_presence ;;
         lock-widget) plan_lock_widget ;;
+        pam) plan_pam ;;
     esac
     plan state "will run" "${STATE_FILE} (opt-ins and results only, never a secret)"
 else
@@ -3926,13 +4130,7 @@ else
         print_companion_plan
         print_lockscreen_plan
     fi
-    if [[ "${PAM_STACK_STATUS}" == "active" ]]; then
-        plan PAM "already active" "pam_soos.so in ${PAM_STACK_FILE} (activated outside setup; setup never edits the PAM stack)"
-    elif [[ "${PAM_STACK_STATUS}" == "gdm-active" ]]; then
-        plan PAM "active for the GDM login only" "pam_soos.so in ${PAM_STACK_FILE} (set up by soos-admin gdm; setup never edits the PAM stack)"
-    else
-        plan later "not in this version" "PAM activation (Docs/DISTRIBUTION_DEPLOYMENT.md)"
-    fi
+    plan_pam
 fi
 
 if [[ "${DRY_RUN}" == true ]]; then
@@ -4443,6 +4641,7 @@ if phase_root_only; then
     [[ "${ENROLL_OTHER_USER}" == true ]] && SYSTEM_ARGS+=(--enroll-other-user)
     [[ -n "${PRESENCE}" ]] && SYSTEM_ARGS+=(--presence "${PRESENCE}")
     [[ -n "${LOCK_WIDGET}" ]] && SYSTEM_ARGS+=(--lock-widget "${LOCK_WIDGET}")
+    [[ -n "${PAM_OPT}" ]] && SYSTEM_ARGS+=(--pam "${PAM_OPT}")
     if [[ "${ONLY_PHASE}" == enrollment ]]; then
         info "Escalating once for the enrollment: ${ESCALATE[0]} bash scripts/setup.sh --system-phase --only-phase ${ONLY_PHASE} ..."
     else
@@ -4526,6 +4725,7 @@ SYSTEM_ARGS=(--system-phase --yes --user "${TARGET_USER}" --artifact-dir "${ARTI
     --runstatedir "${RUNSTATEDIR}")
 [[ -n "${PRESENCE}" ]] && SYSTEM_ARGS+=(--presence "${PRESENCE}")
 [[ -n "${LOCK_WIDGET}" ]] && SYSTEM_ARGS+=(--lock-widget "${LOCK_WIDGET}")
+[[ -n "${PAM_OPT}" ]] && SYSTEM_ARGS+=(--pam "${PAM_OPT}")
 [[ "${ENROLL}" != true ]] && SYSTEM_ARGS+=(--no-enroll)
 [[ "${ENROLL_OTHER_USER}" == true ]] && SYSTEM_ARGS+=(--enroll-other-user)
 [[ "${REINSTALL}" == true ]] && SYSTEM_ARGS+=(--reinstall)
@@ -4542,19 +4742,19 @@ rc=0
 as_root bash "${SCRIPT_PATH}" "${SYSTEM_ARGS[@]}" || rc=$?
 
 # --- user phase: the lock screen (as this user, never root; never changes the exit code) ---
-if [[ "${rc}" -eq 0 || "${rc}" -eq "${EXIT_INCOMPLETE}" ]]; then
+if [[ "${rc}" -eq 0 || "${rc}" -eq "${EXIT_INCOMPLETE}" || "${rc}" -eq "${EXIT_PAM}" ]]; then
     run_lockscreen_step
 fi
 
 # --- user phase: the phone companion (as this user, never root) ---
-# Runs after a complete root half (0) or a failed enrollment (3, which stays the exit
-# code); any other exit of the root half skips it.
+# Runs after a complete root half (0), a failed enrollment (3) or a failed PAM activation (6,
+# the stack restored); 3 and 6 stay the exit code; any other exit of the root half skips it.
 if [[ "${COMPANION_RUN}" != true ]]; then
     # The root half's summary cannot know it: the reason is repeated after the long run.
     info "Phone companion: skipped (${COMPANION_SKIP})."
     exit "${rc}"
 fi
-if [[ "${rc}" -ne 0 && "${rc}" -ne "${EXIT_INCOMPLETE}" ]]; then
+if [[ "${rc}" -ne 0 && "${rc}" -ne "${EXIT_INCOMPLETE}" && "${rc}" -ne "${EXIT_PAM}" ]]; then
     printf '[SKIP] companion: the system phase did not complete (exit %s); re-run setup once it is fixed\n' "${rc}"
     exit "${rc}"
 fi
