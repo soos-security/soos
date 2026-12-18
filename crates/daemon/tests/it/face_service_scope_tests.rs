@@ -3,7 +3,7 @@
 //! the shadow password-lock refusal on the `Auth` path (PSTKB-01 / GitHub #579).
 //!
 //! PAM-02 (fail-closed kill switches) and PAM-03 (service aliases) are covered in
-//! `crates/pam/tests/config_tests.rs` and `crates/admin-cli/tests/gdm_flag_path_tests.rs`;
+//! `crates/pam/tests/config_tests.rs` and `crates/admin-cli/tests/it/gdm_flag_path_tests.rs`;
 //! this file covers only the daemon-side mechanisms.
 
 #![allow(

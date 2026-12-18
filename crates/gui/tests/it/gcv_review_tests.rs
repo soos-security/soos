@@ -19,9 +19,6 @@
     reason = "Contractual test suite uses direct assertions and synthetic fixtures"
 )]
 
-#[path = "common/stamps.rs"]
-mod stamps;
-
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;

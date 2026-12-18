@@ -13,8 +13,7 @@
     reason = "Contractual test suites use assertions, unwrap, and expect"
 )]
 
-#[path = "../../pam/tests/common/stamps.rs"]
-mod stamps;
+use crate::common::stamps;
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;

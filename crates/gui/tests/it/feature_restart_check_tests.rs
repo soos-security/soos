@@ -515,7 +515,7 @@ fn rust_sources(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn test_obt_restart_check_app_builds_the_desktop_executor() {
-    let app = include_str!("../src/app.rs");
+    let app = include_str!("../../src/app.rs");
     assert_eq!(
         app.matches("SystemFeatureExecutor::for_desktop(").count(),
         1

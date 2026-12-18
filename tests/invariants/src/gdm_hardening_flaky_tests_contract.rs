@@ -36,7 +36,7 @@ const WAIT_READY: &str = "scripts/wait_daemon_ready.sh";
 const HARNESS: &str = "tests/docker/systemd_unit_acceptance_test.sh";
 const DAEMON_MAIN: &str = "crates/daemon/src/main.rs";
 const SD_NOTIFY: &str = "crates/daemon/src/sd_notify.rs";
-const DEADLINE_TESTS: &str = "crates/admin-cli/tests/cli_deadline_json_tests.rs";
+const DEADLINE_TESTS: &str = "crates/admin-cli/tests/it/cli_deadline_json_tests.rs";
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

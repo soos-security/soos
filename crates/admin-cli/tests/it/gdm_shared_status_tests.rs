@@ -54,7 +54,7 @@ auth       [default=die]               pam_faillock.so      authfail
 auth       optional                    pam_permit.so
 ";
 
-const ARCH_PACKAGED_SYSTEM_AUTH: &str = include_str!("../../../packaging/pam/arch/system-auth");
+const ARCH_PACKAGED_SYSTEM_AUTH: &str = include_str!("../../../../packaging/pam/arch/system-auth");
 
 const UBUNTU_GDM_PASSWORD: &str = "\
 #%PAM-1.0

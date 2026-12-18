@@ -20,7 +20,7 @@ Usage and the phone contract: `Docs/PROXIMITY_PAIRING.md`.
 
 | Item | Role |
 |---|---|
-| `PairingBluez` | Synchronous seam: `ensure_adapter`, `find_phone(service_uuid, scan_for)`, `bond(device, confirm, timeout) -> BondMethod`, `identity_address(device)`, `read_characteristic(device, service, characteristic, timeout)`, `sample_rssi(device, duration, max)`, `device_for_address(address)`, `remove_bond(device)`. Mocked in `crates/admin-cli/tests/proximity_pair_tests.rs`. |
+| `PairingBluez` | Synchronous seam: `ensure_adapter`, `find_phone(service_uuid, scan_for)`, `bond(device, confirm, timeout) -> BondMethod`, `identity_address(device)`, `read_characteristic(device, service, characteristic, timeout)`, `sample_rssi(device, duration, max)`, `device_for_address(address)`, `remove_bond(device)`. Mocked in `crates/admin-cli/tests/it/proximity_pair_tests.rs`. |
 | `ZbusPairingBluez` | Production client: a current-thread Tokio runtime it owns; one connection per step to the pinned `SYSTEM_BUS_ADDRESS` (never the environment), first adapter `hci0`. |
 | `BondMethod` | `NumericComparison` (a code was confirmed) or `WithoutConfirmation` (Just Works; the caller refuses it). |
 | `DeviceHandle::from_object_path` | A device object of `hci0` as BlueZ names it; a handle is only ever taken from BlueZ (a scan or `device_for_address`), never built from an identity address: BlueZ names the object after the address the phone was first seen with (a resolvable private address) and keeps that path after bonding. |

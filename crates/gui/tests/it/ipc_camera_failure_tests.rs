@@ -21,8 +21,7 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
-#[path = "common/stamps.rs"]
-mod stamps;
+use crate::common::stamps;
 
 use soos_camera_v4l::{
     CameraError, CameraErrorKind, CameraManager, CameraStatus, MockCameraManager,

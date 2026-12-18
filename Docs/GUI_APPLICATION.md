@@ -46,7 +46,7 @@ waits on I/O it does not own.
   `scripts/install.sh --build --prefix <P>` exports `<P>/bin`): `crates/gui/build.rs` validates it
   (normalized absolute directory of `[A-Za-z0-9._+-]` components, otherwise the build fails) and
   enables `cfg(soos_custom_bindir)`, which selects `concat!(env!("SOOS_BINDIR"), "/soos-enroll")`
-  (contract `crates/gui/tests/program_path_tests.rs`). Package builders export `/usr/bin`. The template import passes the same
+  (contract `crates/gui/tests/it/program_path_tests.rs`). Package builders export `/usr/bin`. The template import passes the same
   absolute `SOOS_ENROLL_PROGRAM` from `privileged::import_helper_args` (pinned by the
   `import_privacy_tests` contract, owner-approved 2026-10-02, walkthrough 168). The `PrivilegedOutcome` comes
   back over an `mpsc` channel that `SoosApp::handle_task_outcomes` drains each frame; the worker
@@ -159,8 +159,8 @@ directories also by device and inode. The check runs again on the created direct
 key is opened. So `--dev-store /var/lib/soos`, `/var/lib/soos/.`, a `..` detour or a link to it
 cannot turn the developer store into the system store.
 
-Verification: `crates/gui/tests/import_privacy_tests.rs` (matrix rows ISE1–ISE4),
-`crates/gui/tests/enrollment_target_tests.rs` (row EAB10).
+Verification: `crates/gui/tests/it/import_privacy_tests.rs` (matrix rows ISE1–ISE4),
+`crates/gui/tests/it/enrollment_target_tests.rs` (row EAB10).
 
 ### Enrollment target (GitHub #547, GUI-01)
 
@@ -189,7 +189,7 @@ UID. At Save the name is resolved again and the template is written for that UID
 - a direct system-store save sends the same value-free journal record as `soos-enroll`
   (`SYSLOG_IDENTIFIER=soos-gui`, `Docs/ENROLLMENT_CLI.md` "Audit record of template writes").
 
-Verification: `crates/gui/tests/enrollment_target_tests.rs` (row EAB9).
+Verification: `crates/gui/tests/it/enrollment_target_tests.rs` (row EAB9).
 
 ### No administrator prompt at start-up (GitHub #553, GUI-08, part A)
 
@@ -242,7 +242,7 @@ every `pkexec systemctl`. Under an install prefix other than `/usr` the policy i
 installed (polkit reads only `/usr/share/polkit-1/actions`, and the binaries are not at the
 annotated paths): the GUI then keeps the generic dialog.
 
-Verification: `crates/gui/tests/profiles_lazy_load_tests.rs` (rows GLP1–GLP6).
+Verification: `crates/gui/tests/it/profiles_lazy_load_tests.rs` (rows GLP1–GLP6).
 
 ## 1c. Guided Enrollment Liveness (GitHub #217 / #218)
 
@@ -611,24 +611,39 @@ can still read the process.
 ## 4. Verification
 
 Matrix rows GRE1–GRE6 and ISE1–ISE4 in `AI/VERIFICATION_MATRIX.md`; tests in
-`crates/gui/tests/responsiveness_tests.rs`, `crates/gui/tests/camera_status_tests.rs`,
-`crates/gui/tests/import_privacy_tests.rs` and `crates/camera-v4l/tests/camera_status_tests.rs`.
-Direct-mode store mutations off the UI thread: rows SGU1–SGU2, `crates/gui/tests/store_task_tests.rs`.
+`crates/gui/tests/it/responsiveness_tests.rs`, `crates/gui/tests/camera_status_tests.rs`,
+`crates/gui/tests/it/import_privacy_tests.rs` and `crates/camera-v4l/tests/camera_status_tests.rs`.
+Direct-mode store mutations off the UI thread: rows SGU1–SGU2, `crates/gui/tests/it/store_task_tests.rs`.
 Its `wait_outcome` helper polls once more after its 10 s deadline, so a descheduled test process
 is not reported as a missing outcome (rows DGS1–DGS2, walkthrough 226).
-Live verification reference selection: rows SGF1–SGF2, `crates/gui/tests/match_reference_selection_tests.rs`;
-wipe-on-drop reference: row SGF5, `crates/gui/tests/match_reference_zeroize_tests.rs`.
+Live verification reference selection: rows SGF1–SGF2, `crates/gui/tests/it/match_reference_selection_tests.rs`;
+wipe-on-drop reference: row SGF5, `crates/gui/tests/it/match_reference_zeroize_tests.rs`.
 Failure paths without a daemon or camera (oversized, zero-length and truncated preview replies,
 daemon without camera, `EACCES` socket, direct-mode `EACCES` / `EBUSY`) are covered by
-`crates/gui/tests/ipc_camera_failure_tests.rs` (matrix CHT5–CHT6, GitHub #198).
-Visual design system: rows GUX1–GUX13, `crates/gui/tests/theme_tests.rs` and
-`crates/gui/tests/brand_layout_tests.rs`. Frame pacing and stable card ids: rows GFP1–GFP3,
-`crates/gui/tests/ipc_preview_cadence_tests.rs`, `crates/gui/tests/worker_pacing_tests.rs` and
-`crates/gui/tests/card_id_stability_tests.rs`.
+`crates/gui/tests/it/ipc_camera_failure_tests.rs` (matrix CHT5–CHT6, GitHub #198).
+Visual design system: rows GUX1–GUX13, `crates/gui/tests/it/theme_tests.rs` and
+`crates/gui/tests/it/brand_layout_tests.rs`. Frame pacing and stable card ids: rows GFP1–GFP3,
+`crates/gui/tests/it/ipc_preview_cadence_tests.rs`, `crates/gui/tests/it/worker_pacing_tests.rs` and
+`crates/gui/tests/it/card_id_stability_tests.rs`.
 Core-dump protection: rows GND1–GND3, `crates/gui/tests/process_guard_tests.rs`.
 README screenshots: rows RAC1–RAC6, `crates/gui/tests/readme_snapshots.rs` (dev-only
 `readme-capture` feature; synthetic scenes from `soos_gui::app::capture`, headless CPU rendering,
 drift check against `Docs/assets/screenshots/gui-*.png`; see [README_ASSETS.md](README_ASSETS.md)).
+
+Integration test binaries (GitHub #671, ADR 2026-12-18 "Consolidation of the `soos-gui` and
+`soos-admin-cli` Integration Test Binaries"): every suite of `crates/gui/tests` is a module of one
+test target, `tests/it/main.rs` (`mod <old_file_stem>;`), which includes the shared helpers of
+`tests/common/mod.rs` once (`wait_until`, `stamps`, and `bindir`, the build-script code of
+`build_support/bindir.rs` that `program_path_tests` checks). The test build links the GUI stack
+(`eframe`, ONNX Runtime, the camera and both stores) once for these suites instead of once per
+file. A test is named `<old_file_stem>::<test name>`; run one suite with
+`cargo test --locked -p soos-gui --all-features --test it theme_tests::`. Three suites stay their
+own binaries, a closed allow-list pinned by
+`soos-invariants::crate_split_contract::test_spl16_gui_test_binaries_match_the_allow_list`:
+`process_guard_tests` (lowers `RLIMIT_CORE` and clears the dumpable flag of its process),
+`camera_status_tests` (`soos_gui::logging::init` installs the process-global `tracing`
+subscriber, and the suite asserts that the first call does) and `readme_snapshots` (the
+`readme-capture` harness, run as `--test readme_snapshots` by `scripts/capture_readme_assets.sh`).
 
 ## 5. Visual Design System (brand redesign, walkthrough 183)
 
@@ -713,7 +728,7 @@ at least 20 pt) and is split by `Metrics::split_columns` into a main area and a 
 `(259 * k).clamp(250, 300)` points, separated by `Metrics::gap_main`. These formulas replace the
 former Live sidebar `(x * 0.32).clamp(280, 380)`, Enrollment sidebar `(x * 0.35).clamp(300, 420)`
 and 16-point gap; the CLP4 / GARP3 minimum canvas sizes still hold with the developer banner
-(`brand_layout_tests::test_gux12_*`). `crates/gui/tests/layout_tests.rs` is unchanged.
+(`brand_layout_tests::test_gux12_*`). `crates/gui/tests/it/layout_tests.rs` is unchanged.
 
 - **Live Model Diagnostic**: the video keeps the frame aspect, centered horizontally at the top
   of the main area with 16-point corners and rule-of-thirds guides. The five overlay toggles are

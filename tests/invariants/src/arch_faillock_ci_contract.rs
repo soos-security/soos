@@ -8,7 +8,7 @@
 //! - the `ort-sys` ONNX Runtime download used by the required CI checks is cached and retried
 //!   a bounded number of times (AFC4–AFC6);
 //! - `scripts/install.sh --build` compiles `soos-gui` for its `--prefix`, packages keep
-//!   `/usr/bin` (AFC7, AFC8; the GUI side is in `crates/gui/tests/program_path_tests.rs`).
+//!   `/usr/bin` (AFC7, AFC8; the GUI side is in `crates/gui/tests/it/program_path_tests.rs`).
 
 #![allow(
     clippy::unwrap_used,

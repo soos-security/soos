@@ -314,7 +314,7 @@ fn test_import_action_debug_never_prints_embedding() {
 
 #[test]
 fn test_app_ui_code_spawns_no_process() {
-    let src = include_str!("../src/app.rs");
+    let src = include_str!("../../src/app.rs");
     assert!(
         !src.contains("Command::new"),
         "app.rs runs on the UI thread and must delegate process execution to \

@@ -95,7 +95,7 @@ account    required                    pam_unix.so
 ";
 
 /// The soos-edited Arch `system-auth` shipped by the package (primary rule `[success=4 ...]`).
-const ARCH_PACKAGED_SYSTEM_AUTH: &str = include_str!("../../../packaging/pam/arch/system-auth");
+const ARCH_PACKAGED_SYSTEM_AUTH: &str = include_str!("../../../../packaging/pam/arch/system-auth");
 
 /// `/etc/pam.d/gdm-password` from Ubuntu 24.04 (`gdm3` 46).
 const UBUNTU_GDM_PASSWORD: &str = "\
@@ -153,7 +153,7 @@ session     optional                   pam_umask.so silent
 
 /// The soos authselect `password-auth` template shipped by the package.
 const FEDORA_SOOS_PASSWORD_AUTH_TEMPLATE: &str =
-    include_str!("../../../packaging/pam/fedora/soos/password-auth");
+    include_str!("../../../../packaging/pam/fedora/soos/password-auth");
 
 /// Renders the authselect template as `authselect select custom/soos with-faillock` would:
 /// lines guarded by `{include if "with-faillock"}` are kept, other guarded lines dropped,

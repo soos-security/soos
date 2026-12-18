@@ -4286,7 +4286,7 @@ mod tests {
         let mut checked = 0_usize;
         for suite in ["gdm_tests", "gdm_stack_order_tests"] {
             let source =
-                fs::read_to_string(root.join(format!("crates/admin-cli/tests/{suite}.rs")))
+                fs::read_to_string(root.join(format!("crates/admin-cli/tests/it/{suite}.rs")))
                     .expect("gdm test suite");
             let prefix = format!("`{suite}::");
             for (start, _) in matrix.match_indices(&prefix) {

@@ -11,7 +11,7 @@
     reason = "Contractual integration tests use assertions, unwrap, and expect"
 )]
 
-mod common;
+use crate::common;
 
 use common::{wait_until, SETTLE_TIMEOUT};
 use eframe::egui::{self, Vec2};
