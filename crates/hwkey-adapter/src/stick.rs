@@ -331,12 +331,17 @@ impl PinnedDir {
         ) {
             Ok(stat) => {
                 let kind = SFlag::from_bits_truncate(stat.st_mode & SFlag::S_IFMT.bits());
+                #[allow(
+                    clippy::useless_conversion,
+                    reason = "`st_ino` and `st_size` are 32-bit on i686 and 64-bit on x86_64"
+                )]
+                let (inode, size) = (u64::from(stat.st_ino), i64::from(stat.st_size));
                 Ok(Some(EntryStat {
                     regular: kind == SFlag::S_IFREG,
                     symlink: kind == SFlag::S_IFLNK,
                     device: device_of(stat.st_dev),
-                    inode: stat.st_ino,
-                    size: stat.st_size,
+                    inode,
+                    size,
                 }))
             }
             Err(nix::errno::Errno::ENOENT) => Ok(None),
