@@ -1568,3 +1568,206 @@ fn test_set46_only_phase_lockscreen_refusals_and_preconditions() {
     assert!(!has_line(&fresh.log_lines(), &["gnome-extensions"]));
     assert_eq!(before, fresh.snapshot());
 }
+
+// ---------------------------------------------------------------------------
+// KDE Plasma 6 lock screen wallpaper (GitHub #352 item 5; ADR 2026-12-18 "KDE Plasma 6
+// Lock-Screen Adapter as a Wallpaper Plugin"; rows LKK10-LKK12)
+// ---------------------------------------------------------------------------
+
+const KDE_STAGE_DIR: &str = "usr/share/plasma/wallpapers/org.soos.lockscreen";
+const KDE_FILES: [&str; 5] = [
+    "metadata.json",
+    "contents/ui/main.qml",
+    "contents/ui/SoosCard.qml",
+    "contents/ui/SoosFeed.qml",
+    "contents/ui/once.js",
+];
+
+/// LKK10: install.sh stages exactly the five package files, 0644 and byte-equal to
+/// `packaging/kde/`, in 0755 directories; a late failure rolls them back; a symbolic link in
+/// place of the package directory fails the run without writing through it.
+#[test]
+fn test_lkk10_install_stages_the_kde_wallpaper() {
+    let dir = scratch("kde_stage");
+    let (stage, art) = (dir.join("stage"), dir.join("art"));
+    artifacts(&art, true);
+    let out = run_install(&stage, &art, &[OsStr::new("--skip-models")]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let kde = stage.join(KDE_STAGE_DIR);
+    for sub in ["", "contents", "contents/ui"] {
+        assert_eq!(mode_of(&kde.join(sub)), 0o755, "{sub}");
+    }
+    let staged: Vec<String> = tree(&kde)
+        .into_iter()
+        .filter(|(_, v)| v.starts_with("file "))
+        .map(|(k, _)| k)
+        .collect();
+    let mut expected: Vec<String> = KDE_FILES.iter().map(|f| (*f).to_string()).collect();
+    expected.sort();
+    assert_eq!(staged, expected, "exactly the five package files");
+    for file in KDE_FILES {
+        assert_eq!(mode_of(&kde.join(file)), 0o644, "{file}");
+        assert_eq!(
+            fs::read(kde.join(file)).unwrap(),
+            fs::read(
+                workspace_root()
+                    .join("packaging/kde/org.soos.lockscreen")
+                    .join(file)
+            )
+            .unwrap(),
+            "{file} copied verbatim"
+        );
+    }
+    assert!(
+        text(&out).contains("Installed the KDE Plasma lock screen wallpaper"),
+        "{}",
+        text(&out)
+    );
+
+    // A symbolic link in place of the package directory is refused and never written through.
+    let linked = dir.join("linked");
+    let elsewhere = dir.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let target = linked.join(KDE_STAGE_DIR);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &target).unwrap();
+    let out = run_install(&linked, &art, &[OsStr::new("--skip-models")]);
+    assert_ne!(code(&out), 0, "{}", text(&out));
+    assert!(
+        fs::read_dir(&elsewhere).unwrap().next().is_none(),
+        "nothing written through the link"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// LKK11: uninstall.sh removes exactly the five files and the emptied package directories,
+/// keeps a file it did not install, and never follows a symbolic link in place of the package
+/// directory.
+#[test]
+fn test_lkk11_uninstall_removes_the_kde_wallpaper_without_following_links() {
+    let dir = scratch("kde_uninstall");
+    let (stage, art) = (dir.join("stage"), dir.join("art"));
+    artifacts(&art, true);
+    let out = run_install(&stage, &art, &[OsStr::new("--skip-models")]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let out = run_uninstall(&stage);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(!stage.join(KDE_STAGE_DIR).exists(), "package removed");
+
+    let out = run_install(&stage, &art, &[OsStr::new("--skip-models")]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let foreign = stage.join(KDE_STAGE_DIR).join("contents/ui/Local.qml");
+    fs::write(&foreign, "// mine\n").unwrap();
+    let out = run_uninstall(&stage);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(foreign.is_file(), "a foreign file is never removed");
+    for file in KDE_FILES {
+        assert!(!stage.join(KDE_STAGE_DIR).join(file).exists(), "{file}");
+    }
+    assert!(text(&out).contains("it holds files soos did not install"));
+
+    let stage = dir.join("linked");
+    let elsewhere = dir.join("elsewhere");
+    fs::create_dir_all(elsewhere.join("contents/ui")).unwrap();
+    for file in KDE_FILES {
+        fs::write(elsewhere.join(file), "keep\n").unwrap();
+    }
+    let target = stage.join(KDE_STAGE_DIR);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &target).unwrap();
+    let out = run_uninstall(&stage);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    for file in KDE_FILES {
+        assert_eq!(
+            fs::read_to_string(elsewhere.join(file)).unwrap(),
+            "keep\n",
+            "link target untouched"
+        );
+    }
+    assert!(fs::symlink_metadata(&target)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// LKK12: setup detects KDE Plasma through `plasmashell` (read-only), plans and prints the
+/// wallpaper choice and the exact `kwriteconfig6` line, never runs `plasmashell` or
+/// `kwriteconfig6` and never writes `kscreenlockerrc`; with the widget off it says the
+/// wallpaper reads the flag. The packages ship the same five files.
+#[test]
+fn test_lkk12_setup_prints_the_kde_line_and_packages_ship_the_wallpaper() {
+    let line =
+        "kwriteconfig6 --file kscreenlockerrc --group Greeter --key WallpaperPlugin org.soos.lockscreen";
+    let h = Harness::new("kde_dryrun", &["plasmashell"]);
+    let before = h.snapshot();
+    let out = h.run(&["--dry-run"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let t = text(&out);
+    assert!(t.contains("[DETECT] lock screen: plasmashell"), "{t}");
+    assert!(
+        t.contains(&format!(
+            "[PLAN] lock screen (KDE Plasma): printed only - pick the wallpaper type \"soos lock screen\" in System Settings, Screen Locking, Appearance, or run as the user: {line}; setup never edits kscreenlockerrc"
+        )),
+        "{t}"
+    );
+    assert_eq!(before, h.snapshot(), "dry run writes nothing");
+
+    let h = Harness::new("kde_real", &["plasmashell"]);
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let t = text(&out);
+    assert!(
+        t.contains("Lock screen (KDE Plasma): pick the wallpaper type \"soos lock screen\""),
+        "{t}"
+    );
+    assert!(
+        t.contains(&format!("or run as alice: {line} (setup never edits it")),
+        "{t}"
+    );
+    let lines = h.log_lines();
+    for never in ["plasmashell", "kwriteconfig6", "kwriteconfig5"] {
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.split_whitespace().nth(1) == Some(never)),
+            "{never} must never be run: {lines:?}"
+        );
+    }
+    assert!(
+        !h.home.join(".config/kscreenlockerrc").exists(),
+        "setup never writes kscreenlockerrc"
+    );
+
+    let h = Harness::new("kde_off", &["plasmashell"]);
+    let out = h.run(&["--yes", "--lock-widget", "off"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let t = text(&out);
+    assert!(
+        t.contains("Lock screen (KDE Plasma): the soos lock screen wallpaper reads it too"),
+        "{t}"
+    );
+    assert!(
+        !t.contains(line),
+        "no KDE line while the widget is off: {t}"
+    );
+
+    let h = Harness::new("kde_none", &[]);
+    let out = h.run(&["--dry-run"]);
+    assert!(text(&out).contains(
+        "[DETECT] lock screen: none of swaylock-plugin, hyprlock, gnome-shell found, nor plasmashell (KDE Plasma)"
+    ));
+
+    let pkgbuild = read_repo("packaging/arch/PKGBUILD");
+    let spec = read_repo("packaging/rpm/soos.spec");
+    for file in KDE_FILES {
+        assert!(pkgbuild.contains(file), "PKGBUILD: {file}");
+        assert!(spec.contains(file), "soos.spec: {file}");
+    }
+    assert!(pkgbuild.contains("\"packaging/kde/org.soos.lockscreen/${_f}\""));
+    assert!(
+        pkgbuild.contains("\"${pkgdir}/usr/share/plasma/wallpapers/org.soos.lockscreen/${_f}\"")
+    );
+    assert!(spec.contains("\n%{_datadir}/plasma/wallpapers/org.soos.lockscreen\n"));
+    assert!(read_repo("packaging/debian/rules").contains("bash scripts/install.sh"));
+}

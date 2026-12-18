@@ -454,6 +454,15 @@ mod lockscreen_adapters_contract;
 #[cfg(all(test, unix))]
 mod lockscreen_gnome_contract;
 
+/// KDE Plasma 6 lock-screen adapter (a `Plasma/Wallpaper` package): metadata and file set,
+/// crash-guard root file, no unlock path or input, one Plasma5Support executable source with a
+/// fixed command, closed output vocabulary and three states, kill switch, reduced motion, no
+/// logging, brand, motion and layout mirrors, QML check script, untouched PAM/daemon/protocol,
+/// documentation (GitHub #352 item 5; ADR 2026-12-18 "KDE Plasma 6 Lock-Screen Adapter as a
+/// Wallpaper Plugin"; rows LKK1-LKK9).
+#[cfg(all(test, unix))]
+mod lockscreen_kde_contract;
+
 /// Offline history and back-online push of `soos-remote`: RC-1 kept, read-only bus (four
 /// `Properties.Get` reads, no match, no mutating method), no network identifier anywhere,
 /// enum-only notice, page card and service worker tag, documentation (GitHub #376, tier 1 of

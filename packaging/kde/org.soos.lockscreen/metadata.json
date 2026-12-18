@@ -1,0 +1,18 @@
+{
+    "KPackageStructure": "Plasma/Wallpaper",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "soos"
+            }
+        ],
+        "Category": "",
+        "Description": "Shows whether soos is scanning your face on the KDE Plasma lock screen: Scanning, Not recognized, or nothing. Read-only: it cannot unlock, start a scan, wake the camera or send input. Reads soos-lockstatus --once.",
+        "Icon": "system-lock-screen",
+        "Id": "org.soos.lockscreen",
+        "License": "AGPL-3.0-or-later",
+        "Name": "soos lock screen",
+        "Website": "https://github.com/soos-security/soos"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

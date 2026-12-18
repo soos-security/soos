@@ -70,6 +70,9 @@
 #     soos-lock-widget 0755 in <prefix>/bin when built (optional artifacts), the
 #     GNOME Shell system extension soos-lockscreen@soos (0755 directory, 0644 files)
 #     and the hyprlock snippet (0644); journaled and rolled back like every file
+#   - KDE Plasma lock screen wallpaper org.soos.lockscreen (GitHub #352 item 5): exactly its
+#     five files 0644 in 0755 directories under <prefix>/share/plasma/wallpapers; journaled,
+#     never selected by any script (the user picks it in System Settings)
 #   - Intruder alarm lights (GitHub #743 part 3): soos-lights 0755 in <prefix>/bin and its
 #     user unit 0644 in <prefix>/lib/systemd/user when built, ExecStart= rewritten to the
 #     installed binary; installed disabled, never turned on by any script (QL2)
@@ -203,6 +206,9 @@ restart_running_senders() {
 }
 GNOME_EXTENSION_UUID="soos-lockscreen@soos"
 GNOME_EXTENSION_FILES=(metadata.json extension.js stylesheet.css)
+# KDE Plasma 6 lock screen wallpaper (GitHub #352 item 5; Docs/LOCKSCREEN_WIDGET.md section 15).
+KDE_WALLPAPER_ID="org.soos.lockscreen"
+KDE_WALLPAPER_FILES=(metadata.json contents/ui/main.qml contents/ui/SoosCard.qml contents/ui/SoosFeed.qml contents/ui/once.js)
 
 usage() {
     cat <<EOF
@@ -409,6 +415,8 @@ TARGET_STATE_DIR="${DESTDIR}${LOCALSTATEDIR}/lib/soos"
 TARGET_RUN_DIR="${DESTDIR}${RUNSTATEDIR}/soos"
 TARGET_GNOME_EXT_DIR="${DESTDIR}${PREFIX}/share/gnome-shell/extensions/${GNOME_EXTENSION_UUID}"
 TARGET_LOCKSCREEN_SHARE_DIR="${DESTDIR}${PREFIX}/share/soos/lockscreen"
+TARGET_KDE_WALLPAPER_DIR="${DESTDIR}${PREFIX}/share/plasma/wallpapers/${KDE_WALLPAPER_ID}"
+KDE_WALLPAPER_SRC="${WORKSPACE_ROOT}/packaging/kde/${KDE_WALLPAPER_ID}"
 GNOME_EXTENSION_SRC="${WORKSPACE_ROOT}/packaging/gnome-shell/${GNOME_EXTENSION_UUID}"
 HYPRLOCK_SNIPPET_SRC="${WORKSPACE_ROOT}/packaging/lockscreen/hyprlock-soos.conf"
 # The opt-in lock-screen eyes QML module of quickshell (GitHub #840, Docs/LOCKSCREEN_WIDGET.md
@@ -505,6 +513,7 @@ fi
 info "PAM Templates:      ${PAM_FAMILY:-invalid} (--distro ${DISTRO})"
 info "Lock screen:        ${TARGET_BIN_DIR}/soos-lockstatus, ${TARGET_BIN_DIR}/soos-lock-widget (when built),"
 info "                    ${TARGET_GNOME_EXT_DIR}, ${TARGET_LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf,"
+info "                    ${TARGET_KDE_WALLPAPER_DIR}/ (KDE Plasma lock screen wallpaper),"
 info "                    ${TARGET_LOCK_EYES_DIR}/ (quickshell eyes, opt-in)"
 if [[ "${PREFIX}" == "/usr" ]]; then
     info "Polkit actions:     ${TARGET_POLKIT_ACTIONS_DIR}/org.soos.policy"
@@ -788,6 +797,8 @@ fi
 if [[ "${PREFIX}" != "/usr" && "${PREFIX}" != "/usr/local" ]]; then
     warn "--prefix ${PREFIX}: the GNOME lock-screen extension only runs soos-lockstatus from /usr/bin or"
     warn "/usr/local/bin, and GNOME Shell only finds system extensions under /usr/share or /usr/local/share."
+    warn "The KDE Plasma lock screen wallpaper runs /usr/local/bin/soos-lockstatus when installed under"
+    warn "/usr/local/share, otherwise /usr/bin/soos-lockstatus; Plasma finds it only on XDG_DATA_DIRS."
 fi
 
 if [[ ${#MISSING_ARTIFACTS[@]} -gt 0 ]]; then
@@ -1099,6 +1110,31 @@ if [[ "${GNOME_EXTENSION_COMPLETE}" = true ]]; then
     success "Installed the GNOME Shell lock-screen extension ${TARGET_GNOME_EXT_DIR}"
 else
     info "GNOME Shell lock-screen extension not found in this checkout (${GNOME_EXTENSION_SRC}); skipped."
+fi
+# KDE Plasma 6 lock screen wallpaper (GitHub #352 item 5): copied verbatim, exactly its five
+# files. Inert until the user picks "soos lock screen" as the lock screen wallpaper.
+KDE_WALLPAPER_COMPLETE=true
+for kde_file in "${KDE_WALLPAPER_FILES[@]}"; do
+    [[ -f "${KDE_WALLPAPER_SRC}/${kde_file}" ]] || KDE_WALLPAPER_COMPLETE=false
+done
+if [[ "${KDE_WALLPAPER_COMPLETE}" = true ]]; then
+    for kde_dir in "$(dirname "$(dirname "${TARGET_KDE_WALLPAPER_DIR}")")" "$(dirname "${TARGET_KDE_WALLPAPER_DIR}")" \
+            "${TARGET_KDE_WALLPAPER_DIR}" "${TARGET_KDE_WALLPAPER_DIR}/contents" "${TARGET_KDE_WALLPAPER_DIR}/contents/ui"; do
+        if [[ -L "${kde_dir}" ]]; then
+            error "Refusing to install through the symbolic link ${kde_dir}"
+            exit 1
+        fi
+    done
+    ensure_dir "$(dirname "${TARGET_KDE_WALLPAPER_DIR}")" 0755
+    ensure_dir "${TARGET_KDE_WALLPAPER_DIR}" 0755 owned
+    ensure_dir "${TARGET_KDE_WALLPAPER_DIR}/contents" 0755 owned
+    ensure_dir "${TARGET_KDE_WALLPAPER_DIR}/contents/ui" 0755 owned
+    for kde_file in "${KDE_WALLPAPER_FILES[@]}"; do
+        tracked_install 0644 "${KDE_WALLPAPER_SRC}/${kde_file}" "${TARGET_KDE_WALLPAPER_DIR}/${kde_file}"
+    done
+    success "Installed the KDE Plasma lock screen wallpaper ${TARGET_KDE_WALLPAPER_DIR}"
+else
+    info "KDE Plasma lock screen wallpaper not found in this checkout (${KDE_WALLPAPER_SRC}); skipped."
 fi
 # hyprlock label snippet: reference material, appended by the user to hyprlock.conf.
 if [[ -f "${HYPRLOCK_SNIPPET_SRC}" ]]; then
