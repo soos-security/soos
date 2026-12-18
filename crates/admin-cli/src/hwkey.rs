@@ -193,14 +193,19 @@ pub fn revoke(dir: &std::path::Path, key_id: &str) -> Result<KeyRow, KeyCommandE
 }
 
 /// Removes every revoked record from the store in `dir` (review MINOR-5 of #817); returns how
-/// many were removed.
+/// many were removed. The rotation lock files of plain sticks no longer in the store are then
+/// removed too (GitHub #817 PR 5; best effort: a lock file left behind is an empty file, never
+/// a credential).
 ///
 /// # Errors
 /// [`KeyCommandError::Store`].
 pub fn purge(dir: &Path) -> Result<usize, KeyCommandError> {
-    CredentialStoreFile::new(dir)
+    let store = CredentialStoreFile::new(dir);
+    let removed = store
         .update(|store| Ok(store.purge_revoked()))
-        .map_err(KeyCommandError::Store)
+        .map_err(KeyCommandError::Store)?;
+    let _ = store.prune_stick_locks();
+    Ok(removed)
 }
 
 /// The validated user and label of an enrolment.
@@ -549,4 +554,67 @@ pub fn key_unlock_summary_of(text: &str) -> String {
     } else {
         mode.as_str().to_string()
     }
+}
+
+/// The lock-on-removal status file of the daemon, next to its socket (equals
+/// `soos_daemon::hwkey::HWKEY_STATUS_FILE`).
+pub const HWKEY_STATUS_FILE: &str = "hwkey-status";
+/// Largest status file read.
+const MAX_HWKEY_STATUS_LEN: usize = 64;
+
+/// The `Key Removal Lock:` line of `soos-admin status` (GitHub #817 PR 5; owner decision of
+/// 2026-12-12: an unreadable sysfs never locks and shows as `unknown`): the daemon's
+/// `<runtime_dir>/hwkey-status`, read bounded, without following a link or blocking on a FIFO.
+/// Enums only: the file names no key, device or user.
+#[must_use]
+pub fn removal_summary(runtime_dir: &Path) -> String {
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(runtime_dir.join(HWKEY_STATUS_FILE))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return removal_summary_of(None),
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+            return "unknown (permission denied; run as root or as a member of the soos group)"
+                .to_string()
+        }
+        Err(_) => return removal_summary_of(Some(b"")),
+    };
+    if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
+        return removal_summary_of(Some(b""));
+    }
+    let limit = u64::try_from(MAX_HWKEY_STATUS_LEN).unwrap_or(u64::MAX);
+    let mut bytes = Vec::with_capacity(MAX_HWKEY_STATUS_LEN);
+    if file
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() > MAX_HWKEY_STATUS_LEN
+    {
+        return removal_summary_of(Some(b""));
+    }
+    removal_summary_of(Some(&bytes))
+}
+
+/// [`removal_summary`] of the status file content (`None`: no file).
+#[must_use]
+pub fn removal_summary_of(content: Option<&[u8]>) -> String {
+    let Some(content) = content else {
+        return "off (or soos-daemon is stopped)".to_string();
+    };
+    let state = std::str::from_utf8(content)
+        .ok()
+        .and_then(|text| text.strip_prefix("lock_on_removal="))
+        .and_then(|rest| rest.strip_suffix('\n'));
+    match state {
+        Some("disarmed") => "on, disarmed (no enrolled key verified since the start)",
+        Some("present") => "on, armed (key present)",
+        Some("absent") => "on, armed (key removed; the session locks on confirmation)",
+        Some("unknown") => "on, key state unknown (sysfs unreadable; never locks)",
+        _ => "unknown (invalid status file)",
+    }
+    .to_string()
 }

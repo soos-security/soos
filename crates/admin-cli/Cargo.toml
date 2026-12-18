@@ -46,6 +46,8 @@ toml = { workspace = true }
 tempfile = { workspace = true }
 # Software authenticator for the `key` command tests (GitHub #817); never a normal dependency.
 soos-hwkey-adapter = { workspace = true, features = ["mock"] }
+# `CredentialStore::confirm_stick_written` of the `key list` tests; never a normal feature.
+soos-hwkey = { workspace = true, features = ["test-support"] }
 # PSTKC-01 (GitHub #581): pins the `gdm` flag rule to `PamConfig::is_disabled`.
 soos-pam = { workspace = true }
 soos-camera-v4l = { workspace = true, features = ["mock-camera"] }

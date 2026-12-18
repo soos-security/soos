@@ -258,6 +258,10 @@ struct Options {
     plain_stick: bool,
     /// A plain stick of `alice` is enrolled (and mounted).
     stick_enrolled: bool,
+    /// `[dispatcher] connection_timeout_ms` (5000 for every earlier test).
+    connection_timeout_ms: u64,
+    /// The store's stick lock timeout (the adapter default for every earlier test).
+    stick_lock_timeout: Option<Duration>,
 }
 
 impl Options {
@@ -270,6 +274,8 @@ impl Options {
             max_attempts: 40,
             plain_stick: false,
             stick_enrolled: false,
+            connection_timeout_ms: 5_000,
+            stick_lock_timeout: None,
         }
     }
 }
@@ -292,7 +298,10 @@ async fn harness_with(opts: Options) -> Harness {
     let parts = build_pipeline(options).await;
     let dir = tempfile::tempdir().unwrap();
     let mock = MockAuthenticator::new(0x2d, CREDENTIAL, PIN);
-    let store = enrolled_store(dir.path(), &mock, opts.enrolled_user);
+    let mut store = enrolled_store(dir.path(), &mock, opts.enrolled_user);
+    if let Some(timeout) = opts.stick_lock_timeout {
+        store = store.with_stick_lock_timeout(timeout);
+    }
     let stick = StickFixture::new(dir.path().join("stick-view"));
     if opts.stick_enrolled {
         stick.enroll(&store);
@@ -319,7 +328,7 @@ async fn harness_with(opts: Options) -> Harness {
     let mut dispatcher = ConnectionDispatcher::with_pipeline(
         DispatcherConfig {
             max_concurrent_connections: 8,
-            connection_timeout: Duration::from_secs(5),
+            connection_timeout: Duration::from_millis(opts.connection_timeout_ms),
             enforce_active_session: false,
             logind_sessions_dir: dir.path().join("sessions"),
         },
@@ -1147,7 +1156,7 @@ async fn test_hws9_a_found_stick_refused_for_io_ends_the_request() {
 #[tokio::test]
 async fn test_hws9_a_running_rotation_refuses_a_retry() {
     let h = harness_with(stick_options()).await;
-    let held = h.store.stick_lock().unwrap();
+    let held = h.store.stick_lock(&stick_key_id()).unwrap();
     let ex = exchange(&h.sock, Client::Pin(PIN), 0xd9).await;
     assert!(!ex.challenged);
     assert_eq!(
@@ -1160,4 +1169,121 @@ async fn test_hws9_a_running_rotation_refuses_a_retry() {
     let ex = exchange(&h.sock, Client::Silent, 0xda).await;
     assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
     assert_eq!(h.stick.generation(), 1);
+}
+
+/// The key id of the enrolled plain stick of `alice` ([`StickFixture::enroll`]).
+fn stick_key_id() -> KeyId {
+    KeyId::from_bytes([0x52; 16]).unwrap()
+}
+
+// ---------------------------------------------------------------------------------------
+// HWP5–HWP6: review follow-ups fixed in #817 PR 5
+// ---------------------------------------------------------------------------------------
+
+/// HWP5 (review of #817 PR 4): a stick whose rotation hangs (here: its rotation lock is held,
+/// with a long wait) times the request out for real; while the blocking thread still holds the
+/// stick, a retry is refused at once without touching it, an account step without a mounted
+/// stick goes on to FIDO2 (the stick is located before it is claimed), and once the hung
+/// rotation ends the genuine stick keeps working (no false copy detection).
+#[tokio::test]
+async fn test_hwp5_a_hung_stick_times_out_and_holds_back_only_itself() {
+    let h = harness_with(Options {
+        connection_timeout_ms: 1_000,
+        stick_lock_timeout: Some(Duration::from_secs(30)),
+        ..stick_options()
+    })
+    .await;
+    let held = h.store.stick_lock(&stick_key_id()).unwrap();
+    let ex = exchange(&h.sock, Client::Silent, 0xe1).await;
+    assert!(!ex.challenged);
+    assert_eq!(verdict(&ex), (Verdict::Unavailable, ReasonClass::Timeout));
+    // The first request's thread still waits with the stick claimed: the retry is refused.
+    let ex = exchange(&h.sock, Client::Silent, 0xe2).await;
+    assert!(!ex.challenged);
+    assert_eq!(
+        verdict(&ex),
+        (Verdict::Unavailable, ReasonClass::RateLimited)
+    );
+    assert_eq!(
+        h.opens.load(Ordering::SeqCst),
+        0,
+        "no FIDO2 after a found stick"
+    );
+    assert_eq!(h.stick.generation(), 0);
+    // Without a mounted stick the FIDO2 relay runs, even though a stick is held.
+    h.stick.plug(false);
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0xe3).await;
+    assert!(ex.challenged, "FIDO2 is not held back by the hung stick");
+    assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+    // The hang ends: the first request's late rotation completes on its own.
+    h.stick.plug(true);
+    drop(held);
+    let started = Instant::now();
+    let mut nonce = 0xe4u8;
+    let ex = loop {
+        let ex = exchange(&h.sock, Client::Silent, nonce).await;
+        if verdict(&ex) != (Verdict::Unavailable, ReasonClass::RateLimited) {
+            break ex;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the hung rotation never released the stick"
+        );
+        nonce = nonce.wrapping_add(1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+    assert_eq!(h.stick.generation(), 2, "the late rotation and this one");
+    let listing = h.store.load().unwrap().listing();
+    assert!(listing.iter().all(|row| !row.compromised), "no false copy");
+}
+
+/// HWP6 (review MINOR-1 of #817 PR 3): the PIN retries are read again right before the PIN
+/// hash reaches the key; a key that dropped below the floor during the PIN entry (another use
+/// of the key meanwhile) gets no PIN, and no retry is spent.
+#[tokio::test]
+async fn test_hwp6_retries_are_read_again_before_the_pin_reaches_the_key() {
+    let h = harness(Some(KeyMode::KeyOnly), "alice", true).await;
+    let request_id = [0xf1; 32];
+    let mut stream = UnixStream::connect(&h.sock).await.unwrap();
+    stream
+        .write_all(&encode(&request(request_id, u64::MAX)).unwrap())
+        .await
+        .unwrap();
+    let first = read_frame(&mut stream).await.unwrap();
+    let DaemonReply::KeyPinChallenge(challenge) = decode_daemon_reply(&first).unwrap() else {
+        panic!("a PIN challenge");
+    };
+    // Meanwhile the key is used elsewhere and falls below the floor.
+    h.key
+        .0
+        .lock()
+        .unwrap()
+        .set_pin_retries(KEY_MIN_PIN_RETRIES - 1);
+    let point = sec1_point(&challenge.key_agreement_x, &challenge.key_agreement_y);
+    let pin = Pin::from_bytes(PIN.as_bytes()).unwrap();
+    let (platform, _shared, pin_hash_enc) =
+        relay_pin_hash(&[0x61; 32], &[0x17; 16], &point, &pin).unwrap();
+    let (platform_x, platform_y) = split_sec1_point(&platform).unwrap();
+    let hash = KeyPinHash {
+        version: CURRENT_VERSION,
+        request_id,
+        platform_x,
+        platform_y,
+        pin_hash_enc,
+    };
+    stream.write_all(&hash.encode().unwrap()).await.unwrap();
+    let second = read_frame(&mut stream).await.unwrap();
+    let DaemonReply::Response(response) = decode_daemon_reply(&second).unwrap() else {
+        panic!("a final answer, never a PIN token");
+    };
+    assert_eq!(
+        (response.verdict, response.reason_class),
+        (Verdict::Deny, ReasonClass::PolicyRefused)
+    );
+    assert_eq!(
+        h.key.0.lock().unwrap().pin_retries(),
+        KEY_MIN_PIN_RETRIES - 1,
+        "no retry spent"
+    );
 }

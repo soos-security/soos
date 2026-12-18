@@ -87,6 +87,13 @@ armed key disarms it. The daemon locks through the dedicated `lock_session` of #
 (`[hwkey] lock_on_removal`, see `Docs/HWKEY_ADAPTER_CRATE.md`). `Challenge` is not `Clone`: a
 challenge is consumed once.
 
+## Test support
+
+The only feature, `test-support` (off by default, enabled from `[dev-dependencies]` tables only,
+guarded by HWK14), compiles `CredentialStore::confirm_stick_written`, which confirms a stick
+rotation without its proof. A production build can confirm a rotation only through
+`commit_stick(&PadProof)`, which checks the proof's own pending digest (#817 PR 5).
+
 ## Tests
 
 `crates/hwkey/tests/it` (one binary): `ids_tests` (HWK1), `store_tests` (HWK2, with a property

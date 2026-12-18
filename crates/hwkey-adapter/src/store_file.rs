@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nix::fcntl::{Flock, FlockArg};
-use soos_hwkey::{CredentialStore, StoreError, MAX_STORE_BYTES};
+use soos_hwkey::{CredentialStore, KeyId, StoreError, MAX_STORE_BYTES};
 
 /// Production directory.
 pub const HWKEY_DIR: &str = "/var/lib/soos/hwkey";
@@ -29,15 +29,21 @@ pub const HWKEY_DIR: &str = "/var/lib/soos/hwkey";
 pub const STORE_FILE: &str = "credentials";
 /// Lock file name.
 const LOCK_FILE: &str = ".lock";
-/// Lock file of a plain-stick rotation (held across its three phases).
-const STICK_LOCK_FILE: &str = ".stick-lock";
+/// Prefix of the lock file of one plain stick's rotation (held across its three phases),
+/// followed by the stick's key id in hex (GitHub #817 PR 5: one lock per stick).
+pub const STICK_LOCK_PREFIX: &str = ".stick-lock-";
+/// The single rotation lock file of #817 PR 4, replaced by the per-stick ones; removed by
+/// [`CredentialStoreFile::prune_stick_locks`].
+const LEGACY_STICK_LOCK_FILE: &str = ".stick-lock";
+/// Most directory entries [`CredentialStoreFile::prune_stick_locks`] looks at.
+pub const MAX_PRUNE_ENTRIES: usize = 1024;
 /// Temporary file of an in-flight write.
 const TEMP_FILE: &str = ".credentials.tmp";
 /// Mode of the files.
 pub const FILE_MODE: u32 = 0o600;
 /// Mode of the directory.
 pub const DIR_MODE: u32 = 0o700;
-/// Longest wait for the lock.
+/// Longest wait for the lock (the store lock, and by default a stick's rotation lock).
 pub const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 /// Pause between two lock attempts.
 const LOCK_RETRY: Duration = Duration::from_millis(20);
@@ -84,7 +90,8 @@ impl From<StoreError> for StoreFileError {
     }
 }
 
-/// A held plain-stick rotation lock ([`CredentialStoreFile::stick_lock`]); released on drop.
+/// A held rotation lock of one plain stick ([`CredentialStoreFile::stick_lock`]); released on
+/// drop.
 #[derive(Debug)]
 pub struct StickLock {
     _lock: Flock<File>,
@@ -94,13 +101,25 @@ pub struct StickLock {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialStoreFile {
     dir: PathBuf,
+    stick_lock_timeout: Duration,
 }
 
 impl CredentialStoreFile {
     /// A store in `dir` (a temporary directory in tests). Performs no I/O.
     #[must_use]
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            stick_lock_timeout: LOCK_TIMEOUT,
+        }
+    }
+
+    /// Overrides the longest wait for a stick's rotation lock ([`LOCK_TIMEOUT`] by default;
+    /// tests use a long one to hold a rotation as if its stick hung).
+    #[must_use]
+    pub fn with_stick_lock_timeout(mut self, timeout: Duration) -> Self {
+        self.stick_lock_timeout = timeout;
+        self
     }
 
     /// The production store under [`HWKEY_DIR`].
@@ -156,27 +175,73 @@ impl CredentialStoreFile {
         }
     }
 
-    /// The exclusive plain-stick rotation lock (review MAJOR-1 of #817 PR 4), waited for at
-    /// most [`LOCK_TIMEOUT`]: whoever rotates a stick's pad (an unlock, an enrolment) holds it
-    /// across the verification, the write to the stick and the commit, so two rotations never
-    /// interleave, even when a timed-out attempt's thread is still writing. It is released when
-    /// the returned guard is dropped (or the holding process ends). Creates the directory
-    /// `0700` when missing.
+    /// The exclusive rotation lock of the plain stick `key_id` (review MAJOR-1 of #817 PR 4;
+    /// one lock per stick since PR 5), waited for at most the stick lock timeout
+    /// ([`LOCK_TIMEOUT`] by default): whoever rotates that stick's pad (an unlock, an enrolment)
+    /// holds it across the verification, the write to the stick and the commit, so two
+    /// rotations of one stick never interleave, even when a timed-out attempt's thread is still
+    /// writing, while a hung stick never holds back another one. It is released when the
+    /// returned guard is dropped (or the holding process ends). Creates the directory `0700`
+    /// when missing.
     ///
     /// # Errors
-    /// [`StoreFileError::Busy`] when another rotation holds it, or a file check error.
-    pub fn stick_lock(&self) -> Result<StickLock, StoreFileError> {
+    /// [`StoreFileError::Busy`] when another rotation of this stick holds it, or a file check
+    /// error.
+    pub fn stick_lock(&self, key_id: &KeyId) -> Result<StickLock, StoreFileError> {
         self.ensure_dir()?;
+        let name = format!("{STICK_LOCK_PREFIX}{}", key_id.to_hex());
         Ok(StickLock {
-            _lock: self.lock_named(STICK_LOCK_FILE)?,
+            _lock: self.lock_named(&name, self.stick_lock_timeout)?,
         })
     }
 
-    fn lock(&self) -> Result<Flock<File>, StoreFileError> {
-        self.lock_named(LOCK_FILE)
+    /// Removes the rotation lock files of sticks that are no longer in the store (after
+    /// `soos-admin key purge`) and the single lock file of #817 PR 4. A lock file somebody
+    /// holds is kept. At most [`MAX_PRUNE_ENTRIES`] directory entries are looked at. Returns
+    /// how many files were removed.
+    ///
+    /// # Errors
+    /// A file check error of the directory or the store.
+    pub fn prune_stick_locks(&self) -> Result<usize, StoreFileError> {
+        if !self.check_dir()? {
+            return Ok(0);
+        }
+        let _store_lock = self.lock()?;
+        let store = self.read_store()?;
+        let mut removed = 0usize;
+        for entry in fs::read_dir(&self.dir)?.take(MAX_PRUNE_ENTRIES) {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let stale = if name == LEGACY_STICK_LOCK_FILE {
+                true
+            } else if let Some(hex) = name.strip_prefix(STICK_LOCK_PREFIX) {
+                match KeyId::parse(hex) {
+                    Ok(key_id) => store.get(&key_id).is_none(),
+                    Err(_) => true,
+                }
+            } else {
+                false
+            };
+            if !stale || !entry.file_type()?.is_file() {
+                continue;
+            }
+            // Removed only while held: a rotation that holds it keeps it.
+            if let Ok(held) = self.lock_named(&name, Duration::ZERO) {
+                fs::remove_file(self.dir.join(&name))?;
+                drop(held);
+                removed = removed.saturating_add(1);
+            }
+        }
+        Ok(removed)
     }
 
-    fn lock_named(&self, name: &str) -> Result<Flock<File>, StoreFileError> {
+    fn lock(&self) -> Result<Flock<File>, StoreFileError> {
+        self.lock_named(LOCK_FILE, LOCK_TIMEOUT)
+    }
+
+    fn lock_named(&self, name: &str, timeout: Duration) -> Result<Flock<File>, StoreFileError> {
         let path = self.dir.join(name);
         let file = OpenOptions::new()
             .read(true)
@@ -192,7 +257,7 @@ impl CredentialStoreFile {
         }
         check_owner_and_mode(&metadata, FILE_MODE)?;
         let deadline = Instant::now()
-            .checked_add(LOCK_TIMEOUT)
+            .checked_add(timeout)
             .unwrap_or_else(Instant::now);
         let mut file = file;
         loop {

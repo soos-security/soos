@@ -118,7 +118,9 @@ impl Fixture {
     }
 
     fn unlock(&self, next: u8) -> StickOutcome {
-        unlock_with_stick(&self.store, &self.locator(), &alice(), secret(next))
+        unlock_with_stick(&self.store, &self.locator(), &alice(), secret(next), |_| {
+            Some(())
+        })
     }
 
     fn stored(&self) -> CredentialStore {
@@ -310,7 +312,7 @@ fn test_hws5_no_bound_stick_or_no_volume_is_not_plugged() {
     f.enroll();
     let bob = UserName::parse("bob").unwrap();
     assert_eq!(
-        unlock_with_stick(&f.store, &f.locator(), &bob, secret(2)),
+        unlock_with_stick(&f.store, &f.locator(), &bob, secret(2), |_| Some(())),
         StickOutcome::NotPlugged
     );
     f.mountinfo("22 1 0:21 / /proc rw shared:5 - proc proc rw\n");
@@ -449,7 +451,7 @@ fn test_hws5_a_second_rotation_never_interleaves_with_a_stuck_one() {
     let f = Fixture::new();
     f.enroll();
     // Attempt A: lock, phase 1 (pending pad persisted), phase 2 not finished yet.
-    let lock_a = f.store.stick_lock().unwrap();
+    let lock_a = f.store.stick_lock(&kid(7)).unwrap();
     let presented = f.on_stick();
     let (proof_a, pad_a) = f
         .store
@@ -481,7 +483,7 @@ fn test_hws5_a_second_rotation_never_interleaves_with_a_stuck_one() {
 #[test]
 fn test_hws6_enrolment_waits_for_a_running_rotation() {
     let f = Fixture::new();
-    let _held = f.store.stick_lock().unwrap();
+    let _held = f.store.stick_lock(&kid(7)).unwrap();
     let refused = enroll_stick(
         &f.store,
         &f.locator(),
@@ -509,4 +511,182 @@ fn test_hws4_a_fifo_pad_is_never_opened() {
     .unwrap();
     let mount = f.locator().locate(&volume()).unwrap();
     assert_eq!(mount.read_pad().unwrap_err(), StickIoError::WrongType);
+}
+
+// ---------------------------------------------------------------------------------------
+// HWP1–HWP3: review follow-ups of #817 PR 4, fixed in PR 5 (one guard and one rotation lock per
+// stick, located first; the mount point must be the root of its mount; prune of lock files).
+// ---------------------------------------------------------------------------------------
+
+/// HWP1: the rotation lock is per stick: a rotation of another stick (held here) never
+/// refuses this one.
+#[test]
+fn test_hwp1_another_sticks_rotation_lock_does_not_refuse_this_one() {
+    let f = Fixture::new();
+    f.enroll();
+    let _other = f.store.stick_lock(&kid(9)).unwrap();
+    assert!(matches!(f.unlock(2), StickOutcome::Unlocked(_)));
+    assert_eq!(f.on_stick().generation(), 1);
+}
+
+/// HWP1: the stick is located before it is claimed: nothing mounted never asks for the claim
+/// (so a busy stick never refuses an account without a mounted stick), and a refused claim
+/// is `Busy` without reading or writing anything.
+#[test]
+fn test_hwp1_claim_after_locate_and_refused_claim_is_busy() {
+    let f = Fixture::new();
+    f.enroll();
+    let before = f.store.load().unwrap().encode();
+    let mut claimed = Vec::new();
+    let outcome = unlock_with_stick(&f.store, &f.locator(), &alice(), secret(2), |key| {
+        claimed.push(*key);
+        None::<()>
+    });
+    assert_eq!(outcome, StickOutcome::Refused(StickRefusal::Busy));
+    assert_eq!(claimed, [kid(7)], "the located stick is claimed");
+    assert_eq!(f.store.load().unwrap().encode(), before, "store untouched");
+    assert_eq!(f.on_stick().generation(), 0, "stick untouched");
+    f.mountinfo("22 1 0:21 / /proc rw shared:5 - proc proc rw\n");
+    let mut asked = false;
+    let outcome = unlock_with_stick(&f.store, &f.locator(), &alice(), secret(2), |_| {
+        asked = true;
+        None::<()>
+    });
+    assert_eq!(outcome, StickOutcome::NotPlugged);
+    assert!(!asked, "no claim without a mounted stick");
+}
+
+/// HWP1: the stick lock timeout is configurable (tests hold a rotation as if its stick hung);
+/// the default is `LOCK_TIMEOUT`.
+#[test]
+fn test_hwp1_stick_lock_timeout_is_bounded_and_configurable() {
+    let f = Fixture::new();
+    let held = f.store.stick_lock(&kid(7)).unwrap();
+    let quick = f
+        .store
+        .clone()
+        .with_stick_lock_timeout(std::time::Duration::from_millis(50));
+    let started = std::time::Instant::now();
+    assert_eq!(quick.stick_lock(&kid(7)).unwrap_err(), StoreFileError::Busy);
+    assert!(started.elapsed() < soos_hwkey_adapter::store_file::LOCK_TIMEOUT);
+    drop(held);
+    assert!(quick.stick_lock(&kid(7)).is_ok());
+}
+
+/// The mount id of the mount holding `path` (`/proc/self/fdinfo` of an open descriptor).
+fn mount_id_of(path: &Path) -> u64 {
+    use std::os::fd::AsRawFd;
+    let dir = fs::File::open(path).unwrap();
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", dir.as_raw_fd())).unwrap();
+    info.lines()
+        .find_map(|l| l.strip_prefix("mnt_id:"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// HWP2: with the mount root check (the production locator), a mount point that is only a
+/// directory inside a filesystem is refused, for reads, unlocks and enrolments.
+#[test]
+fn test_hwp2_a_directory_that_is_not_a_mount_root_is_refused() {
+    let f = Fixture::new();
+    f.enroll();
+    let strict = f.locator().with_mount_root_check();
+    let mount = strict.locate(&volume()).unwrap();
+    assert_eq!(mount.read_pad().unwrap_err(), StickIoError::NotMountRoot);
+    assert_eq!(
+        unlock_with_stick(&f.store, &strict, &alice(), secret(2), |_| Some(())),
+        StickOutcome::Refused(StickRefusal::Io(StickIoError::NotMountRoot))
+    );
+    assert_eq!(f.on_stick().generation(), 0, "nothing written");
+    let g = Fixture::new();
+    let refused = enroll_stick(
+        &g.store,
+        &g.locator().with_mount_root_check(),
+        &StickEnrollRequest {
+            user: &alice(),
+            label: &Label::parse("usb").unwrap(),
+            volume: &volume(),
+        },
+        kid(7),
+        secret(1),
+    );
+    assert_eq!(
+        refused,
+        Err(StickEnrollError::Io(StickIoError::NotMountRoot))
+    );
+    assert!(!g.pad_path().exists());
+}
+
+/// HWP2: a real mount root whose mount id is the table's passes the check (here the root of
+/// the test's mount namespace, which holds no pad); the same root under another mount id is
+/// refused (a mount swapped in after the lookup).
+#[test]
+fn test_hwp2_the_root_of_the_named_mount_passes_and_another_mount_id_does_not() {
+    let f = Fixture::new();
+    let root = Path::new("/");
+    let (major, minor) = dev_of(root);
+    fs::write(f.root.join("block/fake1/dev"), format!("{major}:{minor}\n")).unwrap();
+    let id = mount_id_of(root);
+    f.mountinfo(&format!(
+        "{id} 1 {major}:{minor} / / rw - ext4 /dev/fake1 rw\n"
+    ));
+    let strict = f.locator().with_mount_root_check();
+    let mount = strict.locate(&volume()).unwrap();
+    assert_eq!(mount.dir(), root);
+    assert_eq!(mount.read_pad().unwrap_err(), StickIoError::NoPad);
+    f.mountinfo(&format!(
+        "{} 1 {major}:{minor} / / rw - ext4 /dev/fake1 rw\n",
+        id + 100_000
+    ));
+    let mount = strict.locate(&volume()).unwrap();
+    assert_eq!(mount.read_pad().unwrap_err(), StickIoError::NotMountRoot);
+    // The test locator (no check) keeps reading ordinary directories.
+    assert_eq!(
+        f.locator()
+            .locate(&volume())
+            .unwrap()
+            .read_pad()
+            .unwrap_err(),
+        StickIoError::NoPad
+    );
+}
+
+/// HWP3: `prune_stick_locks` removes the lock files of sticks no longer in the store and the
+/// single lock file of PR 4, keeps the lock of an enrolled stick and any held lock.
+#[test]
+fn test_hwp3_prune_removes_only_stale_unheld_lock_files() {
+    let f = Fixture::new();
+    f.enroll();
+    let dir = f.root.join("hwkey");
+    drop(f.store.stick_lock(&kid(7)).unwrap());
+    drop(f.store.stick_lock(&kid(8)).unwrap());
+    let held = f.store.stick_lock(&kid(9)).unwrap();
+    let legacy = dir.join(".stick-lock");
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&legacy)
+            .unwrap();
+    }
+    let lock_of = |k: KeyId| dir.join(format!(".stick-lock-{}", k.to_hex()));
+    assert_eq!(f.store.prune_stick_locks().unwrap(), 2);
+    assert!(
+        lock_of(kid(7)).exists(),
+        "enrolled stick keeps its lock file"
+    );
+    assert!(!lock_of(kid(8)).exists(), "stale lock file removed");
+    assert!(lock_of(kid(9)).exists(), "a held lock file is kept");
+    assert!(!legacy.exists(), "the PR 4 lock file is removed");
+    assert!(f.store.store_path().exists());
+    drop(held);
+    assert_eq!(f.store.prune_stick_locks().unwrap(), 1);
+    assert!(!lock_of(kid(9)).exists());
+    // A missing directory prunes nothing.
+    let empty = CredentialStoreFile::new(f.root.join("nowhere"));
+    assert_eq!(empty.prune_stick_locks().unwrap(), 0);
 }

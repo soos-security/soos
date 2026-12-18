@@ -4187,6 +4187,7 @@ dependencies = [
  "p256",
  "proptest",
  "sha2 0.10.9",
+ "soos-hwkey",
  "subtle",
 ]
 

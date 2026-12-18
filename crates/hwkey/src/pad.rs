@@ -353,7 +353,9 @@ impl PadState {
         Ok(pad)
     }
 
-    /// The new pad reached the stick.
+    /// The new pad reached the stick, without a proof (test support only; review of #817 PR 4:
+    /// production confirms through [`Self::confirm_proof`]).
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn confirm(&mut self) -> Result<(), PadError> {
         if self.compromised {
             return Err(PadError::Compromised);

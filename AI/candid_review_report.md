@@ -1,235 +1,166 @@
 # Candid Review Report
 
 - **Date**: 2026-12-18
-- **Target Branch**: `feat/hwkey-plain-stick`
-- **Base (merge-base)**: `a21a6256`
-- **Reviewed-Diff-Fingerprint**: `5a7b270c272197f66beb39b7398597c3a034f8a851c686fbeae75cd77935f587`
-- **Audited Files**: AI/DECISIONS.md, AI/MOCK_STRATEGY.md, AI/VERIFICATION_MATRIX.md,
-  AI/architect_spec_hwkey_plain_stick.md, AI/walkthroughs/438_hwkey_plain_stick.md,
-  Docs/DAEMON.md, Docs/HWKEY_ADAPTER_CRATE.md, Docs/HWKEY_CRATE.md, crates/admin-cli/src/args.rs,
-  crates/admin-cli/src/hwkey.rs, crates/admin-cli/src/main.rs,
-  crates/admin-cli/tests/it/key_command_tests.rs, crates/daemon/src/config.rs,
-  crates/daemon/src/hwkey_unlock.rs, crates/daemon/src/main.rs,
-  crates/daemon/tests/it/hwkey_unlock_tests.rs, crates/hwkey-adapter/src/lib.rs,
+- **Target Branch**: `feat/hwkey-setup-status`
+- **Base (merge-base)**: `49579ea8`
+- **Reviewed-Diff-Fingerprint**: `538467a913765381b0c31809b3529c310c82974c33bc82bfac837fb4bd4ee44c`
+- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md,
+  AI/walkthroughs/439_hwkey_sandbox_and_review_follow_ups.md, Cargo.lock, Docs/DAEMON.md,
+  Docs/HWKEY_ADAPTER_CRATE.md, Docs/HWKEY_CRATE.md, Docs/PACKAGING_AND_PROVISIONING.md,
+  crates/admin-cli/Cargo.toml, crates/admin-cli/src/hwkey.rs, crates/admin-cli/src/main.rs,
+  crates/admin-cli/tests/it/key_command_tests.rs, crates/daemon/src/hwkey_unlock.rs,
+  crates/daemon/tests/it/hwkey_unlock_tests.rs, crates/hwkey-adapter/Cargo.toml,
   crates/hwkey-adapter/src/stick.rs, crates/hwkey-adapter/src/store_file.rs,
-  crates/hwkey-adapter/tests/it/main.rs, crates/hwkey-adapter/tests/it/stick_tests.rs,
-  crates/hwkey/src/ids.rs, crates/hwkey/src/lib.rs, crates/hwkey/src/pad.rs,
-  crates/hwkey/src/record.rs, crates/hwkey/tests/it/main.rs, crates/hwkey/tests/it/mode_tests.rs,
-  crates/hwkey/tests/it/stick_tests.rs, tests/invariants/src/hwkey_stick_contract.rs,
-  tests/invariants/src/lib.rs
-
-## 0. Rebase and i686 Delta (third review pass)
-
-The branch was rebased onto `origin/main` at `a21a6256`; the earlier report commit was
-dropped by that rebase. `git range-diff 6dc08c13~1..e83e5f8d origin/main..eafe438e` lists both
-code commits as identical: `6dc08c13 = 11a810b5` and `e83e5f8d = eafe438e`. The reviewed
-content is therefore unchanged, apart from the new commit `430e65ab` reviewed here.
-
-`430e65ab` touches only `crates/hwkey-adapter/src/stick.rs` (`PinnedDir::stat`). It replaces
-the direct use of `stat.st_ino` and `stat.st_size` with
-`let (inode, size) = (u64::from(stat.st_ino), i64::from(stat.st_size));`, under
-`#[allow(clippy::useless_conversion, reason = ...)]`.
-
-**Why it is safe:**
-- Both conversions are lossless widenings: `u32`/`i32` on i686 and the identity on x86_64.
-  There is no `as` cast and no truncation, so the type change cannot make two different inodes
-  compare equal.
-- On i686, the non-LFS `fstatat` of `nix` returns `EOVERFLOW` for an inode or a size that does
-  not fit 32 bits. That error becomes `StickIoError::Io` and the stick is refused (fail
-  closed), never treated as a match.
-- When the value does fit, the widened `u32` equals the full inode reported by the `u64`
-  `MetadataExt::ino()` of the opened file. The same-inode check therefore keeps its meaning.
-- The `allow` is narrow, local and carries a stated reason.
-
-**Verification:** `cargo test --locked -p soos-hwkey-adapter --all-features` gives 70 passed
-(shared target, under the build lock). The developer reports clippy `-D warnings` on x86_64
-and `cargo check --target i686-unknown-linux-gnu` for the four crates; CI re-runs both.
-
-**Result:** → PASS. No new finding.
-
-The review below (second pass, written against `e83e5f8d`, identical content) still applies
-in full.
+  crates/hwkey-adapter/tests/it/stick_tests.rs, crates/hwkey/Cargo.toml, crates/hwkey/src/pad.rs,
+  crates/hwkey/src/record.rs, packaging/hwkey/hwkey-fido2.conf, packaging/hwkey/hwkey-stick.conf,
+  tests/invariants/src/hwkey_crate_contract.rs, tests/invariants/src/hwkey_sandbox_contract.rs,
+  tests/invariants/src/hwkey_stick_contract.rs, tests/invariants/src/lib.rs
 
 ## 1. Executive Summary
 
-This is the second review of the plain-stick slice of GitHub #817. It covers the full diff
-against `origin/main`, including fix commit `e83e5f8d`. The first review (fingerprint `192deea8…`)
-requested changes for one MAJOR (MAJOR-1: interleaved rotations after a timeout), two MINORs and
-two SUGGESTIONs. All of them are addressed in production code:
+GitHub #817 PR 5 (first part): per-stick daemon claim and per-stick rotation lock file, prune of
+stale lock files from `soos-admin key purge`, a mount-root check (parent on another device plus
+`mnt_id` of the open descriptor equal to the mount table line) in the production locator, a second
+PIN-retries read right before the PIN hash reaches the key, the proof-less
+`confirm_stick_written` gated behind `cfg(test)` / a dev-only `test-support` feature, two systemd
+drop-ins shipped but not installed, and a `Key Removal Lock:` line in `soos-admin status`.
 
-- **Rotation lock (MAJOR-1).** An exclusive `.stick-lock` flock is held by the rotating thread
-  from the pad read until the commit.
-- **Daemon guard (MAJOR-1).** An owned `tokio` mutex guard is moved into the `spawn_blocking`
-  closure, so a timed-out request cannot release it.
-- **Bound commit (MAJOR-1).** `PadProof` carries the digest of the pad it asked to write.
-  `commit_stick` refuses with `Superseded` when the stored pending digest differs.
-- **Pinned directory (MINOR-1, SUGGESTION-2).** The mount point is pinned with an
-  `O_DIRECTORY | O_NOFOLLOW` descriptor checked for `st_dev`. Every entry operation goes
-  through it: `fstatat(AT_SYMLINK_NOFOLLOW)` before the open, `unlinkat`, `renameat`, opens
-  through `/proc/self/fd/<fd>/<name>`, and a same-inode check after the open.
-- **Disclosure (MINOR-2).** The ADRs, the docs and `STICK_COPY_WARNING` now say that a plugged
-  plain stick needs no touch and no PIN, so against programs of the user's own session it is no
-  stronger than face only.
+No path from an error to `Allow` was found, no panic in production paths, no secret in logs, and
+the test-only feature does not reach any normal (release) build. Two MINOR robustness findings and
+two SUGGESTIONS are recorded; none blocks.
 
-No path lets the stick authenticate without a matched face. A stale or copied pad never
-authenticates, and every error, `Busy` and `Superseded` included, is a non-`Allow` verdict.
-Only MINOR robustness points and SUGGESTIONs remain. **VERDICT: APPROVED.**
-
-Scoped tests run on `e83e5f8d` (shared target, under the build lock, sources touched first):
-
-| Test target | Passed |
-|---|---|
-| `soos-hwkey` | 56 |
-| `soos-hwkey-adapter` | 70 |
-| `soos-daemon --test it -- hwkey` | 30 |
-| `soos-admin-cli --test it -- key_command` | 11 |
-| `soos-invariants --lib hwkey` | 14 |
+Verification run (shared target, build lock held): `cargo test -p soos-hwkey --all-features`
+(ok), `-p soos-hwkey-adapter --all-features` (76 ok), `-p soos-daemon --test it -- hw` (32 ok),
+`-p soos-admin-cli --test it -- key_command status` (105 ok), `-p soos-invariants --lib hw`
+(19 ok). `cargo tree -e features,normal -i soos-hwkey --workspace` shows no `test-support`; only
+the `-e features` (dev edges included) tree of `soos-admin-cli` shows it, through its
+`[dev-dependencies]`.
 
 ## 2. Test Changes
 
-Mechanical listing from `target/candid_diff.patch` (merge-base to working tree):
-- **Removed assertion-pattern lines:** one hit, in `AI/DECISIONS.md`, which is ADR prose. No
-  test file loses an assertion relative to `origin/main`.
-- **New escape hatches** (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
-- **`crates/hwkey/tests/it/mode_tests.rs`:** `stick_proof()` now returns `CommittedStick`
-  (verify, then `commit_stick`). This is a setup-only migration that follows the removal of
-  `PadProof::factor`; the HWK5/HWK6 assertions are unchanged. Justified.
-- **`crates/daemon/tests/it/hwkey_unlock_tests.rs`:** the harness is parameterised with
-  `plain_stick` and a stick locator. Only the old constructor call was removed. Justified.
-- **Within this branch, fix commit `e83e5f8d`:**
-  - `tests/invariants/src/hwkey_stick_contract.rs` drops `assert!(stick.contains("fn on_device("))`.
-    The helper no longer exists, and stronger structural checks replace the assertion:
-    `PinnedDir`, `fstatat(`, `unlinkat(`, `renameat(`, `/proc/self/fd/`, no `fs::remove_file(` or
-    `fs::rename(`, and the rotation lock taken before the pad read. `StickIoError::WrongDevice`
-    is still asserted. The contract was authored on this unmerged branch and was tightened, not
-    weakened. Justified.
-  - `crates/admin-cli/tests/it/key_command_tests.rs` extends the warning needle list
-    (additive).
-- **New tests:**
-  - HWS2: a proof commits only its own rotation (`Superseded`).
-  - HWS4: a FIFO pad is never opened.
-  - HWS5: a second rotation is refused `Busy` while one is in progress, leaves the store and
-    the stick untouched, and the genuine stick is not compromised afterwards.
-  - HWS6: enrolment waits for a running rotation.
-  - HWS9: a stick found but refused for I/O ends the request without FIDO2, and a running
-    rotation makes a retry `Unavailable`/`RateLimited`.
+Mechanical listing (frozen patch):
+
+- Test files touched: `crates/admin-cli/tests/it/key_command_tests.rs` (additions only),
+  `crates/daemon/tests/it/hwkey_unlock_tests.rs`, `crates/hwkey-adapter/tests/it/stick_tests.rs`
+  (additions), `tests/invariants/src/hwkey_crate_contract.rs`,
+  `tests/invariants/src/hwkey_sandbox_contract.rs` (new), `tests/invariants/src/hwkey_stick_contract.rs`,
+  `tests/invariants/src/lib.rs` (module registration).
+- Removed/changed checks:
+  - `hwkey_crate_contract.rs` (HWK14): `!manifest.contains("[features]")` replaced by an exact
+    features table `["default = []", "test-support = []"]` plus a new, stricter check that no
+    normal dependency line enables `test-support`. Justified: the review of PR 4 asked to make the
+    proof-less confirmation test-only, which needs exactly this feature; the replacement is
+    exact-match, not a loosening to "any features".
+  - `hwkey_stick_contract.rs` (HWS10): `store.stick_lock()` anchors become
+    `store.stick_lock(&key_id)` and the signature anchor `unlock_with_stick<G>(`. The ordering
+    assertion (lock before pad read) is unchanged. Justified by the API change (per-stick lock).
+  - `hwkey_unlock_tests.rs`: `h.store.stick_lock()` becomes `stick_lock(&stick_key_id())` (same
+    held-lock scenario), and the harness gains two options whose defaults equal the old values
+    (5000 ms connection timeout, adapter default lock timeout). Setup-only; assertions untouched.
+- No new `#[ignore]`, `should_panic`, tolerance or inline test module changes.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- **Stick without the face:** `stick_step` is reached only with `plain_stick` and a
-  daemon-derived `FaceOutcome::Matched`. `decide` takes `PlainStick` only in `KeyAndFace` with
-  a matched face. `plain_stick` outside `key_and_face` is a startup error. → PASS
-- **`PadProof::factor` bypass:** `CommittedStick` has private fields, no `Clone`, and is built
-  only by `commit_stick`, which now also requires the proof's own pending digest. A cloned
-  `PadProof` cannot commit twice: after the first commit the pending digest is `None`, so the
-  second gets `NoPendingRotation`. → PASS
-- **MAJOR-1 replay, the interleaving of the first review:**
-  - A holds `.stick-lock` while its write hangs.
-  - Retry B: the daemon `try_lock_owned` fails, giving `Unavailable`/`RateLimited` before
-    anything is read.
-  - Another process, or a test without the daemon guard: `stick_lock` waits at most 2 s and
-    returns `Busy`, giving `Unavailable`/`RateLimited`.
-  - The pad is read only under the lock, so no second verify can retire A's pending digest.
-  - Even without the lock, a commit for a superseded rotation now gets `Superseded`, which is
-    refused (HWS2).
-  - → PASS
-- **Lock ordering:**
-  - `unlock_with_stick` calls `store.load()` (no lock) and `locate` before `stick_lock`, then
-    takes the store `.lock` inside `update` while holding `.stick-lock`.
-  - `enroll_stick` takes `.stick-lock`, then `load` and `update`, in the same order.
-  - No code path takes `.lock` and then `.stick-lock`. Both flocks have a bounded 2 s wait, so
-    even a mistaken inversion could not deadlock forever.
-  - flock is per open file description, so two threads of the daemon exclude each other (HWS5
-    exercises this in-process).
-  - → PASS
-- **Guard lifetime:**
-  - The owned guard lives in the closure. It is dropped when the closure returns, on unwind,
-    and when the runtime drops a not-yet-started blocking task.
-  - It can be held "forever" only by a thread stuck in the kernel. In that case every
-    plain-stick request is refused, which fails closed (ADR item (8) already lists the hung
-    thread). See MINOR-1 for the cross-account effect.
-  - → PASS (fail-closed)
-- **Does `Busy` or `Superseded` become success?**
-  - `Store(Busy)` gives `Unavailable`/`RateLimited`.
-  - `Pad(Superseded)` falls into the generic `Pad(error)` arm, giving `Deny`/`PolicyRefused`.
-  - Neither reaches `decide`.
-  - → PASS
+- Two rotations of one stick interleaving in the daemon: the claim is taken inside the blocking
+  thread after locate and held until `unlock_with_stick` returns; a timed-out request leaves the
+  thread holding the claim; a retry on the same key id gets `Busy` -> `Unavailable/RateLimited`
+  before any read. One record per volume (`can_enroll_stick` and `enroll` reject a duplicate
+  volume), so inside the unlock path key id == physical stick. PASS.
+- Enrolment vs unlock / enrolment vs enrolment of the same physical volume under different key
+  ids: the lock is now keyed on the key id, and `enroll_stick` uses the new random key id, so it no
+  longer serializes with an unlock of the old record of that volume or with a second concurrent
+  enrolment of the same volume (the old global lock did). Traced outcomes: a losing concurrent
+  enrolment's `restore(previous)` can put back an older pad over the winner's, or an in-flight
+  unlock of a just-removed record can overwrite the new pad; the next unlock is a `Mismatch`
+  refusal (availability only; commit still needs the record's own proof, the key id in the pad
+  must match). FINDING MINOR-1.
+- Prune vs rotation: stale = key id absent from the store (read under the store lock) or the legacy
+  name; a held lock (zero-timeout `flock` fails) is kept. Classic unlink-while-locked race (a
+  waiter on the unlinked inode and a newcomer on a fresh inode both "hold" the lock) only affects a
+  key id that is absent from the store, i.e. a fresh enrolment's random id (no other contender) or
+  a rotation of a purged key, which fails `UnknownKey` in phase 1 before any write. Benign.
+  FINDING SUGGESTION-1 (document or re-check the inode after locking).
+- Lock file name injection: the name is `.stick-lock-` + `KeyId::to_hex()` (32 lowercase hex
+  digits); prune parses with `KeyId::parse` (exact 32 lowercase hex), skips non-files and
+  non-UTF-8 names, bounds entries to 1024, in a root `0700` directory. PASS.
+- Mount-root check: `..` via `fstatat` on the pinned fd must be on another device (or the same
+  inode: namespace root), and the `mnt_id:` of `/proc/self/fdinfo/<fd>` (read bounded to 4096
+  bytes with `O_NOFOLLOW` on the last component, canonical decimal) must equal the id of the
+  mount table line whose root is `/`. A subdirectory has `..` on the same device; a mount swapped
+  in after the lookup has another mount id; a bind mount of a subdirectory has a non-`/` root and is
+  never selected. The daemon unit sets neither `ProcSubset=pid` nor `ProtectProc`, and `fdinfo`
+  is per thread group, so the read works from a blocking thread. Any parse failure fails closed
+  (`NotMountRoot`). PASS.
+- PIN retries floor: the second read runs under the device lock right before
+  `relay_pin_token`; below floor -> `Deny/PolicyRefused` after `forget(nonce)`; a read error maps
+  through `OpenError::Key` -> `key_error`, same as the first read. `getPinRetries` does not
+  regenerate the authenticator key agreement, so the relayed hash stays valid. PASS.
+- Status line: `removal_summary_of` matches exact enum strings written by the daemon
+  (`lock_on_removal=<state>\n`), anything else is "unknown (invalid status file)"; no content is
+  echoed. PASS.
+- Drop-ins: `DeviceAllow=char-hidraw rw` grants every hidraw node (keyboards and mice included:
+  a compromised root daemon could read raw HID reports) because the cgroup device controller
+  works per major number; no narrower static form exists, and the comment states it. The unit
+  has no `PrivateDevices=`, so the drop-in is sufficient. `ReadWritePaths=-/run/media -/media`
+  is the narrowest static form for the per-user automount directories, but `/media` is also used
+  by some admins for fixed data disks. FINDING MINOR-2 / SUGGESTION-2 below.
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` is untouched. The stick step stays under `timeout(connection_timeout)`. The
-  flock waits run inside the blocking thread, so the request is still bounded.
-  `try_lock_owned` never waits. → PASS
+- No change in `crates/pam`. The daemon stick step stays bounded by `timeout(bound, task)`; the
+  extra retries read is bounded by the same `step_timeout` deadline. PASS.
 
 ### Panic Safety & Fail-Closed
-- The new code has no `unwrap`, `expect`, `panic!` or unchecked indexing.
-  `u64::try_from(entry.size).unwrap_or(u64::MAX)` is total and maps a negative size to "too
-  large".
-- A missing `/proc` makes the open fail, so the stick is refused. → PASS
+- `StickClaim::take` returns `None` on a poisoned mutex (refusal); `Drop` uses `into_inner`, no
+  panic. No `unwrap`/`expect`/indexing added in production code. `purge` ignores
+  `prune_stick_locks` errors only after the purge itself succeeded (an empty file left behind).
+  Every new error (`Busy`, `NotMountRoot`, `LowRetries`) maps to `Unavailable` or `Deny`. PASS.
 
 ### Test Integrity & Anti-Weakening
-- Section 2. The new tests would fail against the pre-fix code:
-  - HWS5 needs `Busy`.
-  - HWS2 needs `Superseded`.
-  - The FIFO test needs the pre-open `fstatat`: before the fix, an `O_NONBLOCK` open of a FIFO
-    would succeed and then fail as `WrongType`, so it also guards the order through the
-    invariant.
-- The daemon's owned-guard path (a real timeout while the thread still runs) is only covered
-  through the adapter lock (SUGGESTION-1).
+- See section 2. HWP tests can fail against plausible wrong implementations (claim before locate:
+  HWP5 asserts an unmounted account reaches FIDO2 while a stick hangs; mount-root check off in
+  `system()`: HWP7 static contract plus HWP2 runtime tests with a real mount line). PASS.
 
 ### Memory, Bounds & Secrets
-- **`/proc/self/fd/<fd>/<name>` safety:**
-  - The `/proc/self/fd/<fd>` magic link resolves to the pinned directory itself, not to its
-    path, so a renamed parent or a swapped mount point is not re-resolved.
-  - The last component is opened with `O_NOFOLLOW`, so a symlink there gives `ELOOP`, which
-    maps to `Symlink`. `<name>` is a fixed constant.
-  - `/proc/self` is the thread-group leader, whose descriptor table is shared by the
-    `spawn_blocking` thread.
-  - Between `fstatat` and the open, the entry could be swapped. The descriptor is then checked
-    for a regular file, the same inode and the volume's device, and the read stays bounded (an
-    `O_NONBLOCK` FIFO open cannot block). Device nodes are covered by `nodev` automounts and
-    `DevicePolicy=closed`.
-  - → PASS
-- **Writes:** `unlinkat` and `renameat` operate relative to the pinned descriptor, and
-  `create_new` with `O_NOFOLLOW` goes through procfs. The read-back uses the same pinned
-  descriptor. → PASS
-- **Secrets:** the `PadProof` `Debug` output redacts `pending` (asserted by HWS2). Logs remain
-  fixed classes. → PASS
+- `fdinfo` read bounded (4096), status file bounded (64), prune bounded (1024 entries), claim set
+  bounded by enrolled sticks. Logs carry constants only (`min_retries`), no key id, path, PIN
+  hash or pad. PASS.
+- Feature leak: `test-support` is enabled only from `[dev-dependencies]` (hwkey self, adapter,
+  admin-cli); resolver 2 keeps dev-dependency features out of `cargo build --release --workspace`
+  (the build of `scripts/install.sh` and the package scripts), confirmed with `cargo tree -e
+  features,normal`. A `--all-targets` build would unify it, but no release path uses that, and
+  HWK14 now rejects any normal dependency line that names the feature. PASS.
 
 ### Supply Chain & Automation
-- No manifest, `deny.toml`, CI or script change. → PASS
+- `Cargo.lock` gains only the self dev-dependency edge of `soos-hwkey`. No new crate. PASS.
 
 ### English-Only Policy
-- Everything is in English. → PASS
+- All code, comments, docs and drop-in comments are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR-1]** `crates/daemon/src/hwkey_unlock.rs` (`stick_step`, `try_lock_owned` on
-  `stick_busy`): the guard is global and is taken before `locate`.
-  - While any plain-stick rotation runs, normally for milliseconds but indefinitely if a stick
-    write hangs in the kernel, a concurrent key request of *another* account is refused with
-    `Unavailable`/`RateLimited`.
-  - That refusal happens even when that account has no stick mounted and would have used its
-    FIDO2 key.
-  - It fails closed (password prompt) and never grants access, but a hung stick of one user
-    blocks the FIDO2 unlock of every user.
-  - Suggested follow-up: key the guard by stick (`KeyId`), or check that the requesting
-    account has a mounted stick before taking it, and document the hung-thread effect in ADR
-    item (8).
-- **[MINOR-2]** `crates/hwkey-adapter/src/stick.rs` (`PinnedDir::open`): the pinned directory is
-  checked for the volume's device, but not for being the filesystem root.
-  - A swapped intermediate component of a user-writable mount path (an fstab `user` mount)
-    could pin a sub-directory of the same stick.
-  - This gives no elevation, because whoever can do that controls the stick's content anyway.
-  - Suggested hardening: compare the descriptor's inode with that of the root of the mount,
-    or open the mount point through its parent's descriptor.
-- **[SUGGESTION-1]** `crates/daemon/tests/it/hwkey_unlock_tests.rs`: add a test where the stick
-  step really times out (a short `connection_timeout` with a blocked rotation) and a retry
-  arrives while the thread still holds `stick_busy`. The current HWS9 test holds only the
-  adapter lock.
-- **[SUGGESTION-2]** `crates/hwkey/src/record.rs` (`confirm_stick_written`): the unbound
-  confirm API (`PadState::confirm`) is still public and used only by tests. Consider making it
-  `#[doc(hidden)]` or test-only, so that production code cannot reintroduce an unbound commit.
+- **[MINOR]** `crates/hwkey-adapter/src/stick.rs:724` — `enroll_stick` locks the new random key
+  id, and `unlock_with_stick` (`stick.rs:655` onward) locks the record's key id: the rotation lock
+  is no longer keyed on the physical stick, so two concurrent enrolments of the same volume, or an
+  enrolment racing an in-flight unlock of a just-removed record of that volume, can overwrite each
+  other's pad (the loser's `restore(previous)` included). Outcome is availability only (the next
+  unlock is a `Mismatch` refusal; the owner re-enrols), never an `Allow`. Correction for a
+  follow-up: key the cross-process rotation lock on the volume (e.g. a digest of `VolumeId` in
+  the file name) or also take the volume lock in `enroll_stick`.
+- **[MINOR]** `packaging/hwkey/hwkey-stick.conf:12` — `ReadWritePaths=-/run/media -/media` also
+  makes fixed disks an admin mounted under `/media` writable to the root daemon. Acceptable since
+  the daemon writes only the checked pad file, but the installer slice should consider
+  per-user paths (`/run/media/<user>`, `/media/<user>`) generated for the enrolled users when the
+  drop-in is installed.
+- **[SUGGESTION]** `crates/hwkey-adapter/src/store_file.rs:232` — unlink of a locked lock file
+  lets a waiter that opened the old inode and a newcomer on a fresh inode both hold "the" lock.
+  Benign today (only key ids absent from the store are pruned), but `lock_named` could compare the
+  locked fd's inode with the path's after locking and retry on mismatch, making the lock robust
+  regardless of what prune removes.
+- **[SUGGESTION]** `packaging/hwkey/hwkey-fido2.conf:11` — `char-hidraw rw` exposes every HID
+  device to the daemon; documented as unavoidable with `DeviceAllow=`. A future hardening could
+  add a udev rule giving FIDO hidraw nodes a dedicated group so the daemon's access path is
+  auditable.
 
 ## 5. Final Verdict
 

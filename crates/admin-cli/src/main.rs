@@ -82,6 +82,12 @@ fn run() -> Result<(), AdminCliError> {
                             soos_admin_cli::daemon_config::DEFAULT_DAEMON_CONFIG_PATH
                         ))
                     );
+                    // GitHub #817 PR 5: the lock-on-removal state, from the daemon's
+                    // runtime status file next to its socket (enums only).
+                    println!(
+                        "Key Removal Lock:    {}",
+                        soos_admin_cli::hwkey::removal_summary(runtime_dir)
+                    );
                 }
                 OutputFormat::Json => {
                     println!("{}", report.to_json());

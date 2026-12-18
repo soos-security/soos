@@ -641,7 +641,7 @@ impl CredentialStore {
 
     /// Checks the pad of a plain stick of `user` and starts the next rotation with `next`.
     /// Returns the proof and the pad to write on the stick; call
-    /// [`Self::confirm_stick_written`] once it is written. Persist the store before writing
+    /// [`Self::commit_stick`] with the proof once it is written and read back. Persist the store before writing
     /// the stick. A retired pad marks the key compromised (persist that too).
     ///
     /// # Errors
@@ -670,10 +670,14 @@ impl CredentialStore {
         Ok((proof, written))
     }
 
-    /// The pad returned by [`Self::verify_stick`] is on the stick.
+    /// The pad returned by [`Self::verify_stick`] is on the stick, confirmed without its proof.
+    /// Test support only (feature `test-support`, enabled from `[dev-dependencies]` tables): a
+    /// production build has no way to confirm a rotation but [`Self::commit_stick`], which
+    /// checks the proof's own pending digest (review of #817 PR 4).
     ///
     /// # Errors
     /// [`PadError::UnknownKey`], [`PadError::Compromised`] or [`PadError::NoPendingRotation`].
+    #[cfg(any(test, feature = "test-support"))]
     pub fn confirm_stick_written(&mut self, key_id: &KeyId) -> Result<(), PadError> {
         let record = self.get_mut(key_id).ok_or(PadError::UnknownKey)?;
         let Material::PlainStick { state, .. } = &mut record.material else {
