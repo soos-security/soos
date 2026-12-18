@@ -123,10 +123,25 @@ fn packages(distro: &str, group: &str) -> Vec<String> {
 
 /// `tool -> scope` of the `declare -rA REQUIRED_TOOLS=(...)` table of setup.sh.
 fn required_tools() -> BTreeMap<String, String> {
-    let text = read_repo(SETUP);
+    required_tools_of(SETUP)
+}
+
+/// Migration M18 (spec section 20 F11, plan evaluation round 4 G1): the exposure helper is
+/// outside SCN3 and declares its own `REQUIRED_TOOLS` entries (`tailscale`, `gpg`), which
+/// setup.sh's table cannot hold; the helper is checked against both tables.
+fn tools_for(rel: &str) -> BTreeMap<String, String> {
+    let mut tools = required_tools();
+    if rel != SETUP {
+        tools.extend(required_tools_of(rel));
+    }
+    tools
+}
+
+fn required_tools_of(rel: &str) -> BTreeMap<String, String> {
+    let text = read_repo(rel);
     let start = text
         .find("declare -rA REQUIRED_TOOLS=(")
-        .expect("setup.sh must declare `declare -rA REQUIRED_TOOLS=(`");
+        .expect("the script must declare `declare -rA REQUIRED_TOOLS=(`");
     let body = &text[start + "declare -rA REQUIRED_TOOLS=(".len()..];
     let body = &body[..body
         .find("\n)")
@@ -242,11 +257,11 @@ fn new_group_tokens() -> Vec<String> {
 fn test_sdp2_new_package_names_only_in_check_build_deps() {
     let tokens = new_group_tokens();
     assert!(tokens.len() >= 12, "parsed too few tokens: {tokens:?}");
-    let tools = required_tools();
     for rel in [SETUP, "scripts/setup_exposure.sh"] {
         if !workspace_root().join(rel).exists() {
             continue;
         }
+        let tools = tools_for(rel);
         let code = code_of(rel);
         let words: Vec<&str> = code
             .split(|c: char| c.is_whitespace() || "\"'()=;|&".contains(c))
@@ -505,12 +520,11 @@ fn test_sdp3_every_external_command_has_a_required_tools_entry() {
             if bad { "rejected" } else { "accepted" }
         );
     }
-    let tools = required_tools();
-    let keys: BTreeSet<String> = tools.keys().cloned().collect();
     for rel in [SETUP, "scripts/setup_exposure.sh"] {
         if !workspace_root().join(rel).exists() {
             continue;
         }
+        let keys: BTreeSet<String> = tools_for(rel).keys().cloned().collect();
         let found = uncovered_commands(&read_repo(rel), &keys);
         assert!(
             found.is_empty(),

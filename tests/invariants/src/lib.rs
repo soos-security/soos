@@ -503,6 +503,14 @@ mod setup_scanner_contract;
 #[cfg(all(test, unix))]
 mod setup_deps_contract;
 
+/// One-command setup, PR B of the owner decisions of 2026-10-23 (GitHub #362 and #707; spec
+/// AI/architect_spec_one_command_setup.md §7, §19; ADR 2026-12-18 "Setup Exposes the Phone
+/// Companion Through Tailscale"; rows STX1-STX24): `scripts/setup_exposure.sh`, the only file of
+/// the setup chain that changes Tailscale (install, sign-in, serve, funnel, one reconnection of a
+/// stuck Funnel) or reaches the network (Tailscale's name servers and the public ingress).
+#[cfg(all(test, unix))]
+mod setup_exposure_contract;
+
 /// The push sender as a sandboxed system service: exact `soos-push-sender@.socket` and
 /// `soos-push-sender@.service` template units (`DynamicUser=yes`, socket-activated, instance =
 /// the desktop uid), their protocol constants, the system-instance dispatch of `main.rs`,
