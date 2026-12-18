@@ -91,10 +91,7 @@ const STEPS: [(&str, &str, &[&str]); 9] = [
     (
         "Phone companion",
         "",
-        &[
-            "soos-gui",
-            "systemctl --user disable --now soos-remote.service",
-        ],
+        &[APP, "systemctl --user disable --now soos-remote.service"],
     ),
     (
         "Battery level",
@@ -104,7 +101,7 @@ const STEPS: [(&str, &str, &[&str]); 9] = [
     (
         "Remote lock and unlock",
         "status",
-        &["soos-gui", "allow_unlock = false", "remote.toml", RESTART],
+        &[APP, "allow_unlock = false", "remote.toml", RESTART],
     ),
     // GitHub #678 (owner decision of the tour mention): phone-only step between the remote
     // lock and the Internet access, with the exact off switch.
@@ -120,7 +117,7 @@ const STEPS: [(&str, &str, &[&str]); 9] = [
             "Sign out",
             "allow_funnel = false",
             "camera_view_funnel = false",
-            "soos-gui",
+            APP,
             "remote.toml",
             RESTART,
         ],
@@ -141,7 +138,7 @@ const STEPS: [(&str, &str, &[&str]); 9] = [
         "push",
         &[
             "Disable notifications",
-            "soos-gui",
+            APP,
             "push_notifications = false",
             "offline_alerts = false",
             "remote.toml",
@@ -152,7 +149,7 @@ const STEPS: [(&str, &str, &[&str]); 9] = [
         "Live camera view",
         "camera",
         &[
-            "soos-gui",
+            APP,
             "camera_view = false",
             "camera_view_funnel = false",
             "remote.toml",
@@ -162,11 +159,15 @@ const STEPS: [(&str, &str, &[&str]); 9] = [
     (
         "Offline alerts",
         "offline",
-        &["soos-gui", "offline_alerts = false", "remote.toml", RESTART],
+        &[APP, "offline_alerts = false", "remote.toml", RESTART],
     ),
 ];
 
 const RESTART: &str = "systemctl --user restart soos-remote.service";
+
+/// How the "where" lines name the desktop app (GitHub #832 PR 4: was `soos-gui`; "the soos
+/// app" alone would be ambiguous on the phone, where the Android app is also "the soos app").
+const APP: &str = "Features in the soos desktop app";
 
 /// The features shared with the `soos-gui` tour (their wording is the GUI's, GUI order).
 const SHARED_TITLES: [&str; 6] = [
@@ -1135,6 +1136,10 @@ fn test_ptr_s5_tour_text_is_fixed_english_with_the_gui_wording() {
                 "{title}: where names `{needle}`: {place}"
             );
         }
+        assert!(
+            !place.contains("soos-gui"),
+            "{title}: where names the app `soos`, not the deprecated alias `soos-gui`: {place}"
+        );
     }
 
     let gui_titles = gui_strings("title");
@@ -1644,7 +1649,13 @@ fn test_ptr_s10_documentation_adr_matrix_and_walkthrough() {
         .expect("Docs/REMOTE_COMPANION.md section 2k");
     let rest = &doc[start + 1..];
     let section = &rest[..rest[3..].find("\n## ").map_or(rest.len(), |e| e + 3)];
-    for needle in [TOUR_KEY, "Feature tour", "Skip tour", "private", "soos-gui"] {
+    for needle in [
+        TOUR_KEY,
+        "Feature tour",
+        "Skip tour",
+        "private",
+        "soos desktop app",
+    ] {
         assert!(section.contains(needle), "section 2k mentions {needle}");
     }
     let matrix = read(MATRIX);

@@ -247,7 +247,7 @@ fn test_ita17_set_intruder_alarm_refused_as_root() {
     assert_eq!(fs::read(&toml).unwrap(), before);
     assert_eq!(
         ROOT_REFUSAL,
-        "Run soos-gui as your own user to arm the intruder alarm."
+        "Run soos as your own user to arm the intruder alarm."
     );
 }
 

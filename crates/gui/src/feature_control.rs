@@ -1046,7 +1046,7 @@ impl SystemFeatureExecutor {
 
     fn disable_remote(&self, switch: RemoteSwitch) -> Result<(), String> {
         if self.paths.running_as_root {
-            return Err("soos-gui runs as root: edit remote.toml as your own user".to_string());
+            return Err("This app runs as root: edit remote.toml as your own user".to_string());
         }
         let path = self
             .paths
@@ -1120,7 +1120,7 @@ impl SystemFeatureExecutor {
             FeatureAction::SetCompanion { enabled } => {
                 if self.paths.running_as_root {
                     return Err(
-                        "soos-gui runs as root: run systemctl --user as your own user".to_string(),
+                        "This app runs as root: run systemctl --user as your own user".to_string(),
                     );
                 }
                 self.run_checked(

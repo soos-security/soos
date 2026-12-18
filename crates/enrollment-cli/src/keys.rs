@@ -25,7 +25,7 @@ pub const KEYS_EXIT_KEY_IN_USE: i32 = crate::rekey::REKEY_EXIT_KEY_IN_USE;
 /// Message of `keys seal` / `keys unseal` while a key holder runs. The CLI never runs
 /// `systemctl`.
 pub const KEYS_DAEMON_RUNNING_HINT: &str = "The key is in use: stop soos-daemon and close \
-soos-gui first: sudo systemctl stop soos-daemon; sudo soos-enroll keys seal --tpm2 (or keys \
+the soos desktop app first: sudo systemctl stop soos-daemon; sudo soos-enroll keys seal --tpm2 (or keys \
 unseal); sudo systemctl start soos-daemon";
 
 /// Warning printed after a seal (owner decision D1 trade-offs).

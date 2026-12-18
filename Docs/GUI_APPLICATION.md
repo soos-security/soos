@@ -118,7 +118,7 @@ worker:
 Since GitHub #345 (ADR 2026-10-07 "Live Camera View in `soos-remote` Through the Daemon Preview
 Channel") the daemon serves preview frames to an unprivileged peer only while that UID owns an
 **active local seat session** (`CLASS=user`, non-empty `SEAT`, `REMOTE=0`, active; a locked seat
-session still qualifies; `Docs/DAEMON.md` §1.5). Running `soos-gui` from an SSH session, from a
+session still qualifies; `Docs/DAEMON.md` §1.5). Running `soos` from an SSH session, from a
 lingering user manager or after a full logout therefore shows the "not authorized" notice instead
 of a preview. The GUI is no longer the only preview consumer: `soos-remote` may read the same
 stream when `[preview] remote_view = true`, and both share the per-UID
@@ -436,7 +436,7 @@ unchanged.
   0600, atomic rename, a group- or world-writable directory refused). It never opens `remote.toml`
   for writing and runs no program. Turning it off while the alarm rings stops the ring within a
   second (the local stop when #706 hides the unlock).
-- **Root**: when `soos-gui` runs as root the row is shown disabled with "Run soos-gui as your own user
+- **Root**: when `soos` runs as root the row is shown disabled with "Run soos as your own user
   to arm the intruder alarm."; no write happens and root's own state file is never created.
 - **Texts**: off "Rings at full volume after {n} wrong passwords on the lock screen."; on "Armed.
   Disarm it here or from your phone."; unreadable "The saved setting could not be read; it is treated
@@ -473,7 +473,7 @@ the file are the only toggles of the eyes.
   `lock-eyes.toml.lock` (a valid one is kept, else 124), and the file is written atomically with
   mode 0600 (the GUI's `getrandom` seam names the temporary file). Turning off writes
   `enabled = false` and keeps the density. An open lock screen follows within 500 ms.
-- **Root**: refused with "Run soos-gui as your own user to change the lock-screen eyes."; nothing is
+- **Root**: refused with "Run soos as your own user to change the lock-screen eyes."; nothing is
   written.
 - **Relevance**: with every refresh `quickshell_on_path` looks for an executable `quickshell` in the
   absolute `PATH` entries (metadata only, at most 64 entries, no program run). Without one the row

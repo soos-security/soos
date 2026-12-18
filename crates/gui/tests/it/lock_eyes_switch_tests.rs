@@ -219,7 +219,7 @@ fn test_ley5_set_off_writes_false() {
 fn test_ley5_root_refusal_fixed_text() {
     assert_eq!(
         ROOT_REFUSAL,
-        "Run soos-gui as your own user to change the lock-screen eyes."
+        "Run soos as your own user to change the lock-screen eyes."
     );
     let (_d, soos) = config();
     let file = soos.join(FILE);

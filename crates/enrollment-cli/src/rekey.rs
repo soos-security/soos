@@ -26,7 +26,7 @@ pub const REKEY_EXIT_KEY_IN_USE: i32 = 75;
 
 /// Message of `soos-enroll rekey` while a key holder runs. The CLI never runs `systemctl`.
 pub const REKEY_DAEMON_RUNNING_HINT: &str = "The key is in use: stop soos-daemon and close \
-soos-gui first, then run the rotation: sudo systemctl stop soos-daemon; sudo soos-enroll rekey; \
+the soos desktop app first, then run the rotation: sudo systemctl stop soos-daemon; sudo soos-enroll rekey; \
 sudo systemctl start soos-daemon";
 
 /// Reminder printed after a rotation (finding #635 verifier note).

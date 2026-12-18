@@ -411,10 +411,10 @@ allow_unlock = true               # optional, section 2a
    `tailscale serve status` no longer lists the socket, restore the tailnet-only handler with
    `tailscale serve --bg unix:$XDG_RUNTIME_DIR/soos-remote/remote.sock`; or set
    `allow_funnel = false` and restart the unit (Funnel requests are then `403`). Only the
-   Tailscale command removes the public listener: with `allow_funnel = false` (the soos-gui
+   Tailscale command removes the public listener: with `allow_funnel = false` (the soos desktop app
    Internet access switch writes exactly that) the node name stays published and `soos-remote`
    still reads and parses each request head and checks its Host before refusing it with `403`
-   (accepted residual, security review 2026-11-10, GitHub #480 GUI-03; the soos-gui tour shows the
+   (accepted residual, security review 2026-11-10, GitHub #480 GUI-03; the soos desktop app tour shows the
    command when Internet access is off).
 3. With the VPN off, open the same address in the browser or the installed web app: *Sign in
    with your passkey* creates a web session (cookie `__Host-soos_session`, `Secure`, `HttpOnly`,
@@ -1139,7 +1139,7 @@ The page can show the PC's camera live (ADR "[2026-10-07] Live Camera View in `s
 Through the Daemon Preview Channel", GitHub #345): to check who is in front of the PC, or that
 nobody is. `soos-remote` never opens the camera itself. `soos-daemon` stays its only owner and
 `soos-remote` asks it for its latest frame over `/run/soos/daemon.sock`
-(`RequestKind::PreviewFrame`, the same channel `soos-gui` uses), so face unlock, presence
+(`RequestKind::PreviewFrame`, the same channel the soos desktop app uses), so face unlock, presence
 auto-unlock and the view share one capture.
 
 **Double opt-in.** Both sides are off in their code defaults, but the one-command
@@ -1154,7 +1154,7 @@ check refuses:
   the companion);
 - your UID owns an active **local seat session** at the PC (`CLASS=user`, a seat, `REMOTE=0`,
   active; a locked session counts). There is no view after a full logout, from an SSH-only
-  login or under a lingering user manager (the same rule now applies to the `soos-gui`
+  login or under a lingering user manager (the same rule now applies to the soos desktop app
   preview);
 - the requesting process itself runs inside such a local seat session, or under your own user
   manager (`soos-remote.service`) while your UID owns **no remote session** (ADR 2026-10-12, the
@@ -1247,7 +1247,7 @@ reliable sign is on the screen (GitHub #763, always on): while a view is served 
 a device-wide remote view flag that the lock-screen adapters show, the swaylock-plugin widget as
 an amber "Remote camera view" line and the hyprlock label as `◉  Remote camera view`
 (`Docs/LOCKSCREEN_WIDGET.md` §2.1); it appears within one lock-screen poll interval of the view
-start and clears at most 5 s after the last frame. While the session is unlocked, `soos-gui` shows an amber "Remote camera view" notice
+start and clears at most 5 s after the last frame. While the session is unlocked, the soos desktop app shows an amber "Remote camera view" notice
 at the top of its window while it runs, and a status bar can poll `soos-lockstatus --once` (same
 section). Not covered yet: the GNOME Shell lock-screen extension (follow-up of #763); no desktop
 notification is sent. A view sends
@@ -1274,9 +1274,9 @@ screen-record what it shows.
 
 **Interaction with face unlock.** A view holds one daemon connection of your UID for its whole
 duration and uses at most `camera_fps` of the per-UID preview quota (`[preview]
-max_requests_per_sec`, 40 by default, shared with `soos-gui`). The daemon admits at most
+max_requests_per_sec`, 40 by default, shared with the soos desktop app). The daemon admits at most
 `max_connections_per_uid` (`[peer_limits]`, default 2) connections per unprivileged UID, plus one
-**auth-reserved** connection (ADR 2026-10-12): with a view open **and** `soos-gui` open, a face
+**auth-reserved** connection (ADR 2026-10-12): with a view open **and** the soos desktop app open, a face
 request of a lock screen running as your user still gets that reserved connection, which serves
 only one `Auth` request whose whole first request arrives within 200 ms (anything else is closed
 unanswered). PAM writes its whole request before it shows "Looking for face" through the lock
@@ -1332,7 +1332,7 @@ app on the tailnet:
 
 1. a view starts after Face ID and shows live video within about 1 s, at about 5 fps, for up to
    120 s; the camera LED is on;
-2. with `soos-gui` closed, face unlock at the PC's lock screen still works during the view;
+2. with the soos desktop app closed, face unlock at the PC's lock screen still works during the view;
 3. no push notification arrives for the view, even when section 2d is set up;
 4. *Stop camera view* ends the view at once; a new start right after it succeeds (after Face
    ID, no countdown, no waiting);
@@ -1680,7 +1680,7 @@ lists the 10 newest intervals with start, end, duration and reason.
 ## 2k. Feature tour (phone web app)
 
 ADR 2026-10-17 "Phone Onboarding Tour in the `soos-remote` Web App and Its Single Storage
-Exception" (GitHub #414, PR 2 of #363; the `soos-gui` tour is PR 1, `Docs/GUI_APPLICATION.md`).
+Exception" (GitHub #414, PR 2 of #363; the soos desktop app tour is PR 1, `Docs/GUI_APPLICATION.md`).
 A short tour explains every feature of the phone page, what it exposes and where to turn it off.
 
 - **When.** It opens once on its own: on the first visit over the tailnet, or right after the
@@ -1690,7 +1690,7 @@ A short tour explains every feature of the phone page, what it exposes and where
   lock and unlock, Find my PC, Internet access, Failed-password history, Push alerts, Live camera
   view, Offline alerts. The six features the PC tour also covers keep its exact titles, explanations
   and "Off:" lines (`crates/gui/src/onboarding.rs`). Each step says where to turn the feature
-  off: **Features** in `soos-gui` where it has a switch, otherwise the exact `remote.toml` key,
+  off: **Features** in the soos desktop app where it has a switch, otherwise the exact `remote.toml` key,
   always with the keys that depend on it (for example `push_notifications = false` together
   with `offline_alerts = false`, `allow_funnel = false` together with `camera_view_funnel =
   false`), because `soos-remote` refuses a file that leaves a dependent
@@ -1771,7 +1771,7 @@ new passkey.
 
 ### Lost or stolen PC
 
-Before you leave the PC unattended, arm the **intruder alarm** (section 2n) from `soos-gui`: a
+Before you leave the PC unattended, arm the **intruder alarm** (section 2n) from the soos desktop app: a
 thief who types wrong passwords on the lock screen makes it ring at full volume.
 
 The PC holds the passkey **public** keys only (no phone can be impersonated with them), the push
@@ -1887,7 +1887,7 @@ follow in a later pull request; the routes below are the contract they consume.
   mute it, plug headphones in, power the PC off or kill the user service); the intruder alarm (2n)
   is a best-effort deterrent with these limits. It never locks or unlocks the session.
 - **Turning it off.** `ring = false` in `~/.config/soos/remote.toml`, then `systemctl --user restart
-  soos-remote.service`, or run `scripts/setup.sh --ring off`. `soos-gui` has no switch for it. A
+  soos-remote.service`, or run `scripts/setup.sh --ring off`. The soos desktop app has no switch for it. A
   ring in progress ends by itself (and restores the volume) when the service stops.
 - **One ring at a time with the intruder alarm** (GitHub #743, Q5). An intruder alarm takes over a
   find-my ring that is playing (the find ring is stopped and its volume restored first, audit line
@@ -1915,9 +1915,9 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   `password_alerts` resolve on; otherwise it writes `false` and, when the file said `true`, its plan
   says `intruder_alarm: off (needs ring and password_alerts)`. On NixOS, name the stable lock-screen path of section 2c
   (`/etc/soos/lock-screen/<name>`) in `lock_screen_programs`, or the lock screen is not monitored.
-- **Arming.** A separate switch arms and disarms it: the **Intruder alarm** row of `soos-gui`
+- **Arming.** A separate switch arms and disarms it: the **Intruder alarm** row of the soos desktop app
   (shown only while `intruder_alarm = true`; it writes `remote-intruder-alarm.json` next to
-  `remote.toml`, mode 0600, and never touches `remote.toml`; refused when `soos-gui` runs as root),
+  `remote.toml`, mode 0600, and never touches `remote.toml`; refused when the soos desktop app runs as root),
   and the phone card (section 2e, above). The service reads the file every second. A missing file
   means disarmed; an unreadable file (wrong owner, open mode, symbolic link, too large, malformed)
   also means disarmed and is shown as `state_file: "unreadable"` with the audit line
@@ -1966,7 +1966,7 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   `threshold_unchanged` and writes nothing. A failure to save answers `503 state_not_saved` (the
   card says nothing changed); in the rare case where only the directory sync after the rename failed,
   the file already holds the new value and the next tick applies it with one `changed source=file`
-  line. The service reads `remote.toml` once at its start, while `soos-gui` reads it live: after an
+  line. The service reads `remote.toml` once at its start, while the soos desktop app reads it live: after an
   edit of `intruder_alarm_threshold` the two can differ until `soos-remote` restarts.
 - **What counts.** Only the `lock_screen` class of section 2c: a wrong password or an attempt while
   `pam_faillock` locked the account. Never `sudo`, the login screen or other services, and never while
@@ -2005,17 +2005,17 @@ be caused by failed passwords that journald attributes to a configured lock-scre
 - **Flash until disarm or unlock** (part 2b, owner decision 2026-12-12). The siren still stops after
   30 s (or at an unlock, a disarm, `/api/ring/stop`, the kill switch or session loss), but the flash
   that starts when the alarm fires (even when the siren cannot play) **outlives the siren**. It ends
-  only when the alarm is **disarmed** (the `soos-gui` switch, the phone with a passkey, or deleting or
+  only when the alarm is **disarmed** (the soos desktop app switch, the phone with a passkey, or deleting or
   corrupting the state file), when a **successful unlock** is observed, or on the kill switch,
   session loss, or a stop or crash of the service; all of these are fail-off. `/api/ring/stop` stops
   the siren but not the flash. **Disarming never unlocks the PC**: the PC stays locked and you still
   type your password. While flashing, the status says `flashing`, the phone card says "The alarm went
   off. The lock screen keeps flashing until you disarm the alarm or the PC is unlocked." with only
-  **Disarm** shown, and the `soos-gui` row says so too. Re-arm while flashing works as before: the
+  **Disarm** shown, and the soos desktop app row says so too. Re-arm while flashing works as before: the
   next `threshold` failures ring again without interrupting the flash. While flashing the service
   reads logind every second to see the unlock. **Limit (GitHub #706):** when logind does not report
   an unlock (a stuck `LockedHint`), the flash lasts until a disarm; the vignette itself is gone with
-  the locker, but disarm from `soos-gui` or the phone. The audit line `intruder alarm flash ended`
+  the locker, but disarm from the soos desktop app or the phone. The audit line `intruder alarm flash ended`
   marks the end. A find-my-PC ring never starts the flash; one started while an earlier alarm still
   flashes leaves the flash on.
 - **Lock-screen vignette** (parts 2 and 2b). While the alarm flashes, the service writes the runtime
@@ -2400,7 +2400,7 @@ unlock or the camera view over Funnel when your file leaves them out; any other 
 out is written on unless its `--<feature> off` option or a missing prerequisite turns it off (for
 example `ring`, new in this version); an explicit `false` in your file is kept unless you pass that
 key's `--<feature> on` (security review 2026-11-10, GitHub #480; GitHub #678). It writes a setup-managed `remote.toml`
-(mode 0600; a key you turned off later, for example in the soos-gui feature tour, stays off;
+(mode 0600; a key you turned off later, for example in the soos desktop app feature tour, stays off;
 a `remote.toml` you wrote yourself is first saved as `remote.toml.bak-<UTC>`, mode 0600, and its
 explicit `false` values and the hardening keys `allowed_hosts`
 (written as `["<rp_id>"]`), `push_previews`, `battery_status`, `lock_screen_programs` and
@@ -2599,8 +2599,8 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `camera_fps` | no | `5` | 1..=10; frames per second sent to the phone |
 | `camera_width` | no | `640` | `640` (source size, at most 640x480) or `320` (2x downscale); any other value → refused |
 | `camera_quality` | no | `70` | 50..=85; JPEG quality |
-| `ring` | no | `false` | TOML boolean; `true` lets the phone make this PC play an alarm at a chosen volume (the Find my PC section above, GitHub #678); requires `rp_id` (exit 78 otherwise); no volume, duration or Funnel key (the bounds are code constants and Funnel follows `allow_funnel`); `scripts/setup.sh` writes `ring = true` next to `rp_id`, `--ring off` or `ring = false` turns it off, `soos-gui` has no switch for it |
-| `intruder_alarm` | no | `false` | TOML boolean; `true` enables the intruder alarm (section 2n, GitHub #743): armed from `soos-gui` or the phone card, it rings at 100 % for 30 s at the threshold-th wrong lock-screen password while locked; requires `password_alerts = true` and `ring = true` (exit 78 otherwise, checked after `ring`); `scripts/setup.sh` never adds it, carries an existing `true` or `false`, and writes `false` unless `ring` and `password_alerts` resolve on (plan note `intruder_alarm: off (needs ring and password_alerts)` when a `true` is turned off); any other type → refused |
+| `ring` | no | `false` | TOML boolean; `true` lets the phone make this PC play an alarm at a chosen volume (the Find my PC section above, GitHub #678); requires `rp_id` (exit 78 otherwise); no volume, duration or Funnel key (the bounds are code constants and Funnel follows `allow_funnel`); `scripts/setup.sh` writes `ring = true` next to `rp_id`, `--ring off` or `ring = false` turns it off, the soos desktop app has no switch for it |
+| `intruder_alarm` | no | `false` | TOML boolean; `true` enables the intruder alarm (section 2n, GitHub #743): armed from the soos desktop app or the phone card, it rings at 100 % for 30 s at the threshold-th wrong lock-screen password while locked; requires `password_alerts = true` and `ring = true` (exit 78 otherwise, checked after `ring`); `scripts/setup.sh` never adds it, carries an existing `true` or `false`, and writes `false` unless `ring` and `password_alerts` resolve on (plan note `intruder_alarm: off (needs ring and password_alerts)` when a `true` is turned off); any other type → refused |
 | `intruder_alarm_threshold` | no | `3` | integer 1..=10 (failures that ring); out of range → refused (exit 78) even with the feature off; a float or a string → refused as a syntax error; `scripts/setup.sh` carries `1` to `10` as is (any other spelling is not carried over) |
 | `locate` | no | `"off"` | `"off"` or `"on_request"` (GitHub #679, section 2p): one position of the PC through GeoClue2 on each owner request, after a fresh passkey assertion; requires `rp_id` (exit 78 otherwise); any other string, or another type, is refused (exit 78, the value is never echoed); with `"off"` both locate routes answer `404` and no location-service connection is opened; `scripts/setup.sh` never writes it |
 | `locate_funnel` | no | `false` | TOML boolean (GitHub #679, section 2p); `false`: both locate routes answer Funnel callers `403 locate_tailnet_only` (the `camera_view_funnel` rule); `true` needs `locate = "on_request"` and `allow_funnel = true` (exit 78 otherwise); any other type → refused; `scripts/setup.sh` never writes it |
@@ -2620,10 +2620,10 @@ file owned by the service user without group/world write permission (read permis
 allowed), and its directory must be owned by the service user and not group/world-writable.
 Otherwise the service exits 78 with `configuration file is a symbolic link, or it or its
 directory is not owned by the service user or is group/world-writable`. `scripts/setup.sh` and
-`soos-gui` write the file 0600 in a 0700 directory; a dotfile manager that links the file must
+the soos desktop app write the file 0600 in a 0700 directory; a dotfile manager that links the file must
 copy it instead (`chmod 0600 remote.toml`, `chmod go-w` on its directory).
 
-`soos-gui` can turn `allow_unlock`, `allow_funnel`, `push_notifications`, `camera_view` and
+The soos desktop app can turn `allow_unlock`, `allow_funnel`, `push_notifications`, `camera_view` and
 `offline_alerts` **off** from its feature tour (`Docs/GUI_APPLICATION.md` §1e, GitHub #379): it
 rewrites only the `key = true` line to `key = false` (and `camera_view_funnel` with
 `allow_funnel` or `camera_view`, `offline_alerts` with `push_notifications`), verifies the result
@@ -2739,14 +2739,14 @@ reason classes.
 | No **Camera** card on the page | `camera_view` is absent or `false` | Section 2f |
 | Camera: "The PC refused the camera view" (`403 camera_refused`) | The daemon refused the preview: `[preview] enabled`, `allowed_uids` or `remote_view` not set, or nobody is logged in at the PC's seat (SSH only, full logout) | Section 2f setup, step 2; log in at the PC |
 | Camera: `503 camera_unavailable` | The daemon is stopped, the camera gives no frame, or the daemon connection failed | `systemctl status soos-daemon`; retry |
-| Camera: `503 camera_format_unsupported` | A daemon older than the 2026-10-12 hardening (it forwards NV12 or MJPEG previews, which `soos-remote` does not convert), or a frame the daemon could not convert | Update and restart `soos-daemon`; check the camera with `soos-gui` |
-| Camera: `403 camera_refused` while an SSH session of yours is open | An SSH session of yours, or a process left running from one (e.g. `tmux`), is open: the daemon refuses previews to processes under your user manager while your UID owns a remote session (a `soos-gui` started as a user unit is refused for the same reason) | `loginctl list-sessions` (a `remote` session of your user, possibly in state `closing`); end that process or run `loginctl terminate-session <id>` |
+| Camera: `503 camera_format_unsupported` | A daemon older than the 2026-10-12 hardening (it forwards NV12 or MJPEG previews, which `soos-remote` does not convert), or a frame the daemon could not convert | Update and restart `soos-daemon`; check the camera with the soos desktop app |
+| Camera: `403 camera_refused` while an SSH session of yours is open | An SSH session of yours, or a process left running from one (e.g. `tmux`), is open: the daemon refuses previews to processes under your user manager while your UID owns a remote session (a the soos desktop app started as a user unit is refused for the same reason) | `loginctl list-sessions` (a `remote` session of your user, possibly in state `closing`); end that process or run `loginctl terminate-session <id>` |
 | `soos-push-sender.service` (user unit) `failed` with `status=226/NAMESPACE`, "Failed to set up mount namespacing" (Ubuntu 23.10 and later) | The user manager needs an unprivileged user namespace for the sandbox and AppArmor denies it (`kernel.apparmor_restrict_unprivileged_userns=1`) | The user unit is retired (GitHub #752): re-run `scripts/install_remote.sh` (it disables and removes the user unit) and `scripts/setup.sh` (it enables `soos-push-sender@<uid>.socket`), or by hand `sudo systemctl enable --now soos-push-sender@$(id -u).socket` and `systemctl --user disable --now soos-push-sender` (section 2d) |
 | `soos-push-sender@<uid>.service` `failed`, exit status 78 | "sandbox not detected": a drop-in weakened the system unit's sandbox; "instance identity refused": it would run as root or as `<uid>` (`DynamicUser=` removed); "socket setup failed": started without its socket; "arguments refused": the instance is not a numeric uid | Remove the drop-in (`systemctl revert soos-push-sender@.service`), then `sudo systemctl restart soos-push-sender@<uid>.socket` (section 2d) |
 | "Push sender not running on the PC" with the system service | `soos-push-sender@<uid>.socket` is not enabled, or `/run/soos-push/<uid>/push.sock` is not owned by your uid | `systemctl status soos-push-sender@$(id -u).socket`; `sudo systemctl enable --now soos-push-sender@$(id -u).socket` |
 | Camera: `403 camera_tailnet_only` | Over Funnel without `camera_view_funnel = true` | Use the tailnet, or section 2f |
 | Camera: `409 view_in_progress` | Another view is open (one view for the whole PC; there is no cooldown after a view) | Stop the other view, then start again |
-| Face unlock falls back to the password during a view | The view and `soos-gui` hold both daemon connections of your UID (`max_connections_per_uid` = 2) and the lock screen did not send its request on the auth-reserved connection within 200 ms (a slow PAM conversation), or another process of yours holds that reserve | Close `soos-gui` during a view, or raise `max_connections_per_uid` (section 2f) |
+| Face unlock falls back to the password during a view | The view and the soos desktop app hold both daemon connections of your UID (`max_connections_per_uid` = 2) and the lock screen did not send its request on the auth-reserved connection within 200 ms (a slow PAM conversation), or another process of yours holds that reserve | Close the soos desktop app during a view, or raise `max_connections_per_uid` (section 2f) |
 | The page shows "Battery: unknown" | The power-supply class could not be read completely within the bounds (an entry without a readable `type`, more than 64 entries or 8 batteries, a driver slower than 500 ms) | `cat /sys/class/power_supply/*/type`; a desktop without a battery shows "No battery" |
 | Signed in in Safari but the home-screen app asks again | Safari and the home-screen app keep separate cookies | Sign in once in each |
 | Android: no notification while the screen is off | A battery saver restricts Chrome (or Firefox) | Set the browser to **Unrestricted** battery usage (section 2h) |
@@ -2778,10 +2778,10 @@ reason classes.
   locker binary and produce counted lock-screen failures (T2: a nuisance alarm at 100 % for 30 s,
   repeatable after each end, never an unlock), or delete or rewrite the state file and disarm the alarm
   silently (the trust class of `remote.toml`). A group-writable configuration directory lets group
-  members delete the file; `soos-gui` refuses to write there ("Could not save the setting."). A lid
+  members delete the file; the soos desktop app refuses to write there ("Could not save the setting."). A lid
   close or a suspend never rings (T3; the count survives, and the 10-minute expiry uses monotonic
   time that excludes the suspension). With a stuck lock flag (#706) a ring may play its full 30 s
-  unless it is stopped from `soos-gui` or the phone. The owner's quickshell locker sets the lock
+  unless it is stopped from the soos desktop app or the phone. The owner's quickshell locker sets the lock
   hint asynchronously, so a typo within about one second of locking can be missed. A disarm followed
   by a re-arm within one second is seen as "armed", so a ring in progress continues. Deleting or
   corrupting the state file disarms, audited as `intruder alarm disarmed source=file`. A phone
@@ -2929,7 +2929,7 @@ reason classes.
     owner's unlock or camera-view challenge room (per-session keys and pools, section 2b,
     GitHub #614).
   - A view holds one of your UID's 2 daemon connections and up to 10 of the 40 preview requests
-    per second shared with `soos-gui`: with `soos-gui` open as well, a lock-screen face request
+    per second shared with the soos desktop app: with the soos desktop app open as well, a lock-screen face request
     uses the single auth-reserved connection; a process of your UID can occupy that reserve for
     up to 200 ms per connection (password fallback for a face request in that window). At each
     proactive reconnect (at

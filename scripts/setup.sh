@@ -412,8 +412,9 @@ by default (owner decision), with two exceptions. Remote unlock and the camera v
 over Funnel stay off unless their option says on, remote.toml already sets them true,
 or you answer yes to their own question in an interactive run (default no); a key
 absent from remote.toml is never turned on for them. Funnel, remote unlock, push,
-offline alerts and the camera view can be turned off later in soos-gui (Features),
-which also turns off the features that need them. The failed-password alerts have no switch there: turn
+offline alerts and the camera view can be turned off later in the soos desktop app
+(Features; command soos), which also turns off the features that need them. The
+failed-password alerts have no switch there: turn
 them off with --password-alerts off, or set password_alerts, push_notifications and
 offline_alerts to false in remote.toml. A feature already turned off in a
 setup-managed remote.toml stays off unless its option says on. A remote.toml that
@@ -2110,7 +2111,7 @@ render_daemon_preview() {
 render_remote_config() {
     local key
     printf '%s\n' "${REMOTE_CONFIG_MARKER}"
-    printf '%s\n' "# A feature turned off later (for example in the soos-gui feature tour) stays off until"
+    printf '%s\n' "# A feature turned off later (for example in the soos desktop app feature tour) stays off until"
     printf '%s\n' "# setup runs with its --<feature> on flag. Reference: Docs/REMOTE_COMPANION.md section 5."
     printf 'allowed_logins = ["%s"]\n' "${COMPANION_LOGIN}"
     printf 'rp_id = "%s"\n' "${COMPANION_RP_ID}"
@@ -2794,7 +2795,7 @@ user_config_notes() {
             on+="${on:+, }${key}"
         fi
     done
-    [[ -n "${on}" ]] && printf "; turned on by setup's default profile: %s (switch them off in soos-gui; ring is turned off with ring = false)" "${on}"
+    [[ -n "${on}" ]] && printf "; turned on by setup's default profile: %s (switch them off in the soos desktop app; ring is turned off with ring = false)" "${on}"
     if [[ "${USER_UNMODELED}" == true ]]; then
         printf '; every feature kept off: the file has a construct setup cannot read (see the backup)'
     fi
@@ -4782,6 +4783,7 @@ print_summary() {
     if [[ -n "${COMPANION_SKIP}" ]]; then
         info "  Phone companion: skipped (${COMPANION_SKIP})."
     fi
+    info "  Use: soos, the desktop app (also in the applications menu); soos-cli, the terminal menu (soos-cli admin ... and soos-cli enroll ... are soos-admin and soos-enroll)."
     info "  Rescue: sudo touch ${KILL_SWITCH_READ_FLAG}   Remove: sudo ./scripts/uninstall.sh --keep-data"
 }
 
@@ -5753,7 +5755,7 @@ print_companion_guide() {
         info "     Dedicate this Tailscale node name to the companion: any other web content served on the same name (another path or port) shares its origin and cookies, so do not publish anything else on it (Docs/REMOTE_COMPANION.md section 8)."
         info "     Then check it (read-only; warns about any other path or port on this name): soos-admin remote serve-check"
         info "     Funnel must be allowed for this node by the funnel attribute of your tailnet policy (Tailscale admin console)."
-        warn "     From the Internet, whoever holds a passkey of this PC (for example a stolen phone that passes its screen lock) can then ${reach}. Removing the public listener later is a Tailscale command (Docs/REMOTE_COMPANION.md section 2b; soos-gui shows it under Internet access)."
+        warn "     From the Internet, whoever holds a passkey of this PC (for example a stolen phone that passes its screen lock) can then ${reach}. Removing the public listener later is a Tailscale command (Docs/REMOTE_COMPANION.md section 2b; the soos desktop app shows it under Internet access)."
     else
         info "  1. Publish the companion on your tailnet:"
         info "       tailscale serve --bg unix:${REMOTE_SOCKET}"
@@ -5799,9 +5801,9 @@ print_companion_guide_tail() {
         warn "  Camera view: $(daemon_preview_hint)"
     fi
     info "  Optional: 'loginctl enable-linger ${TARGET_USER}' keeps the companion answering while you are logged out (setup never enables it; it also keeps the companion exposed while you are away); without it nothing is monitored or pushed while you are logged out (greeter after a reboot included): such failed passwords appear in the page history at your next login."
-    info "  Funnel, remote unlock, push, offline alerts and the camera view can be turned off later in soos-gui (Features); the failed-password alerts have no switch there: run setup again with --password-alerts off. Remove the companion with scripts/install_remote.sh --uninstall."
+    info "  Funnel, remote unlock, push, offline alerts and the camera view can be turned off later in the soos desktop app (Features); the failed-password alerts have no switch there: run setup again with --password-alerts off. Remove the companion with scripts/install_remote.sh --uninstall."
     if [[ "${FEATURE_VALUE[allow_funnel]}" == true ]]; then
-        info "  Turning Funnel off in soos-gui makes Funnel requests answer 403 but keeps the public listener published: remove it with the Tailscale command of Docs/REMOTE_COMPANION.md section 2b (soos-gui shows it), then restore the tailnet handler with tailscale serve --bg unix:${REMOTE_SOCKET} if tailscale serve status no longer lists it."
+        info "  Turning Funnel off in the soos desktop app makes Funnel requests answer 403 but keeps the public listener published: remove it with the Tailscale command of Docs/REMOTE_COMPANION.md section 2b (the soos desktop app shows it), then restore the tailnet handler with tailscale serve --bg unix:${REMOTE_SOCKET} if tailscale serve status no longer lists it."
     fi
 }
 

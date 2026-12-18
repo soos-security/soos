@@ -70,7 +70,7 @@ pub enum BiometricStoreError {
     /// The key lock is held by a process that uses the key (`soos-daemon`, `soos-enroll`,
     /// `soos-gui`): a rotation cannot start.
     #[error(
-        "The key is in use by soos-daemon, soos-enroll or soos-gui; a key rotation cannot start"
+        "The key is in use by soos-daemon, soos-enroll or the soos desktop app; a key rotation cannot start"
     )]
     KeyInUse,
 

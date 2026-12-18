@@ -93,7 +93,8 @@ fn test_kpr11_delete_message_and_memory_warning_are_honest() {
     assert!(!MEMORY_LOCK_REFUSED_WARNING.contains('\n'));
     assert_eq!(REKEY_EXIT_KEY_IN_USE, 75);
     assert!(REKEY_DAEMON_RUNNING_HINT.contains("systemctl stop soos-daemon"));
-    assert!(REKEY_DAEMON_RUNNING_HINT.contains("soos-gui"));
+    // GitHub #832 PR 4: the app is named "the soos desktop app" (was "soos-gui").
+    assert!(REKEY_DAEMON_RUNNING_HINT.contains("the soos desktop app"));
 }
 
 #[test]

@@ -306,7 +306,8 @@ fn test_ecb1_camera_busy_message_guides_operator() {
     for needle in [
         "another process holds",
         "soos-daemon",
-        "soos-gui",
+        // GitHub #832 PR 4: the app is named "the soos desktop app (soos)" (was "soos-gui").
+        "the soos desktop app (soos)",
         "sudo systemctl stop soos-daemon",
         "sudo systemctl start soos-daemon",
     ] {
@@ -330,7 +331,8 @@ fn test_ecb1_camera_busy_from_enroll_displays_guidance() {
     for needle in [
         "another process holds",
         "soos-daemon",
-        "soos-gui",
+        // GitHub #832 PR 4: the app is named "the soos desktop app (soos)" (was "soos-gui").
+        "the soos desktop app (soos)",
         "sudo systemctl stop soos-daemon",
         "sudo systemctl start soos-daemon",
     ] {

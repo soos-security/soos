@@ -454,8 +454,10 @@ fn test_block_messages_state_whether_retry_happens() {
     let handover = CameraBlockReason::HandingOver.user_message();
     assert!(handover.contains("soos-daemon"), "{handover}");
     let unreachable = CameraBlockReason::DaemonUnreachable.user_message();
+    // GitHub #832 PR 4: the app is named "this app" in its messages (was "soos-gui"); the
+    // check covers both names.
     assert!(
-        !unreachable.contains("restart soos-gui"),
+        !unreachable.contains("restart soos-gui") && !unreachable.contains("restart this app"),
         "the GUI now switches sources by itself: {unreachable}"
     );
 }

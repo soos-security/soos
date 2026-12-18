@@ -1,5 +1,5 @@
 # Managed by scripts/setup.sh (soos-setup): re-running setup rewrites this file.
-# A feature turned off later (for example in the soos-gui feature tour) stays off until
+# A feature turned off later (for example in the soos desktop app feature tour) stays off until
 # setup runs with its --<feature> on flag. Reference: Docs/REMOTE_COMPANION.md section 5.
 allowed_logins = ["owner.login@example.com"]
 rp_id = "pc.tail1234.ts.net"

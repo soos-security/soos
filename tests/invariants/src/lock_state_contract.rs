@@ -421,7 +421,8 @@ fn test_rvi_unlocked_indicator_and_watch_key_are_wired_and_documented() {
     assert!(widget.contains("soos-lockstatus --watch --remote-view"));
     assert!(widget.contains("one lock-screen poll interval"));
     let companion = read("Docs/REMOTE_COMPANION.md");
-    assert!(companion.contains("`soos-gui` shows an amber \"Remote camera view\" notice"));
+    // GitHub #832 PR 4: the app is named "the soos desktop app" (was `soos-gui`).
+    assert!(companion.contains("the soos desktop app shows an amber \"Remote camera view\" notice"));
     let decisions = read("AI/DECISIONS.md");
     assert!(!decisions.contains("so the indicator never lags the view"));
 }
