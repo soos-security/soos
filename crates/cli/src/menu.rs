@@ -1,9 +1,16 @@
-//! The menu model (pure): a fixed list of `soos-admin` and `soos-enroll` subcommands, the
-//! selection, and what Enter does. An entry that any user may run is run through the
-//! forwarding rule. An entry that needs root is run only when the menu itself runs as root;
-//! otherwise the menu shows the exact command to type (`sudo soos-cli …`) and runs nothing: it
-//! never calls `sudo` or `pkexec` itself, like the `soos-setup` wizard, which never runs as
-//! root and leaves elevation to the program that needs it.
+//! The menu model (pure): a fixed list of subcommands of the forwarded programs (`soos-admin`,
+//! `soos-enroll`, `soos-setup`, `soos-lights`, `soos-lockstatus`), the selection, and what Enter
+//! does. An entry that any user may run is run through the forwarding rule. An entry that needs
+//! root is run only when the menu itself runs as root; otherwise the menu shows the exact
+//! command to type (`sudo soos-cli …`) and runs nothing: it never calls `sudo` or `pkexec`
+//! itself, like the `soos-setup` wizard, which never runs as root and leaves elevation to the
+//! program that needs it. An entry for the user's own account (the setup wizard) is not run
+//! when the menu runs as root: the menu shows the command to type as the normal user instead.
+//!
+//! Only user-facing modes are entries: read-only checks and the setup wizard. Service and
+//! locker modes (`soos-lights` without arguments, `soos-lockstatus --watch`, `--alarm-frame`)
+//! stay reachable by `soos-cli lights …` / `soos-cli lockstatus …` and by the programs
+//! themselves, never from the menu.
 
 use crate::forward::Tool;
 use crate::input::Key;
@@ -15,6 +22,9 @@ pub enum Privilege {
     AnyUser,
     /// Root only: shown as a `sudo` command unless the menu runs as root.
     Root,
+    /// The user's own account only, never root (the program refuses root): shown as a command
+    /// to type as the normal user when the menu runs as root.
+    User,
 }
 
 /// One menu entry: a subcommand of a forwarded tool with fixed arguments.
@@ -30,8 +40,9 @@ pub struct Entry {
     pub privilege: Privilege,
 }
 
-/// The menu, in display order: read-only checks first, then the root actions.
-pub const ENTRIES: [Entry; 10] = [
+/// The menu, in display order: read-only checks first, then the root actions, then the setup
+/// wizard.
+pub const ENTRIES: [Entry; 13] = [
     Entry {
         title: "Daemon status",
         tool: Tool::Admin,
@@ -63,6 +74,18 @@ pub const ENTRIES: [Entry; 10] = [
         privilege: Privilege::AnyUser,
     },
     Entry {
+        title: "Lock-screen scan state",
+        tool: Tool::Lockstatus,
+        args: &["--once"],
+        privilege: Privilege::AnyUser,
+    },
+    Entry {
+        title: "Alarm lights devices",
+        tool: Tool::Lights,
+        args: &["probe", "list"],
+        privilege: Privilege::AnyUser,
+    },
+    Entry {
         title: "Proximity token status",
         tool: Tool::Admin,
         args: &["proximity", "status"],
@@ -91,6 +114,12 @@ pub const ENTRIES: [Entry; 10] = [
         tool: Tool::Enroll,
         args: &["list"],
         privilege: Privilege::Root,
+    },
+    Entry {
+        title: "Setup wizard",
+        tool: Tool::Setup,
+        args: &["--setup-script", "scripts/setup.sh"],
+        privilege: Privilege::User,
     },
 ];
 
@@ -178,6 +207,13 @@ impl Menu {
                 if entry.privilege == Privilege::Root && !self.is_root {
                     self.notice = Some(format!(
                         "Needs root. Run it yourself in a terminal: sudo {}",
+                        command_line(entry)
+                    ));
+                    return MenuAction::None;
+                }
+                if entry.privilege == Privilege::User && self.is_root {
+                    self.notice = Some(format!(
+                        "Runs as your normal user, not as root. Leave this root menu and run: {}",
                         command_line(entry)
                     ));
                     return MenuAction::None;

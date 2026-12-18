@@ -1,6 +1,6 @@
-//! `soos-cli`: the terminal entry point of soos (GitHub #832 PR 2). `soos-cli admin ARGS` and
-//! `soos-cli enroll ARGS` become `soos-admin ARGS` and `soos-enroll ARGS` (the sibling programs,
-//! by `execv`; see `forward`). Without arguments, on a terminal, it is a small full-screen menu
+//! `soos-cli`: the terminal entry point of soos (GitHub #832 PR 2 and PR 3). `soos-cli admin
+//! ARGS` becomes `soos-admin ARGS`, and likewise `enroll`, `setup`, `lights` and `lockstatus`
+//! (the sibling programs, by `execv`; see `forward`). Without arguments, on a terminal, it is a small full-screen menu
 //! (`terminal.rs`); without a terminal it prints the usage and exits 2. See
 //! `Docs/SOOS_CLI_CRATE.md`.
 

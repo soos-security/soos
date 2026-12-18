@@ -12,16 +12,22 @@ pub const EXIT_USAGE: u8 = 2;
 pub const USAGE: &str = "Usage: soos-cli
        soos-cli admin [ARGS...]
        soos-cli enroll [ARGS...]
+       soos-cli setup [ARGS...]
+       soos-cli lights [ARGS...]
+       soos-cli lockstatus [ARGS...]
        soos-cli --help | --version
 
 The terminal entry point of soos. Without arguments it opens a small menu (it needs a
-terminal). `soos-cli admin ARGS` runs soos-admin ARGS and `soos-cli enroll ARGS` runs
-soos-enroll ARGS, unchanged: the same options, output, exit codes and privileges. The
-programs are taken from the directory of soos-cli itself, never from PATH.
+terminal). `soos-cli <command> ARGS` runs the program of that command with ARGS, unchanged
+(`soos-cli admin ARGS` runs soos-admin ARGS): the same options, output, exit codes and
+privileges. The programs are taken from the directory of soos-cli itself, never from PATH.
 
 Commands:
-  admin     Diagnostics and administration (soos-admin; see soos-cli admin --help)
-  enroll    Face enrolment and templates (soos-enroll, root; see soos-cli enroll --help)
+  admin       Diagnostics and administration (soos-admin; see soos-cli admin --help)
+  enroll      Face enrolment and templates (soos-enroll, root; see soos-cli enroll --help)
+  setup       Setup wizard (soos-setup, your own user, from a source checkout)
+  lights      Intruder alarm lights (soos-lights; see soos-cli lights probe list)
+  lockstatus  Lock-screen scan state (soos-lockstatus; see soos-cli lockstatus --once)
 
 Options:
   -h, --help       Display this help message and exit
@@ -37,7 +43,8 @@ pub enum Invocation {
     Help,
     /// `-V` or `--version` alone.
     Version,
-    /// `admin …` or `enroll …`: run the tool with exactly these arguments.
+    /// A tool subcommand (`admin …`, `enroll …`, `setup …`, `lights …`, `lockstatus …`): run
+    /// the tool with exactly these arguments.
     Forward {
         /// The program to run.
         tool: Tool,

@@ -190,3 +190,60 @@ fn test_scl8_help_version_and_unknown_subcommand() {
     assert!(stderr(&unknown).contains("Usage: soos-cli"));
     assert!(!stdout(&unknown).contains("ran:"));
 }
+
+/// SCF4 (GitHub #832 PR 3): `setup`, `lights` and `lockstatus` on the real binary: the sibling
+/// runs (never a decoy first on `PATH`) with argv unchanged and its exit code; a missing one is
+/// 127 with the absolute path and the fixed hint, never a fallback.
+#[test]
+fn test_scf4_new_subcommands_run_their_siblings_on_the_pr2_rule() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let scene = scene(true);
+    for (sub, program, code) in [
+        ("setup", "soos-setup", 3),
+        ("lights", "soos-lights", 78),
+        ("lockstatus", "soos-lockstatus", 0),
+    ] {
+        write_program(
+            &scene.bin.join(program),
+            &fake(&format!("sibling-{sub}"), code),
+        );
+        write_program(
+            &scene.decoys.join(program),
+            &fake(&format!("decoy-{sub}"), 99),
+        );
+    }
+    for (sub, code) in [("setup", 3), ("lights", 78), ("lockstatus", 0)] {
+        let out = run(&scene, &os(&[sub, "--once", "a b", "", "--"]));
+        assert_eq!(out.status.code(), Some(code), "{sub}: {}", stderr(&out));
+        assert_eq!(
+            stdout(&out),
+            format!("ran:sibling-{sub}\n[--once]\n[a b]\n[]\n[--]\n"),
+            "{sub}"
+        );
+    }
+}
+
+#[test]
+fn test_scf4_missing_new_sibling_is_127_with_a_hint_and_no_fallback() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let scene = scene(true);
+    for (sub, program, hint) in [
+        ("setup", "soos-setup", "source checkout"),
+        ("lights", "soos-lights", "optional"),
+        ("lockstatus", "soos-lockstatus", "optional"),
+    ] {
+        write_program(
+            &scene.decoys.join(program),
+            &fake(&format!("decoy-{sub}"), 99),
+        );
+        let out = run(&scene, &os(&[sub, "--once"]));
+        assert_eq!(out.status.code(), Some(127), "{sub}");
+        assert!(!stdout(&out).contains("decoy"), "{sub}: no PATH fallback");
+        let err = stderr(&out);
+        assert!(
+            err.contains(&scene.bin.join(program).display().to_string()),
+            "{sub}: {err}"
+        );
+        assert!(err.contains(hint), "{sub}: {err}");
+    }
+}

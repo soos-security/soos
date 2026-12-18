@@ -25,7 +25,7 @@ fn select(menu: &mut Menu, index: usize) {
 
 #[test]
 fn test_scl3_catalogue_is_small_and_names_existing_subcommands() {
-    assert!((4..=12).contains(&ENTRIES.len()));
+    assert!((4..=16).contains(&ENTRIES.len()));
     for entry in &ENTRIES {
         assert!(!entry.title.is_empty());
         assert!(!entry.args.is_empty(), "{}", entry.title);

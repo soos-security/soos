@@ -4555,6 +4555,12 @@ mod app_entry_point_contract;
 #[cfg(all(test, unix))]
 mod soos_cli_contract;
 
+/// `soos-cli` PR 3: `setup`, `lights` and `lockstatus` forwarded on the PR 2 rule, every menu
+/// entry resolved against the real command line of its program, install paths and the ADR
+/// amendment (GitHub #832 PR 3; rows SCF5-SCF8).
+#[cfg(all(test, unix))]
+mod soos_cli_forward_contract;
+
 /// The PAM client authenticates the daemon end with `SO_PEERCRED` and the test-only
 /// `test-daemon-uid` feature is never shipped (GitHub #731; rows DPK8-DPK11).
 #[cfg(all(test, unix))]
