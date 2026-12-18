@@ -6,6 +6,11 @@
 //! a *retired* pad is presented, that is after one rotation — never before. A detected copy
 //! marks the key compromised until it is re-enrolled. This is why the plain stick is accepted
 //! only together with the face ([`crate::KeyPolicy`]).
+//!
+//! A verified pad ([`PadProof`]) is not a factor yet: only [`CommittedStick`], returned by
+//! [`crate::CredentialStore::commit_stick`] once the next pad is confirmed on the stick, reaches
+//! [`crate::decide`]. A stick is therefore never accepted without a rotation, so a copy cannot
+//! be used again and again without ever being detected (GitHub #817 PR 4).
 
 use std::fmt;
 
@@ -60,9 +65,17 @@ impl fmt::Display for PadError {
 
 impl std::error::Error for PadError {}
 
-/// 32 random pad bytes; redacted in `Debug`.
+/// 32 random pad bytes; redacted in `Debug` and wiped when dropped.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PadSecret([u8; 32]);
+
+impl Drop for PadSecret {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        // Keeps the wipe from being optimised away (the crate takes no `zeroize` dependency).
+        std::hint::black_box(&self.0);
+    }
+}
 
 impl PadSecret {
     /// A pad from random bytes.
@@ -171,8 +184,8 @@ pub(crate) fn parse_canonical_u64(text: &str) -> Option<u64> {
     (value.to_string() == text).then_some(value)
 }
 
-/// Proof that the genuine plain stick of `user` was presented; a weak factor that
-/// [`crate::decide`] accepts only together with a face match.
+/// Proof that a pad of the plain stick of `user` matched. Not a factor by itself: commit it
+/// with [`crate::CredentialStore::commit_stick`] once the next pad is on the stick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PadProof {
     key_id: KeyId,
@@ -191,11 +204,42 @@ impl PadProof {
     pub fn user(&self) -> &UserName {
         &self.user
     }
+}
+
+/// A plain-stick use whose rotation is confirmed on the stick: the only stick input
+/// [`crate::decide`] accepts, a weak factor it takes only together with a face match. Only
+/// [`crate::CredentialStore::commit_stick`] builds it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CommittedStick {
+    key_id: KeyId,
+    user: UserName,
+}
+
+impl CommittedStick {
+    /// The stick's key id.
+    #[must_use]
+    pub fn key_id(&self) -> KeyId {
+        self.key_id
+    }
+
+    /// The user.
+    #[must_use]
+    pub fn user(&self) -> &UserName {
+        &self.user
+    }
 
     /// The factor for [`crate::decide`].
     #[must_use]
     pub fn factor(&self) -> KeyFactor<'_> {
         KeyFactor::plain_stick(&self.user)
+    }
+}
+
+/// The committed proof of `proof`; used by [`crate::CredentialStore::commit_stick`].
+pub(crate) fn committed(proof: &PadProof) -> CommittedStick {
+    CommittedStick {
+        key_id: proof.key_id,
+        user: proof.user.clone(),
     }
 }
 

@@ -25,8 +25,16 @@
 //! the committed proof reaches [`soos_hwkey::decide`]. Every refusal and every error is a
 //! non-`Allow` verdict, so the PAM module answers `PAM_IGNORE` and the password prompt follows.
 //!
-//! Logs carry enums only: no PIN, credential id, public key, `pinUvAuthParam`, nonce or user
-//! name.
+//! **Plain stick** (GitHub #817 PR 4; ADR 2026-12-18 "Physical Security Key Plain-Stick I/O"):
+//! with `[hwkey] plain_stick` (only valid in `key_and_face`), a matched face first looks for a
+//! mounted plain stick of the account ([`soos_hwkey_adapter::unlock_with_stick`], blocking, bounded
+//! by the step timeout). A stick found decides on its own terms: its pad is verified, rotated,
+//! read back and committed before [`soos_hwkey::decide`] sees it, and any refusal (a copy
+//! detected after a rotation included) is final for this request. No stick mounted: the FIDO2
+//! relay runs as before. The stick needs no PAM conversation.
+//!
+//! Logs carry enums only: no PIN, credential id, public key, `pinUvAuthParam`, nonce, pad,
+//! filesystem UUID or user name.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -34,12 +42,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use soos_hwkey::{
-    decide, verify_unlock, ChallengeBook, FaceOutcome, KeyFactor, KeyMode, KeyPolicy, Purpose,
-    RefuseReason, UserName, Verdict as KeyVerdict,
+    decide, verify_unlock, ChallengeBook, FaceOutcome, KeyFactor, KeyMode, KeyPolicy, PadError,
+    Purpose, RefuseReason, UserName, Verdict as KeyVerdict,
 };
 use soos_hwkey_adapter::{
-    supports_relay, AssertionRequest, AuthenticatorError, CredentialStoreFile, HidrawRelayOpener,
-    PinRelay, PinUvAuthParam, RelayOpener,
+    supports_relay, unlock_with_stick, AssertionRequest, AuthenticatorError, CredentialStoreFile,
+    HidrawRelayOpener, PinRelay, PinUvAuthParam, RelayOpener, StickLocator, StickOutcome,
+    StickRefusal,
 };
 use soos_protocol::codec::decode_payload;
 use soos_protocol::key_relay::{
@@ -151,6 +160,8 @@ pub struct KeyUnlock {
     /// the PAM module is asked for anything.
     device: tokio::sync::Mutex<()>,
     pin_entry_timeout: Duration,
+    /// Where the plain sticks are looked for (`plain_stick` only).
+    sticks: StickLocator,
 }
 
 /// Removes its account from the in-flight set when the ceremony ends, whatever the path.
@@ -243,7 +254,15 @@ impl KeyUnlock {
             in_flight: Mutex::new(HashSet::new()),
             device: tokio::sync::Mutex::new(()),
             pin_entry_timeout: Duration::from_millis(KEY_PIN_ENTRY_TIMEOUT_MS),
+            sticks: StickLocator::system(),
         }
+    }
+
+    /// Overrides where the plain sticks are looked for (tests).
+    #[must_use]
+    pub fn with_stick_locator(mut self, locator: StickLocator) -> Self {
+        self.sticks = locator;
+        self
     }
 
     /// Overrides the PIN entry bound (tests).
@@ -344,6 +363,13 @@ impl KeyUnlock {
         let Some(user) = user else {
             return Ok(self.without_key(None, start.face));
         };
+
+        // 0. A plain stick (with the face only): a mounted stick of the account decides.
+        if self.policy.plain_stick() && start.face == FaceOutcome::Matched {
+            if let Some(verdict) = self.stick_step(&user, start.face, step_timeout).await {
+                return Ok(verdict);
+            }
+        }
 
         // 1. The plugged key holding one of the user's credentials, its PIN retries (never
         // relayed below the floor) and its point.
@@ -571,6 +597,69 @@ impl KeyUnlock {
                 Ok((Verdict::Allow, ReasonClass::FaceMatch))
             }
             KeyVerdict::Refuse(reason) => Ok(refusal(reason)),
+        }
+    }
+
+    /// The plain-stick step: `None` when no stick of `user` is mounted (the FIDO2 relay runs),
+    /// otherwise the final verdict. The blocking I/O is bounded by `bound`; a stuck stick
+    /// refuses (its thread finishes or fails on its own, the rotation stays consistent).
+    async fn stick_step(
+        &self,
+        user: &UserName,
+        face: FaceOutcome,
+        bound: Duration,
+    ) -> Option<(Verdict, ReasonClass)> {
+        let Ok(next) = soos_hwkey_adapter::random::pad_secret() else {
+            return Some((Verdict::Unavailable, ReasonClass::InternalError));
+        };
+        let store = self.store.clone();
+        let locator = self.sticks.clone();
+        let stick_user = user.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            unlock_with_stick(&store, &locator, &stick_user, next)
+        });
+        let outcome = match timeout(bound, task).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(_)) => return Some((Verdict::Unavailable, ReasonClass::InternalError)),
+            Err(_) => {
+                warn!("Plain stick did not answer in time; refusing (fallback to the next PAM module)");
+                return Some((Verdict::Unavailable, ReasonClass::Timeout));
+            }
+        };
+        match outcome {
+            StickOutcome::NotPlugged => None,
+            StickOutcome::Unlocked(committed) => {
+                Some(match decide(&self.policy, user, committed.factor(), face) {
+                    KeyVerdict::Allow => {
+                        info!(
+                            mode = self.mode().as_str(),
+                            "Plain stick verified together with the face"
+                        );
+                        (Verdict::Allow, ReasonClass::FaceMatch)
+                    }
+                    KeyVerdict::Refuse(reason) => refusal(reason),
+                })
+            }
+            StickOutcome::Refused(StickRefusal::Pad(PadError::CloneDetected)) => {
+                tracing::error!(
+                    "Plain stick copy detected: the stick is now marked compromised and refused \
+                     until it is enrolled again (soos-admin key list); fallback to the next PAM \
+                     module"
+                );
+                Some((Verdict::Deny, ReasonClass::PolicyRefused))
+            }
+            StickOutcome::Refused(StickRefusal::Pad(error)) => {
+                warn!(error = %error, "Plain stick refused (fallback to the next PAM module)");
+                Some((Verdict::Deny, ReasonClass::PolicyRefused))
+            }
+            StickOutcome::Refused(StickRefusal::Io(error)) => {
+                warn!(error = %error, "Plain stick could not be used (fallback to the next PAM module)");
+                Some((Verdict::Unavailable, ReasonClass::InternalError))
+            }
+            StickOutcome::Refused(StickRefusal::Store(error)) => {
+                warn!(error = %error, "Security key store refused (fallback to the next PAM module)");
+                Some((Verdict::Unavailable, ReasonClass::InternalError))
+            }
         }
     }
 

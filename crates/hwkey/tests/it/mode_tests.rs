@@ -2,9 +2,9 @@
 
 use crate::support::{issue, key_id, store_with, user_name, SoftKey};
 use soos_hwkey::{
-    decide, face_only_verdict, verify_unlock, ChallengeBook, CommittedUnlock, CredentialRecord,
-    CredentialStore, FaceOutcome, KeyFactor, KeyMode, KeyPolicy, Label, PadProof, PadSecret,
-    PolicyError, Purpose, RefuseReason, Verdict,
+    decide, face_only_verdict, verify_unlock, ChallengeBook, CommittedStick, CommittedUnlock,
+    CredentialRecord, CredentialStore, FaceOutcome, KeyFactor, KeyMode, KeyPolicy, Label,
+    PadSecret, PolicyError, Purpose, RefuseReason, Verdict,
 };
 
 const FACES: [FaceOutcome; 3] = [
@@ -25,7 +25,8 @@ fn fido_proof() -> CommittedUnlock {
     store.commit_unlock(&proof).unwrap()
 }
 
-fn stick_proof() -> PadProof {
+/// A stick rotation confirmed on the stick: the only stick proof `decide` takes (#817 PR 4).
+fn stick_proof() -> CommittedStick {
     let (record, pad) = CredentialRecord::plain_stick(
         key_id(2),
         user_name("alice"),
@@ -34,14 +35,15 @@ fn stick_proof() -> PadProof {
     );
     let mut store = CredentialStore::new();
     store.enroll(record).unwrap();
-    store
+    let proof = store
         .verify_stick(
             &user_name("alice"),
             &pad,
             PadSecret::from_bytes([2; 32]).unwrap(),
         )
         .unwrap()
-        .0
+        .0;
+    store.commit_stick(&proof).unwrap()
 }
 
 fn policy(mode: KeyMode, plain_stick: bool) -> KeyPolicy {

@@ -18,6 +18,8 @@ pub const PUBLIC_KEY_BYTES: usize = 65;
 pub const MAX_USER_NAME_LEN: usize = 32;
 /// Longest key label.
 pub const MAX_LABEL_LEN: usize = 32;
+/// Longest filesystem UUID of a plain stick.
+pub const MAX_VOLUME_ID_LEN: usize = 64;
 
 /// An identifier input refused; fixed English reason classes, never a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +36,8 @@ pub enum IdError {
     CredentialIdLength,
     /// Not an uncompressed SEC1 P-256 point on the curve.
     PublicKey,
+    /// A filesystem UUID outside `[A-Za-z0-9][A-Za-z0-9-]{0,63}`.
+    Volume,
 }
 
 impl fmt::Display for IdError {
@@ -45,6 +49,7 @@ impl fmt::Display for IdError {
             Self::Label => "key label is invalid",
             Self::CredentialIdLength => "credential id length is out of bounds",
             Self::PublicKey => "public key is not an uncompressed P-256 point",
+            Self::Volume => "filesystem UUID is invalid",
         })
     }
 }
@@ -154,6 +159,38 @@ impl Label {
     }
 
     /// The label.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The filesystem UUID of a plain stick, as `blkid` prints it (`ABCD-1234` for FAT, the
+/// RFC 4122 form for ext4): `[A-Za-z0-9][A-Za-z0-9-]{0,63}`, so it can never name a path. It
+/// only locates the stick (`/dev/disk/by-uuid/<uuid>`); it is not a secret and proves nothing,
+/// because a `dd` copy carries the same UUID.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct VolumeId(String);
+
+impl VolumeId {
+    /// Parses a filesystem UUID.
+    ///
+    /// # Errors
+    /// [`IdError::Volume`].
+    pub fn parse(text: &str) -> Result<Self, IdError> {
+        let bytes = text.as_bytes();
+        let ok = bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+            && bytes.len() <= MAX_VOLUME_ID_LEN
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'-');
+        if !ok {
+            return Err(IdError::Volume);
+        }
+        Ok(Self(text.to_owned()))
+    }
+
+    /// The UUID text.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

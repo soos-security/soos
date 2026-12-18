@@ -10,7 +10,8 @@
 //!   [`Purpose`], and the `clientDataHash` the authenticator signs.
 //! - [`assertion`]: FIDO2 ES256 assertion verification ([`verify_unlock`] requires the touch and
 //!   the PIN; [`verify_presence`] only proves the key is plugged in and can never unlock).
-//! - [`pad`]: the plain-stick rotating pad with clone detection (allowed only with the face).
+//! - [`pad`]: the plain-stick rotating pad with clone detection (allowed only with the face);
+//!   only a [`CommittedStick`] (the next pad confirmed on the stick) reaches [`decide`].
 //! - [`mode`]: the [`KeyPolicy`] and the mode decision [`decide`]; off by default, and off is
 //!   exactly today's face-only verdict.
 //! - [`removal`]: [`RemovalWatch`], the lock-on-removal machine (fires once, never unlocks).
@@ -39,16 +40,16 @@ pub use challenge::{
     MAX_CHALLENGE_TTL_MS, MAX_OUTSTANDING_CHALLENGES, NONCE_BYTES,
 };
 pub use ids::{
-    CredentialId, IdError, KeyId, Label, PublicKey, UserName, KEY_ID_BYTES,
-    MAX_CREDENTIAL_ID_BYTES, MAX_LABEL_LEN, MAX_USER_NAME_LEN, PUBLIC_KEY_BYTES,
+    CredentialId, IdError, KeyId, Label, PublicKey, UserName, VolumeId, KEY_ID_BYTES,
+    MAX_CREDENTIAL_ID_BYTES, MAX_LABEL_LEN, MAX_USER_NAME_LEN, MAX_VOLUME_ID_LEN, PUBLIC_KEY_BYTES,
 };
 pub use mode::{
     decide, face_only_verdict, FaceOutcome, KeyFactor, KeyMode, KeyPolicy, PolicyError,
     RefuseReason, Verdict, KEY_MIN_PIN_RETRIES, KEY_MODE_MIN_TIMEOUT_MS,
 };
 pub use pad::{
-    decode_stick_pad, encode_stick_pad, PadError, PadProof, PadSecret, StickPad, MAX_PAD_FILE_LEN,
-    PAD_FILE_HEADER, PAD_HISTORY,
+    decode_stick_pad, encode_stick_pad, CommittedStick, PadError, PadProof, PadSecret, StickPad,
+    MAX_PAD_FILE_LEN, PAD_FILE_HEADER, PAD_HISTORY,
 };
 pub use record::{
     CredentialRecord, CredentialStore, KeyKind, KeyListing, KeyStatus, StoreError,

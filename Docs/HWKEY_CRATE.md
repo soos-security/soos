@@ -35,7 +35,9 @@ a FIDO2 security key in, enter its PIN and touch it to unlock; unplug it to lock
 
 A key factor can only be built from a verified proof whose counter is committed
 (`CommittedUnlock::factor`, returned only by `CredentialStore::commit_unlock`), from
-`PadProof::factor` (the plain stick, committed by its rotation) or as `KeyFactor::absent()`, and a proof of another user counts as absent.
+`CommittedStick::factor` (the plain stick, returned only by `CredentialStore::commit_stick`
+once the next pad is confirmed on the stick; `PadProof` itself is no factor since #817 PR 4) or
+as `KeyFactor::absent()`, and a proof of another user counts as absent.
 Every refusal becomes `PAM_IGNORE` (the password prompt) once wired; nothing turns an error
 into success.
 
@@ -49,6 +51,21 @@ copy or by the genuine stick; the key is then marked compromised until it is enr
 An unknown pad never compromises the key. Because a copy works until the next rotation, the
 plain stick is accepted **only together with the face**: `KeyPolicy` refuses it outside
 `key_and_face`, and `decide` never lets it stand alone.
+
+Since #817 PR 4 (ADR 2026-12-18 "Physical Security Key Plain-Stick I/O"):
+
+- A stick record is bound to the filesystem UUID of the stick (`VolumeId`,
+  `[A-Za-z0-9][A-Za-z0-9-]{0,63}`, never a path): `CredentialRecord::plain_stick_on`. The UUID
+  only locates the stick; a `dd` copy carries it too, so it proves nothing. The store line
+  gains a `volume` field (`-` for the unbound records of `plain_stick`, which the daemon never
+  looks for). Two active sticks never share a volume (`can_enroll_stick`, `enroll`).
+- `CredentialStore::sticks(user)` lists the active, not compromised, bound sticks.
+- `CredentialStore::commit_stick(&PadProof)` confirms the rotation and returns the
+  `CommittedStick`, the only stick factor of `decide`: a stick is never accepted without a
+  rotation confirmed on the stick, so a copy can never be used again and again unnoticed. It
+  refuses a revoked or compromised stick.
+- `PadSecret` is wiped when dropped (`fill(0)` behind `std::hint::black_box`; the crate keeps its
+  three dependencies).
 
 ## Lock on removal
 
@@ -65,5 +82,6 @@ challenge is consumed once.
 
 `crates/hwkey/tests/it` (one binary): `ids_tests` (HWK1), `store_tests` (HWK2, with a property
 test on the decoders), `challenge_tests` (HWK3), `assertion_tests` (HWK4), `pad_tests` (HWK5),
-`mode_tests` (HWK6), `removal_tests` (HWK7). A software P-256 key in `support.rs` signs
+`mode_tests` (HWK6), `removal_tests` (HWK7), `stick_tests` (HWS1–HWS2: the bound stick, its
+codec and the committed stick factor). A software P-256 key in `support.rs` signs
 assertions exactly as an authenticator does.

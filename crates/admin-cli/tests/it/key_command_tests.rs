@@ -1,6 +1,7 @@
-//! Contract tests of `soos-admin key list | revoke` (GitHub #817; ADR 2026-12-12 "Physical
-//! Security Key Unlock (FIDO2) and Lock on Removal"; matrix HWK12): root only, revocation is
-//! permanent, and nothing printed carries a credential id, a public key or a counter.
+//! Contract tests of `soos-admin key list | revoke | enroll-stick` (GitHub #817; ADR 2026-12-12
+//! "Physical Security Key Unlock (FIDO2) and Lock on Removal"; matrix HWK12, HWS7): root only,
+//! revocation is permanent, and nothing printed carries a credential id, a public key, a counter
+//! or a pad.
 
 #![allow(
     clippy::unwrap_used,
@@ -380,4 +381,90 @@ fn test_hwk36_status_flags_a_key_mode_with_a_short_timeout() {
             "{broken}"
         );
     }
+}
+
+/// HWS7 (GitHub #817 PR 4): `key enroll-stick` needs root and the acknowledged copy risk, and
+/// stores a bound stick whose pad is written on the stick, never printed.
+#[test]
+fn test_hws7_enroll_stick_needs_the_copy_risk_acknowledged() {
+    use soos_admin_cli::hwkey::{enroll_stick_with, parse_stick_enroll, STICK_COPY_WARNING};
+    use std::os::unix::fs::{symlink, MetadataExt};
+
+    for needle in ["copy", "dd", "face", "never on its own", "FIDO2"] {
+        assert!(STICK_COPY_WARNING.contains(needle), "{needle}");
+    }
+    assert_eq!(
+        parse_stick_enroll("alice", "usb", "ABCD-1234", false).unwrap_err(),
+        KeyCommandError::CopyRiskNotAccepted
+    );
+    assert_eq!(
+        parse_stick_enroll("alice", "usb", "../sda1", true).unwrap_err(),
+        KeyCommandError::InvalidVolume
+    );
+    let (user, label, volume) = parse_stick_enroll("alice", "usb", "ABCD-1234", true).unwrap();
+
+    // A fake by-uuid link, sysfs `dev` and mountinfo pointing at a real directory.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mount = root.join("stick");
+    std::fs::create_dir_all(&mount).unwrap();
+    std::fs::create_dir_all(root.join("by-uuid")).unwrap();
+    symlink("../../fake1", root.join("by-uuid/ABCD-1234")).unwrap();
+    let dev = std::fs::metadata(&mount).unwrap().dev();
+    let (major, minor) = (nix::sys::stat::major(dev), nix::sys::stat::minor(dev));
+    std::fs::create_dir_all(root.join("block/fake1")).unwrap();
+    std::fs::write(root.join("block/fake1/dev"), format!("{major}:{minor}\n")).unwrap();
+    std::fs::write(
+        root.join("mountinfo"),
+        format!(
+            "36 25 {major}:{minor} / {} rw - vfat /dev/fake1 rw\n",
+            mount.display()
+        ),
+    )
+    .unwrap();
+    let locator = soos_hwkey_adapter::StickLocator::new(
+        root.join("by-uuid"),
+        root.join("block"),
+        root.join("mountinfo"),
+    );
+    let dir = root.join("hwkey");
+    let kid = KeyId::from_bytes([0x5d; 16]).unwrap();
+    let row = enroll_stick_with(
+        &dir,
+        &locator,
+        (&user, &label, &volume),
+        kid,
+        PadSecret::from_bytes([0x77; 32]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!((row.kind, row.status), ("stick", "active"));
+    assert_eq!(row.key_id, kid.to_hex());
+    assert!(mount
+        .join(soos_hwkey_adapter::stick::PAD_FILE_NAME)
+        .is_file());
+    let rows = [row];
+    let printed = format!("{}{}{rows:?}", format_table(&rows), format_json(&rows));
+    assert!(!printed.contains("7777"), "pad leaked: {printed}");
+
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_soos-admin"))
+        .args([
+            "key",
+            "enroll-stick",
+            "--user",
+            "alice",
+            "--label",
+            "usb",
+            "--uuid",
+            "ABCD-1234",
+            "--accept-copy-risk",
+            "--dir",
+        ])
+        .arg(tmp.path().join("other"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("needs root"));
 }

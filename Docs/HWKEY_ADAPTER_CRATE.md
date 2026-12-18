@@ -4,7 +4,8 @@
 system: the authenticator seam, FIDO device discovery through hidraw, and the credential store
 file, the CTAP2 transport over hidraw, enrolment and the removal monitor. ADR 2026-12-12
 "Physical Security Key Unlock (FIDO2) and Lock on Removal" and ADR 2026-12-12
-"Physical Security Key Transport and Enrolment" (GitHub #817).
+"Physical Security Key Transport and Enrolment" (GitHub #817); the plain-stick I/O follows
+ADR 2026-12-18 "Physical Security Key Plain-Stick I/O" (GitHub #817 PR 4).
 
 - Pure Rust: no libfido2, no hidapi, no udev library, no FFI and no `unsafe`
   (`#![forbid(unsafe_code)]`). hidraw is plain file I/O waited on with `poll` (nix), and FIDO
@@ -14,7 +15,7 @@ file, the CTAP2 transport over hidraw, enrolment and the removal monitor. ADR 20
   relay of `pam_soos.so` since GitHub #817 PR 3; `pin_protocol` keeps its API as thin wrappers
   adding `getrandom`).
 - No logging. Errors are fixed English reason classes without a path, credential id or key.
-- Consumers: `soos-admin-cli` (`key enroll | list | revoke | purge`) and `soos-daemon` (lock on
+- Consumers: `soos-admin-cli` (`key enroll | enroll-stick | list | revoke | purge`) and `soos-daemon` (lock on
   removal behind `[hwkey] lock_on_removal`, and the unlock modes behind `[hwkey] mode`, ADR
   2026-12-12 "Physical Security Key PIN Blind Relay and Unlock Modes"); `soos-pam` never depends
   on it.
@@ -34,6 +35,7 @@ file, the CTAP2 transport over hidraw, enrolment and the removal monitor. ADR 20
 | `hid_authenticator` | `HidAuthenticator<D: HidDevice>`: `Authenticator` and `CredentialMaker` over a CTAPHID channel, including the PIN token flow. |
 | `enroll` | `CredentialMaker` seam and `enroll(store, request, maker, pin, deadline, before_touch)`: store limits and label checked first, then a key with a PIN, PIN support and `credProtect`; the made credential must carry UP, UV and `credProtect` 2; nothing is stored on any failure. |
 | `removal_monitor` | `RemovalMonitor::step(now_ms) -> StepReport`: disarmed and enabled, it probes each new FIDO device with a silent `getAssertion` (no touch, no PIN, 1.5 s) per user with an enrolled key, verifies the presence proof and commits its counter before arming; only a probe that completed is remembered, a failed one (open error, timeout, busy key) is retried after 1 s, doubling up to 30 s, at most 5 times (review MINOR-1); `step_with_stop` checks a stop request between two probes (review MINOR-2); devices are opened by identity: the opened descriptor's device number must match sysfs `hidrawN/dev` and `hidrawN/device` must still resolve to the scanned identity (`hidraw::open_verified`, review MINOR-4); armed, it polls `still_present` and returns one `RemovalAction::Lock` per removal; a revoked armed key disarms. `RemovalStatus` (`disarmed`, `present`, `absent`, `unknown`) is what the daemon writes to its status file. |
+| `stick` | Plain-stick I/O (#817 PR 4). `StickLocator::locate(&VolumeId)`: the `/dev/disk/by-uuid/<uuid>` link (must be a symbolic link; its target name `[A-Za-z0-9._:-]{1,64}`) names the block device, `/sys/class/block/<name>/dev` (at most 32 bytes) gives `major:minor`, and `/proc/self/mountinfo` (at most 1 MiB and 8192 lines, `\NNN` escapes decoded) gives the first mount of that device whose root is `/`; unplugged or unmounted is `NotPresent`. Nothing is ever mounted: the desktop automounter or the owner mounts the stick. `StickMount::read_pad` opens `<mount>/.soos-hwkey-pad` with `O_NOFOLLOW` (a link is `Symlink`, never followed), requires a regular file whose `st_dev` is the volume's device (`WrongDevice` otherwise) of at most 256 bytes, into a zeroized buffer; `write_pad` unlinks a stale `.soos-hwkey-pad.tmp`, creates it `create_new` + `O_NOFOLLOW` `0600` on the same device, `sync_all`, `rename`, syncs the directory and reads the pad back. `unlock_with_stick(store, locator, user, next)`: the first mounted bound stick of the user; its pad must carry the record's key id; the verification is persisted under the store lock whatever it says (a detected copy stays detected), the next pad is written and read back, and only then `commit_stick` returns the `CommittedStick` (`StickOutcome::{NotPlugged, Unlocked, Refused}`). `enroll_stick`: store rules and volume checked first, pad generation 0 written and read back, then the record; if the store then refuses, the stick's previous pad file is put back. |
 | `store_file` | `CredentialStoreFile`: `/var/lib/soos/hwkey/credentials`, root-owned `0600` in a `0700` directory; symlinks refused (`O_NOFOLLOW`), foreign or too open entries refused; `update` takes an exclusive `flock` within 2 s, applies the change, writes a temporary file (`create_new`, `sync_all`), renames it and syncs the directory; nothing is written when the change is refused. |
 | `random` | `key_id`, `nonce`, `pad_secret` from `getrandom`. |
 
@@ -42,6 +44,7 @@ file, the CTAP2 transport over hidraw, enrolment and the removal monitor. ADR 20
 | Command | Effect |
 |---|---|
 | `soos-admin key enroll --user <u> --label <l> [--device hidrawN]` | Enrols the plugged-in FIDO2 key: needs a terminal, asks the key's PIN without echo, then a touch. PIN/UV auth protocol 2 (or 1) runs in the admin process. Prints only the key id, user and label. |
+| `soos-admin key enroll-stick --user <u> --label <l> --uuid <fs-uuid> --accept-copy-risk` | Enrols a mounted plain USB stick (convenience mode) found by its filesystem UUID (`lsblk -o NAME,UUID,MOUNTPOINT`). Always prints the warning first: a plain stick can be copied (`dd`), a copy is detected only after the genuine stick was used again, so it unlocks **only together with the face** (`[hwkey] mode = "key_and_face"` and `plain_stick = true`), never alone. Refused without `--accept-copy-risk`. Prints only the key id, user and label, never the pad. |
 | `soos-admin key list [--format json]` | Key id, user, label, kind (`fido2` / `stick`) and status (`active` or `revoked`, with `compromised` added when a copy was detected, for example `revoked, compromised`). Never a credential id, public key, pad or counter. |
 | `soos-admin key revoke <key-id>` | Revokes the key for ever (a lost or stolen key); it stays listed as `revoked`. |
 | `soos-admin key purge` | Removes every revoked key from the store, so they stop counting towards its limit. |
@@ -59,10 +62,12 @@ wrong PIN and PIN blocked, no PIN, no touch, a key lying about its flags, counte
 replayed answer, revoked key, unplugged, late or foreign key, silent presence and removal lock
 once, redacted `Debug`), `ctaphid_tests` (HWK9), `hidraw_tests` (HWK10, a sysfs-shaped temporary
 tree), `store_file_tests` (HWK11), `transport_tests` (HWK18), `enroll_tests` (HWK19) and
-`removal_monitor_tests` (HWK20, HWK26) and `relay_tests` (HWK25) against `fake_key::SoftCtap`, a software CTAP2 key behind a
+`removal_monitor_tests` (HWK20, HWK26), `stick_tests` (HWS3–HWS6, a fake by-uuid, sysfs and
+mountinfo view pointing at a real directory so the device check runs on real `st_dev` values)
+and `relay_tests` (HWK25) against `fake_key::SoftCtap`, a software CTAP2 key behind a
 scripted `FakeHid` (INIT, keepalives, silence, foreign channels, raw answers, removal).
-`crates/admin-cli/tests/it/key_command_tests.rs` (HWK12, HWK21);
+`crates/admin-cli/tests/it/key_command_tests.rs` (HWK12, HWK21, HWS7);
 `crates/daemon/tests/it/hwkey_removal_tests.rs` (HWK22, HWK26),
-`crates/daemon/tests/it/hwkey_unlock_tests.rs` (HWK29), `crates/pam/tests/key_relay_tests.rs`
+`crates/daemon/tests/it/hwkey_unlock_tests.rs` (HWK29, HWS8–HWS9), `crates/pam/tests/key_relay_tests.rs`
 (HWK28), `crates/protocol/tests/key_relay_tests.rs` (HWK24), `crates/ctap-pin/tests/it.rs`
 (HWK23).
