@@ -101,6 +101,10 @@ They are opened at runtime, never linked, so the ELF has no `DT_NEEDED` entry fo
 `autoPatchelf` cannot help. `wrapProgram` prefixes `LD_LIBRARY_PATH` with
 `libxkbcommon`, `wayland`, `libglvnd`, `xorg.libX11`, `xorg.libXcursor`, `xorg.libXi` and
 `xorg.libXrandr` — the same list as `scripts/check_build_deps.sh --print-packages gui`.
+The wrapped program is `$out/bin/soos`, the app (package `soos-gui`; GitHub #832, ADR 2026-12-18
+"Two User-Facing Entry Points: `soos` and `soos-cli`"), and `meta.mainProgram` is `soos`, so
+`nix run` starts it. `$out/bin/soos-gui` is the deprecated alias, a relative symbolic link to
+the wrapper, kept for at least one release.
 
 ### 2.7 `doCheck = false`
 

@@ -28,7 +28,7 @@ pub(crate) const REQUIRED_ARTIFACTS: [&str; 5] = [
     "soos-daemon",
     "soos-admin",
     "soos-enroll",
-    "soos-gui",
+    "soos",
     "libpam_soos.so",
 ];
 
@@ -58,7 +58,7 @@ pub(crate) fn stage_fixture_artifacts(dir: &Path) {
     }
 }
 
-fn run_script<I, S>(script: &str, args: I) -> Output
+pub(crate) fn run_script<I, S>(script: &str, args: I) -> Output
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -78,7 +78,7 @@ fn stdout_of(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn combined(out: &Output) -> String {
+pub(crate) fn combined(out: &Output) -> String {
     format!("{}{}", stdout_of(out), stderr_of(out))
 }
 
@@ -129,7 +129,7 @@ fn mode_of(path: &Path) -> u32 {
     fs::metadata(path).expect("metadata").permissions().mode() & 0o7777
 }
 
-fn staging_args(stage: &Path, artifacts: &Path) -> Vec<PathBuf> {
+pub(crate) fn staging_args(stage: &Path, artifacts: &Path) -> Vec<PathBuf> {
     vec![
         PathBuf::from("--destdir"),
         stage.to_path_buf(),
@@ -296,7 +296,7 @@ fn test_install_stages_every_artifact_with_expected_modes() {
         ("soos-daemon", "usr/libexec/soos/soos-daemon", 0o755),
         ("soos-admin", "usr/bin/soos-admin", 0o755),
         ("soos-enroll", "usr/bin/soos-enroll", 0o755),
-        ("soos-gui", "usr/bin/soos-gui", 0o755),
+        ("soos", "usr/bin/soos", 0o755),
         ("libpam_soos.so", "usr/lib/security/pam_soos.so", 0o644),
     ] {
         let path = stage.join(installed);

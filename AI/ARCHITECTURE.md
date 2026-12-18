@@ -315,7 +315,7 @@ soos/
 │   ├── evidence-store/           # intrusion evidence storage
 │   ├── enrollment-cli/           # root enrollment CLI
 │   ├── admin-cli/                # non-biometric status diagnostic CLI
-│   ├── gui/                      # soos-gui diagnostic and enrollment GUI (eframe)
+│   ├── gui/                      # soos-gui package: the desktop app (eframe), program `soos`; `soos-gui` is a deprecated alias link (GitHub #832)
 │   ├── brand-reveal/             # soos-brand-reveal pure timeline and geometry of the GUI start-up brand reveal (ADR 2026-12-07)
 │   ├── remote/                   # soos-remote user-level lock status, remote lock and opt-in unlock companion (§13)
 │   ├── web-crypto/               # soos-web-crypto pure WebAuthn verification, Web Push crypto and CSPRNG seam of soos-remote (ADR 2026-12-12, GitHub #671)

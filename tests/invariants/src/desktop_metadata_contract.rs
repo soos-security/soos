@@ -51,7 +51,7 @@ const REQUIRED: [&str; 5] = [
     "soos-daemon",
     "soos-admin",
     "soos-enroll",
-    "soos-gui",
+    "soos",
     "libpam_soos.so",
 ];
 /// The four blue `d` strings of the owner's `Icon_logo.svg` (same as `remote_brand_contract`).
@@ -302,7 +302,7 @@ fn test_dsk1_desktop_entry_matches_the_app_id() {
     for (key, value) in [
         ("Type", "Application"),
         ("Name", "soos"),
-        ("Exec", "soos-gui"),
+        ("Exec", "soos"),
         ("Icon", APP_ID),
         ("StartupWMClass", APP_ID),
         ("Terminal", "false"),
@@ -362,7 +362,7 @@ fn test_dsk2_metainfo_declares_the_gui_component() {
         .iter()
         .map(|b| b.text.as_str())
         .collect();
-    assert_eq!(binaries, ["soos-gui"]);
+    assert_eq!(binaries, ["soos"]);
     let rating = root.child("content_rating").expect("<content_rating>");
     assert_eq!(
         rating.attrs.get("type").map(String::as_str),

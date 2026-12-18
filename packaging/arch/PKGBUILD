@@ -46,7 +46,10 @@ package() {
     install -Dm755 "scripts/provision_master_key.sh" "${pkgdir}/usr/libexec/soos/provision-master-key"
     install -Dm755 "target/release/soos-admin" "${pkgdir}/usr/bin/soos-admin"
     install -Dm755 "target/release/soos-enroll" "${pkgdir}/usr/bin/soos-enroll"
-    install -Dm755 "target/release/soos-gui" "${pkgdir}/usr/bin/soos-gui"
+    # The desktop app is soos; soos-gui stays a deprecated alias, a relative symbolic link
+    # (ADR 2026-12-18 "Two User-Facing Entry Points: `soos` and `soos-cli`").
+    install -Dm755 "target/release/soos" "${pkgdir}/usr/bin/soos"
+    ln -s soos "${pkgdir}/usr/bin/soos-gui"
     # Lock-screen adapters (GitHub #432, PR 6 of #352; Docs/LOCKSCREEN_WIDGET.md): the
     # workspace build above is the shipped widget variant (ADR 2026-10-18).
     install -Dm755 "target/release/soos-lockstatus" "${pkgdir}/usr/bin/soos-lockstatus"

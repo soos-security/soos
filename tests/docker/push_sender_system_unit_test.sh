@@ -362,7 +362,7 @@ success "disable --now removes ${SOCKET_PATH}."
 info "Staging scripts/install.sh --prefix /usr/local to obtain its push sender drop-in..."
 PREFIX_STAGE="$(mktemp -d)"
 PREFIX_ART="$(mktemp -d)"
-for name in soos-daemon soos-admin soos-enroll soos-gui libpam_soos.so; do
+for name in soos-daemon soos-admin soos-enroll soos libpam_soos.so; do
     printf 'fixture:%s\n' "${name}" > "${PREFIX_ART}/${name}"
     chmod 0755 "${PREFIX_ART}/${name}"
 done

@@ -686,8 +686,14 @@ const COMPANION_EXPOSURE_KEYS: [&str; 5] = [
     "ring",
 ];
 /// Needles the security section must contain while setup turns any of those keys on.
-const COMPANION_DEFAULT_NEEDLES: [&str; 4] =
-    ["scripts/setup.sh", "passkey", "soos-gui", "remote.toml"];
+/// The app is named `soos` since GitHub #832 (ADR 2026-12-18 "Two User-Facing Entry Points:
+/// `soos` and `soos-cli`"); before, this needle was `soos-gui`.
+const COMPANION_DEFAULT_NEEDLES: [&str; 4] = [
+    "scripts/setup.sh",
+    "passkey",
+    "the `soos` app",
+    "remote.toml",
+];
 
 /// The keys of `COMPANION_EXPOSURE_KEYS` that the TOML text sets to `true`.
 fn keys_set_true(toml: &str) -> Vec<&'static str> {

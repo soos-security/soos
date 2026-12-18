@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- AppStream metadata of soos-gui (GitHub #361 slice 4; ADR 2026-12-12 "Desktop Entry and
+<!-- AppStream metadata of the soos app, binary soos (GitHub #361 slice 4, GitHub #832; ADR 2026-12-12 "Desktop Entry and
      AppStream Metadata for soos-gui"). Validated in CI by scripts/validate_desktop_metadata.sh. -->
 <component type="desktop-application">
   <id>io.github.soos_security.soos</id>
@@ -29,7 +29,7 @@
   </description>
   <launchable type="desktop-id">io.github.soos_security.soos.desktop</launchable>
   <provides>
-    <binary>soos-gui</binary>
+    <binary>soos</binary>
   </provides>
   <categories>
     <category>System</category>

@@ -54,7 +54,10 @@ install -m 0755 target/release/soos-push-sender %{buildroot}/usr/libexec/soos/so
 install -d -m 0755 %{buildroot}%{_bindir}
 install -m 0755 target/release/soos-admin %{buildroot}%{_bindir}/soos-admin
 install -m 0755 target/release/soos-enroll %{buildroot}%{_bindir}/soos-enroll
-install -m 0755 target/release/soos-gui %{buildroot}%{_bindir}/soos-gui
+# The desktop app is soos; soos-gui stays a deprecated alias, a relative symbolic link
+# (ADR 2026-12-18 "Two User-Facing Entry Points: `soos` and `soos-cli`").
+install -m 0755 target/release/soos %{buildroot}%{_bindir}/soos
+ln -s soos %{buildroot}%{_bindir}/soos-gui
 # Lock-screen adapters (GitHub #432, PR 6 of #352): the workspace build above is the shipped
 # widget variant (ADR 2026-10-18).
 install -m 0755 target/release/soos-lockstatus %{buildroot}%{_bindir}/soos-lockstatus
@@ -338,6 +341,7 @@ fi
 /usr/libexec/soos/soos-push-sender
 %{_bindir}/soos-admin
 %{_bindir}/soos-enroll
+%{_bindir}/soos
 %{_bindir}/soos-gui
 %{_bindir}/soos-lockstatus
 %{_bindir}/soos-lock-widget

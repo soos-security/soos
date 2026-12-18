@@ -4543,6 +4543,11 @@ mod polkit_actions_contract;
 #[cfg(all(test, unix))]
 mod desktop_metadata_contract;
 
+/// The desktop app is the program `soos`, `soos-gui` a deprecated alias link (GitHub #832 PR 1,
+/// ADR 2026-12-18 "Two User-Facing Entry Points: `soos` and `soos-cli`"; rows AEP3-AEP9).
+#[cfg(all(test, unix))]
+mod app_entry_point_contract;
+
 /// The PAM client authenticates the daemon end with `SO_PEERCRED` and the test-only
 /// `test-daemon-uid` feature is never shipped (GitHub #731; rows DPK8-DPK11).
 #[cfg(all(test, unix))]

@@ -804,9 +804,9 @@ cp "${STUB_FAKES}/soos-admin" "${out}/soos-admin"
 cp "${STUB_FAKES}/soos-enroll" "${out}/soos-enroll"
 cp "${STUB_FAKES}/soos-remote" "${out}/soos-remote"
 cp "${STUB_FAKES}/soos-push-sender" "${out}/soos-push-sender"
-printf 'gui\n' > "${out}/soos-gui"
+printf 'gui\n' > "${out}/soos"
 printf 'pam\n' > "${out}/libpam_soos.so"
-chmod 0755 "${out}/soos-daemon" "${out}/soos-admin" "${out}/soos-enroll" "${out}/soos-gui" \
+chmod 0755 "${out}/soos-daemon" "${out}/soos-admin" "${out}/soos-enroll" "${out}/soos" \
     "${out}/soos-remote" "${out}/soos-push-sender"
 "#;
 
@@ -889,7 +889,8 @@ cp "${repo}/scripts/provision_master_key.sh" "${prefix}/libexec/soos/provision-m
 cp "${repo}/packaging/pam/arch/system-auth.snippet" "${prefix}/share/soos/pam/system-auth.snippet"
 touch "${STUB_STATE}/group_soos"
 cp "${artifacts}/soos-daemon" "${prefix}/libexec/soos/soos-daemon"
-for b in soos-admin soos-enroll soos-gui; do cp "${artifacts}/${b}" "${prefix}/bin/${b}"; done
+for b in soos-admin soos-enroll soos; do cp "${artifacts}/${b}" "${prefix}/bin/${b}"; done
+ln -sfn soos "${prefix}/bin/soos-gui"
 cp "${artifacts}/libpam_soos.so" "${pamdir}/pam_soos.so"
 cp "${repo}/packaging/soos-daemon.service" "${sysconfdir}/systemd/system/soos-daemon.service"
 cp "${repo}/models/manifest.toml" "${localstatedir}/lib/soos/models/manifest.toml"
@@ -1870,7 +1871,7 @@ fn artifacts(dir: &Path) {
         "soos-admin",
         "soos-enroll",
         "libpam_soos.so",
-        "soos-gui",
+        "soos",
         "soos-push-sender",
     ] {
         let path = dir.join(name);

@@ -5,6 +5,16 @@ diagnostics, guided enrollment and profile management. This page documents its t
 how it reports failures and its visual design system (§5). Camera device selection and the daemon preview proxy are covered by
 `Docs/IPC_PROTOCOL.md` and `Docs/CAMERA_V4L_CRATE.md`.
 
+**Program name** (GitHub #832 PR 1; ADR 2026-12-18
+"Two User-Facing Entry Points: `soos` and `soos-cli`"): the app is installed as **`soos`** and listed as **soos** in the applications menu
+(desktop entry `Exec=soos`, AppStream `<binary>soos</binary>`). The package keeps its name
+`soos-gui` (crate `soos_gui`, `cargo test -p soos-gui`), and so do its thread names, its IPC
+`service` string and its audit `SYSLOG_IDENTIFIER`: only the program is renamed. Every
+packaging path installs `soos-gui` as a deprecated alias, a relative symbolic link to `soos`,
+for at least one release; started through it the app logs one warning ("soos-gui is a
+deprecated alias of soos ...") and otherwise behaves the same. Removing the alias is a later,
+separate decision. The rest of this page says `soos-gui` for the crate and its internals.
+
 ## 1. Threading Model (GitHub #154, review finding CAM-06)
 
 The UI thread (`SoosApp::ui`) runs once per repaint, and the vision worker requests a repaint for
@@ -141,13 +151,13 @@ imports into the system store. In Polkit mode the Profiles tab lists the system 
 the in-process match test needs a readable template (root session or `--dev-store`).
 
 ```bash
-soos-gui                              # system store (root) or Polkit mode (user)
-soos-gui --mock --dev-store "$HOME/.local/share/soos-dev"   # hardware-free development
+soos                                  # system store (root) or Polkit mode (user)
+soos --mock --dev-store "$HOME/.local/share/soos-dev"   # hardware-free development
 ```
 
 `--mock` requires `--dev-store` (clap `requires`, GitHub #314 CAM-NEW-5): templates computed by
 the mock models carry the production model id, so they must never be imported into the system
-store; `soos-gui --mock` alone is a usage error.
+store; `soos --mock` alone is a usage error.
 
 `--dev-store` must be separate from the system store (GitHub #551, GUI-06): a directory that is,
 contains or lies inside the directory of `--key-file` or `--biometrics-dir` is refused with
@@ -612,7 +622,7 @@ service state only: camera status transitions (UI thread, logged once per transi
 failures and recoveries (`ipc_camera`, once per transition), daemon state changes and privileged
 operation failures. Frames, embeddings and credentials are never logged.
 
-Example: `RUST_LOG=soos_gui=debug,soos_camera_v4l=debug soos-gui`.
+Example: `RUST_LOG=soos_gui=debug,soos_camera_v4l=debug soos`.
 
 ## 3a. Core-Dump Protection (GitHub #552, review finding GUI-07)
 
@@ -845,7 +855,7 @@ clamped to 0.05 s).
 | Face overlay | never animated: boxes, landmarks and live/spoof colours come from the frame being painted |
 | Windows and popups | egui's built-in fade with `Style::animation_time` = `T_SHORT` |
 
-**Reduced motion** (`MotionPrefs`), in this order: `soos-gui --reduce-motion`; `SOOS_REDUCE_MOTION=1`
+**Reduced motion** (`MotionPrefs`), in this order: `soos --reduce-motion`; `SOOS_REDUCE_MOTION=1`
 (reduce) or `=0` (full motion, overriding the desktop; any other value or more than 8 bytes is ignored);
 the XDG desktop portal (`org.freedesktop.portal.Settings.ReadOne`, fallback `Read`, for
 `org.freedesktop.appearance` `reduced-motion`, then `org.gnome.desktop.interface` `enable-animations`),

@@ -533,13 +533,13 @@ fn test_package_versions_derive_from_cargo_workspace() {
 fn test_rpm_and_arch_recipes_ship_soos_gui() {
     let spec = read("packaging/rpm/soos.spec");
     assert!(
-        spec.contains("target/release/soos-gui %{buildroot}%{_bindir}/soos-gui"),
-        "soos.spec %install must install soos-gui"
+        spec.contains("target/release/soos %{buildroot}%{_bindir}/soos"),
+        "soos.spec %install must install the app soos"
     );
     let files = spec.split("%files").nth(1).expect("soos.spec %files");
     assert!(
-        files.lines().any(|l| l.trim() == "%{_bindir}/soos-gui"),
-        "soos.spec %files must list %{{_bindir}}/soos-gui"
+        files.lines().any(|l| l.trim() == "%{_bindir}/soos"),
+        "soos.spec %files must list %{{_bindir}}/soos"
     );
     let recommends = spec
         .lines()
@@ -559,8 +559,8 @@ fn test_rpm_and_arch_recipes_ship_soos_gui() {
         .nth(1)
         .expect("PKGBUILD package()");
     assert!(
-        package.contains("target/release/soos-gui\" \"${pkgdir}/usr/bin/soos-gui\""),
-        "PKGBUILD package() must install soos-gui"
+        package.contains("target/release/soos\" \"${pkgdir}/usr/bin/soos\""),
+        "PKGBUILD package() must install the app soos"
     );
     let optdepends = pkgbuild
         .split("optdepends=(")
