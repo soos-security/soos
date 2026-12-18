@@ -4140,7 +4140,8 @@ fn test_spp_usb_install_only_of_a_verified_apk() {
 
     // SPP4: every other case is one skip line with its reason and installs nothing.
     let two = format!("Signer #1 certificate SHA-256 digest: {want}\\nSigner #2 certificate SHA-256 digest: {want}\\n");
-    let cases: Vec<(Vec<(&str, &str)>, &str, bool)> = vec![
+    type SkipCase<'a> = (Vec<(&'a str, &'a str)>, &'a str, bool);
+    let cases: Vec<SkipCase<'_>> = vec![
         (vec![("FAKE_ADB_DEVICES", "List of devices attached\\nR58M12345 unauthorized usb:1-2 transport_id:1\\n")], "has not allowed USB debugging", false),
         (vec![("FAKE_ADB_DEVICES", "List of devices attached\\nA1 device usb:1-1 transport_id:1\\nB2 device usb:1-2 transport_id:2\\n")], "2 phones are connected", false),
         (vec![("FAKE_ADB_DEVICES", "List of devices attached\\nbad$serial device usb:1-1 transport_id:1\\n")], "serial setup does not accept", false),
