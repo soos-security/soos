@@ -21,7 +21,9 @@ user-facing programs under the same rule and addresses the two review suggestion
    installed next to `soos-cli` by every packaging path, so the rule holds as is.
 2. **`soos-setup` is not installed: keep the sibling rule, add a hint.** The setup wizard is
    built by the workspace but installed by no package; it drives `scripts/setup.sh` of a
-   checkout. Searching the checkout, the current directory or `PATH` would widen what
+   checkout. The Nix package builds the whole workspace, so its `postInstall` removes
+   `$out/bin/soos-setup` (review finding: otherwise `soos-cli setup` from the Nix package on a
+   non-NixOS system would run a `scripts/setup.sh` of the current directory); SCF7 checks it. Searching the checkout, the current directory or `PATH` would widen what
    `soos-cli` may run, so the rule is unchanged: in a checkout `./target/release/soos-cli setup`
    runs `./target/release/soos-setup`; an installed `soos-cli setup` exits 127 with the path and
    a fixed hint (`Tool::missing_hint`). `soos-lights` and `soos-lockstatus` get an "optional
@@ -55,6 +57,7 @@ user-facing programs under the same rule and addresses the two review suggestion
 - Tests: `tests/it/more_tools_tests.rs` (SCF1–SCF3), two binary tests appended to
   `forward_binary_tests.rs` (SCF4), `tests/invariants/src/soos_cli_forward_contract.rs`
   (SCF5–SCF8).
+- Nix: `nix/package.nix` `postInstall` removes `$out/bin/soos-setup`.
 - Docs: `Docs/SOOS_CLI_CRATE.md` (synopsis, rule, trusted directory, menu table, §4.1, API,
   tests), README feature row, ADR amendment, matrix rows SCF1–SCF9 and the SCL2/SCL3 wording.
 

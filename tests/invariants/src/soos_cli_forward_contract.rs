@@ -405,7 +405,8 @@ fn test_scf6_menu_entries_resolve_against_the_real_programs() {
 
 /// SCF7: the install paths keep the sibling rule true: `soos-lights` and `soos-lockstatus`
 /// are installed in the bin directory of `soos-cli` by `install.sh`, the PKGBUILD and the RPM
-/// spec; no package installs `soos-setup` (the reason of its missing-program hint). The crate
+/// spec; no package installs `soos-setup` (the reason of its missing-program hint), and the Nix
+/// package, which builds the whole workspace, removes it from `$out/bin`. The crate
 /// page states that the rule trusts the binary's own directory.
 #[test]
 fn test_scf7_install_paths_and_trusted_directory() {
@@ -434,6 +435,27 @@ fn test_scf7_install_paths_and_trusted_directory() {
                 .any(|l| l.contains("soos-setup") && l.contains("install ")),
             "{rel}: soos-setup is not installed"
         );
+    }
+
+    // The Nix package builds the whole workspace (every release program lands in $out/bin), so
+    // it removes soos-setup explicitly, and nothing in nix/ installs it again.
+    let nix = read("nix/package.nix");
+    assert!(nix.contains("cargoBuildFlags = [ \"--workspace\" ];"));
+    assert!(
+        nix.lines()
+            .any(|l| l.trim() == "rm -f \"$out/bin/soos-setup\""),
+        "nix/package.nix removes $out/bin/soos-setup"
+    );
+    for entry in fs::read_dir(root().join("nix")).unwrap().flatten() {
+        let text = fs::read_to_string(entry.path()).unwrap_or_default();
+        for line in text.lines().filter(|l| l.contains("soos-setup")) {
+            let code = line.trim_start();
+            assert!(
+                code.starts_with('#') || code == "rm -f \"$out/bin/soos-setup\"",
+                "{}: soos-setup is never installed: {line}",
+                entry.path().display()
+            );
+        }
     }
 
     let page = read("Docs/SOOS_CLI_CRATE.md");

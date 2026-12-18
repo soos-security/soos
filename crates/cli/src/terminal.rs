@@ -127,8 +127,13 @@ fn run_program(tool: Tool, args: &[String]) -> Option<i32> {
         return Some(i32::from(EXIT_NOT_FOUND));
     };
     let os_args: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
+    // The setup wizard runs a script relative to the current directory: say which one.
+    let place = match (tool, std::env::current_dir()) {
+        (Tool::Setup, Ok(dir)) => format!(" in {}", dir.display()),
+        _ => String::new(),
+    };
     say(&format!(
-        "soos-cli: running {} {}",
+        "soos-cli: running {} {}{place}",
         tool.program(),
         args.join(" ")
     ));

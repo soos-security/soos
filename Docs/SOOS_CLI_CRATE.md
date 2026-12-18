@@ -118,7 +118,10 @@ while a program runs is for that program.
   next to `soos-cli` by `install.sh` (optional artifacts, like `soos-cli` itself), the PKGBUILD,
   the RPM spec and the Nix package, so the sibling exists wherever they are installed.
   `soos-setup` is different: it is built by the workspace but **installed by no package**; it
-  drives `scripts/setup.sh` of a source checkout (`Docs/SETUP_TUI_CRATE.md`). The safest rule is
+  drives `scripts/setup.sh` of a source checkout (`Docs/SETUP_TUI_CRATE.md`). The Nix package,
+  which builds the whole workspace, removes it from `$out/bin` in its `postInstall` (otherwise
+  `soos-cli setup` from that package would run a `scripts/setup.sh` of the current directory on
+  a non-NixOS system). The safest rule is
   still the sibling: in a checkout, `./target/release/soos-cli setup` runs
   `./target/release/soos-setup`; on an installed system `soos-cli setup` exits 127 with the
   path and a fixed hint (run it from a source checkout, or run `scripts/setup.sh`). It never
@@ -146,8 +149,8 @@ while a program runs is for that program.
 `scripts/install.sh` installs `<prefix>/bin/soos-cli` 0755 (journaled, rolled back on failure)
 when the build has it; the Debian package goes through it. `scripts/uninstall.sh` removes it.
 The Arch PKGBUILD and the RPM spec install `/usr/bin/soos-cli` (listed in `%files`). The Nix
-package builds the workspace and installs every program in `$out/bin`, so `soos-cli` sits next
-to `soos-admin` and `soos-enroll` (a wrapped `soos-cli` would resolve to
+package builds the workspace and installs every program in `$out/bin` except `soos-setup`
+(removed, section 4.1), so `soos-cli` sits next to `soos-admin` and `soos-enroll` (a wrapped `soos-cli` would resolve to
 `$out/bin/.soos-cli-wrapped`, still in the same directory). `scripts/setup.sh` treats the system
 as up to date only when an installed `soos-cli` equals the built one.
 
