@@ -257,7 +257,11 @@ fn new_group_tokens() -> Vec<String> {
 fn test_sdp2_new_package_names_only_in_check_build_deps() {
     let tokens = new_group_tokens();
     assert!(tokens.len() >= 12, "parsed too few tokens: {tokens:?}");
-    for rel in [SETUP, "scripts/setup_exposure.sh"] {
+    for rel in [
+        SETUP,
+        "scripts/setup_exposure.sh",
+        "scripts/setup_android_app.sh",
+    ] {
         if !workspace_root().join(rel).exists() {
             continue;
         }
@@ -520,7 +524,11 @@ fn test_sdp3_every_external_command_has_a_required_tools_entry() {
             if bad { "rejected" } else { "accepted" }
         );
     }
-    for rel in [SETUP, "scripts/setup_exposure.sh"] {
+    for rel in [
+        SETUP,
+        "scripts/setup_exposure.sh",
+        "scripts/setup_android_app.sh",
+    ] {
         if !workspace_root().join(rel).exists() {
             continue;
         }

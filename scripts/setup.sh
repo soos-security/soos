@@ -223,6 +223,8 @@ WORKSPACE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 PAM_PROBE="${SCRIPT_DIR}/pam_stack_probe.sh"
 # The only script that edits the shared PAM stack (pam phase, GitHub #707).
 PAM_HELPER="${SCRIPT_DIR}/pam_activate.sh"
+# The USB install of the Android app (GitHub #735, owner decision of 2026-12-13).
+ANDROID_HELPER="${SCRIPT_DIR}/setup_android_app.sh"
 SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
 
 ASSUME_YES=false
@@ -2962,6 +2964,13 @@ ask_exposure_questions() {
                     FEATURE_VALUE[camera_view_funnel]=false
                     FEATURE_NOTE[camera_view_funnel]="Funnel is off"
                 fi
+                # The plan was made before this answer: a managed file that already matched
+                # (allow_funnel = true from an earlier run) is rewritten now, so the answer is
+                # really saved (review follow-up of #855).
+                if [[ "${CONFIG_ACTION:-}" == "already done" ]]; then
+                    CONFIG_ACTION="rewrite"
+                    UNITS_CURRENT=false
+                fi
                 info "Funnel stays off: the companion is published on the tailnet only (allow_funnel = false is saved; --funnel on turns it on)."
                 return 0
                 ;;
@@ -3074,21 +3083,35 @@ final_exit_code() {
     fi
 }
 
-# Owner decision OD-Q3: at the end of an interactive run from a local seat, with the companion
-# running and our handler published, the enrollment code is shown on the terminal directly
-# (never through a pipe, a variable or a log).
-show_enroll_code() {
+# Owner decisions OD-Q3 (2026-10-23) and of 2026-12-13 (GitHub #707/#735): at the end of an
+# interactive run from a local seat, with the companion running, setup installs the Android app
+# on a phone connected over USB (only when it can verify the APK), then, with our handler
+# published, shows the pairing QR code of `soos-remote phone` on the terminal directly (never
+# through a pipe, a variable, a log or a file). Scanning it creates the passkey on any phone; on
+# Android, "Open in the soos app" then opens or downloads the app.
+show_phone_pairing() {
     [[ "${INTERACTIVE}" == true && "${LOCAL_SEAT}" == true && "${COMPANION_OK}" == true ]] || return 0
+    install_android_app_usb || true
     [[ "${TSD_STATE}" == Running && "${TSD_HANDLER}" == ours ]] || return 0
     echo ""
-    info "Register the phone's passkey now:"
+    info "Pair the phone now (iPhone or Android):"
     info "  1. On the phone, turn the Tailscale VPN ON."
-    info "  2. Open https://${COMPANION_RP_ID}/ ."
-    info "  3. Type the code shown below (valid 5 minutes) and create the passkey."
+    info "  2. Scan the QR code below with the phone camera and create the passkey right away (valid 5 minutes, single use; it opens https://${COMPANION_RP_ID}/)."
+    info "  3. On Android, tap \"Open in the soos app\": it opens the app, or downloads it when setup did not install it over USB."
     info "  4. Then you may turn the VPN off."
-    if ! "${BIN_DIR}/soos-remote" enroll-code; then
-        warn "The code could not be shown: run soos-remote enroll-code at this PC."
+    if ! "${BIN_DIR}/soos-remote" phone; then
+        warn "The pairing code could not be shown: run soos-remote phone at this PC (or soos-remote enroll-code and type the code at https://${COMPANION_RP_ID}/)."
     fi
+}
+
+# Owner decision of 2026-12-13 (GitHub #735): with a phone connected over USB and USB debugging
+# allowed, the Android app is installed by scripts/setup_android_app.sh, as this user, only with
+# an adb that is already installed (never installed for this). The helper verifies the release
+# APK before adb installs it and prints its own [DONE] or [SKIP] line; it never fails setup.
+install_android_app_usb() {
+    [[ "${IS_ROOT}" != true && -f "${ANDROID_HELPER}" ]] || return 0
+    command -v adb > /dev/null 2>&1 || return 0
+    bash "${ANDROID_HELPER}" install || true
 }
 
 # Decides whether the companion runs and with what; asks the login and node name in an
@@ -5081,7 +5104,7 @@ print_companion_guide() {
         fi
         info "  Next steps:"
         info "  2. On the phone open https://${COMPANION_RP_ID} and add it to the home screen."
-        info "  3. Register the phone's passkey over the tailnet: at this PC run soos-remote enroll-code and type the code on the phone (it is shown only on this PC)."
+        info "  3. Register the phone's passkey over the tailnet: at this PC run soos-remote phone and scan its QR code with the phone camera, or run soos-remote enroll-code and type the code on the phone (both are shown only on this PC)."
         print_companion_guide_tail
         return 0
     fi
@@ -5117,7 +5140,7 @@ print_companion_guide() {
         info "     Then check it (read-only; warns about any other path or port on this name): soos-admin remote serve-check"
     fi
     info "  2. On the phone open https://${COMPANION_RP_ID} and add it to the home screen."
-    info "  3. Register the phone's passkey over the tailnet: at this PC run soos-remote enroll-code and type the code on the phone (it is shown only on this PC)."
+    info "  3. Register the phone's passkey over the tailnet: at this PC run soos-remote phone and scan its QR code with the phone camera, or run soos-remote enroll-code and type the code on the phone (both are shown only on this PC)."
     print_companion_guide_tail
 }
 
@@ -5331,7 +5354,7 @@ if [[ "${crc}" -eq 0 ]]; then
     # The exposure outcome from the live state, as this user (spec section 7.7).
     exposure_outcome
     print_companion_guide
-    show_enroll_code
+    show_phone_pairing
 elif [[ "${EXPOSE}" == funnel && "${EXPOSURE_HELPER_OK}" == true ]]; then
     # The Funnel stays published but reaches only the companion socket (S-4).
     bash "${EXPOSURE_HELPER}" hint funnel_off || true

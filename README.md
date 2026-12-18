@@ -109,6 +109,10 @@ When this PC is signed in to Tailscale, setup uses its node name and account for
 starts Tailscale when it is missing or stopped (official repository, pinned key fingerprint), publishes the companion
 (Funnel only after a y/N question, otherwise on the tailnet only) and checks from outside that it answers. A Funnel
 that does not answer ends with exit code 8 and the steps to fix it (`Docs/REMOTE_COMPANION.md` section 2q).
+At the end of an interactive run at the PC, setup shows the phone pairing QR code (`soos-remote phone`) on the
+terminal: scan it with any phone on the tailnet to create the passkey; on Android, **Open in the soos app** then gets
+the app. With a phone connected over USB (USB debugging allowed, `adb` and `apksigner` already installed), setup
+installs the verified release APK itself, and otherwise says why it skipped.
 
 `scripts/setup.sh` runs the steps below for you and reports each one as done, already done or skipped, so
 running it again is safe. It enrolls your face only from a local seat (from SSH it prints the command to run

@@ -4,7 +4,8 @@
 # "Setup Exposes the Phone Companion Through Tailscale").
 #
 # The only file of the setup chain that changes Tailscale (serve, funnel, down, up, the package
-# install and the first sign-in) or reaches the network (dig, curl). scripts/setup.sh itself
+# install and the first sign-in) or reaches the network for Tailscale (dig, curl; the Android
+# APK of the USB install is fetched by scripts/setup_android_app.sh). scripts/setup.sh itself
 # still runs only the read-only version query. Every Tailscale command word sequence is one of
 # an exact allow-list (invariant STX-S1), every call is bounded, the login is printed only by
 # `detect` on its standard output (captured by setup.sh into memory), and the status JSON is
