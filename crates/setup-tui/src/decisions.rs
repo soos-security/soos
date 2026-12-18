@@ -33,6 +33,8 @@ pub enum Decision {
     Enroll,
     /// Presence auto-unlock.
     Presence,
+    /// Presence absence lock, the maximum security mode (GitHub #811).
+    AbsenceLock,
     /// Lock-screen face-scan widget.
     LockWidget,
     /// Failed-password alerts.
@@ -51,7 +53,7 @@ pub enum Decision {
 
 impl Decision {
     /// Every decision, in catalogue (and Advanced question) order.
-    pub const ALL: [Decision; 14] = [
+    pub const ALL: [Decision; 15] = [
         Decision::Companion,
         Decision::TailscaleLogin,
         Decision::RpId,
@@ -59,6 +61,7 @@ impl Decision {
         Decision::RemoteUnlock,
         Decision::Enroll,
         Decision::Presence,
+        Decision::AbsenceLock,
         Decision::LockWidget,
         Decision::PasswordAlerts,
         Decision::Push,
@@ -78,6 +81,7 @@ impl Decision {
             Decision::RemoteUnlock => "remote_unlock",
             Decision::Enroll => "enroll",
             Decision::Presence => "presence",
+            Decision::AbsenceLock => "absence_lock",
             Decision::LockWidget => "lock_widget",
             Decision::PasswordAlerts => "password_alerts",
             Decision::Push => "push",
@@ -89,11 +93,14 @@ impl Decision {
     }
 
     /// The recommended default: the default of `scripts/setup.sh` (owner decision: every
-    /// companion feature on, except remote unlock and the camera view over Funnel).
+    /// companion feature on, except remote unlock and the camera view over Funnel; the absence
+    /// lock is off, its default in soos-daemon).
     pub fn recommended(self) -> Recommended {
         match self {
             Decision::TailscaleLogin | Decision::RpId => Recommended::Ask,
-            Decision::RemoteUnlock | Decision::CameraViewFunnel => Recommended::Off,
+            Decision::RemoteUnlock | Decision::CameraViewFunnel | Decision::AbsenceLock => {
+                Recommended::Off
+            }
             Decision::Companion
             | Decision::Funnel
             | Decision::Enroll
@@ -130,6 +137,9 @@ impl Decision {
             }
             Decision::Presence => {
                 "Presence auto-unlock unlocks the screen when the camera recognises you in front of it."
+            }
+            Decision::AbsenceLock => {
+                "Maximum security locks this PC when your face has been out of the camera frame for a few seconds; the camera and its LED stay on while you are unlocked (CPU and battery), and it can lock by mistake in poor light."
             }
             Decision::LockWidget => {
                 "The lock-screen widget shows the face scan state on the lock screen."
@@ -197,7 +207,13 @@ pub fn check_consistency(a: &Answers) -> Result<(), WizardError> {
             return Err(WizardError::CompanionOff);
         }
     }
-    let rules: [(Option<bool>, Option<bool>, &'static str, &'static str); 4] = [
+    if a.absence_lock_delay_s.is_some() && a.absence_lock != Some(true) {
+        return Err(WizardError::InvalidValue {
+            field: "absence_lock_delay_s",
+        });
+    }
+    let rules: [(Option<bool>, Option<bool>, &'static str, &'static str); 5] = [
+        (a.absence_lock, a.presence, "absence_lock", "presence"),
         (a.push, a.password_alerts, "push", "password_alerts"),
         (a.offline_alerts, a.push, "offline_alerts", "push"),
         (

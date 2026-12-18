@@ -95,14 +95,18 @@ pub fn is_text(d: Decision) -> bool {
 fn is_companion_option(d: Decision) -> bool {
     !matches!(
         d,
-        Decision::Companion | Decision::Enroll | Decision::Presence | Decision::LockWidget
+        Decision::Companion
+            | Decision::Enroll
+            | Decision::Presence
+            | Decision::AbsenceLock
+            | Decision::LockWidget
     )
 }
 
 /// True when the decision is asked given the answers so far: the companion options only when
 /// the companion is not turned off, push only when password alerts are not off, offline alerts
 /// only when push is asked and not off, the camera view over Funnel only when the camera view
-/// and Funnel are not off.
+/// and Funnel are not off, the absence lock only when presence is not off.
 pub fn applies(d: Decision, a: &Answers) -> bool {
     if is_companion_option(d) && a.companion == Some(false) {
         return false;
@@ -111,6 +115,7 @@ pub fn applies(d: Decision, a: &Answers) -> bool {
         Decision::Push => a.password_alerts != Some(false),
         Decision::OfflineAlerts => applies(Decision::Push, a) && a.push != Some(false),
         Decision::CameraViewFunnel => a.camera_view != Some(false) && a.funnel != Some(false),
+        Decision::AbsenceLock => a.presence != Some(false),
         _ => true,
     }
 }
@@ -122,6 +127,7 @@ fn bool_slot(a: &mut Answers, d: Decision) -> Option<&mut Option<bool>> {
         Decision::RemoteUnlock => &mut a.remote_unlock,
         Decision::Enroll => &mut a.enroll,
         Decision::Presence => &mut a.presence,
+        Decision::AbsenceLock => &mut a.absence_lock,
         Decision::LockWidget => &mut a.lock_widget,
         Decision::PasswordAlerts => &mut a.password_alerts,
         Decision::Push => &mut a.push,
@@ -567,7 +573,12 @@ impl Wizard {
         }
         match step {
             Step::Packages => self.skip_packages = true,
-            Step::Presence => self.answers.presence = None,
+            Step::Presence => {
+                // The absence lock step reports under Presence and retries with it.
+                self.answers.presence = None;
+                self.answers.absence_lock = None;
+                self.answers.absence_lock_delay_s = None;
+            }
             Step::LockScreen => self.answers.lock_widget = None,
             Step::Enrollment => self.answers.enroll = Some(false),
             Step::Companion => {

@@ -74,6 +74,10 @@ pub enum AdminCliError {
     #[error("feature switch: {0}")]
     FeatureSwitch(String),
 
+    /// `absence-lock on|off` refusal or failure (GitHub #811); names keys, never a raw value.
+    #[error("absence lock: {0}")]
+    AbsenceLock(String),
+
     /// `soos-admin key` failure (GitHub #817); carries no credential material.
     #[error("key: {0}")]
     Key(#[from] crate::hwkey::KeyCommandError),

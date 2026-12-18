@@ -48,7 +48,7 @@ stdout (otherwise exit 2, "the interactive wizard needs a terminal"); `--print-c
 
 | Screen | Content and keys |
 |---|---|
-| Welcome | Normal (the six essential questions, default) or Advanced (all fourteen); Up/Down, Enter, `q` quits |
+| Welcome | Normal (the six essential questions, default) or Advanced (all fifteen); Up/Down, Enter, `q` quits |
 | Question | the decision key, its explanation and, for a yes/no decision, **Keep the current setting** (default: no option emitted, so a re-run never turns a feature back on; first install: the recommended value), On, Off, the recommended value marked. Text decisions (`tailscale_login`, `rp_id`): printable ASCII up to the `setup.sh` bound, empty keeps the current value, an invalid value shows the fixed error and stays. Questions that no longer apply are skipped and their answers cleared (companion options when the companion is off, push when password alerts are off, offline alerts when push is off or not asked, camera view over Funnel when the camera view or Funnel is off). Esc goes back |
 | Review | the exact command (`run_args`); Enter runs it, Esc goes back, `q` quits without changes |
 | Running | the wizard leaves the full screen: setup's output, `sudo` prompt, enrollment guidance and passkey enrollment code appear in the terminal as today, with one `soos-setup: step N of 11, <title>: <status>` line per reported step; at the end the wizard waits for Enter |
@@ -61,7 +61,7 @@ pending, `[x]` done, `[-]` skipped by setup, `[!]` failed, `[s]` skipped by the 
 **Progress.** One `setup.sh` run still executes every phase. The step list is filled from the
 markers `setup.sh` prints (`progress::parse_marker`): `[DONE]`, `[FAIL]` or `[SKIP]` followed by
 the phase label, the text before the first `:`. `packages`, `toolchain`, `build`, `system`,
-`access`, `presence`, `lock widget` and `lock screen (GNOME)` (lock screen), `verify` (daemon
+`access`, `presence` and `absence lock` (presence), `lock widget` and `lock screen (GNOME)` (lock screen), `verify` (daemon
 check), `enrollment`, and `companion`, `companion config`, `companion units`, `push sender`,
 `camera view (daemon)` (companion). The rest of the line is never kept. Lines are bounded to
 `MAX_LINE_BYTES` (4096). `progress::relay` copies every byte to the terminal at once (a prompt
@@ -70,8 +70,8 @@ without a newline included) and keeps reading after a terminal write error.
 **Failure.** The failed step comes from the exit code (3 enrollment, 5 companion, 40 build, 4
 system install, 70 the failed step or the daemon check), else from the first `[FAIL]` marker, else
 the first step the run did not finish. A failure on a step the flow already passed restarts the
-flow there. A skip turns the step off for the next run: packages → `--skip-packages`, presence and
-lock screen → the answer dropped (current state kept), enrollment → `--no-enroll`, companion →
+flow there. A skip turns the step off for the next run: packages → `--skip-packages`, presence
+(with the absence lock answers) and lock screen → the answer dropped (current state kept), enrollment → `--no-enroll`, companion →
 `--no-remote`. After exit 3 or 5 (every other step finished), for the PAM report, when the
 command cannot change, or once `MAX_FAILED_RUNS` runs failed, the skip ends the wizard without a run and the summary lists the steps that
 did not run.
@@ -143,6 +143,8 @@ option**, so `setup.sh` keeps its own rule (current state kept, a feature turned
 | `user` | account name | `--user <NAME>` |
 | `enroll` | bool | `false` → `--no-enroll` |
 | `presence`, `lock_widget` | bool | `--presence`, `--lock-widget` `on`/`off` |
+| `absence_lock` | bool | `--absence-lock on`/`off` (GitHub #811; `true` with `presence = false` is a conflict) |
+| `absence_lock_delay_s` | integer 1 to 999 | `--absence-lock-delay <s>`; needs `absence_lock = true`; the daemon's range is checked by `soos-admin absence-lock`, its default applies when absent |
 | `companion` | bool | `false` → `--no-remote` (no other companion key allowed with it) |
 | `tailscale_login` | login | `--tailscale-login <LOGIN>` |
 | `rp_id` | `<pc>.<tailnet>.ts.net` | `--rp-id <HOST>` |
@@ -165,7 +167,7 @@ The answers file holds no secret: there is no key for a password, a key or a cod
 | Item | Behaviour |
 |---|---|
 | `answers::Answers`, `Mode`, `parse_answers`, `load_answers`, `MAX_ANSWERS_BYTES` | strict bounded answers file (section 3) |
-| `decisions::Decision` (14), `Recommended`, `questions(Mode)`, `check_consistency` | catalogue with `key`, `recommended` (the `setup.sh` defaults: every companion feature on except remote unlock and the camera view over Funnel; login and node name asked), `explanation`, `advanced_only`; Normal mode asks companion, login, node name, Funnel, remote unlock and enrollment, Advanced asks all; explicit contradictions refused (push without password alerts, offline alerts without push, camera view over Funnel without the camera view or Funnel, companion options with `companion = false`) |
+| `decisions::Decision` (15), `Recommended`, `questions(Mode)`, `check_consistency` | catalogue with `key`, `recommended` (the `setup.sh` defaults: every companion feature on except remote unlock and the camera view over Funnel; login and node name asked), `explanation`, `advanced_only`; Normal mode asks companion, login, node name, Funnel, remote unlock and enrollment, Advanced asks all, the absence lock (maximum security mode, recommended off, its costs in the question: the camera and its LED stay on while unlocked, CPU and battery, false locks in poor light) right after presence and only when presence is not off; explicit contradictions refused (push without password alerts, offline alerts without push, camera view over Funnel without the camera view or Funnel, the absence lock with presence off, a delay without `absence_lock = true`, companion options with `companion = false`) |
 | `command::setup_args` | answers → `setup.sh` arguments, `--yes` first, fixed order; `valid_user_name`, `valid_tailscale_login`, `valid_rp_id` mirror the `setup.sh` validators (a value can never start with `-`) |
 | `command::SetupOutcome` | every documented `setup.sh` exit code (0, 1, 2, 3, 4, 5, 40, 70, 129, 130, 131, 143, signal) → fixed English `summary`, `retry_makes_sense` |
 | `steps::Step` (11) | `setup.sh` phase order with `title`, `explanation`, `skippable` (packages, presence, lock screen, enrollment, companion, PAM status) |
@@ -173,7 +175,7 @@ The answers file holds no secret: there is no key for a password, a key or a cod
 | `command::run_args` | `setup_args` plus `--skip-packages` right after `--yes` when the packages step was skipped |
 | `command::enrollment_retry_args`, `ONLY_PHASE_ENROLLMENT` | the enrollment-only retry: `--yes --only-phase enrollment` plus a validated `--user` (section 2.2) |
 | `command::companion_retry_args`, `ONLY_PHASE_COMPANION` | the companion-only retry: `--yes --only-phase companion`, a validated `--user`, then the companion options of `setup_args` (shared code); `companion = false` is `WizardError::CompanionOff` (section 2.2) |
-| `command::RootPhase`, `root_phase_retry_args` | the root flag phases (`only_phase`, `step`, `of_step`) and their retry: `--yes --only-phase <phase>`, a validated `--user`, then that phase's own option when answered (section 2.2) |
+| `command::RootPhase`, `root_phase_retry_args` | the root flag phases (`only_phase`, `step`, `of_step`) and their retry: `--yes --only-phase <phase>`, a validated `--user`, then that phase's own option when answered (the presence phase also carries `--absence-lock` and `--absence-lock-delay`; section 2.2) |
 | `progress::parse_marker`, `RunReport`, `StepStatus`, `Verdict`, `LineSplitter`, `relay`, `failure_step`, `MAX_LINE_BYTES` | the progress of one run (section 2.1) |
 | `wizard::Wizard`, `Key`, `Action`, `Screen`, `RetryScope`, `applies`, `is_text`, `EXIT_NOTHING_CHANGED`, `MAX_FAILED_RUNS` | the key-driven state machine of the full screen; `Action::Run` asks the binary for one run, `run_finished` records it, `take_continuation` hands over the full command queued after a successful root-phase retry |
 | `ui::render`, `step_mark`, `CAMERA_TIPS` | draws the wizard into a ratatui frame; the fixed camera tips of a failed enrollment |
@@ -183,7 +185,7 @@ The answers file holds no secret: there is no key for a password, a key or a cod
 
 ## 5. Tests
 
-`crates/setup-tui/tests/it/` (one test binary, STW1–STW11 and STW13–STW25; the full screen is
+`crates/setup-tui/tests/it/` (one test binary, STW1–STW11, STW13–STW26 and ABL11; the full screen is
 checked on ratatui's `TestBackend`, never on a real terminal) and
 `tests/invariants/src/setup_tui_crate_contract.rs` (STW12, including the drift guard: every option the
 crate emits is a `case` label of `scripts/setup.sh`, never an internal `--system-phase` option). The

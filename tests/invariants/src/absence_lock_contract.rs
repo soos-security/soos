@@ -234,3 +234,78 @@ fn test_abl8_docs_and_adr() {
         assert!(adr.contains(needle), "the ADR must cover `{needle}`");
     }
 }
+
+/// ABL13 (GitHub #811, amendment of 2026-12-18): setup never writes the absence lock keys
+/// itself (only through `soos-admin absence-lock`), the writer reuses the daemon's mirrored
+/// range instead of a new copy, the delay default is never written, and the docs, the matrix and
+/// the walkthrough cover the setup Advanced mode.
+#[test]
+fn test_abl13_setup_writes_only_through_soos_admin_and_is_documented() {
+    let setup = code(&read("scripts/setup.sh"));
+    let setup_lines: Vec<&str> = setup
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    for line in &setup_lines {
+        assert!(
+            !line.contains("absence_lock ="),
+            "setup.sh never writes the keys itself: {line}"
+        );
+    }
+    assert!(
+        setup.contains("absence-lock \"${ABSENCE_LOCK}\""),
+        "setup calls soos-admin"
+    );
+    assert!(setup.contains("--check-config"));
+
+    let writer = code(&read("crates/admin-cli/src/absence_lock_config.rs"));
+    for name in ["ABSENCE_LOCK_MIN_DELAY_S", "ABSENCE_LOCK_MAX_DELAY_S"] {
+        assert!(writer.contains(name), "the writer uses the mirrored {name}");
+        assert!(
+            !writer.contains(&format!("const {name}")),
+            "the writer never copies {name}"
+        );
+    }
+    assert!(
+        !writer.contains("ABSENCE_LOCK_DEFAULT_DELAY_S"),
+        "the default delay is the daemon's, never written by soos-admin"
+    );
+    let tui = code(&read("crates/setup-tui/src/decisions.rs"));
+    assert!(!tui.contains("120") && !tui.contains("delay_s: u64 = "));
+
+    let decisions = read("AI/DECISIONS.md");
+    let amendment = decisions
+        .lines()
+        .find(|l| l.contains("*Amendment of 2026-12-18 (setup Advanced mode"))
+        .expect("the ADR records the setup amendment");
+    for needle in [
+        "#811",
+        "soos-admin absence-lock",
+        "--absence-lock",
+        "Advanced",
+        "--check-config",
+        "backup",
+        "idempotent",
+        "LED",
+        "poor light",
+    ] {
+        assert!(
+            amendment.contains(needle),
+            "the amendment covers `{needle}`"
+        );
+    }
+    let matrix = read("AI/VERIFICATION_MATRIX.md");
+    for row in ["| ABL10 |", "| ABL11 |", "| ABL12 |", "| ABL13 |"] {
+        assert!(matrix.contains(row), "matrix row {row}");
+    }
+    assert!(workspace_root()
+        .join("AI/walkthroughs/436_setup_absence_lock.md")
+        .is_file());
+    let daemon = read("Docs/DAEMON.md");
+    assert!(daemon.contains("soos-admin absence-lock on"));
+    assert!(daemon.contains("--absence-lock"));
+    let tui_doc = read("Docs/SETUP_TUI_CRATE.md");
+    assert!(tui_doc.contains("absence_lock") && tui_doc.contains("absence_lock_delay_s"));
+    let pkg = read("Docs/PACKAGING_AND_PROVISIONING.md");
+    assert!(pkg.contains("--absence-lock"));
+}

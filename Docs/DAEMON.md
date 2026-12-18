@@ -1054,8 +1054,21 @@ ADR 2026-12-12 "Presence Absence Lock (Maximum Security Mode)".
   the UID, the cause enum above and session counts (`Absence lock: ...` lines at `warn` for a lock
   or a failed lock, `info` for a re-arm): never a frame, a score, a similarity or a user name. The
   lock screen shows nothing new.
-- **Not in this slice.** The setup wizard's Advanced mode does not offer the key yet; set it in
-  `daemon.toml`. The false-lock rate and the power cost on a real laptop are measured on hardware.
+- **Turning it on or off.** `sudo soos-admin absence-lock on [--delay-s N]` or
+  `sudo soos-admin absence-lock off` (`--config PATH`, default `/etc/soos/daemon.toml`) writes the keys in a
+  managed block (`# BEGIN soos-admin presence.absence_lock` ... `# END ...`), placed after an
+  existing `[presence]` header or appended with its own; without `--delay-s` no delay is written
+  and the default above applies; `off` removes the block. It refuses, without writing, keys set
+  by hand outside the block with other values, `[presence]` as an inline table or dotted keys,
+  `on` with `[presence] enabled = false` and any result soos-daemon would read differently. Then
+  `sudo systemctl restart soos-daemon`. The setup Advanced mode asks the question (the
+  `soos-setup` wizard, recommended off); `./scripts/setup.sh --absence-lock on|off
+  [--absence-lock-delay <s>]` runs that command, checks the file with `soos-daemon
+  --check-config`, restarts the daemon and restores the earlier file on any failure; without
+  the option setup leaves the mode as it is. The mode still watches only accounts that opted in
+  to presence (`sudo soos-enroll presence on --username <user>`).
+- **Not done yet.** The false-lock rate and the power cost on a real laptop are measured on
+  hardware.
 
 ## 7. Lock-Screen State Snapshot (GitHub #380)
 

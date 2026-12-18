@@ -35,6 +35,12 @@ pub struct Answers {
     pub enroll: Option<bool>,
     /// Presence auto-unlock (`--presence`).
     pub presence: Option<bool>,
+    /// Presence absence lock, the maximum security mode (`--absence-lock`, GitHub #811).
+    pub absence_lock: Option<bool>,
+    /// Delay of the absence lock in seconds (`--absence-lock-delay`); needs
+    /// `absence_lock = true`; soos-daemon's default when absent, its range checked by
+    /// `soos-admin absence-lock`.
+    pub absence_lock_delay_s: Option<u32>,
     /// Lock-screen face-scan widget (`--lock-widget`).
     pub lock_widget: Option<bool>,
     /// Phone companion (`false` emits `--no-remote`).

@@ -190,6 +190,8 @@ fn run() -> Result<(), AdminCliError> {
 
         Commands::Key(args) => run_key(&args.action, cli.format)?,
 
+        Commands::AbsenceLock(args) => run_absence_lock(args.action, &args.config)?,
+
         Commands::Remote(args) => match args.action {
             soos_admin_cli::args::RemoteAction::ServeCheck => {
                 let report = soos_admin_cli::serve_check::serve_check();
@@ -712,6 +714,32 @@ fn run_lost_mode(
                     println!("[OK] Lost mode was not armed.");
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// `soos-admin absence-lock on|off` (GitHub #811): one line with the mode and the outcome.
+fn run_absence_lock(
+    action: soos_admin_cli::args::AbsenceLockAction,
+    config: &Path,
+) -> Result<(), AdminCliError> {
+    use soos_admin_cli::absence_lock_config::{
+        write_absence_lock, AbsenceLockOutcome, AbsenceLockRequest,
+    };
+    use soos_admin_cli::args::AbsenceLockAction;
+    let (request, mode) = match action {
+        AbsenceLockAction::On { delay_s } => (AbsenceLockRequest::On { delay_s }, "on"),
+        AbsenceLockAction::Off => (AbsenceLockRequest::Off, "off"),
+    };
+    let shown = soos_camera_v4l::diagnostics::sanitize_display_text(&config.to_string_lossy());
+    match write_absence_lock(config, request)? {
+        AbsenceLockOutcome::Unchanged => println!("absence lock: {mode} ({shown} unchanged)"),
+        AbsenceLockOutcome::Updated => {
+            println!("absence lock: {mode} ({shown} updated; restart soos-daemon to apply)")
+        }
+        AbsenceLockOutcome::Created => {
+            println!("absence lock: {mode} ({shown} created; restart soos-daemon to apply)")
         }
     }
     Ok(())

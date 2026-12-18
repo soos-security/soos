@@ -96,6 +96,36 @@ pub enum Commands {
 
     /// Physical security keys: enrol, list, revoke and purge keys (root only; GitHub #817).
     Key(KeyArgs),
+
+    /// Presence absence lock (maximum security mode): writes `[presence] absence_lock` in the
+    /// managed block of daemon.toml; restart soos-daemon to apply (GitHub #811).
+    AbsenceLock(AbsenceLockArgs),
+}
+
+/// Arguments for the `absence-lock` command (GitHub #811).
+#[derive(Parser, Debug, Clone)]
+pub struct AbsenceLockArgs {
+    /// Mode to write.
+    #[command(subcommand)]
+    pub action: AbsenceLockAction,
+
+    /// Daemon configuration file to edit.
+    #[arg(long, global = true, default_value = crate::absence_lock_config::DEFAULT_DAEMON_CONFIG)]
+    pub config: PathBuf,
+}
+
+/// `absence-lock` actions.
+#[derive(Subcommand, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbsenceLockAction {
+    /// Lock the session when the owner's face has been out of the camera frame for the delay
+    /// (the camera and its LED stay on while the session is unlocked; false locks in poor light).
+    On {
+        /// Delay in seconds (soos-daemon's default when omitted; its range is checked).
+        #[arg(long = "delay-s")]
+        delay_s: Option<u64>,
+    },
+    /// Turn the mode off (removes the managed block).
+    Off,
 }
 
 /// Arguments for the `key` command (GitHub #817).

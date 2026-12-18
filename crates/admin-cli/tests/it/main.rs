@@ -21,6 +21,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod absence_lock_config_tests;
 mod absolute_program_tests;
 mod add_user_tests;
 mod camera_command_tests;

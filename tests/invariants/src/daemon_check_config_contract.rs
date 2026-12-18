@@ -358,7 +358,18 @@ fn test_dcc9_static_rules_and_traceability() {
     // One call (the `[FAIL]` message also names the option, so the call itself is counted).
     let calls = |text: &str| text.matches("--check-config --config").count();
     assert_eq!(calls(&phase), 1, "one check");
-    assert_eq!(calls(&script), 1, "the check runs only in phase_preview");
+    // GitHub #811 (ADR 2026-12-12 "Presence Absence Lock (Maximum Security Mode)", amendment of
+    // 2026-12-18): the absence lock step checks the file it changed the same way.
+    assert_eq!(
+        calls(&function_of(&script, "phase_absence_lock")),
+        1,
+        "one check in phase_absence_lock"
+    );
+    assert_eq!(
+        calls(&script),
+        2,
+        "the check runs only in phase_preview and phase_absence_lock"
+    );
     // AS-U2 unchanged: an existing file is reported, never written.
     assert!(phase.contains("exists and setup never edits it"));
 
