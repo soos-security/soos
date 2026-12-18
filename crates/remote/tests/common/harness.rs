@@ -743,6 +743,9 @@ pub struct Options {
     /// Source of the host's own addresses applied with `ServerState::with_self_addresses`
     /// (`None`: the production `getifaddrs` source; GitHub #601).
     pub self_addresses: Option<soos_remote::self_origin::SelfAddressSource>,
+    /// Device-bound credential policy applied with `ServerState::with_device_bound` (`None`:
+    /// not applied, the policy stays off; GitHub #354).
+    pub device_bound: Option<soos_remote::credentials::device_bound::DeviceBoundPolicy>,
 }
 
 impl Options {
@@ -856,6 +859,9 @@ impl Harness {
         state = state.with_locate_funnel(options.locate_funnel);
         if let Some(source) = options.self_addresses.clone() {
             state = state.with_self_addresses(source);
+        }
+        if let Some(policy) = options.device_bound {
+            state = state.with_device_bound(policy);
         }
         let listener = UnixListener::bind(&path).unwrap();
         let (tx, rx) = oneshot::channel::<()>();

@@ -269,7 +269,9 @@ request.
 passkey ADR): an unlock needs the owner's passkey and its user verification (Face ID, fingerprint or screen lock)
 on every request; the Tailscale identity alone (tailnet) or a web session alone (Funnel) is no
 longer enough. Whoever can pass the user verification on a device holding the passkey (or the device passcode
-fallback the platform offers) can unlock the PC, and the PC stays unlocked until it locks again
+fallback the platform offers) can unlock the PC (with `device_bound_actions = ["unlock"]`, only
+a device-bound credential counts, so a synced passkey stolen through its cloud account cannot;
+section 2r), and the PC stays unlocked until it locks again
 by itself (no automatic re-lock). Residual risks also accepted: a distributed attacker can keep
 the anonymous Funnel capacity busy and delay a Funnel **login** (the tailnet path and a
 signed-in owner keep their own capacity and limiters: the unlock failure limiter and the
@@ -1454,6 +1456,10 @@ and battery level work the same way. Owner steps and caveats:
      phone says the passkey **already exists**, the old soos passkey is still present in an
      enabled provider (for example Proton Pass): delete it there (step 1), or turn that provider
      off, then enroll again.
+   - **Proton Pass** is supported as a passkey provider only (Android 14 or later); there is no
+     "Sign in with Proton" (Proton offers no third-party sign-in provider, and the service opens
+     no network socket). Its passkeys are synced (`BE = 1`), so with `device_bound_actions` set
+     they sign in but cannot unlock or start the camera view (section 2r).
 6. **Battery optimisation.** Pushes use `Urgency: high` and reach a phone in Doze, but vendor
    battery savers can still delay or drop them: set Chrome (and Firefox if used) to
    **Unrestricted** battery usage (Samsung: "Never sleeping apps").
@@ -2296,6 +2302,48 @@ code 8 and one of these lines:
 Setup never replaces another service on HTTPS port 443 of the node; `tailscale serve status`
 shows what holds it. `--no-tailscale` keeps every Tailscale step printed for you to run.
 
+## 2r. Device-bound authentication (`device_bound_actions`, off by default)
+
+Opt-in (GitHub #354, ADR 2026-12-18 "Device-Bound Phone Authentication for `soos-remote`"). A
+passkey kept by a password manager (Google Password Manager, iCloud Keychain, Samsung Pass,
+Proton Pass) is **synced**: its private key is copied to the manager's cloud account, and the
+authenticator reports it with the WebAuthn flag `BE = 1` (backup eligible). A **device-bound**
+credential (`BE = 0`) never leaves one authenticator: a FIDO2 security key (USB-C or NFC, the
+key of GitHub #817 included) or a platform passkey that the phone reports as not backup
+eligible. `remote.toml` can require a device-bound credential for the two most sensitive
+actions:
+
+```toml
+device_bound_actions = ["unlock", "camera"]
+```
+
+- `"unlock"`: `POST /api/unlock` (section 2a); `"camera"`: starting the live camera view
+  (`POST /api/camera/start`, section 2f). List one or both; absent or `[]` is the former
+  behaviour. An unknown, repeated or differently cased entry, or a value that is not a list of
+  strings, refuses the start (exit 78).
+- With an action listed, a valid user-verified assertion from a synced passkey answers
+  `403 {"result":"device_bound_required"}` on the tailnet and over Funnel. The challenge is
+  consumed, the refusal counts as a failure on the unlock limiter (5 within 5 minutes lock the
+  caller out), logind is never called and no camera view starts. The page shows the refusal.
+- Sign-in, status, lock, alerts, push, the ring, locate, lost mode and the intruder alarm still
+  accept synced passkeys: daily use keeps working with the phone's own passkey.
+- Whether a credential is device-bound is read from the assertion itself at every use, and must
+  match the value stored at registration (an assertion whose flag differs is refused anyway).
+- **Enroll two device-bound credentials before turning the policy on** (for example two
+  security keys, or a key and a phone that creates device-bound passkeys): they cannot be
+  recovered, and with no device-bound credential registered unlock and the camera stay refused,
+  never open. Local password unlock at the PC is never affected.
+- `soos-remote passkeys list` prints each credential's kind, `kind=passkey-synced` or
+  `kind=passkey-device-bound`, with no id or key; the web app's passkey list shows the same
+  class (`synced`, `sync_capable` or `device_bound`).
+- To enroll a security key: run `soos-remote enroll-code`, open the web app on the tailnet, and
+  choose the security key (USB-C or NFC) in the browser's passkey prompt instead of the phone.
+
+The flag is **self-asserted** by the authenticator (attestation `none`), see section 8. The
+Android app is a Trusted Web Activity shell (section 2o) with no key of its own: a device key in
+the app (Part 2 of #354) is not implemented and needs a new owner decision. A tailnet-only
+unlock switch (`allow_funnel_unlock`) was not adopted.
+
 ## 3. Requirements on the desktop
 
 - **`LockedHint` must be set by the desktop.** GNOME, Plasma and niri set it natively;
@@ -2556,6 +2604,7 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `intruder_alarm_threshold` | no | `3` | integer 1..=10 (failures that ring); out of range → refused (exit 78) even with the feature off; a float or a string → refused as a syntax error; `scripts/setup.sh` carries `1` to `10` as is (any other spelling is not carried over) |
 | `locate` | no | `"off"` | `"off"` or `"on_request"` (GitHub #679, section 2p): one position of the PC through GeoClue2 on each owner request, after a fresh passkey assertion; requires `rp_id` (exit 78 otherwise); any other string, or another type, is refused (exit 78, the value is never echoed); with `"off"` both locate routes answer `404` and no location-service connection is opened; `scripts/setup.sh` never writes it |
 | `locate_funnel` | no | `false` | TOML boolean (GitHub #679, section 2p); `false`: both locate routes answer Funnel callers `403 locate_tailnet_only` (the `camera_view_funnel` rule); `true` needs `locate = "on_request"` and `allow_funnel = true` (exit 78 otherwise); any other type → refused; `scripts/setup.sh` never writes it |
+| `device_bound_actions` | no | absent (policy off) | list of `"unlock"` and/or `"camera"`, each at most once (GitHub #354, section 2r): those actions accept only a device-bound credential (`BE = 0`) and answer a synced passkey `403 device_bound_required`; an unknown, repeated or differently cased entry, or another type → refused (exit 78, the value is never echoed) |
 | `offline_alerts` | no | `false` | TOML boolean; `true` records offline intervals and sends a back-online notification (section 2j "Offline history"); requires `push_notifications = true` (exit 78 otherwise) |
 | `battery_status` | no | `true` | TOML boolean; false disables every sysfs read (no battery line, `GET /api/battery` answers `disabled`, section 2g); any other type → refused |
 | `[android]` | no | absent (the built-in app) | optional table at the end of the file: `package` (Android application id, at most 128 bytes) and `sha256_cert_fingerprints` (1 or 2 upper-case `AA:BB:..` SHA-256 digests); overrides the built-in app of `/.well-known/assetlinks.json` for a self-built APK; needs neither `rp_id` nor `allow_funnel` (section 2o) |
@@ -2717,6 +2766,14 @@ reason classes.
 
 ## 8. Residual limitations
 
+- **Device-bound policy** (section 2r, GitHub #354). The `BE` flag that tells a device-bound
+  credential from a synced one is self-asserted by the authenticator: with attestation `none`
+  nothing proves it. The policy defends against the theft of a synced passkey through its cloud
+  account (that credential reports `BE = 1` and cannot unlock or start the camera view), not
+  against an authenticator that lies about the flag. Enrolling one needs the allowed tailnet
+  identity and the local one-time `enroll-code`, the trust anchor of every passkey, and a process
+  of the owner's uid can still add a passkey of its own (section 2a). No attestation, AAGUID
+  allowlist or metadata service is checked.
 - **Intruder alarm** (section 2n, GitHub #743). A program running as your user can run the trusted
   locker binary and produce counted lock-screen failures (T2: a nuisance alarm at 100 % for 30 s,
   repeatable after each end, never an unlock), or delete or rewrite the state file and disarm the alarm
@@ -2976,6 +3033,10 @@ reason classes.
   `SetLockedHint`, the `Unlock` signal or a session-ending method (invariant RMC-S3).
 - Funnel on ports 8443 or 10000, other attestation formats than `none`, other algorithms than
   ES256, several users.
+- A hosted identity provider or any OAuth/OIDC/SAML login ("Sign in with Proton", SimpleLogin,
+  Google, Apple), mTLS or client certificates, native-app Credential Manager passkeys, a device
+  key in the Android app and Android Key Attestation (GitHub #354 Parts 2 and 3; ADR 2026-12-18
+  "Device-Bound Phone Authentication for `soos-remote`").
 - Any other public exposure path (Cloudflare Tunnel, Cloudflare Access, a custom domain, a
   reverse proxy): explored separately; it needs its own ADR before it may reach this socket.
 - **Lock-state notifications** and tailnet unlock notifications (an unlock over Funnel is

@@ -64,6 +64,7 @@ use soos_remote::config::{
     resolve_alerts_ack_path, resolve_credentials_path, resolve_network_store_path,
     resolve_push_store_path, AndroidAppConfig, RemoteConfig, RemoteGates,
 };
+use soos_remote::credentials::device_bound::{CredentialKind, DeviceBoundPolicy};
 use soos_remote::credentials::{credential_fingerprint, CredentialStore, StoreError};
 use soos_remote::enroll::{issue_code, remove_code_file};
 use soos_remote::journal::{JournalctlSource, OwnerLogin};
@@ -156,7 +157,7 @@ enum PushAction {
 /// `soos-remote passkeys …`.
 #[derive(Debug, Subcommand)]
 enum PasskeysAction {
-    /// Index, registration time, backup state and a short fingerprint of every passkey.
+    /// Index, kind, registration time, backup state and a short fingerprint of every passkey.
     List,
     /// Remove passkey number N (as shown by `list`, 1-based).
     Remove {
@@ -226,13 +227,14 @@ fn main() -> ExitCode {
     // The optional `[android]` override (ADR 2026-12-11), never logged: `load_config` has already
     // validated it; this second bounded read returns it, and a file that changed in between
     // refuses the start.
-    let (android, gates, locate, locate_funnel) =
+    let (android, gates, locate, locate_funnel, device_bound) =
         match load_config_with_android(&config_path, runtime_dir.as_deref()) {
             Ok(loaded) if loaded.remote == config => (
                 loaded.android,
                 loaded.gates,
                 loaded.locate,
                 loaded.locate_funnel,
+                loaded.device_bound,
             ),
             Ok(_) => {
                 error!("configuration changed during start-up");
@@ -281,6 +283,7 @@ fn main() -> ExitCode {
                     gates,
                     locate,
                     locate_funnel,
+                    device_bound,
                 },
                 credentials_path,
                 uid,
@@ -450,8 +453,8 @@ fn passkeys(
 }
 
 /// Names the configuration and the store it read (GitHub #533), then prints one line per
-/// stored passkey: index, registration time, backup state and the first 8 hex digits of
-/// SHA-256(credential id) (never the id itself). A missing store is reported as such, never
+/// stored passkey: index, kind (GitHub #354), registration time, backup state and the first 8
+/// hex digits of SHA-256(credential id) (never the id itself). A missing store is reported as such, never
 /// as "No passkey registered.".
 fn list_passkeys(
     store: &mut CredentialStore,
@@ -486,8 +489,9 @@ fn list_passkeys(
             (true, false) => "sync-capable, not backed up",
             (false, _) => "device-bound",
         };
+        let kind = CredentialKind::of(record.backup_eligible).as_str();
         lines.push(format!(
-            "{number}  created_unix_s={}  {backup}  fingerprint={fingerprint}",
+            "{number}  kind={kind}  created_unix_s={}  {backup}  fingerprint={fingerprint}",
             record.created_unix_s
         ));
     }
@@ -659,12 +663,13 @@ fn push_wiring(
 }
 
 /// The settings of `remote.toml` kept outside [`RemoteConfig`]: the `[android]` override, the
-/// gates, `locate` and `locate_funnel` (GitHub #679).
+/// gates, `locate` and `locate_funnel` (GitHub #679), `device_bound_actions` (GitHub #354).
 struct ServiceOptions {
     android: Option<AndroidAppConfig>,
     gates: RemoteGates,
     locate: LocateMode,
     locate_funnel: bool,
+    device_bound: DeviceBoundPolicy,
 }
 
 /// The service: current-thread runtime, then [`run`].
@@ -717,6 +722,7 @@ async fn run(
         gates,
         locate,
         locate_funnel,
+        device_bound,
     } = options;
     let Some(parent) = config.socket_path.parent() else {
         error!("socket path has no parent directory");
@@ -782,6 +788,8 @@ async fn run(
     let mut state = ServerState::new(config, uid, ZbusSessionSource::new())
         .with_credentials_path(credentials_path)
         .with_gates(gates)
+        // GitHub #354: the opt-in device-bound policy of unlock and camera start (off by default).
+        .with_device_bound(device_bound)
         .with_kill_switch_path(PathBuf::from(KILL_SWITCH_PATH))
         // GitHub #570: arming lost mode from the phone, always wired; the route needs a fresh
         // passkey assertion and can only arm, never clear.

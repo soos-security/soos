@@ -25,8 +25,9 @@ use p256::ecdsa::signature::Verifier;
 
 use passkey::*;
 use soos_web_crypto::webauthn::{
-    b64url_decode, b64url_encode, flags, parse_client_data, verify_assertion, verify_registration,
-    AssertionOutcome, CeremonyType, RelyingParty, StoredCredential, WebAuthnError,
+    assertion_backup_eligible, b64url_decode, b64url_encode, flags, parse_client_data,
+    verify_assertion, verify_registration, AssertionOutcome, CeremonyType, RelyingParty,
+    StoredCredential, WebAuthnError,
 };
 use soos_web_crypto::{
     ASSERTION_AUTH_DATA_LEN, CHALLENGE_BYTES, MAX_ATTESTATION_OBJECT_BYTES,
@@ -1013,4 +1014,34 @@ fn test_rmc_passkey_fixtures_are_self_consistent() {
         assert_eq!(passkey::b64url_decode(&b64url(&bytes)), bytes);
     }
     assert_eq!(b64url(b"\xfb\xff"), "-_8");
+}
+
+/// GitHub #354 Part 1 (matrix DBA1): the BE flag of an assertion's `authenticatorData` is read
+/// at use time for the device-bound policy. Exactly `ASSERTION_AUTH_DATA_LEN` bytes, else
+/// `None` (fail closed: never "device-bound"); BS alone does not make a credential synced.
+#[test]
+fn test_dba_assertion_backup_eligible_reads_the_be_flag() {
+    let synced = assertion_auth_data(HOST, UP | UV | BE | BS, 0);
+    let capable = assertion_auth_data(HOST, UP | UV | BE, 0);
+    let device = assertion_auth_data(HOST, UP | UV, 7);
+    assert_eq!(assertion_backup_eligible(&synced), Some(true));
+    assert_eq!(assertion_backup_eligible(&capable), Some(true));
+    assert_eq!(assertion_backup_eligible(&device), Some(false));
+    assert_eq!(flags::BE, BE);
+    // Wrong lengths are never read as device-bound.
+    assert_eq!(assertion_backup_eligible(&[]), None);
+    assert_eq!(assertion_backup_eligible(&device[..32]), None);
+    assert_eq!(
+        assertion_backup_eligible(&device[..ASSERTION_AUTH_DATA_LEN - 1]),
+        None
+    );
+    let mut long = device.clone();
+    long.push(0);
+    assert_eq!(assertion_backup_eligible(&long), None);
+    // Arbitrary bytes never panic.
+    for len in 0..80usize {
+        let bytes: Vec<u8> = (0..len).map(|i| (i as u8).wrapping_mul(31)).collect();
+        let read = assertion_backup_eligible(&bytes);
+        assert_eq!(read.is_some(), len == ASSERTION_AUTH_DATA_LEN);
+    }
 }

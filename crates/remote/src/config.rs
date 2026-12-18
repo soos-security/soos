@@ -16,6 +16,7 @@ use nix::errno::Errno;
 use nix::fcntl::OFlag;
 use serde::Deserialize;
 
+use crate::credentials::device_bound::DeviceBoundPolicy;
 use crate::identity::is_valid_host_name;
 use crate::{
     ALERTS_ACK_FILE_NAME, CREDENTIALS_FILE_NAME, MAX_ALLOWED_HOSTS, MAX_ALLOWED_LOGINS,
@@ -361,6 +362,14 @@ pub enum ConfigError {
     /// `locate = "on_request"` without `rp_id` (GitHub #679).
     #[error("locate requires rp_id")]
     LocateRequiresRpId,
+    /// A `device_bound_actions` entry that is unknown or repeated (GitHub #354; never echoed).
+    #[error(
+        "invalid device_bound_actions entry at index {index} (expected \"unlock\" or \"camera\", once each)"
+    )]
+    InvalidDeviceBoundAction {
+        /// Index in the file order.
+        index: usize,
+    },
     /// `locate_funnel = true` while `locate` is not `on_request` (GitHub #679).
     #[error("locate_funnel requires locate = on_request")]
     LocateFunnelRequiresLocate,
@@ -539,6 +548,8 @@ pub struct LoadedConfig {
     /// `locate_funnel` (GitHub #679): default `false`, the locate routes answer Funnel callers
     /// `403 locate_tailnet_only`.
     pub locate_funnel: bool,
+    /// `device_bound_actions` (GitHub #354): absent = policy off.
+    pub device_bound: DeviceBoundPolicy,
 }
 
 /// An Android application id: 1..=`MAX_ANDROID_PACKAGE_LEN` bytes, at least two `.`-separated
@@ -668,6 +679,8 @@ struct FileConfig {
     /// Locate over Funnel too (GitHub #679); default `false` (tailnet only), needs `locate =
     /// "on_request"` and `allow_funnel = true`, like `camera_view_funnel`.
     locate_funnel: Option<bool>,
+    /// Actions that accept only a device-bound credential (GitHub #354): `unlock`, `camera`.
+    device_bound_actions: Option<Vec<String>>,
     android: Option<FileAndroid>,
 }
 
@@ -1125,6 +1138,9 @@ pub fn parse_config_with_android(
     if locate_funnel && !allow_funnel {
         return Err(ConfigError::LocateFunnelRequiresAllowFunnel);
     }
+    let device_bound =
+        DeviceBoundPolicy::parse(file.device_bound_actions.as_deref().unwrap_or(&[]))
+            .map_err(|index| ConfigError::InvalidDeviceBoundAction { index })?;
     let android = match file.android {
         Some(table) => Some(android_config(table)?),
         None => None,
@@ -1164,6 +1180,7 @@ pub fn parse_config_with_android(
         gates,
         locate,
         locate_funnel,
+        device_bound,
     })
 }
 

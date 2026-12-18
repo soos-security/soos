@@ -1,174 +1,153 @@
 # Candid Review Report
 
 - **Date**: 2026-12-18
-- **Target Branch**: `feat/setup-absence-lock`
-- **Base (merge-base)**: `383e66e5`
-- **Reviewed-Diff-Fingerprint**: `2dd17cb0117249cdcac9fcccce9c9a5ac91a41884e63ee0e686057274a58b81a`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/436_setup_absence_lock.md`, `Docs/DAEMON.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/SETUP_TUI_CRATE.md`, `crates/admin-cli/src/absence_lock_config.rs`, `crates/admin-cli/src/args.rs`, `crates/admin-cli/src/config_write.rs`, `crates/admin-cli/src/error.rs`, `crates/admin-cli/src/ir_emitter.rs`, `crates/admin-cli/src/lib.rs`, `crates/admin-cli/src/main.rs`, `crates/admin-cli/src/presence_mode.rs`, `crates/admin-cli/tests/it/absence_lock_config_tests.rs`, `crates/admin-cli/tests/it/main.rs`, `crates/setup-tui/src/answers.rs`, `crates/setup-tui/src/command.rs`, `crates/setup-tui/src/decisions.rs`, `crates/setup-tui/src/progress.rs`, `crates/setup-tui/src/wizard.rs`, `crates/setup-tui/tests/it/absence_lock_tests.rs`, `crates/setup-tui/tests/it/decisions_tests.rs`, `crates/setup-tui/tests/it/main.rs`, `crates/setup-tui/tests/it/wizard_tests.rs`, `scripts/setup.sh`, `tests/invariants/src/absence_lock_contract.rs`, `tests/invariants/src/daemon_check_config_contract.rs`, `tests/invariants/src/setup_contract.rs`
+- **Target Branch**: `feat/remote-device-bound-auth`
+- **Base (merge-base)**: `fddb111f`
+- **Reviewed-Diff-Fingerprint**: `d73ac307c02013bad12d8cc8d428c8d8a5fa78bbe80707a841894e0ff4a8584f`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/437_remote_device_bound_auth.md`, `Docs/COMPANION_CREDENTIALS_CRATE.md`, `Docs/REMOTE_COMPANION.md`, `crates/companion-credentials/src/credentials.rs`, `crates/companion-credentials/src/credentials/device_bound.rs`, `crates/remote/assets/app.js`, `crates/remote/src/auth.rs`, `crates/remote/src/config.rs`, `crates/remote/src/main.rs`, `crates/remote/src/server.rs`, `crates/remote/tests/common/camera.rs`, `crates/remote/tests/common/harness.rs`, `crates/remote/tests/it/device_bound_tests.rs`, `crates/remote/tests/it/main.rs`, `crates/remote/tests/it/phone_command_tests.rs`, `crates/web-crypto/src/webauthn.rs`, `crates/web-crypto/tests/webauthn_tests.rs`, `tests/invariants/src/lib.rs`, `tests/invariants/src/remote_device_bound_contract.rs`
 
 ## 1. Executive Summary
 
-The change offers the existing presence absence lock in the setup Advanced mode only (GitHub #811,
-remaining setup part). A new root command `soos-admin absence-lock on [--delay-s N] | off
-[--config PATH]` edits a marked block of `daemon.toml`; the atomic, symlink-refusing file
-replacement of `camera ir-emitter configure` is moved verbatim into a shared
-`config_write.rs`. `scripts/setup.sh` gains `phase_absence_lock` (0600 backup, write through
-soos-admin, `soos-daemon --check-config`, restart, byte-exact restore on failure, journal entry
-for rollback and signals) and the options `--absence-lock` / `--absence-lock-delay`; the wizard
-gains an Advanced-only question, recommended off, asked only when presence is not off.
+GitHub #354 Part 1 adds an opt-in `device_bound_actions = ["unlock", "camera"]` key to
+`remote.toml`. When an action is listed, a verified UV assertion from a backup-eligible (synced)
+passkey is answered `403 device_bound_required` on `POST /api/unlock` or `POST /api/camera/start`,
+after the full assertion check. The challenge is consumed, one limiter failure is recorded, and
+neither logind nor the camera slot is reached. The pure policy lives in
+`soos-companion-credentials::credentials::device_bound`. A new `assertion_backup_eligible` in
+`soos-web-crypto` reads the BE flag at use time, and `passkeys list` gains a `kind=` column.
 
-No CRITICAL or MAJOR defect was found. Four MINOR robustness / documentation findings are
-recorded below. Local evidence (shared target, build lock): `cargo test -p soos-admin-cli
---all-features --test it absence` 7/7, `cargo test -p soos-setup-tui --all-features` 66/66,
-`soos-invariants --lib` filters `absence_lock` 7, `daemon_check_config` 5, `setup_contract` 72,
-`setup_tui` 5, `onboarding_packaging` 10, all green; `cargo clippy -p soos-admin-cli -p
-soos-setup-tui --all-targets --all-features -- -D warnings` clean; `cargo fmt --all -- --check`
-clean.
+No CRITICAL or MAJOR defect was found. One MINOR finding and two informational notes are
+recorded.
+
+Local evidence (build lock, shared target):
+- `soos-web-crypto` all tests green, including `test_rdb_assertion_backup_eligible_reads_the_be_flag`.
+- `soos-companion-credentials` green.
+- `soos-remote --test it device_bound`: 9 of 9 passed.
+- `soos-remote --test it phone_command`: 20 of 20 passed, including DBA8.
+- `soos-invariants --lib -- device_bound spl22 remote_`: 273 passed.
+- clippy `-D warnings` on the three crates: clean. `cargo fmt --check`: clean.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-Test files touched: `crates/admin-cli/tests/it/{absence_lock_config_tests.rs (new), main.rs}`,
-`crates/setup-tui/tests/it/{absence_lock_tests.rs (new), decisions_tests.rs, main.rs,
-wizard_tests.rs}`, `tests/invariants/src/{absence_lock_contract.rs, daemon_check_config_contract.rs,
-setup_contract.rs}`. No `#[ignore]`, `should_panic`, tolerance or inline `mod tests` change.
+Test files touched: `crates/remote/tests/common/{camera.rs, harness.rs}` (one new optional
+`device_bound` option, applied only when `Some`; the default `None` keeps every existing test on
+the policy off), `crates/remote/tests/it/{device_bound_tests.rs (new), main.rs,
+phone_command_tests.rs (one new test)}`, `crates/web-crypto/tests/webauthn_tests.rs` (one new
+test), `tests/invariants/src/{lib.rs, remote_device_bound_contract.rs (new)}`.
 
-Removed / changed assertions:
-- `wizard_tests.rs` `keep_all`: `asked <= 14` → `<= 15`; STW14 `question_position() == (1, 14)` →
-  `(1, 15)`, `keep_all == 14` → `15`, `asked.len() == 11` → `12`. Required: the issue adds
-  exactly one Advanced question (`Decision::AbsenceLock`), which applies when presence is not off,
-  so both the total and the dependent-question count grow by one. Same strictness.
-- `decisions_tests.rs` STW3: one row `(AbsenceLock, Recommended::Off)` and one key added to the
-  exhaustive lists. Additive; required by the new decision.
-- `daemon_check_config_contract.rs` DCC9: `calls(&script) == 1` → `2`, plus a new assertion of
-  exactly one call inside `phase_absence_lock`. Required: the issue's design validates the edited
-  file with the daemon's own loader before any restart; the assertion stays exact (no `>=`) and
-  is strengthened by pinning where the second call lives. The `phase_preview` count (1) and AS-U2
-  ("exists and setup never edits it") are unchanged; `phase_preview` still never edits an
-  existing file.
-- `setup_contract.rs` stub: the fake cargo build now copies a fake `soos-daemon` instead of
-  writing `daemon\n`, and the fake `soos-admin` emulates `absence-lock`. Harness setup only; no
-  assertion removed (the only `-` line of the file is that stub line).
-
-Every migration is justified by the issue; none weakens a contract.
+Removed or changed lines matching assertions: only the two `use` lines of `auth.rs` and
+`webauthn_tests.rs`, re-wrapped to import `assertion_backup_eligible`. No assertion was removed
+or weakened. There is no `#[ignore]`, `should_panic` or tolerance.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Tried: `on` without a delay → writes only `absence_lock = "on"`; the default comes from
-  `parse_absence_lock("")`, not a copy. PASS.
-- Tried: delay range duplicated? `render_absence_lock` imports `ABSENCE_LOCK_MIN/MAX_DELAY_S` from
-  `presence_mode` (made `pub(crate)`, pinned by `absence_lock_contract`); setup.sh only checks
-  1–3 digits, setup-tui only 1..=999 (setup.sh's syntax). PASS.
-- Tried: hand-edited keys outside the block: same values → `Unchanged` only when no managed block
-  exists; other values → refused without writing. `off` on a hand-written `"on"` is refused, so
-  setup never silently disables or enables anything. PASS.
-- Tried: `[presence]` as inline table, dotted keys, `[presence.sub]` only, `[ presence ]`, a
-  `[presence]` line inside a multi-line string: either no single plain header (refused) or the
-  final read-back check (`without_absence_keys` equality plus `parse_absence_lock` result) rejects
-  any result that is not exactly the request. PASS.
-- Tried: block appended with its own `[presence]` header, then the admin adds keys below `# END`
-  → `off` would move them into the previous table; the keeps-the-rest check refuses. PASS (fail
-  closed).
-- Tried: `on` with `[presence] enabled = false` → refused, matching the daemon's startup rule.
-  PASS.
-- `off` byte identity: restores the earlier bytes except that a file without a final newline
-  keeps the newline `on` added (documented and tested); setup.sh itself restores byte-exact from
-  its backup on failure. See MINOR 4.
-- `ir_emitter.rs` refactor compared hunk by hunk with `config_write.rs`: identical logic (O_NOFOLLOW
-  read, size bound, UTF-8, temp 0600 `create_new`, mode `& 0o644`, fchown as root, fsync, identity
-  re-check, rename, directory fsync); only the error constructor is parameterised. PASS.
-- Wizard: Advanced only, recommended Off, right after Presence, skipped when presence is off;
-  `absence_lock = true` with `presence = false` and a delay without `on` are conflicts; skipping the
-  Presence step drops both answers; `absence lock` progress marker maps to Presence. In Advanced,
-  keeping the recommendation emits `--absence-lock off`, which is a no-op ("already done") unless
-  the keys were hand-written with `"on"`, where it is refused (fail closed, the user explicitly
-  answered off). PASS.
-- Setup ordering: the step runs after the camera view, so a `daemon.toml` the camera view creates
-  is backed up as an existing file; in rollback the journal unwinds absence lock first, then
-  `daemon_toml_created`. PASS.
+- **Tried: a synced credential reaching logind with `unlock` listed.**
+  - `unlock_flow` (the only caller of `unlock_session`, `server.rs:3109`) is called only from
+    `unlock_route` after the `Ok(_) if device_bound_refused` arm has returned.
+  - The decision is computed under the same `auth` mutex guard and from the same `checked` value
+    as the assertion verification. The policy is immutable after start-up (`with_device_bound`
+    at construction), so there is no TOCTOU between the check, the limiter and the decision.
+  - Result: PASS.
+- **Tried: Funnel versus tailnet.** The gate does not depend on `ctx.class`. DBA3 and DBA5
+  exercise both paths, a Funnel web session included. PASS.
+- **Tried: error paths turning into success.**
+  - `Err(Rejected)` and `Err(Store)` keep their earlier answers.
+  - A refusal never calls `persist_counter`, `unlock_flow`, `camera.reserve`, or the token
+    generation.
+  - `camera.reserve` has a single call site (`server.rs:3567`), after the refusal arm. PASS.
+- **Tried: BE parsing.**
+  - `assertion_backup_eligible` returns `None` unless the data is exactly 37 bytes. That matches
+    `verify_assertion`, which already refuses any other length and refuses the `AT` and `ED`
+    flags (`webauthn.rs:423-432`). An assertion carrying extensions or attested data therefore
+    never reaches the policy.
+  - `None` is never device-bound (`is_device_bound` requires `Some(false)`).
+  - `verify_assertion` also refuses a BE value that differs from the stored record, so the
+    two-source read is redundant but strictly fail-closed.
+  - Result: PASS.
+- **Tried: no device-bound credential registered.** Every assertion is refused (DBA5); the
+  policy never opens a route. PASS.
+- **Tried: policy off.**
+  - `DeviceBoundPolicy::default()` is all-false, and `refused_by` is `false`, so
+    `device_bound_refused || Rejected` reduces to the earlier condition.
+  - Absent key, empty list and `["camera"]` for unlock all behave as before (DBA5 loop). PASS.
+- **Tried: configuration strictness.**
+  - `FileConfig` keeps `deny_unknown_fields`, so a typo of the key refuses start-up.
+  - Entries must be exactly `unlock` or `camera`, once each; the error carries only the index.
+  - The two-read start-up check (`loaded.remote == config`) still guards against a change in
+    between.
+  - Result: PASS.
 
 ### PAM Concurrency & Deadlines
-Not affected: no change under `crates/pam` or the daemon; every new setup call (`soos-admin`,
-`--check-config`, `systemctl restart`) is wrapped in `run_bounded`. PASS.
+Not affected: no change in `crates/pam` or the daemon. PASS.
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/`panic!`/indexing in the new production code of `absence_lock_config.rs`,
-  `config_write.rs`, `command.rs`, `decisions.rs`, `wizard.rs`; `insert_after_presence_header`
-  uses a slice pattern, `strip_managed_block` uses `get`. PASS.
-- Every refusal returns `AdminCliError::AbsenceLock` before any write; a failure after the temp
-  file is created removes it. PASS.
-- setup.sh: soos-admin refusal → restore + `return 1` → `fail_and_rollback`; check-config failure
-  → restore, journal entry dropped, no restart; restart / readiness failure → restore, second
-  restart, `return 1`. The backup is removed only by the EXIT trap, after every rollback path
-  (fail_and_rollback and on_signal both roll back before `exit`). PASS.
+- No `unwrap`, `expect` or indexing in the new production code: `authenticator_data.get(32)`,
+  slice-free matching, and `const fn` helpers. PASS.
+- Every unknown, unreadable or mismatched state maps to a refusal. PASS.
 
 ### Test Integrity & Anti-Weakening
-- Section 2 reviewed; all migrations are additive or exact recounts required by the issue.
-- New tests would fail against plausible wrong implementations: a copied default delay (ABL10
-  appends without `absence_lock_delay_s`), a non-idempotent writer (second `on` must be `None`),
-  `off` not restoring bytes, a followed symlink, a leftover temp file, a hand-written key
-  overwritten, a setup that leaves a backup or does not restore after a failed check (ABL12
-  covers check-config failure, creation then removal, and soos-admin refusal under
-  `--only-phase presence`). The restart-failure branch of `phase_absence_lock` is not exercised
-  by a test (SUGGESTION 5).
+- The new tests would fail against plausible wrong implementations:
+  - refusing before the assertion check, so the challenge is not consumed and no failure counted (DBA4 counts lockout);
+  - a gate on one path only (DBA3, tailnet plus Funnel session);
+  - a policy that opens when no device-bound credential exists (DBA5);
+  - a policy that changes behaviour when off (DBA5 loop);
+  - camera reservation on refusal (DBA7);
+  - a length-tolerant BE reader (DBA1 checks every length from 0 to 79).
+- The harness option defaults to not applied, so existing suites are untouched.
 
 ### Memory, Bounds & Secrets
-- Read bounded by `MAX_DAEMON_CONFIG_BYTES` (metadata check and `take(max + 1)`); errors name
-  keys and sanitized paths, never a raw value; setup prints only the first line of soos-admin's
-  error. Backup created with `umask 077` + `mktemp` in the root-owned config directory. PASS.
-- Restore in setup.sh uses `cat backup > daemon.toml` (non-atomic, follows a link). See MINOR 2.
+- The new log lines are two fixed `debug!` strings, with no credential id, hash, key or flag
+  value.
+- `passkeys list` prints only the kind label, and DBA8 asserts that no id or public key appears.
+- The configuration error does not echo the entry. PASS.
 
 ### Supply Chain & Automation
-No `Cargo.*`, `deny.toml`, `.github/` change. `scripts/setup.sh` quoting reviewed by hand
-(shellcheck unavailable): every expansion is quoted; `unset 'JOURNAL[${#JOURNAL[@]}-1]'` follows
-the existing `phase_preview` pattern; `[[ -n ... ]] && x` lists are never the last command of a
-function under `set -e`; `${out%%$'\n'*}` is correct. PASS.
+No `Cargo.*`, `deny.toml` or `.github/` change. PASS.
 
 ### English-Only Policy
-Code, comments, docs, walkthrough 436 and the ADR amendment are in English. PASS.
+Code, comments, the web app strings, docs, the ADR and walkthrough 437 are in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-### Re-review of the fix commit `b2735695` (delta `967e1391..b2735695`)
+### Re-review after the rebase and the fix commit `b682b431`
 
-The first review (fingerprint `11a58a5c…`, report commit `967e1391`) raised four MINOR findings and
-two suggestions. The fix commit was reviewed with the same procedure; this report is now bound to
-the full branch diff including it.
+- **Rebase check.** The branch is rebased onto `fddb111f`. `git range-diff` reports the feature
+  commit `d66ad0b0` → `13bb02ed` as identical (`=`), so the feature diff reviewed above is
+  unchanged.
+- **Renames RDB → DBA.** The renames in `b682b431` were checked mechanically: each touched test
+  file at `13bb02ed`, with `RDB`/`rdb` replaced by `DBA`/`dba`, equals its `b682b431` version.
+  - The only exceptions are the new DBA9 test, and one comment in `tests/invariants/src/lib.rs`
+    that correctly keeps the pre-existing `RDB3-RDB6, RDB9` rows of the other feature
+    ("remote direct biometric").
+  - No assertion was changed or removed.
+  - The matrix now holds DBA1–DBA9, DBA-S1–S3 and DBA-H1–H4, next to the untouched RDB1–RDB10
+    rows of the other feature.
+- **[RESOLVED, was MINOR]** `crates/remote/src/server.rs:2526` and `:3530`: the device-bound
+  refusal arm now calls `persist_counter(&verified)` before answering `403
+  device_bound_required`.
+  - A store error answers `store_error_response`, like the success path. It is still a refusal:
+    no `unlock_flow`, no reservation, no token.
+  - `test_dba9_refusal_still_stores_the_sign_counter` checks the stored counter after an unlock
+    refusal (0 → 5) and a camera refusal (5 → 9).
+  - It also checks that a later lower counter (7) is rejected as a regression
+    (`passkey_rejected`), with logind never called and no camera stream built.
+  - It would fail against the previous code. PASS.
+- **[SUGGESTION]** `crates/remote/src/server.rs:2530`: when `persist_counter` fails on the unlock
+  refusal, the route returns before `audit::unlock_locked_out`.
+  - The lockout itself is already recorded in the limiter; only that audit line is skipped, in
+    this rare store-error case.
+  - Moving the audit call before the persistence would keep it.
+- **[INFO]** The design notes from the first review still apply: the BE flag is self-asserted
+  under attestation `none` (recorded in the ADR), and refusals are counted on the shared unlock
+  limiter key (intended, DBA4).
 
-- **[RESOLVED, was MINOR]** `crates/admin-cli/src/main.rs` — the `face|presence enable|disable`
-  doc line is back above `run_feature_switch`; `run_absence_lock` has only its own doc.
-- **[RESOLVED, was MINOR]** `scripts/setup.sh` `absence_lock_restore` — the restore now copies the
-  backup with `cp -p` to a fresh `mktemp` sibling in `<sysconfdir>/soos` and renames it over
-  `daemon.toml` (`mv -f` replaces a link, never follows it); the `cmp` short-cut is skipped when
-  the path is a link; the temp file is removed when the copy or rename fails. The backup is now a
-  `cp -p` copy (the original's mode and owner, at most 0644 as the file itself, in the root-owned
-  directory), so no confidentiality is lost; it is still removed by the EXIT trap. `cp` is added
-  to `REQUIRED_TOOLS`. Tried: link planted at the path → replaced, not followed; partial restore
-  on interruption → the target is either the old or the restored inode. PASS.
-- **[RESOLVED, was MINOR]** `scripts/setup.sh` journal window — `absence_lock_written` is appended
-  before soos-admin runs and removed on refusal and on the unchanged path, so a signal at any
-  point after the backup restores the file (a no-op while unchanged). Tried: signal before the
-  backup is complete → no journal entry, file untouched, backup removed by the EXIT trap; signal
-  during soos-admin with a file the step would create (`ABSENCE_LOCK_EXISTED=false`) → `rm -f`
-  of a file that did not exist before the step. PASS. The `unset 'JOURNAL[${#JOURNAL[@]}-1]'`
-  calls remove the entry just appended (nothing is appended in between). PASS.
-- **[RESOLVED, was MINOR]** `crates/admin-cli/src/absence_lock_config.rs` — the module doc (and the
-  ADR amendment / walkthrough) now state the final-newline exception of `off`.
-- **[RESOLVED, was SUGGESTION]** `tests/invariants/src/setup_contract.rs` — `test_abl12_setup_failures_restore_daemon_toml`
-  gains a readiness-failure case (check passes, daemon not ready) asserting exit 1, the
-  `did not become ready` line, the byte-exact restore and no leftover backup. Purely additive.
-- **[MINOR, new]** `scripts/setup.sh` `phase_absence_lock` failure branches — the return status of
-  `absence_lock_restore` is ignored, so if the restore itself fails (for example `mktemp` or `mv`
-  failing on a full disk) the `[FAIL]` lines still say "nothing changed" / "restored". The run
-  still fails and rolls back, so this is a reporting inaccuracy only; consider naming the backup
-  path in that case.
-- **[SUGGESTION, open]** `crates/admin-cli/src/ir_emitter.rs:547` — the re-wrapped doc paragraph
-  ("loads it; the new text") still reads awkwardly; reflow.
-
-Evidence for the delta (build lock, shared target): `soos-admin-cli --test it absence` 7/7;
-`soos-invariants --lib` filters `setup_` 232, `absence_lock` 7, `daemon_check_config` 5,
-`onboarding_packaging` 10, all green; `cargo fmt --all -- --check` clean. No assertion was removed
-or changed by the delta.
+Evidence for the delta (build lock, shared target):
+- `soos-remote --test it device_bound`: 10 of 10 passed.
+- `soos-remote --test it phone_command`: 20 of 20 passed.
+- `soos-web-crypto` `dba`: 1 of 1 passed.
+- `soos-invariants --lib -- remote_ matrix device_bound`: 324 passed.
+- clippy `-D warnings` on `soos-remote`: clean. `cargo fmt --check`: clean.
 
 ## 5. Final Verdict
 

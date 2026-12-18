@@ -98,6 +98,7 @@ use crate::challenge::{
 };
 use crate::config::resolve_passkey_baseline_path;
 use crate::config::{AndroidAppConfig, RemoteConfig, RemoteGates};
+use crate::credentials::device_bound::{DeviceBoundAction, DeviceBoundPolicy};
 use crate::credentials::{
     allow_credentials, credential_fingerprint, credential_hash, CredentialStore, PasskeyFile,
     PasskeyRecord, StoreError, STORE_LOCK_RETRY_MS,
@@ -250,6 +251,8 @@ pub struct ServerState<S: SessionSource> {
     /// `locate_funnel` (GitHub #679); `false` (the default) answers Funnel callers of both
     /// locate routes `403 locate_tailnet_only`.
     locate_funnel: bool,
+    /// `device_bound_actions` (GitHub #354); `Default` (the policy off) unless applied.
+    device_bound: DeviceBoundPolicy,
     /// The intruder alarm state file (GitHub #743); `None` keeps the alarm disarmed.
     intruder_state_path: Option<PathBuf>,
     /// Test hook of the intruder engine tick (GitHub #743); never set in production.
@@ -293,6 +296,7 @@ impl<S: SessionSource> ServerState<S> {
             lost_mode: None,
             locate: None,
             locate_funnel: false,
+            device_bound: DeviceBoundPolicy::default(),
             intruder_state_path: None,
             intruder_probe: None,
             intruder_light_dir: None,
@@ -343,6 +347,14 @@ impl<S: SessionSource> ServerState<S> {
     #[must_use]
     pub fn with_locate_funnel(mut self, funnel: bool) -> Self {
         self.locate_funnel = funnel;
+        self
+    }
+
+    /// Applies `device_bound_actions` (GitHub #354): the listed actions accept only an assertion
+    /// from a device-bound credential (`BE = 0`); without this call the policy stays off.
+    #[must_use]
+    pub fn with_device_bound(mut self, policy: DeviceBoundPolicy) -> Self {
+        self.device_bound = policy;
         self
     }
 
@@ -2489,7 +2501,7 @@ async fn unlock_route<S: SessionSource>(
     let Some(rp) = shared.rp.as_ref() else {
         return Some(Response::json(403, "passkeys_not_configured"));
     };
-    let (checked, locked_out_now) = {
+    let (checked, locked_out_now, device_bound_refused) = {
         let mut auth = shared.auth.lock().await;
         let checked = auth.check_assertion(
             rp,
@@ -2499,15 +2511,30 @@ async fn unlock_route<S: SessionSource>(
             &assertion,
             Instant::now(),
         );
+        let policy = shared.state.device_bound;
+        let device_bound_refused =
+            matches!(&checked, Ok(v) if v.refused_by(policy, DeviceBoundAction::Unlock));
         let mut locked_out_now = false;
-        if matches!(checked, Err(AssertionFailure::Rejected)) {
+        if device_bound_refused || matches!(checked, Err(AssertionFailure::Rejected)) {
             auth.record_failure(key, Instant::now(), &shared.capacity.hints_in_flight());
             locked_out_now = auth.locked_out(key, Instant::now());
         }
-        (checked, locked_out_now)
+        (checked, locked_out_now, device_bound_refused)
     };
     drop(assertion);
     let verified = match checked {
+        Ok(verified) if device_bound_refused => {
+            debug!("unlock refused: device-bound credential required");
+            shared.audit_unlock_refused(ctx.class);
+            // The assertion was valid: its counter is stored like on success (clone detection).
+            if let Err(err) = shared.persist_counter(&verified).await {
+                return Some(store_error_response(err));
+            }
+            if locked_out_now {
+                audit::unlock_locked_out(ctx.class);
+            }
+            return Some(Response::json(403, "device_bound_required"));
+        }
         Ok(verified) => verified,
         Err(AssertionFailure::Rejected) => {
             debug!("unlock refused: passkey assertion rejected");
@@ -3480,7 +3507,7 @@ async fn camera_start<S: SessionSource>(
     let Some(rp) = shared.rp.as_ref() else {
         return Some(Response::json(403, "passkeys_not_configured"));
     };
-    let checked = {
+    let (checked, device_bound_refused) = {
         let mut auth = shared.auth.lock().await;
         let checked = auth.check_assertion(
             rp,
@@ -3490,13 +3517,25 @@ async fn camera_start<S: SessionSource>(
             &assertion,
             Instant::now(),
         );
-        if matches!(checked, Err(AssertionFailure::Rejected)) {
+        let policy = shared.state.device_bound;
+        let device_bound_refused =
+            matches!(&checked, Ok(v) if v.refused_by(policy, DeviceBoundAction::Camera));
+        if device_bound_refused || matches!(checked, Err(AssertionFailure::Rejected)) {
             auth.record_failure(key, Instant::now(), &shared.capacity.hints_in_flight());
         }
-        checked
+        (checked, device_bound_refused)
     };
     drop(assertion);
     let verified = match checked {
+        Ok(verified) if device_bound_refused => {
+            debug!("camera start refused: device-bound credential required");
+            shared.camera.audit_refused();
+            // The assertion was valid: its counter is stored like on success (clone detection).
+            if let Err(err) = shared.persist_counter(&verified).await {
+                return Some(store_error_response(err));
+            }
+            return Some(Response::json(403, "device_bound_required"));
+        }
         Ok(verified) => verified,
         Err(AssertionFailure::Rejected) => {
             shared.camera.audit_refused();

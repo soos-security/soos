@@ -20,6 +20,7 @@ tokio is used for its monotonic `Instant` only (the web-session lifetimes, so th
 | Module | Items | Moved from |
 |---|---|---|
 | `credentials` | the store `CredentialStore`, `PasskeyFile`, `PasskeyRecord`, `StoreError`, `parse_store`, `encode_store`, `STORE_LOCK_RETRY_MS`; the transports `AuthenticatorTransport`, `TransportSet`; `allow_credentials`, `credential_hash`, `credential_fingerprint`; the re-exported `FileStamp` and `StoreLock` of `soos-companion-state` | `crates/remote/src/credentials.rs` |
+| `credentials::device_bound` (GitHub #354) | `DeviceBoundAction`, `DeviceBoundPolicy` (`device_bound_actions` of `remote.toml`), `is_device_bound`, `CredentialKind` (`passkey-synced`, `passkey-device-bound`); pure, no I/O, no logging | new (ADR 2026-12-18 "Device-Bound Phone Authentication for `soos-remote`") |
 | `passkey_watch` | `PasskeySetChange`, `PasskeyChangeSink`, `diff_passkey_sets`, `PasskeyWatch` | `crates/remote/src/passkey_watch.rs` |
 | `enroll` | `EnrollCode`, `normalized_code_hash`, `CodeFile`, `encode_code_file`, `parse_code_file`, `write_code_file`, `read_code_file`, `remove_code_file`, `issue_code`, `IssueCodeError`, `EnrollError` | `crates/remote/src/enroll.rs` |
 | `websession` | `WebSessionStore`, `IssuedToken`, `Touch`, `WebSessionError`, `session_token_hash`, `set_cookie_header`, `clear_cookie_header`, `suspend_adjusted`, `suspend_aware_now` | `crates/remote/src/websession.rs` |
@@ -28,6 +29,10 @@ tokio is used for its monotonic `Instant` only (the web-session lifetimes, so th
 The four modules moved whole (spec rule 1): only their `use` lines changed, from `crate::auth` and `crate::webauthn` to
 `soos_web_crypto`, the crate that already defined the CSPRNG seam, base64url and the WebAuthn credential-id and
 user-handle bounds. No visibility, bound, message, log line or file format changed.
+
+The `credentials::device_bound` submodule was added later (GitHub #354): the pure opt-in device-bound credential
+policy that `soos-remote` applies to `POST /api/unlock` and `POST /api/camera/start`. It is a submodule of
+`credentials` so the crate root keeps exactly its four modules (SPL22).
 
 ## 3. What stays in `soos-remote`
 

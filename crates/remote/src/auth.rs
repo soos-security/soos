@@ -22,13 +22,14 @@ use zeroize::Zeroizing;
 use subtle::ConstantTimeEq;
 
 use crate::challenge::{ChallengeBinding, ChallengePurpose, ChallengeStore, Taken};
+use crate::credentials::device_bound::{is_device_bound, DeviceBoundAction, DeviceBoundPolicy};
 use crate::credentials::{
     credential_hash, AuthenticatorTransport, CredentialStore, PasskeyFile, StoreError, TransportSet,
 };
 use crate::identity::{ClientHint, PathClass, TailnetCaller};
 use crate::webauthn::{
-    b64url_decode, parse_client_data, verify_assertion, AssertionOutcome, CeremonyType,
-    RelyingParty, StoredCredential,
+    assertion_backup_eligible, b64url_decode, parse_client_data, verify_assertion,
+    AssertionOutcome, CeremonyType, RelyingParty, StoredCredential,
 };
 use crate::websession::WebSessionStore;
 use crate::{
@@ -450,6 +451,10 @@ impl AuthState {
         )
         .map_err(|_| AssertionFailure::Rejected)?;
         Ok(Verified {
+            device_bound: is_device_bound(
+                record.backup_eligible,
+                assertion_backup_eligible(&assertion.authenticator_data),
+            ),
             credential_id: record.credential_id.clone(),
             credential_hash: credential_hash(&record.credential_id),
             changed: outcome.sign_count != record.sign_count
@@ -469,6 +474,17 @@ pub struct Verified {
     pub outcome: AssertionOutcome,
     /// Whether `outcome` differs from the stored record.
     pub changed: bool,
+    /// Stored record and assertion both `BE = 0` (GitHub #354 device-bound policy).
+    pub device_bound: bool,
+}
+
+impl Verified {
+    /// Whether `policy` refuses this assertion for `action` (GitHub #354): the action requires
+    /// a device-bound credential and this one is not.
+    #[must_use]
+    pub const fn refused_by(&self, policy: DeviceBoundPolicy, action: DeviceBoundAction) -> bool {
+        policy.requires(action) && !self.device_bound
+    }
 }
 
 /// Why an assertion was not accepted.

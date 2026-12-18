@@ -4596,6 +4596,10 @@ mod remote_push_freshness_contract;
 /// only, docs and ADR.
 #[cfg(test)]
 mod absence_lock_contract;
+/// Device-bound credential policy of `soos-remote` (GitHub #354 Part 1, rows DBA-S1 to DBA-S3):
+/// nothing new logged, the refusal wired on unlock and camera start only, docs and ADR.
+#[cfg(test)]
+mod remote_device_bound_contract;
 /// Locate the PC on request (GitHub #679, rows LOC-S1 to LOC-S8): `soos-locate` is a leaf that
 /// never logs or writes, `Fix` is redacted and closed, the GeoClue adapter uses the pinned
 /// system bus only, a fix reaches the HTTP answer only, the web app loads nothing third-party.
