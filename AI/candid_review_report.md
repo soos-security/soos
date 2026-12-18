@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-19
 - **Target Branch**: `feat/sonar-presence-dsp`
-- **Base (merge-base)**: `91ab2a90` (equals `origin/main`)
-- **Reviewed-Diff-Fingerprint**: `a5a85bf672ad7899d6419ad9609b4b336e134e1c06515078c749a1717c778516`
+- **Base (merge-base)**: `91ab2a90` (equals `origin/main`; reviewed HEAD `1cc1b95d`)
+- **Reviewed-Diff-Fingerprint**: `f2d5a8742bba6afed14d0bdfaf533800d47a11aba259a2422f8dab4ed6587933`
 - **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`,
   `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/447_sonar_presence_dsp.md`, `Cargo.lock`,
   `Cargo.toml`, `Docs/README.md`, `Docs/SONAR_CRATE.md`, `crates/sonar/Cargo.toml`, `crates/sonar/src/{calibration,chirp,config,estimator,hint,lib,profile}.rs`,
@@ -12,109 +12,83 @@
 
 ## 1. Executive Summary
 
-New leaf crate `soos-sonar` (std only, `#![forbid(unsafe_code)]`, no dependent) with the DSP of the experimental
-ultrasonic presence sensing, plus ADR, docs, matrix SON1–SON21 and invariant contract SON16–SON20. The DSP is
-sound: the matched filter finds planted echoes at the right bin, alignment on the direct path holds, buffers are
-bounded by constants, no panic path was found, `Debug` shows sizes only, and the restrict-only mapping is encoded
-and pinned. Local gates pass (`cargo test -p soos-sonar` 24/24, clippy `-D warnings` clean, invariants
-`sonar`/`business_crates` 7/7).
+Re-review of the full diff after fix commit `1cc1b95d` (on top of the first report `a4f7781f`, which requested
+changes for one MAJOR: chirps starting at the 18 kHz floor with a 1 ms fade leaked -10 to -12 dB just under the floor
+and about -37 dB in 100 Hz–17 kHz). The first review of `67ea889c` (DSP correctness, panic safety, bounds, Debug,
+restrict-only mapping, #811 weakening bound in the ADR, registration, English) stands unchanged; this report covers
+the delta and re-states the whole verdict.
 
-One MAJOR defect: the audibility guarantee ("nothing is ever emitted below 18 kHz", SON4 "at least 40 dB under
-the in-band peak from 100 Hz to 17 kHz") holds only for the default configuration. `SonarConfig::new` accepts
-configurations that violate it (start at 18 000 Hz with the 1 ms minimum fade), and SON4 tests only the default.
+The MAJOR is resolved: `SonarConfig::new` now refuses any sweep closer than `ceil(1500 / fade_ms)` Hz to the floor
+or to the top limit (`ConfigError::SpectralMargin`), the default moved to 18.75–20.75 kHz, and the guarantee is
+stated as a measured bound (`MIN_OUT_OF_BAND_REJECTION_DB` = 40 dB over 100 Hz..18 kHz) in code, docs, ADR and matrix.
+Local gates pass: `cargo test -p soos-sonar` 27/27, clippy `-D warnings` clean, invariants `sonar`/`business_crates` 7/7.
 
 ## 2. Test Changes
 
-Mechanical listing on `target/candid_diff.patch`:
-- Removed/changed assertions (`^-` lines with `assert`, `#[test]`, `proptest!`, `should_panic`): **none**.
-- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, `tolerance`, `epsilon`): **none**.
-- Inline `mod tests` changes: **none**.
-- Test files touched: all new (`crates/sonar/tests/it/*`, `tests/invariants/src/sonar_crate_contract.rs`) plus one
-  added entry `"sonar"` in `test_business_crates_forbid_unsafe_code` and one `mod` line in `tests/invariants/src/lib.rs`
-  (additive). No existing test weakened.
+Mechanical listing on `target/candid_diff.patch` (full diff vs `origin/main`): no removed/changed assertion of any
+merged test, no `#[ignore]`/`#[cfg(any())]`/`should_panic`; the only `tolerance` hits are prose in the ADR and
+walkthrough. All sonar tests are new in this unmerged PR. Delta against the first reviewed revision:
+- SON1: default literals updated to the new default (18 750–20 750); the 44.1 kHz accepted top moved from 21 050 to
+  20 300 because of the new margin, with a new `SpectralMargin` refusal at 20 301. New
+  `test_son1_spectral_margin_is_enforced` pins the margin values and refuses the three reviewed configurations, with
+  off-by-one checks on both sides (19 499 vs 19 500 at 1 ms, 18 749 and 21 251 vs 21 250 at 2 ms). Justified.
+- SON3: the proptest now draws from all valid configs (both rates, fades 1..=5) instead of 48 kHz / 1 ms fade. Wider.
+- SON4: the band checked now runs 100 Hz up to 18 kHz (was 17 kHz) at a 50 Hz step (was 100 Hz), with four fixed
+  boundary cases, a refusal check on the reviewed configs, and a proptest over every valid config. Stronger.
+- SON5: the raw-peak loop dropped bin 60 (it now starts at bin 150) and the 21 cm echo is located instead through
+  `EchoProfile::change_magnitude` against a noise-free direct-path-only reference. Judged **not a weakening of the
+  PR's claim**: with the new band the static tail of the direct path dominates the raw profile near bin 60, and the
+  estimator never uses the raw peak, it compares against the baseline; the new check still fails on a wrong guard
+  offset, wrong alignment or wrong conjugation (peak must be within 1 bin of 60), and the matrix row SON5 states the
+  method explicitly. Residual: the reference and the near frame are both noise-free (SUGGESTION below).
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Config validation: every bound returns an error, nothing out of range is clamped (start floor, Nyquist-guarded
-  ceiling, bandwidth incl. reversed band, NaN/inf/zero/negative amplitude, chirp length, fade, range). The
-  `.clamp(0, MAX_AMPLITUDE)` in `Chirp::generate` and the per-sample `clamp_amplitude` are defence-in-depth on an
-  already validated value, applied after the fade multiplication. PASS.
-- Worst-case derived lengths: chirp 960 + guard 144 + echo 560 (200 cm at 48 kHz) + search 512 - 1 = 2175 <=
-  `MAX_FRAME_SAMPLES` 2304, so `frame_len` is never truncated and every echo-bin correlation window
-  (`direct_lag <= 511`, `+ guard + echo_lags - 1 + chirp_len - 1`) lies inside the frame. PASS.
-- Matched filter: correlation `sum x[lag+i] * conj(c[i])` with Hann-tapered I/Q templates scaled to unit gain;
-  SON5 plants echoes at bins 60, 150 and 290.5 and asserts the peak within 1 bin and the magnitude within 0.01 of
-  0.03; the alignment test moves the direct lag 0..500 and asserts the echo bin stays 120. A broken alignment,
-  wrong conjugate or wrong guard offset would fail these. PASS.
-- Audibility guarantee under arbitrary valid configs: **FINDING (MAJOR, see §4)**. Reproduced the exact chirp
-  formula (window, phase, fade) numerically: default (18.5–20.5 kHz, 10 ms, 2 ms fade) gives -63.6 dB in
-  100 Hz–17 kHz and -38.5 dB in 17–18 kHz, fine. But the valid configs 48 kHz 18 000–19 000 Hz 5 ms fade 1 ms,
-  48 kHz 18 000–20 000 Hz 10 ms fade 1 ms and 44.1 kHz 18 000–19 050 Hz 5 ms fade 1 ms give -36.7 / -37.4 / -36.6 dB
-  in 100 Hz–17 kHz (fails the SON4 -40 dB criterion) and -10 to -12 dB in 17–18 kHz, i.e. substantial energy below
-  `BAND_FLOOR_HZ`, contradicting "Nothing is ever emitted below it" (`config.rs:7-9`, `Docs/SONAR_CRATE.md:35`,
-  ADR item (2)). Cause: a 1 ms raised-cosine fade spreads about +/-1 kHz around the start frequency, and the start
-  frequency may equal the floor. Aliasing is not an issue (top >= 1 kHz under Nyquist).
-- Estimator: hysteresis counters reset correctly, any fault clears the evidence, a direct path moved > 6 dB
-  (incl. a zero direct magnitude, `decibels` returns -inf) is `Unknown(OutputChanged)`. The trend verdict overrides
-  the state (an `Approaching` may appear while `Undecided`): harmless, it only wakes the camera. PASS.
-- Restrict-only: `hint_for` maps `Present -> CameraMayStayOff`, `Absent|Leaving -> ConfirmAbsenceWithCamera`,
-  `Approaching -> WakeCameraForArrival`, `Unknown(_) -> CameraOnly`; no variant grants or locks, SON15 pins the
-  table and SON18 pins the absence of unlock/lock calls. `WakeCameraForArrival` is documented as waking the camera
-  for the unchanged face consensus. The #811 weakening of `CameraMayStayOff` is stated explicitly in the ADR
-  (impostor case) with the `sonar_max_unconfirmed_s` bound (60 s, 10..=300 s) deferred to PR 3 and named as an open
-  owner question. PASS for PR 1 (the bound itself is not code yet; PR 3 must implement and test it).
-- Direct-path detection uses a plain argmax over 512 lags: a near reflection stronger than the direct path would
-  be taken as the direct path. Mitigated by the calibration jitter gate and the 6 dB direct tolerance. SUGGESTION.
+- Margin check order: it runs after the fade check, so `fade_ms >= 1`; `spectral_margin_hz(0)` is still defined
+  (1 500 Hz) and `div_ceil` on a non-zero `u32` cannot panic; `saturating_add/sub` on the bounds. PASS.
+- Independent numeric sweep (exact chirp formula re-implemented): every rate, every fade 1..=5, every chirp length
+  5..=20 ms with fade <= length/4, widths 1/2/3 kHz, start exactly at `18 000 + margin`. Worst case -43.04 dB
+  (48 kHz, 18 375–21 375 Hz, 18 ms, 4 ms fade), identical at a 10 Hz step; matches the claimed -43.0 dB. PASS.
+- Would the new tests fail at the old configs? Yes: the three reviewed configs are asserted `Err(SpectralMargin)`,
+  and the SON4 proptest draws starts from 18 000 Hz with 1 ms fades, where the unvalidated chirp measures about
+  -10 dB, so removing the margin would fail it on most draws. The proptest is random (64 cases) and does not hit each
+  exact boundary, but the fixed SON4 cases sit exactly on the boundary for fades 1, 2 (44.1 kHz) and 4, and my sweep
+  covers fades 3 and 5. PASS.
+- 44.1 kHz with a 1 ms fade now admits no band (start >= 19 500, end <= 19 550 < 1 kHz sweep): an explicit,
+  documented consequence, refused rather than clamped. PASS.
+- Direct-path argmax: now documented in code and ADR item (8) with its reliance on the latency jitter gate and the
+  6 dB tolerance; hardware check in PR 5. Accepted.
+- Restrict-only mapping, #811 weakening and its `sonar_max_unconfirmed_s` bound: unchanged from the first review. PASS.
 
 ### PAM Concurrency & Deadlines
-- Not applicable: no change to `crates/pam`, no dependent, SON17 pins that no crate depends on `soos-sonar`. PASS.
+- Not applicable: no PAM change, no dependent (SON17). PASS.
 
 ### Panic Safety & Fail-Closed
-- Searched non-test code for indexing, `unwrap`/`expect`, division by zero, float->int casts: all accesses use
-  `get`/iterators/`zip`; divisors are `max(1)`, a validated positive baseline energy/noise/direct magnitude, or
-  guarded by `is_finite`; the one float->int cast (`change_permille`) is NaN- and range-checked first; `ms_to_samples`
-  and lag maths use saturating u64 arithmetic. Proptests feed NaN/inf/out-of-range lengths without panic. Clippy
-  with workspace lints is clean. PASS.
-- Non-finite `change` maps to 0.0 (counts towards `Absent`), which only wakes the camera; unreachable with checked
-  frames anyway. PASS.
+- New code: `change_magnitude` uses `get`; `spectral_margin_hz` is a total `const fn`. No new indexing, cast or
+  division. PASS.
 
 ### Test Integrity & Anti-Weakening
-- No test modified or removed. The estimator tests would fail a broken estimator (fixed bins, trend sign, noise
-  false positives over 3 seeds, fault clearing, volume change both directions). SON4 is the weak spot: it only
-  checks the default configuration and stops at 17 kHz, so it cannot catch the defect above. FINDING (part of the
-  MAJOR item).
+- See §2. No merged test touched; the in-PR SON5 change is justified and documented. PASS.
 
 ### Memory, Bounds & Secrets
-- All allocations sized by validated config lengths bounded by constants; wrong-length frames refused before work
-  (`huge` frame test). Calibration counts capped at 64/16. No sample retained beyond the profile bins; `Chirp`,
-  `EchoProfile`, `Baseline` have size-only `Debug` (asserted). No logging, no I/O. PASS.
+- No new allocation in production code; `change_magnitude` returns a scalar. PASS.
 
 ### Supply Chain & Automation
-- No normal dependency; `proptest = "1"` dev-dependency already in the workspace lock. No CI or script change. PASS.
+- No dependency, CI or script change in the delta. PASS.
 
 ### English-Only Policy
-- Code, comments, docs, ADR, walkthrough and matrix rows are in English. PASS.
-- Registration: workspace member, `Docs/SONAR_CRATE.md`, `Docs/README.md`, `AGENTS.md` and `AI/ARCHITECTURE.md`
-  trees, project facts (40 -> 41), forbid-unsafe list entry; matrix IDs SON1–SON21 unique (no duplicate row IDs);
-  walkthrough 447 unique. PASS.
+- Delta is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MAJOR]** `crates/sonar/src/config.rs:150-165` (validation in `SonarConfig::new`), `crates/sonar/src/config.rs:7-9`,
-  `Docs/SONAR_CRATE.md:35`, `AI/DECISIONS.md` ADR item (2) — the audibility guarantee does not hold for every
-  accepted configuration. `start_hz = BAND_FLOOR_HZ` combined with the 1 ms minimum fade (e.g.
-  `SonarConfig::new(Hz48000, 18_000, 19_000, 5, 1, 0.1, 120)`) leaks energy at about -10 dB in 17–18 kHz and
-  about -36.7 dB in 100 Hz–17 kHz, failing the SON4 -40 dB criterion and the documented "nothing is ever emitted
-  below 18 kHz". Required correction: make validation enforce the spectral guarantee for every accepted config,
-  for example require a spectral margin between `start_hz` and `BAND_FLOOR_HZ` derived from the fade
-  (`start_hz >= BAND_FLOOR_HZ + k / fade_s`) and/or raise `MIN_FADE_MS`, or state precisely what is guaranteed
-  (instantaneous frequency vs spectrum) and bound the leakage below the floor. Add a property test (additive,
-  SON4) over valid configurations, both rates, checking 100 Hz up to `BAND_FLOOR_HZ` against the in-band peak.
-- **[SUGGESTION]** `crates/sonar/src/profile.rs:224-236` — direct path is the argmax of the first 512 lags; a
-  stronger early reflection would be taken as the direct path. Consider the first peak within N dB of the maximum,
-  or document the reliance on the calibration jitter gate.
+- **[SUGGESTION]** `crates/sonar/tests/it/profile_tests.rs` (SON5 near-echo block) — the near-echo check renders
+  both frames with `noise = 0.0`; adding the default noise to the `near` frame would make the bin-60 localisation
+  also exercise noise robustness.
+- **[SUGGESTION]** `crates/sonar/tests/it/chirp_tests.rs` — the fixed SON4 boundary cases cover fades 1, 2 and 4;
+  adding fades 3 and 5 at `18 000 + spectral_margin_hz(fade)` would pin every fade's boundary deterministically.
+- The MAJOR of the first report (`config.rs` validation, audibility guarantee) is **resolved**.
 
 ## 5. Final Verdict
 
-**VERDICT: CHANGES_REQUESTED**
+**VERDICT: APPROVED**
