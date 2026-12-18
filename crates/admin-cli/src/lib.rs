@@ -39,6 +39,7 @@ pub mod feature_switch;
 pub mod gdm;
 pub mod hwkey;
 pub mod ir_emitter;
+pub mod key_unlock_config;
 pub mod logs;
 pub mod lost_mode;
 pub mod network_lock;

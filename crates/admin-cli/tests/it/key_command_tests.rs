@@ -530,13 +530,9 @@ fn test_hwp3_purge_removes_stale_stick_lock_files() {
     let dir = tmp.path().join("hwkey");
     let (kid, _) = enrol(&dir);
     let store = soos_hwkey_adapter::CredentialStoreFile::new(&dir);
-    let gone = KeyId::from_bytes([0x77; 16]).unwrap();
+    let gone = soos_hwkey::VolumeId::parse("GONE-0077").unwrap();
     drop(store.stick_lock(&gone).unwrap());
-    let stale = dir.join(format!(
-        "{}{}",
-        soos_hwkey_adapter::store_file::STICK_LOCK_PREFIX,
-        gone.to_hex()
-    ));
+    let stale = dir.join(soos_hwkey_adapter::store_file::stick_lock_name(&gone));
     assert!(stale.exists());
     assert_eq!(purge(&dir).unwrap(), 0);
     assert!(!stale.exists());

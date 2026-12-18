@@ -365,10 +365,17 @@ fn test_dcc9_static_rules_and_traceability() {
         1,
         "one check in phase_absence_lock"
     );
+    // GitHub #817 PR 5 second part (ADR 2026-12-18 "Physical Security Key Sandbox Drop-ins and
+    // Review Follow-ups", amendment): the key unlock step checks the file it changed too.
+    assert_eq!(
+        calls(&function_of(&script, "phase_key_unlock")),
+        1,
+        "one check in phase_key_unlock"
+    );
     assert_eq!(
         calls(&script),
-        2,
-        "the check runs only in phase_preview and phase_absence_lock"
+        3,
+        "the check runs only in phase_preview, phase_absence_lock and phase_key_unlock"
     );
     // AS-U2 unchanged: an existing file is reported, never written.
     assert!(phase.contains("exists and setup never edits it"));

@@ -101,12 +101,13 @@ fn test_hwp7_one_claim_per_stick() {
         .expect("unlock_with_stick");
     let locate = body.find("locator.locate(&volume)").expect("locate");
     let claim = body.find("claim(&key_id)").expect("claim");
-    let lock = body.find("store.stick_lock(&key_id)").expect("lock");
+    let lock = body.find("store.stick_lock(&volume)").expect("lock");
     let read = body.find("mount.read_pad()").expect("read");
     assert!(locate < claim && claim < lock && lock < read);
     let store = code("crates/hwkey-adapter/src/store_file.rs");
-    assert!(store.contains("pub fn stick_lock(&self, key_id: &KeyId)"));
-    assert!(store.contains("format!(\"{STICK_LOCK_PREFIX}{}\", key_id.to_hex())"));
+    assert!(store.contains("pub fn stick_lock(&self, volume: &VolumeId)"));
+    assert!(store.contains("let name = stick_lock_name(volume);"));
+    assert!(store.contains("format!(\"{STICK_LOCK_PREFIX}{}\", stick_lock_tag(volume))"));
 }
 
 /// HWP7: the production locator checks the mount root; the PIN retries are read twice; the

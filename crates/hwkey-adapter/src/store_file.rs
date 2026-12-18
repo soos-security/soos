@@ -21,7 +21,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nix::fcntl::{Flock, FlockArg};
-use soos_hwkey::{CredentialStore, KeyId, StoreError, MAX_STORE_BYTES};
+use sha2::{Digest, Sha256};
+use soos_hwkey::{CredentialStore, StoreError, VolumeId, MAX_STORE_BYTES};
 
 /// Production directory.
 pub const HWKEY_DIR: &str = "/var/lib/soos/hwkey";
@@ -30,8 +31,12 @@ pub const STORE_FILE: &str = "credentials";
 /// Lock file name.
 const LOCK_FILE: &str = ".lock";
 /// Prefix of the lock file of one plain stick's rotation (held across its three phases),
-/// followed by the stick's key id in hex (GitHub #817 PR 5: one lock per stick).
+/// followed by [`stick_lock_tag`] of the stick's filesystem UUID (GitHub #817 PR 5: one lock
+/// per stick volume, so an enrolment and an unlock of the same volume serialise even under two
+/// key ids).
 pub const STICK_LOCK_PREFIX: &str = ".stick-lock-";
+/// Domain separation of [`stick_lock_tag`].
+const STICK_LOCK_DOMAIN: &[u8] = b"soos-hwkey-stick-lock-v1\0";
 /// The single rotation lock file of #817 PR 4, replaced by the per-stick ones; removed by
 /// [`CredentialStoreFile::prune_stick_locks`].
 const LEGACY_STICK_LOCK_FILE: &str = ".stick-lock";
@@ -175,29 +180,32 @@ impl CredentialStoreFile {
         }
     }
 
-    /// The exclusive rotation lock of the plain stick `key_id` (review MAJOR-1 of #817 PR 4;
-    /// one lock per stick since PR 5), waited for at most the stick lock timeout
-    /// ([`LOCK_TIMEOUT`] by default): whoever rotates that stick's pad (an unlock, an enrolment)
-    /// holds it across the verification, the write to the stick and the commit, so two
-    /// rotations of one stick never interleave, even when a timed-out attempt's thread is still
-    /// writing, while a hung stick never holds back another one. It is released when the
-    /// returned guard is dropped (or the holding process ends). Creates the directory `0700`
-    /// when missing.
+    /// The exclusive rotation lock of the plain stick on `volume` (review MAJOR-1 of #817 PR 4;
+    /// one lock per stick since PR 5, keyed on the volume since the second part of PR 5),
+    /// waited for at most the stick lock timeout ([`LOCK_TIMEOUT`] by default): whoever
+    /// rotates that stick's pad (an unlock, an enrolment) holds it across the verification, the
+    /// write to the stick and the commit, so two rotations of one stick never interleave, even
+    /// when a timed-out attempt's thread is still writing or the enrolment of a new key id
+    /// targets the volume of an older record, while a hung stick never holds back another one.
+    /// The file name carries a digest of the UUID ([`stick_lock_name`]), never the UUID. It is
+    /// released when the returned guard is dropped (or the holding process ends). Creates the
+    /// directory `0700` when missing.
     ///
     /// # Errors
     /// [`StoreFileError::Busy`] when another rotation of this stick holds it, or a file check
     /// error.
-    pub fn stick_lock(&self, key_id: &KeyId) -> Result<StickLock, StoreFileError> {
+    pub fn stick_lock(&self, volume: &VolumeId) -> Result<StickLock, StoreFileError> {
         self.ensure_dir()?;
-        let name = format!("{STICK_LOCK_PREFIX}{}", key_id.to_hex());
+        let name = stick_lock_name(volume);
         Ok(StickLock {
             _lock: self.lock_named(&name, self.stick_lock_timeout)?,
         })
     }
 
-    /// Removes the rotation lock files of sticks that are no longer in the store (after
-    /// `soos-admin key purge`) and the single lock file of #817 PR 4. A lock file somebody
-    /// holds is kept. At most [`MAX_PRUNE_ENTRIES`] directory entries are looked at. Returns
+    /// Removes the rotation lock files of stick volumes that are no longer in the store (after
+    /// `soos-admin key purge`), the single lock file of #817 PR 4 and the per-key-id lock files
+    /// of the first part of PR 5 (their suffix is no volume tag). A lock file somebody holds is
+    /// kept. At most [`MAX_PRUNE_ENTRIES`] directory entries are looked at. Returns
     /// how many files were removed.
     ///
     /// # Errors
@@ -208,6 +216,11 @@ impl CredentialStoreFile {
         }
         let _store_lock = self.lock()?;
         let store = self.read_store()?;
+        let live: Vec<String> = store
+            .stick_volumes()
+            .into_iter()
+            .map(stick_lock_tag)
+            .collect();
         let mut removed = 0usize;
         for entry in fs::read_dir(&self.dir)?.take(MAX_PRUNE_ENTRIES) {
             let entry = entry?;
@@ -216,11 +229,8 @@ impl CredentialStoreFile {
             };
             let stale = if name == LEGACY_STICK_LOCK_FILE {
                 true
-            } else if let Some(hex) = name.strip_prefix(STICK_LOCK_PREFIX) {
-                match KeyId::parse(hex) {
-                    Ok(key_id) => store.get(&key_id).is_none(),
-                    Err(_) => true,
-                }
+            } else if let Some(tag) = name.strip_prefix(STICK_LOCK_PREFIX) {
+                !live.iter().any(|t| t == tag)
             } else {
                 false
             };
@@ -241,35 +251,49 @@ impl CredentialStoreFile {
         self.lock_named(LOCK_FILE, LOCK_TIMEOUT)
     }
 
+    /// Opens (creating it `0600` when missing) and locks `name`, waiting at most `timeout`.
+    /// After the `flock` succeeds the path must still name the locked inode: a file unlinked
+    /// meanwhile by [`Self::prune_stick_locks`] (which removes a lock file only while it holds
+    /// it) is let go and the path opened again, so two holders never lock two different inodes
+    /// under one name.
     fn lock_named(&self, name: &str, timeout: Duration) -> Result<Flock<File>, StoreFileError> {
         let path = self.dir.join(name);
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(FILE_MODE)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&path)?;
-        let metadata = file.metadata()?;
-        if !metadata.file_type().is_file() {
-            return Err(StoreFileError::WrongType);
-        }
-        check_owner_and_mode(&metadata, FILE_MODE)?;
         let deadline = Instant::now()
             .checked_add(timeout)
             .unwrap_or_else(Instant::now);
-        let mut file = file;
         loop {
-            match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-                Ok(lock) => return Ok(lock),
-                Err((back, _)) => {
-                    if Instant::now() >= deadline {
-                        return Err(StoreFileError::Busy);
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(FILE_MODE)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&path)?;
+            let metadata = file.metadata()?;
+            if !metadata.file_type().is_file() {
+                return Err(StoreFileError::WrongType);
+            }
+            check_owner_and_mode(&metadata, FILE_MODE)?;
+            let mut file = file;
+            let lock = loop {
+                match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+                    Ok(lock) => break lock,
+                    Err((back, _)) => {
+                        if Instant::now() >= deadline {
+                            return Err(StoreFileError::Busy);
+                        }
+                        file = back;
+                        thread::sleep(LOCK_RETRY);
                     }
-                    file = back;
-                    thread::sleep(LOCK_RETRY);
                 }
+            };
+            if same_inode(&path, &metadata) {
+                return Ok(lock);
+            }
+            drop(lock);
+            if Instant::now() >= deadline {
+                return Err(StoreFileError::Busy);
             }
         }
     }
@@ -360,4 +384,32 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), StoreFileError> {
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
+}
+
+/// `true` when `path` (not followed) is still the inode described by `locked`.
+fn same_inode(path: &Path, locked: &fs::Metadata) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|now| now.dev() == locked.dev() && now.ino() == locked.ino())
+}
+
+/// The lock tag of a stick volume: the lowercase hex SHA-256 of a domain-separated UUID, so the
+/// lock file names have one fixed form and never carry the UUID itself.
+#[must_use]
+pub fn stick_lock_tag(volume: &VolumeId) -> String {
+    let digest = Sha256::new()
+        .chain_update(STICK_LOCK_DOMAIN)
+        .chain_update(volume.as_str().as_bytes())
+        .finalize();
+    digest.iter().fold(String::with_capacity(64), |mut out, b| {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+/// The rotation lock file name of the stick on `volume` ([`STICK_LOCK_PREFIX`] and
+/// [`stick_lock_tag`]).
+#[must_use]
+pub fn stick_lock_name(volume: &VolumeId) -> String {
+    format!("{STICK_LOCK_PREFIX}{}", stick_lock_tag(volume))
 }

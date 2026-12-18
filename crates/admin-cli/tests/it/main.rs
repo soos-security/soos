@@ -40,6 +40,7 @@ mod gdm_stack_order_tests;
 mod gdm_tests;
 mod ir_emitter_command_tests;
 mod key_command_tests;
+mod key_unlock_config_tests;
 mod logs_bounded_file_tests;
 mod logs_tests;
 mod lost_mode_cli_tests;

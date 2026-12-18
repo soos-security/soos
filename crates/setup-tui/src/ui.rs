@@ -14,7 +14,7 @@ use crate::decisions::{Decision, Recommended};
 use crate::flow::{Choice, FlowState, MAX_ATTEMPTS};
 use crate::progress::StepStatus;
 use crate::steps::Step;
-use crate::wizard::{is_text, RetryScope, Screen, Wizard};
+use crate::wizard::{is_choice, is_text, RetryScope, Screen, Wizard};
 
 /// Width of the step list column.
 const STEPS_WIDTH: u16 = 28;
@@ -69,6 +69,16 @@ fn option_label(d: Decision, value: Option<bool>) -> String {
                 base.to_string()
             }
         }
+    }
+}
+
+/// The label of one option of a choice question: keep the current setting, or a mode name
+/// (`off` is the recommended default, as in soos-daemon).
+fn choice_value_label(value: Option<&str>) -> String {
+    match value {
+        None => "Keep the current setting (first install: off)".to_string(),
+        Some("off") => "off (recommended)".to_string(),
+        Some(name) => name.to_string(),
     }
 }
 
@@ -132,6 +142,10 @@ fn body(w: &Wizard) -> (String, Vec<Line<'static>>) {
             if is_text(d) {
                 lines.push(Line::from(format!("Value: {}_", w.input())));
                 lines.push(Line::from("Empty keeps the current value. Enter confirms."));
+            } else if is_choice(d) {
+                for (i, value) in w.choice_values().into_iter().enumerate() {
+                    lines.push(selectable(w.cursor() == i, choice_value_label(value)));
+                }
             } else {
                 for (i, value) in w.option_values().into_iter().enumerate() {
                     lines.push(selectable(w.cursor() == i, option_label(d, value)));

@@ -78,6 +78,10 @@ pub enum AdminCliError {
     #[error("absence lock: {0}")]
     AbsenceLock(String),
 
+    /// `key-unlock <mode>` refusal or failure (GitHub #817 PR 5); names keys, never a raw value.
+    #[error("key unlock: {0}")]
+    KeyUnlock(String),
+
     /// `soos-admin key` failure (GitHub #817); carries no credential material.
     #[error("key: {0}")]
     Key(#[from] crate::hwkey::KeyCommandError),

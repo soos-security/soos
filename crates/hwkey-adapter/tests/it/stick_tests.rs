@@ -15,6 +15,7 @@ use soos_hwkey_adapter::stick::{
     enroll_stick, unlock_with_stick, StickEnrollError, StickEnrollRequest, StickIoError,
     StickLocator, StickOutcome, StickRefusal, MAX_MOUNTINFO_BYTES, PAD_FILE_NAME, PAD_TEMP_NAME,
 };
+use soos_hwkey_adapter::store_file::{stick_lock_name, stick_lock_tag, STICK_LOCK_PREFIX};
 use soos_hwkey_adapter::{CredentialStoreFile, StoreFileError};
 
 const UUID: &str = "ABCD-1234";
@@ -29,6 +30,11 @@ fn alice() -> UserName {
 
 fn kid(byte: u8) -> KeyId {
     KeyId::from_bytes([byte; 16]).unwrap()
+}
+
+/// Another filesystem UUID than [`UUID`] (the rotation lock of another stick).
+fn other_volume(text: &str) -> VolumeId {
+    VolumeId::parse(text).unwrap()
 }
 
 /// A fake system view: `by-uuid/<UUID>` → `../../fake1`, `block/fake1/dev` and a mountinfo
@@ -451,7 +457,7 @@ fn test_hws5_a_second_rotation_never_interleaves_with_a_stuck_one() {
     let f = Fixture::new();
     f.enroll();
     // Attempt A: lock, phase 1 (pending pad persisted), phase 2 not finished yet.
-    let lock_a = f.store.stick_lock(&kid(7)).unwrap();
+    let lock_a = f.store.stick_lock(&volume()).unwrap();
     let presented = f.on_stick();
     let (proof_a, pad_a) = f
         .store
@@ -483,7 +489,7 @@ fn test_hws5_a_second_rotation_never_interleaves_with_a_stuck_one() {
 #[test]
 fn test_hws6_enrolment_waits_for_a_running_rotation() {
     let f = Fixture::new();
-    let _held = f.store.stick_lock(&kid(7)).unwrap();
+    let _held = f.store.stick_lock(&volume()).unwrap();
     let refused = enroll_stick(
         &f.store,
         &f.locator(),
@@ -524,7 +530,7 @@ fn test_hws4_a_fifo_pad_is_never_opened() {
 fn test_hwp1_another_sticks_rotation_lock_does_not_refuse_this_one() {
     let f = Fixture::new();
     f.enroll();
-    let _other = f.store.stick_lock(&kid(9)).unwrap();
+    let _other = f.store.stick_lock(&other_volume("OTHER-9")).unwrap();
     assert!(matches!(f.unlock(2), StickOutcome::Unlocked(_)));
     assert_eq!(f.on_stick().generation(), 1);
 }
@@ -561,16 +567,19 @@ fn test_hwp1_claim_after_locate_and_refused_claim_is_busy() {
 #[test]
 fn test_hwp1_stick_lock_timeout_is_bounded_and_configurable() {
     let f = Fixture::new();
-    let held = f.store.stick_lock(&kid(7)).unwrap();
+    let held = f.store.stick_lock(&volume()).unwrap();
     let quick = f
         .store
         .clone()
         .with_stick_lock_timeout(std::time::Duration::from_millis(50));
     let started = std::time::Instant::now();
-    assert_eq!(quick.stick_lock(&kid(7)).unwrap_err(), StoreFileError::Busy);
+    assert_eq!(
+        quick.stick_lock(&volume()).unwrap_err(),
+        StoreFileError::Busy
+    );
     assert!(started.elapsed() < soos_hwkey_adapter::store_file::LOCK_TIMEOUT);
     drop(held);
-    assert!(quick.stick_lock(&kid(7)).is_ok());
+    assert!(quick.stick_lock(&volume()).is_ok());
 }
 
 /// The mount id of the mount holding `path` (`/proc/self/fdinfo` of an open descriptor).
@@ -660,33 +669,124 @@ fn test_hwp3_prune_removes_only_stale_unheld_lock_files() {
     let f = Fixture::new();
     f.enroll();
     let dir = f.root.join("hwkey");
-    drop(f.store.stick_lock(&kid(7)).unwrap());
-    drop(f.store.stick_lock(&kid(8)).unwrap());
-    let held = f.store.stick_lock(&kid(9)).unwrap();
+    drop(f.store.stick_lock(&volume()).unwrap());
+    drop(f.store.stick_lock(&other_volume("OTHER-8")).unwrap());
+    let held = f.store.stick_lock(&other_volume("OTHER-9")).unwrap();
     let legacy = dir.join(".stick-lock");
+    // A per-key-id lock file of the first part of PR 5.
+    let by_key_id = dir.join(format!(".stick-lock-{}", kid(7).to_hex()));
     {
         use std::os::unix::fs::OpenOptionsExt;
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&legacy)
-            .unwrap();
+        for planted in [&legacy, &by_key_id] {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(planted)
+                .unwrap();
+        }
     }
-    let lock_of = |k: KeyId| dir.join(format!(".stick-lock-{}", k.to_hex()));
-    assert_eq!(f.store.prune_stick_locks().unwrap(), 2);
+    let lock_of = |v: VolumeId| dir.join(stick_lock_name(&v));
+    assert_eq!(f.store.prune_stick_locks().unwrap(), 3);
     assert!(
-        lock_of(kid(7)).exists(),
+        lock_of(volume()).exists(),
         "enrolled stick keeps its lock file"
     );
-    assert!(!lock_of(kid(8)).exists(), "stale lock file removed");
-    assert!(lock_of(kid(9)).exists(), "a held lock file is kept");
+    assert!(
+        !lock_of(other_volume("OTHER-8")).exists(),
+        "stale lock file removed"
+    );
+    assert!(
+        lock_of(other_volume("OTHER-9")).exists(),
+        "a held lock file is kept"
+    );
     assert!(!legacy.exists(), "the PR 4 lock file is removed");
+    assert!(!by_key_id.exists(), "a per-key-id lock file is removed");
     assert!(f.store.store_path().exists());
     drop(held);
     assert_eq!(f.store.prune_stick_locks().unwrap(), 1);
-    assert!(!lock_of(kid(9)).exists());
+    assert!(!lock_of(other_volume("OTHER-9")).exists());
     // A missing directory prunes nothing.
     let empty = CredentialStoreFile::new(f.root.join("nowhere"));
     assert_eq!(empty.prune_stick_locks().unwrap(), 0);
+}
+
+// ---------------------------------------------------------------------------------------
+// HWU1–HWU2: review MINORs of #817 PR 5 part 1 (the rotation lock keyed on the stick volume;
+// the lock file re-checked after `flock`).
+// ---------------------------------------------------------------------------------------
+
+/// HWU1: the rotation lock is keyed on the stick's volume, so the enrolment of a new key id on
+/// a volume serialises with a running rotation of that volume (an older record's unlock), and
+/// an unlock waits for an enrolment of its volume; the file name carries a fixed-form digest,
+/// never the UUID.
+#[test]
+fn test_hwu1_rotation_lock_is_keyed_on_the_volume() {
+    let f = Fixture::new();
+    let held = f.store.stick_lock(&volume()).unwrap();
+    let refused = enroll_stick(
+        &f.store,
+        &f.locator(),
+        &StickEnrollRequest {
+            user: &alice(),
+            label: &Label::parse("usb").unwrap(),
+            volume: &volume(),
+        },
+        kid(8),
+        secret(1),
+    );
+    assert_eq!(refused, Err(StickEnrollError::Store(StoreFileError::Busy)));
+    assert!(!f.pad_path().exists(), "nothing written to the stick");
+    drop(held);
+    f.enroll();
+    let held = f.store.stick_lock(&volume()).unwrap();
+    assert_eq!(
+        f.unlock(2),
+        StickOutcome::Refused(StickRefusal::Store(StoreFileError::Busy))
+    );
+    assert_eq!(f.on_stick().generation(), 0, "stick untouched");
+    drop(held);
+    assert!(matches!(f.unlock(3), StickOutcome::Unlocked(_)));
+
+    let name = stick_lock_name(&volume());
+    let tag = name.strip_prefix(STICK_LOCK_PREFIX).unwrap();
+    assert_eq!(tag, stick_lock_tag(&volume()));
+    assert_eq!(tag.len(), 64);
+    assert!(tag
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    assert!(!name.contains(UUID));
+    assert_ne!(tag, stick_lock_tag(&other_volume("ABCD-1235")));
+    assert!(f.root.join("hwkey").join(&name).is_file());
+}
+
+/// HWU2: a waiter that opened a lock file before the prune unlinked it never ends up holding
+/// the unlinked inode: after its `flock` it re-checks the path, opens it again and locks the
+/// file that the path names, so a third rotation is refused instead of locking a fresh file.
+#[test]
+fn test_hwu2_a_lock_file_unlinked_while_waiting_is_opened_again() {
+    let f = Fixture::new();
+    let dir = f.root.join("hwkey");
+    let path = dir.join(stick_lock_name(&volume()));
+    let first = f.store.stick_lock(&volume()).unwrap();
+    let store = f.store.clone();
+    let waiter = std::thread::spawn(move || store.stick_lock(&volume()));
+    // Let the waiter open the file and start polling for the lock.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // The prune: it removes a lock file only while holding it (here `first`).
+    fs::remove_file(&path).unwrap();
+    drop(first);
+    let second = waiter.join().unwrap().expect("the waiter gets the lock");
+    assert!(path.is_file(), "the waiter locks the file the path names");
+    let quick = f
+        .store
+        .clone()
+        .with_stick_lock_timeout(std::time::Duration::from_millis(50));
+    assert_eq!(
+        quick.stick_lock(&volume()).unwrap_err(),
+        StoreFileError::Busy,
+        "one holder per lock file name"
+    );
+    drop(second);
+    assert!(quick.stick_lock(&volume()).is_ok());
 }

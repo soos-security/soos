@@ -41,6 +41,12 @@ pub struct Answers {
     /// `absence_lock = true`; soos-daemon's default when absent, its range checked by
     /// `soos-admin absence-lock`.
     pub absence_lock_delay_s: Option<u32>,
+    /// Physical security key unlock, `[hwkey] mode` (`--key-unlock`, GitHub #817): one of
+    /// [`crate::decisions::KEY_UNLOCK_MODES`]; absent keeps the current mode.
+    pub key_unlock: Option<String>,
+    /// Plain USB stick with the face (`--key-plain-stick`); needs `key_unlock`; absent keeps
+    /// the current value.
+    pub key_plain_stick: Option<bool>,
     /// Lock-screen face-scan widget (`--lock-widget`).
     pub lock_widget: Option<bool>,
     /// Phone companion (`false` emits `--no-remote`).

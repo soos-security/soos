@@ -100,6 +100,38 @@ pub enum Commands {
     /// Presence absence lock (maximum security mode): writes `[presence] absence_lock` in the
     /// managed block of daemon.toml; restart soos-daemon to apply (GitHub #811).
     AbsenceLock(AbsenceLockArgs),
+
+    /// Physical security key unlock: writes `[hwkey] mode` and `plain_stick` in the managed
+    /// block of daemon.toml; restart soos-daemon to apply (GitHub #817). Enrol the keys with
+    /// `soos-admin key enroll` / `enroll-stick`.
+    KeyUnlock(KeyUnlockArgs),
+}
+
+/// Arguments for the `key-unlock` command (GitHub #817 PR 5).
+#[derive(Parser, Debug, Clone)]
+pub struct KeyUnlockArgs {
+    /// `[hwkey] mode`: off, key_only, key_and_face or fallback (soos-daemon's own list).
+    pub mode: String,
+
+    /// `[hwkey] plain_stick`: a plain USB stick may stand for the key, together with the face
+    /// only (`key_and_face`). A plain stick can be copied, and once plugged it needs no action,
+    /// so against the owner's own processes it is no stronger than the face alone.
+    /// Without it the current value is kept (and must suit the mode).
+    #[arg(long = "plain-stick", value_enum)]
+    pub plain_stick: Option<OnOff>,
+
+    /// Daemon configuration file to edit.
+    #[arg(long, default_value = crate::key_unlock_config::DEFAULT_DAEMON_CONFIG)]
+    pub config: PathBuf,
+}
+
+/// `on` or `off`.
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnOff {
+    /// On.
+    On,
+    /// Off.
+    Off,
 }
 
 /// Arguments for the `absence-lock` command (GitHub #811).

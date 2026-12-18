@@ -608,6 +608,16 @@ impl CredentialStore {
             .collect()
     }
 
+    /// The filesystem UUIDs of every bound plain-stick record, whatever its status (the
+    /// rotation lock files of these volumes are kept by the adapter's prune).
+    #[must_use]
+    pub fn stick_volumes(&self) -> Vec<&VolumeId> {
+        self.records
+            .iter()
+            .filter_map(CredentialRecord::volume)
+            .collect()
+    }
+
     /// The bound plain sticks of `user` the daemon may look for: active, not compromised, with
     /// their filesystem UUID, in store order.
     #[must_use]

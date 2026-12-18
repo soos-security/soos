@@ -2,7 +2,7 @@
 //! summaries. Only answered keys emit an option: `setup.sh` keeps its own rule for the rest.
 
 use crate::answers::Answers;
-use crate::decisions::check_consistency;
+use crate::decisions::{check_consistency, KEY_UNLOCK_MODES};
 use crate::steps::Step;
 use crate::WizardError;
 
@@ -90,6 +90,22 @@ fn push_absence_lock(args: &mut Vec<String>, a: &Answers) -> Result<(), WizardEr
     Ok(())
 }
 
+/// `--key-unlock <mode>` and `--key-plain-stick on|off` (GitHub #817), when answered; the mode
+/// must be one of [`KEY_UNLOCK_MODES`].
+fn push_key_unlock(args: &mut Vec<String>, a: &Answers) -> Result<(), WizardError> {
+    if let Some(mode) = &a.key_unlock {
+        if !KEY_UNLOCK_MODES.contains(&mode.as_str()) {
+            return Err(WizardError::InvalidValue {
+                field: "key_unlock",
+            });
+        }
+        args.push("--key-unlock".to_string());
+        args.push(mode.clone());
+    }
+    push_switch(args, "--key-plain-stick", a.key_plain_stick);
+    Ok(())
+}
+
 /// The `scripts/setup.sh` arguments of a non-interactive run: always `--yes` first, then one
 /// option per answered key in a fixed order. Inconsistent answers or an invalid value yield no
 /// command at all.
@@ -108,6 +124,7 @@ pub fn setup_args(a: &Answers) -> Result<Vec<String>, WizardError> {
     }
     push_switch(&mut args, "--presence", a.presence);
     push_absence_lock(&mut args, a)?;
+    push_key_unlock(&mut args, a)?;
     push_switch(&mut args, "--lock-widget", a.lock_widget);
     if a.companion == Some(false) {
         args.push("--no-remote".to_string());
@@ -257,7 +274,7 @@ impl RootPhase {
 
 /// The arguments of a root-flag-phase retry: `--yes --only-phase <phase>`, a validated `--user`,
 /// then `--presence on|off` (and `--absence-lock on|off`, `--absence-lock-delay <s>`, GitHub
-/// #811) for the presence phase or `--lock-widget on|off` for the lock widget phase when
+/// #811, `--key-unlock <mode>`, `--key-plain-stick on|off`, GitHub #817) for the presence phase or `--lock-widget on|off` for the lock widget phase when
 /// answered, exactly as [`setup_args`] emits them. `setup.sh` refuses every option of
 /// another phase with `--only-phase`, so none is emitted.
 pub fn root_phase_retry_args(a: &Answers, phase: RootPhase) -> Result<Vec<String>, WizardError> {
@@ -279,6 +296,7 @@ pub fn root_phase_retry_args(a: &Answers, phase: RootPhase) -> Result<Vec<String
         RootPhase::Presence => {
             push_switch(&mut args, "--presence", a.presence);
             push_absence_lock(&mut args, a)?;
+            push_key_unlock(&mut args, a)?;
         }
         RootPhase::LockWidget => push_switch(&mut args, "--lock-widget", a.lock_widget),
     }
