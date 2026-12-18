@@ -24,6 +24,7 @@ Welcome to the technical documentation for **soos** (local zero-trust facial ver
 | [**Camera V4L2 Crate**](CAMERA_V4L_CRATE.md) | `soos-camera-v4l` MMAP capture manager, format negotiation and `mock-camera` feature. | Daemon Developers |
 | [**Frame Crate**](FRAME_CRATE.md) | `soos-frame` pure, I/O-free `Frame`, `PixelFormat` and `SensorType` shared by capture and vision. | Vision Developers, Daemon Developers |
 | [**Brand Reveal Crate**](BRAND_REVEAL_CRATE.md) | `soos-brand-reveal` pure timeline and geometry of the `soos-gui` start-up brand reveal (V17). | GUI Developers |
+| [**soos-cli Crate**](SOOS_CLI_CRATE.md) | `soos-cli`, the terminal entry point: a small menu and the `admin`/`enroll` subcommands, forwarded unchanged to `soos-admin` and `soos-enroll` (GitHub #832). | Users, Operators, Maintainers |
 | [**Setup Wizard Crate**](SETUP_TUI_CRATE.md) | `soos-setup-tui` setup wizard: the interactive full-screen `soos-setup` and its non-interactive mode, both driving `scripts/setup.sh` (GitHub #707). | Maintainers, Operators |
 | [**Ring Crate**](RING_CRATE.md) | `soos-ring` find-my-PC ring of the phone companion: generated alarm, audio-sink supervisor, restore guarantee. | Remote Companion Developers, Security Reviewers |
 | [**Intruder Crate**](INTRUDER_CRATE.md) | `soos-intruder` intruder alarm of the phone companion: pure state machine, armed-state file codec, strobe timing. | Remote Companion Developers, Security Reviewers |

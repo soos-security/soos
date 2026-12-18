@@ -4012,6 +4012,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-cli"
+version = "0.1.0"
+dependencies = [
+ "ratatui",
+ "signal-hook",
+ "tempfile",
+]
+
+[[package]]
 name = "soos-companion-credentials"
 version = "0.1.0"
 dependencies = [

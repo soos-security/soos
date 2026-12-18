@@ -52,6 +52,7 @@ Every feature below is merged on `main` and documented.
 | One-command setup | `scripts/setup.sh` detects the host, installs the build dependencies and the pinned Rust toolchain, builds, installs and enrolls your face; with your Tailscale login and node name it also sets up the phone companion with every feature on except remote unlock and the camera view over Funnel, which it asks about; PAM activation stays a separate step | [`Docs/PACKAGING_AND_PROVISIONING.md`](Docs/PACKAGING_AND_PROVISIONING.md) §3.0 |
 | Packages and installer | `.deb`, `.rpm` and Arch packages, a fail-closed installer that rolls back on error, upgrade and uninstall procedures | [`Docs/PACKAGING_AND_PROVISIONING.md`](Docs/PACKAGING_AND_PROVISIONING.md) §7, §9 |
 | Desktop app `soos` | Listed as soos in the applications menu: live diagnostic, guided enrollment with liveness checks, enrolled profiles, first-run tour with feature switches; the former command `soos-gui` still starts it (deprecated alias) | [`Docs/GUI_APPLICATION.md`](Docs/GUI_APPLICATION.md) |
+| Terminal `soos-cli` | One terminal program: `soos-cli` alone opens a small menu of the usual checks and actions; `soos-cli admin ...` and `soos-cli enroll ...` run `soos-admin ...` and `soos-enroll ...` unchanged (same options, output, exit codes and privileges); the old commands keep working | [`Docs/SOOS_CLI_CRATE.md`](Docs/SOOS_CLI_CRATE.md) |
 | Lock-screen widget | Shows on the lock screen whether soos is scanning your face: a swaylock-plugin background widget, a hyprlock label and a GNOME Shell 45+ extension (a KDE Plasma adapter comes later) | [`Docs/LOCKSCREEN_WIDGET.md`](Docs/LOCKSCREEN_WIDGET.md) |
 | Phone companion `soos-remote` | User-level service reached over Tailscale Serve, or Funnel from the internet: lock status, remote lock, passkey unlock, failed-password alerts, push notifications, live camera view after a passkey check, a find-my-PC ring that plays an alarm on the PC after a passkey check, battery level, offline history, a first-run feature tour in the web app. The one-command setup turns Funnel, unlock, the camera view and the alerts on; a manual install leaves them off; all but the failed-password alerts and the ring can be turned off in the `soos` app, and every key in `remote.toml` together with the keys that depend on it | [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md) |
 | Android app | Trusted Web Activity shell around the companion web app (every web feature, passkeys in Chrome), paired from the `#enroll=` link of the PC, plus opt-in PC offline alerts, a background check of the PC turned on when pairing | [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md) §2o "Android app" |
@@ -192,7 +193,7 @@ off with `sudo touch /etc/soos/presence.disable` or `[presence] enabled = false`
 ### 3. Verify Before Activating PAM
 
 ```bash
-soos-admin status                                # daemon, socket and unit health
+soos-admin status                                # daemon, socket and unit health (same as: soos-cli admin status)
 soos-admin test-pam                              # a REAL authentication attempt through the daemon (uses the camera, counts against rate limits)
 ```
 

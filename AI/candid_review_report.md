@@ -1,122 +1,128 @@
 # Candid Review Report
 
 - **Date**: 2026-12-18
-- **Target Branch**: `feat/soos-app-entry-point`
-- **Base (merge-base)**: `9f9e15de`
-- **Reviewed-Diff-Fingerprint**: `5acf48f069ecbe7bba44e4a7b738fe20ad0b060816bf9bfde94e50b3185aed16`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/443_soos_app_entry_point.md`, `Docs/GUI_APPLICATION.md`, `Docs/NIXOS.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/README.md`, `README.md`, `crates/gui/Cargo.toml`, `crates/gui/src/args.rs`, `crates/gui/src/entry_point.rs`, `crates/gui/src/lib.rs`, `crates/gui/src/main.rs`, `crates/gui/tests/it/entry_point_tests.rs`, `crates/gui/tests/it/main.rs`, `nix/package.nix`, `packaging/arch/PKGBUILD`, `packaging/desktop/io.github.soos_security.soos.desktop`, `packaging/desktop/io.github.soos_security.soos.metainfo.xml`, `packaging/rpm/soos.spec`, `scripts/install.sh`, `scripts/setup.sh`, `scripts/uninstall.sh`, `tests/docker/pam_rollback_test.sh`, `tests/docker/push_sender_system_unit_test.sh`, `tests/invariants/src/app_entry_point_contract.rs`, `tests/invariants/src/desktop_metadata_contract.rs`, `tests/invariants/src/installer_contract.rs`, `tests/invariants/src/lib.rs`, `tests/invariants/src/lockscreen_installer_contract.rs`, `tests/invariants/src/onboarding_packaging_contract.rs`, `tests/invariants/src/polkit_actions_contract.rs`, `tests/invariants/src/push_sender_system_contract.rs`, `tests/invariants/src/readme_contract.rs`, `tests/invariants/src/setup_contract.rs`, `tests/invariants/src/setup_deps_contract.rs`, `tests/invariants/src/setup_user_phase_contract.rs`
+- **Target Branch**: `feat/soos-cli`
+- **Base (merge-base)**: `a0f56e01`
+- **Reviewed-Diff-Fingerprint**: `4d7b7b130d06ea026d612d19a54534e82cfeff02e2bbdcaa1f0588fc38e82d6c`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/444_soos_cli_entry_point.md`, `Cargo.lock`, `Cargo.toml`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/README.md`, `Docs/SOOS_CLI_CRATE.md`, `README.md`, `crates/cli/Cargo.toml`, `crates/cli/src/{args,forward,input,lib,main,menu,privilege,terminal,ui}.rs`, `crates/cli/tests/it/{args_tests,forward_binary_tests,forward_tests,input_tests,main,menu_tests,privilege_tests,ui_tests}.rs`, `nix/package.nix`, `packaging/arch/PKGBUILD`, `packaging/rpm/soos.spec`, `scripts/install.sh`, `scripts/setup.sh`, `scripts/uninstall.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/soos_cli_contract.rs`
 
 ## 1. Executive Summary
 
-GitHub #832 PR 1 renames the program of the `soos-gui` package to `soos` (`autobins = false`, one
-`[[bin]] name = "soos"`) and keeps `soos-gui` as a deprecated alias: a relative symbolic link
-`soos-gui -> soos` made by `install.sh` (new journaled `tracked_symlink`), the PKGBUILD, the RPM
-spec and the Nix package. The desktop entry, AppStream `<binary>`, `uninstall.sh`, the
-`setup.sh` up-to-date check, the Docker staging scripts and the contract fixtures follow. The GUI
-logs a one-time notice when `argv[0]` ends in `soos-gui`; the check gates nothing else.
+New business crate `crates/cli` (`soos-cli`): `admin|enroll ARGS` exec the sibling
+`soos-admin`/`soos-enroll` of `/proc/self/exe` with raw `OsString` arguments and a bare
+`argv[0]`; a 10-entry ratatui menu without arguments on a terminal; usage and exit 2 without a
+terminal. Optional install artifact wired into install.sh (journaled `tracked_install`),
+uninstall.sh, PKGBUILD, RPM `%files`, Nix (workspace build) and the setup.sh up-to-date check.
+No setuid, no polkit action, no PAM or daemon change. No existing test assertion changed. No
+CRITICAL or MAJOR finding; three SUGGESTION-level items.
 
-No CRITICAL or MAJOR defect found. Two MINOR robustness notes and one SUGGESTION are listed in
-section 4; none blocks the merge.
-
-Verification run by this reviewer (shared target, build lock held): `bash -n` on the five changed
-shell scripts (all OK); `cargo test -p soos-gui --test it -- entry_point` (3 passed);
-`cargo test -p soos-invariants --lib` with filters `app_entry_point` (7 passed), `installer`
-(76 passed), `desktop_metadata` (10 passed), `readme_contract onboarding_packaging` (22 passed).
+Verified locally (shared target, build lock): `cargo test -p soos-cli --all-features` (26 tests
+pass), `cargo clippy -p soos-cli --all-targets --all-features -D warnings` clean, invariants
+`--lib` filters `soos_cli` (6), `installer` (76), `business_crates`, `setup_tui` (STW12, 5),
+`packag`, `rpm`, `arch`, `nix`, `uninstall`, `app_entry`, `workspace`, `tree`, `crate`, `docs`,
+`setup_sh` all green; `bash -n` on install.sh, setup.sh, uninstall.sh and PKGBUILD.
 
 ## 2. Test Changes
 
-Mechanical listing (frozen patch): one removed assertion line,
-`desktop_metadata_contract.rs` `assert_eq!(binaries, ["soos-gui"])` replaced by
-`assert_eq!(binaries, ["soos"])`. No `#[ignore]`, `should_panic`, tolerance or inline test module
-change.
-
-Per changed test file:
-- `desktop_metadata_contract.rs`: `REQUIRED` artifact list, DSK1 `Exec`, DSK2 `<binary>` now
-  `soos`. Same strength (exact equality), required by the rename (ADR 2026-12-18, AEP8).
-- `installer_contract.rs`: `REQUIRED_ARTIFACTS` and the expected staged path/mode
-  `usr/bin/soos` 0755 (same strength); four helpers made `pub(crate)` for reuse, no logic change.
-- `lockscreen_installer_contract.rs`: fixture list; LKI2 now deletes the `soos` artifact to prove a
-  required artifact stays mandatory (same assertion, renamed artifact); setup stubs stage `soos` and
-  create the alias link so `system_up_to_date` sees a current install.
-- `onboarding_packaging_contract.rs`: RPM `%install`/`%files` and PKGBUILD needles now name `soos`.
-  The `soos-gui` `%files` entry and link are asserted by the new AEP6, so coverage is kept.
-- `polkit_actions_contract.rs`, `push_sender_system_contract.rs`, `setup_contract.rs`,
-  `setup_deps_contract.rs`, `setup_user_phase_contract.rs`: fixture artifact names and stub
-  installers (`soos` plus `ln -sfn soos .../soos-gui`). Setup-only changes, no assertion touched.
-- `readme_contract.rs`: needle `soos-gui` -> "the `soos` app" in `COMPANION_DEFAULT_NEEDLES`; same
-  count and strength, required because the README security section now names the app `soos`.
-- `tests/docker/*.sh`: staging names and the rollback leftover list (adds `/usr/bin/soos`, keeps
-  `/usr/bin/soos-gui`): strengthened.
-- New: `crates/gui/tests/it/entry_point_tests.rs` (AEP1–AEP2) and
-  `tests/invariants/src/app_entry_point_contract.rs` (AEP3–AEP9). They fail against plausible wrong
-  implementations (a copied binary instead of a link, an absolute link target, a missing `%files`
-  entry, a substring alias match such as `xsoos-gui`).
-
-No test weakening found.
+Mechanical listing from `target/candid_diff.patch`:
+- Test files touched: the eight new files under `crates/cli/tests/it/`, new
+  `tests/invariants/src/soos_cli_contract.rs`, and `tests/invariants/src/lib.rs`.
+- Removed/changed assertion lines (`^-` with assert/#[test]/proptest/should_panic): **none**.
+- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance/epsilon): **none**.
+- Inline `mod tests` changes: none.
+- `tests/invariants/src/lib.rs`: only additions (`"cli"` in the `test_business_crates_forbid_unsafe_code`
+  list, and the `mod soos_cli_contract` declaration). The whole patch has six `-` lines, all in
+  docs/comments (project-facts crate count sentence, AGENTS tree line, Cargo.toml comments,
+  README command list). No contract migration needed; the claim holds.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- `tracked_symlink` (`scripts/install.sh:960`): mirrors `tracked_install`. Existing directory at
-  `soos-gui` -> refused, `return 1` under `set -e` triggers the rollback (PASS). Existing regular file
-  or link -> `cp -a` backup (copies the link itself, not its target) and journaled restore (PASS).
-  New path -> `JOURNAL_FILES`, removed on rollback (PASS). Link made under a temp name in the same
-  directory and renamed with `mv -fT`, so a link-to-directory at the destination is replaced, not
-  entered (PASS). Target is the bare relative `soos`, correct under any `--destdir`/`--prefix`
-  because both files live in `TARGET_BIN_DIR` (PASS, AEP3 checks `read_link == "soos"`).
-- Rollback restore over the new link: `mv -f` of the restored regular file onto a link to a regular
-  file (or a dangling link if `soos` was already removed) replaces the link (PASS).
-- `--allow-missing` without the `soos` artifact: the link is skipped, no dangling alias (PASS).
-- `setup.sh system_up_to_date`: compares `soos` and requires `readlink == soos`, so an older install
-  with a `soos-gui` program is reinstalled (PASS, AEP7).
-- Old-name consumers searched: polkit `exec.path` names only `soos-admin`/`soos-enroll` (unchanged);
-  no systemd unit, autostart entry, CI workflow, Docker file, `build_*.sh`, Debian rules (uses
-  `install.sh`) or capture script invokes the `soos-gui` program; `cargo -p soos-gui` callers keep
-  working (package name unchanged). In-tree `GuiArgs::try_parse_from(["soos-gui", ...])` calls only
-  pass argv[0] to clap and are unaffected. IPC `service` and audit `SYSLOG_IDENTIFIER` stay
-  `soos-gui` by design (documented) (PASS).
-- Nix: `wrapProgram "$out/bin/soos"` then `ln -s soos "$out/bin/soos-gui"`; makeWrapper's
-  `exec -a "$0"` keeps argv[0] so the notice still fires through the alias; `.soos-gui-wrapped`
-  style names are covered as negatives in AEP2 (PASS).
-- Package upgrades: file-to-symlink type changes are handled by pacman, rpm and dpkg (PASS).
+- `args::parse`: only the first argument is inspected; `admin`/`enroll` must match exactly;
+  `--help admin` is Unknown (exit 2). PASS.
+- `sibling_path`: relative path → None; `/soos-cli` (dir `/`) → None; `" (deleted)"` suffix only
+  affects the file name, the directory is reused. PASS.
+- Exit codes: NotFound → 127, other exec errors → 126 (ENOEXEC, EACCES); test SCL7 covers both
+  on the real binary with PATH decoys. PASS.
+- Menu catalogue: I checked every entry against the clap definitions: `status`, `logs`,
+  `camera list`, `pam check`, `lost-mode status`, `proximity status`, `key list` exist in
+  `crates/admin-cli/src/args.rs`; `enroll`, `verify`, `list` in `crates/enrollment-cli/src/args.rs`.
+  `soos-enroll enroll` without `--username` resolves `SUDO_UID`/`PKEXEC_UID`, so the
+  "Enrol my face" doc claim is correct. PASS.
+- STW12: `soos-cli` depends on `ratatui` and `signal-hook` only, never on `soos-setup-tui`;
+  STW12 invariants pass. PASS.
+- Crate registration (AGENTS.md): `Docs/SOOS_CLI_CRATE.md`, AGENTS and ARCHITECTURE trees,
+  project facts, forbid-unsafe list, `#![forbid(unsafe_code)]` in lib and bin. PASS.
 
 ### PAM Concurrency & Deadlines
-No change to `crates/pam` or the daemon. N/A (PASS).
+- No change to `crates/pam`, the daemon or the IPC. Not applicable. PASS.
 
-### Panic Safety & Fail-Closed
-`started_through_deprecated_alias` uses `Path::file_name` equality, no indexing or unwrap; an empty
-or non-UTF-8 argv[0] is "not the alias". It only selects a `tracing::warn!` after the logging
-subscriber is installed and gates no behavior, so trusting argv[0] is harmless (PASS).
+### Panic Safety & Fail-Closed / Privilege
+- No `unwrap`/`expect`/`panic!`/indexing in `src/` (slice access through `get`).
+- Root entries: `Menu::handle` returns `Run` for a `Privilege::Root` entry only when
+  `is_root`; `is_root` is true only when `/proc/self/status` is readable (64 KiB bound) and
+  its effective uid field is 0; unreadable → not root. The menu never calls sudo/pkexec. A
+  non-root menu cannot cause a privileged action; the forwarded programs enforce their own
+  checks anyway. PASS.
+- No untrusted input reaches a command: menu arguments are `&'static` constants; forwarded
+  CLI arguments go to `execv` without a shell. PASS.
+- Exec path security scenarios:
+  - `sudo soos-cli admin …` with `secure_path`: `/usr/bin/soos-cli` → `/usr/bin/soos-admin`. PASS.
+  - `/usr/bin/soos-cli` as a symbolic link to another directory: the kernel resolves it, so the
+    siblings are taken next to the real file (packages install all three in one directory).
+    Not a hijack vector (a user-made symlink resolves back to the root-owned directory). PASS.
+  - Copy or hard link of `soos-cli` in a user-writable directory, run by root: the sibling is
+    then taken from that directory. For a copy, the attacker could equally replace `soos-cli`
+    itself, so it is no worse than running any program from that directory. For a hard link the
+    file content stays genuine (a checksum matches) while the sibling is attacker-chosen; this
+    needs `fs.protected_hardlinks=0` (or the user owning/writing the file) and the same file
+    system, and root running a binary out of a user directory. Not worse in practice than
+    running by path, but undocumented → SUGGESTION 1.
+  - procfs missing: `read_link` fails → 127 with message, no fallback. PASS.
+- Terminal restoration: `Restore` guard drops on every return path, panic hook restores before
+  the previous hook, signals only set flags (raw mode turns Ctrl-C into byte 0x03 → Quit). The
+  guard and terminal are dropped before a forwarded program runs and re-entered afterwards; the
+  key reader has no read pending during the run (a `Run` only follows `Poll::Keys`, which
+  clears `pending`). SIGTERM/SIGHUP during a run end the menu after the child exits. PASS.
+- Forward mode registers no signal handler; std's `exec` resets SIGPIPE to default, so
+  `soos-cli admin logs | head` behaves as `soos-admin`. PASS.
 
 ### Test Integrity & Anti-Weakening
-See section 2. All migrations are required by the rename and keep or raise strength (PASS).
+- No existing assertion changed (section 2). New tests can fail against plausible wrong code:
+  SCL7 puts decoys first on `PATH` and checks byte-exact non-UTF-8 argv and the sibling's exit
+  code; SCL4 checks the root entry returns `None` action and a `sudo soos-cli …` notice when not
+  root. SCL3's "names existing subcommands" only checks the `soos-cli <sub>` prefix, not the
+  target clap trees → SUGGESTION 2.
 
 ### Memory, Bounds & Secrets
-The notice is a constant string naming no path, user or argument (asserted, AEP2). No new I/O
-(PASS).
+- Bounded reads: `/proc/self/status` 64 KiB, key reader 256-byte chunks with a 64 interrupted
+  reads cap, Enter wait 1 KiB. No logging of credentials, frames or embeddings; output is the
+  command line of fixed menu entries and exec error paths. PASS.
 
 ### Supply Chain & Automation
-No dependency, `deny.toml` or workflow change. Shell changes pass `bash -n` (PASS).
+- No new external crate (ratatui and signal-hook already in Cargo.lock for setup-tui; lock
+  adds only the workspace package). Installer: `tracked_install` journals new files and backs up
+  replaced ones, so rollback removes or restores `soos-cli`; optional artifact skipped with an
+  info line; uninstall removes it; setup.sh compares it only when built. Debian goes through
+  install.sh. No workflow change. PASS.
 
 ### English-Only Policy
-All code, comments and documentation in the diff are English (PASS).
+- All code, comments, docs and walkthrough in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `tests/docker/pam_rollback_test.sh:252` — the leftover check uses `[[ ! -e ... ]]`,
-  which is true for a dangling symbolic link; a rollback that removed `/usr/bin/soos` but left the
-  `soos-gui` link behind would pass. Use `[[ ! -e x && ! -L x ]]` for the leftover list in a later
-  change (the current journal logic does remove the link, so no shipped defect).
-- **[MINOR]** `AI/VERIFICATION_MATRIX.md` AEP4 says "journaled, restored by the rollback", but
-  `test_aep4_install_sh_replaces_an_older_soos_gui_program` only checks the forward path; no
-  automated test forces a failure after `tracked_symlink` and checks the older `soos-gui` program
-  is restored. The code path is the same journal as `tracked_install` and reads correct; consider a
-  rollback case in a follow-up.
-- **[SUGGESTION]** `scripts/uninstall.sh:815`, `scripts/install.sh:1111` — `/usr/bin/soos` is a
-  generic name; `install.sh` overwrites (with a rollback backup) and `uninstall.sh` removes whatever
-  file is there, without checking it is ours. The same pattern already applies to every other soos
-  binary and package managers detect file conflicts, and no known distribution package ships
-  `/usr/bin/soos`; worth a sentence in the ADR if a collision is ever reported.
+- **[SUGGESTION]** `Docs/SOOS_CLI_CRATE.md:48` (rule in `crates/cli/src/forward.rs:79`) — the
+  sibling rule trusts the directory of the binary. State the trust assumption: a copy or hard
+  link of `soos-cli` placed in a directory others can write forwards to whatever `soos-admin`/
+  `soos-enroll` sits there, so root should only run the packaged one (as with any program).
+- **[SUGGESTION]** `crates/cli/tests/it/menu_tests.rs:27` — the test name claims the entries name
+  existing subcommands but only checks the `soos-cli <sub>` prefix; a renamed `soos-admin`
+  subcommand would only fail at run time. An invariant reading the clap enums of
+  `crates/admin-cli/src/args.rs` and `crates/enrollment-cli/src/args.rs` would pin it (manually
+  verified correct today).
+- **[SUGGESTION]** `crates/cli/src/terminal.rs:176` — keys after the first action in one chunk
+  are dropped, and bytes beyond the 256-byte chunk stay in std's global `Stdin` buffer where the
+  forwarded child cannot see them (type-ahead only; harmless).
 
 ## 5. Final Verdict
 

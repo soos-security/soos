@@ -1,0 +1,27 @@
+[package]
+name = "soos-cli"
+description = "soos-cli: the one terminal entry point of soos (GitHub #832 PR 2): a small menu and the admin and enroll subcommands, forwarded unchanged to soos-admin and soos-enroll"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "soos-cli"
+path = "src/main.rs"
+
+[lib]
+name = "soos_cli"
+path = "src/lib.rs"
+
+[dependencies]
+ratatui = { workspace = true }
+signal-hook = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

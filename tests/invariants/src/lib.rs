@@ -707,6 +707,8 @@ mod tests {
             "proximity",
             // GitHub #707: the setup wizard engine and its soos-setup driver.
             "setup-tui",
+            // GitHub #832 PR 2: soos-cli, the terminal entry point.
+            "cli",
             // GitHub #671 PR 2: the JPEG path of the live camera view.
             "preview-jpeg",
             // GitHub #671 PR 3: the HTTP framing extracted from soos-remote.
@@ -4547,6 +4549,11 @@ mod desktop_metadata_contract;
 /// ADR 2026-12-18 "Two User-Facing Entry Points: `soos` and `soos-cli`"; rows AEP3-AEP9).
 #[cfg(all(test, unix))]
 mod app_entry_point_contract;
+
+/// `soos-cli`, the terminal entry point: crate registration, the forwarding rule, packaging and
+/// no new privilege (GitHub #832 PR 2; rows SCL9-SCL14).
+#[cfg(all(test, unix))]
+mod soos_cli_contract;
 
 /// The PAM client authenticates the daemon end with `SO_PEERCRED` and the test-only
 /// `test-daemon-uid` feature is never shipped (GitHub #731; rows DPK8-DPK11).

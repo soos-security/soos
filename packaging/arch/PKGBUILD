@@ -46,6 +46,9 @@ package() {
     install -Dm755 "scripts/provision_master_key.sh" "${pkgdir}/usr/libexec/soos/provision-master-key"
     install -Dm755 "target/release/soos-admin" "${pkgdir}/usr/bin/soos-admin"
     install -Dm755 "target/release/soos-enroll" "${pkgdir}/usr/bin/soos-enroll"
+    # The terminal entry point (GitHub #832 PR 2): forwards to the two programs above, which
+    # must stay in the same directory.
+    install -Dm755 "target/release/soos-cli" "${pkgdir}/usr/bin/soos-cli"
     # The desktop app is soos; soos-gui stays a deprecated alias, a relative symbolic link
     # (ADR 2026-12-18 "Two User-Facing Entry Points: `soos` and `soos-cli`").
     install -Dm755 "target/release/soos" "${pkgdir}/usr/bin/soos"
