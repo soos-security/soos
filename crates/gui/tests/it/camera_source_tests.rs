@@ -808,7 +808,7 @@ fn test_handover_executor_without_camera_source_still_resumes() {
 
 #[test]
 fn test_gui_main_selects_camera_source_at_runtime() {
-    let main = include_str!("../src/main.rs");
+    let main = include_str!("../../src/main.rs");
     assert!(
         !main.contains("decide_camera_mode("),
         "main.rs must not freeze the camera source with a one-shot startup decision"
@@ -817,6 +817,6 @@ fn test_gui_main_selects_camera_source_at_runtime() {
         main.contains("attach_camera_source"),
         "main.rs must hand the camera source to the runtime supervisor"
     );
-    let app = include_str!("../src/app.rs");
+    let app = include_str!("../../src/app.rs");
     assert!(app.contains("CameraSourceSupervisor") && app.contains("HandoverExecutor"));
 }

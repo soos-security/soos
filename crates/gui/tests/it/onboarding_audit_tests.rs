@@ -10,7 +10,7 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
-mod common;
+use crate::common;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -42,7 +42,7 @@ fn test_obt_state_file_is_written_only_in_the_users_own_tree() {
 
 #[test]
 fn test_obt_mark_seen_checks_ownership_before_creating_anything() {
-    let src = include_str!("../src/onboarding.rs");
+    let src = include_str!("../../src/onboarding.rs");
     let mark = src.find("pub fn mark_seen").expect("mark_seen exists");
     let body = &src[mark..];
     let check = body
@@ -55,7 +55,7 @@ fn test_obt_mark_seen_checks_ownership_before_creating_anything() {
         check < create,
         "the ownership check must precede any creation"
     );
-    let app = include_str!("../src/app.rs");
+    let app = include_str!("../../src/app.rs");
     assert!(
         app.contains("owned_by_euid("),
         "the app never uses a tour store in another user's tree"
@@ -95,7 +95,7 @@ fn test_obt_dead_worker_reports_a_failed_change() {
 
 #[test]
 fn test_obt_every_task_submission_goes_through_submit_task() {
-    let app = include_str!("../src/app.rs");
+    let app = include_str!("../../src/app.rs");
     assert_eq!(
         app.matches("self.tasks.submit(").count(),
         1,

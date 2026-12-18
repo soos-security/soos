@@ -1,5 +1,5 @@
 //! Build-time validation of `SOOS_BINDIR` (GitHub #318), shared by `crates/gui/build.rs` and
-//! `crates/gui/tests/program_path_tests.rs`.
+//! `crates/gui/tests/it/program_path_tests.rs`.
 //!
 //! `scripts/install.sh --build` exports `SOOS_BINDIR=<prefix>/bin`, so the GUI's privileged
 //! actions run `soos-enroll` from where that installer put it. The value ends up in an argument

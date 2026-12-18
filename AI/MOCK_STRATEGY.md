@@ -168,7 +168,7 @@ The BLE proximity token is tested without a phone, an adapter or BlueZ:
   shared `SpyCamera` pipeline (zero wakes and captures on a refusal).
 - **Pairing (GitHub #682, `MockBluez` of the admin CLI, `ScriptedUi`).** `soos-admin proximity
   pair | unpair` drive the synchronous `soos_bluez_pairing::PairingBluez` seam.
-  `crates/admin-cli/tests/proximity_pair_tests.rs` scripts each step (adapter check, scan, bond
+  `crates/admin-cli/tests/it/proximity_pair_tests.rs` scripts each step (adapter check, scan, bond
   with a confirmation code, Just Works or a failure, identity address, public-key read, RSSI
   samples, bond removal) and records the calls, the timeouts and the removed bonds; `ScriptedUi`
   accepts or refuses the code and records what it was shown. The tests assert that every failure

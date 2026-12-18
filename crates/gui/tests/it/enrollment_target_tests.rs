@@ -137,7 +137,7 @@ fn test_gui01_replacing_a_listed_template_needs_confirmation() {
 
 #[test]
 fn test_gui01_card_has_no_free_uid_input() {
-    let app = include_str!("../src/app.rs");
+    let app = include_str!("../../src/app.rs");
     assert!(
         !app.contains("DragValue::new(&mut self.enrollment.target_uid)"),
         "the target UID is never typed"
@@ -146,7 +146,7 @@ fn test_gui01_card_has_no_free_uid_input() {
         !app.contains("self.enrollment.target_uid"),
         "the template UID comes from the resolved account only"
     );
-    let state = include_str!("../src/state.rs");
+    let state = include_str!("../../src/state.rs");
     assert!(
         !state.contains("target_uid: current_uid"),
         "the GUI UID is never the implicit target"
@@ -279,7 +279,7 @@ fn test_gui01_alias_of_an_account_is_refused_before_binding() {
         require_primary_name(&unnamed, &name_of),
         Err(EnrollmentTargetError::UnnamedUid(4242))
     );
-    let app = include_str!("../src/app.rs");
+    let app = include_str!("../../src/app.rs");
     assert!(
         app.contains("require_primary_name(&target, &system_name_of)"),
         "the GUI save path checks the primary name before binding"

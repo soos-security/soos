@@ -731,15 +731,18 @@ fn test_gmo5_no_retry_and_no_late_override() {
 #[test]
 fn test_gmo5_no_process_spawn_and_direct_workspace_dependencies() {
     for (name, src) in [
-        ("motion.rs", include_str!("../src/motion.rs")),
-        ("motion/portal.rs", include_str!("../src/motion/portal.rs")),
+        ("motion.rs", include_str!("../../src/motion.rs")),
+        (
+            "motion/portal.rs",
+            include_str!("../../src/motion/portal.rs"),
+        ),
     ] {
         let code = production(src);
         for forbidden in ["Command::new", "std::process", "process::Command"] {
             assert!(!code.contains(forbidden), "{name} must not use {forbidden}");
         }
     }
-    let manifest = include_str!("../Cargo.toml");
+    let manifest = include_str!("../../Cargo.toml");
     let deps: Vec<&str> = manifest
         .split("[dependencies]")
         .nth(1)
@@ -1005,7 +1008,7 @@ fn test_gmo8_face_overlay_is_never_interpolated() {
     );
     assert_eq!(overlay::face_box_color(true), theme::FACE_LIVE);
     assert_eq!(overlay::face_box_color(false), theme::FACE_SPOOF);
-    let src = production(include_str!("../src/overlay.rs"));
+    let src = production(include_str!("../../src/overlay.rs"));
     assert!(
         !src.contains("motion::") && !src.contains("animate"),
         "no motion in the overlay"
@@ -1031,8 +1034,11 @@ fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
 #[test]
 fn test_gmo9_spinners_replaced_and_authorization_text_visible() {
     for (name, src) in [
-        ("header.rs", include_str!("../src/header.rs")),
-        ("camera_status.rs", include_str!("../src/camera_status.rs")),
+        ("header.rs", include_str!("../../src/header.rs")),
+        (
+            "camera_status.rs",
+            include_str!("../../src/camera_status.rs"),
+        ),
     ] {
         assert!(!src.contains("Spinner"), "{name} still uses egui::Spinner");
     }
@@ -1069,7 +1075,7 @@ fn test_gmo9_spinners_replaced_and_authorization_text_visible() {
 /// GMO10: `motion.rs` denies panic paths and allocates nothing in production code.
 #[test]
 fn test_gmo10_motion_module_has_no_panic_path_or_allocation() {
-    let src = include_str!("../src/motion.rs");
+    let src = include_str!("../../src/motion.rs");
     for lint in [
         "clippy::indexing_slicing",
         "clippy::unwrap_used",

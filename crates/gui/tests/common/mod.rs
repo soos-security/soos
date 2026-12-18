@@ -1,9 +1,24 @@
-//! Shared bounded-polling helper for timing-sensitive integration tests (GitHub #280).
+//! Shared test helpers of the consolidated `tests/it` target of `soos-gui` (GitHub #671, ADR
+//! 2026-12-18 "Consolidation of the `soos-gui` and `soos-admin-cli` Integration Test Binaries"):
+//! one copy of each helper for every suite of the target, which imports it as
+//! `use crate::common;` or `use crate::common::<name>;`.
 //!
-//! A fixed sleep or a tight poll bound before an assertion guesses how long a background
-//! thread needs, which fails on a loaded host. Tests instead poll the observable condition
-//! with a generous upper bound and then run their original, unchanged assertion: a condition
-//! that never becomes true within the bound still fails that assertion.
+//! Bounded polling (GitHub #280): a fixed sleep or a tight poll bound before an assertion
+//! guesses how long a background thread needs, which fails on a loaded host. Tests instead
+//! poll the observable condition with a generous upper bound and then run their original,
+//! unchanged assertion: a condition that never becomes true within the bound still fails that
+//! assertion.
+
+#![allow(
+    dead_code,
+    reason = "Shared test helpers: each suite of the target uses the items it needs"
+)]
+
+/// The build-time `SOOS_BINDIR` validation of `crates/gui/build.rs`, the code under test of
+/// `program_path_tests` (included from outside the tests directory, one copy).
+#[path = "../../build_support/bindir.rs"]
+pub mod bindir;
+pub mod stamps;
 
 use std::time::{Duration, Instant};
 

@@ -5,7 +5,7 @@
 # =============================================================================
 # Drives the real `soos-admin` binary and scripts/uninstall.sh --destdir against
 # staging roots created with mktemp; never touches the host's /etc and never
-# needs root. Run by crates/admin-cli/tests/network_lock_shell_tests.rs:
+# needs root. Run by crates/admin-cli/tests/it/network_lock_shell_tests.rs:
 #
 #   network_lock_uninstall_script_test.sh <path-to-soos-admin> <repository-root>
 # =============================================================================

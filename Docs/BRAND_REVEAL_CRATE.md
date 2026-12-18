@@ -81,7 +81,7 @@ section 12 and `AI/auditor_constraints_brand_reveal.md` (C1–C20).
   frame.
 - `crates/brand-reveal/tests/geometry_tests.rs`: union and star contours (starts, closure, half-turns, lengths,
   winding), flattening, unroll and trail lengths, blade radius and rings, degenerate inputs, no allocation per frame.
-- `crates/gui/tests/reveal_tests.rs`: the `soos-gui` driver on a bare `egui::Context` (pending cover, reduced motion,
+- `crates/gui/tests/it/reveal_tests.rs`: the `soos-gui` driver on a bare `egui::Context` (pending cover, reduced motion,
   skip without delivery, bounded skip hold, repaint budget, mask bounds, finite overlay, step 12 and 13 helpers,
   union mask versus the brand wordmark).
 - `tests/invariants/src/brand_reveal_crate_contract.rs`: the crate rules (BRV7).

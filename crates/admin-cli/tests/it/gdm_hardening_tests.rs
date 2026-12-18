@@ -77,7 +77,7 @@ account    required    pam_unix.so
 ";
 
 /// The soos-edited Arch `system-auth` shipped by the package.
-const ARCH_PACKAGED_SYSTEM_AUTH: &str = include_str!("../../../packaging/pam/arch/system-auth");
+const ARCH_PACKAGED_SYSTEM_AUTH: &str = include_str!("../../../../packaging/pam/arch/system-auth");
 
 const ARCH_GDM_PASSWORD: &str = "\
 #%PAM-1.0

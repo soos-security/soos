@@ -16,7 +16,7 @@ use soos_gui::profiles_load::{save_needs_confirmation, ProfilesLoadGate};
 
 /// Text of `SoosApp::new`, from its signature to the next method.
 fn constructor_body() -> &'static str {
-    let app = include_str!("../src/app.rs");
+    let app = include_str!("../../src/app.rs");
     let start = app
         .find("    pub fn new(\n        cc: &eframe::CreationContext<'_>,")
         .expect("SoosApp::new present");
@@ -109,7 +109,7 @@ fn test_glp5_constructor_submits_no_privileged_action() {
 
 #[test]
 fn test_glp6_app_wires_the_gate_and_the_unknown_list_confirmation() {
-    let app = include_str!("../src/app.rs");
+    let app = include_str!("../../src/app.rs");
     assert!(
         app.contains("let profiles_shown = self.current_tab == AppTab::Profiles;")
             && app.contains("self.profiles_load.take_first_open(profiles_shown)"),

@@ -12,8 +12,7 @@
     reason = "Contractual test suite utilizes direct assertions"
 )]
 
-#[path = "../build_support/bindir.rs"]
-mod bindir;
+use crate::common::bindir;
 
 use soos_gui::privileged::{
     import_helper_args, PKEXEC_PROGRAM, SOOS_ENROLL_PROGRAM, SYSTEMCTL_PROGRAM,

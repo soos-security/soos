@@ -283,7 +283,7 @@ the pending star is static, and colour changes are instant.
 ## 9. egui repaint and CPU budget
 
 - **Idle = zero motion repaints.** Once every animation has settled, motion code requests no repaint;
-  frames come only from the existing camera and poll cadences. `crates/gui/tests/responsiveness_tests.rs`
+  frames come only from the existing camera and poll cadences. `crates/gui/tests/it/responsiveness_tests.rs`
   stays green unmodified.
 - **Interactive transitions** call `request_repaint()` once per frame only while unsettled
   (display rate, vsync-capped), and stop on the frame they settle.

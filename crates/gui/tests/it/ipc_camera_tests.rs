@@ -17,8 +17,7 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
-#[path = "common/stamps.rs"]
-mod stamps;
+use crate::common::stamps;
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};

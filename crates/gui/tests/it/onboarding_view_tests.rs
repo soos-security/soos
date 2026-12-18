@@ -156,7 +156,7 @@ fn test_obt_escape_closes_only_when_idle() {
 
 #[test]
 fn test_obt_view_code_performs_no_io() {
-    let src = include_str!("../src/onboarding_view.rs");
+    let src = include_str!("../../src/onboarding_view.rs");
     for forbidden in [
         "Command::new",
         "std::process",
@@ -173,7 +173,7 @@ fn test_obt_view_code_performs_no_io() {
 
 #[test]
 fn test_obt_app_ui_code_still_spawns_no_process() {
-    let src = include_str!("../src/app.rs");
+    let src = include_str!("../../src/app.rs");
     assert!(!src.contains("Command::new"));
     assert!(
         src.contains("FeatureRunner"),

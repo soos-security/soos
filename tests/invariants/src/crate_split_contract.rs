@@ -2598,6 +2598,50 @@ const DAEMON_SEPARATE_TEST_BINARIES: [&str; 19] = [
     "template_account_binding_tests",
 ];
 
+/// The integration test binaries of `soos-gui` kept apart from the consolidated `tests/it`
+/// target (ADR 2026-12-18 "Consolidation of the `soos-gui` and `soos-admin-cli` Integration
+/// Test Binaries", the next step of ADR 2026-12-12 "Crate Size Assessment of `soos-daemon`,
+/// `soos-gui` and `soos-admin-cli`"). Closed list: a new suite goes into `tests/it`, and a suite
+/// leaves it only by an amendment of that ADR:
+/// - `process_guard_tests`: lowers `RLIMIT_CORE` and clears the dumpable flag of its process;
+/// - `camera_status_tests`: `soos_gui::logging::init` installs the process-global `tracing`
+///   subscriber, and the suite asserts that the first call does;
+/// - `readme_snapshots`: the README capture harness (`readme-capture` feature, own helper
+///   directory `tests/readme_capture/`), run by `scripts/capture_readme_assets.sh` as
+///   `--test readme_snapshots` (pinned by `readme_assets_contract`).
+const GUI_SEPARATE_TEST_BINARIES: [&str; 3] = [
+    "camera_status_tests",
+    "process_guard_tests",
+    "readme_snapshots",
+];
+
+/// The integration test binaries of `soos-admin-cli` kept apart from the consolidated
+/// `tests/it` target (same ADR as [`GUI_SEPARATE_TEST_BINARIES`]). Closed list:
+/// - `remote_serve_check_tests`: writes executable `tailscale` stubs and runs them; a stub
+///   still open for writing is inherited by any child forked meanwhile, so a spawn of another
+///   suite in the same process could make its exec fail with `ETXTBSY` (its `SPAWN_LOCK`
+///   serializes only its own tests).
+const ADMIN_CLI_SEPARATE_TEST_BINARIES: [&str; 1] = ["remote_serve_check_tests"];
+
+/// Module names of `text` declared right after a `#[path = "../../…"]` attribute: helpers
+/// included once from outside the crate's tests directory (the PAM fixture stamps of
+/// `soos-admin-cli`, the build-script code of `soos-gui`), which have no file in
+/// `tests/common/`.
+fn external_includes(text: &str) -> Vec<String> {
+    let stripped = strip_comments(text);
+    let lines: Vec<&str> = stripped.lines().map(str::trim).collect();
+    lines
+        .windows(2)
+        .filter(|w| w[0].starts_with("#[path = \"../../"))
+        .filter_map(|w| {
+            let t = w[1].strip_prefix("pub ").unwrap_or(w[1]);
+            t.strip_prefix("mod ")?
+                .strip_suffix(';')
+                .map(str::to_string)
+        })
+        .collect()
+}
+
 /// Module names declared as `mod <name>;` (optionally `pub`) in `text`, in order.
 fn file_module_declarations(text: &str) -> Vec<String> {
     strip_comments(text)
@@ -2619,8 +2663,11 @@ fn file_module_declarations(text: &str) -> Vec<String> {
 /// `tests/common/` are declared once by `tests/common/mod.rs` and reach `tests/it` only through
 /// it, and the manifest keeps Cargo's automatic test discovery. A crate without any
 /// `tests/common/` file (`soos-presence-core`, PR 10) has no helper to include: its
-/// `tests/it/main.rs` must then declare no `common` module at all. `files` are the crate's `.rs`
-/// files as `(path relative to the crate's tests directory, content)`.
+/// `tests/it/main.rs` must then declare no `common` module at all. `tests/common/mod.rs` may
+/// also include a helper from outside the crate's tests directory with a `#[path = "../../…"]`
+/// attribute (`soos-gui`, `soos-admin-cli`): one copy, reached through `common` like the others.
+/// `files` are the crate's `.rs` files as `(path relative to the crate's tests directory,
+/// content)`.
 fn test_layout_violations(
     files: &[(String, String)],
     manifest: &str,
@@ -2719,7 +2766,11 @@ fn test_layout_violations(
         match content("common/mod.rs") {
             None => violations.push("tests/common/mod.rs is missing".to_string()),
             Some(module) => {
-                let mut declared = file_module_declarations(module);
+                let external = external_includes(module);
+                let mut declared: Vec<String> = file_module_declarations(module)
+                    .into_iter()
+                    .filter(|m| !external.contains(m))
+                    .collect();
                 declared.sort();
                 if declared != helpers {
                     violations.push(format!(
@@ -2785,6 +2836,36 @@ fn test_spl16_daemon_test_binaries_match_the_allow_list() {
     assert!(
         violations.is_empty(),
         "crates/daemon/tests departs from the consolidated layout (SPL16):\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn test_spl16_gui_test_binaries_match_the_allow_list() {
+    // ADR 2026-12-18: `soos-gui`, the next step of the crate size assessment.
+    let violations = test_layout_violations(
+        &crate_test_files("crates/gui"),
+        &read("crates/gui/Cargo.toml"),
+        &GUI_SEPARATE_TEST_BINARIES,
+    );
+    assert!(
+        violations.is_empty(),
+        "crates/gui/tests departs from the consolidated layout (SPL16):\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn test_spl16_admin_cli_test_binaries_match_the_allow_list() {
+    // ADR 2026-12-18: `soos-admin-cli`, the next step of the crate size assessment.
+    let violations = test_layout_violations(
+        &crate_test_files("crates/admin-cli"),
+        &read("crates/admin-cli/Cargo.toml"),
+        &ADMIN_CLI_SEPARATE_TEST_BINARIES,
+    );
+    assert!(
+        violations.is_empty(),
+        "crates/admin-cli/tests departs from the consolidated layout (SPL16):\n{}",
         violations.join("\n")
     );
 }
@@ -2884,6 +2965,39 @@ fn test_spl16_layout_check_catches_planted_departures() {
             .iter()
             .any(|v| v.contains("has no tests/common/ helpers")),
         "a dangling `mod common;` must be reported, got {violations:?}"
+    );
+
+    // A helper included once from outside the tests directory (ADR 2026-12-18) passes; a
+    // `#[path]` declaration that stays inside it is still an undeclared-helper mismatch.
+    let external = |path: &str| {
+        [
+            good.iter()
+                .filter(|(rel, _)| rel != "common/mod.rs")
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![file(
+                "common/mod.rs",
+                &format!("//! doc\n#[path = \"{path}\"]\npub mod outside;\npub mod helper;\n"),
+            )],
+        ]
+        .concat()
+    };
+    assert_eq!(
+        test_layout_violations(
+            &external("../../build_support/outside.rs"),
+            "[package]\n",
+            &["a_tests"]
+        ),
+        Vec::<String>::new(),
+        "an include from outside the tests directory passes"
+    );
+    let violations =
+        test_layout_violations(&external("outside_copy.rs"), "[package]\n", &["a_tests"]);
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.contains("must declare exactly the helper files")),
+        "a #[path] declaration inside the tests directory must be reported, got {violations:?}"
     );
 
     let violations = test_layout_violations(&good, "[[test]]\nname = \"x\"\n", &["a_tests"]);

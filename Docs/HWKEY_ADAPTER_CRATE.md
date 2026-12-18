@@ -61,7 +61,7 @@ once, redacted `Debug`), `ctaphid_tests` (HWK9), `hidraw_tests` (HWK10, a sysfs-
 tree), `store_file_tests` (HWK11), `transport_tests` (HWK18), `enroll_tests` (HWK19) and
 `removal_monitor_tests` (HWK20, HWK26) and `relay_tests` (HWK25) against `fake_key::SoftCtap`, a software CTAP2 key behind a
 scripted `FakeHid` (INIT, keepalives, silence, foreign channels, raw answers, removal).
-`crates/admin-cli/tests/key_command_tests.rs` (HWK12, HWK21);
+`crates/admin-cli/tests/it/key_command_tests.rs` (HWK12, HWK21);
 `crates/daemon/tests/it/hwkey_removal_tests.rs` (HWK22, HWK26),
 `crates/daemon/tests/it/hwkey_unlock_tests.rs` (HWK29), `crates/pam/tests/key_relay_tests.rs`
 (HWK28), `crates/protocol/tests/key_relay_tests.rs` (HWK24), `crates/ctap-pin/tests/it.rs`

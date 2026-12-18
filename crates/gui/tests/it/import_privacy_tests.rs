@@ -133,13 +133,13 @@ fn test_import_does_not_hang_when_helper_ignores_stdin() {
 
 #[test]
 fn test_import_and_store_code_never_use_temp_dir() {
-    let privileged = include_str!("../src/privileged.rs");
+    let privileged = include_str!("../../src/privileged.rs");
     assert!(
         !privileged.contains("temp_dir"),
         "privileged.rs must not stage the embedding under temp_dir"
     );
-    let main = include_str!("../src/main.rs");
-    let store_mode = include_str!("../src/store_mode.rs");
+    let main = include_str!("../../src/main.rs");
+    let store_mode = include_str!("../../src/store_mode.rs");
     for (name, src) in [("main.rs", main), ("store_mode.rs", store_mode)] {
         assert!(
             !src.contains("temp_dir")
