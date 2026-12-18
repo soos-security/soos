@@ -309,6 +309,7 @@ soos/
 │   ├── camera-v4l/               # V4L2 MMAP capture, mock-camera feature
 │   ├── frame/                    # soos-frame pure Frame/PixelFormat/SensorType (portable)
 │   ├── intent/                   # soos-intent pure deliberate-gesture machine of the presence intent signal (std only, ADR 2026-12-12)
+│   ├── sonar/                    # soos-sonar pure DSP of the experimental opt-in ultrasonic sonar presence sensing (std only, no I/O, no dependent yet; its verdicts never unlock; ADR 2026-12-19, GitHub #819)
 │   ├── vision/                   # preprocessing, alignment, cosine similarity
 │   ├── inference-ort/            # isolated ONNX Runtime CPU bindings
 │   ├── biometric-store/          # encrypted embeddings at rest

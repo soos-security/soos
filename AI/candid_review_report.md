@@ -1,92 +1,93 @@
 # Candid Review Report
 
-- **Date**: 2026-12-18
-- **Target Branch**: `chore/soos-cli-wording`
-- **Base (merge-base)**: `a71fbc91` (equals `origin/main` after `git fetch`)
-- **Reviewed-Diff-Fingerprint**: `80b909581550180de2030971082d7f7f15661003d13af71cf54582f0b61fe129`
-- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/walkthroughs/446_soos_entry_point_wording.md,
-  Docs/DAEMON.md, Docs/ENROLLMENT_CLI.md, Docs/GUI_APPLICATION.md, Docs/LOCKSCREEN_WIDGET.md,
-  Docs/NETWORK_LOCK.md, Docs/PACKAGING_AND_PROVISIONING.md, Docs/REMOTE_COMPANION.md, README.md,
-  crates/biometric-store/src/error.rs, crates/enrollment-cli/src/{error,keys,rekey}.rs,
-  crates/enrollment-cli/tests/{enroll_camera_busy_tests,rekey_tests}.rs,
-  crates/gui/src/{app,camera_mode,feature_control,intruder_switch,lock_eyes_switch}.rs,
-  crates/gui/tests/it/{camera_source_tests,intruder_switch_tests,lock_eyes_switch_tests}.rs,
-  crates/remote/assets/app.js, packaging/arch/PKGBUILD, scripts/setup.sh,
-  tests/fixtures/setup/remote*.toml (6 files),
-  tests/invariants/src/{companion_wording_contract,entry_point_wording_contract,lib,lock_state_contract,remote_tour_contract,setup_deps_contract,setup_user_phase_contract}.rs
+- **Date**: 2026-12-19
+- **Target Branch**: `feat/sonar-presence-dsp`
+- **Base (merge-base)**: `91ab2a90` (equals `origin/main`; reviewed HEAD `1cc1b95d`)
+- **Reviewed-Diff-Fingerprint**: `f2d5a8742bba6afed14d0bdfaf533800d47a11aba259a2422f8dab4ed6587933`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`,
+  `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/447_sonar_presence_dsp.md`, `Cargo.lock`,
+  `Cargo.toml`, `Docs/README.md`, `Docs/SONAR_CRATE.md`, `crates/sonar/Cargo.toml`, `crates/sonar/src/{calibration,chirp,config,estimator,hint,lib,profile}.rs`,
+  `crates/sonar/tests/it/{calibration_tests,chirp_tests,config_tests,estimator_tests,hint_tests,main,profile_tests,sim}.rs`,
+  `tests/invariants/src/lib.rs`, `tests/invariants/src/sonar_crate_contract.rs`
 
 ## 1. Executive Summary
 
-A wording sweep (GitHub #832 PR 4): user-facing text names the desktop app "the soos desktop app"
-or its command `soos` instead of `soos-gui`; `setup.sh` gains one summary line naming `soos` and
-`soos-cli`; README Quick Start gains the `soos-cli admin|enroll` forms. No control flow, constant
-used as a key, or protocol string changed. Every migrated assertion is equivalent or stricter. One
-MINOR side effect of the generated `remote.toml` comment change was found in the first pass
-(fingerprint `d934f803…`) and is now documented by commit `490b550a` (re-review delta below). No CRITICAL or
-MAJOR finding.
+Re-review of the full diff after fix commit `1cc1b95d` (on top of the first report `a4f7781f`, which requested
+changes for one MAJOR: chirps starting at the 18 kHz floor with a 1 ms fade leaked -10 to -12 dB just under the floor
+and about -37 dB in 100 Hz–17 kHz). The first review of `67ea889c` (DSP correctness, panic safety, bounds, Debug,
+restrict-only mapping, #811 weakening bound in the ADR, registration, English) stands unchanged; this report covers
+the delta and re-states the whole verdict.
 
-## 2. Test Changes (mechanical listing)
+The MAJOR is resolved: `SonarConfig::new` now refuses any sweep closer than `ceil(1500 / fade_ms)` Hz to the floor
+or to the top limit (`ConfigError::SpectralMargin`), the default moved to 18.75–20.75 kHz, and the guarantee is
+stated as a measured bound (`MIN_OUT_OF_BAND_REJECTION_DB` = 40 dB over 100 Hz..18 kHz) in code, docs, ADR and matrix.
+Local gates pass: `cargo test -p soos-sonar` 27/27, clippy `-D warnings` clean, invariants `sonar`/`business_crates` 7/7.
 
-`grep` of the frozen patch: no new `#[ignore]`, `should_panic`, tolerance or `cfg(any())`; two
-removed lines containing `assert`, both migrated in place:
+## 2. Test Changes
 
-- `enrollment-cli/tests/rekey_tests.rs` (KPR11): `contains("soos-gui")` -> `contains("the soos desktop app")`. Equivalent; production hint changed accordingly.
-- `enrollment-cli/tests/enroll_camera_busy_tests.rs` (ECB1, 2 needles): `"soos-gui"` -> `"the soos desktop app (soos)"`. Stricter (longer needle).
-- `gui/tests/it/intruder_switch_tests.rs` (ITA17), `lock_eyes_switch_tests.rs` (LEY5): exact `ROOT_REFUSAL` literal follows the constant. Equivalent exact-equality check.
-- `gui/tests/it/camera_source_tests.rs`: negative check now rejects both "restart soos-gui" and "restart this app". Stricter.
-- `invariants/lock_state_contract.rs` (RVI): needle moved to the new Docs sentence. Equivalent.
-- `invariants/companion_wording_contract.rs` (CWD1/CWD3): the "every feature" detector now flags both names (stricter); CWD3 forbids three spellings instead of one (stricter); `GUI_SWITCHES` needle is longer than the old one; detector self-tests added.
-- `invariants/remote_tour_contract.rs` (PTR-S5, PTR-S10): needle `soos-gui` -> `Features in the soos desktop app` (stricter, longer); new assertion that no "where" line contains `soos-gui` (stricter); PTR-S10 needle follows Docs section 2k.
-- `invariants/setup_deps_contract.rs`, `setup_user_phase_contract.rs`: the byte-exact expected render of the managed `remote.toml` follows the new comment; fixtures updated identically. Byte equality kept.
-- New `entry_point_wording_contract.rs` (EPW1-EPW3 + detector test), registered in `lib.rs` under `cfg(all(test, unix))`.
-
-Every change is justified by the ADR amendment "[2026-12-18] Wording Sweep of the Entry Points"
-and matrix rows EPW1-EPW3. No weakening found.
+Mechanical listing on `target/candid_diff.patch` (full diff vs `origin/main`): no removed/changed assertion of any
+merged test, no `#[ignore]`/`#[cfg(any())]`/`should_panic`; the only `tolerance` hits are prose in the ADR and
+walkthrough. All sonar tests are new in this unmerged PR. Delta against the first reviewed revision:
+- SON1: default literals updated to the new default (18 750–20 750); the 44.1 kHz accepted top moved from 21 050 to
+  20 300 because of the new margin, with a new `SpectralMargin` refusal at 20 301. New
+  `test_son1_spectral_margin_is_enforced` pins the margin values and refuses the three reviewed configurations, with
+  off-by-one checks on both sides (19 499 vs 19 500 at 1 ms, 18 749 and 21 251 vs 21 250 at 2 ms). Justified.
+- SON3: the proptest now draws from all valid configs (both rates, fades 1..=5) instead of 48 kHz / 1 ms fade. Wider.
+- SON4: the band checked now runs 100 Hz up to 18 kHz (was 17 kHz) at a 50 Hz step (was 100 Hz), with four fixed
+  boundary cases, a refusal check on the reviewed configs, and a proptest over every valid config. Stronger.
+- SON5: the raw-peak loop dropped bin 60 (it now starts at bin 150) and the 21 cm echo is located instead through
+  `EchoProfile::change_magnitude` against a noise-free direct-path-only reference. Judged **not a weakening of the
+  PR's claim**: with the new band the static tail of the direct path dominates the raw profile near bin 60, and the
+  estimator never uses the raw peak, it compares against the baseline; the new check still fails on a wrong guard
+  offset, wrong alignment or wrong conjugation (peak must be within 1 bin of 60), and the matrix row SON5 states the
+  method explicitly. Residual: the reference and the near frame are both noise-free (SUGGESTION below).
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Tried: is any changed message matched by string elsewhere (GUI parsing `soos-enroll` stderr, web app, Android, `tests/browser`)? `grep` of every changed literal: `KeyInUse` is matched by enum variant only; `ROOT_REFUSAL` is used by constant; `tests/browser` mentions `soos-gui` only in header comments. PASS.
-- Tried: `setup.sh` logic. Only `printf`/`info`/`warn` texts and a heredoc rewrap changed plus one new `info` line in `print_summary`; the alias link check `/bin/soos-gui` untouched; `bash -n` OK. PASS.
-- Tried: web-app integrity pins. `app.js` is served by `include_bytes!` (`crates/remote/src/assets.rs`), no SRI/hash in `index.html`, `sw.js` uses `cache: "no-store"` and has no cache version. Nothing to move. PASS.
-- Tried: managed `remote.toml` detection after the comment change. `read_remote_config` checks only the first-line marker and skips comment lines, so an existing file stays `managed`; however `cmp -s` against `render_remote_config` (scripts/setup.sh:3407) now differs for every existing install. FINDING (MINOR, below).
-- ROOT_REFUSAL wording "Run soos as your own user ..." names the real program (`soos`), correct.
-- History records: AI/DECISIONS.md and AI/VERIFICATION_MATRIX.md only append; no older ADR/walkthrough edited. Docs edits are present-tense descriptions; "the soos-gui tour is PR 1" became "the soos desktop app tour is PR 1" (historical reference, harmless). PASS.
-- Remaining `soos-gui` mentions in setup.sh: only full-line comments and the alias check (EPW1 enforces). PASS.
+- Margin check order: it runs after the fade check, so `fade_ms >= 1`; `spectral_margin_hz(0)` is still defined
+  (1 500 Hz) and `div_ceil` on a non-zero `u32` cannot panic; `saturating_add/sub` on the bounds. PASS.
+- Independent numeric sweep (exact chirp formula re-implemented): every rate, every fade 1..=5, every chirp length
+  5..=20 ms with fade <= length/4, widths 1/2/3 kHz, start exactly at `18 000 + margin`. Worst case -43.04 dB
+  (48 kHz, 18 375–21 375 Hz, 18 ms, 4 ms fade), identical at a 10 Hz step; matches the claimed -43.0 dB. PASS.
+- Would the new tests fail at the old configs? Yes: the three reviewed configs are asserted `Err(SpectralMargin)`,
+  and the SON4 proptest draws starts from 18 000 Hz with 1 ms fades, where the unvalidated chirp measures about
+  -10 dB, so removing the margin would fail it on most draws. The proptest is random (64 cases) and does not hit each
+  exact boundary, but the fixed SON4 cases sit exactly on the boundary for fades 1, 2 (44.1 kHz) and 4, and my sweep
+  covers fades 3 and 5. PASS.
+- 44.1 kHz with a 1 ms fade now admits no band (start >= 19 500, end <= 19 550 < 1 kHz sweep): an explicit,
+  documented consequence, refused rather than clamped. PASS.
+- Direct-path argmax: now documented in code and ADR item (8) with its reliance on the latency jitter gate and the
+  6 dB tolerance; hardware check in PR 5. Accepted.
+- Restrict-only mapping, #811 weakening and its `sonar_max_unconfirmed_s` bound: unchanged from the first review. PASS.
 
 ### PAM Concurrency & Deadlines
-No change under `crates/pam`. N/A, PASS.
+- Not applicable: no PAM change, no dependent (SON17). PASS.
 
 ### Panic Safety & Fail-Closed
-Only string literals changed in production Rust; no new `unwrap`/indexing; `format!` arguments unchanged. PASS.
+- New code: `change_magnitude` uses `get`; `spectral_margin_hz` is a total `const fn`. No new indexing, cast or
+  division. PASS.
 
 ### Test Integrity & Anti-Weakening
-See section 2; each migrated check is equivalent or stricter. EPW1 would fail on a reintroduced `info "... soos-gui ..."` (detector self-test covers it). Ran: invariants `--lib` filters `entry_point_wording` (4), `companion_wording` (7), `remote_tour` (11), `lock_state` (11), `setup_deps` (50), `setup_user_phase` (61) all pass; `soos-enrollment-cli` `rekey_tests` (14) and `enroll_camera_busy_tests` (3) pass; `soos-gui --test it` filters `ita17 ley5 block_messages` (16) pass. PASS.
+- See §2. No merged test touched; the in-PR SON5 change is justified and documented. PASS.
 
 ### Memory, Bounds & Secrets
-No allocation, I/O or logging change. PASS.
+- No new allocation in production code; `change_magnitude` returns a scalar. PASS.
 
 ### Supply Chain & Automation
-PKGBUILD changes only optdepends descriptions (text after `:`), package names unchanged. No Cargo/deny/workflow change. PASS.
+- No dependency, CI or script change in the delta. PASS.
 
 ### English-Only Policy
-All added text is English. PASS.
+- Delta is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR, RESOLVED in 490b550a]** `scripts/setup.sh:2114` (with `scripts/setup.sh:3407`) — changing the comment that `render_remote_config` writes makes the `cmp -s` check fail for every existing setup-managed `remote.toml`, so the first `setup.sh` re-run after this change plans "rewrite ... (backup ...)" instead of "already done" and does not take the `UNITS_CURRENT=true` shortcut (setup.sh:3439). The rewrite keeps the same keys and values (the parser skips comments), so it is a one-time, benign change, but it contradicts walkthrough 446 line 8 "Behaviour: unchanged". Suggested: note the one-time rewrite in the walkthrough/ADR amendment; no code change needed.
-- **[SUGGESTION]** `Docs/PACKAGING_AND_PROVISIONING.md` "Install prefix and `soos` (GitHub #318)" reads oddly as a heading-like phrase; "the soos desktop app" would read better. Optional.
-
-## 4b. Re-review of the Delta (commit `490b550a`)
-
-`git diff e87b4f02 490b550a`: docs only, two lines. Walkthrough 446 line 8 and the ADR amendment
-"[2026-12-18] Wording Sweep of the Entry Points" now state that the first `scripts/setup.sh` run
-after this change finds an existing setup-managed `remote.toml` different (`cmp -s`), plans its
-rewrite with a backup and reruns the companion unit step, keys and values unchanged. Checked against
-`scripts/setup.sh:2562` (marker-only managed detection, comments skipped), `:3407` (`cmp -s`) and
-`:3439` (`UNITS_CURRENT` shortcut): accurate. English only; no code, test or fixture change. The
-MINOR finding above is **RESOLVED** (documented; no code change required). The SUGGESTION stays
-optional.
+- **[SUGGESTION]** `crates/sonar/tests/it/profile_tests.rs` (SON5 near-echo block) — the near-echo check renders
+  both frames with `noise = 0.0`; adding the default noise to the `near` frame would make the bin-60 localisation
+  also exercise noise robustness.
+- **[SUGGESTION]** `crates/sonar/tests/it/chirp_tests.rs` — the fixed SON4 boundary cases cover fades 1, 2 and 4;
+  adding fades 3 and 5 at `18 000 + spectral_margin_hz(fade)` would pin every fade's boundary deterministically.
+- The MAJOR of the first report (`config.rs` validation, audibility guarantee) is **resolved**.
 
 ## 5. Final Verdict
 

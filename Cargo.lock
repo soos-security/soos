@@ -4532,6 +4532,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-sonar"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "soos-test-fixtures"
 version = "0.1.0"
 dependencies = [

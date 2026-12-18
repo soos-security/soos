@@ -105,6 +105,7 @@ soos/
 │   ├── frame/              # soos-frame pure frame types (portable, shared with the macOS crates)
 │   ├── vision/             # preprocessing, alignment
 │   ├── intent/             # soos-intent pure deliberate-gesture machine of the presence intent signal (std only)
+│   ├── sonar/              # soos-sonar pure DSP of the experimental opt-in ultrasonic sonar presence sensing: chirp, echo profile, calibration SNR gate, verdict; never unlocks (std only; GitHub #819)
 │   ├── inference-ort/      # isolated ONNX Runtime CPU
 │   ├── biometric-store/    # encrypted embeddings at rest
 │   ├── evidence-store/     # opt-in intrusion snapshots
