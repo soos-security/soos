@@ -138,7 +138,7 @@ request on `packaging/release_signers` plus a `README.md` note.
 ### 2.5 Tag workflow
 
 `.github/workflows/release.yml` runs only on a pushed `v*` tag, with `contents: read` except in its
-last job:
+last two jobs:
 
 1. **verify**: checks out `main` and runs the gate from there, never from the tagged commit it
    judges. The tag must still point at the commit that started the run. Then
@@ -154,13 +154,21 @@ last job:
 2. **build**: checks out the verified commit by SHA (never the tag name again, so a tag moved after
    verification is not built) and runs `scripts/release_dry_run.sh`; its `SHA256SUMS` is passed on as
    a job output (text, not an artifact).
-3. **draft**: the only job allowed to write contents, in the environment `release`. It checks out
+3. **draft**: allowed to write contents, in the environment `release`. It checks out
    the same commit, runs the dry run again, stops unless its `SHA256SUMS` is byte-identical to the
    build job's, then creates a **draft** GitHub Release for the existing tag
    (`gh release create --draft --verify-tag`) with both tarballs, `SHA256SUMS` and the newest
    `CHANGELOG.md` section as notes. The token is given to that one step only.
+4. **android-apk** (`Release: signed Android APK`, owner decision of 2026-12-13 on GitHub #735):
+   the only other job allowed to write contents, also in the environment `release`, and only on
+   the owner's repository. It builds the release APK of the verified commit like
+   `.github/workflows/android.yml`, signs it with the Android release key of four environment
+   secrets, checks the signer against the built-in fingerprint and attaches `soos-android.apk`
+   and `soos-android.apk.sha256` to the draft (section 2.7). Without the secrets it attaches
+   nothing and the rest of the release is unaffected.
 
-No job signs, publishes a non-draft release, pushes, uses a secret, or uploads an Actions artifact.
+No job signs `SHA256SUMS`, publishes a non-draft release, pushes or uploads an Actions artifact;
+only the android-apk job reads a secret (the Android signing key, never the SSH release key).
 Pull requests and pushes to `main` never run it.
 
 Limit: GitHub runs the workflow file of the tagged commit, so whoever can push a `v*` tag can also
@@ -180,7 +188,7 @@ verification.
 | 3 | Wait for the draft GitHub Release created by the tag workflow | CI |
 | 4 | `scripts/release_dry_run.sh` on the tagged commit, on the owner's machine; its `SHA256SUMS` must equal the draft's, or the release stops | Owner-only |
 | 5 | `ssh-keygen -Y sign -f ~/.ssh/soos_release -n file SHA256SUMS`, then upload `SHA256SUMS.sig` to the draft | Owner-only |
-| 6 | Rebuild the Android APK, compare its SHA-256 with the `Android (release build)` run of the tag, sign it and attach it to the draft as `soos-android.apk` (section 2.7) | Owner-only |
+| 6 | Approve the `android-apk` job in the environment `release` and check that the draft carries `soos-android.apk` and `soos-android.apk.sha256` (section 2.7); without the signing secrets, sign and attach it by hand (section 2.7, manual fallback) | CI, approved by the owner |
 | 7 | Publish the draft | Owner-only |
 
 Anyone can verify a release:
@@ -191,19 +199,75 @@ ssh-keygen -Y verify -f packaging/release_signers -I soos-release -n file -s SHA
 sha256sum -c SHA256SUMS
 ```
 
-### 2.7 Android app APK (owner-signed)
+### 2.7 Android app APK (signed by CI)
 
 The Android app (`Docs/REMOTE_COMPANION.md` section 2o) is published with each release as
 `soos-android.apk`, so that
 `https://github.com/soos-security/soos/releases/latest/download/soos-android.apk`, the download
-link of the companion page, always serves it. CI builds the unsigned release APK twice and checks
-that both builds have the same SHA-256 (`.github/workflows/android.yml`, also on the `v*` tag);
-`release.yml` never builds, signs or attaches it. The owner signs it with one **dedicated**
-Android signing key, kept offline and never in the repository, in CI secrets or in an agent
-environment (create it once with
-`keytool -genkeypair -keystore ~/soos-android.jks -alias soos -keyalg EC -groupname secp256r1 -validity 10000`).
+link of the companion page, always serves it. Users never need a JDK, the Android SDK or
+`keytool`: they download the signed APK.
 
-For each release, before the draft is published:
+**What CI does (owner decision of 2026-12-13 on GitHub #735).** `.github/workflows/android.yml`
+builds the unsigned release APK twice on every `v*` tag and checks that both builds have the same
+SHA-256. The job `Release: signed Android APK` (`android-apk`) of `.github/workflows/release.yml`
+then runs after the draft exists, on the owner's repository only, in the environment `release`:
+
+1. It checks that the four signing secrets are set. If one is missing, it writes a notice, skips
+   every other step and attaches no APK: never an unsigned or debug one. The rest of the release
+   is unaffected.
+2. It reads the pinned fingerprint with `scripts/android_release_fingerprint.sh` (the
+   `BUILT_IN_ANDROID_CERT_FINGERPRINT` of `crates/remote/src/lib.rs`, as 64 hex digits) and
+   fails, before any build, while the constant is the all-zero placeholder.
+3. It builds the APK of the verified commit exactly like `android.yml` (Temurin 17.0.16+8,
+   `platforms;android-36`, `build-tools;35.0.0`, `scripts/android_build.sh ci`, then
+   `scripts/android_build.sh release <sha256>` from clean, same SHA-256).
+4. It decodes the keystore into `$RUNNER_TEMP` with mode 0600, signs with `apksigner sign` (the
+   passwords reach `apksigner` through its environment, never its command line), removes the
+   keystore, and checks with `apksigner verify --print-certs` that the APK has exactly one signer
+   whose certificate SHA-256 is the pinned fingerprint. Any mismatch fails the job and nothing is
+   attached. An `always()` step removes the keystore even when a step fails.
+5. It checks that the tag object is the verified one, then attaches `soos-android.apk` and
+   `soos-android.apk.sha256` to the draft.
+
+The key and its passwords are never committed and never printed. Signing is not reproducible
+(ECDSA), but the APK it signs is: anyone can rebuild the unsigned APK and compare.
+
+**One-time owner steps.** The signing key is the trust anchor of every Android install. It is
+dedicated to the app, never in the repository, and lives only in the owner's backup and in the
+secrets of the environment `release` (readable only by jobs that deploy to it: `v*` tags, with
+the owner's approval).
+
+1. **The key.** Reuse the existing release key if you have one: its certificate is the one the
+   built-in fingerprint must name. Otherwise create it once (any JDK has `keytool`):
+   `keytool -genkeypair -keystore ~/soos-android.jks -alias soos -keyalg EC -groupname secp256r1 -validity 10000`.
+2. **Check the fingerprint.** Compare the `SHA256:` line of
+   `keytool -list -v -keystore ~/soos-android.jks -alias soos` (without colons, lower case) with
+   the output of `scripts/android_release_fingerprint.sh`. If they differ, or the script reports
+   the placeholder, either reuse the key whose fingerprint is built in, or set the constant to
+   your key's fingerprint in a separate pull request, merged before the release tag. CI never
+   changes the constant, and it refuses to attach an APK signed by any other key.
+3. **The four secrets**, in the environment `release` (create it first, section 3, item 3):
+
+   ```bash
+   base64 -w0 ~/soos-android.jks | gh secret set SOOS_ANDROID_KEYSTORE_B64 --env release
+   gh secret set SOOS_ANDROID_KEYSTORE_PASSWORD --env release   # prompts; nothing in the shell history
+   gh secret set SOOS_ANDROID_KEY_ALIAS --env release --body soos
+   gh secret set SOOS_ANDROID_KEY_PASSWORD --env release        # prompts
+   ```
+
+4. **A backup.** Keep an offline backup of `~/soos-android.jks` and its two passwords (for
+   example an encrypted USB key and a password manager), then remove the local copy if you wish.
+   GitHub never shows a secret again. Keep it safe: losing it, or changing it, means a new fingerprint:
+   installed apps open with an address bar until the PCs run the release with the new constant,
+   and users reinstall the app signed with the new key (Android refuses an update signed with
+   another key).
+
+After that, each release needs no Android step from the owner beyond approving the job in the
+environment `release` and checking that the draft carries both files before publishing it. A
+release published without `soos-android.apk` breaks the download link, which follows the newest
+published release.
+
+**Manual fallback** (no secrets set, or CI cannot sign): before the draft is published,
 
 1. Read the SHA-256 of the unsigned APK in the summary of the `Android (release build)` run of
    the tag.
@@ -216,19 +280,15 @@ For each release, before the draft is published:
 3. Sign and check it (`apksigner` is in the SDK build tools):
    `apksigner sign --ks ~/soos-android.jks --ks-key-alias soos --out soos-android.apk android/app/build/outputs/apk/release/app-release-unsigned.apk`,
    then `apksigner verify --print-certs soos-android.apk`: the certificate SHA-256 must equal
-   `BUILT_IN_ANDROID_CERT_FINGERPRINT` of `crates/remote/src/lib.rs`.
-4. Attach `soos-android.apk` to the draft release under exactly that name. A release published
-   without it breaks the download link, which follows the newest published release.
+   the output of `scripts/android_release_fingerprint.sh`.
+4. Attach `soos-android.apk` and `sha256sum soos-android.apk > soos-android.apk.sha256` to the
+   draft release under exactly those names.
 
-**The fingerprint.** `BUILT_IN_ANDROID_CERT_FINGERPRINT` is the SHA-256 of that key's
+**The fingerprint.** `BUILT_IN_ANDROID_CERT_FINGERPRINT` is the SHA-256 of the release key's
 certificate, the default of the `[android]` table: every PC serves it in its Digital Asset Links
-statement, so Chrome opens the released app full screen. Until the owner creates the key it is a
-marked all-zero placeholder (an owner decision, GitHub #735). Set it by its own pull request
-before the first release that carries the APK, from the `SHA256:` line of
-`keytool -list -v -keystore ~/soos-android.jks -alias soos`. Keep a backup of the key: losing it,
-or changing it, means a new fingerprint: installed apps open with an address bar until the PCs run the release
-with the new constant, and users reinstall the app signed with the new key (Android refuses an
-update signed with another key).
+statement, so Chrome opens the released app full screen. It stays fixed from release to release.
+Until the owner pins the key it is a marked all-zero placeholder (an owner decision, GitHub
+#735), and the CI job attaches no APK.
 
 ## 3. Owner-only Checklist
 
@@ -244,9 +304,10 @@ performs them.
 | 5 | Point `packaging/arch/PKGBUILD` `source=()` (empty today) and the `Source0` of `packaging/rpm/soos.spec` at the published tarball URLs, with their checksums | Needs a published URL | Owner-only, pending |
 | 6 | Submit to channels: AUR, Fedora COPR, Ubuntu PPA, openSUSE OBS (then official repositories) | Accounts and maintainer identity (`soos-security`, maintainer email) | Owner-only, pending |
 | 7 | Decide the soos-models package (#361 Q3), the package split (Q5) and the app id / desktop file / AppStream metadata (Q2) | Product decisions | Owner-only, pending |
-| 8 | Create the dedicated Android signing key (section 2.7, kept offline, never in the repository) and set its certificate SHA-256 as `BUILT_IN_ANDROID_CERT_FINGERPRINT` in `crates/remote/src/lib.rs` by its own pull request (an owner decision of GitHub #735; until then the constant is an all-zero placeholder) | The key is the trust anchor of every Android install | Owner-only, pending |
+| 8 | Create or reuse the dedicated Android signing key (section 2.7, never in the repository), set its certificate SHA-256 as `BUILT_IN_ANDROID_CERT_FINGERPRINT` in `crates/remote/src/lib.rs` by its own pull request if it differs (an owner decision of GitHub #735; until then the constant is an all-zero placeholder), store it as the four `SOOS_ANDROID_*` secrets of the environment `release` and keep an offline backup | The key is the trust anchor of every Android install | Owner-only, pending |
 
-Never: a release from an unsigned tag, a signing key in the repository or in CI secrets,
-a non-draft release created by CI, tarballs uploaded as Actions artifacts, a release whose
-`SHA256SUMS` differs from a local dry run of the same commit, or an Android APK signed in CI, by a
-debug key, or whose unsigned SHA-256 differs from CI's.
+Never: a release from an unsigned tag, a signing key in the repository, the SSH release key in
+CI secrets, a non-draft release created by CI, tarballs uploaded as Actions artifacts, a release
+whose `SHA256SUMS` differs from a local dry run of the same commit, or an Android APK signed
+outside the `android-apk` job and the manual fallback of section 2.7, by a debug key, by a key
+whose certificate is not the built-in fingerprint, or whose unsigned SHA-256 differs from CI's.
