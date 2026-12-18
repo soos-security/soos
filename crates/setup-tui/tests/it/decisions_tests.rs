@@ -18,6 +18,8 @@ fn test_stw3_recommended_defaults_follow_setup_sh() {
         (Enroll, Recommended::On),
         (Presence, Recommended::On),
         (AbsenceLock, Recommended::Off),
+        (KeyUnlock, Recommended::Off),
+        (KeyPlainStick, Recommended::Off),
         (LockWidget, Recommended::On),
         (PasswordAlerts, Recommended::On),
         (Push, Recommended::On),
@@ -45,6 +47,8 @@ fn test_stw3_recommended_defaults_follow_setup_sh() {
             "enroll",
             "presence",
             "absence_lock",
+            "key_unlock",
+            "key_plain_stick",
             "lock_widget",
             "password_alerts",
             "push",
@@ -56,7 +60,7 @@ fn test_stw3_recommended_defaults_follow_setup_sh() {
     );
     // Every key is an answers-file key.
     for key in keys {
-        let value = if key == "tailscale_login" || key == "rp_id" {
+        let value = if key == "tailscale_login" || key == "rp_id" || key == "key_unlock" {
             "\"x\""
         } else {
             "true"

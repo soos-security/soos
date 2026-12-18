@@ -35,6 +35,10 @@ pub enum Decision {
     Presence,
     /// Presence absence lock, the maximum security mode (GitHub #811).
     AbsenceLock,
+    /// Physical security key unlock mode (GitHub #817); a choice among [`KEY_UNLOCK_MODES`].
+    KeyUnlock,
+    /// Plain USB stick with the face (GitHub #817); asked only for `key_and_face`.
+    KeyPlainStick,
     /// Lock-screen face-scan widget.
     LockWidget,
     /// Failed-password alerts.
@@ -53,7 +57,7 @@ pub enum Decision {
 
 impl Decision {
     /// Every decision, in catalogue (and Advanced question) order.
-    pub const ALL: [Decision; 15] = [
+    pub const ALL: [Decision; 17] = [
         Decision::Companion,
         Decision::TailscaleLogin,
         Decision::RpId,
@@ -62,6 +66,8 @@ impl Decision {
         Decision::Enroll,
         Decision::Presence,
         Decision::AbsenceLock,
+        Decision::KeyUnlock,
+        Decision::KeyPlainStick,
         Decision::LockWidget,
         Decision::PasswordAlerts,
         Decision::Push,
@@ -82,6 +88,8 @@ impl Decision {
             Decision::Enroll => "enroll",
             Decision::Presence => "presence",
             Decision::AbsenceLock => "absence_lock",
+            Decision::KeyUnlock => "key_unlock",
+            Decision::KeyPlainStick => "key_plain_stick",
             Decision::LockWidget => "lock_widget",
             Decision::PasswordAlerts => "password_alerts",
             Decision::Push => "push",
@@ -94,13 +102,16 @@ impl Decision {
 
     /// The recommended default: the default of `scripts/setup.sh` (owner decision: every
     /// companion feature on, except remote unlock and the camera view over Funnel; the absence
-    /// lock is off, its default in soos-daemon).
+    /// lock, the security key unlock and the plain stick are off, their defaults in
+    /// soos-daemon).
     pub fn recommended(self) -> Recommended {
         match self {
             Decision::TailscaleLogin | Decision::RpId => Recommended::Ask,
-            Decision::RemoteUnlock | Decision::CameraViewFunnel | Decision::AbsenceLock => {
-                Recommended::Off
-            }
+            Decision::RemoteUnlock
+            | Decision::CameraViewFunnel
+            | Decision::AbsenceLock
+            | Decision::KeyUnlock
+            | Decision::KeyPlainStick => Recommended::Off,
             Decision::Companion
             | Decision::Funnel
             | Decision::Enroll
@@ -141,6 +152,12 @@ impl Decision {
             Decision::AbsenceLock => {
                 "Maximum security locks this PC when your face has been out of the camera frame for a few seconds; the camera and its LED stay on while you are unlocked (CPU and battery), and it can lock by mistake in poor light."
             }
+            Decision::KeyUnlock => {
+                "Security key unlock: key_only unlocks with a FIDO2 key (PIN and touch) instead of the face, key_and_face needs both, fallback uses the key only when the camera is unavailable; the password always works, and setup never asks for the PIN: it prints the soos-admin key enroll command to run."
+            }
+            Decision::KeyPlainStick => {
+                "A plain USB stick may stand for the key, together with the face only; it can always be copied (a copy is detected only after the genuine stick was used again), and once plugged it needs no touch and no PIN, so against your own processes it is no stronger than the face alone."
+            }
             Decision::LockWidget => {
                 "The lock-screen widget shows the face scan state on the lock screen."
             }
@@ -180,6 +197,15 @@ impl Decision {
     }
 }
 
+/// The `[hwkey] mode` names offered by the wizard, in soos-daemon's order. A mirror of
+/// `soos_hwkey::KeyMode::ALL` (this crate keeps light dependencies, STW12), pinned equal by
+/// `soos-invariants`; `soos-admin key-unlock` checks the name again with soos-daemon's own
+/// list, and the plain-stick rule is enforced there only.
+pub const KEY_UNLOCK_MODES: [&str; 4] = ["off", "key_only", "key_and_face", "fallback"];
+
+/// The mode under which the plain stick question is asked.
+pub const KEY_UNLOCK_WITH_FACE: &str = "key_and_face";
+
 /// The questions the interactive front end asks in `mode`, in catalogue order.
 pub fn questions(mode: Mode) -> Vec<Decision> {
     Decision::ALL
@@ -206,6 +232,11 @@ pub fn check_consistency(a: &Answers) -> Result<(), WizardError> {
         if companion_keys.into_iter().any(|set| set) {
             return Err(WizardError::CompanionOff);
         }
+    }
+    if a.key_plain_stick.is_some() && a.key_unlock.is_none() {
+        return Err(WizardError::InvalidValue {
+            field: "key_plain_stick",
+        });
     }
     if a.absence_lock_delay_s.is_some() && a.absence_lock != Some(true) {
         return Err(WizardError::InvalidValue {

@@ -1156,7 +1156,7 @@ async fn test_hws9_a_found_stick_refused_for_io_ends_the_request() {
 #[tokio::test]
 async fn test_hws9_a_running_rotation_refuses_a_retry() {
     let h = harness_with(stick_options()).await;
-    let held = h.store.stick_lock(&stick_key_id()).unwrap();
+    let held = h.store.stick_lock(&stick_volume()).unwrap();
     let ex = exchange(&h.sock, Client::Pin(PIN), 0xd9).await;
     assert!(!ex.challenged);
     assert_eq!(
@@ -1171,9 +1171,9 @@ async fn test_hws9_a_running_rotation_refuses_a_retry() {
     assert_eq!(h.stick.generation(), 1);
 }
 
-/// The key id of the enrolled plain stick of `alice` ([`StickFixture::enroll`]).
-fn stick_key_id() -> KeyId {
-    KeyId::from_bytes([0x52; 16]).unwrap()
+/// The filesystem UUID of the enrolled plain stick of `alice` ([`StickFixture::enroll`]).
+fn stick_volume() -> soos_hwkey::VolumeId {
+    soos_hwkey::VolumeId::parse("ABCD-1234").unwrap()
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1193,7 +1193,7 @@ async fn test_hwp5_a_hung_stick_times_out_and_holds_back_only_itself() {
         ..stick_options()
     })
     .await;
-    let held = h.store.stick_lock(&stick_key_id()).unwrap();
+    let held = h.store.stick_lock(&stick_volume()).unwrap();
     let ex = exchange(&h.sock, Client::Silent, 0xe1).await;
     assert!(!ex.challenged);
     assert_eq!(verdict(&ex), (Verdict::Unavailable, ReasonClass::Timeout));

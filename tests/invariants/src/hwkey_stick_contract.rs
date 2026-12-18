@@ -100,11 +100,11 @@ fn test_hws10_stick_io_is_bounded_and_never_mounts() {
         .nth(1)
         .expect("unlock_with_stick");
     let lock = unlock
-        .find("store.stick_lock(&key_id)")
+        .find("store.stick_lock(&volume)")
         .expect("rotation lock");
     let read = unlock.find("mount.read_pad()").expect("pad read");
     assert!(lock < read, "locked before the pad is read");
-    assert!(stick.contains("let _rotation = store.stick_lock(&key_id)"));
+    assert!(stick.contains("let _rotation = match store.stick_lock(request.volume) {"));
     for bound in [
         "MAX_MOUNTINFO_BYTES",
         "MAX_SYSFS_DEV_BYTES",

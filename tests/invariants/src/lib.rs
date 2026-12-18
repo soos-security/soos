@@ -4652,3 +4652,9 @@ mod hwkey_stick_contract;
 /// check, the PIN retries read twice, and the proof-less confirmation is test support only.
 #[cfg(test)]
 mod hwkey_sandbox_contract;
+
+/// The physical security key unlock in setup (GitHub #817 PR 5 second part; ADR 2026-12-18
+/// "Physical Security Key Sandbox Drop-ins and Review Follow-ups", amendment; row HWU6): one
+/// source for the mode names, the uninstaller removes only marked drop-ins, docs and ADR.
+#[cfg(test)]
+mod hwkey_setup_contract;

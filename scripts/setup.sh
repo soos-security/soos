@@ -239,6 +239,12 @@ PRESENCE=""
 # copied here.
 ABSENCE_LOCK=""
 ABSENCE_LOCK_DELAY=""
+# --key-unlock <mode> and --key-plain-stick on|off (GitHub #817 PR 5, ADR 2026-12-18 "Physical
+# Security Key Sandbox Drop-ins and Review Follow-ups"): empty means "not given", the settings
+# are then neither read nor changed. The mode names and the plain-stick rule are soos-admin's
+# (soos-daemon's), never copied here.
+KEY_UNLOCK=""
+KEY_PLAIN_STICK=""
 LOCK_WIDGET=""
 # --pam on|off (GitHub #707): empty means "not given": on, unless the state file records off.
 PAM_OPT=""
@@ -320,6 +326,27 @@ Options:
   --absence-lock-delay <s> Delay of --absence-lock on in seconds (1 to 3 digits;
                            soos-admin checks the daemon's range); without it the
                            daemon default applies
+  --key-unlock <mode>      Physical security key unlock ([hwkey] mode), off by
+                           default: off, key_only, key_and_face or fallback
+                           (soos-admin checks the name against soos-daemon's own
+                           list). Written through soos-admin key-unlock into
+                           daemon.toml, checked with soos-daemon --check-config;
+                           the sandbox drop-ins of packaging/hwkey are installed
+                           in /etc/systemd/system/soos-daemon.service.d only
+                           while their option is on and removed otherwise, then
+                           systemctl daemon-reload and soos-daemon restarts.
+                           Setup never asks for a PIN: it prints the soos-admin
+                           key enroll commands to run. Without it the settings
+                           are kept as they are; applied only when <sysconfdir>
+                           is /etc, otherwise the exact commands are printed
+  --key-plain-stick <on|off>
+                           With --key-unlock key_and_face: a plain USB stick may
+                           stand for the key, together with the face only. It
+                           can always be copied (a copy is detected only after
+                           the genuine stick was used again), and once plugged
+                           it needs no touch and no PIN, so against your own
+                           processes it is no stronger than the face alone.
+                           Without it the current value is kept
   --lock-widget <on|off>   Lock-screen face-scan widget, on by default: off
                            creates <sysconfdir>/soos/lockwidget.disable (the
                            GNOME card is off for every user and setup enables
@@ -362,7 +389,8 @@ Options:
                            access, presence, lock-widget, pam: that root step
                            only (one escalation), on an installed and verified
                            system; a failure rolls back that step only.
-                           presence also takes --presence, lock-widget also
+                           presence also takes --presence, --absence-lock and
+                           --key-unlock, lock-widget also
                            takes --lock-widget, pam also takes --pam. Each also takes --yes,
                            --dry-run, --user, --distro and the directory
                            options, nothing else
@@ -603,6 +631,21 @@ while [[ $# -gt 0 ]]; do
             esac
             shift 2
             ;;
+        --key-unlock)
+            require_value "$@"
+            [[ "$2" =~ ^[a-z_]{1,32}$ ]] \
+                || usage_error "--key-unlock takes a mode name (off, key_only, key_and_face or fallback; soos-admin checks it): '$2'"
+            KEY_UNLOCK="$2"
+            shift 2
+            ;;
+        --key-plain-stick)
+            require_value "$@"
+            case "$2" in
+                on|off) KEY_PLAIN_STICK="$2" ;;
+                *) usage_error "--key-plain-stick takes on or off: '$2'" ;;
+            esac
+            shift 2
+            ;;
         --absence-lock-delay)
             require_value "$@"
             [[ "$2" =~ ^[1-9][0-9]{0,2}$ ]] \
@@ -753,6 +796,9 @@ done
 
 if [[ -n "${ABSENCE_LOCK_DELAY}" && "${ABSENCE_LOCK}" != on ]]; then
     usage_error "--absence-lock-delay needs --absence-lock on"
+fi
+if [[ -n "${KEY_PLAIN_STICK}" && -z "${KEY_UNLOCK}" ]]; then
+    usage_error "--key-plain-stick needs --key-unlock"
 fi
 
 IS_ROOT=false
@@ -915,11 +961,12 @@ ask_features() {
 # --only-phase changes no other phase: an option that would is refused (spec
 # AI/architect_spec_setup_phase_model.md section 3.2, AI/architect_spec_setup_root_phase_retry.md
 # section 2). The companion options belong to the companion, --enroll-other-user to the
-# enrollment, --presence and --absence-lock to the presence phase, --lock-widget to the lock
-# widget phase, --pam to the pam phase.
+# enrollment, --presence, --absence-lock and --key-unlock (the daemon.toml settings that restart
+# soos-daemon) to the presence phase, --lock-widget to the lock widget phase, --pam to the pam
+# phase.
 if [[ -n "${ONLY_PHASE}" ]]; then
     if [[ "${ENROLL}" != true || "${REINSTALL}" == true || "${SKIP_PACKAGES}" == true \
-            || ( "${ONLY_PHASE}" != presence && -n "${PRESENCE}${ABSENCE_LOCK}" ) \
+            || ( "${ONLY_PHASE}" != presence && -n "${PRESENCE}${ABSENCE_LOCK}${KEY_UNLOCK}${KEY_PLAIN_STICK}" ) \
             || ( "${ONLY_PHASE}" != lock-widget && -n "${LOCK_WIDGET}" ) \
             || ( "${ONLY_PHASE}" != pam && -n "${PAM_OPT}" ) \
             || "${NO_REMOTE}" == true \
@@ -929,7 +976,7 @@ if [[ -n "${ONLY_PHASE}" ]]; then
         case "${ONLY_PHASE}" in
             enrollment) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --enroll-other-user, --distro and the directory options" ;;
             companion) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --distro, the directory options and the phone companion options" ;;
-            presence) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --presence, --absence-lock, --absence-lock-delay, --distro and the directory options" ;;
+            presence) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --presence, --absence-lock, --absence-lock-delay, --key-unlock, --key-plain-stick, --distro and the directory options" ;;
             lock-widget) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --lock-widget, --distro and the directory options" ;;
             pam) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --pam, --distro and the directory options" ;;
             *) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --distro and the directory options" ;;
@@ -3678,6 +3725,11 @@ rollback_journal() {
                 absence_lock_restore
                 run_bounded "${UNIT_START_TIMEOUT_S}" systemctl try-restart "${UNIT}" >/dev/null 2>&1
                 ;;
+            key_unlock_written)
+                key_unlock_restore
+                run_bounded "${UNIT_START_TIMEOUT_S}" systemctl daemon-reload >/dev/null 2>&1
+                run_bounded "${UNIT_START_TIMEOUT_S}" systemctl try-restart "${UNIT}" >/dev/null 2>&1
+                ;;
             push_sender_enabled:*)
                 run_bounded "${SENDER_UNIT_TIMEOUT_S}" systemctl disable --now "${JOURNAL[i]#push_sender_enabled:}" >/dev/null 2>&1
                 ;;
@@ -3723,6 +3775,7 @@ on_exit_system() {
     if [[ -n "${ABSENCE_LOCK_BACKUP}" ]]; then
         rm -f -- "${ABSENCE_LOCK_BACKUP}"
     fi
+    key_unlock_drop_backups
     if [[ "${DAEMON_STOPPED}" == true ]]; then
         DAEMON_STOPPED=false
         if ! run_bounded "${UNIT_START_TIMEOUT_S}" systemctl start "${UNIT}"; then
@@ -4144,6 +4197,273 @@ phase_absence_lock() {
     absence_lock_notes
 }
 
+# --- Security key unlock (GitHub #817 PR 5, ADR 2026-12-18 "Physical Security Key Sandbox
+# Drop-ins and Review Follow-ups", amendment of the second part) ---
+# Only with --key-unlock: soos-admin writes its managed [hwkey] block of daemon.toml (setup
+# never writes the keys itself and never copies the mode list), soos-daemon --check-config
+# checks the result, the sandbox drop-ins of packaging/hwkey are installed while their option
+# is on and removed while it is off (soos-admin reports which, lock_on_removal included),
+# systemd reloads its units, soos-daemon restarts. daemon.toml and both drop-ins are backed up
+# and restored byte for byte and atomically on any failure, also from the journal. Setup never
+# asks for a PIN and never writes a pad: it prints the enrolment commands to run.
+readonly KEY_DROPIN_DIR="${SYSCONFDIR}/systemd/system/${UNIT}.d"
+readonly KEY_DROPIN_FIDO2="50-soos-hwkey-fido2.conf"
+readonly KEY_DROPIN_STICK="50-soos-hwkey-stick.conf"
+readonly KEY_STICK_WARNING="a plain USB stick can always be copied (dd), and a copy is detected only after the genuine stick was used again; it unlocks only together with the face (key_and_face); once plugged it needs no touch and no PIN, so against your own processes (malware running sudo while you face the camera) it is no stronger than the face alone, and on a FAT or exFAT stick those processes can read, and so copy, the pad"
+KEY_UNLOCK_BACKUP=""
+KEY_UNLOCK_EXISTED=false
+# Copies of the drop-ins as they were (a directory under <sysconfdir>/soos), and which existed.
+KEY_DROPIN_BACKUP=""
+KEY_DROPIN_HAD=()
+# Whether this step created the drop-in directory (removed again by a restore when empty).
+KEY_DROPIN_DIR_CREATED=false
+
+# The exact administrator commands of the requested settings.
+key_unlock_hint() {
+    local cmd="sudo soos-admin key-unlock ${KEY_UNLOCK}"
+    [[ -n "${KEY_PLAIN_STICK}" ]] && cmd+=" --plain-stick ${KEY_PLAIN_STICK}"
+    printf '%s --config %s, then install (option on) or remove (option off) the drop-ins packaging/hwkey/hwkey-fido2.conf and hwkey-stick.conf as %s/%s and %s, sudo systemctl daemon-reload && sudo systemctl restart soos-daemon' \
+        "${cmd}" "${DAEMON_READ_CONFIG}" "/etc/systemd/system/${UNIT}.d" "${KEY_DROPIN_FIDO2}" "${KEY_DROPIN_STICK}"
+}
+
+# The packaged source of a drop-in name.
+key_dropin_source() {
+    case "$1" in
+        "${KEY_DROPIN_FIDO2}") printf '%s' "${WORKSPACE_ROOT}/packaging/hwkey/hwkey-fido2.conf" ;;
+        "${KEY_DROPIN_STICK}") printf '%s' "${WORKSPACE_ROOT}/packaging/hwkey/hwkey-stick.conf" ;;
+        *) return 1 ;;
+    esac
+}
+
+# Puts a file back from its backup copy atomically, never through a link (a fresh copy with
+# mode and owner kept, renamed over the file); an unchanged file is left alone.
+key_restore_file() {
+    local backup="$1" target="$2" tmp
+    if [[ ! -L "${target}" ]] && cmp -s -- "${backup}" "${target}"; then
+        return 0
+    fi
+    tmp="$(mktemp "$(dirname -- "${target}")/.soos-restore.XXXXXX")" || return 1
+    if ! { cp -p -- "${backup}" "${tmp}" && mv -f -- "${tmp}" "${target}"; }; then
+        rm -f -- "${tmp:?}"
+        return 1
+    fi
+}
+
+# Puts daemon.toml and both drop-ins back as they were before this step (removed when the step
+# created them). Returns 1 when a file could not be restored.
+key_unlock_restore() {
+    local rc=0 name
+    if [[ "${KEY_UNLOCK_EXISTED}" == true ]]; then
+        if [[ -n "${KEY_UNLOCK_BACKUP}" && -f "${KEY_UNLOCK_BACKUP}" ]]; then
+            key_restore_file "${KEY_UNLOCK_BACKUP}" "${DAEMON_TOML}" || rc=1
+        else
+            rc=1
+        fi
+    else
+        rm -f -- "${DAEMON_TOML:?}" || rc=1
+    fi
+    for name in "${KEY_DROPIN_FIDO2}" "${KEY_DROPIN_STICK}"; do
+        if [[ " ${KEY_DROPIN_HAD[*]} " == *" ${name} "* ]]; then
+            if [[ -n "${KEY_DROPIN_BACKUP}" && -f "${KEY_DROPIN_BACKUP}/${name}" ]]; then
+                key_restore_file "${KEY_DROPIN_BACKUP}/${name}" "${KEY_DROPIN_DIR}/${name}" || rc=1
+            else
+                rc=1
+            fi
+        else
+            rm -f -- "${KEY_DROPIN_DIR:?}/${name:?}" || rc=1
+        fi
+    done
+    if [[ "${KEY_DROPIN_DIR_CREATED}" == true ]]; then
+        rmdir -- "${KEY_DROPIN_DIR}" 2>/dev/null || true
+    fi
+    return "${rc}"
+}
+
+# Removes the backup copies (the end of the step and the EXIT trap).
+key_unlock_drop_backups() {
+    if [[ -n "${KEY_UNLOCK_BACKUP}" ]]; then
+        rm -f -- "${KEY_UNLOCK_BACKUP:?}"
+    fi
+    if [[ -n "${KEY_DROPIN_BACKUP}" ]]; then
+        rm -f -- "${KEY_DROPIN_BACKUP:?}/${KEY_DROPIN_FIDO2:?}" "${KEY_DROPIN_BACKUP:?}/${KEY_DROPIN_STICK:?}"
+        rmdir -- "${KEY_DROPIN_BACKUP:?}" 2>/dev/null || true
+    fi
+    KEY_UNLOCK_BACKUP=""
+    KEY_DROPIN_BACKUP=""
+    return 0
+}
+
+# Installs the drop-in `name` (state on) or removes it (state off); returns 2 when it is
+# already so, 1 on a failure. The copy goes through a fresh file of the same directory renamed
+# over the target, mode 0644.
+key_dropin_apply() {
+    local name="$1" state="$2" target source tmp
+    target="${KEY_DROPIN_DIR}/${name}"
+    source="$(key_dropin_source "${name}")" || return 1
+    if [[ "${state}" == off ]]; then
+        [[ -e "${target}" || -L "${target}" ]] || return 2
+        rm -f -- "${target:?}" || return 1
+        return 0
+    fi
+    [[ -f "${source}" && ! -L "${source}" ]] || return 1
+    if [[ -f "${target}" && ! -L "${target}" ]] && cmp -s -- "${source}" "${target}"; then
+        return 2
+    fi
+    if [[ ! -d "${KEY_DROPIN_DIR}" ]]; then
+        install -d -m 0755 -- "${KEY_DROPIN_DIR}" || return 1
+        KEY_DROPIN_DIR_CREATED=true
+    fi
+    tmp="$(mktemp "${KEY_DROPIN_DIR}/.${name}.XXXXXX")" || return 1
+    if ! { cp -- "${source}" "${tmp}" && chmod 0644 -- "${tmp}" && mv -f -- "${tmp}" "${target}"; }; then
+        rm -f -- "${tmp:?}"
+        return 1
+    fi
+}
+
+# What to run next: the enrolment commands, which setup never runs (they ask for the key's PIN
+# and a touch, or write the stick's pad), the timeouts the touch needs, and the plain-stick
+# warning.
+key_unlock_notes() {
+    local mode="$1" stick="$2"
+    if [[ "${mode}" == off ]]; then
+        info "Security key unlock: off (the face as before; the password always works)"
+        return 0
+    fi
+    info "Security key unlock: enrol each key yourself (setup never asks for a PIN): sudo soos-admin key enroll --user ${TARGET_USER} --label <name> (enter the key's PIN, then touch it); a second key as a backup is recommended"
+    info "Security key unlock: the key search and the touch need [dispatcher] connection_timeout_ms of at least 5000 and the PAM timeout_ms raised to match; soos-admin status flags a short one (key unlocks then fail closed; the password always works)"
+    if [[ "${stick}" == on ]]; then
+        info "Plain stick: sudo soos-admin key enroll-stick --user ${TARGET_USER} --label usb --uuid <filesystem UUID from lsblk -o NAME,UUID,MOUNTPOINT> --accept-copy-risk (setup never writes the pad)"
+        warn "Plain stick: ${KEY_STICK_WARNING}"
+    fi
+}
+
+# Undoes the step after a failure: the files restored, the journal entry and the backups
+# dropped.
+key_unlock_abort() {
+    key_unlock_restore
+    unset 'JOURNAL[${#JOURNAL[@]}-1]'
+    key_unlock_drop_backups
+}
+
+phase_key_unlock() {
+    [[ -n "${KEY_UNLOCK}" ]] || return 0
+    local out="" rc=0 line="" fido2="" stick="" name state changed=false dropins_changed=false mode="" verb
+    if [[ "${DAEMON_TOML}" != "${DAEMON_READ_CONFIG}" ]]; then
+        printf '[SKIP] key unlock: not applied: soos-daemon reads %s, not %s; as an administrator run: %s\n' \
+            "${DAEMON_READ_CONFIG}" "${DAEMON_TOML}" "$(key_unlock_hint)"
+        return 0
+    fi
+    for name in "${DAEMON_TOML}" "${KEY_DROPIN_DIR}" "${KEY_DROPIN_DIR}/${KEY_DROPIN_FIDO2}" "${KEY_DROPIN_DIR}/${KEY_DROPIN_STICK}"; do
+        if [[ -L "${name}" ]]; then
+            printf '[SKIP] key unlock: %s is a symbolic link; setup never follows it: %s\n' \
+                "${name}" "$(key_unlock_hint)"
+            return 0
+        fi
+    done
+    ensure_soos_conf_dir || return 1
+    KEY_UNLOCK_EXISTED=false
+    KEY_DROPIN_HAD=()
+    KEY_DROPIN_DIR_CREATED=false
+    if [[ -e "${DAEMON_TOML}" ]]; then
+        KEY_UNLOCK_EXISTED=true
+        KEY_UNLOCK_BACKUP="$(umask 077 && mktemp "${SYSCONFDIR}/soos/.daemon.toml.key-unlock.XXXXXX")" || return 1
+        cp -p -- "${DAEMON_TOML}" "${KEY_UNLOCK_BACKUP}" || return 1
+    fi
+    for name in "${KEY_DROPIN_FIDO2}" "${KEY_DROPIN_STICK}"; do
+        if [[ -e "${KEY_DROPIN_DIR}/${name}" ]]; then
+            if [[ -z "${KEY_DROPIN_BACKUP}" ]]; then
+                KEY_DROPIN_BACKUP="$(umask 077 && mktemp -d "${SYSCONFDIR}/soos/.hwkey-dropins.XXXXXX")" || return 1
+            fi
+            cp -p -- "${KEY_DROPIN_DIR}/${name}" "${KEY_DROPIN_BACKUP}/${name}" || return 1
+            KEY_DROPIN_HAD+=("${name}")
+        fi
+    done
+    # Journaled before soos-admin runs, so a signal in any later window restores the files (a
+    # no-op while they are unchanged).
+    JOURNAL+=(key_unlock_written)
+    if [[ -n "${KEY_PLAIN_STICK}" ]]; then
+        out="$(run_bounded "${QUERY_TIMEOUT_S}" "${ADMIN_BIN}" key-unlock "${KEY_UNLOCK}" \
+            --plain-stick "${KEY_PLAIN_STICK}" --config "${DAEMON_TOML}" 2>&1)" || rc=$?
+    else
+        out="$(run_bounded "${QUERY_TIMEOUT_S}" "${ADMIN_BIN}" key-unlock "${KEY_UNLOCK}" \
+            --config "${DAEMON_TOML}" 2>&1)" || rc=$?
+    fi
+    if [[ "${rc}" -ne 0 ]]; then
+        key_unlock_abort
+        printf '[FAIL] key unlock: soos-admin key-unlock refused %s (exit %s; nothing changed): %s\n' \
+            "${DAEMON_TOML}" "${rc}" "${out%%$'\n'*}"
+        return 1
+    fi
+    while IFS= read -r line; do
+        if [[ "${line}" =~ ^drop-ins:\ fido2=(on|off)\ stick=(on|off)$ ]]; then
+            fido2="${BASH_REMATCH[1]}"
+            stick="${BASH_REMATCH[2]}"
+        elif [[ "${line}" =~ ^key\ unlock:\ mode\ ([a-z_]+), ]]; then
+            mode="${BASH_REMATCH[1]}"
+        fi
+    done <<< "${out}"
+    if [[ -z "${fido2}" || -z "${mode}" ]]; then
+        key_unlock_abort
+        printf '[FAIL] key unlock: soos-admin key-unlock reported no drop-in state (%s restored)\n' "${DAEMON_TOML}"
+        return 1
+    fi
+    if { [[ "${KEY_UNLOCK_EXISTED}" == true ]] && ! cmp -s -- "${KEY_UNLOCK_BACKUP}" "${DAEMON_TOML}"; } \
+            || { [[ "${KEY_UNLOCK_EXISTED}" != true ]] && [[ -e "${DAEMON_TOML}" ]]; }; then
+        changed=true
+    fi
+    # The installed daemon validates the file with its own loader before anything else.
+    if [[ "${changed}" == true ]] \
+            && ! run_bounded "${QUERY_TIMEOUT_S}" "${DAEMON_BIN}" --check-config --config "${DAEMON_TOML}"; then
+        key_unlock_abort
+        printf '[FAIL] key unlock: soos-daemon --check-config refused %s (restored; %s not restarted)\n' "${DAEMON_TOML}" "${UNIT}"
+        return 1
+    fi
+    for name in "${KEY_DROPIN_FIDO2}" "${KEY_DROPIN_STICK}"; do
+        state="${fido2}"
+        [[ "${name}" == "${KEY_DROPIN_STICK}" ]] && state="${stick}"
+        rc=0
+        key_dropin_apply "${name}" "${state}" || rc=$?
+        if [[ "${rc}" -eq 0 ]]; then
+            dropins_changed=true
+        elif [[ "${rc}" -ne 2 ]]; then
+            key_unlock_abort
+            verb=remove
+            [[ "${state}" == on ]] && verb=install
+            printf '[FAIL] key unlock: cannot %s %s/%s (restored; %s not restarted)\n' \
+                "${verb}" "${KEY_DROPIN_DIR}" "${name}" "${UNIT}"
+            return 1
+        fi
+    done
+    if [[ "${changed}" != true && "${dropins_changed}" != true ]]; then
+        # Nothing changed: no restore and no daemon restart on a later rollback.
+        unset 'JOURNAL[${#JOURNAL[@]}-1]'
+        key_unlock_drop_backups
+        printf '[DONE] key unlock: already done (%s)\n' "${mode}"
+        key_unlock_notes "${mode}" "${stick}"
+        return 0
+    fi
+    if [[ "${dropins_changed}" == true ]] \
+            && ! run_bounded "${UNIT_START_TIMEOUT_S}" systemctl daemon-reload; then
+        key_unlock_abort
+        run_bounded "${UNIT_START_TIMEOUT_S}" systemctl daemon-reload >/dev/null 2>&1 || true
+        printf '[FAIL] key unlock: systemctl daemon-reload failed (restored; %s not restarted)\n' "${UNIT}"
+        return 1
+    fi
+    info "Restarting ${UNIT} to load the security key settings of ${DAEMON_TOML}"
+    if ! run_bounded "${UNIT_START_TIMEOUT_S}" systemctl restart "${UNIT}" || ! daemon_ready; then
+        key_unlock_abort
+        if [[ "${dropins_changed}" == true ]]; then
+            run_bounded "${UNIT_START_TIMEOUT_S}" systemctl daemon-reload >/dev/null 2>&1 || true
+        fi
+        run_bounded "${UNIT_START_TIMEOUT_S}" systemctl restart "${UNIT}" >/dev/null 2>&1 || true
+        printf '[FAIL] key unlock: %s did not become ready with %s (restored)\n' "${UNIT}" "${DAEMON_TOML}"
+        return 1
+    fi
+    printf '[DONE] key unlock: %s (%s written by soos-admin key-unlock; drop-ins: FIDO2 access %s, plain stick access %s; %s restarted)\n' \
+        "${mode}" "${DAEMON_TOML}" "${fido2}" "${stick}" "${UNIT}"
+    key_unlock_notes "${mode}" "${stick}"
+}
+
 daemon_ready() {
     bash "${SCRIPT_DIR}/wait_daemon_ready.sh" \
         --socket "${RUNSTATEDIR}/soos/daemon.sock" \
@@ -4454,6 +4774,7 @@ run_root_phase_only() {
         presence)
             phase_presence || fail_and_rollback "presence"
             phase_absence_lock || fail_and_rollback "absence lock"
+            phase_key_unlock || fail_and_rollback "key unlock"
             ;;
         lock-widget) phase_lock_widget || fail_and_rollback "lock widget" ;;
     esac
@@ -4501,6 +4822,7 @@ run_system_phase() {
     fi
     # After the camera view: a daemon.toml it creates is never taken for an administrator file.
     phase_absence_lock || fail_and_rollback "absence lock"
+    phase_key_unlock || fail_and_rollback "key unlock"
     if ! phase_verify; then
         finish_with_state "${EXIT_NOT_READY}"
     fi
@@ -4719,6 +5041,21 @@ plan_absence_lock() {
     fi
 }
 
+# The plan line of the security key unlock (GitHub #817 PR 5): only with --key-unlock.
+plan_key_unlock() {
+    [[ -n "${KEY_UNLOCK}" ]] || return 0
+    local stick="the plain stick kept as it is"
+    [[ -n "${KEY_PLAIN_STICK}" ]] && stick="plain stick ${KEY_PLAIN_STICK}"
+    if [[ "${DAEMON_TOML}" != "${DAEMON_READ_CONFIG}" ]]; then
+        plan "key unlock" "manual (not applied)" "soos-daemon reads ${DAEMON_READ_CONFIG}, not ${DAEMON_TOML} (--sysconfdir): $(key_unlock_hint)"
+        return 0
+    fi
+    plan "key unlock" "will run" "soos-admin key-unlock ${KEY_UNLOCK} (${stick}; soos-admin checks the mode against soos-daemon's list) in ${DAEMON_TOML}, soos-daemon --check-config, the sandbox drop-ins ${KEY_DROPIN_DIR}/${KEY_DROPIN_FIDO2} and ${KEY_DROPIN_STICK} installed only while their option is on and removed otherwise, systemctl daemon-reload, restart soos-daemon; already done when unchanged; setup never asks for a PIN or writes a pad: it prints the soos-admin key enroll commands to run"
+    if [[ "${KEY_PLAIN_STICK}" == on ]]; then
+        plan "key unlock" "warning" "${KEY_STICK_WARNING}"
+    fi
+}
+
 plan_presence() {
     # With a non-default --sysconfdir every presence plan line also says "not applied".
     PRESENCE_PLAN_NOTE=""
@@ -4815,6 +5152,7 @@ else
     plan_access
     plan_presence
     plan_absence_lock
+    plan_key_unlock
     plan_lock_widget
 fi
 # The user phases run alone print their own plan only (spec AI/architect_spec_setup_phase_model.md).
@@ -4828,6 +5166,7 @@ elif phase_root_flag; then
         presence)
             plan_presence
             plan_absence_lock
+            plan_key_unlock
             ;;
         lock-widget) plan_lock_widget ;;
         pam) plan_pam ;;
@@ -5385,8 +5724,8 @@ fi
 # with its own journal (run_root_phase_only, GitHub #707.8), then setup ends with its exit code.
 # The internal arguments are those of the full run below, without --artifact-dir (nothing is
 # built or installed) and without any option of another phase (push sender, camera view,
-# reinstall); --presence, --absence-lock and --lock-widget reach only their own phase (refused
-# otherwise).
+# reinstall); --presence, --absence-lock, --key-unlock and --lock-widget reach only their own
+# phase (refused otherwise).
 if phase_root_only; then
     if [[ "${IS_ROOT}" == true ]]; then
         run_system_phase
@@ -5401,6 +5740,8 @@ if phase_root_only; then
     [[ -n "${PRESENCE}" ]] && SYSTEM_ARGS+=(--presence "${PRESENCE}")
     [[ -n "${ABSENCE_LOCK}" ]] && SYSTEM_ARGS+=(--absence-lock "${ABSENCE_LOCK}")
     [[ -n "${ABSENCE_LOCK_DELAY}" ]] && SYSTEM_ARGS+=(--absence-lock-delay "${ABSENCE_LOCK_DELAY}")
+    [[ -n "${KEY_UNLOCK}" ]] && SYSTEM_ARGS+=(--key-unlock "${KEY_UNLOCK}")
+    [[ -n "${KEY_PLAIN_STICK}" ]] && SYSTEM_ARGS+=(--key-plain-stick "${KEY_PLAIN_STICK}")
     [[ -n "${LOCK_WIDGET}" ]] && SYSTEM_ARGS+=(--lock-widget "${LOCK_WIDGET}")
     [[ -n "${PAM_OPT}" ]] && SYSTEM_ARGS+=(--pam "${PAM_OPT}")
     if [[ "${ONLY_PHASE}" == enrollment ]]; then
@@ -5490,6 +5831,8 @@ SYSTEM_ARGS=(--system-phase --yes --user "${TARGET_USER}" --artifact-dir "${ARTI
 [[ -n "${PRESENCE}" ]] && SYSTEM_ARGS+=(--presence "${PRESENCE}")
 [[ -n "${ABSENCE_LOCK}" ]] && SYSTEM_ARGS+=(--absence-lock "${ABSENCE_LOCK}")
 [[ -n "${ABSENCE_LOCK_DELAY}" ]] && SYSTEM_ARGS+=(--absence-lock-delay "${ABSENCE_LOCK_DELAY}")
+[[ -n "${KEY_UNLOCK}" ]] && SYSTEM_ARGS+=(--key-unlock "${KEY_UNLOCK}")
+[[ -n "${KEY_PLAIN_STICK}" ]] && SYSTEM_ARGS+=(--key-plain-stick "${KEY_PLAIN_STICK}")
 [[ -n "${LOCK_WIDGET}" ]] && SYSTEM_ARGS+=(--lock-widget "${LOCK_WIDGET}")
 [[ -n "${PAM_OPT}" ]] && SYSTEM_ARGS+=(--pam "${PAM_OPT}")
 [[ "${ENROLL}" != true ]] && SYSTEM_ARGS+=(--no-enroll)

@@ -621,8 +621,9 @@ pub enum StickOutcome {
 /// whatever any other stick is doing. Then `claim` is asked for that stick's key id: the
 /// daemon's per-stick guard, held (as the returned value) until this function returns, so a
 /// caller that gave up waiting cannot start a second rotation of the same stick while this one
-/// still runs; `None` is [`StickRefusal::Busy`] (GitHub #817 PR 5). Then the stick's own
-/// rotation lock ([`CredentialStoreFile::stick_lock`]) is held from the pad read to the commit,
+/// still runs; `None` is [`StickRefusal::Busy`] (GitHub #817 PR 5). Then the rotation lock of
+/// the stick's volume ([`CredentialStoreFile::stick_lock`], shared with an enrolment of that
+/// volume) is held from the pad read to the commit,
 /// by the calling thread itself: a retry is refused ([`StoreFileError::Busy`]) instead of
 /// interleaving a second rotation, and the commit confirms only the rotation this call started
 /// ([`PadError::Superseded`] otherwise; review MAJOR-1 of #817 PR 4). A hung stick holds only
@@ -643,11 +644,11 @@ pub fn unlock_with_stick<G>(
         .sticks(user)
         .into_iter()
         .find_map(|(key_id, volume)| match locator.locate(&volume) {
-            Ok(mount) => Some(Ok((key_id, mount))),
+            Ok(mount) => Some(Ok((key_id, volume, mount))),
             Err(StickIoError::NotPresent) => None,
             Err(error) => Some(Err(error)),
         });
-    let (key_id, mount) = match found {
+    let (key_id, volume, mount) = match found {
         None => return StickOutcome::NotPlugged,
         Some(Err(error)) => return StickOutcome::Refused(StickRefusal::Io(error)),
         Some(Ok(found)) => found,
@@ -655,7 +656,7 @@ pub fn unlock_with_stick<G>(
     let Some(_claimed) = claim(&key_id) else {
         return StickOutcome::Refused(StickRefusal::Busy);
     };
-    let _rotation = match store.stick_lock(&key_id) {
+    let _rotation = match store.stick_lock(&volume) {
         Ok(lock) => lock,
         Err(error) => return StickOutcome::Refused(StickRefusal::Store(error)),
     };
@@ -721,7 +722,10 @@ pub fn enroll_stick(
     key_id: KeyId,
     first: PadSecret,
 ) -> Result<KeyId, StickEnrollError> {
-    let _rotation = store.stick_lock(&key_id).map_err(StickEnrollError::Store)?;
+    let _rotation = match store.stick_lock(request.volume) {
+        Ok(lock) => lock,
+        Err(error) => return Err(StickEnrollError::Store(error)),
+    };
     store
         .load()
         .map_err(StickEnrollError::Store)?

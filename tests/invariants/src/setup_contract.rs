@@ -421,6 +421,7 @@ case "${1:-}" in
     is-active) [[ -e "${STUB_STATE}/unit_active" ]] ;;
     stop) rm -f "${STUB_STATE}/unit_active" ;;
     start) [[ "${STUB_START_RC:-0}" == 0 ]] || exit "${STUB_START_RC}"; touch "${STUB_STATE}/unit_active" ;;
+    daemon-reload) exit "${STUB_RELOAD_RC:-0}" ;;
     *) exit 0 ;;
 esac
 "#;
@@ -516,6 +517,42 @@ case "${1:-}" in
         fi
         if [[ -e "${cfg}" ]] && cmp -s "${tmp}" "${cfg}"; then rm -f "${tmp}"; else chmod 0644 "${tmp}"; mv -f "${tmp}" "${cfg}"; fi
         echo "absence lock: ${action}" ;;
+    key-unlock)
+        # GitHub #817 PR 5: emulates the managed [hwkey] block of `soos-admin key-unlock`.
+        [[ "${STUB_KEY_UNLOCK_RC:-0}" == 0 ]] || { echo "key unlock: refused"; exit "${STUB_KEY_UNLOCK_RC}"; }
+        mode="${2:-}"
+        shift 2
+        stick="" cfg=""
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --plain-stick) stick="$2"; shift 2 ;;
+                --config) cfg="$2"; shift 2 ;;
+                *) exit 64 ;;
+            esac
+        done
+        [[ -n "${cfg}" ]] || exit 64
+        case "${mode}" in off|key_only|key_and_face|fallback) ;; *) echo "key unlock: the mode must be one of off, key_only, key_and_face, fallback"; exit 1 ;; esac
+        if [[ -z "${stick}" ]]; then
+            stick=off
+            [[ -e "${cfg}" ]] && grep -qx 'plain_stick = true' "${cfg}" && stick=on
+        fi
+        [[ "${stick}" == on && "${mode}" != key_and_face ]] && { echo "key unlock: needs key_and_face"; exit 1; }
+        tmp="${cfg}.fake"
+        if [[ -e "${cfg}" ]]; then sed '/^# BEGIN fake hwkey$/,/^# END fake hwkey$/d' "${cfg}" > "${tmp}"; else : > "${tmp}"; fi
+        if [[ "${mode}" != off || "${stick}" == on ]]; then
+            printf '# BEGIN fake hwkey\n[hwkey]\n' >> "${tmp}"
+            [[ "${mode}" != off ]] && printf 'mode = "%s"\n' "${mode}" >> "${tmp}"
+            [[ "${stick}" == on ]] && printf 'plain_stick = true\n' >> "${tmp}"
+            printf '# END fake hwkey\n' >> "${tmp}"
+        fi
+        if [[ -e "${cfg}" ]] && cmp -s "${tmp}" "${cfg}"; then rm -f "${tmp}";
+        elif [[ ! -e "${cfg}" && ! -s "${tmp}" ]]; then rm -f "${tmp}";
+        else chmod 0644 "${tmp}"; mv -f "${tmp}" "${cfg}"; fi
+        fido2=off
+        [[ "${mode}" != off ]] && fido2=on
+        [[ -n "${STUB_KEY_UNLOCK_NO_STATE:-}" ]] && { echo "key unlock: mode ${mode}"; exit 0; }
+        echo "key unlock: mode ${mode}, plain stick ${stick}, lock on removal off (${cfg} updated)"
+        echo "drop-ins: fido2=${fido2} stick=${stick}" ;;
     camera) echo "selected: /dev/video0 (stub)"; exit "${STUB_CAMERA_RC:-0}" ;;
     *) exit 0 ;;
 esac
@@ -670,6 +707,8 @@ impl Harness {
             "scripts/pam_snapshot.sh",
             "scripts/provision_master_key.sh",
             "packaging/soos-daemon.service",
+            "packaging/hwkey/hwkey-fido2.conf",
+            "packaging/hwkey/hwkey-stick.conf",
             "packaging/pam/arch/system-auth.snippet",
             "models/manifest.toml",
         ] {
@@ -5432,4 +5471,409 @@ fn test_abl12_options_only_phase_and_not_applied() {
         "{t}"
     );
     assert_eq!(fs::read_to_string(&target).unwrap(), "");
+}
+
+// =============================================================================
+// GitHub #817 PR 5: the physical security key unlock in setup (ADR 2026-12-18 "Physical Security
+// Key Sandbox Drop-ins and Review Follow-ups", amendment of the second part; matrix HWU4)
+// =============================================================================
+
+/// The systemd drop-in directory of soos-daemon in the fake root.
+fn hwkey_dropin_dir(h: &Harness) -> PathBuf {
+    h.root.join("etc/systemd/system/soos-daemon.service.d")
+}
+
+/// Leftover backups of the key unlock step (daemon.toml copies and drop-in copies).
+fn key_unlock_backups(h: &Harness) -> Vec<String> {
+    fs::read_dir(h.root.join("etc/soos"))
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(".daemon.toml") || n.starts_with(".hwkey-dropins"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The installed drop-in `name`, if any.
+fn dropin(h: &Harness, name: &str) -> Option<String> {
+    fs::read_to_string(hwkey_dropin_dir(h).join(name)).ok()
+}
+
+/// HWU4: `--key-unlock <mode>` and `--key-plain-stick on|off` write the settings through
+/// `soos-admin key-unlock` (never by setup itself), check the file with
+/// `soos-daemon --check-config`, install the matching sandbox drop-ins byte for byte (and remove
+/// the others), reload systemd, restart the daemon, and are idempotent; without the option
+/// nothing is read or changed; the enrolment commands and the plain-stick warning are printed,
+/// and setup never asks for a PIN.
+#[test]
+fn test_hwu4_setup_applies_the_key_unlock_and_drop_ins() {
+    let h = Harness::new("hwkey_on");
+    let toml = read_daemon_toml_in_fake_root(&h);
+    let fido2 = read_repo("packaging/hwkey/hwkey-fido2.conf");
+    let stick = read_repo("packaging/hwkey/hwkey-stick.conf");
+
+    let plain = h.run(&["--yes"]);
+    assert_eq!(code(&plain), 0, "{}", text(&plain));
+    assert!(!has_line(&h.log_lines(), &["key-unlock"]));
+    assert!(!has_line(&h.log_lines(), &["daemon-reload"]));
+    assert!(!text(&plain).contains("key unlock"), "{}", text(&plain));
+    assert!(!hwkey_dropin_dir(&h).exists());
+
+    let out = h.run(&["--yes", "--key-unlock", "key_only"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    let lines = h.log_lines();
+    let write = find_line(
+        &lines,
+        &[
+            "uid=0 soos-admin key-unlock key_only --config",
+            &toml.display().to_string(),
+        ],
+    );
+    let check = find_line(&lines, &["uid=0 soos-daemon --check-config --config"]);
+    let reload = find_line(&lines, &["uid=0 systemctl daemon-reload"]);
+    let restart = find_line(&lines, &["uid=0 systemctl restart soos-daemon"]);
+    assert!(
+        write < check && check < reload && reload < restart,
+        "{lines:?}"
+    );
+    assert!(!has_line(&lines, &["--plain-stick"]), "{lines:?}");
+    assert_eq!(
+        dropin(&h, "50-soos-hwkey-fido2.conf").as_deref(),
+        Some(fido2.as_str())
+    );
+    assert_eq!(dropin(&h, "50-soos-hwkey-stick.conf"), None);
+    assert!(fs::read_to_string(&toml)
+        .unwrap()
+        .contains("mode = \"key_only\""));
+    assert!(t.contains("[PLAN] key unlock: will run"), "{t}");
+    assert!(t.contains("[DONE] key unlock: key_only"), "{t}");
+    for needle in [
+        "sudo soos-admin key enroll --user alice --label",
+        "setup never asks for a PIN",
+        "connection_timeout_ms",
+    ] {
+        assert!(t.contains(needle), "{needle}: {t}");
+    }
+    assert!(!t.contains("enroll-stick"), "{t}");
+    assert!(
+        key_unlock_backups(&h).is_empty(),
+        "{:?}",
+        key_unlock_backups(&h)
+    );
+
+    let again = h.run(&["--yes", "--key-unlock", "key_only"]);
+    let t = text(&again);
+    assert_eq!(code(&again), 0, "{t}");
+    assert!(
+        t.contains("[DONE] key unlock: already done (key_only)"),
+        "{t}"
+    );
+    let lines = h.log_lines();
+    for absent in [
+        "--check-config",
+        "daemon-reload",
+        "systemctl restart soos-daemon",
+    ] {
+        assert!(!has_line(&lines, &[absent]), "{absent}: {lines:?}");
+    }
+
+    let both = h.run(&[
+        "--yes",
+        "--key-unlock",
+        "key_and_face",
+        "--key-plain-stick",
+        "on",
+    ]);
+    let t = text(&both);
+    assert_eq!(code(&both), 0, "{t}");
+    assert!(has_line(
+        &h.log_lines(),
+        &["uid=0 soos-admin key-unlock key_and_face --plain-stick on --config"]
+    ));
+    assert_eq!(
+        dropin(&h, "50-soos-hwkey-fido2.conf").as_deref(),
+        Some(fido2.as_str())
+    );
+    assert_eq!(
+        dropin(&h, "50-soos-hwkey-stick.conf").as_deref(),
+        Some(stick.as_str())
+    );
+    for needle in [
+        "sudo soos-admin key enroll-stick --user alice",
+        "--accept-copy-risk",
+        "can always be copied",
+        "only together with the face",
+        "no stronger than the face alone",
+    ] {
+        assert!(t.contains(needle), "{needle}: {t}");
+    }
+    let mode = fs::metadata(hwkey_dropin_dir(&h).join("50-soos-hwkey-stick.conf"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o644);
+
+    let off = h.run(&["--yes", "--key-unlock", "off", "--key-plain-stick", "off"]);
+    let t = text(&off);
+    assert_eq!(code(&off), 0, "{t}");
+    assert!(t.contains("[DONE] key unlock: off"), "{t}");
+    assert_eq!(dropin(&h, "50-soos-hwkey-fido2.conf"), None);
+    assert_eq!(dropin(&h, "50-soos-hwkey-stick.conf"), None);
+    assert!(!fs::read_to_string(&toml).unwrap().contains("[hwkey]"));
+    let lines = h.log_lines();
+    assert!(
+        has_line(&lines, &["uid=0 systemctl daemon-reload"]),
+        "{lines:?}"
+    );
+    assert!(
+        has_line(&lines, &["uid=0 systemctl restart soos-daemon"]),
+        "{lines:?}"
+    );
+    assert!(key_unlock_backups(&h).is_empty());
+}
+
+/// HWU4: a refusal of `soos-admin`, of `soos-daemon --check-config`, of the reload, a daemon
+/// that does not become ready, or a `soos-admin` that reports no drop-in state restores
+/// daemon.toml and both drop-ins byte for byte, rolls the run back and leaves no backup.
+#[test]
+fn test_hwu4_setup_failures_restore_the_config_and_the_drop_ins() {
+    let mut h = Harness::new("hwkey_fail");
+    let toml = read_daemon_toml_in_fake_root(&h);
+    let fido2 = read_repo("packaging/hwkey/hwkey-fido2.conf");
+    let ok = h.run(&["--yes", "--key-unlock", "fallback"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    let before = fs::read_to_string(&toml).unwrap();
+    assert_eq!(
+        dropin(&h, "50-soos-hwkey-fido2.conf").as_deref(),
+        Some(fido2.as_str())
+    );
+    let check = |h: &Harness, t: &str| {
+        assert_eq!(fs::read_to_string(&toml).unwrap(), before, "{t}");
+        assert_eq!(
+            dropin(h, "50-soos-hwkey-fido2.conf").as_deref(),
+            Some(fido2.as_str()),
+            "{t}"
+        );
+        assert_eq!(dropin(h, "50-soos-hwkey-stick.conf"), None, "{t}");
+        assert!(
+            key_unlock_backups(h).is_empty(),
+            "{:?}",
+            key_unlock_backups(h)
+        );
+    };
+    let stick_on = [
+        "--yes",
+        "--key-unlock",
+        "key_and_face",
+        "--key-plain-stick",
+        "on",
+    ];
+
+    h.set_env("STUB_CHECK_CONFIG_RC", "1");
+    let out = h.run(&stick_on);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(
+        t.contains("[FAIL] key unlock: soos-daemon --check-config refused"),
+        "{t}"
+    );
+    check(&h, &t);
+    h.set_env("STUB_CHECK_CONFIG_RC", "0");
+
+    h.set_env("STUB_RELOAD_RC", "1");
+    let out = h.run(&stick_on);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(
+        t.contains("[FAIL] key unlock: systemctl daemon-reload failed"),
+        "{t}"
+    );
+    check(&h, &t);
+    h.set_env("STUB_RELOAD_RC", "0");
+
+    h.set_env("STUB_READY_RC", "1");
+    let mut only: Vec<&str> = vec!["--only-phase", "presence"];
+    only.extend_from_slice(&stick_on);
+    let out = h.run(&only);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(t.contains("did not become ready"), "{t}");
+    check(&h, &t);
+    h.set_env("STUB_READY_RC", "0");
+
+    h.set_env("STUB_KEY_UNLOCK_RC", "1");
+    let out = h.run(&only);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(
+        t.contains("[FAIL] key unlock: soos-admin key-unlock refused"),
+        "{t}"
+    );
+    check(&h, &t);
+    h.set_env("STUB_KEY_UNLOCK_RC", "0");
+
+    h.set_env("STUB_KEY_UNLOCK_NO_STATE", "1");
+    let out = h.run(&only);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(t.contains("reported no drop-in state"), "{t}");
+    check(&h, &t);
+}
+
+/// HWU4: `--only-phase presence` runs the key unlock step after the presence and absence lock
+/// steps; the options are refused elsewhere and with bad values (the mode list itself is
+/// soos-admin's); a non-`/etc` `--sysconfdir` or a symbolic link is reported "not applied" with
+/// the exact commands, and nothing is written.
+#[test]
+fn test_hwu4_options_only_phase_and_not_applied() {
+    let h = Harness::new("hwkey_opts");
+    let before = h.snapshot();
+    for args in [
+        vec!["--key-unlock"],
+        vec!["--key-unlock", "Key-Only"],
+        vec!["--key-unlock", "key only"],
+        vec!["--key-plain-stick", "on"],
+        vec!["--key-unlock", "key_and_face", "--key-plain-stick", "maybe"],
+        vec!["--only-phase", "access", "--key-unlock", "key_only"],
+        vec!["--only-phase", "lock-widget", "--key-unlock", "off"],
+    ] {
+        let mut full = args.clone();
+        full.push("--yes");
+        let out = h.run(&full);
+        assert_eq!(code(&out), 2, "{args:?} must exit 2: {}", text(&out));
+        assert!(h.log_lines().iter().all(|l| is_read_only_call(l)));
+    }
+    assert_eq!(before, h.snapshot(), "refused options write nothing");
+
+    // The fake root is not /etc: not applied, the exact commands printed, nothing written.
+    let out = h.run(&["--yes", "--key-unlock", "key_only"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[SKIP] key unlock: not applied")
+            && t.contains("sudo soos-admin key-unlock key_only --config /etc/soos/daemon.toml")
+            && t.contains("daemon-reload"),
+        "{t}"
+    );
+    assert!(!has_line(&h.log_lines(), &["soos-admin key-unlock"]));
+    assert!(!hwkey_dropin_dir(&h).exists());
+
+    let h = Harness::new("hwkey_only");
+    let toml = read_daemon_toml_in_fake_root(&h);
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    let out = h.run(&[
+        "--yes",
+        "--only-phase",
+        "presence",
+        "--absence-lock",
+        "on",
+        "--key-unlock",
+        "key_only",
+    ]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    let lines = h.log_lines();
+    assert_no_forbidden_calls(&lines);
+    for absent in ["cargo", "install.sh", "soos-enroll", "add-user"] {
+        assert!(!has_line(&lines, &[absent]), "{absent}: {lines:?}");
+    }
+    assert!(has_line(
+        &lines,
+        &[
+            "uid=1000 sudo",
+            "--only-phase presence",
+            "--key-unlock key_only"
+        ]
+    ));
+    assert!(
+        t.find("] absence lock: ").unwrap() < t.find("] key unlock: ").unwrap(),
+        "{t}"
+    );
+    assert!(fs::read_to_string(&toml)
+        .unwrap()
+        .contains("mode = \"key_only\""));
+    assert!(dropin(&h, "50-soos-hwkey-fido2.conf").is_some());
+
+    // A symbolic link among the drop-ins is never followed.
+    let target = h.dir.join("elsewhere.conf");
+    fs::write(&target, "").unwrap();
+    let link = hwkey_dropin_dir(&h).join("50-soos-hwkey-stick.conf");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let out = h.run(&[
+        "--yes",
+        "--only-phase",
+        "presence",
+        "--key-unlock",
+        "key_and_face",
+        "--key-plain-stick",
+        "on",
+    ]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[SKIP] key unlock: ") && t.contains("symbolic link"),
+        "{t}"
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "");
+    assert!(!has_line(&h.log_lines(), &["soos-admin key-unlock"]));
+}
+
+/// HWU4 (static): setup never writes the `[hwkey]` keys itself and never copies the mode list
+/// or the plain-stick rule (soos-admin's and soos-daemon's), journals the step before
+/// soos-admin runs, installs the drop-ins only from `packaging/hwkey`, and never runs the
+/// enrolment commands it prints (they need the PIN, a touch or the stick's pad).
+#[test]
+fn test_hwu4_setup_writes_only_through_soos_admin() {
+    let setup: String = read_repo(SETUP)
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for forbidden in ["mode = \"", "plain_stick = true", "plain_stick=true"] {
+        assert!(
+            !setup.contains(forbidden),
+            "setup never writes `{forbidden}`"
+        );
+    }
+    assert!(
+        !setup.contains("key_only|key_and_face"),
+        "no copy of the mode list"
+    );
+    let body = setup
+        .split("phase_key_unlock() {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("phase_key_unlock");
+    let journal = body
+        .find("JOURNAL+=(key_unlock_written)")
+        .expect("journaled");
+    let write = body
+        .find("key-unlock \"${KEY_UNLOCK}\"")
+        .expect("soos-admin");
+    let check = body.find("--check-config").expect("checked");
+    let dropins = body.find("key_dropin_apply").expect("drop-ins");
+    let reload = body.find("systemctl daemon-reload").expect("reload");
+    let restart = body.find("systemctl restart \"${UNIT}\"").expect("restart");
+    assert!(
+        journal < write && write < check && check < dropins && dropins < reload && reload < restart
+    );
+    assert!(setup.contains("${WORKSPACE_ROOT}/packaging/hwkey/hwkey-fido2.conf"));
+    assert!(setup.contains("${WORKSPACE_ROOT}/packaging/hwkey/hwkey-stick.conf"));
+    assert!(
+        setup.contains("key_unlock_written)"),
+        "the rollback restores the step"
+    );
+    for line in setup.lines() {
+        let t = line.trim_start();
+        assert!(
+            !(t.starts_with("run_bounded") || t.starts_with("\"${ADMIN_BIN}\""))
+                || !(t.contains(" key enroll") || t.contains("enroll-stick")),
+            "setup never runs an enrolment: {line}"
+        );
+    }
+    assert!(!setup.contains("read -rs"), "setup never reads a PIN");
 }

@@ -7,7 +7,7 @@ use crate::command::{
     companion_retry_args, enrollment_retry_args, root_phase_retry_args, run_args, valid_rp_id,
     valid_tailscale_login, RootPhase, SetupOutcome, MAX_HOST_LEN, MAX_LOGIN_LEN,
 };
-use crate::decisions::{questions, Decision};
+use crate::decisions::{questions, Decision, KEY_UNLOCK_MODES, KEY_UNLOCK_WITH_FACE};
 use crate::flow::{Choice, Flow, FlowState};
 use crate::progress::{failure_step, RunReport, StepStatus};
 use crate::steps::Step;
@@ -92,6 +92,23 @@ pub fn is_text(d: Decision) -> bool {
     matches!(d, Decision::TailscaleLogin | Decision::RpId)
 }
 
+/// True for the decisions answered by a choice among names (GitHub #817: the security key
+/// unlock mode).
+pub fn is_choice(d: Decision) -> bool {
+    d == Decision::KeyUnlock
+}
+
+/// Options of a choice question: keep the current setting, then each name of
+/// [`KEY_UNLOCK_MODES`] (empty for any other decision).
+pub fn choice_options(d: Decision) -> Vec<Option<&'static str>> {
+    if !is_choice(d) {
+        return Vec::new();
+    }
+    std::iter::once(None)
+        .chain(KEY_UNLOCK_MODES.iter().copied().map(Some))
+        .collect()
+}
+
 fn is_companion_option(d: Decision) -> bool {
     !matches!(
         d,
@@ -99,6 +116,8 @@ fn is_companion_option(d: Decision) -> bool {
             | Decision::Enroll
             | Decision::Presence
             | Decision::AbsenceLock
+            | Decision::KeyUnlock
+            | Decision::KeyPlainStick
             | Decision::LockWidget
     )
 }
@@ -106,7 +125,8 @@ fn is_companion_option(d: Decision) -> bool {
 /// True when the decision is asked given the answers so far: the companion options only when
 /// the companion is not turned off, push only when password alerts are not off, offline alerts
 /// only when push is asked and not off, the camera view over Funnel only when the camera view
-/// and Funnel are not off, the absence lock only when presence is not off.
+/// and Funnel are not off, the absence lock only when presence is not off, the plain stick only
+/// when the security key unlock is answered `key_and_face`.
 pub fn applies(d: Decision, a: &Answers) -> bool {
     if is_companion_option(d) && a.companion == Some(false) {
         return false;
@@ -116,6 +136,7 @@ pub fn applies(d: Decision, a: &Answers) -> bool {
         Decision::OfflineAlerts => applies(Decision::Push, a) && a.push != Some(false),
         Decision::CameraViewFunnel => a.camera_view != Some(false) && a.funnel != Some(false),
         Decision::AbsenceLock => a.presence != Some(false),
+        Decision::KeyPlainStick => a.key_unlock.as_deref() == Some(KEY_UNLOCK_WITH_FACE),
         _ => true,
     }
 }
@@ -128,6 +149,7 @@ fn bool_slot(a: &mut Answers, d: Decision) -> Option<&mut Option<bool>> {
         Decision::Enroll => &mut a.enroll,
         Decision::Presence => &mut a.presence,
         Decision::AbsenceLock => &mut a.absence_lock,
+        Decision::KeyPlainStick => &mut a.key_plain_stick,
         Decision::LockWidget => &mut a.lock_widget,
         Decision::PasswordAlerts => &mut a.password_alerts,
         Decision::Push => &mut a.push,
@@ -135,7 +157,7 @@ fn bool_slot(a: &mut Answers, d: Decision) -> Option<&mut Option<bool>> {
         Decision::CameraView => &mut a.camera_view,
         Decision::CameraViewFunnel => &mut a.camera_view_funnel,
         Decision::Ring => &mut a.ring,
-        Decision::TailscaleLogin | Decision::RpId => return None,
+        Decision::TailscaleLogin | Decision::RpId | Decision::KeyUnlock => return None,
     })
 }
 
@@ -147,11 +169,21 @@ fn text_slot(a: &mut Answers, d: Decision) -> Option<&mut Option<String>> {
     }
 }
 
+fn choice_slot(a: &mut Answers, d: Decision) -> Option<&mut Option<String>> {
+    match d {
+        Decision::KeyUnlock => Some(&mut a.key_unlock),
+        _ => None,
+    }
+}
+
 fn clear(a: &mut Answers, d: Decision) {
     if let Some(slot) = bool_slot(a, d) {
         *slot = None;
     }
     if let Some(slot) = text_slot(a, d) {
+        *slot = None;
+    }
+    if let Some(slot) = choice_slot(a, d) {
         *slot = None;
     }
 }
@@ -356,10 +388,18 @@ impl Wizard {
         Some((pos.saturating_add(1), asked.len()))
     }
 
-    /// The options of the current yes/no question (empty for a text question).
+    /// The options of the current yes/no question (empty for a text or choice question).
     pub fn option_values(&self) -> Vec<Option<bool>> {
         match self.screen {
-            Screen::Question(d) if !is_text(d) => BOOL_OPTIONS.to_vec(),
+            Screen::Question(d) if !is_text(d) && !is_choice(d) => BOOL_OPTIONS.to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The options of the current choice question (empty for any other screen).
+    pub fn choice_values(&self) -> Vec<Option<&'static str>> {
+        match self.screen {
+            Screen::Question(d) => choice_options(d),
             _ => Vec::new(),
         }
     }
@@ -415,10 +455,19 @@ impl Wizard {
             Key::Char('q') => return Action::Quit(EXIT_NOTHING_CHANGED),
             Key::Up => self.cursor = self.cursor.saturating_sub(1),
             Key::Down => {
-                self.cursor = self
-                    .cursor
-                    .saturating_add(1)
-                    .min(BOOL_OPTIONS.len().saturating_sub(1));
+                let count = if is_choice(d) {
+                    choice_options(d).len()
+                } else {
+                    BOOL_OPTIONS.len()
+                };
+                self.cursor = self.cursor.saturating_add(1).min(count.saturating_sub(1));
+            }
+            Key::Enter if is_choice(d) => {
+                let value = choice_options(d).get(self.cursor).copied().flatten();
+                if let Some(slot) = choice_slot(&mut self.answers, d) {
+                    *slot = value.map(str::to_string);
+                }
+                self.next_question(Some(d));
             }
             Key::Enter => {
                 let value = BOOL_OPTIONS.get(self.cursor).copied().flatten();
@@ -574,10 +623,12 @@ impl Wizard {
         match step {
             Step::Packages => self.skip_packages = true,
             Step::Presence => {
-                // The absence lock step reports under Presence and retries with it.
+                // The absence lock and key unlock steps report under Presence and retry with it.
                 self.answers.presence = None;
                 self.answers.absence_lock = None;
                 self.answers.absence_lock_delay_s = None;
+                self.answers.key_unlock = None;
+                self.answers.key_plain_stick = None;
             }
             Step::LockScreen => self.answers.lock_widget = None,
             Step::Enrollment => self.answers.enroll = Some(false),
@@ -697,6 +748,12 @@ impl Wizard {
         self.input.clear();
         if let Some(slot) = text_slot(&mut self.answers, d) {
             self.input = slot.clone().unwrap_or_default();
+        } else if is_choice(d) {
+            let current = choice_slot(&mut self.answers, d).and_then(|slot| slot.clone());
+            self.cursor = choice_options(d)
+                .iter()
+                .position(|o| o.map(str::to_string) == current)
+                .unwrap_or(0);
         } else {
             let value = bool_answer(&self.answers, d);
             self.cursor = BOOL_OPTIONS.iter().position(|o| *o == value).unwrap_or(0);

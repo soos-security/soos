@@ -35,6 +35,11 @@ pub enum KeyMode {
 }
 
 impl KeyMode {
+    /// Every mode, in configuration order: the one list of the accepted `[hwkey] mode` names
+    /// (the daemon parser, `soos-admin key-unlock` and, mirrored and pinned by an invariant,
+    /// the setup wizard).
+    pub const ALL: [KeyMode; 4] = [Self::Off, Self::KeyOnly, Self::KeyAndFace, Self::Fallback];
+
     /// Stable configuration name.
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -49,9 +54,7 @@ impl KeyMode {
     /// Parses a configuration name.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Off, Self::KeyOnly, Self::KeyAndFace, Self::Fallback]
-            .into_iter()
-            .find(|m| m.as_str() == text)
+        Self::ALL.into_iter().find(|m| m.as_str() == text)
     }
 }
 

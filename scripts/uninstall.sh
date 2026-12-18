@@ -250,6 +250,27 @@ elif [[ -d "${PUSH_SENDER_DROP_IN_DIR}" ]]; then
     fi
     rmdir "${PUSH_SENDER_DROP_IN_DIR}" 2>/dev/null || true
 fi
+# The security key sandbox drop-ins setup installs (GitHub #817 PR 5, packaging/hwkey),
+# recognised by their marker line (an administrator's file of that name is kept); a symbolic
+# link is never followed.
+DAEMON_DROP_IN_DIR="${TARGET_SYSTEMD_DIR}/soos-daemon.service.d"
+if [[ -L "${DAEMON_DROP_IN_DIR}" ]]; then
+    warn "${DAEMON_DROP_IN_DIR} is a symbolic link: not followed, left in place."
+elif [[ -d "${DAEMON_DROP_IN_DIR}" ]]; then
+    for drop_in_name in 50-soos-hwkey-fido2.conf 50-soos-hwkey-stick.conf; do
+        drop_in="${DAEMON_DROP_IN_DIR}/${drop_in_name}"
+        drop_in_first=""
+        if [[ -f "${drop_in}" && ! -L "${drop_in}" ]] \
+                && IFS= read -r drop_in_first < "${drop_in}" \
+                && [[ "${drop_in_first}" == "# soos-daemon drop-in: "* ]]; then
+            rm -f -- "${DAEMON_DROP_IN_DIR:?}/${drop_in_name:?}"
+            success "Removed ${drop_in}"
+        elif [[ -e "${drop_in}" || -L "${drop_in}" ]]; then
+            warn "Keeping ${drop_in}: it is not a soos drop-in"
+        fi
+    done
+    rmdir "${DAEMON_DROP_IN_DIR}" 2>/dev/null || true
+fi
 if [[ "${LIVE_SYSTEMD}" = true ]]; then
     systemctl daemon-reload 2>/dev/null || true
 fi

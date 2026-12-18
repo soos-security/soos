@@ -22,6 +22,7 @@ mod command_tests;
 mod decisions_tests;
 mod flow_tests;
 mod input_tests;
+mod key_unlock_tests;
 mod phase_retry_tests;
 mod platform_tests;
 mod progress_tests;

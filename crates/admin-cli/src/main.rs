@@ -198,6 +198,8 @@ fn run() -> Result<(), AdminCliError> {
 
         Commands::AbsenceLock(args) => run_absence_lock(args.action, &args.config)?,
 
+        Commands::KeyUnlock(args) => run_key_unlock(args)?,
+
         Commands::Remote(args) => match args.action {
             soos_admin_cli::args::RemoteAction::ServeCheck => {
                 let report = soos_admin_cli::serve_check::serve_check();
@@ -770,6 +772,37 @@ fn run_absence_lock(
             println!("absence lock: {mode} ({shown} created; restart soos-daemon to apply)")
         }
     }
+    Ok(())
+}
+
+/// `soos-admin key-unlock <mode> [--plain-stick on|off]` (GitHub #817 PR 5; the plain stick is
+/// kept as it is without `--plain-stick`): one line with the
+/// settings and the outcome, the `soos-admin status` line of the result, and the drop-in line
+/// `scripts/setup.sh` reads.
+fn run_key_unlock(args: &soos_admin_cli::args::KeyUnlockArgs) -> Result<(), AdminCliError> {
+    use soos_admin_cli::args::OnOff;
+    use soos_admin_cli::key_unlock_config::{
+        parse_mode, write_key_unlock, KeyUnlockOutcome, KeyUnlockRequest,
+    };
+    let request = KeyUnlockRequest {
+        mode: parse_mode(&args.mode)?,
+        plain_stick: args.plain_stick.map(|v| v == OnOff::On),
+    };
+    let shown = soos_camera_v4l::diagnostics::sanitize_display_text(&args.config.to_string_lossy());
+    let (outcome, state) = write_key_unlock(&args.config, request)?;
+    let what = match outcome {
+        KeyUnlockOutcome::Unchanged => "unchanged",
+        KeyUnlockOutcome::Updated => "updated; restart soos-daemon to apply",
+        KeyUnlockOutcome::Created => "created; restart soos-daemon to apply",
+    };
+    let on = |b: bool| if b { "on" } else { "off" };
+    println!(
+        "key unlock: mode {}, plain stick {}, lock on removal {} ({shown} {what})",
+        state.mode.as_str(),
+        on(state.plain_stick),
+        on(state.lock_on_removal)
+    );
+    println!("{}", state.drop_ins_line());
     Ok(())
 }
 
