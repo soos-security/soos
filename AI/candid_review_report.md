@@ -1,128 +1,178 @@
 # Candid Review Report
 
 - **Date**: 2026-12-18
-- **Target Branch**: `feat/android-ci-release-signing`
-- **Base (merge-base)**: `6ba60574` (rebased onto main with #855; `git range-diff` shows the three commits identical, tests re-run green)
-- **Reviewed-Diff-Fingerprint**: `c3f2ee67bc467577d53222adcbc2de5969ae5e360e1b2bd2e3fc01cfe231a49c`
-- **Audited Files**: `.github/workflows/release.yml`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/walkthroughs/433_android_ci_release_signing.md`, `Docs/CI_CD_AND_SECURITY.md`, `Docs/RELEASING.md`,
-  `Docs/REMOTE_COMPANION.md`, `scripts/android_release_fingerprint.sh`,
-  `tests/invariants/src/android_release_signing_contract.rs`, `tests/invariants/src/android_twa_contract.rs`,
-  `tests/invariants/src/lib.rs`, `tests/invariants/src/release_tag_workflow_contract.rs`
+- **Target Branch**: `feat/setup-phone-pairing`
+- **Base (merge-base)**: `56ddd0df`
+- **Reviewed-Diff-Fingerprint**: `4b7874046b887262cd62ef0ce5b62e2f6ebe3779bfefdf1f2657bba4b5d80776`
+- **Audited Files**:
+  - `AI/DECISIONS.md`
+  - `AI/VERIFICATION_MATRIX.md`
+  - `AI/walkthroughs/434_setup_phone_pairing.md`
+  - `Docs/PACKAGING_AND_PROVISIONING.md`
+  - `Docs/REMOTE_COMPANION.md`
+  - `README.md`
+  - `crates/setup-tui/src/command.rs`
+  - `crates/setup-tui/src/progress.rs`
+  - `crates/setup-tui/tests/it/command_tests.rs`
+  - `scripts/setup.sh`
+  - `scripts/setup_android_app.sh` (new)
+  - `scripts/setup_exposure.sh`
+  - `tests/invariants/src/setup_deps_contract.rs`
+  - `tests/invariants/src/setup_user_phase_contract.rs`
 
 ## 1. Executive Summary
 
-GitHub #735 (owner decision of 2026-12-13): a new `android-apk` job of `release.yml` builds the
-release APK of the verified commit twice, signs it with the keystore from four environment
-secrets, checks a single signer whose certificate SHA-256 equals `BUILT_IN_ANDROID_CERT_FINGERPRINT`,
-re-checks the tag object, then attaches `soos-android.apk` and its `.sha256` to the draft. The
-job is fail-closed on every path that was tried. The changes to the RLW5, RLW7 and ATW7 assertions
-are narrow, and the new ATW10 and ATW11 contracts re-pin the exempted constraints for the new job.
-No CRITICAL or MAJOR finding. The three MINOR or SUGGESTION items below are optional.
+The branch (GitHub #707 and #735, owner decisions of 2026-12-13) replaces the end-of-run
+`soos-remote enroll-code` call of an interactive local-seat `setup.sh` run with
+`soos-remote phone` (pairing QR code on the terminal). It adds a user-level helper,
+`scripts/setup_android_app.sh`, that installs the release Android APK over USB only after a
+SHA-256 check and an `apksigner` single-signer check against the pinned
+`BUILT_IN_ANDROID_CERT_FINGERPRINT`. It saves a Funnel "N" answer when `remote.toml` was already
+up to date, and maps setup exit 6 to `SetupOutcome::PamRolledBack` in `soos-setup`. I found no
+path that installs an unverified APK, no leak of the one-time code, and no root path. The
+findings are three SUGGESTIONs; the earlier MINOR is resolved by main.
+
+Re-bound after the rebase onto `56ddd0df` (#856, CI signing of the release APK): `git range-diff`
+shows commits 1–3 identical and commit 4 changed only in the context lines of
+`Docs/REMOTE_COMPANION.md`. There are no duplicate ADR lines, matrix rows (SPP1–SPP6, STX24 once
+each) or walkthrough numbers (433 is #856, 434 is this branch). The `.sha256` file #856 publishes
+(`sha256sum` output) and the pin rules of `scripts/android_release_fingerprint.sh` match what the
+helper parses. The `setup`, `stx` and `spp` filters were re-run after the rebase: 229, 25 and 2
+passed.
+
+Tests run (shared target `/home/willi363/projet/soos-wf/target`, under the build lock, sources
+touched first): `cargo test --locked -p soos-invariants --all-features --lib` with the filters
+`setup` (229 passed), `stx` (25 passed) and `spp` (2 passed); `cargo test --locked -p
+soos-setup-tui` (61 passed). No failures.
+
+Re-bound again after commit `5f523800` (CI clippy `type_complexity`): it only names the SPP4
+skip-case tuple type (`type SkipCase<'a> = (Vec<(&'a str, &'a str)>, &'a str, bool);`). The
+cases and assertions are unchanged.
 
 ## 2. Test Changes
 
 Mechanical listing from `target/candid_diff.patch`:
-- Test files touched: `android_release_signing_contract.rs` (new), `android_twa_contract.rs`,
-  `lib.rs` (module registration), `release_tag_workflow_contract.rs`.
-- No new `#[ignore]`, `should_panic`, tolerance or epsilon.
-- Removed or changed assertions:
-  - **RLW5**: the "exactly one job writes" check (`1`, draft) becomes "exactly two" (`2`), and
-    each of `draft` and `android-apk` must hold `contents: write`. `verify` and `build` stay
-    read-only, and the top-level `contents: read` stays. This is justified by the owner decision
-    (ADR amendment). It is narrow: a third writer still fails.
-  - **RLW7**: the forbidden-token scan (`secrets.`, `gh release upload`, `upload-artifact`, …)
-    now runs on the workflow minus the `android-apk` job. `GH_TOKEN:` is pinned to 1 outside that
-    job and 2 in total. The `${{` inside `run:` injection scan still covers the whole file,
-    the new job included. The exempted constraints are re-pinned for the job by ATW10: one
-    `gh release upload`, one `GH_TOKEN`, no debug APK, secrets only in specific steps, no echo,
-    and no `upload-artifact` or cache. This is justified and narrow.
-  - **RLW7 (verified commit)**: `android-apk` is added to the jobs that must check out
-    `github.sha` and compare it with the verified commit. This strengthens the test.
-  - **ATW7**: "release.yml never mentions android, .apk or apksigner" becomes "no job other than
-    `android-apk` mentions them". The section heading needle changes to "(signed by CI)". This is
-    justified by the owner decision. See MINOR-1 for the slice boundary.
-- Every new test runs a real check: ATW11 executes the script on fixtures for the exit codes 0, 1 and 2.
+
+- Test files touched: `crates/setup-tui/tests/it/command_tests.rs`,
+  `tests/invariants/src/setup_deps_contract.rs`,
+  `tests/invariants/src/setup_user_phase_contract.rs`.
+- No new `#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance or epsilon.
+- Removed or changed assertions, each tied to the owner decision of 2026-12-13 (QR code instead
+  of the typed code) or to a documented follow-up:
+  - **U1 (M16)**: "exactly one executed `enroll-code` in `show_enroll_code`" becomes "exactly one
+    executed `"${BIN_DIR}/soos-remote" phone` in `show_phone_pairing`; `enroll-code` appears only
+    quoted". The guard list (interactive, local seat, companion OK, serve running, handler ours)
+    and the "no redirection, pipe or substitution" check are kept, and the call line is now
+    pinned exactly. This is as strict as before, or stricter. Narrow.
+  - **STX24 (`test_stx_b18_*`)**: the stub that printed `CODE-424242` on any stdout becomes a
+    `phone` stub that prints a sentinel only when its stdout is a pty, run under `script`. This
+    is stronger: it now proves the output reaches the terminal directly, not just that it
+    appears. Every negative guard case still asserts "not called and nothing printed". Narrow.
+  - **STW7**: `(Some(6), Unknown, false)` becomes `(Some(6), PamRolledBack, true)`, and the count
+    of distinct summaries goes from 10 to 11. This follows directly from the new variant
+    (exit 6 is the documented code of #854). The new STW7b pins the summary text and
+    `failure_step`. Narrow.
+  - **SDP2 and SDP3**: the list of scanned scripts gains `scripts/setup_android_app.sh`. This
+    widens the checks.
+- New tests: `test_spp1_setup_starts_the_helper_only_with_adb`,
+  `test_spp_usb_install_only_of_a_verified_apk` (stubbed `adb`, `curl` and `apksigner` with a
+  restricted `PATH`, covering the success path and every skip), the `already done` → `rewrite`
+  case in STX-B17, and STW7b.
+
+No test was weakened.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-Scenarios tried:
-- **Draft failed**: `needs: [verify, draft]` means the job never runs. PASS.
-- **Placeholder constant (the current `[0; 32]`)**: the script exits 1 before any build. I ran
-  it on the branch: exit 1, empty stdout. The job fails red and attaches nothing. PASS.
-- **Non-canonical constant**: an `[0x00, …]` form that is all zeros also exits 1. A malformed
-  value or a duplicate declaration exits 2. PASS.
-- **Unsigned APK swapped between the build and signing**: the step re-hashes the file against
-  `steps.build.outputs.apk_sha256`. PASS.
-- **Re-run after a partial upload**: `gh release upload` without `--clobber` fails on an
-  existing asset. PASS (it fails closed).
+- Funnel "N" follow-up: the plan (`CONFIG_ACTION`) is computed before the y/N question at line
+  ~4702, so a managed file that matched the old `allow_funnel = true` was left "already done".
+  Now "N" turns it into `rewrite` and clears `UNITS_CURRENT`, so the file is rewritten and the
+  units are restarted. "y" leaves the plan unchanged (tested both ways). The printed plan is
+  already on screen at that point, which is acceptable: the info line explains the save.
+  PASS.
+- `install_android_app_usb` runs before the serve/handler guard, so the USB install also works
+  when the handler is not ours. This matches SPP1 and the docs. PASS.
+- `soos-remote phone` exists (`crates/remote/src/main.rs`, `Command::Phone`; `phone.rs`), and
+  its fallback message names `soos-remote phone` and `enroll-code`. PASS.
+- `PamRolledBack` is wired into `from_exit`, `retry_makes_sense`, `summary` and
+  `failure_step` (same branch as `Failed`). PASS.
 
 ### PAM Concurrency & Deadlines
-Not touched (no PAM code changes). PASS.
+- `crates/pam` is not touched. Every external call of the helper is bounded: `adb devices`
+  10 s, `curl --max-time 120 --connect-timeout 15`, `apksigner` 60 s, `adb install` 180 s, each
+  with `--kill-after=5`. PASS.
 
 ### Panic Safety & Fail-Closed
-Scenarios tried:
-- **Wrong key in the secrets**: the digest differs, the signed APK is deleted, the step exits 1,
-  and the upload step is skipped. PASS.
-- **Two signers, or a change in the `apksigner` output format**: the line count is not 1, or the
-  digest is empty, so the job fails. PASS.
-- **Corrupt base64**: `base64 -d` fails under the step shell's `-eo pipefail`. PASS.
-- **Empty `EXPECTED_FINGERPRINT`**: the `[[ =~ ^[0-9a-f]{64}$ ]]` check fails, and errexit
-  applies to a failed `[[`. PASS.
-- **Upload order**: the signer check, then the tag-object re-check, then the upload. Each step
-  depends on the success of the previous one. PASS.
+- Could an unverified APK be installed? `adb install` is reachable only after all of these:
+  `curl` exit 0 for both files; a regular, non-symlink file of non-zero size within the cap; an
+  `expected` digest matching `^[0-9a-f]{64}$`; `sha256sum` equal to it; `apksigner verify` exit
+  0; exactly one `certificate SHA-256 digest:` line, which must be the `Signer #1` form; and
+  that digest equal to a pin that is 64 hex digits and not all zeros. An empty `got` or
+  `digest` never equals a validated 64-hex value. PASS.
+- Attacks on the `apksigner` output, tried with the parsing loop under bash:
+  - A DN containing the text `certificate SHA-256 digest: <pin>` on the DN line: the DN line
+    counts as a non-`Signer #1` digest line, so `signers` is at least 2 → reject.
+  - A DN with an embedded newline that forges a full `Signer #1 certificate SHA-256 digest:
+    <pin>` line: apksigner always prints the real digest line too, so `signers` is 2 → reject.
+  - Two signers, a source stamp, or v3.1 rotation lines: extra digest lines → reject. This
+    fails closed; an APK with key rotation would also be refused, which is acceptable.
+- Pin parsing: exactly one declaration, at most 40 lines, a strict regex for 32 byte literals,
+  and the placeholder detected both as `[0; 32]` and as 64 zeros. A second declaration →
+  return 2 → skip. PASS.
+- The helper always exits 0 (2 for a usage error), and `setup.sh` calls it with `|| true`, so it
+  can never fail setup. PASS.
 
 ### Test Integrity & Anti-Weakening
-See section 2. The test changes are narrow, and the exempted constraints are re-pinned.
-`cargo test --locked -p soos-invariants --all-features --lib` passes with each filter:
-`release` (63 passed), `android` (61 passed), `atw` (36 passed).
+- See §2. The new helper tests use stubs on a restricted `PATH`, so the host `adb` never runs.
+  They assert "no install" on every skip, so a wrong implementation that installs before
+  verifying would fail them. PASS.
 
 ### Memory, Bounds & Secrets
-Scenarios tried:
-- **Logs**: no `set -x` and no `echo` of a secret. The passwords reach `apksigner` through
-  `env:KS_PASS` and `env:KEY_PASS`, not its argv. GitHub masks the secrets.
-- **Keystore**: created under `umask 077` in `$RUNNER_TEMP`, `chmod 0600`, deleted right after
-  signing and again in an `if: always()` step.
-- **Artifacts and cache**: no cache in `setup-java`, no `upload-artifact`, and the keystore is
-  never under the workspace. PASS.
-- The key alias goes on the `apksigner` command line. It is masked in logs and is not
-  confidential (SUGGESTION-3).
+- One-time code and QR code: `soos-remote phone` writes straight to the inherited terminal,
+  with no pipe, variable, `tee` or log. `INTERACTIVE` needs `-t 0 && -t 1` and no `--yes`, and
+  `soos-setup` (which pipes stdout) always passes `--yes`, so the QR code never goes through the
+  wizard's pipe. PASS.
+- Temp files: `umask 077` plus `mktemp -d` gives a 0700 directory owned by the user. The APK is
+  verified and installed from the same path inside it, and only the same user (who is already
+  running the helper) could swap it. No TOCTOU across a trust boundary. The directory is
+  removed after `fetch_verify_install`. PASS, apart from SUGGESTION S2.
+- `curl`: `-q` comes first, so `~/.curlrc` is not read. It uses `--proto =https`,
+  `--proto-redir =https`, `--tlsv1.2`, `--max-redirs 5` and `--fail`, with stdin from
+  `/dev/null` and stderr discarded. PASS, apart from SUGGESTION S1.
+- Root: the helper refuses uid 0, and `setup.sh` starts it only when `IS_ROOT != true`. No root
+  path or system file is touched. PASS.
 
 ### Supply Chain & Automation
-Scenarios tried:
-- **Forks, pull requests and branches**: the trigger is `push: tags: v*` only. The job also
-  requires `github.repository == 'soos-security/soos'`, `push` and `refs/tags/v`, and runs in
-  the environment `release`. A fork's tag push skips the job. PASS.
-- **Injection**: `github.ref_name` and the `needs.*` outputs reach the shell only through
-  `env:`. No `${{` appears inside `run:`, and RLW7 scans the whole file. The tag is already
-  validated by `release_verify_tag.sh` in `verify`. PASS.
-- **Pinning and permissions**: `checkout` and `setup-java` are pinned by a 40-hex SHA, and
-  `persist-credentials: false` is set. The job-level permission is `contents: write` only, which
-  is needed for the upload. The token is handed only to the upload step. PASS.
-- **Same-job isolation**: the Gradle build (third-party plugins under
-  `--dependency-verification strict` and `--no-daemon`) runs in the same job before the secrets
-  enter the signing step. See SUGGESTION-2.
+- No `Cargo.*`, `deny.toml` or `.github/` change. The release URL is the same constant as
+  `ANDROID_APK_URL` in `app.js` and `Docs/RELEASING.md`. The new tools (`adb`, `apksigner`,
+  `sha256sum`) are declared optional in the helper's `REQUIRED_TOOLS` and checked by SDP3.
+  Setup never installs `adb`. PASS.
 
 ### English-Only Policy
-All code, comments, docs, the ADR amendment and the walkthrough are in English. PASS.
-The docs match the workflow on: the four secret names, 0600, `always()`, the placeholder
-failing before the build, the single-signer check, and the manual fallback.
+- Code, comments, docs, the walkthrough and the commit subjects are all in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `tests/invariants/src/android_twa_contract.rs` (ATW7). `apk_job` is sliced from
-  `\n  android-apk:\n` to the end of the file, so a job added after `android-apk` would also be
-  exempt from the "no APK mention" check. Use the job-bounded `job()` helper, as RLW7 does, in a
-  later change. It is not exploitable today, because `android-apk` is the last job.
-- **[SUGGESTION]** `.github/workflows/release.yml` `android-apk`. The signing step runs in the
-  same job, after build steps that execute third-party Gradle code. That code could leave a
-  process behind or tamper with `$ANDROID_HOME/build-tools`. `--no-daemon` and strict dependency
-  verification mitigate this. Stronger isolation would need a separate signing job, which
-  conflicts with the "no Actions artifact" rule, so this is noted only as residual risk.
-- **[SUGGESTION]** `--ks-key-alias "$KEY_ALIAS"` puts the alias on the command line. It is not
-  confidential, so no change is needed.
+- **[MINOR, RESOLVED]** `scripts/setup_android_app.sh:14` names
+  `scripts/android_release_fingerprint.sh`, which was missing before the rebase. Main now has
+  it (#856), and its rules match the helper's parser. The walkthrough sentence "that script is
+  not on `main` yet" is now outdated (cosmetic).
+- **[SUGGESTION]** (S1) `scripts/setup_android_app.sh` `download` — older curl releases (before
+  8.4) apply `--max-filesize` only when the server sends `Content-Length`. Without it, the
+  post-download size check comes after the write, so the disk is bounded only by
+  `--max-time`. GitHub sends `Content-Length`, so the risk is low. A streaming cap, for example
+  `head -c $((max+1))`, would make the bound independent of the curl version.
+- **[SUGGESTION]** (S2) `install_app` — add `trap 'rm -rf -- "${work}"' EXIT INT TERM`, so a
+  Ctrl-C during the download does not leave the private directory behind. It is 0700 and holds
+  no secret, so this only affects tidiness.
+- **[SUGGESTION]** (S3) The digest parsing takes `${line##*digest:}`, which is permissive.
+  Matching the whole line against `^Signer #1 certificate SHA-256 digest: [0-9a-fA-F:]+$` would
+  make the intent explicit. The current logic is already safe, because the real digest line
+  always adds a count (see §3).
 
 ## 5. Final Verdict
+
+No CRITICAL or MAJOR finding. Every assertion change is narrow and tied to the owner decision
+of 2026-12-13 or to the documented #854/#855 follow-ups. The APK install is fail-closed.
 
 **VERDICT: APPROVED**
