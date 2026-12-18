@@ -305,3 +305,83 @@ From KB 1223 and code:
    this tailnet; free on all plans; undisclosed bandwidth limits; DNS can take 10 minutes.
 4. Treat the Funnel path as hostile internet: explicit bounds everywhere, no IP or Host trust,
    identity only from `Tailscale-User-Login` or a verified passkey.
+
+## 6. Spike B0: facts for the one-command setup exposure (GitHub #362, updated 2026-12-18)
+
+- **Spec**: `AI/architect_spec_one_command_setup.md` §7, R1-10 and R2-7 (spike B0, before PR B).
+- **Status**: 6.a, 6.b and 6.f done; 6.c, 6.d.1, 6.d.2 and 6.e pending
+  for the owner. PR B (`feat/setup-tailscale-exposure`, ADR 2026-12-18 "Setup Exposes the Phone
+  Companion Through Tailscale") keeps the fallbacks below for every pending item; none blocks it.
+- **Authority** (ADR 2026-10-06, R2-7): agents never run a Tailscale command that changes the node
+  (`serve`, `funnel`, `up`, `down`, `set`, `login`, `logout`). Items (b) and (d) are owner-only.
+- Host names are redacted as `<node>.<tailnet>.ts.net`; no login, node address or key is recorded.
+
+### 6.a Authoritative answer of the `ts.net` zone: DONE (2026-10-23)
+
+```
+dig +short NS ts.net
+dig +norecurse @<each ts.net NS> <node>.<tailnet>.ts.net A
+```
+
+- The `ts.net` name servers are `ns1.dnsimple.com`, `ns2.dnsimple-edge.net`, `ns3.dnsimple.com`
+  and `ns4.dnsimple-edge.org`.
+- Each answers authoritatively, without a referral: three A records, the Funnel ingress
+  addresses `176.58.90.46`, `176.58.90.63`, `176.58.90.145` (TTL 300).
+- Consequence: the probe of `scripts/setup_exposure.sh` asks these servers directly and never
+  follows a referral. An empty answer is `pending` and ends as `unverified` (exit 8 with
+  guidance), never as reachable.
+
+### 6.b Hairpin from the node itself: DONE (owner, 2026-12-18)
+
+```
+curl --resolve <node>.<tailnet>.ts.net:443:<ingress> https://<node>.<tailnet>.ts.net/
+```
+
+On the owner's Arch node (Tailscale 1.106.4, Funnel on for the companion socket) the request
+answered HTTP 200 through each ingress address `176.58.90.46`, `176.58.90.63` and
+`176.58.90.145`. The node reaches its own public ingress, so the automatic verification after the
+exposure works and the stuck-Funnel recovery can be judged on the node. The fallback stays for
+other hosts: `unreachable` (curl exit 6, 7 or 28) is `unverified` with the "check from the phone
+with Wi-Fi and the Tailscale VPN off" guidance, and never triggers the recovery.
+
+### 6.c `serve status --json` and `status --json` as the non-root user: PENDING (owner)
+
+Fallback implemented: when `serve status --json` fails for the user, the handler is `unknown`;
+the root half (which can read it) decides the exposure, and the end-to-end check after the
+companion phase relies on the probe alone. When `status --json` fails for the user, detection is
+`unavailable` and the Tailscale steps stay printed.
+
+### 6.d Spellings of Tailscale 1.104.2: PARTLY DONE
+
+Done (help text): `tailscale funnel --bg <target>`, `tailscale funnel status [--json]`,
+`tailscale serve` with `--bg`, `--https`, `--yes`; a Unix socket target is `unix:/path`.
+
+Pending (owner only, it changes the node):
+
+1. Does `tailscale funnel --https=443 off` keep the serve handler? Fallback implemented: the
+   helper re-reads `serve status --json` and, when our handler is gone, runs `tailscale serve
+   --bg --yes unix:<socket>` once and re-reads.
+2. Does `tailscale funnel --bg` accept `--yes` like `serve`? The helper passes `--yes` to both; a
+   refusal is reported as `[FAIL] tailscale: configuration not applied` with the printed
+   commands, never retried with other flags.
+
+### 6.e `Self.CapMap` key names: PARTLY DONE
+
+Section 0 shows the `https` and `funnel` capabilities. The helper reads exactly `https` and
+`funnel` from `Self.CapMap`; when `Self.CapMap` is absent both are `unknown` and the exposure
+proceeds, letting Tailscale refuse. Pending: a redacted `status --json` fixture of a recent
+Tailscale under `tests/fixtures/setup/`.
+
+### 6.f Fingerprint of Tailscale's package repository key: DONE (2026-12-18)
+
+Three sources show the same primary key `2596A99EAAB33821893C0A79458CA832957F5868` and subkey
+`2F625B3A774B946822EDDBEEB1547A3DDAAF03C6`:
+
+1. `https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg`;
+2. `https://pkgs.tailscale.com/stable/fedora/repo.gpg` (checked by the lead);
+3. `keyserver.ubuntu.com`, an independent host, uid "Tailscale Inc. (Package repository signing
+   key)" (checked by the lead).
+
+`TAILSCALE_REPO_KEY_FPR` in `scripts/setup_exposure.sh` holds the primary fingerprint. A mismatch
+at run time writes nothing and keeps the Tailscale steps printed with the official link. On
+Fedora the verified copy, not the repository's `gpgkey` URL, is what dnf trusts.

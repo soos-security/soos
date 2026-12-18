@@ -2262,6 +2262,30 @@ radius and the time of the fix to that phone only.
 - **Legal.** Some countries regulate locating a device that someone else is using. Use the
   position to report the theft to the police, not to recover the PC yourself.
 
+## 2q. Funnel does not answer
+
+`scripts/setup.sh` publishes the companion with Funnel and checks it from outside (ADR 2026-12-18
+"Setup Exposes the Phone Companion Through Tailscale"). When the check fails it ends with exit
+code 8 and one of these lines:
+
+- `[FAIL] tailscale: the connection is DOWN - run: sudo tailscale up`: the node is offline;
+  sign in again, then re-run setup.
+- `[FAIL] funnel: stuck`: the public address (`176.58.90.46`, `.63`, `.145` for `ts.net`) accepts
+  the connection and closes it at once. Setup reconnects Tailscale once (`tailscale down`, then
+  `tailscale up`) when you allowed it; otherwise run them yourself at the PC (never over an SSH
+  session that goes through the tailnet), then `soos-admin remote serve-check`.
+- `[WARN] funnel: not verified from the Internet`: the name servers or the ingress could not be
+  reached from this PC. Check from the phone with Wi-Fi and the Tailscale VPN off: open
+  `https://<node>.<tailnet>.ts.net/`.
+- `[WARN] companion: … does not answer from the Internet`: Funnel works but the companion does
+  not answer; read `journalctl --user -u soos-remote -n 50`.
+- No funnel attribute: the tailnet policy must grant `funnel` to the node (admin console, Access
+  controls, `nodeAttrs`); HTTPS certificates must be on (admin console, DNS). Until then the
+  companion is served on the tailnet only.
+
+Setup never replaces another service on HTTPS port 443 of the node; `tailscale serve status`
+shows what holds it. `--no-tailscale` keeps every Tailscale step printed for you to run.
+
 ## 3. Requirements on the desktop
 
 - **`LockedHint` must be set by the desktop.** GNOME, Plasma and niri set it natively;

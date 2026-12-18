@@ -56,7 +56,7 @@ only** (2026-10-21); no prebuilt APK, #361 stays on hold.
 | `crates/remote` | **none** in production code. `crates/remote/tests/setup_render_tests.rs` gains a test for a new fixture `tests/fixtures/setup/remote_android.toml` (additive) | C |
 | `tests/invariants/src/` | new `setup_deps_contract.rs` (A), `setup_exposure_contract.rs` (B), `setup_android_contract.rs` (C) + `lib.rs` registration; owner-approved migrations of existing files (§12) | A, B, C |
 | `tests/docker/setup_packages_test.sh` + CI job | **new** (A): every package name of every group exists in `ubuntu:24.04`, `fedora:40`, `archlinux` (pinned digests of the existing Dockerfiles) and every `REQUIRED_TOOLS` command resolves after installing its group | A |
-| Docs | `README.md` (install = one command), `Docs/PACKAGING_AND_PROVISIONING.md` §3.0, `Docs/REMOTE_COMPANION.md` §4/§5/§2j + new troubleshooting §2m "Funnel does not answer", `Docs/SECURITY_AND_QUALITY_GUIDELINES.md` (download pin rule extended to the SDK) | A, B, C |
+| Docs | `README.md` (install = one command), `Docs/PACKAGING_AND_PROVISIONING.md` §3.0, `Docs/REMOTE_COMPANION.md` §4/§5/§2j + new troubleshooting §2q "Funnel does not answer", `Docs/SECURITY_AND_QUALITY_GUIDELINES.md` (download pin rule extended to the SDK) | A, B, C |
 | `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, walkthroughs | §11 | A, B, C |
 
 **Untouched**: every crate's production code, `pam_soos.so`, the daemon, IPC, `scripts/install.sh`,
@@ -699,7 +699,7 @@ Undo: …
 
 Variants: no phone connected → step "Install the app: copy <apk> to the phone…"; Funnel
 unverified → "Check from the phone with Wi-Fi and the Tailscale VPN off: open https://…; if it
-does not load, see Docs/REMOTE_COMPANION.md §2m" (exit 6); exposure printed only → today's
+does not load, see Docs/REMOTE_COMPANION.md §2q" (exit 6); exposure printed only → today's
 `tailscale funnel --bg unix:…` lines with the reason. **Decided (§19 OD-Q3)**: at the end of an interactive local-seat run setup runs `soos-remote
 enroll-code` itself and shows the code with the exact phone steps; otherwise the command is
 printed as today.
@@ -730,7 +730,7 @@ printed as today.
 - **Docs**: README install section = `git clone … && ./scripts/setup.sh` (+ `--android`);
   `Docs/PACKAGING_AND_PROVISIONING.md` §3.0 flags/exit codes/phases; `Docs/REMOTE_COMPANION.md`
   §4/§5 (manual path kept, one-command path first), §2j (release build via setup, key location,
-  backup), new §2m "Funnel does not answer" (signature, recovery, Chrome cache, hairpin note);
+  backup), new §2q "Funnel does not answer" (signature, recovery, Chrome cache, hairpin note);
   `Docs/SECURITY_AND_QUALITY_GUIDELINES.md` (pinned downloads list + the SDK pin).
 
 ## 12. Tests
@@ -867,7 +867,7 @@ the owner refuses M4–M7, OD-T1 cannot be implemented in a run that the harness
 |---|---|---|---|
 | 0 | `fix/push-sender-system-service` (other agent) | sandboxed system unit | — |
 | A | `feat/setup-preflight-deps` | §5 groups + `REQUIRED_TOOLS` + preflight + Docker package matrix; §6 backup + `[android]` grammar; migrations M1–M3; ADR part 1; SDP rows; walkthrough | 0 (rebase only) |
-| B | `feat/setup-tailscale-expose` (after spike B0, R1-10) | `setup_exposure.sh`, auto-detection, root exposure, probe, recovery, end-to-end probe, exit 6, summary text, `REMOTE_COMPANION.md` §2m; migrations M4–M11; ADR part 2; STX rows | A |
+| B | `feat/setup-tailscale-expose` (after spike B0, R1-10) | `setup_exposure.sh`, auto-detection, root exposure, probe, recovery, end-to-end probe, exit 6, summary text, `REMOTE_COMPANION.md` §2q; migrations M4–M11; ADR part 2; STX rows | A |
 | C | `feat/setup-android-opt-in` | pins file, `setup_android.sh`, `android_build.sh release`, verification metadata, `[android]` write, assetlinks, adb, exit 7, §2j; SAN rows; owner hardware rows OCS-H1/H2 | B |
 
 Each PR is independently useful: A removes the missing-package and `remote.toml` pain points; B
@@ -986,7 +986,7 @@ removes every manual Tailscale step; C the Android ones.
   structure, no `signingConfigs`) stay byte-identical; the verification-metadata diff is
   reviewed in the candid review.
 - **Minor items.** m1 fixed in §8.3. m2/m3 fixed in M3/M5. m4: the troubleshooting section is
-  `§2m`, after the existing `## 2k. Feature tour`; PR C keeps every ANA §2j needle (debuggable,
+  `§2q` (2m was already taken twice; amended 2026-12-18), after the existing `## 2p`; PR C keeps every ANA §2j needle (debuggable,
   debug.keystore, keytool, apksigner, rotation, accepted risk, …). m5: ids are SDP/STX/SAN only
   (DEP3 = SDP-S3, EXP1 = STX-S1). m6: M14 (shared lexer). m7: DEP6 runs on the pinned
   `fedora:40` image **and** a newly pinned current Fedora image; a name that does not resolve

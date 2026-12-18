@@ -100,10 +100,11 @@ fn test_set_u1_static_rules_of_the_user_phase() {
     );
     let code = code_of(SETUP);
     // Printed only, never executed: every occurrence sits inside a quoted message.
+    // Migration M16 (owner decision OD-Q3 of 2026-10-23, approved): `enroll-code` left this
+    // list; its one executed call is checked below.
     for needle in [
         "usermod",
         "enable-linger",
-        "enroll-code",
         "tailscale serve",
         "tailscale funnel",
     ] {
@@ -129,6 +130,51 @@ fn test_set_u1_static_rules_of_the_user_phase() {
             !code.contains(forbidden),
             "setup.sh must never contain `{forbidden}`"
         );
+    }
+    // M16: exactly one executed `enroll-code` call, in the function guarded by the interactive,
+    // local-seat, companion-ok and serve-active checks, with no redirection, pipe or
+    // substitution on its line.
+    let executed: Vec<&str> = code
+        .lines()
+        .filter(|line| {
+            let mut from = 0;
+            let mut unquoted = false;
+            while let Some(found) = line[from..].find("enroll-code") {
+                let pos = from + found;
+                unquoted |= !quoted_at(line, pos);
+                from = pos + "enroll-code".len();
+            }
+            unquoted
+        })
+        .collect();
+    assert_eq!(
+        executed.len(),
+        1,
+        "one executed enroll-code call: {executed:?}"
+    );
+    let call = executed[0];
+    for bad in ["|", ">", "<", "$(", "`"] {
+        assert!(
+            !call.contains(bad),
+            "the code reaches the terminal directly: {call}"
+        );
+    }
+    let start = text
+        .find("\nshow_enroll_code() {")
+        .expect("show_enroll_code");
+    let end = text[start + 1..].find("\n}\n").unwrap() + start + 1;
+    let body = &text[start..end];
+    assert!(
+        body.contains(call.trim()),
+        "the call is inside show_enroll_code"
+    );
+    for guard in [
+        "\"${INTERACTIVE}\" == true",
+        "\"${LOCAL_SEAT}\" == true",
+        "\"${COMPANION_OK}\" == true",
+        "\"${TSD_HANDLER}\" == ours",
+    ] {
+        assert!(body.contains(guard), "show_enroll_code checks {guard}");
     }
     // Prompts only in an interactive run (never with --yes or --dry-run).
     let prompts: Vec<&str> = code.lines().filter(|l| l.contains("read -r -p")).collect();
@@ -558,6 +604,8 @@ impl Harness {
             "scripts/check_build_deps.sh",
             "scripts/pam_stack_probe.sh",
             "scripts/provision_master_key.sh",
+            // Harness wiring M3 (spec section 12.2, category S): the exposure helper.
+            "scripts/setup_exposure.sh",
             "packaging/soos-daemon.service",
             "packaging/soos-remote.service",
             "packaging/pam/arch/system-auth.snippet",
@@ -815,24 +863,44 @@ fn is_read_only_call(line: &str) -> bool {
                 || (arg == "--user"
                     && (arg2 == "is-enabled" || arg2 == "is-active" || arg2 == "show-environment"))
         }
-        "tailscale" => arg == "version",
+        // Migration M6 (approved 2026-10-23): the helper's read-only detection queries.
+        "tailscale" => {
+            let rest = words.get(3..).map(|w| w.join(" ")).unwrap_or_default();
+            arg == "version"
+                || (arg == "status" && rest == "--json --peers=false")
+                || (arg == "serve" && rest == "status --json")
+        }
         "download_models.sh" => line.contains(" --check-only"),
         _ => false,
     }
 }
 
-/// Only `tailscale version` ever runs; no PAM tool, `curl`, `usermod` or linger change.
+/// Migration M7 (approved 2026-10-23) and M15: Tailscale calls only from the STX-S1
+/// allow-list; `curl` only as a uid-1000 probe of the node or the pinned repository key
+/// download; no PAM tool, `usermod` or linger change.
 fn assert_no_forbidden_calls(lines: &[String]) {
     for line in lines {
         let words: Vec<&str> = line.split_whitespace().collect();
         if words.get(1) == Some(&"tailscale") {
-            assert_eq!(
-                words.get(2),
-                Some(&"version"),
-                "only `tailscale version`: {line}"
+            assert!(
+                crate::setup_exposure_contract::tailscale_sequence_allowed(&words[2..]),
+                "a Tailscale call outside the STX-S1 allow-list: {line}"
             );
         }
-        for forbidden in ["pam-auth-update", "authselect", "curl", "usermod"] {
+        if words.get(1) == Some(&"curl") {
+            let user = words.first() == Some(&"uid=1000");
+            let probe = line.contains("--resolve") && line.contains(&format!("https://{RP_ID}/"));
+            let key = line.contains("--proto =https --proto-redir =https")
+                && ((line.contains(" https://pkgs.tailscale.com/stable/ubuntu/")
+                    || line.contains(" https://pkgs.tailscale.com/stable/debian/"))
+                    && line.ends_with(".noarmor.gpg")
+                    || line.ends_with(" https://pkgs.tailscale.com/stable/fedora/repo.gpg"));
+            assert!(
+                user && (probe || key),
+                "curl only as the user's probe or key download: {line}"
+            );
+        }
+        for forbidden in ["pam-auth-update", "authselect", "usermod"] {
             assert_ne!(
                 words.get(1),
                 Some(&forbidden),
@@ -1396,7 +1464,8 @@ fn test_set_u12_template_replaced_user_file_untouched() {
     assert!(
         lines.iter().all(|l| {
             let w: Vec<&str> = l.split_whitespace().collect();
-            w.get(1) != Some(&"tailscale") || w.get(2) == Some(&"version")
+            // Migration M7: the detection's read-only status queries are no change command.
+            w.get(1) != Some(&"tailscale") || is_read_only_call(l)
         }),
         "no Tailscale change command: {lines:?}"
     );
@@ -3258,4 +3327,500 @@ fn test_set52_companion_only_refusals_without_cargo_or_with_unreadable_daemon_to
     assert_eq!(mode_of(&h.daemon_toml()), 0, "the file is left as it was");
     fs::set_permissions(h.daemon_toml(), fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(before, h.snapshot());
+}
+
+// ---------------------------------------------------------------------------
+// PR B of the owner decisions of 2026-10-23: Tailscale exposure through
+// scripts/setup_exposure.sh (spec AI/architect_spec_one_command_setup.md sections 7 and 19;
+// rows STX17-STX24; the helper's own contracts are in setup_exposure_contract.rs)
+// ---------------------------------------------------------------------------
+
+/// A running, signed-in node: version, status and an empty serve configuration.
+const STUB_TS_RUNNING: &str = r#"
+case "$*" in
+    version*) printf '1.106.4\n  tailscale commit: stub\n' ;;
+    "status --json --peers=false")
+        printf '{"BackendState":"Running","Self":{"DNSName":"%s.","UserID":7,"Tags":[],"CapMap":{"https":null,"funnel":null}},"User":{"7":{"LoginName":"%s"}}}\n' "${STUB_TS_HOST:-pc.tail1234.ts.net}" "${STUB_TS_LOGIN:-owner.login@example.com}"
+        ;;
+    "serve status --json") echo '{}' ;;
+    *) exit 64 ;;
+esac
+"#;
+
+impl Harness {
+    /// The default stub becomes a running node and `jq` the real one (the detection parses).
+    fn running_tailscale(&self) {
+        let stubs = self.dir.join("stubs");
+        let bash = bash_path();
+        let baked = format!(
+            "#!{}\n: \"${{STUB_LOG:={}}}\"\n",
+            bash.display(),
+            self.log.display()
+        );
+        write_exec(
+            &stubs.join("tailscale"),
+            &format!("{baked}{STUB_PROLOGUE}{STUB_TS_RUNNING}"),
+        );
+        let path_var = std::env::var_os("PATH").expect("PATH");
+        let jq = std::env::split_paths(&path_var)
+            .map(|d| d.join("jq"))
+            .find(|p| is_executable(p) && !p.starts_with(&self.dir))
+            .expect("the real jq");
+        fs::remove_file(stubs.join("jq")).expect("jq stub");
+        std::os::unix::fs::symlink(jq, stubs.join("jq")).expect("jq");
+    }
+}
+
+fn tailscale_calls(lines: &[String]) -> Vec<String> {
+    lines
+        .iter()
+        .filter(|l| l.split_whitespace().nth(1) == Some("tailscale"))
+        .map(|l| l.split_whitespace().skip(2).collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+/// STX17 (STX-B1): a dry run on a running node reads the node (version, status, serve status)
+/// and nothing else: no change, no probe, nothing written, the login never printed.
+#[test]
+fn test_stx_b1_dry_run_with_running_tailscale_only_reads() {
+    let h = Harness::new("stx_dry");
+    h.running_tailscale();
+    let before = h.snapshot();
+    let out = h.run(&["--dry-run"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains(&format!("node {RP_ID}"))
+            && t.contains("login from this PC's Tailscale account"),
+        "{t}"
+    );
+    assert!(t.contains("[PLAN] tailscale:"), "{t}");
+    assert!(!t.contains(LOGIN), "the login is never printed:\n{t}");
+    let lines = h.log_lines();
+    assert!(lines.iter().all(|l| is_read_only_call(l)), "{lines:?}");
+    let ts = tailscale_calls(&lines);
+    assert!(
+        ts.contains(&"status --json --peers=false".to_string())
+            && ts.contains(&"serve status --json".to_string()),
+        "{ts:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .all(|l| !matches!(l.split_whitespace().nth(1), Some("dig" | "curl"))),
+        "no probe in a dry run: {lines:?}"
+    );
+    assert_eq!(before, h.snapshot(), "a dry run writes nothing");
+}
+
+/// STX18 (STX-B2, spec 7.1): `--yes` without identity options takes the login and node name
+/// of this PC's Tailscale node; the login is written only into remote.toml.
+#[test]
+fn test_stx_b2_yes_without_identity_uses_the_detected_identity() {
+    let h = Harness::new("stx_ident");
+    h.running_tailscale();
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).expect("remote.toml"),
+        managed_remote([true, false, true, true, true, true, false, true])
+    );
+    assert!(!t.contains(LOGIN), "the login is never printed:\n{t}");
+    let lines = h.log_lines();
+    assert_no_forbidden_calls(&lines);
+    assert!(
+        lines.iter().all(|l| !l.contains(LOGIN)),
+        "never in a command line: {lines:?}"
+    );
+    let escalate = &lines[find_line(&lines, &["uid=1000 sudo", "--system-phase"])];
+    assert!(
+        !escalate.contains(LOGIN) && !escalate.contains(RP_ID) && !escalate.contains("--rp-id"),
+        "{escalate}"
+    );
+    // The harness runtime directory is not /run/user/<uid>: the exposure stays printed.
+    assert!(
+        t.contains("[PLAN] tailscale: printed only - the companion socket is outside /run/user/"),
+        "{t}"
+    );
+    assert!(!escalate.contains("--tailscale-expose"), "{escalate}");
+}
+
+/// STX19 (STX-B12, R1-8): a configured identity wins over the node's; a differing login is
+/// reported without naming either login.
+#[test]
+fn test_stx_b12_configured_identity_wins_over_detection() {
+    let mut h = Harness::new("stx_prec");
+    h.running_tailscale();
+    h.set_env("STUB_TS_LOGIN", "other.login@example.com");
+    h.set_env("STUB_TS_HOST", "other.tail1234.ts.net");
+    let out = h.run_companion(&[]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert_eq!(
+        fs::read_to_string(h.remote_toml()).expect("remote.toml"),
+        managed_remote([true, false, true, true, true, true, false, true])
+    );
+    assert!(
+        t.contains("[WARN]")
+            && t.contains("The configured login differs from this PC's Tailscale account"),
+        "{t}"
+    );
+    assert!(
+        t.contains("differs from this PC's Tailscale name other.tail1234.ts.net"),
+        "{t}"
+    );
+    assert!(
+        !t.contains("other.login@example.com") && !t.contains(LOGIN),
+        "{t}"
+    );
+}
+
+/// STX20 (STX-B9, STX-B16): `--no-tailscale` reads only the version and prints the old plan
+/// line; the default stub (state unreadable) installs, starts and signs in nothing.
+#[test]
+fn test_stx_b9_no_tailscale_and_unreadable_state_change_nothing() {
+    let h = Harness::new("stx_nots");
+    let out = h.run_companion(&["--no-tailscale"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("[PLAN] tailscale: printed only - setup runs no tailscale serve or funnel command; the steps are printed at the end"), "{t}");
+    assert!(
+        tailscale_calls(&h.log_lines())
+            .iter()
+            .all(|c| c.starts_with("version")),
+        "{:?}",
+        h.log_lines()
+    );
+
+    let h = Harness::new("stx_unread");
+    let out = h.run_companion(&[]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    let lines = h.log_lines();
+    assert_no_forbidden_calls(&lines);
+    let escalate = &lines[find_line(&lines, &["uid=1000 sudo", "--system-phase"])];
+    assert!(!escalate.contains("--tailscale-"), "{escalate}");
+    assert!(
+        !has_line(&lines, &["pacman -S", "tailscale"])
+            && !tailscale_calls(&lines).contains(&"up".to_string())
+    );
+    assert!(t.contains("the Tailscale state cannot be read"), "{t}");
+    assert!(
+        t.contains("tailscale funnel --bg unix:"),
+        "the printed steps stay:\n{t}"
+    );
+}
+
+/// Runs `call` in bash with the named setup.sh functions loaded (no other part of setup.sh
+/// runs) after `prelude`.
+fn run_functions(names: &[&str], prelude: &str, call: &str, stdin: &str) -> Output {
+    let setup = workspace_root().join(SETUP);
+    let mut script = String::from("set -euo pipefail\n");
+    for name in names {
+        script.push_str(&format!(
+            "source <(sed -n '/^{name}() {{/,/^}}/p' '{}')\n",
+            setup.display()
+        ));
+    }
+    script.push_str(
+        "info() { printf '[INFO]  %s\\n' \"$*\"; }\nwarn() { printf '[WARN]  %s\\n' \"$*\"; }\n",
+    );
+    script.push_str("plan() { printf '[PLAN] %s: %s - %s\\n' \"$1\" \"$2\" \"$3\"; }\n");
+    script.push_str(prelude);
+    script.push('\n');
+    script.push_str(call);
+    let mut child = Command::new(bash_path())
+        .arg("-c")
+        .arg(script)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("bash");
+    use std::io::Write as _;
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write");
+    child.wait_with_output().expect("wait")
+}
+
+/// STX21 (spec 7.2, STX-B13, OD-Q1 triggers): the exposure decision table.
+#[test]
+fn test_stx_decide_exposure_table() {
+    const NAMES: [&str; 3] = [
+        "decide_exposure",
+        "tailscale_install_supported",
+        "decide_recovery",
+    ];
+    let base = "NO_TAILSCALE=false; EXPOSURE_HELPER_OK=true; ONLY_PHASE=''; TSD_STATE=Running; \
+                TSD_HANDLER=none; TSD_HTTPS=yes; TSD_FUNNEL_CAP=yes; COMPANION_RUN=true; \
+                CONFIG_ACTION=create; REMOTE_CONFIG=/x/remote.toml; TARGET_UID=1000; \
+                XDG_RUNTIME_DIR=/run/user/1000; DRY_RUN=false; COMPANION_DECLINED=false; SKIP_PACKAGES=false; FAMILY=arch; \
+                OS_ID=arch; OS_CODENAME=''; NO_TS_RECOVER=false; LOCAL_SEAT=true; \
+                declare -A FEATURE_VALUE=([allow_funnel]=true)";
+    let decide = |extra: &str| {
+        let out = run_functions(
+            &NAMES,
+            &format!("{base}; {extra}"),
+            "decide_exposure; printf '%s|%s|%s|%s' \"$EXPOSE\" \"$TS_SETUP\" \"$FUNNEL_UNAVAILABLE\" \"$EXPOSE_REASON\"",
+            "",
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    for (extra, want) in [
+        ("", "funnel||false|"),
+        ("FEATURE_VALUE[allow_funnel]=false", "serve||false|"),
+        ("TSD_FUNNEL_CAP=no", "serve||true|"),
+        ("TSD_HANDLER=ours", "funnel||false|"),
+        ("TSD_HANDLER=foreign", "printed||false|HTTPS port 443 of this node already serves something else; setup never replaces it"),
+        ("TSD_HTTPS=no", "printed||false|HTTPS certificates are off"),
+        ("XDG_RUNTIME_DIR=/tmp/x", "printed||false|the companion socket is outside /run/user/1000"),
+        ("NO_TAILSCALE=true", "printed||false|--no-tailscale"),
+        ("EXPOSURE_HELPER_OK=false", "printed||false|scripts/setup_exposure.sh is missing"),
+        ("TSD_STATE=unavailable", "printed||false|the Tailscale state cannot be read"),
+        ("TSD_STATE=absent", "funnel|install|false|"),
+        ("TSD_STATE=absent; SKIP_PACKAGES=true", "printed||false|Tailscale is not installed"),
+        ("TSD_STATE=absent; FAMILY=debian; OS_ID=linuxmint; OS_CODENAME=wilma", "printed||false|Tailscale is not installed"),
+        ("TSD_STATE=daemon-down", "funnel|start|false|"),
+        ("TSD_STATE=NeedsLogin", "printed||false|this PC is not signed in"),
+        ("TSD_STATE=absent; COMPANION_RUN=false", "printed|install|false|the phone companion is not set up in this run"),
+        // Review fix: an empty login (the companion declined) installs and signs in nothing.
+        ("TSD_STATE=absent; COMPANION_RUN=false; COMPANION_DECLINED=true", "printed||false|the phone companion was skipped"),
+        ("TSD_STATE=NeedsLogin; COMPANION_RUN=false; COMPANION_DECLINED=true", "printed||false|the phone companion was skipped"),
+        ("TSD_STATE=daemon-down; COMPANION_RUN=false; COMPANION_DECLINED=true", "printed||false|the phone companion was skipped"),
+        ("TSD_STATE=absent; ONLY_PHASE=companion", "printed||false|Tailscale is not installed"),
+        ("ONLY_PHASE=companion", "printed||false|--only-phase companion has no system phase"),
+        ("CONFIG_ACTION=kept", "printed||false|/x/remote.toml is not managed by setup"),
+    ] {
+        let got = decide(extra);
+        assert!(got.starts_with(want), "{extra:?}: {got:?} must start with {want:?}");
+    }
+    let recover = |extra: &str| {
+        let out = run_functions(
+            &NAMES,
+            &format!("{base}; {extra}"),
+            "decide_recovery; printf '%s|%s' \"$TS_RECOVER\" \"$TS_RECOVER_NOTE\"",
+            "",
+        );
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert_eq!(recover(""), "yes|");
+    assert_eq!(
+        recover("SSH_CONNECTION='192.168.1.20 50000 192.168.1.2 22'"),
+        "yes|"
+    );
+    assert_eq!(
+        recover("SSH_CONNECTION='100.101.102.103 50000 100.64.0.2 22'"),
+        "no|SSH over the tailnet"
+    );
+    assert_eq!(
+        recover("SSH_CONNECTION='fd7a:115c:a1e0::5 50000 fd7a:115c:a1e0::2 22'"),
+        "no|SSH over the tailnet"
+    );
+    assert_eq!(
+        recover("SSH_CONNECTION='?? 1 2 3'"),
+        "no|SSH session of unknown origin"
+    );
+    assert_eq!(recover("NO_TS_RECOVER=true"), "no|--no-tailscale-recover");
+    // Both empty answers of the identity prompts mark the companion as declined.
+    let text = read_repo(SETUP);
+    let start = text
+        .find("\nresolve_companion() {")
+        .expect("resolve_companion");
+    let end = text[start + 1..].find("\n}\n").unwrap() + start + 1;
+    assert_eq!(
+        text[start..end].matches("COMPANION_DECLINED=true").count(),
+        2
+    );
+}
+
+/// STX22 (OD-Q2, STX-B17): the first Funnel exposure asks y/N; `N` or empty keeps the tailnet
+/// only; `y` exposes and asks the reconnection consent; an existing Funnel is not asked again.
+#[test]
+fn test_stx_b17_first_funnel_exposure_asks_y_n() {
+    let ask = |extra: &str, answers: &str| {
+        let out = run_functions(
+            &["ask_exposure_questions"],
+            &format!("INTERACTIVE=true; EXPOSE=funnel; TSD_HANDLER=none; TSD_FUNNEL=off; TS_RECOVER=yes; TS_RECOVER_NOTE=''; COMPANION_RP_ID={RP_ID}; declare -A FEATURE_VALUE=() FEATURE_NOTE=(); {extra}"),
+            "ask_exposure_questions; printf '\\n%s|%s' \"$EXPOSE\" \"$TS_RECOVER\"",
+            answers,
+        );
+        let t = String::from_utf8_lossy(&out.stdout).to_string();
+        t.lines().last().unwrap_or_default().to_string()
+    };
+    assert_eq!(ask("", "N\n"), "serve|yes");
+    assert_eq!(ask("", "\n"), "serve|yes");
+    assert_eq!(ask("", "y\n\n"), "funnel|yes");
+    assert_eq!(ask("", "y\nn\n"), "funnel|no");
+    assert_eq!(
+        ask("TSD_HANDLER=ours; TSD_FUNNEL=on", "n\n"),
+        "funnel|no",
+        "only the consent is asked"
+    );
+    assert_eq!(
+        ask("INTERACTIVE=false", "n\nn\n"),
+        "funnel|yes",
+        "--yes asks nothing"
+    );
+    // Review fix: an N is remembered (allow_funnel = false, and the camera view over Funnel
+    // that needs it), so a later --yes or wizard run never turns Funnel on without asking.
+    let features = |answers: &str| {
+        let out = run_functions(
+            &["ask_exposure_questions"],
+            &format!("INTERACTIVE=true; EXPOSE=funnel; TSD_HANDLER=none; TSD_FUNNEL=off; TS_RECOVER=yes; TS_RECOVER_NOTE=''; COMPANION_RP_ID={RP_ID}; \
+                      declare -A FEATURE_VALUE=([allow_funnel]=true [camera_view_funnel]=true [camera_view]=true); declare -A FEATURE_NOTE=()"),
+            "ask_exposure_questions >/dev/null; printf '%s|%s|%s' \"${FEATURE_VALUE[allow_funnel]}\" \"${FEATURE_VALUE[camera_view_funnel]}\" \"${FEATURE_VALUE[camera_view]}\"",
+            answers,
+        );
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert_eq!(features("N\n"), "false|false|true");
+    assert_eq!(features("y\n\n"), "true|true|true");
+}
+
+/// STX23 (spec 7.6, 7.7, 4.1, STX-B10): the outcome after the companion phase comes from the
+/// live state; a Funnel that does not answer 200 from outside, a down node or a missing
+/// handler is exit 8, and earlier codes win.
+#[test]
+fn test_stx_b10_outcome_and_exit_precedence() {
+    let dir = std::env::temp_dir().join(format!("soos_stx_outcome_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let helper = dir.join("helper.sh");
+    fs::write(
+        &helper,
+        "case \"$1\" in\n  detect) printf 'state=%s\\nhandler=%s\\nfunnel=%s\\n' \"$H_STATE\" \"$H_HANDLER\" \"$H_FUNNEL\" ;;\n  probe) printf 'result=%s\\n' \"$H_RESULT\" ;;\n  hint) echo \"hint $2\" ;;\nesac\n",
+    )
+    .unwrap();
+    const NAMES: [&str; 5] = [
+        "exposure_outcome",
+        "exposure_detect",
+        "final_exit_code",
+        "valid_rp_id",
+        "valid_login",
+    ];
+    let run = |extra: &str| {
+        let out = run_functions(
+            &NAMES,
+            &format!(
+                "EXPOSURE_HELPER_OK=true; EXPOSURE_HELPER='{}'; TARGET_UID=1000; COMPANION_RP_ID={RP_ID}; \
+                 FUNNEL_UNAVAILABLE=false; EXIT_FUNNEL=8; MAX_HOST_LEN=253; MAX_LOGIN_LEN=254; EXPOSE=funnel; \
+                 export H_STATE=Running H_HANDLER=ours H_FUNNEL=on H_RESULT=answered:200; {extra}",
+                helper.display()
+            ),
+            "exposure_outcome; printf '\\nexit=%s %s %s' \"$(final_exit_code 0 0)\" \"$(final_exit_code 0 5)\" \"$(final_exit_code 3 0)\"",
+            "",
+        );
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let t = run("");
+    assert!(
+        t.contains(&format!(
+            "[OK] companion: https://{RP_ID}/ answers from the Internet"
+        )) && t.ends_with("exit=0 5 3"),
+        "{t}"
+    );
+    let t = run("H_RESULT=answered:502");
+    assert!(
+        t.contains("[WARN]")
+            && t.contains("journalctl --user -u soos-remote")
+            && t.contains("hint unverified")
+            && t.ends_with("exit=8 5 3"),
+        "{t}"
+    );
+    let t = run("H_STATE=Stopped");
+    assert!(t.contains("hint down") && t.ends_with("exit=8 5 3"), "{t}");
+    let t = run("H_FUNNEL=off");
+    assert!(
+        t.contains("[FAIL] funnel: not configured") && t.ends_with("exit=8 5 3"),
+        "{t}"
+    );
+    let t = run("H_HANDLER=unknown");
+    assert!(
+        t.contains("answers from the Internet") && t.ends_with("exit=0 5 3"),
+        "a handler the user cannot read is judged by the probe: {t}"
+    );
+    let t = run("EXPOSE=serve; H_FUNNEL=off");
+    assert!(
+        t.contains("is published on the tailnet") && t.ends_with("exit=0 5 3"),
+        "{t}"
+    );
+    let t = run("EXPOSE=serve; FUNNEL_UNAVAILABLE=true");
+    assert!(
+        t.ends_with("exit=8 5 3"),
+        "Funnel requested without the attribute: {t}"
+    );
+    let t = run("EXPOSE=printed; H_STATE=Stopped");
+    assert!(
+        t.ends_with("exit=0 5 3") && !t.contains("hint"),
+        "a printed run never changes the exit code: {t}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// STX24 (OD-Q3, STX-B18): the enrollment code is shown only at the end of an interactive
+/// local-seat run with the companion running and our handler published, directly on the
+/// terminal; every other run never calls it.
+#[test]
+fn test_stx_b18_enroll_code_only_when_guarded() {
+    let dir = std::env::temp_dir().join(format!("soos_stx_enroll_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    write_exec(
+        &dir.join("soos-remote"),
+        &format!(
+            "#!{}\n[[ \"$1\" == enroll-code ]] && echo 'CODE-424242' && touch '{}/called'\n",
+            bash_path().display(),
+            dir.display()
+        ),
+    );
+    let run = |extra: &str| {
+        let _ = fs::remove_file(dir.join("called"));
+        let out = run_functions(
+            &["show_enroll_code"],
+            &format!("BIN_DIR='{}'; COMPANION_RP_ID={RP_ID}; INTERACTIVE=true; LOCAL_SEAT=true; COMPANION_OK=true; TSD_STATE=Running; TSD_HANDLER=ours; {extra}", dir.display()),
+            "show_enroll_code",
+            "",
+        );
+        (
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            dir.join("called").exists(),
+        )
+    };
+    let (t, called) = run("");
+    assert!(
+        called
+            && t.contains("CODE-424242")
+            && t.contains("turn the Tailscale VPN ON")
+            && t.contains(&format!("https://{RP_ID}/")),
+        "{t}"
+    );
+    for extra in [
+        "INTERACTIVE=false",
+        "LOCAL_SEAT=false",
+        "COMPANION_OK=false",
+        "TSD_HANDLER=none",
+        "TSD_STATE=Stopped",
+    ] {
+        let (t, called) = run(extra);
+        assert!(!called && !t.contains("CODE"), "{extra}: {t}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+    // A --yes run (u6 and the runs above) never calls it.
+    let h = Harness::new("stx_noenroll");
+    let out = h.run_companion(&[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(!has_line(&h.log_lines(), &["enroll-code"]));
 }
