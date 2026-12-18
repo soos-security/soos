@@ -236,7 +236,7 @@ assert_failed_install_rolls_back() {
     rm -rf "${stub}"
     mkdir -p "${stub}/release"
     local name
-    for name in soos-daemon soos-admin soos-enroll soos-gui libpam_soos.so; do
+    for name in soos-daemon soos-admin soos-enroll soos libpam_soos.so; do
         printf 'fixture:%s\n' "${name}" > "${stub}/release/${name}"
         chmod 0755 "${stub}/release/${name}"
     done
@@ -249,7 +249,7 @@ assert_failed_install_rolls_back() {
     grep -q "rolled back" <<< "${out}" || fail "${label}: no rollback reported: ${out}"
     [[ ! -e /var/lib/soos ]] || fail "${label}: /var/lib/soos left behind: $(find /var/lib/soos -maxdepth 3 | tr '\n' ' ')"
     local leftover
-    for leftover in /run/soos /usr/libexec/soos /usr/bin/soos-admin /usr/bin/soos-enroll /usr/bin/soos-gui \
+    for leftover in /run/soos /usr/libexec/soos /usr/bin/soos-admin /usr/bin/soos-enroll /usr/bin/soos /usr/bin/soos-gui \
             /etc/systemd/system/soos-daemon.service /usr/share/pam-configs/soos /etc/pam.d/soos.snippet; do
         [[ ! -e "${leftover}" ]] || fail "${label}: ${leftover} left behind"
     done
@@ -448,7 +448,7 @@ of GitHub #574 PSTK-01: a 'done'-style control would have authenticated here)"
     local d6_stub=/tmp/soos-d6 d6_name d6_profile d6_before d6_after
     rm -rf "${d6_stub}"
     mkdir -p "${d6_stub}/release"
-    for d6_name in soos-daemon soos-admin soos-enroll soos-gui libpam_soos.so; do
+    for d6_name in soos-daemon soos-admin soos-enroll soos libpam_soos.so; do
         printf 'fixture:%s\n' "${d6_name}" > "${d6_stub}/release/${d6_name}"
         chmod 0755 "${d6_stub}/release/${d6_name}"
     done

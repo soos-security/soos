@@ -172,7 +172,7 @@ Why each build package is needed (from the locked dependency graph):
 **Expected model sizes (GitHub #269)**: every `models/manifest.toml` entry declares an optional `size_bytes` (bare decimal integer, 1..size cap; quoted, negative, zero, over-cap or duplicate values fail the manifest validation before a write). The script prints it in the dry-run plan and before each download, passes it to `curl --max-filesize` for that model (the global cap applies when it is absent), and discards a staged file whose size differs **before** hashing it (`Size mismatch ...`, exit 1). The SHA-256 remains the attestation. The Rust `ModelManifest` ignores the key.
 
 ### 3.2 Features & Capabilities
-- **Fail-closed preflight (GitHub #164)**: before any change, `install.sh` checks that a live install (no `--destdir`) runs as root, that every artifact (`soos-daemon`, `soos-admin`, `soos-enroll`, `soos-gui`, `libpam_soos.so`) exists in the artifact directory, that the directory is not a cargo `debug` profile directory, and that the model manifest and tools pass `download_models.sh --preflight`. Any failure exits non-zero (exit `2`) with nothing modified. `target/debug` is never searched implicitly.
+- **Fail-closed preflight (GitHub #164)**: before any change, `install.sh` checks that a live install (no `--destdir`) runs as root, that every artifact (`soos-daemon`, `soos-admin`, `soos-enroll`, `soos`, `libpam_soos.so`) exists in the artifact directory, that the directory is not a cargo `debug` profile directory, and that the model manifest and tools pass `download_models.sh --preflight`. Any failure exits non-zero (exit `2`) with nothing modified. `target/debug` is never searched implicitly.
 - **Explicit release build**: `install.sh --build` runs `scripts/check_build_deps.sh` and then `cargo build --release --locked --workspace`; a failed build exits `40`. Run as root, it builds as the invoking user (`SUDO_USER`, then `DOAS_USER`, then the name of `PKEXEC_UID`) through `runuser`; when none is known (plain `su`) and the checkout is not owned by root it refuses ("Refusing to build as root ...", exit `40`, nothing built or installed): build as the checkout owner first, then install without `--build` (GitHub #308). Before the build, a read-only preflight check (GitHub #329) walks the cargo target directory (`$CARGO_TARGET_DIR`, a relative value being resolved once against the checkout, or `<checkout>/target`; the same resolved path is passed to cargo as `CARGO_TARGET_DIR`, through `SOOS_CARGO_TARGET_DIR` for the `runuser` build, GitHub #331; symlinks below it are not followed) and refuses the build, first hit in this order, when any entry is not owned by the build user (typically files left by an earlier root build, which make cargo fail with `.cargo-build-lock: Permission denied`), when a directory lacks `u+rx` or another entry lacks `u+r` (`chmod -R u+rwX <target>`), or when a directory or file lacks `u+w` (`chmod -R u+w <target>`), printing the exact fix, `sudo chown -R <user>: <target>`, `chmod -R u+rwX <target>` or `chmod -R u+w <target>` (paths quoted with `printf %q`); the run stops with `Preflight failed ...; nothing was modified.` and exit `2` before `runuser`, `cargo` or any change, also under `--dry-run`. An absent target directory, a root build in a root-owned checkout and a build user that does not resolve are not checked; a target path that exists but is not a directory, or a subtree `find` cannot fully inspect, is refused. Without `--build`, artifacts are taken from `<target>/release` (same resolution) or `--artifact-dir`.
 - **Transactional install with rollback**: every created file and directory and every overwritten file (saved to a private `mktemp -d` backup directory) is journaled. Files are written atomically (temporary file + rename in the target directory). If any later step fails, or the script is interrupted, the journal is replayed backwards: overwritten files are restored, created files and directories are removed, a group created by the run is deleted, the unit is disabled if the run enabled it, and the script reports `Installation FAILED ... all changes were rolled back` with a non-zero exit.
 - **System Group Provisioning**: Creates the `soos` system group if absent (`groupadd -r soos` or `addgroup --system soos`). The unit runs with `Group=soos`, so a live install without the group and without either tool fails the preflight (GitHub #211) instead of warning.
@@ -379,8 +379,12 @@ Generated packages are placed in `target/packages/`.
   for the spec and the PKGBUILD on every `cargo test`.
 - Every packaging cargo invocation (`packaging/debian/rules`, `soos.spec` `%build`, PKGBUILD `build()`,
   `scripts/build_*.sh`) uses `--locked`, so a package is always built from the committed `Cargo.lock`.
-- `soos-gui` ships in all three formats (`.deb` through `install.sh`, `%{_bindir}/soos-gui` in the RPM,
-  `/usr/bin/soos-gui` in the PKGBUILD). Its `dlopen()`ed runtime libraries are `Recommends:` in the
+- The desktop app `soos` (package `soos-gui`) ships in all three formats (`.deb` through `install.sh`,
+  `%{_bindir}/soos` in the RPM, `/usr/bin/soos` in the PKGBUILD), each with the deprecated alias
+  `/usr/bin/soos-gui -> soos`, a relative symbolic link (GitHub #832, ADR 2026-12-18 "Two User-Facing
+  Entry Points: `soos` and `soos-cli`"; the Nix package links `$out/bin/soos-gui` the same way). It is kept
+  for at least one release; `scripts/uninstall.sh` removes both, and an older `soos-gui` program is replaced
+  by the link (journaled, restored by the rollback). Its `dlopen()`ed runtime libraries are `Recommends:` in the
   `.deb` and the RPM and `optdepends` in the PKGBUILD (lists from `check_build_deps.sh --print-packages gui`).
 - The PKGBUILD has no release tarball yet (`source=()`): run `makepkg` from `packaging/arch/` in a
   checkout, or point `SOOS_SRC_DIR` at one; `build()` and `package()` `cd` into that tree.
@@ -496,9 +500,9 @@ ORT_SKIP_DOWNLOAD=1 cargo build --locked --offline --release --workspace --no-de
   they build with the command above and no network. It publishes nothing; the release steps that
   publish are owner-only ([RELEASING.md](RELEASING.md), GitHub #444).
 
-### 7.6 Desktop Entry and AppStream Metadata for `soos-gui` (GitHub #361)
+### 7.6 Desktop Entry and AppStream Metadata for the `soos` App (GitHub #361, #832)
 
-App launchers list `soos-gui`, and GNOME Software, the Ubuntu App Center and KDE Discover show
+App launchers list the app as **soos**, and GNOME Software, the Ubuntu App Center and KDE Discover show
 it, from three files in `packaging/desktop/`, all named after the application id
 `io.github.soos_security.soos` (ADR 2026-12-12 "Desktop Entry and AppStream Metadata for
 soos-gui"):
@@ -513,7 +517,7 @@ soos-gui"):
   class, and the entry repeats it as `Icon=` and `StartupWMClass=`, so the window gets the soos
   icon. The hyphen of `soos-security` is written as an underscore (AppStream refuses hyphens in
   strict mode).
-- The entry runs `soos-gui` without elevation; privileged steps stay inside the GUI (`pkexec`
+- The entry runs `soos` (`Exec=soos`; AppStream `<binary>soos</binary>`) without elevation; privileged steps stay inside the GUI (`pkexec`
   with the `org.soos.*` polkit actions).
 - The Arch and RPM recipes and the Nix package install the files (0644); the Debian package and
   a source install get them from `scripts/install.sh` under `<prefix>/share` (journaled, never
@@ -694,7 +698,7 @@ modes unchanged: `master.key` stays `0600`, `biometrics/` stays `0700`, so that 
 
 ### 9.3 Not Preserved (Replaced on Purpose)
 
-- Binaries (`soos-admin`, `soos-enroll`, `soos-gui`, `/usr/libexec/soos/soos-daemon`), `pam_soos.so` and the
+- Binaries (`soos-admin`, `soos-enroll`, `soos` and its alias link `soos-gui`, `/usr/libexec/soos/soos-daemon`), `pam_soos.so` and the
   key helper: replaced atomically (`rename(2)`), so a process that has the old file open keeps it.
 - The unit file: an edit of the installed `soos-daemon.service` is overwritten; customize it with a
   drop-in (`sudo systemctl edit soos-daemon`).

@@ -1,4 +1,4 @@
-//! Command-line argument parsing for the `soos-gui` diagnostic application.
+//! Command-line argument parsing for the `soos` desktop app (package `soos-gui`).
 
 #![forbid(unsafe_code)]
 
@@ -11,7 +11,7 @@ use soos_enrollment_cli::service::{DEFAULT_KEY_PATH, DEFAULT_MODELS_DIR};
 /// SOOS Linux Biometric PAM — Real-Time Camera Visualizer & Guided Enrollment GUI.
 #[derive(Parser, Debug, Clone)]
 #[command(
-    name = "soos-gui",
+    name = "soos",
     about = "Native Linux Biometric PAM live camera visualizer and guided enrollment manager",
     version
 )]

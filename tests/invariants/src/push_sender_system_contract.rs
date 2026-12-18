@@ -320,7 +320,7 @@ const REQUIRED: [&str; 5] = [
     "soos-daemon",
     "soos-admin",
     "soos-enroll",
-    "soos-gui",
+    "soos",
     "libpam_soos.so",
 ];
 

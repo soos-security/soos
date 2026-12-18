@@ -128,7 +128,9 @@ DISTRO="auto"
 START_UNIT=false
 
 # Artifacts produced by 'cargo build --release --workspace'.
-REQUIRED_ARTIFACTS=(soos-daemon soos-admin soos-enroll soos-gui libpam_soos.so)
+# The desktop app is the binary `soos` (package soos-gui); `soos-gui` is installed as a
+# deprecated alias, a symbolic link to it (ADR 2026-12-18 "Two User-Facing Entry Points").
+REQUIRED_ARTIFACTS=(soos-daemon soos-admin soos-enroll soos libpam_soos.so)
 # Lock-screen adapters (GitHub #432, PR 6 of #352; Docs/LOCKSCREEN_WIDGET.md): built by the
 # same workspace build, installed when present and skipped with a notice otherwise, so an
 # artifact set built before the adapters existed still installs.
@@ -953,6 +955,31 @@ tracked_install() {
     mv -f -- "${tmp}" "${dst}"
 }
 
+# Points the symbolic link DST at TARGET atomically (temp link + rename in the same
+# directory), saving any previous DST (file or link) so that rollback can restore it.
+tracked_symlink() {
+    local target="$1" dst="$2" tmp backup
+    if [[ -d "${dst}" && ! -L "${dst}" ]]; then
+        error "Refusing to replace directory ${dst} with a symbolic link"
+        return 1
+    fi
+    if [[ -e "${dst}" || -L "${dst}" ]]; then
+        backup="${BACKUP_DIR}/${#JOURNAL_BACKUP_ORIG[@]}"
+        cp -a -- "${dst}" "${backup}"
+        JOURNAL_BACKUP_ORIG+=("${dst}")
+        JOURNAL_BACKUP_COPY+=("${backup}")
+    else
+        JOURNAL_FILES+=("${dst}")
+    fi
+    tmp="$(dirname "${dst}")/.soos-install.$$.$(basename "${dst}")"
+    rm -f -- "${tmp}"
+    if ! ln -s -- "${target}" "${tmp}"; then
+        rm -f -- "${tmp}"
+        return 1
+    fi
+    mv -fT -- "${tmp}" "${dst}"
+}
+
 # Records the files a sub-process added to DIR (compared to a previous listing).
 journal_new_files() {
     local dir="$1" before="$2" entry
@@ -1081,7 +1108,14 @@ install_artifact() {
 install_artifact soos-daemon 0755 "${TARGET_LIBEXEC_DIR}/soos-daemon"
 install_artifact soos-admin 0755 "${TARGET_BIN_DIR}/soos-admin"
 install_artifact soos-enroll 0755 "${TARGET_BIN_DIR}/soos-enroll"
-install_artifact soos-gui 0755 "${TARGET_BIN_DIR}/soos-gui"
+install_artifact soos 0755 "${TARGET_BIN_DIR}/soos"
+# Deprecated alias of the app (ADR 2026-12-18 "Two User-Facing Entry Points: `soos` and
+# `soos-cli`"): soos-gui is a relative symbolic link to soos, replacing the soos-gui program of
+# an older install. Only made next to an installed soos, so it never dangles.
+if [[ -n "${ARTIFACT_PATHS[soos]:-}" ]]; then
+    tracked_symlink soos "${TARGET_BIN_DIR}/soos-gui"
+    success "Installed ${TARGET_BIN_DIR}/soos-gui -> soos (deprecated alias)"
+fi
 install_artifact libpam_soos.so 0644 "${TARGET_PAM_DIR}/pam_soos.so"
 
 # 4b. Lock-screen adapters (GitHub #432, PR 6 of #352; Docs/LOCKSCREEN_WIDGET.md). Nothing
@@ -1457,4 +1491,5 @@ info "     then wait for it:      sudo scripts/wait_daemon_ready.sh"
 info "  4. Check the daemon:      soos-admin status && soos-admin test-pam"
 info "  5. Activate PAM (explicit, per distribution): see Docs/DISTRIBUTION_DEPLOYMENT.md"
 info "  6. Lock screen (optional): scripts/setup.sh opts you in, or see Docs/LOCKSCREEN_WIDGET.md"
+info "  7. Open the app:          soos (listed as soos in the applications menu)"
 exit 0

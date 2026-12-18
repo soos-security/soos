@@ -39,7 +39,7 @@ const REQUIRED: [&str; 5] = [
     "soos-daemon",
     "soos-admin",
     "soos-enroll",
-    "soos-gui",
+    "soos",
     "libpam_soos.so",
 ];
 
@@ -245,7 +245,7 @@ fn test_lki2_adapters_are_optional_artifacts() {
     assert!(stage.join(HYPRLOCK_STAGE).is_file());
 
     let stage2 = dir.join("stage2");
-    fs::remove_file(art.join("soos-gui")).unwrap();
+    fs::remove_file(art.join("soos")).unwrap();
     let out = run_install(&stage2, &art, &[OsStr::new("--skip-models")]);
     assert_ne!(code(&out), 0, "a required artifact stays mandatory");
     assert!(tree(&stage2).is_empty(), "preflight failure writes nothing");
@@ -441,11 +441,11 @@ mkdir -p "${out}"
 printf 'daemon\n' > "${out}/soos-daemon"
 cp "${STUB_FAKES}/soos-admin" "${out}/soos-admin"
 printf 'enroll\n' > "${out}/soos-enroll"
-printf 'gui\n' > "${out}/soos-gui"
+printf 'gui\n' > "${out}/soos"
 printf 'pam\n' > "${out}/libpam_soos.so"
 printf 'lockstatus\n' > "${out}/soos-lockstatus"
 printf 'widget\n' > "${out}/soos-lock-widget"
-chmod 0755 "${out}"/soos-*
+chmod 0755 "${out}"/soos-* "${out}/soos"
 "#;
 
 /// `gnome-extensions`: `list --enabled` prints the enabled set; `enable` fails with
@@ -491,7 +491,8 @@ cp "${repo}/scripts/provision_master_key.sh" "${prefix}/libexec/soos/provision-m
 cp "${repo}/packaging/pam/arch/system-auth.snippet" "${prefix}/share/soos/pam/system-auth.snippet"
 touch "${STUB_STATE}/group_soos"
 cp "${artifacts}/soos-daemon" "${prefix}/libexec/soos/soos-daemon"
-for b in soos-admin soos-enroll soos-gui soos-lockstatus soos-lock-widget; do cp "${artifacts}/${b}" "${prefix}/bin/${b}"; done
+for b in soos-admin soos-enroll soos soos-lockstatus soos-lock-widget; do cp "${artifacts}/${b}" "${prefix}/bin/${b}"; done
+ln -sfn soos "${prefix}/bin/soos-gui"
 cp "${artifacts}/libpam_soos.so" "${pamdir}/pam_soos.so"
 cp "${repo}/packaging/soos-daemon.service" "${sysconfdir}/systemd/system/soos-daemon.service"
 cp "${repo}/models/manifest.toml" "${localstatedir}/lib/soos/models/manifest.toml"

@@ -1648,9 +1648,11 @@ system_up_to_date() {
     local artifacts="$1" name
     [[ -d "${artifacts}" ]] || return 1
     cmp -s -- "${artifacts}/soos-daemon" "${PREFIX}/libexec/soos/soos-daemon" || return 1
-    for name in soos-admin soos-enroll soos-gui; do
+    for name in soos-admin soos-enroll soos; do
         cmp -s -- "${artifacts}/${name}" "${PREFIX}/bin/${name}" || return 1
     done
+    # The deprecated alias of the app (ADR 2026-12-18): a link to soos, not an older program.
+    [[ -L "${PREFIX}/bin/soos-gui" && "$(readlink -- "${PREFIX}/bin/soos-gui")" == "soos" ]] || return 1
     cmp -s -- "${artifacts}/libpam_soos.so" "${PAM_DIR}/pam_soos.so" || return 1
     # Lock-screen adapters: compared when this build or checkout has them (install.sh
     # installs them only then).

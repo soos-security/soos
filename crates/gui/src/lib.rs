@@ -18,6 +18,7 @@ pub mod camera_status;
 pub mod daemon_control;
 pub mod daemon_pause;
 pub mod enrollment_target;
+pub mod entry_point;
 pub mod feature_control;
 pub mod header;
 pub mod hwkey_status;

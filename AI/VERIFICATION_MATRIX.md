@@ -4765,3 +4765,18 @@ Contract migrations of this component: M3 (harness copies the helper), M6 and M7
 | DBA-H2 | Owner hardware check (d): a Google Password Manager (or iCloud Keychain, Proton Pass) passkey is refused for unlock and the camera view and accepted for sign-in | owner device check | ⏳ Pending (owner) |
 | DBA-H3 | Owner hardware check (b): unlock with an APK device key after a fingerprint (Part 2, not implemented: needs a new owner decision after the TWA shell, #735) | owner device check | ⏳ Pending (owner) |
 | DBA-H4 | Owner hardware check (c): adding a fingerprint invalidates the APK device key (Part 2, not implemented) | owner device check | ⏳ Pending (owner) |
+
+## Component: `app-entry-point` (GitHub #832 PR 1, the GUI becomes `soos`; branch `feat/soos-app-entry-point`, walkthrough 443; ADR 2026-12-18 "Two User-Facing Entry Points: `soos` and `soos-cli`")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| AEP1 | The `soos-gui` package builds exactly one program, `soos` (`CARGO_BIN_EXE_soos`); `APP_BINARY` is `soos` and `DEPRECATED_ALIAS` is `soos-gui` | `soos-gui::entry_point_tests::test_aep1_the_package_program_is_soos` | ✅ Verified |
+| AEP2 | Only an `argv[0]` whose last component is exactly `soos-gui` is the deprecated alias; the one warning names both programs and no path | `soos-gui::entry_point_tests::test_aep2_alias_detection`, `soos-gui::entry_point_tests::test_aep2_notice_names_both_programs` | ✅ Verified |
+| AEP3 | `scripts/install.sh` requires the artifact `soos`, installs `<bindir>/soos` (0755) and the relative link `<bindir>/soos-gui -> soos` | `app_entry_point_contract::test_aep3_install_sh_installs_soos_and_the_alias_link` | ✅ Verified |
+| AEP4 | An older install whose `soos-gui` is a regular program is replaced by the link (journaled, restored by the rollback) | `app_entry_point_contract::test_aep4_install_sh_replaces_an_older_soos_gui_program` | ✅ Verified |
+| AEP5 | `scripts/uninstall.sh` removes `soos` and the `soos-gui` link | `app_entry_point_contract::test_aep5_uninstall_sh_removes_soos_and_the_alias` | ✅ Verified |
+| AEP6 | The Arch and RPM recipes and the Nix package install `soos` and link `soos-gui` to it (RPM `%files` lists both, `mainProgram = "soos"`); the Docker packaging tests stage `soos` | `app_entry_point_contract::test_aep6_package_recipes_ship_soos_and_the_alias` | ✅ Verified |
+| AEP7 | `scripts/setup.sh` is up to date only with the `soos` program and the alias link in place | `app_entry_point_contract::test_aep7_setup_up_to_date_check_knows_the_app_and_the_alias` | ✅ Verified |
+| AEP8 | The package name stays `soos-gui` (`autobins = false`, one `[[bin]] soos`), clap names it `soos`, the desktop entry is `Exec=soos` and the AppStream `<binary>` is `soos` | `app_entry_point_contract::test_aep8_gui_package_program_and_desktop_metadata` | ✅ Verified |
+| AEP9 | The ADR records the three decisions (subcommands stay, aliases for at least one release, TUI on `crates/setup-tui`) and the PR plan; the README, `Docs/GUI_APPLICATION.md` and `Docs/PACKAGING_AND_PROVISIONING.md` name the app `soos` and the alias | `app_entry_point_contract::test_aep9_adr_and_documentation` | ✅ Verified |
+| AEP10 | After a package install, `soos` is found as "soos" in the applications menu and `soos-gui` starts the same app with the deprecation warning | owner desktop check | ⏳ Pending (owner) |

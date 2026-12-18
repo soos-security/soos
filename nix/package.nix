@@ -136,7 +136,9 @@ rustPlatform.buildRustPackage {
     install -Dm644 packaging/desktop/io.github.soos_security.soos.metainfo.xml "$out/share/metainfo/io.github.soos_security.soos.metainfo.xml"
     install -Dm644 packaging/desktop/io.github.soos_security.soos.svg "$out/share/icons/hicolor/scalable/apps/io.github.soos_security.soos.svg"
 
-    wrapProgram "$out/bin/soos-gui" \
+    # The desktop app is soos; soos-gui stays a deprecated alias (ADR 2026-12-18 "Two
+    # User-Facing Entry Points: `soos` and `soos-cli`"), linked to the wrapped program below.
+    wrapProgram "$out/bin/soos" \
       --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [
         libxkbcommon
         wayland
@@ -146,6 +148,7 @@ rustPlatform.buildRustPackage {
         xorg.libXi
         xorg.libXrandr
       ]}
+    ln -s soos "$out/bin/soos-gui"
   '';
 
   meta = {
@@ -153,6 +156,6 @@ rustPlatform.buildRustPackage {
     homepage = "https://github.com/soos-security/soos";
     license = lib.licenses.agpl3Plus;
     platforms = lib.platforms.linux;
-    mainProgram = "soos-gui";
+    mainProgram = "soos";
   };
 }

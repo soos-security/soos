@@ -812,6 +812,8 @@ rm -f "${TARGET_LIBEXEC_DIR}/soos-push-sender"
 rmdir "${TARGET_LIBEXEC_DIR}" 2>/dev/null || true
 rm -f "${TARGET_BIN_DIR}/soos-admin"
 rm -f "${TARGET_BIN_DIR}/soos-enroll"
+rm -f "${TARGET_BIN_DIR}/soos"
+# The deprecated alias soos-gui (a symbolic link to soos; a regular file on an older install).
 rm -f "${TARGET_BIN_DIR}/soos-gui"
 
 # 3b. Lock-screen adapters (GitHub #432, PR 6 of #352): the two programs, exactly the three

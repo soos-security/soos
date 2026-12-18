@@ -1,4 +1,4 @@
-//! `soos-gui` — Main application entry point.
+//! `soos` (package `soos-gui`) — Main application entry point (GitHub #832).
 
 #![forbid(unsafe_code)]
 
@@ -32,6 +32,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             non_dumpable = core_dumps.non_dumpable,
             "Core dump protection incomplete: a crash may write camera frames to disk"
         );
+    }
+    // GitHub #832: `soos-gui` is a deprecated alias (a symbolic link) of `soos`.
+    if std::env::args_os()
+        .next()
+        .is_some_and(|argv0| soos_gui::entry_point::started_through_deprecated_alias(&argv0))
+    {
+        tracing::warn!("{}", soos_gui::entry_point::DEPRECATED_ALIAS_NOTICE);
     }
     let args = GuiArgs::parse();
 
