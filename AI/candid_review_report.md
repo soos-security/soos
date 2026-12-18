@@ -3,7 +3,7 @@
 - **Date**: 2026-12-18
 - **Target Branch**: `feat/hwkey-gui-row`
 - **Base (merge-base)**: `c3b00c45`
-- **Reviewed-Diff-Fingerprint**: `84a86c6b921e931d21d3aaeb5b34249c588ddb597e2b2d2bce4bef5c8624641b`
+- **Reviewed-Diff-Fingerprint**: `acbbb3ac45577d4d1b64995fdae3ad8efacc701d5ed9c86c4ce88c739e3aee25`
 - **Audited Files**: AI/DECISIONS.md AI/VERIFICATION_MATRIX.md AI/walkthroughs/441_hwkey_gui_row_and_setup_minors.md Docs/DAEMON.md Docs/GUI_APPLICATION.md Docs/HWKEY_CRATE.md Docs/PACKAGING_AND_PROVISIONING.md Docs/SETUP_TUI_CRATE.md crates/daemon/src/hwkey.rs crates/daemon/src/main.rs crates/daemon/src/presence/worker.rs crates/daemon/tests/it/hwkey_removal_tests.rs crates/daemon/tests/it/main.rs crates/daemon/tests/it/presence_key_mode_tests.rs crates/gui/src/app.rs crates/gui/src/app/capture.rs crates/gui/src/hwkey_status.rs crates/gui/src/lib.rs crates/gui/tests/it/hwkey_status_tests.rs crates/gui/tests/it/main.rs crates/hwkey/src/mode.rs crates/hwkey/tests/it/mode_tests.rs crates/presence-core/src/skip_reason.rs crates/setup-tui/src/decisions.rs crates/setup-tui/tests/it/key_unlock_tests.rs scripts/setup.sh tests/invariants/src/hwkey_setup_contract.rs tests/invariants/src/setup_contract.rs 
 
 ## 1. Executive Summary
@@ -23,6 +23,18 @@ Verification (shared target, build lock held): `-p soos-daemon --test it -- pres
 passed (HWK39 included); `-p soos-hwkey` 57 passed (HWK38); invariants `--lib -- hw
 setup_contract presence` 163 passed (HWK40, HWU7–HWU10). Earlier pass of this branch:
 `-p soos-gui --test it -- hwkey` 4, `-p soos-setup-tui` 71, `bash -n scripts/setup.sh` OK.
+
+### Delta 194d0b9b..63d9a9d1 (CI SPL4 fix of HWK40)
+
+The "no other `.unlock_session(` call" scan in HWK40 used to walk `crates/daemon/src` only. It
+now iterates `daemon_family_rust_files()` (daemon, `soos-admission`, `soos-presence-core`, minus
+the family's registered test-only files), with the same two exclusions
+(`presence/worker.rs`, `presence/logind.rs`) and the same assertion. Coverage is a strict
+superset of before. Dropping whole `//` lines only removes comments: a real call can never sit
+on such a line, so no real call is hidden; a `/* */` block mention would only make the check
+stricter. The unused `walk` helper is removed. Confirmed: `-p soos-invariants --lib -- hwk40
+spl4` 2 passed (the coordinator also ran the whole lib, 1543 passed, plus clippy and fmt). No
+other file changed. PASS, no new finding.
 
 ## 2. Test Changes (mechanical listing, with justification)
 
