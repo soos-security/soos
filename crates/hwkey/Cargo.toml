@@ -8,6 +8,13 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+# `CredentialStore::confirm_stick_written` (a rotation confirmed without its proof) for the test
+# suites of this crate, the adapter and the admin CLI; enabled only from `[dev-dependencies]`
+# tables, never in a production build (review of GitHub #817 PR 4).
+test-support = []
+
 [dependencies]
 # ES256 verification of FIDO2 assertions and the SHA-256 digests (RustCrypto, already in the
 # workspace for soos-web-crypto; ADR 2026-12-12 "Physical Security Key Unlock (FIDO2)").
@@ -17,6 +24,7 @@ subtle = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"
+soos-hwkey = { path = ".", features = ["test-support"] }
 
 [lints]
 workspace = true

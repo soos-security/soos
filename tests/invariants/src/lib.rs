@@ -4645,3 +4645,10 @@ mod hwkey_relay_contract;
 /// checked pad file I/O that never mounts, the stick only after a matched face, docs and ADR.
 #[cfg(test)]
 mod hwkey_stick_contract;
+
+/// Sandbox drop-ins and review follow-ups of the physical security key (GitHub #817 PR 5, ADR
+/// 2026-12-18 "Physical Security Key Sandbox Drop-ins and Review Follow-ups", row HWP7): the two
+/// drop-ins relax nothing else, the base unit is unchanged, one claim per stick, the mount root
+/// check, the PIN retries read twice, and the proof-less confirmation is test support only.
+#[cfg(test)]
+mod hwkey_sandbox_contract;

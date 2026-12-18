@@ -140,7 +140,14 @@ fn test_hwk14_pure_has_no_io_and_adapter_has_no_ffi() {
         .collect();
     assert_eq!(deps, ["p256", "sha2", "subtle"], "{PURE} dependencies");
     assert!(table(&manifest, "build-dependencies").is_empty());
-    assert!(!manifest.contains("[target.") && !manifest.contains("[features]"));
+    assert!(!manifest.contains("[target."));
+    // #817 PR 5 (review of PR 4): one feature only, `test-support` (the proof-less
+    // `confirm_stick_written`), empty, and never enabled by a normal dependency table.
+    assert_eq!(
+        table(&manifest, "features"),
+        ["default = []", "test-support = []"],
+        "{PURE} features"
+    );
     for (path, text) in source_code(PURE_DIR) {
         for banned in [
             "std::fs",
@@ -222,6 +229,11 @@ fn test_hwk14_pure_has_no_io_and_adapter_has_no_ffi() {
                 assert!(
                     !(line.starts_with(ADAPTER) && line.contains("mock")),
                     "{}: the mock authenticator is a dev-dependency only",
+                    path.display()
+                );
+                assert!(
+                    !line.contains("test-support"),
+                    "{}: `test-support` is a dev-dependency feature only",
                     path.display()
                 );
             }

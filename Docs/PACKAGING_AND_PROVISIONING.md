@@ -572,6 +572,15 @@ helper, or an unprivileged camera and inference worker, which is a separate arch
 change. `systemd-analyze security --offline=yes` reports an exposure of 1.7 (7.5 before). Check the
 installed unit with `systemd-analyze security soos-daemon` on the target host.
 
+**Security key drop-ins (GitHub #817 PR 5, ADR 2026-12-18 "Physical Security Key Sandbox
+Drop-ins and Review Follow-ups").** The unit itself never grants key access. `packaging/hwkey/`
+ships two drop-ins that the setup Advanced mode installs (next part of #817 PR 5) only while the
+matching `[hwkey]` option is on, and removes when it is off: `hwkey-fido2.conf`
+(`DeviceAllow=char-hidraw rw`, for `mode` other than `off` or `lock_on_removal = true`) as
+`/etc/systemd/system/soos-daemon.service.d/50-soos-hwkey-fido2.conf`, and `hwkey-stick.conf`
+(`ReadWritePaths=-/run/media -/media`, for `plain_stick = true`) as `50-soos-hwkey-stick.conf`.
+`DevicePolicy=closed` and `ProtectSystem=strict` stay. Native packages do not install them.
+
 ### 8.1.1 Acceptance under a real systemd (GitHub #211)
 
 `tests/docker/systemd_unit_acceptance_test.sh` proves the unit's behaviour under systemd as

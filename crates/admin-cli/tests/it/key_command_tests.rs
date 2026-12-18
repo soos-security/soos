@@ -476,3 +476,71 @@ fn test_hws7_enroll_stick_needs_the_copy_risk_acknowledged() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("needs root"));
 }
+
+/// HWP4 (GitHub #817 PR 5): `soos-admin status` shows the lock-on-removal state from the
+/// daemon's status file, enums only; no file is "off", `unknown` is shown as such and never
+/// as a lock, anything else is "unknown (invalid ...)"; a link is never followed.
+#[test]
+fn test_hwp4_status_shows_the_removal_state() {
+    use soos_admin_cli::hwkey::{removal_summary, removal_summary_of, HWKEY_STATUS_FILE};
+    assert!(removal_summary_of(None).starts_with("off"));
+    for (state, needle) in [
+        ("disarmed", "disarmed"),
+        ("present", "key present"),
+        ("absent", "key removed"),
+        ("unknown", "never locks"),
+    ] {
+        let text = removal_summary_of(Some(format!("lock_on_removal={state}\n").as_bytes()));
+        assert!(text.starts_with("on, "), "{text}");
+        assert!(text.contains(needle), "{text}");
+    }
+    for broken in [
+        &b""[..],
+        b"lock_on_removal=present",
+        b"lock_on_removal=armed\n",
+        b"proximity=near\n",
+    ] {
+        assert!(removal_summary_of(Some(broken)).starts_with("unknown (invalid"));
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(removal_summary(tmp.path()).starts_with("off"));
+    std::fs::write(
+        tmp.path().join(HWKEY_STATUS_FILE),
+        "lock_on_removal=unknown\n",
+    )
+    .unwrap();
+    assert!(removal_summary(tmp.path()).contains("never locks"));
+    std::fs::write(tmp.path().join(HWKEY_STATUS_FILE), vec![b'x'; 4096]).unwrap();
+    assert!(removal_summary(tmp.path()).starts_with("unknown (invalid"));
+    let other = tempfile::tempdir().unwrap();
+    std::fs::write(other.path().join("real"), "lock_on_removal=present\n").unwrap();
+    std::os::unix::fs::symlink(
+        other.path().join("real"),
+        other.path().join(HWKEY_STATUS_FILE),
+    )
+    .unwrap();
+    assert!(removal_summary(other.path()).starts_with("unknown (invalid"));
+}
+
+/// HWP3 (GitHub #817 PR 5): `key purge` also removes the rotation lock files of sticks that
+/// are no longer in the store.
+#[test]
+fn test_hwp3_purge_removes_stale_stick_lock_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("hwkey");
+    let (kid, _) = enrol(&dir);
+    let store = soos_hwkey_adapter::CredentialStoreFile::new(&dir);
+    let gone = KeyId::from_bytes([0x77; 16]).unwrap();
+    drop(store.stick_lock(&gone).unwrap());
+    let stale = dir.join(format!(
+        "{}{}",
+        soos_hwkey_adapter::store_file::STICK_LOCK_PREFIX,
+        gone.to_hex()
+    ));
+    assert!(stale.exists());
+    assert_eq!(purge(&dir).unwrap(), 0);
+    assert!(!stale.exists());
+    assert_eq!(list(&dir).unwrap().len(), 1);
+    revoke(&dir, &kid).unwrap();
+    assert_eq!(purge(&dir).unwrap(), 1);
+}

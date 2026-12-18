@@ -42,8 +42,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use soos_hwkey::{
-    decide, verify_unlock, ChallengeBook, FaceOutcome, KeyFactor, KeyMode, KeyPolicy, PadError,
-    Purpose, RefuseReason, UserName, Verdict as KeyVerdict,
+    decide, verify_unlock, ChallengeBook, FaceOutcome, KeyFactor, KeyId, KeyMode, KeyPolicy,
+    PadError, Purpose, RefuseReason, UserName, Verdict as KeyVerdict,
 };
 use soos_hwkey_adapter::{
     supports_relay, unlock_with_stick, AssertionRequest, AuthenticatorError, CredentialStoreFile,
@@ -162,11 +162,46 @@ pub struct KeyUnlock {
     pin_entry_timeout: Duration,
     /// Where the plain sticks are looked for (`plain_stick` only).
     sticks: StickLocator,
-    /// Held by the blocking stick thread for its whole life (an owned guard moved into it), so
-    /// a request that timed out never lets a retry start a second rotation while the old
-    /// thread still writes (review MAJOR-1 of #817 PR 4); the adapter's rotation lock covers
-    /// the same window across processes.
-    stick_busy: Arc<tokio::sync::Mutex<()>>,
+    /// The sticks (key ids) whose rotation runs in a blocking thread: a [`StickClaim`] is
+    /// taken inside that thread once its stick is located and released only when the thread
+    /// ends, so a request that timed out never lets a retry start a second rotation of the
+    /// same stick while the old thread still writes (review MAJOR-1 of #817 PR 4), while a hung
+    /// stick never refuses another stick or the FIDO2 path (#817 PR 5). The adapter's
+    /// per-stick rotation lock covers the same window across processes. At most one entry per
+    /// enrolled stick.
+    stick_busy: Arc<Mutex<HashSet<KeyId>>>,
+}
+
+/// One stick claimed in [`KeyUnlock::stick_busy`]; released on drop (when the blocking thread
+/// that holds it ends, whatever the request became).
+struct StickClaim {
+    set: Arc<Mutex<HashSet<KeyId>>>,
+    key: KeyId,
+}
+
+impl StickClaim {
+    /// Claims `key`; `None` when a rotation of it is still running (or the set is poisoned:
+    /// refused, fail closed).
+    fn take(set: &Arc<Mutex<HashSet<KeyId>>>, key: &KeyId) -> Option<Self> {
+        let mut claimed = set.lock().ok()?;
+        if !claimed.insert(*key) {
+            return None;
+        }
+        Some(Self {
+            set: Arc::clone(set),
+            key: *key,
+        })
+    }
+}
+
+impl Drop for StickClaim {
+    fn drop(&mut self) {
+        let mut set = self
+            .set
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        set.remove(&self.key);
+    }
 }
 
 /// Removes its account from the in-flight set when the ceremony ends, whatever the path.
@@ -260,7 +295,7 @@ impl KeyUnlock {
             device: tokio::sync::Mutex::new(()),
             pin_entry_timeout: Duration::from_millis(KEY_PIN_ENTRY_TIMEOUT_MS),
             sticks: StickLocator::system(),
-            stick_busy: Arc::new(tokio::sync::Mutex::new(())),
+            stick_busy: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -479,14 +514,29 @@ impl KeyUnlock {
             let deadline = Instant::now()
                 .checked_add(step_timeout)
                 .ok_or(AuthenticatorError::Protocol)?;
+            // Read again under this lock, right before the PIN hash reaches the key: the first
+            // read was up to a PIN entry (60 s) earlier, and another use of the key meanwhile
+            // may have taken it below the floor (review MINOR-1 of #817 PR 3).
+            if key.read_pin_retries(deadline)? < KEY_MIN_PIN_RETRIES {
+                return Err(OpenError::LowRetries);
+            }
             let token = key.relay_pin_token(&info, &platform, &pin_hash_enc, deadline)?;
-            Ok::<_, AuthenticatorError>((key, token))
+            Ok::<_, OpenError>((key, token))
         })
         .await;
         drop(device);
         let (key, token) = match relayed {
             Ok(Ok(relayed)) => relayed,
-            Ok(Err(error)) => {
+            Ok(Err(OpenError::LowRetries)) => {
+                self.forget(&issued.nonce);
+                warn!(
+                    min_retries = KEY_MIN_PIN_RETRIES,
+                    "Security key dropped below the PIN retry floor during the PIN entry; not \
+                     relaying the PIN (fallback to the next PAM module)"
+                );
+                return Ok((Verdict::Deny, ReasonClass::PolicyRefused));
+            }
+            Ok(Err(OpenError::Key(error))) => {
                 self.forget(&issued.nonce);
                 log_key_error(error);
                 return Ok(key_error(error));
@@ -608,10 +658,12 @@ impl KeyUnlock {
 
     /// The plain-stick step: `None` when no stick of `user` is mounted (the FIDO2 relay runs),
     /// otherwise the final verdict. The blocking I/O is bounded by `bound`; past it the request
-    /// is refused, but the thread keeps running until its rotation ends, and it keeps
-    /// `stick_busy` (and the adapter's rotation lock) until then: every stick step meanwhile is
-    /// refused (`Unavailable` / `RateLimited`) without touching any stick, so two rotations
-    /// never interleave (review MAJOR-1 of #817 PR 4).
+    /// is refused, but the thread keeps running until its rotation ends. The thread locates
+    /// the stick first, then claims it in `stick_busy` (and takes the adapter's rotation lock
+    /// of that stick) until it ends: a retry on the same stick meanwhile is refused
+    /// (`Unavailable` / `RateLimited`) without touching it, so two rotations never interleave
+    /// (review MAJOR-1 of #817 PR 4), while an account whose stick is not mounted, another
+    /// stick, and the FIDO2 path never wait for a hung one (#817 PR 5).
     async fn stick_step(
         &self,
         user: &UserName,
@@ -621,20 +673,15 @@ impl KeyUnlock {
         let Ok(next) = soos_hwkey_adapter::random::pad_secret() else {
             return Some((Verdict::Unavailable, ReasonClass::InternalError));
         };
-        let Ok(busy) = Arc::clone(&self.stick_busy).try_lock_owned() else {
-            warn!(
-                "An earlier plain stick rotation is still running; refusing (fallback to the next \
-                 PAM module)"
-            );
-            return Some((Verdict::Unavailable, ReasonClass::RateLimited));
-        };
+        let busy = Arc::clone(&self.stick_busy);
         let store = self.store.clone();
         let locator = self.sticks.clone();
         let stick_user = user.clone();
         let task = tokio::task::spawn_blocking(move || {
-            // Released only when this thread is done, whatever the request became.
-            let _busy = busy;
-            unlock_with_stick(&store, &locator, &stick_user, next)
+            // The claim lives inside `unlock_with_stick` until this thread is done.
+            unlock_with_stick(&store, &locator, &stick_user, next, |key| {
+                StickClaim::take(&busy, key)
+            })
         });
         let outcome = match timeout(bound, task).await {
             Ok(Ok(outcome)) => outcome,
@@ -673,6 +720,13 @@ impl KeyUnlock {
             StickOutcome::Refused(StickRefusal::Io(error)) => {
                 warn!(error = %error, "Plain stick could not be used (fallback to the next PAM module)");
                 Some((Verdict::Unavailable, ReasonClass::InternalError))
+            }
+            StickOutcome::Refused(StickRefusal::Busy) => {
+                warn!(
+                    "An earlier rotation of this plain stick is still running; refusing \
+                     (fallback to the next PAM module)"
+                );
+                Some((Verdict::Unavailable, ReasonClass::RateLimited))
             }
             StickOutcome::Refused(StickRefusal::Store(StoreFileError::Busy)) => {
                 warn!("Another plain stick rotation holds the lock; refusing (fallback to the next PAM module)");

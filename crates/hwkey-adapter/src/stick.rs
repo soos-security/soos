@@ -10,12 +10,17 @@
 //!   whose root is the filesystem root. Nothing is ever mounted here: the desktop's automounter
 //!   (or the owner) mounts the stick; an unplugged or unmounted stick is
 //!   [`StickIoError::NotPresent`]. Every read is bounded before it is allocated.
+//! - The production locator ([`StickLocator::system`]) also checks, on the opened mount point,
+//!   that it is the root of the very mount found in the table (its `..` leaves the device, and
+//!   `/proc/self/fdinfo/<fd>` names that mount), so a directory inside the stick or another
+//!   mount swapped in after the lookup is [`StickIoError::NotMountRoot`] (GitHub #817 PR 5).
 //! - [`StickMount`] reads and writes the pad file with `O_NOFOLLOW`: a symbolic link is refused,
 //!   never followed, and the opened file must live on the device of the volume (`st_dev` equal
 //!   to its `major:minor`), so a path trick can never make the daemon read or write anything
 //!   but the enrolled filesystem. A write goes through a `create_new` temporary file, `sync_all`,
 //!   `rename` and a directory sync, and is read back before it counts.
-//! - [`unlock_with_stick`] runs the rotation under the plain-stick rotation lock: the verification (a clone detection
+//! - [`unlock_with_stick`] locates the stick first, lets the caller claim it (the daemon's
+//!   per-stick guard), then runs the rotation under that stick's rotation lock: the verification (a clone detection
 //!   included) and the pending pad are persisted to the store before the stick is written, and
 //!   the rotation is committed only after the new pad is read back from the stick. Only that
 //!   commit yields the [`CommittedStick`] the mode decision accepts.
@@ -45,6 +50,10 @@ pub const SYSTEM_BY_UUID: &str = "/dev/disk/by-uuid";
 pub const SYSTEM_SYS_BLOCK: &str = "/sys/class/block";
 /// The mount table of the daemon's own mount namespace.
 pub const SYSTEM_MOUNTINFO: &str = "/proc/self/mountinfo";
+/// Where the mount id of an open descriptor is read (`<dir>/<fd>`, line `mnt_id:`).
+const PROC_FDINFO: &str = "/proc/self/fdinfo";
+/// Largest `fdinfo` file read.
+const MAX_FDINFO_BYTES: usize = 4096;
 /// The pad file at the root of the stick's filesystem.
 pub const PAD_FILE_NAME: &str = ".soos-hwkey-pad";
 /// The temporary file of an in-flight pad write.
@@ -84,6 +93,10 @@ pub enum StickIoError {
     /// An input is not in its expected form.
     #[error("plain stick input is malformed")]
     Malformed,
+    /// The mount point is not the root of the mount found for the volume (a directory inside
+    /// the filesystem, or a mount swapped in after the lookup).
+    #[error("plain stick mount point is not the root of its filesystem")]
+    NotMountRoot,
     /// Another I/O failure.
     #[error("plain stick I/O failed: {0:?}")]
     Io(ErrorKind),
@@ -108,10 +121,14 @@ pub struct StickLocator {
     by_uuid: PathBuf,
     sys_block: PathBuf,
     mountinfo: PathBuf,
+    mount_root_check: bool,
 }
 
 impl StickLocator {
-    /// A locator over the given roots (temporary directories in tests). Performs no I/O.
+    /// A locator over the given roots (temporary directories in tests). Performs no I/O. It
+    /// does not check that the mount point is the root of its mount (a fake mount table
+    /// names ordinary directories); [`Self::with_mount_root_check`] turns the check on, and
+    /// [`Self::system`] always has it.
     #[must_use]
     pub fn new(
         by_uuid: impl Into<PathBuf>,
@@ -122,13 +139,25 @@ impl StickLocator {
             by_uuid: by_uuid.into(),
             sys_block: sys_block.into(),
             mountinfo: mountinfo.into(),
+            mount_root_check: false,
         }
     }
 
-    /// The production locator ([`SYSTEM_BY_UUID`], [`SYSTEM_SYS_BLOCK`], [`SYSTEM_MOUNTINFO`]).
+    /// Checks, on every opened mount point, that it is the root of the mount the table named:
+    /// its `..` is on another device (or is itself: the namespace root), and the mount id of
+    /// the open descriptor (`/proc/self/fdinfo`) is the id of that table line. Otherwise
+    /// [`StickIoError::NotMountRoot`].
+    #[must_use]
+    pub fn with_mount_root_check(mut self) -> Self {
+        self.mount_root_check = true;
+        self
+    }
+
+    /// The production locator ([`SYSTEM_BY_UUID`], [`SYSTEM_SYS_BLOCK`], [`SYSTEM_MOUNTINFO`]),
+    /// with the mount root check.
     #[must_use]
     pub fn system() -> Self {
-        Self::new(SYSTEM_BY_UUID, SYSTEM_SYS_BLOCK, SYSTEM_MOUNTINFO)
+        Self::new(SYSTEM_BY_UUID, SYSTEM_SYS_BLOCK, SYSTEM_MOUNTINFO).with_mount_root_check()
     }
 
     /// The mounted filesystem of `volume`.
@@ -162,8 +191,13 @@ impl StickLocator {
         };
         let device = parse_sysfs_dev(&dev_text).ok_or(StickIoError::Malformed)?;
         let table = read_bounded(&self.mountinfo, MAX_MOUNTINFO_BYTES)?;
-        let dir = find_mount(&table, device)?.ok_or(StickIoError::NotPresent)?;
-        Ok(StickMount { dir, device })
+        let (mount_id, dir) = find_mount(&table, device)?.ok_or(StickIoError::NotPresent)?;
+        Ok(StickMount {
+            dir,
+            device,
+            mount_id,
+            root_check: self.mount_root_check,
+        })
     }
 }
 
@@ -209,8 +243,9 @@ fn parse_device(text: &str) -> Option<Device> {
     Some((canonical_u64(major)?, canonical_u64(minor)?))
 }
 
-/// The mount point of the first mount of `device` whose root is the filesystem root.
-fn find_mount(table: &[u8], device: Device) -> Result<Option<PathBuf>, StickIoError> {
+/// The mount id and mount point of the first mount of `device` whose root is the filesystem
+/// root.
+fn find_mount(table: &[u8], device: Device) -> Result<Option<(u64, PathBuf)>, StickIoError> {
     let text = std::str::from_utf8(table).map_err(|_| StickIoError::Malformed)?;
     for (index, line) in text.lines().enumerate() {
         if index >= MAX_MOUNTINFO_LINES {
@@ -218,7 +253,7 @@ fn find_mount(table: &[u8], device: Device) -> Result<Option<PathBuf>, StickIoEr
         }
         // id parent major:minor root mount-point options ...
         let mut fields = line.split(' ');
-        let (Some(_), Some(_), Some(dev), Some(root), Some(point)) = (
+        let (Some(id), Some(_), Some(dev), Some(root), Some(point)) = (
             fields.next(),
             fields.next(),
             fields.next(),
@@ -234,7 +269,8 @@ fn find_mount(table: &[u8], device: Device) -> Result<Option<PathBuf>, StickIoEr
         if !path.is_absolute() {
             return Err(StickIoError::Malformed);
         }
-        return Ok(Some(path));
+        let id = canonical_u64(id).ok_or(StickIoError::Malformed)?;
+        return Ok(Some((id, path)));
     }
     Ok(None)
 }
@@ -267,6 +303,10 @@ fn unescape(field: &str) -> Option<OsString> {
 pub struct StickMount {
     dir: PathBuf,
     device: Device,
+    /// The id of its mount table line.
+    mount_id: u64,
+    /// Whether [`PinnedDir::open`] checks that the mount point is that mount's root.
+    root_check: bool,
 }
 
 /// The mount point opened once (`O_DIRECTORY | O_NOFOLLOW`) and checked to be on the volume's
@@ -277,6 +317,16 @@ pub struct StickMount {
 /// would need `unsafe`, which this crate forbids.
 struct PinnedDir {
     dir: File,
+}
+
+/// The `mnt_id:` line of a `/proc/<pid>/fdinfo/<fd>` file.
+fn parse_fdinfo_mount_id(bytes: &[u8]) -> Option<u64> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let value = text
+        .lines()
+        .find_map(|line| line.strip_prefix("mnt_id:"))?
+        .trim();
+    canonical_u64(value)
 }
 
 /// What `fstatat` saw of an entry.
@@ -309,7 +359,31 @@ impl PinnedDir {
         if device_of(metadata.dev()) != mount.device {
             return Err(StickIoError::WrongDevice);
         }
-        Ok(Self { dir })
+        let pinned = Self { dir };
+        if mount.root_check {
+            pinned.check_mount_root(&metadata, mount.mount_id)?;
+        }
+        Ok(pinned)
+    }
+
+    /// The opened directory is the root of the mount `mount_id` (GitHub #817 PR 5): its `..`
+    /// leaves the device or is itself (the namespace root), so it is the top of its mount, and
+    /// the kernel's mount id of this descriptor is the one of the table line found by
+    /// [`StickLocator::locate`], whose root is the filesystem root.
+    fn check_mount_root(&self, own: &fs::Metadata, mount_id: u64) -> Result<(), StickIoError> {
+        let parent = self.stat("..")?.ok_or(StickIoError::NotMountRoot)?;
+        let top = parent.device != device_of(own.dev()) || parent.inode == own.ino();
+        if !top {
+            return Err(StickIoError::NotMountRoot);
+        }
+        let info = read_bounded(
+            &Path::new(PROC_FDINFO).join(self.fd().to_string()),
+            MAX_FDINFO_BYTES,
+        )?;
+        if parse_fdinfo_mount_id(&info) != Some(mount_id) {
+            return Err(StickIoError::NotMountRoot);
+        }
+        Ok(())
     }
 
     fn fd(&self) -> std::os::fd::RawFd {
@@ -522,6 +596,9 @@ pub enum StickRefusal {
     Io(StickIoError),
     /// The credential store refused.
     Store(StoreFileError),
+    /// The caller's claim on the stick was refused: an earlier rotation of this very stick is
+    /// still running (nothing was read or written).
+    Busy,
 }
 
 /// The result of [`unlock_with_stick`].
@@ -540,18 +617,23 @@ pub enum StickOutcome {
 /// to the stick and read back, then the rotation is committed. Only the first mounted stick of
 /// the user is used.
 ///
-/// The plain-stick rotation lock ([`CredentialStoreFile::stick_lock`]) is held from the pad
-/// read to the commit, by the calling thread itself: a caller that gave up waiting (a timed-out
-/// request) cannot release it while this thread still writes, so a retry is refused
-/// ([`StoreFileError::Busy`]) instead of interleaving a second rotation, and the commit
-/// confirms only the rotation this call started ([`PadError::Superseded`] otherwise; review
-/// MAJOR-1 of #817 PR 4).
+/// The stick is located first (read-only lookups); none mounted is [`StickOutcome::NotPlugged`]
+/// whatever any other stick is doing. Then `claim` is asked for that stick's key id: the
+/// daemon's per-stick guard, held (as the returned value) until this function returns, so a
+/// caller that gave up waiting cannot start a second rotation of the same stick while this one
+/// still runs; `None` is [`StickRefusal::Busy`] (GitHub #817 PR 5). Then the stick's own
+/// rotation lock ([`CredentialStoreFile::stick_lock`]) is held from the pad read to the commit,
+/// by the calling thread itself: a retry is refused ([`StoreFileError::Busy`]) instead of
+/// interleaving a second rotation, and the commit confirms only the rotation this call started
+/// ([`PadError::Superseded`] otherwise; review MAJOR-1 of #817 PR 4). A hung stick holds only
+/// its own claim and lock: another stick, and the FIDO2 path, never wait for it.
 #[must_use]
-pub fn unlock_with_stick(
+pub fn unlock_with_stick<G>(
     store: &CredentialStoreFile,
     locator: &StickLocator,
     user: &UserName,
     next: PadSecret,
+    claim: impl FnOnce(&KeyId) -> Option<G>,
 ) -> StickOutcome {
     let loaded = match store.load() {
         Ok(loaded) => loaded,
@@ -570,7 +652,10 @@ pub fn unlock_with_stick(
         Some(Err(error)) => return StickOutcome::Refused(StickRefusal::Io(error)),
         Some(Ok(found)) => found,
     };
-    let _rotation = match store.stick_lock() {
+    let Some(_claimed) = claim(&key_id) else {
+        return StickOutcome::Refused(StickRefusal::Busy);
+    };
+    let _rotation = match store.stick_lock(&key_id) {
         Ok(lock) => lock,
         Err(error) => return StickOutcome::Refused(StickRefusal::Store(error)),
     };
@@ -636,7 +721,7 @@ pub fn enroll_stick(
     key_id: KeyId,
     first: PadSecret,
 ) -> Result<KeyId, StickEnrollError> {
-    let _rotation = store.stick_lock().map_err(StickEnrollError::Store)?;
+    let _rotation = store.stick_lock(&key_id).map_err(StickEnrollError::Store)?;
     store
         .load()
         .map_err(StickEnrollError::Store)?

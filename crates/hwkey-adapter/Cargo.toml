@@ -38,6 +38,7 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 soos-hwkey-adapter = { path = ".", features = ["mock"] }
+soos-hwkey = { workspace = true, features = ["test-support"] }
 tempfile = { workspace = true }
 
 [lints]
