@@ -17,6 +17,7 @@ The `soos` installation script (`scripts/install.sh`) guarantees the following f
 | `/usr/libexec/soos/soos-daemon` | `0755` | `root:root` | Privileged background daemon binary | §10 Daemon Hardening |
 | `/usr/bin/soos-enroll` | `0755` | `root:root` | Biometric enrollment CLI | §8 Monorepo Structure |
 | `/usr/bin/soos-admin` | `0755` | `root:root` | Non-biometric diagnostic & admin CLI | §8 Monorepo Structure |
+| `/usr/bin/soos-cli` | `0755` | `root:root` | Terminal entry point: a menu, and `soos-cli admin\|enroll ARGS`, which runs the sibling `soos-admin\|soos-enroll ARGS` of the same directory unchanged (never setuid, no polkit action; optional artifact of `install.sh`, GitHub #832 PR 2, `Docs/SOOS_CLI_CRATE.md`) | §8 Monorepo Structure |
 | `/lib/security/pam_soos.so` (or arch/distro equiv) | `0644` | `root:root` | PAM shared object module | §5 PAM Crate & ABI |
 | `/etc/systemd/system/soos-daemon.service` (live `install.sh`; native packages: `/usr/lib/systemd/system/soos-daemon.service`) | `0644` | `root:root` | Hardened systemd service unit (`Group=soos`, `StateDirectory=soos`) | §10 Systemd Sandboxing |
 | `/var/lib/soos/` | `0755` | `root:root` | Persistent base state directory | §9 Privacy & Persistence |
@@ -296,7 +297,7 @@ The uninstallation script guarantees that removing `soos` will **never lock an a
   - Tailscale Serve/Funnel is never changed by root: the teardown command is printed, since the node may publish other services.
   - Residual (accepted, owner decision 2026-12-10 Q5): a companion installed under a non-standard `XDG_CONFIG_HOME` (a configuration directory other than `~/.config`) is not detected; its binary in `~/.local/bin` still is.
 - **Network Lock Removal** (GitHub #365): right after the systemd teardown, before the PAM rollback, removes the opt-in polkit Wi-Fi lock `/etc/polkit-1/rules.d/49-soos-network-lock.rules` and its rfkill udev rule `/etc/udev/rules.d/72-soos-network-lock-rfkill.rules` (kept, with a warning, when the directory is a symbolic link). Neither the installer nor the distribution packages install them: an administrator does, with `sudo soos-admin network-lock install [--rfkill]`. See [`NETWORK_LOCK.md`](NETWORK_LOCK.md).
-- **Binary Cleanup**: Removes `soos-daemon`, `soos-enroll`, `soos-admin`, and `pam_soos.so`.
+- **Binary Cleanup**: Removes `soos-daemon`, `soos-enroll`, `soos-admin`, `soos-cli`, and `pam_soos.so`.
 - **Push sender, packages** (ADR 2026-10-23): the RPM `%preun` (on erase only), the Arch `soos.install` `pre_remove()` and the Debian `prerm` (`remove`) disable and stop every enabled `soos-push-sender@<digits>.socket` before the template units are removed.
 - **Push sender** (ADR 2026-10-23): on a live install disables and stops every enabled `soos-push-sender@<uid>.socket` (names read from `sockets.target.wants`, only `soos-push-sender@<digits>.socket` is passed to `systemctl`) and any running instance, then removes both template units and `<prefix>/libexec/soos/soos-push-sender`.
 - **Lock-screen adapters** (GitHub #432): removes `soos-lockstatus`, `soos-lock-widget`, exactly the three files of the GNOME extension directory and then the directory (kept, with a warning, when it holds other files, and never followed when it is a symbolic link), and the hyprlock snippet with its emptied `share/soos/lockscreen` and `share/soos` directories. `/etc/soos/lockwidget.disable` is configuration and is kept.
@@ -698,7 +699,7 @@ modes unchanged: `master.key` stays `0600`, `biometrics/` stays `0700`, so that 
 
 ### 9.3 Not Preserved (Replaced on Purpose)
 
-- Binaries (`soos-admin`, `soos-enroll`, `soos` and its alias link `soos-gui`, `/usr/libexec/soos/soos-daemon`), `pam_soos.so` and the
+- Binaries (`soos-admin`, `soos-enroll`, `soos-cli`, `soos` and its alias link `soos-gui`, `/usr/libexec/soos/soos-daemon`), `pam_soos.so` and the
   key helper: replaced atomically (`rename(2)`), so a process that has the old file open keeps it.
 - The unit file: an edit of the installed `soos-daemon.service` is overwritten; customize it with a
   drop-in (`sudo systemctl edit soos-daemon`).

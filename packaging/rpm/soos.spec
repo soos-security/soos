@@ -54,6 +54,9 @@ install -m 0755 target/release/soos-push-sender %{buildroot}/usr/libexec/soos/so
 install -d -m 0755 %{buildroot}%{_bindir}
 install -m 0755 target/release/soos-admin %{buildroot}%{_bindir}/soos-admin
 install -m 0755 target/release/soos-enroll %{buildroot}%{_bindir}/soos-enroll
+# The terminal entry point (GitHub #832 PR 2): forwards to the two programs above, which must
+# stay in the same directory.
+install -m 0755 target/release/soos-cli %{buildroot}%{_bindir}/soos-cli
 # The desktop app is soos; soos-gui stays a deprecated alias, a relative symbolic link
 # (ADR 2026-12-18 "Two User-Facing Entry Points: `soos` and `soos-cli`").
 install -m 0755 target/release/soos %{buildroot}%{_bindir}/soos
@@ -341,6 +344,7 @@ fi
 /usr/libexec/soos/soos-push-sender
 %{_bindir}/soos-admin
 %{_bindir}/soos-enroll
+%{_bindir}/soos-cli
 %{_bindir}/soos
 %{_bindir}/soos-gui
 %{_bindir}/soos-lockstatus

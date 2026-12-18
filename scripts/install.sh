@@ -73,6 +73,8 @@
 #   - KDE Plasma lock screen wallpaper org.soos.lockscreen (GitHub #352 item 5): exactly its
 #     five files 0644 in 0755 directories under <prefix>/share/plasma/wallpapers; journaled,
 #     never selected by any script (the user picks it in System Settings)
+#   - Terminal entry point (GitHub #832 PR 2): soos-cli 0755 in <prefix>/bin when built
+#     (optional artifact), journaled; never setuid, no polkit action of its own
 #   - Intruder alarm lights (GitHub #743 part 3): soos-lights 0755 in <prefix>/bin and its
 #     user unit 0644 in <prefix>/lib/systemd/user when built, ExecStart= rewritten to the
 #     installed binary; installed disabled, never turned on by any script (QL2)
@@ -169,6 +171,11 @@ push_sender_prefix_ok() {
 # opts in with `systemctl --user` or the NixOS option; no script turns it on. Its ExecStart= is
 # rewritten to <prefix>/bin/soos-lights, so the prefix must be printable in a unit file.
 LIGHTS_ARTIFACT="soos-lights"
+# soos-cli, the terminal entry point (GitHub #832 PR 2, ADR 2026-12-18 "Two User-Facing Entry
+# Points: `soos` and `soos-cli`"): 0755 in <prefix>/bin next to soos-admin and soos-enroll, the
+# programs it forwards to. Optional like the adapters: an artifact set built before it existed
+# still installs; every workspace build produces it.
+CLI_ARTIFACT="soos-cli"
 LIGHTS_UNIT="soos-lights.service"
 lights_prefix_ok() {
     local prefix="$1" component
@@ -795,6 +802,12 @@ if [[ -n "${RESOLVED_ARTIFACT_DIR:-}" ]]; then
     else
         info "Optional intruder alarm lights not built, skipped: ${LIGHTS_ARTIFACT} (cargo build --release --locked --workspace builds it)"
     fi
+    candidate="${RESOLVED_ARTIFACT_DIR}/${CLI_ARTIFACT}"
+    if [[ -f "${candidate}" && -s "${candidate}" ]]; then
+        ARTIFACT_PATHS[${CLI_ARTIFACT}]="${candidate}"
+    else
+        info "Optional terminal entry point not built, skipped: ${CLI_ARTIFACT} (cargo build --release --locked --workspace builds it)"
+    fi
 fi
 if [[ "${PREFIX}" != "/usr" && "${PREFIX}" != "/usr/local" ]]; then
     warn "--prefix ${PREFIX}: the GNOME lock-screen extension only runs soos-lockstatus from /usr/bin or"
@@ -1115,6 +1128,12 @@ install_artifact soos 0755 "${TARGET_BIN_DIR}/soos"
 if [[ -n "${ARTIFACT_PATHS[soos]:-}" ]]; then
     tracked_symlink soos "${TARGET_BIN_DIR}/soos-gui"
     success "Installed ${TARGET_BIN_DIR}/soos-gui -> soos (deprecated alias)"
+fi
+# The terminal entry point (GitHub #832 PR 2): forwards `soos-cli admin|enroll` to the sibling
+# soos-admin and soos-enroll of this directory; never setuid.
+if [[ -n "${ARTIFACT_PATHS[${CLI_ARTIFACT}]:-}" ]]; then
+    tracked_install 0755 "${ARTIFACT_PATHS[${CLI_ARTIFACT}]}" "${TARGET_BIN_DIR}/${CLI_ARTIFACT}"
+    success "Installed ${TARGET_BIN_DIR}/${CLI_ARTIFACT}"
 fi
 install_artifact libpam_soos.so 0644 "${TARGET_PAM_DIR}/pam_soos.so"
 
@@ -1492,4 +1511,5 @@ info "  4. Check the daemon:      soos-admin status && soos-admin test-pam"
 info "  5. Activate PAM (explicit, per distribution): see Docs/DISTRIBUTION_DEPLOYMENT.md"
 info "  6. Lock screen (optional): scripts/setup.sh opts you in, or see Docs/LOCKSCREEN_WIDGET.md"
 info "  7. Open the app:          soos (listed as soos in the applications menu)"
+info "  8. In a terminal:         soos-cli (a menu; soos-cli admin|enroll ... = soos-admin|soos-enroll ...)"
 exit 0

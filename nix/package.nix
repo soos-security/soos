@@ -111,6 +111,9 @@ rustPlatform.buildRustPackage {
     ln -s "$out/bin/soos-push-sender" "$out/libexec/soos/soos-push-sender"
     install -Dm755 scripts/provision_master_key.sh "$out/libexec/soos/provision-master-key"
 
+    # soos-cli (GitHub #832 PR 2) is built and installed in $out/bin with soos-admin and
+    # soos-enroll, the siblings it forwards to (found next to it through /proc/self/exe).
+
     # soos-lights (GitHub #743 part 3) is built and installed in $out/bin with the other
     # workspace binaries; its user unit comes from nix/module.nix (services.soos.lights).
 

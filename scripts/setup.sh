@@ -1654,6 +1654,11 @@ system_up_to_date() {
     # The deprecated alias of the app (ADR 2026-12-18): a link to soos, not an older program.
     [[ -L "${PREFIX}/bin/soos-gui" && "$(readlink -- "${PREFIX}/bin/soos-gui")" == "soos" ]] || return 1
     cmp -s -- "${artifacts}/libpam_soos.so" "${PAM_DIR}/pam_soos.so" || return 1
+    # The terminal entry point (GitHub #832 PR 2): compared when this build has it (install.sh
+    # installs it only then).
+    if [[ -f "${artifacts}/soos-cli" && -s "${artifacts}/soos-cli" ]]; then
+        cmp -s -- "${artifacts}/soos-cli" "${PREFIX}/bin/soos-cli" || return 1
+    fi
     # Lock-screen adapters: compared when this build or checkout has them (install.sh
     # installs them only then).
     for name in soos-lockstatus soos-lock-widget; do
