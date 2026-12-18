@@ -926,7 +926,7 @@ fn managed_remote(values: [bool; 8]) -> String {
     s.push_str(REMOTE_MARKER);
     s.push('\n');
     s.push_str(
-        "# A feature turned off later (for example in the soos-gui feature tour) stays off until\n",
+        "# A feature turned off later (for example in the soos desktop app feature tour) stays off until\n",
     );
     s.push_str("# setup runs with its --<feature> on flag. Reference: Docs/REMOTE_COMPANION.md section 5.\n");
     s.push_str(&format!("allowed_logins = [\"{LOGIN}\"]\n"));

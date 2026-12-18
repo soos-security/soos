@@ -4561,6 +4561,12 @@ mod soos_cli_contract;
 #[cfg(all(test, unix))]
 mod soos_cli_forward_contract;
 
+/// Wording sweep of the entry points: `setup.sh` messages and the README Quick Start name the
+/// app `soos` and `soos-cli`, `soos-gui` only as the deprecated alias (GitHub #832 PR 4; rows
+/// EPW1-EPW3).
+#[cfg(all(test, unix))]
+mod entry_point_wording_contract;
+
 /// The PAM client authenticates the daemon end with `SO_PEERCRED` and the test-only
 /// `test-daemon-uid` feature is never shipped (GitHub #731; rows DPK8-DPK11).
 #[cfg(all(test, unix))]

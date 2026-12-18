@@ -66,8 +66,8 @@ pub enum EnrollmentCliError {
     /// Another process (normally `soos-daemon`) holds the camera device (GitHub #337).
     #[error(
         "Camera is busy: another process holds the camera device. soos-daemon owns the camera \
-         while it runs; enroll from soos-gui, or stop the daemon (sudo systemctl stop soos-daemon), \
-         enroll, then start it again (sudo systemctl start soos-daemon)"
+         while it runs; enroll from the soos desktop app (soos), or stop the daemon (sudo systemctl \
+         stop soos-daemon), enroll, then start it again (sudo systemctl start soos-daemon)"
     )]
     CameraBusy,
 

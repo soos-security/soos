@@ -83,7 +83,7 @@ impl CameraBlockReason {
 
     /// Returns an actionable, English, user-facing explanation (no secrets, no frames).
     pub fn user_message(&self) -> String {
-        let tail = "soos-gui will not open the camera directly while soos-daemon owns it.";
+        let tail = "This app will not open the camera directly while soos-daemon owns it.";
         match self {
             Self::PermissionDenied => format!(
                 "soos-daemon owns the camera, but this user cannot reach /run/soos/daemon.sock. \
@@ -93,30 +93,30 @@ impl CameraBlockReason {
             Self::PreviewUnavailable(IpcPreviewError::Unauthorized) => format!(
                 "soos-daemon owns the camera and refused the live preview for this user. Set \
                  `[preview] enabled = true` and add this UID to `allowed_uids` in \
-                 /etc/soos/daemon.toml, then restart soos-daemon and soos-gui. {tail}"
+                 /etc/soos/daemon.toml, then restart soos-daemon and this app. {tail}"
             ),
             Self::PreviewUnavailable(IpcPreviewError::Protocol) => format!(
                 "soos-daemon owns the camera but its live preview replies are malformed. Check \
-                 that soos-gui and soos-daemon versions match. {tail}"
+                 that this app and soos-daemon versions match. {tail}"
             ),
             Self::PreviewUnavailable(err) => format!(
                 "soos-daemon owns the camera but its live preview is unavailable ({err}). \
-                 soos-gui retries automatically for a limited time; pause and resume the daemon \
+                 This app retries automatically for a limited time; pause and resume the daemon \
                  if this persists. {tail}"
             ),
             Self::HandingOver => format!(
                 "The camera was released for soos-daemon, which is starting. The live preview \
-                 switches to the daemon as soon as it accepts connections; soos-gui retries \
+                 switches to the daemon as soon as it accepts connections; this app retries \
                  automatically. {tail}"
             ),
-            Self::DirectOpenFailed => "soos-daemon is not running, but soos-gui could not \
-                 start the direct camera capture. soos-gui retries automatically for a limited \
-                 time; restart soos-gui if this persists."
+            Self::DirectOpenFailed => "soos-daemon is not running, but this app could not \
+                 start the direct camera capture. It retries automatically for a limited \
+                 time; restart this app if this persists."
                 .to_string(),
             Self::DaemonUnreachable => format!(
                 "soos-daemon is active but /run/soos/daemon.sock is not accepting connections. \
-                 soos-gui retries automatically for a limited time; check `systemctl status \
-                 soos-daemon`, or pause the daemon to let soos-gui use the camera directly. \
+                 This app retries automatically for a limited time; check `systemctl status \
+                 soos-daemon`, or pause the daemon to let this app use the camera directly. \
                  {tail}"
             ),
         }

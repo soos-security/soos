@@ -191,7 +191,7 @@ cap, at most once per `PRESENCE_SUMMARY_INTERVAL_MS` (5 min) while counts change
 the period ends. It carries counts only: no embedding, frame, score or user name, and presence
 evidence is still never sealed (ADR 2026-10-02 decision (9)).
 
-### 1.5 `[preview]` (camera preview for `soos-gui` and `soos-remote`, GitHub #143, #345)
+### 1.5 `[preview]` (camera preview for `soos` and `soos-remote`, GitHub #143, #345)
 
 | Key | Type | Default | Validation / notes |
 |---|---|---|---|
@@ -462,7 +462,7 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
 |---|---|---|---|
 | `RequestKind::Status` | any peer admitted to the socket | wire validation only; returns `StatusResponse` (readiness booleans, PID, uptime; no biometric data) | `ProtocolError` on malformed request |
 | `RequestKind::Auth` | root peer for any UID, or an unprivileged peer for its own UID | wire validation, `SO_PEERCRED` UID versus `uid_hint`, local-session policy (ADR 2026-09-30 "Local Session Binding"), lost mode (security review 2026-11-10, PPHY-02 / GitHub #570: an armed latch refuses before the deadline check, answering `Unavailable`/`PolicyRefused`), `[auth] elevation` (DIPC-04 / GitHub #512: with `"deny"`, a canonical-or-aliased privilege-granting service is refused the same way), deadline, template model binding (a `Foreign` template is answered `Unavailable`/`ModelUnavailable` here, without an attempt or a camera wake; GitHub #298), template account binding (a template whose recorded account no longer owns the UID, whose UID has no account, or whose account lookup fails or exceeds `ACCOUNT_LOOKUP_TIMEOUT_MS` = 250 ms is answered `Unavailable`/`InternalError` here, without an attempt or a camera wake; a template without a recorded account is not looked up; at most `MAX_ACCOUNT_LOOKUPS_IN_FLIGHT` = 4 lookups run at once, since a lookup that outlives its timeout keeps its blocking thread until NSS returns, and past that cap the check answers `Unavailable` without starting a lookup; the unit runs with `PrivateNetwork=yes`, so an NSS backend that needs the network (direct LDAP without a local caching daemon such as `sssd` or `nslcd`) cannot answer and every bound template is then `Unavailable`; GitHub #499, `crates/daemon/src/account_binding.rs`), shadow password lock (PSTKB-01 / GitHub #579: the account's recorded or resolved name is classified against `/etc/shadow`; a `!`/`*`-locked password is refused `Unavailable`/`PolicyRefused` here, before the reservation; `Undeterminable` — no shadow line, a malformed entry, a lookup timeout — never refuses, so NSS-only and `systemd-homed` accounts keep working), rate limit, missing template, camera wake + PAD consensus + match | `ProtocolError`/`UidMismatch`, `Unavailable`, or `Deny`; never `Allow` on an error path |
-| `RequestKind::PreviewFrame` | root peer, or an allow-listed UID with `[preview] enabled = true` and an active local seat session (`soos-gui`, or `soos-remote` when `[preview] remote_view = true`) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, `authorize_preview`, peer cgroup origin (once per connection, §1.5), `remote_view` for a `soos-remote.service` peer, local seat session check, per-UID rate limit | standard `Response` with `ProtocolError`/`UidMismatch`, zero pixel bytes |
+| `RequestKind::PreviewFrame` | root peer, or an allow-listed UID with `[preview] enabled = true` and an active local seat session (`soos`, or `soos-remote` when `[preview] remote_view = true`) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, `authorize_preview`, peer cgroup origin (once per connection, §1.5), `remote_view` for a `soos-remote.service` peer, local seat session check, per-UID rate limit | standard `Response` with `ProtocolError`/`UidMismatch`, zero pixel bytes |
 | `RequestKind::LockState` | root peer for any UID (diagnostics), or an unprivileged peer for its own UID (GitHub #380) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, clock, per-peer-UID quota (`LOCK_STATE_MAX_REQUESTS_PER_SEC` = 8 per second, own limiter), local seat session of `uid_hint`, then the lock-state snapshot (`crates/daemon/src/lock_state.rs`, `Docs/IPC_PROTOCOL.md` §14). Never an attempt, a camera wake, an inference or an unlock | `ProtocolError`/`UidMismatch` or `RateLimited`; no session or clock error: `LockStateResponse { Idle, 0 }` |
 | `RequestKind::LostMode` (security review 2026-11-10, PPHY-02 / GitHub #570) | root peer for any UID, or an unprivileged peer declaring its own UID (same `SO_PEERCRED` rule as `Auth`; no local-seat session required — the owner must be able to arm it from a session they no longer physically hold) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, then idempotently creates `<runtime_dir>/lost-mode` (mode `0640`, `root:soos`). Never an attempt, a camera wake or an inference | `ProtocolError`/`UidMismatch`; on success `Allow`/`PolicyRefused` (meaning "the latch is now armed", never a biometric match); `Unavailable`/`InternalError` if no latch is configured or the create fails |
 | `Event` (`PasswordFailed`) | root peer for any UID, any other peer for itself from a local seat session | camera capture present (evidence enabled), remote-login service, target UID versus peer UID, event quota (per account; per service and target for root), local seat session of an unprivileged peer (GitHub #511, #514, #529) | dropped with a throttled `warn` (remote services: `debug`); events never get a response |
@@ -741,7 +741,7 @@ gets a presence unlock from the face alone, for every user who opted in. The dae
 to detect this: a name-based scan of the PAM stacks would carry the same limits as the faillock
 scan below (a renamed module is not found) and would also disable presence on hosts that use U2F
 only for `sudo`. The limitation is stated where the choice is made instead: here, in the
-`soos-gui` Presence auto-unlock text, in the message of `soos-enroll presence on`, and as a
+`soos` Presence auto-unlock text, in the message of `soos-enroll presence on`, and as a
 warning of `scripts/setup.sh` when the selected authselect features contain
 `with-pam-u2f-2fa`. A user who needs the second factor at the lock screen leaves presence off
 (`soos-enroll presence off`, `soos-setup --presence off`, or `[presence] enabled = false`).
@@ -935,7 +935,7 @@ Attention Gate, Level 1 (Head Pose)".
 - **Scope.** Presence only: the PAM path, including a password typed at the lock screen, is
   unchanged. **Off by default**: the owner can make `"head"` the default once the real-use
   measurement exists. Not delivered yet: eye gaze (`head_and_eyes`, shared with the blink model
-  of #680), a calibration step in `soos-gui`, and the real-use measurement of false unlocks and
+  of #680), a calibration step in `soos`, and the real-use measurement of false unlocks and
   added unlock time (`AI/VERIFICATION_MATRIX.md` PATN11).
 - **Calibration.** `soos-enroll presence calibrate-attention` (daemon stopped, like `enroll`)
   records the owner's head pose while they look at the screen and prints a suggested window
@@ -1132,7 +1132,7 @@ the deadline, the reservation and any camera wake) and the presence worker befor
 and again right before `UnlockSession`. Off by default: without `[proximity]` nothing changes. The
 monitor uses the thresholds calibrated by `soos-admin proximity pair` (`gate::load_pairing_record`,
 read once at start; GitHub #682). The runtime status file `/run/soos/proximity-status` takes the
-group of `/run/soos` (`root:soos 0640`), so `soos-gui` and `soos-admin status` read it without
+group of `/run/soos` (`root:soos 0640`), so `soos` and `soos-admin status` read it without
 root. The device lookup finds the phone's BlueZ object by its address with the pairing side's
 ambiguity rule and caches a miss for 3 s (`DEVICE_LOOKUP_RETRY_MS`). See `Docs/PROXIMITY_CRATE.md`, `Docs/PROXIMITY_PAIRING.md`, ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Store" and ADR
 2026-12-12 "Proximity Gate and Walk-Away Lock".

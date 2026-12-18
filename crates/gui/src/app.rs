@@ -392,8 +392,8 @@ impl SoosApp {
         let Some(monitor) = self.daemon_monitor.as_ref() else {
             tracing::error!("No daemon status monitor: the camera stays disabled (fail-closed)");
             self.camera_notice = Some(
-                "soos-gui cannot determine whether soos-daemon owns the camera, so it will not \
-                 open the camera. Restart soos-gui."
+                "This app cannot determine whether soos-daemon owns the camera, so it will not \
+                 open the camera. Restart this app."
                     .to_string(),
             );
             return;
@@ -411,7 +411,7 @@ impl SoosApp {
             Err(e) => {
                 tracing::error!("Failed to spawn camera source supervisor thread: {e}");
                 self.camera_notice =
-                    Some(format!("soos-gui could not start its camera source: {e}"));
+                    Some(format!("This app could not start its camera source: {e}"));
             }
         }
     }
@@ -2780,7 +2780,7 @@ fn column_entrances(ctx: &egui::Context, tab: AppTab) -> [motion::Entrance; 3] {
 /// Text of the question shown when the window is closed while this session paused the daemon
 /// (GitHub #550, GUI-05).
 const CLOSE_PROMPT_TEXT: &str = "You paused soos-daemon from this window, or a pause is still \
-     waiting for authorization. It stays stopped after soos-gui closes, until the next boot or a \
+     waiting for authorization. It stays stopped after this app closes, until the next boot or a \
      manual start: face unlock, presence auto-unlock, failed-password evidence and the phone \
      camera view stay off until then.";
 

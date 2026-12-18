@@ -4814,3 +4814,11 @@ Contract migrations of this component: M3 (harness copies the helper), M6 and M7
 | SCF7 | `soos-lights` and `soos-lockstatus` are installed in the bin directory of `soos-cli` (`install.sh`, PKGBUILD, RPM); no package installs `soos-setup` and the Nix package removes it from `$out/bin`; the crate page states that the rule trusts the binary's own directory | `soos_cli_forward_contract::test_scf7_install_paths_and_trusted_directory` | ✅ Verified |
 | SCF8 | The ADR amendment records the PR 3 decisions | `soos_cli_forward_contract::test_scf8_adr_amendment` | ✅ Verified |
 | SCF9 | On a real terminal `soos-cli lockstatus --once` and the menu's `Lock-screen scan state` print the scan state, and an installed `soos-cli setup` prints the source-checkout hint | owner terminal check | ⏳ Pending (owner) |
+
+## Component: entry point wording sweep (GitHub #832 PR 4; branch `chore/soos-cli-wording`, walkthrough 446; ADR 2026-12-18 "Wording Sweep of the Entry Points")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| EPW1 | No line of `scripts/setup.sh` other than a full-line comment names `soos-gui`, except the alias link check; the setup summary has one `Use:` line naming `soos` (the desktop app) and `soos-cli` with its `admin` and `enroll` forms | `entry_point_wording_contract::test_epw1_setup_messages_name_soos_and_soos_cli`, `test_epw_detector` | ✅ Verified |
+| EPW2 | The README Quick Start says run `soos`, gives the `soos-cli admin ...` and `soos-cli enroll ...` forms, mentions `soos-gui` only as the deprecated alias and never says to run or start it | `entry_point_wording_contract::test_epw2_readme_quick_start_names_soos_and_soos_cli` | ✅ Verified |
+| EPW3 | The ADR amendment records the sweep, the name used, what is kept, the contract migrations and that the #832 code is complete (AEP10, SCL15, SCF9 pending owner) | `entry_point_wording_contract::test_epw3_adr_amendment` | ✅ Verified |

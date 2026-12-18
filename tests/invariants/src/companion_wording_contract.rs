@@ -60,12 +60,18 @@ fn units(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether a unit says every companion feature can be turned off in `soos-gui`
-/// ("every feature" and "soos-gui" in one unit, without an exception).
+/// How `setup.sh` names the desktop app where it explains its switches (GitHub #832 PR 4: was
+/// `soos-gui (Features)`; the program is `soos`, and "the soos app" alone would be ambiguous
+/// next to the Android app).
+const GUI_SWITCHES: &str = "the soos desktop app (Features";
+
+/// Whether a unit says every companion feature can be turned off in the desktop app
+/// ("every feature" and the app, by its current name or the deprecated alias `soos-gui`, in
+/// one unit, without an exception).
 fn claims_every_feature_has_gui_switch(unit: &str) -> bool {
     let lower = unit.to_ascii_lowercase();
     lower.contains("every feature")
-        && lower.contains("soos-gui")
+        && (lower.contains("soos-gui") || lower.contains("soos desktop app"))
         && !lower.contains("except")
         && !lower.contains("no switch")
 }
@@ -107,7 +113,7 @@ fn test_cwd_setup_names_the_password_alerts_off_path() {
     );
     let usage = collapse(&usage_block(&setup));
     for needle in [
-        "soos-gui (Features)",
+        GUI_SWITCHES,
         "--password-alerts off",
         "password_alerts, push_notifications and offline_alerts",
         "remote.toml",
@@ -119,7 +125,7 @@ fn test_cwd_setup_names_the_password_alerts_off_path() {
     }
     assert!(
         code.lines().any(|l| l.contains("info ")
-            && l.contains("soos-gui (Features)")
+            && l.contains(GUI_SWITCHES)
             && l.contains("--password-alerts off")
             && l.contains("install_remote.sh --uninstall")),
         "the closing companion summary of {SETUP} must name the soos-gui switches, --password-alerts off and the uninstall command"
@@ -174,7 +180,9 @@ fn test_cwd_docs_do_not_call_setup_enabled_keys_opt_in() {
     }
     let packaging = collapse(&read(PACKAGING));
     assert!(
-        !packaging.contains("each switchable off later in soos-gui"),
+        !packaging.contains("each switchable off later in soos-gui")
+            && !packaging.contains("each switchable off later in `soos`")
+            && !packaging.contains("each switchable off later in the soos desktop app"),
         "{PACKAGING}: soos-gui has no password_alerts switch, so not every companion feature is switchable off there"
     );
     assert!(
@@ -257,6 +265,12 @@ fn test_cwd_detector_helpers() {
     ));
     assert!(!claims_every_feature_has_gui_switch(
         "Every feature below is on by default"
+    ));
+    assert!(claims_every_feature_has_gui_switch(
+        "Every feature can be turned off later in the soos desktop app (Features)"
+    ));
+    assert!(!claims_every_feature_has_gui_switch(
+        "Every feature except the failed-password alerts has a switch in the soos desktop app"
     ));
     let split = units("Every feature is on.  Funnel has a switch in\nsoos-gui; done");
     assert_eq!(

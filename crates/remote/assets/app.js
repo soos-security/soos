@@ -3285,7 +3285,7 @@ const TOUR_STEPS = [
     text: "A small service in your user session shows the lock state of this PC on your phone and lets you lock it remotely. It listens only on a local socket that Tailscale publishes to devices of your tailnet.",
     off: "Off: the service is stopped and disabled; the phone page is unreachable.",
     where:
-      "On the PC: Features in soos-gui, or run as your own user: systemctl --user disable --now soos-remote.service",
+      "On the PC: Features in the soos desktop app, or run as your own user: systemctl --user disable --now soos-remote.service",
     target: "",
   },
   {
@@ -3301,7 +3301,7 @@ const TOUR_STEPS = [
     text: "Locking from the phone is always available while the companion runs. Unlocking from the phone additionally needs a passkey check (Face ID, fingerprint or screen lock) every time.",
     off: "Off: the phone can still lock this PC, never unlock it.",
     where:
-      "Unlock, on the PC: Features in soos-gui, or set allow_unlock = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service. Locking stays available while the companion runs.",
+      "Unlock, on the PC: Features in the soos desktop app, or set allow_unlock = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service. Locking stays available while the companion runs.",
     target: "status",
   },
   {
@@ -3317,7 +3317,7 @@ const TOUR_STEPS = [
     text: "Tailscale Funnel makes the phone page reachable from the Internet without the VPN app on the phone. Every action still needs your passkey, but the page is then exposed beyond your tailnet.",
     off: "Off: requests from the Internet are refused with 403, so only devices signed in to your tailnet can use the page; the public Funnel listener stays published until you run tailscale funnel --https=443 off on this PC.",
     where:
-      "On this phone, Sign out ends this phone's session. On the PC: Features in soos-gui, or set allow_funnel = false and camera_view_funnel = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service",
+      "On this phone, Sign out ends this phone's session. On the PC: Features in the soos desktop app, or set allow_funnel = false and camera_view_funnel = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service",
     target: "logout",
   },
   {
@@ -3333,7 +3333,7 @@ const TOUR_STEPS = [
     text: "Failed password attempts on this PC are pushed to your phone as notifications. Alerts carry the time, source, account and count, never the typed text.",
     off: "Off: no notification is sent; alerts remain visible on the phone page.",
     where:
-      "This phone only: Disable notifications in the Notifications card. Every device, on the PC: Features in soos-gui, or set push_notifications = false and offline_alerts = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service",
+      "This phone only: Disable notifications in the Notifications card. Every device, on the PC: Features in the soos desktop app, or set push_notifications = false and offline_alerts = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service",
     target: "push",
   },
   {
@@ -3341,7 +3341,7 @@ const TOUR_STEPS = [
     text: "You can watch the PC camera live from the phone, for a limited time and after a passkey check per view. Nothing is recorded or stored.",
     off: "Off: the phone can no longer open the camera of this PC.",
     where:
-      "On the PC: Features in soos-gui, or set camera_view = false and camera_view_funnel = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service. A running view stops with Stop camera view or when you leave this page.",
+      "On the PC: Features in the soos desktop app, or set camera_view = false and camera_view_funnel = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service. A running view stops with Stop camera view or when you leave this page.",
     target: "camera",
   },
   {
@@ -3349,7 +3349,7 @@ const TOUR_STEPS = [
     text: "Your phone is told when this PC comes back online after being offline, with how long it was away. It uses the push alerts, so those must stay on.",
     off: "Off: no offline history is recorded and no back-online notification is sent; push alerts keep working.",
     where:
-      "On the PC: Features in soos-gui, or set offline_alerts = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service",
+      "On the PC: Features in the soos desktop app, or set offline_alerts = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service",
     target: "offline",
   },
 ];

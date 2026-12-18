@@ -75,7 +75,7 @@ default), and the adapters drop it within one more poll interval. There is no op
 | `soos-lockstatus --watch --remote-view` | every JSON line gains `"remote_view":true` (or `false`); a change of the flag alone writes a line (§6) |
 | GNOME Shell extension | a second, motionless line "Remote camera view" in amber below the card (it runs `--watch --remote-view` and requires the fourth key, §11) |
 | KDE Plasma lock screen wallpaper | a motionless amber line "Remote camera view" below the words (it reads the `--once --format text` suffix, §15) |
-| `soos-gui`, session unlocked | an amber notice "Remote camera view: soos-remote is showing this PC's camera on another device right now." at the top of the window, within about 1 s |
+| `soos`, session unlocked | an amber notice "Remote camera view: soos-remote is showing this PC's camera on another device right now." at the top of the window, within about 1 s |
 | any status bar, session unlocked | `soos-lockstatus --once --format text` polled every second or slower (the daemon answers the flag to any UID with a local seat session, locked or not), for example a waybar `custom` module with `"exec": "soos-lockstatus --once --format text"` and `"interval": 1`: it prints "Remote camera view" while a view runs and nothing while idle |
 
 A transport error drops the flag like every other datum (the line disappears). The flag only says
@@ -313,11 +313,11 @@ monitor, one widget per output) could hold the connection `pam_soos.so` needs. E
 The file holds one line such as `v1 scanning 3 0 123456 6db2722693fa5425` (state, sequence,
 failure count, `CLOCK_BOOTTIME` milliseconds, a hash of the socket path), followed by the field
 ` remote_view` while a remote camera view is served (§2.1; never on an unavailable record). The
-remote view monitor of `soos-gui` (§2.1) is one more client of this coordination. It is the user's own
+remote view monitor of `soos` (§2.1) is one more client of this coordination. It is the user's own
 coarse state; another process of the same user can make the adapters show a wrong state or none,
 never a success state and never another user's state.
 
-Accepted residual: when two other clients of the same user (for example a `soos-gui` camera
+Accepted residual: when two other clients of the same user (for example a `soos` camera
 preview and a `soos-remote` camera view) already hold both regular connections, the single
 lock-status connection falls back to the reserved one for its short exchange; the daemon refuses
 `LockState` there and the clients back off. The daemon cannot refuse it when the connection is
@@ -362,7 +362,7 @@ scan about every 4.24 s), the turn continues from scan to scan.
   runs inside the shell (§11), and to the KDE Plasma wallpaper, which runs inside the greeter
   (§15); the swaylock-plugin widget and the hyprlock label do not read it.
 - The lock-screen eyes (§14) are cosmetic and off by default; `soos-lockstatus` reads one more
-  user file (bounded, owner-checked, never written by it) and only `soos-gui`, as the user, writes
+  user file (bounded, owner-checked, never written by it) and only `soos`, as the user, writes
   it. The eyes never take the keyboard focus, never see a key value or the password length, and
   play no sound.
 
@@ -480,7 +480,7 @@ wall-clock unix milliseconds (QML has no monotonic clock):
 - `refreshed_unix_ms` is the writer's last heartbeat;
 - `until_unix_ms = refreshed_unix_ms + 35000`.
 
-The flash outlives the 30 s siren: it lasts until the alarm is disarmed (the `soos-gui` switch,
+The flash outlives the 30 s siren: it lasts until the alarm is disarmed (the `soos` switch,
 the phone with a passkey, or deleting the state file) or a successful unlock of the session is
 observed. The kill switch, session loss and a stop or crash of `soos-remote` end it too.
 **Disarming never unlocks the PC.** The file is mode 0600, written atomically (temp file and rename;
@@ -703,7 +703,7 @@ follow-up of GitHub #743 through `--watch --alarm`).
   `refreshed + 35 s` until the next heartbeat (at most one engine tick), so the vignette pauses
   briefly, then resumes while the alarm still flashes.
 - **A stuck lock hint (GitHub #706).** When logind does not report an unlock, the flash lasts until a
-  disarm. The lock-screen vignette is not visible once the locker is gone; disarm from `soos-gui` or
+  disarm. The lock-screen vignette is not visible once the locker is gone; disarm from `soos` or
   the phone.
 - **Same-uid writers.** `$XDG_RUNTIME_DIR` is private (0700), so only your uid (or root) can write the
   file. A program running as you can fake it (a nuisance flash, at most 35 s after each forged
@@ -885,7 +885,7 @@ companion that lives at the bottom of the screen until it climbs back (§14.7). 
 ### 14.1 Turning it on and off
 
 The per-user file `$XDG_CONFIG_HOME/soos/lock-eyes.toml` (else `~/.config/soos/lock-eyes.toml`),
-next to `remote.toml`, is the only switch. `soos-gui` writes it with its **Lock-screen eyes** row:
+next to `remote.toml`, is the only switch. `soos` writes it with its **Lock-screen eyes** row:
 
 ```toml
 # soos lock-screen eyes (Docs/LOCKSCREEN_WIDGET.md section 14). Off by default.
@@ -901,7 +901,7 @@ symbolic link, a file of another user or a group- or other-writable file all rea
 
 | Kill path | Effect | Delay |
 |---|---|---|
-| the `soos-gui` switch | on or off | the next 500 ms tick, also on an open lock screen |
+| the `soos` switch | on or off | the next 500 ms tick, also on an open lock screen |
 | `rm ~/.config/soos/lock-eyes.toml` (from anywhere, SSH too) | off | at most 500 ms |
 | editing the file by hand | on, off or another density (an invalid edit is off) | at most 500 ms |
 | `SOOS_LOCK_EYES=0` in the locker's environment | the `Loader`s stay inactive: the module is never loaded and the feed never started (a locker-side safety gate, not a user toggle) | locker restart |

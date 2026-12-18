@@ -33,8 +33,8 @@ pub const ROW_TITLE: &str = "Lock-screen eyes";
 pub const SUBTITLE: &str = "Animated eyes on the quickshell lock screen. Off by default.";
 /// Detail line of an invalid or insecure setting file (the switch shows off).
 pub const INVALID_DETAIL: &str = "The settings file is invalid; turning the eyes on rewrites it.";
-/// The refusal when `soos-gui` runs as root.
-pub const ROOT_REFUSAL: &str = "Run soos-gui as your own user to change the lock-screen eyes.";
+/// The refusal when `soos` runs as root.
+pub const ROOT_REFUSAL: &str = "Run soos as your own user to change the lock-screen eyes.";
 /// The message of any other failed write (never an OS error text or a path).
 pub const WRITE_FAILED: &str = "Could not save the lock-screen eyes setting.";
 

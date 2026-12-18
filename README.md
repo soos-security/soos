@@ -176,6 +176,10 @@ sudo soos-enroll enroll --username alice         # captures and encrypts the tem
 sudo soos-enroll list                            # templates are stored as /var/lib/soos/biometrics/<uid>.cbor.enc
 ```
 
+The same commands are also `soos-cli admin ...` and `soos-cli enroll ...` (for example
+`sudo soos-cli enroll list`), and `soos-cli` alone opens a small terminal menu; `soos-admin` and
+`soos-enroll` stay valid.
+
 The desktop app is `soos`, listed as **soos** in the applications menu: run `soos` to enroll with a guided
 capture, watch the live diagnostic and turn features on or off. The former command `soos-gui` still starts it
 as a deprecated alias for at least one release.

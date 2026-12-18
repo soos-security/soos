@@ -79,7 +79,7 @@ sudo soos-enroll verify --uid 1000
 Rotates `master.key` and, when it exists, `evidence.key` (GitHub #635; ADR 2026-12-02 "Key Rotation, No Silent Key Minting and Root CLI Page Locking"): a fresh key is generated, every template and snapshot is re-encrypted under it and read back, and the old key is retired only once every file is verified.
 
 ```bash
-sudo systemctl stop soos-daemon      # and close soos-gui
+sudo systemctl stop soos-daemon      # and close the soos desktop app (soos)
 sudo soos-enroll rekey               # or: --format json, --evidence-dir, --evidence-key-file
 sudo systemctl start soos-daemon
 ```
@@ -412,7 +412,7 @@ No embedding value, score or key material is ever part of the record. Watch it w
 
 `soos-daemon` is the exclusive owner of the camera while it runs, so `soos-enroll enroll`, `verify`, `debug-vision`, `presence calibrate-distance` or `presence calibrate-attention` started next to a running daemon cannot open the device (`EBUSY`). When the capture budget expires without a frame (`FIRST_FRAME_TIMEOUT_MS` = 2 s for the first frame, `ENROLL_FRESH_FRAME_TIMEOUT_MS` = 500 ms for each later candidate) and the camera reports `CameraStatus::Error { kind: CameraErrorKind::DeviceBusy, .. }`, `EnrollmentService::acquire_frame_after` returns `EnrollmentCliError::CameraBusy` instead of the generic starved-camera error (GitHub #337). The message is static text (no device path, user or runtime value) and names both ways out:
 
-- enroll from `soos-gui`, which captures through the daemon preview IPC while the daemon keeps running; or
+- enroll from the soos desktop app (`soos`), which captures through the daemon preview IPC while the daemon keeps running; or
 - stop the daemon (`sudo systemctl stop soos-daemon`), run `soos-enroll enroll`, then start it again (`sudo systemctl start soos-daemon`).
 
 The status is read only once the budget has expired, after the last frame poll failed: a frame that arrives in time is always used whatever the status, and budgets and polling are unchanged. Any other status (`Starting`, `Suspended`, `Stopped`, `Ready`, or an `Error` of another kind such as device not found) keeps `Camera error: Frame capture timed out or starved`. Like every other error, `CameraBusy` is printed as `[ERROR] <message>` on stderr with exit code 1, and nothing is stored.

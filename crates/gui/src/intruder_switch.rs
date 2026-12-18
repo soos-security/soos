@@ -38,8 +38,8 @@ use crate::onboarding::{read_user_file_bounded, read_user_file_bounded_if};
 
 /// Row title.
 pub const ROW_TITLE: &str = "Intruder alarm";
-/// The refusal when `soos-gui` runs as root (the row is shown disabled with it).
-pub const ROOT_REFUSAL: &str = "Run soos-gui as your own user to arm the intruder alarm.";
+/// The refusal when `soos` runs as root (the row is shown disabled with it).
+pub const ROOT_REFUSAL: &str = "Run soos as your own user to arm the intruder alarm.";
 /// Subtitle while armed.
 pub const SUBTITLE_ARMED: &str = "Armed. Disarm it here or from your phone.";
 /// Subtitle when the state file cannot be read.
