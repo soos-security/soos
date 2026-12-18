@@ -185,7 +185,7 @@ readonly MAX_REPORTED_KEYS=32
 declare -rA REQUIRED_TOOLS=(
     [bash]=base [env]=base [id]=base [getent]=base [cat]=base [cut]=base [head]=base
     [wc]=base [stat]=base [find]=base [cmp]=base [cksum]=base [mktemp]=base [chmod]=base
-    [mv]=base [rm]=base [mkdir]=base [install]=base [ln]=base [rmdir]=base [readlink]=base
+    [mv]=base [cp]=base [rm]=base [mkdir]=base [install]=base [ln]=base [rmdir]=base [readlink]=base
     [basename]=base [dirname]=base [date]=base [grep]=base [sleep]=base [sort]=base
     [systemctl]=base
     [pacman]=family:arch [apt-get]=family:debian [dpkg-query]=family:debian
@@ -4039,8 +4039,9 @@ phase_preview() {
 # amendment of 2026-12-18) ---
 # Only with --absence-lock: soos-admin writes its managed block of daemon.toml (setup never
 # writes the keys itself), soos-daemon --check-config checks the result, soos-daemon restarts.
-# A private backup (mode 0600) restores the file byte for byte on any failure, also from the
-# journal; it is removed when the root half exits.
+# A backup copy (the file's own mode and owner, in the same directory) restores the file byte
+# for byte and atomically on any failure, also from the journal; it is removed when the root half
+# exits.
 ABSENCE_LOCK_BACKUP=""
 ABSENCE_LOCK_EXISTED=false
 
@@ -4051,12 +4052,20 @@ absence_lock_hint() {
     printf '%s --config %s && sudo systemctl restart soos-daemon' "${cmd}" "${DAEMON_READ_CONFIG}"
 }
 
-# Puts daemon.toml back as it was before this step (removed when the step created it).
+# Puts daemon.toml back as it was before this step (removed when the step created it). The
+# restore is atomic and never follows a link: a fresh copy of the backup (mode and owner kept)
+# in the same directory is renamed over the file. An unchanged file is left alone.
 absence_lock_restore() {
+    local tmp
     if [[ "${ABSENCE_LOCK_EXISTED}" == true ]]; then
-        if [[ -n "${ABSENCE_LOCK_BACKUP}" && -f "${ABSENCE_LOCK_BACKUP}" ]] \
-                && ! cmp -s -- "${ABSENCE_LOCK_BACKUP}" "${DAEMON_TOML}"; then
-            cat -- "${ABSENCE_LOCK_BACKUP}" > "${DAEMON_TOML}"
+        [[ -n "${ABSENCE_LOCK_BACKUP}" && -f "${ABSENCE_LOCK_BACKUP}" ]] || return 1
+        if [[ ! -L "${DAEMON_TOML}" ]] && cmp -s -- "${ABSENCE_LOCK_BACKUP}" "${DAEMON_TOML}"; then
+            return 0
+        fi
+        tmp="$(mktemp "${SYSCONFDIR}/soos/.daemon.toml.restore.XXXXXX")" || return 1
+        if ! { cp -p -- "${ABSENCE_LOCK_BACKUP}" "${tmp}" && mv -f -- "${tmp}" "${DAEMON_TOML}"; }; then
+            rm -f -- "${tmp}"
+            return 1
         fi
     else
         rm -f -- "${DAEMON_TOML}"
@@ -4088,8 +4097,11 @@ phase_absence_lock() {
     if [[ -e "${DAEMON_TOML}" ]]; then
         ABSENCE_LOCK_EXISTED=true
         ABSENCE_LOCK_BACKUP="$(umask 077 && mktemp "${SYSCONFDIR}/soos/.daemon.toml.absence-lock.XXXXXX")" || return 1
-        cat -- "${DAEMON_TOML}" > "${ABSENCE_LOCK_BACKUP}" || return 1
+        cp -p -- "${DAEMON_TOML}" "${ABSENCE_LOCK_BACKUP}" || return 1
     fi
+    # Journaled before soos-admin runs, so a signal in any later window restores the file (a
+    # no-op while it is unchanged).
+    JOURNAL+=(absence_lock_written)
     if [[ -n "${ABSENCE_LOCK_DELAY}" ]]; then
         out="$(run_bounded "${QUERY_TIMEOUT_S}" "${ADMIN_BIN}" absence-lock "${ABSENCE_LOCK}" \
             --delay-s "${ABSENCE_LOCK_DELAY}" --config "${DAEMON_TOML}" 2>&1)" || rc=$?
@@ -4099,17 +4111,19 @@ phase_absence_lock() {
     fi
     if [[ "${rc}" -ne 0 ]]; then
         absence_lock_restore
+        unset 'JOURNAL[${#JOURNAL[@]}-1]'
         printf '[FAIL] absence lock: soos-admin absence-lock refused %s (exit %s; nothing changed): %s\n' \
             "${DAEMON_TOML}" "${rc}" "${out%%$'\n'*}"
         return 1
     fi
     if { [[ "${ABSENCE_LOCK_EXISTED}" == true ]] && cmp -s -- "${ABSENCE_LOCK_BACKUP}" "${DAEMON_TOML}"; } \
             || { [[ "${ABSENCE_LOCK_EXISTED}" != true ]] && [[ ! -e "${DAEMON_TOML}" ]]; }; then
+        # Nothing changed: no restore and no daemon restart on a later rollback.
+        unset 'JOURNAL[${#JOURNAL[@]}-1]'
         printf '[DONE] absence lock: already done (%s)\n' "${ABSENCE_LOCK}"
         absence_lock_notes
         return 0
     fi
-    JOURNAL+=(absence_lock_written)
     # The installed daemon validates the file with its own loader before any restart.
     if ! run_bounded "${QUERY_TIMEOUT_S}" "${DAEMON_BIN}" --check-config --config "${DAEMON_TOML}"; then
         absence_lock_restore

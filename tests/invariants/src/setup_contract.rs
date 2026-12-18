@@ -5300,7 +5300,22 @@ fn test_abl12_setup_failures_restore_daemon_toml() {
     );
     assert!(daemon_toml_backups(&h).is_empty());
 
+    // The check passes but the daemon does not become ready with the new file: restored too.
     h.set_env("STUB_CHECK_CONFIG_RC", "0");
+    fs::write(&toml, mine).unwrap();
+    h.set_env("STUB_READY_RC", "1");
+    let out = h.run(&["--yes", "--only-phase", "presence", "--absence-lock", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(t.contains("did not become ready"), "{t}");
+    assert_eq!(fs::read_to_string(&toml).unwrap(), mine);
+    assert!(
+        daemon_toml_backups(&h).is_empty(),
+        "{:?}",
+        daemon_toml_backups(&h)
+    );
+    h.set_env("STUB_READY_RC", "0");
+
     h.set_env("STUB_ABSENCE_RC", "1");
     fs::write(&toml, mine).unwrap();
     let out = h.run(&["--yes", "--only-phase", "presence", "--absence-lock", "on"]);

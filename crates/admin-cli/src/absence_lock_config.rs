@@ -8,7 +8,8 @@
 //! `on` without a delay writes only `absence_lock = "on"`, so soos-daemon's default delay
 //! applies; a delay is checked against the range mirrored in [`crate::presence_mode`] (pinned
 //! equal to soos-daemon's by `soos-invariants::absence_lock_contract`). `off` removes the block
-//! (soos-daemon's default is off). Every result must read back as the request with every other
+//! (soos-daemon's default is off), which restores the earlier bytes except for a final newline
+//! that `on` added to a file without one. Every result must read back as the request with every other
 //! key unchanged; otherwise nothing is written. Errors name keys and paths, never a raw value of
 //! the file.
 

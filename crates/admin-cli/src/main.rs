@@ -719,7 +719,6 @@ fn run_lost_mode(
     Ok(())
 }
 
-/// `soos-admin face|presence enable|disable` (GitHub #758): the fixed flag of `/etc/soos`.
 /// `soos-admin absence-lock on|off` (GitHub #811): one line with the mode and the outcome.
 fn run_absence_lock(
     action: soos_admin_cli::args::AbsenceLockAction,
@@ -746,6 +745,7 @@ fn run_absence_lock(
     Ok(())
 }
 
+/// `soos-admin face|presence enable|disable` (GitHub #758): the fixed flag of `/etc/soos`.
 fn run_feature_switch(switch: FeatureSwitch, action: SwitchAction) -> Result<(), AdminCliError> {
     if !nix::unistd::geteuid().is_root() {
         return Err(AdminCliError::FeatureSwitch(format!(

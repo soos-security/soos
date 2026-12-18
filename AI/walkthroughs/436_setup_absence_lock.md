@@ -36,8 +36,9 @@ only calls it.
   `on`), the help text with the costs, the plan line, the internal arguments of the root half, and
   `--only-phase presence` accepting both. The new `phase_absence_lock` runs after the camera view (daemon) of a
   full run and after the presence step of `--only-phase presence`: `soos-admin absence-lock`, then
-  `soos-daemon --check-config`, then a daemon restart and readiness wait. A private backup restores the file on
-  any failure, from the journal on a later failure or a signal (`absence_lock_written`), and the EXIT trap
+  `soos-daemon --check-config`, then a daemon restart and readiness wait. A backup copy with the file's own mode and owner restores the file atomically
+  (a fresh copy renamed over it, never through a link) on any failure, and from the journal entry
+  `absence_lock_written`, recorded before `soos-admin` runs, on a later failure or a signal; the EXIT trap
   removes it. Unchanged files are `already done` with no restart. A non-`/etc` `--sysconfdir` or a symbolic
   link prints the exact command and changes nothing. With `on` setup prints the costs and the
   `soos-enroll presence on --username <user>` command, because the mode watches only accounts that opted in.
@@ -82,6 +83,18 @@ Assertions migrated because the issue adds a question (each old → new):
 - Test harness only (no assertion): the `setup_contract` stub build now installs a fake `soos-daemon` that answers
   `--check-config` instead of a `daemon\n` text file, and the fake `soos-admin` gains an `absence-lock` case.
 
-## 5. Not done
+## 5. Candid review fixes
+
+- `run_absence_lock` has its own doc comment; `run_feature_switch` keeps its #758 doc.
+- The restore is atomic and never follows a link (a copy of the backup in the same directory, mode and owner
+  kept, renamed over the file), instead of `cat` into the file.
+- The journal entry is recorded before `soos-admin` runs, so a signal in that window restores too; it is dropped
+  again when the file turned out unchanged (no restore, no restart on a later rollback).
+- `off` after `on` on a file without a final newline keeps the newline `on` added: documented in the module and
+  the ADR (setup's own failure path restores the backup byte for byte).
+- `test_abl12_setup_failures_restore_daemon_toml` also covers a daemon that does not become ready after a
+  passing `--check-config`.
+
+## 6. Not done
 
 - The false-lock rate and the power cost on a real laptop (ABL9, the issue's hardware check).
