@@ -2962,6 +2962,13 @@ ask_exposure_questions() {
                     FEATURE_VALUE[camera_view_funnel]=false
                     FEATURE_NOTE[camera_view_funnel]="Funnel is off"
                 fi
+                # The plan was made before this answer: a managed file that already matched
+                # (allow_funnel = true from an earlier run) is rewritten now, so the answer is
+                # really saved (review follow-up of #855).
+                if [[ "${CONFIG_ACTION:-}" == "already done" ]]; then
+                    CONFIG_ACTION="rewrite"
+                    UNITS_CURRENT=false
+                fi
                 info "Funnel stays off: the companion is published on the tailnet only (allow_funnel = false is saved; --funnel on turns it on)."
                 return 0
                 ;;

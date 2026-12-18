@@ -3688,6 +3688,29 @@ fn test_stx_b17_first_funnel_exposure_asks_y_n() {
     };
     assert_eq!(features("N\n"), "false|false|true");
     assert_eq!(features("y\n\n"), "true|true|true");
+    // Review follow-up of #855 (MINOR, GitHub #707): an N on a managed remote.toml that already
+    // matched (allow_funnel = true from an earlier --no-tailscale run) must still be saved: the
+    // planned action becomes a rewrite and the units are no longer reported as current.
+    let action = |config_action: &str, answers: &str| {
+        let out = run_functions(
+            &["ask_exposure_questions"],
+            &format!("INTERACTIVE=true; EXPOSE=funnel; TSD_HANDLER=none; TSD_FUNNEL=off; TS_RECOVER=no; TS_RECOVER_NOTE=''; COMPANION_RP_ID={RP_ID}; \
+                      CONFIG_ACTION='{config_action}'; UNITS_CURRENT=true; \
+                      declare -A FEATURE_VALUE=([allow_funnel]=true); declare -A FEATURE_NOTE=()"),
+            "ask_exposure_questions >/dev/null; printf '%s|%s' \"$CONFIG_ACTION\" \"$UNITS_CURRENT\"",
+            answers,
+        );
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert_eq!(action("already done", "N\n"), "rewrite|false");
+    assert_eq!(action("already done", "y\n"), "already done|true");
+    for kept in ["create", "replace", "backup", "rewrite"] {
+        assert_eq!(
+            action(kept, "N\n"),
+            format!("{kept}|true"),
+            "a write already planned stays as it is"
+        );
+    }
 }
 
 /// STX23 (spec 7.6, 7.7, 4.1, STX-B10): the outcome after the companion phase comes from the
