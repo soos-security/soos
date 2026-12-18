@@ -45,3 +45,11 @@ Exit code 8 (6 is the PAM phase), no `tailscale` package group, apt keyring unde
 sign-in link printed by Tailscale and never captured, a missing identity skips the companion for this run (re-run
 after sign-in), migration M18 (approved by the owner on 2026-12-18), spike items 6.c, 6.d, 6.e and the second 6.f source
 pending with fallbacks.
+
+## 5. Candid review fixes
+
+- Fedora: dnf is pointed at the verified key copy (`--setopt=tailscale-stable.gpgkey=file://…`), so it never
+  imports what the repository's `gpgkey` URL serves; the root half refuses a key file over 64 KiB.
+- Probe windows and waits are bounded by elapsed monotonic time; the sign-in stops polling when `up` fails.
+- An N to the Funnel question is saved as `allow_funnel = false`; an empty login skips every Tailscale step.
+- `soos-setup` maps exit 8 to `FunnelUnverified` (STX26); key fingerprint confirmed by three sources (6.f DONE).

@@ -309,7 +309,7 @@ From KB 1223 and code:
 ## 6. Spike B0: facts for the one-command setup exposure (GitHub #362, updated 2026-12-18)
 
 - **Spec**: `AI/architect_spec_one_command_setup.md` §7, R1-10 and R2-7 (spike B0, before PR B).
-- **Status**: 6.a and 6.b done; 6.f checked against one source; 6.c, 6.d.1, 6.d.2 and 6.e pending
+- **Status**: 6.a, 6.b and 6.f done; 6.c, 6.d.1, 6.d.2 and 6.e pending
   for the owner. PR B (`feat/setup-tailscale-exposure`, ADR 2026-12-18 "Setup Exposes the Phone
   Companion Through Tailscale") keeps the fallbacks below for every pending item; none blocks it.
 - **Authority** (ADR 2026-10-06, R2-7): agents never run a Tailscale command that changes the node
@@ -372,11 +372,16 @@ Section 0 shows the `https` and `funnel` capabilities. The helper reads exactly 
 proceeds, letting Tailscale refuse. Pending: a redacted `status --json` fixture of a recent
 Tailscale under `tests/fixtures/setup/`.
 
-### 6.f Fingerprint of Tailscale's package repository key: ONE SOURCE CHECKED (2026-12-18)
+### 6.f Fingerprint of Tailscale's package repository key: DONE (2026-12-18)
 
-`https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg` shows the primary key
-`2596A99EAAB33821893C0A79458CA832957F5868` and the subkey
-`2F625B3A774B946822EDDBEEB1547A3DDAAF03C6`. `TAILSCALE_REPO_KEY_FPR` in
-`scripts/setup_exposure.sh` holds the primary fingerprint. Pending: a second, independent check
-by the owner (another network or Tailscale's documentation), recorded here. A mismatch at run
-time writes nothing and keeps the Tailscale steps printed with the official link.
+Three sources show the same primary key `2596A99EAAB33821893C0A79458CA832957F5868` and subkey
+`2F625B3A774B946822EDDBEEB1547A3DDAAF03C6`:
+
+1. `https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg`;
+2. `https://pkgs.tailscale.com/stable/fedora/repo.gpg` (checked by the lead);
+3. `keyserver.ubuntu.com`, an independent host, uid "Tailscale Inc. (Package repository signing
+   key)" (checked by the lead).
+
+`TAILSCALE_REPO_KEY_FPR` in `scripts/setup_exposure.sh` holds the primary fingerprint. A mismatch
+at run time writes nothing and keeps the Tailscale steps printed with the official link. On
+Fedora the verified copy, not the repository's `gpgkey` URL, is what dnf trusts.

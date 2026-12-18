@@ -280,6 +280,9 @@ pub enum SetupOutcome {
     BuildFailed,
     /// 70: installed, daemon not ready.
     DaemonNotReady,
+    /// 8: installed, but the Funnel exposure of the phone companion did not answer from the
+    /// Internet (ADR 2026-12-18 "Setup Exposes the Phone Companion Through Tailscale").
+    FunnelUnverified,
     /// 129, 130, 131, 143 or a signal: interrupted, changes of this run rolled back.
     Interrupted,
     /// Any other code.
@@ -296,6 +299,7 @@ impl SetupOutcome {
             Some(3) => SetupOutcome::EnrollmentFailed,
             Some(4) => SetupOutcome::SystemPhaseRefused,
             Some(5) => SetupOutcome::CompanionFailed,
+            Some(8) => SetupOutcome::FunnelUnverified,
             Some(40) => SetupOutcome::BuildFailed,
             Some(70) => SetupOutcome::DaemonNotReady,
             Some(129 | 130 | 131 | 143) | None => SetupOutcome::Interrupted,
@@ -312,6 +316,7 @@ impl SetupOutcome {
                 | SetupOutcome::CompanionFailed
                 | SetupOutcome::BuildFailed
                 | SetupOutcome::DaemonNotReady
+                | SetupOutcome::FunnelUnverified
                 | SetupOutcome::Interrupted
         )
     }
@@ -335,6 +340,9 @@ impl SetupOutcome {
             }
             SetupOutcome::BuildFailed => "The build failed; nothing was installed.",
             SetupOutcome::DaemonNotReady => "soos is installed, but the daemon is not ready yet.",
+            SetupOutcome::FunnelUnverified => {
+                "soos is installed, but the phone companion does not answer through Funnel; see Docs/REMOTE_COMPANION.md section 2q."
+            }
             SetupOutcome::Interrupted => {
                 "Setup was interrupted: its changes of this run were rolled back."
             }

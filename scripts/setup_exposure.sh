@@ -66,8 +66,8 @@ readonly KEY_CONNECT_TIMEOUT_S=10
 readonly MAX_HINT_STDERR_BYTES=2048
 
 # Tailscale's package repository signing key (primary key; spike 6.f of
-# AI/research_funnel.md: one source checked on 2026-12-18, the second check by the owner is
-# pending). A key with any other primary fingerprint is never installed.
+# AI/research_funnel.md: checked on 2026-12-18 against three sources). A key with any other
+# primary fingerprint is never installed.
 readonly TAILSCALE_REPO_KEY_FPR="2596A99EAAB33821893C0A79458CA832957F5868"
 readonly TAILSCALE_PACKAGE="tailscale"
 readonly TAILSCALE_UNIT="tailscaled.service"
@@ -75,6 +75,8 @@ readonly KEY_BASE_URL="https://pkgs.tailscale.com/stable"
 readonly APT_KEYRING_NAME="tailscale-archive-keyring.gpg"
 readonly APT_LIST_NAME="tailscale.list"
 readonly FEDORA_REPO_NAME="tailscale.repo"
+readonly FEDORA_REPO_ID="tailscale-stable"
+readonly RPM_KEY_NAME="RPM-GPG-KEY-tailscale"
 # The Fedora repository file, written verbatim (owner decision OD-Q1 of 2026-10-23).
 readonly FEDORA_REPO_LINES=(
     '[tailscale-stable]'
@@ -314,9 +316,12 @@ resolve_ingress() {
 run_probe() {
     local host="$1" expect="$2" window="$3"
     local rounds=$((window / FUNNEL_PROBE_INTERVAL_S)) span=$((STUCK_SPAN_S / FUNNEL_PROBE_INTERVAL_S))
-    local i=0 code="" rc=0 cls="" last="pending" answered="" eof_run=0 ip=""
+    local i=0 code="" rc=0 cls="" last="pending" answered="" eof_run=0 eof_since=0 ip="" start
     [[ ${rounds} -ge 1 ]] || rounds=1
+    # Bounded by elapsed time (the window), with the round count as a backstop.
+    start="$(now_s)"
     while [[ ${i} -lt ${rounds} ]]; do
+        [[ ${i} -gt 0 && $(( $(now_s) - start )) -ge "${window}" ]] && break
         [[ ${i} -gt 0 ]] && sleep "${FUNNEL_PROBE_INTERVAL_S}"
         i=$((i + 1))
         [[ ${#INGRESS[@]} -gt 0 ]] || resolve_ingress "${host}"
@@ -353,6 +358,7 @@ run_probe() {
                 break
             fi
         elif [[ "${cls}" == tls_eof ]]; then
+            [[ ${eof_run} -eq 0 ]] && eof_since="$(now_s)"
             eof_run=$((eof_run + 1))
         else
             eof_run=0
@@ -360,7 +366,7 @@ run_probe() {
     done
     if [[ -n "${answered}" ]]; then
         printf 'result=%s\n' "${answered}"
-    elif [[ ${eof_run} -ge ${span} ]]; then
+    elif [[ ${eof_run} -ge ${span} || ( ${eof_run} -ge 2 && $(( $(now_s) - eof_since )) -ge ${STUCK_SPAN_S} ) ]]; then
         printf 'result=stuck\n'
     else
         printf 'result=unverified:%s\n' "${last}"
@@ -501,10 +507,15 @@ install_package() {
     fi
     [[ "${family}" == debian || "${family}" == fedora ]] || return 1
     [[ "${key}" == /* && -f "${key}" && ! -L "${key}" ]] || return 1
-    local work
+    local work size=""
     work="$(mktemp -d)" || return 1
-    # The key is copied first and the copy is checked: what is verified is what is installed.
-    if ! install -m 0600 -- "${key}" "${work}/key.gpg" || ! key_fingerprint_ok "${work}/key.gpg" "${work}"; then
+    # The key is copied first, at most KEY_MAX_BYTES + 1 bytes, and the copy is checked: what is
+    # verified is what is installed; a larger file is refused before gpg reads it.
+    if head -c "$((KEY_MAX_BYTES + 1))" -- "${key}" > "${work}/key.gpg" 2>/dev/null; then
+        size="$(wc -c < "${work}/key.gpg")"
+    fi
+    if [[ ! "${size}" =~ ^[0-9]+$ || "${size}" -gt "${KEY_MAX_BYTES}" ]] \
+            || ! key_fingerprint_ok "${work}/key.gpg" "${work}"; then
         rm -rf -- "${work}"
         printf '[FAIL] tailscale: the repository key does not match the pinned fingerprint %s; nothing was written\n' "${TAILSCALE_REPO_KEY_FPR}"
         return 1
@@ -527,23 +538,47 @@ install_package() {
         DEBIAN_FRONTEND=noninteractive run_bounded "${PKG_TIMEOUT_S}" apt-get install -y "${TAILSCALE_PACKAGE}" </dev/null || return 1
         return 0
     fi
+    # dnf imports whatever key the repository's gpgkey URL serves; it is pointed at the
+    # verified copy instead (the repository file stays verbatim).
+    local rpm_key="${sysconfdir}/pki/rpm-gpg/${RPM_KEY_NAME}"
     printf '%s\n' "${FEDORA_REPO_LINES[@]}" > "${work}/repo"
-    if ! run_bounded "${PKG_TIMEOUT_S}" rpm --import "${work}/key.gpg" </dev/null \
-            || ! install -d -m 0755 -- "${sysconfdir}/yum.repos.d" \
+    if ! install -d -m 0755 -- "${sysconfdir}/pki/rpm-gpg" "${sysconfdir}/yum.repos.d" \
+            || ! write_file "${work}/key.gpg" "${rpm_key}" \
+            || ! run_bounded "${PKG_TIMEOUT_S}" rpm --import "${rpm_key}" </dev/null \
             || ! write_file "${work}/repo" "${sysconfdir}/yum.repos.d/${FEDORA_REPO_NAME}"; then
         rm -rf -- "${work}"
         return 1
     fi
     rm -rf -- "${work}"
-    run_bounded "${PKG_TIMEOUT_S}" dnf install -y "${TAILSCALE_PACKAGE}" </dev/null || return 1
+    run_bounded "${PKG_TIMEOUT_S}" dnf install -y "--setopt=${FEDORA_REPO_ID}.gpgkey=file://${rpm_key}" "${TAILSCALE_PACKAGE}" </dev/null || return 1
 }
 
-# Polls the backend state every TS_POLL_INTERVAL_S seconds until Running or the bound.
+# Monotonic whole seconds since boot (/proc/uptime), for the elapsed-time bounds.
+now_s() {
+    local up="" rest=""
+    read -r up rest < /proc/uptime || up=0
+    printf '%s' "${up%%.*}"
+}
+
+# Polls the backend state every TS_POLL_INTERVAL_S seconds until Running or until $1 seconds
+# have elapsed (a round count is a backstop); with an exit-code file, stops as soon as that
+# `tailscale up` has exited with an error (WAIT_UP_RC holds its code).
 wait_running() {
-    local rounds=$(($1 / TS_POLL_INTERVAL_S)) i=0
-    while [[ ${i} -lt ${rounds} ]]; do
+    local limit="$1" rc_file="${2:-}" rounds=$(($1 / TS_POLL_INTERVAL_S)) i=0 start rc=""
+    start="$(now_s)"
+    WAIT_UP_RC=0
+    while [[ ${i} -lt ${rounds} && $(( $(now_s) - start )) -lt ${limit} ]]; do
         read_status
         [[ "${TS_STATE}" == Running ]] && return 0
+        if [[ -n "${rc_file}" && -s "${rc_file}" ]]; then
+            rc=""
+            read -r rc < "${rc_file}" || rc=""
+            rc_file=""
+            if [[ "${rc}" =~ ^[0-9]{1,3}$ && "${rc}" -ne 0 ]]; then
+                WAIT_UP_RC="${rc}"
+                return 1
+            fi
+        fi
         sleep "${TS_POLL_INTERVAL_S}"
         i=$((i + 1))
     done
@@ -572,15 +607,28 @@ sign_in() {
     printf '[INFO]  Sign in to Tailscale: open the link Tailscale prints below in a browser (setup waits up to %s minutes).\n' "$((TS_LOGIN_WAIT_S / 60))"
     # Plain `up` (no argument) keeps the stored preferences; its output (the one-time sign-in
     # link) goes to the terminal only, never to a file, a variable or a log.
-    run_bounded "${TS_LOGIN_WAIT_S}" tailscale up </dev/null &
+    # Only its exit code goes to a private file, so the polling stops when it fails.
+    local rc_dir=""
+    rc_dir="$(mktemp -d)" || rc_dir=""
+    (
+        up_rc=0
+        run_bounded "${TS_LOGIN_WAIT_S}" tailscale up </dev/null || up_rc=$?
+        [[ -n "${rc_dir}" ]] && printf '%s\n' "${up_rc}" > "${rc_dir}/rc"
+    ) &
     pid=$!
-    if wait_running "${TS_LOGIN_WAIT_S}"; then
+    if wait_running "${TS_LOGIN_WAIT_S}" "${rc_dir:+${rc_dir}/rc}"; then
         printf '[OK] tailscale: connected\n'
+    elif [[ "${WAIT_UP_RC}" -ne 0 ]]; then
+        printf '[FAIL] tailscale: sign-in failed (tailscale up exit %s); the steps stay printed\n' "${WAIT_UP_RC}"
+        mode_hint logged_out
     else
         printf '[SKIP] tailscale: not signed in within %s minutes; the steps stay printed\n' "$((TS_LOGIN_WAIT_S / 60))"
         mode_hint logged_out
     fi
     wait "${pid}" 2>/dev/null || true
+    if [[ -n "${rc_dir}" ]]; then
+        rm -rf -- "${rc_dir}"
+    fi
 }
 
 mode_prepare() {

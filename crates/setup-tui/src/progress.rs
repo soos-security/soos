@@ -230,7 +230,7 @@ pub fn failure_step(outcome: SetupOutcome, report: &RunReport) -> Option<Step> {
     match outcome {
         SetupOutcome::Done => None,
         SetupOutcome::EnrollmentFailed => Some(Step::Enrollment),
-        SetupOutcome::CompanionFailed => Some(Step::Companion),
+        SetupOutcome::CompanionFailed | SetupOutcome::FunnelUnverified => Some(Step::Companion),
         SetupOutcome::BuildFailed => Some(Step::Build),
         SetupOutcome::SystemPhaseRefused => Some(Step::System),
         SetupOutcome::DaemonNotReady => report.first_failed().or(Some(Step::DaemonCheck)),

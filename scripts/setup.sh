@@ -1955,6 +1955,7 @@ TSD_FUNNEL_CAP=unknown
 TSD_HANDLER=unknown
 TSD_FUNNEL=off
 IDENTITY_DETECTED=false
+COMPANION_DECLINED=false
 INTERACTIVE=false
 EXPOSE=""
 EXPOSE_REASON=""
@@ -2805,6 +2806,11 @@ decide_exposure() {
         EXPOSE_REASON="scripts/setup_exposure.sh is missing"
         return 0
     fi
+    # An empty answer to the identity prompts skips the companion and every Tailscale step.
+    if [[ "${COMPANION_RUN}" != true && "${COMPANION_DECLINED}" == true ]]; then
+        EXPOSE_REASON="the phone companion was skipped"
+        return 0
+    fi
     local root_half=true
     [[ -n "${ONLY_PHASE}" ]] && root_half=false
     case "${TSD_STATE}" in
@@ -2948,7 +2954,15 @@ ask_exposure_questions() {
             y|Y|yes|YES) ;;
             *)
                 EXPOSE="serve"
-                info "Funnel stays off for this run: the companion is published on the tailnet only."
+                # Remembered in remote.toml (an explicit false is kept unless --funnel on), so
+                # a later --yes or wizard run never turns Funnel on without asking.
+                FEATURE_VALUE[allow_funnel]=false
+                FEATURE_NOTE[allow_funnel]="you answered no"
+                if [[ "${FEATURE_VALUE[camera_view_funnel]:-false}" == true ]]; then
+                    FEATURE_VALUE[camera_view_funnel]=false
+                    FEATURE_NOTE[camera_view_funnel]="Funnel is off"
+                fi
+                info "Funnel stays off: the companion is published on the tailnet only (allow_funnel = false is saved; --funnel on turns it on)."
                 return 0
                 ;;
         esac
@@ -3198,6 +3212,8 @@ resolve_companion() {
         if [[ -n "${answer}" ]]; then
             valid_login "${answer}" || usage_error "Invalid Tailscale login"
             COMPANION_LOGIN="${answer}"
+        else
+            COMPANION_DECLINED=true
         fi
     fi
     if [[ "${INTERACTIVE}" == true && -n "${COMPANION_LOGIN}" && -z "${COMPANION_RP_ID}" ]]; then
@@ -3207,6 +3223,8 @@ resolve_companion() {
         if [[ -n "${answer}" ]]; then
             valid_rp_id "${answer}" || usage_error "Invalid node name: <pc>.<tailnet>.ts.net"
             COMPANION_RP_ID="${answer}"
+        else
+            COMPANION_DECLINED=true
         fi
     fi
     if [[ -z "${COMPANION_LOGIN}" || -z "${COMPANION_RP_ID}" ]]; then
