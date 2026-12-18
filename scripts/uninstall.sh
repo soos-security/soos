@@ -844,6 +844,27 @@ elif [[ -d "${GNOME_EXT_DIR}" ]]; then
         warn "Kept ${GNOME_EXT_DIR}: it holds files soos did not install."
     fi
 fi
+# KDE Plasma lock screen wallpaper (GitHub #352 item 5): exactly its five files, then the
+# emptied package directories; never through a symbolic link, never a recursive removal. A user
+# who picked it as the lock screen wallpaper gets a plain black background behind the stock lock
+# screen until they pick another wallpaper (kscreenlocker skips a missing wallpaper package; the
+# lock screen and password unlock are unaffected); share/plasma/wallpapers stays.
+KDE_WALLPAPER_DIR="${DESTDIR}${PREFIX}/share/plasma/wallpapers/org.soos.lockscreen"
+if [[ -L "${DESTDIR}${PREFIX}/share/plasma" || -L "${DESTDIR}${PREFIX}/share/plasma/wallpapers" \
+        || -L "${KDE_WALLPAPER_DIR}" || -L "${KDE_WALLPAPER_DIR}/contents" || -L "${KDE_WALLPAPER_DIR}/contents/ui" ]]; then
+    warn "${KDE_WALLPAPER_DIR} goes through a symbolic link: not followed, left in place."
+elif [[ -d "${KDE_WALLPAPER_DIR}" ]]; then
+    for kde_file in metadata.json contents/ui/main.qml contents/ui/SoosCard.qml contents/ui/SoosFeed.qml contents/ui/once.js; do
+        rm -f "${KDE_WALLPAPER_DIR}/${kde_file}"
+    done
+    rmdir "${KDE_WALLPAPER_DIR}/contents/ui" 2>/dev/null || true
+    rmdir "${KDE_WALLPAPER_DIR}/contents" 2>/dev/null || true
+    if rmdir "${KDE_WALLPAPER_DIR}" 2>/dev/null; then
+        success "Removed the KDE Plasma lock screen wallpaper ${KDE_WALLPAPER_DIR}"
+    else
+        warn "Kept ${KDE_WALLPAPER_DIR}: it holds files soos did not install."
+    fi
+fi
 LOCKSCREEN_SHARE_DIR="${SOOS_SHARE_DIR}/lockscreen"
 # The quickshell lock-screen eyes module (GitHub #840): the installed files one by one, then
 # the emptied directories; never through a symbolic link, never a recursive removal. The

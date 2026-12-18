@@ -66,6 +66,12 @@ for f in metadata.json extension.js stylesheet.css; do
 done
 install -d -m 0755 %{buildroot}%{_datadir}/soos/lockscreen
 install -m 0644 packaging/lockscreen/hyprlock-soos.conf %{buildroot}%{_datadir}/soos/lockscreen/hyprlock-soos.conf
+# KDE Plasma 6 lock screen wallpaper (GitHub #352 item 5, Docs/LOCKSCREEN_WIDGET.md section 15).
+install -d -m 0755 %{buildroot}%{_datadir}/plasma/wallpapers/org.soos.lockscreen/contents/ui
+for f in metadata.json contents/ui/main.qml contents/ui/SoosCard.qml contents/ui/SoosFeed.qml contents/ui/once.js; do
+    install -m 0644 packaging/kde/org.soos.lockscreen/${f} \
+        %{buildroot}%{_datadir}/plasma/wallpapers/org.soos.lockscreen/${f}
+done
 # The opt-in quickshell lock-screen eyes (GitHub #840, Docs/LOCKSCREEN_WIDGET.md section 14).
 install -d -m 0755 %{buildroot}%{_datadir}/soos/quickshell/SoosLockEyes/core
 for f in LockEyesFeed.qml LockEyesEyes.qml; do
@@ -341,6 +347,7 @@ fi
 %dir %{_datadir}/soos
 %dir %{_datadir}/soos/lockscreen
 %{_datadir}/soos/lockscreen/hyprlock-soos.conf
+%{_datadir}/plasma/wallpapers/org.soos.lockscreen
 %dir %{_datadir}/soos/quickshell
 %{_datadir}/soos/quickshell/SoosLockEyes
 %{_datadir}/polkit-1/actions/org.soos.policy

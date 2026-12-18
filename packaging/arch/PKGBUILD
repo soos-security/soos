@@ -56,6 +56,11 @@ package() {
             "${pkgdir}/usr/share/gnome-shell/extensions/soos-lockscreen@soos/${_f}"
     done
     install -Dm644 "packaging/lockscreen/hyprlock-soos.conf" "${pkgdir}/usr/share/soos/lockscreen/hyprlock-soos.conf"
+    # KDE Plasma 6 lock screen wallpaper (GitHub #352 item 5, Docs/LOCKSCREEN_WIDGET.md section 15).
+    for _f in metadata.json contents/ui/main.qml contents/ui/SoosCard.qml contents/ui/SoosFeed.qml contents/ui/once.js; do
+        install -Dm644 "packaging/kde/org.soos.lockscreen/${_f}" \
+            "${pkgdir}/usr/share/plasma/wallpapers/org.soos.lockscreen/${_f}"
+    done
     # The opt-in quickshell lock-screen eyes (GitHub #840, Docs/LOCKSCREEN_WIDGET.md section 14).
     for _f in LockEyesFeed.qml LockEyesEyes.qml; do
         install -Dm644 "packaging/quickshell/SoosLockEyes/${_f}" \

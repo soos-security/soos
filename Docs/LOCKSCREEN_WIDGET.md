@@ -4,14 +4,15 @@ Shows whether soos is scanning your face while the screen is locked, in the soos
 lock screens that allow it. Epic GitHub #352; this page covers PR 2 (GitHub #401): the
 `soos-lockstatus` bridge, the **hyprlock** label and the **swaylock-plugin** background widget,
 PR 4 (GitHub #405): the **GNOME Shell** system extension `soos-lockscreen@soos` (§11), and PR 6
-(GitHub #432): the installer opt-in through `scripts/install.sh` and `scripts/setup.sh` (§3). The
-KDE Plasma adapter follows in a later pull request (owner decision of 2026-10-13: swaylock-plugin
-and hyprlock first, then GNOME, then KDE).
+(GitHub #432): the installer opt-in through `scripts/install.sh` and `scripts/setup.sh` (§3), and
+item 5 of the epic: the **KDE Plasma 6** lock screen wallpaper `org.soos.lockscreen` (§15; owner
+decision of 2026-10-13: swaylock-plugin and hyprlock first, then GNOME, then KDE).
 
 Decisions: ADR 2026-10-13 "Read-Only Lock-Screen State Channel" (the daemon side, PR 1, GitHub
 #380) and ADR 2026-10-15 "Lock-Screen Adapters for swaylock-plugin and hyprlock" in
 `AI/DECISIONS.md`, ADR 2026-10-17 "GNOME Shell Lock-Screen Extension" for §11, and ADR
-2026-10-18 "Installer Opt-In of the Lock-Screen Adapters and the Shipped Widget Build" for §3. Wire contract: `Docs/IPC_PROTOCOL.md` §14. Motion: `Docs/UI_MOTION.md`.
+2026-10-18 "Installer Opt-In of the Lock-Screen Adapters and the Shipped Widget Build" for §3, and
+ADR 2026-12-18 "KDE Plasma 6 Lock-Screen Adapter as a Wallpaper Plugin" for §15. Wire contract: `Docs/IPC_PROTOCOL.md` §14. Motion: `Docs/UI_MOTION.md`.
 
 ## 1. Why adapters
 
@@ -26,7 +27,7 @@ adapter that reads it:
 | hyprlock (`label` with `cmd[update:N]`) | `soos-lockstatus --once` and `packaging/lockscreen/hyprlock-soos.conf` | coarse: a glyph and words per poll |
 | GNOME Shell 45 or later (lock screen and unlock dialog) | system extension `soos-lockscreen@soos` (`packaging/gnome-shell/`), through `soos-lockstatus --watch --remote-view` (§11) | full: star, ring, words |
 | quickshell (a QML locker, opt-in companion) | the lock-screen eyes `packaging/quickshell/SoosLockEyes/`, through `soos-lockstatus --watch --remote-view --alarm --eyes` (§14) | full: LED-dot eyes reacting to the soos states |
-| KDE Plasma | later PR, through `soos-lockstatus --watch` | — |
+| KDE Plasma 6 | lock screen wallpaper `org.soos.lockscreen` (`packaging/kde/`), picked in System Settings, through `soos-lockstatus --once --format text` (§15) | full: star, ring, words (blurred while the password prompt is shown) |
 | plain swaylock, i3lock, xscreensaver | none (no extension point); use swaylock-plugin | — |
 
 No adapter can unlock, start a scan, wake the camera or send input to the locker. Removing or
@@ -73,6 +74,7 @@ default), and the adapters drop it within one more poll interval. There is no op
 | hyprlock `--once --format glyph` / `text` | the scan glyph or words, two spaces, `◉` or "Remote camera view" (alone while idle in `text`) |
 | `soos-lockstatus --watch --remote-view` | every JSON line gains `"remote_view":true` (or `false`); a change of the flag alone writes a line (§6) |
 | GNOME Shell extension | a second, motionless line "Remote camera view" in amber below the card (it runs `--watch --remote-view` and requires the fourth key, §11) |
+| KDE Plasma lock screen wallpaper | a motionless amber line "Remote camera view" below the words (it reads the `--once --format text` suffix, §15) |
 | `soos-gui`, session unlocked | an amber notice "Remote camera view: soos-remote is showing this PC's camera on another device right now." at the top of the window, within about 1 s |
 | any status bar, session unlocked | `soos-lockstatus --once --format text` polled every second or slower (the daemon answers the flag to any UID with a local seat session, locked or not), for example a waybar `custom` module with `"exec": "soos-lockstatus --once --format text"` and `"interval": 1`: it prints "Remote camera view" while a view runs and nothing while idle |
 
@@ -92,6 +94,7 @@ or list the same files) installs, root-owned:
 | `/usr/bin/soos-lockstatus`, `/usr/bin/soos-lock-widget` (when built; a build without them installs and says so) | 0755 |
 | `/usr/share/gnome-shell/extensions/soos-lockscreen@soos/` (`metadata.json`, `extension.js`, `stylesheet.css`) | 0755 / 0644 |
 | `/usr/share/soos/lockscreen/hyprlock-soos.conf` (the snippet of §5) | 0644 |
+| `/usr/share/plasma/wallpapers/org.soos.lockscreen/` (`metadata.json`, `contents/ui/main.qml`, `SoosCard.qml`, `SoosFeed.qml`, `once.js`; §15) | 0755 / 0644 |
 
 Every file is journaled: a failed install removes them again, and `scripts/uninstall.sh` removes
 exactly these files (never through a symbolic link; a file you added to the extension directory
@@ -107,6 +110,10 @@ keeps it). The installer enables nothing. `scripts/setup.sh` then opts you in, o
   desktop the command is printed instead;
 - **swaylock-plugin** and **hyprlock**: setup prints the exact line (§4, §5) and never edits a
   locker configuration;
+- **KDE Plasma** (detected through `plasmashell`): setup prints the choice to make in System
+  Settings and the equivalent
+  `kwriteconfig6 --file kscreenlockerrc --group Greeter --key WallpaperPlugin org.soos.lockscreen`
+  (§15); it never runs it and never edits `kscreenlockerrc`;
 - `--lock-widget off` creates `/etc/soos/lockwidget.disable` (no GNOME card for any user; setup
   enables no adapter and prints no locker line, only an off notice saying that the swaylock-plugin
   widget and the hyprlock label do not read the file), `--lock-widget on` removes it, and without
@@ -341,6 +348,7 @@ scan about every 4.24 s), the turn continues from scan to scan.
 | Widget missing, swaylock-plugin colour shown | no wlr-layer-shell in swaylock-plugin's nested server, `libwayland-client.so` missing (workspace build only), or an output over the pixel budget or out of shared memory | read the widget's stderr (swaylock-plugin forwards it): one line names the setup error or the skipped output, never the state |
 | Always idle although the daemon runs and scans | the daemon's logind session check (at most 250 ms, `LOCK_STATE_SESSION_CHECK_TIMEOUT_MS`) answers after the client's 250 ms budget: every poll times out and backs off (the daemon would answer Idle on such a timeout anyway) | check `systemd-logind` health; `soos-lockstatus --watch` shows `"available":false` |
 | GNOME: no card on the lock screen | extension not enabled for this user, shell version not in `metadata.json`, kill switch present, or no root-owned `soos-lockstatus` in `/usr/bin` or `/usr/local/bin` (the card then stays Idle) | §11: `gnome-extensions info soos-lockscreen@soos`; `journalctl --user -b \| grep soos-lockscreen` |
+| KDE: the lock screen shows only the blue background | `soos-lockstatus` not in `/usr/bin` (or `/usr/local/bin` for a package under `/usr/local/share`), `plasma5support` missing, `/etc/soos` missing, kill switch present | §15: `soos-lockstatus --once --format text`; `journalctl --user -b \| grep -i kscreenlocker_greet` (QML load errors, never a state) |
 | hyprlock label empty | `soos-lockstatus` not on hyprlock's `PATH`; idle with `--format text`; a flag of another mode next to `--once` (for example `--interval-ms` or `--remote-view`): a usage error with `--once` prints nothing | use an absolute path; use `--format label`; compare the command with the Options by mode table (§6): with `--once` only `--format`, `--reduce-motion` and `--socket` (running the command without `--once` cannot show the error: the missing mode is reported first) |
 
 ## 10. Security notes
@@ -351,7 +359,8 @@ scan about every 4.24 s), the turn continues from scan to scan.
 - `pam_soos.so`, the daemon and the protocol are unchanged by these PRs.
 - Kill switch: remove the `--command` argument or the hyprlock label. The `/etc/soos/lockwidget.disable`
   file (`scripts/setup.sh --lock-widget off`) applies to the GNOME adapter, where an extension
-  runs inside the shell (§11); the swaylock-plugin widget and the hyprlock label do not read it.
+  runs inside the shell (§11), and to the KDE Plasma wallpaper, which runs inside the greeter
+  (§15); the swaylock-plugin widget and the hyprlock label do not read it.
 - The lock-screen eyes (§14) are cosmetic and off by default; `soos-lockstatus` reads one more
   user file (bounded, owner-checked, never written by it) and only `soos-gui`, as the user, writes
   it. The eyes never take the keyboard focus, never see a key value or the password length, and
@@ -1272,3 +1281,88 @@ module for the pointer games, and goes back under the module when the module is 
 `scripts/lock_eyes_hover_check.sh` reproduces it offscreen with `qmltestrunner` (set
 `QMLTESTRUNNER`, and on NixOS a `QT_PLUGIN_PATH` holding the qtbase plugins); without
 `qmltestrunner` it warns and exits 0.
+
+## 15. KDE Plasma 6 (lock screen wallpaper `org.soos.lockscreen`)
+
+Plasma's locker, `kscreenlocker_greet`, has no plugin API: its lock screen is QML from the Plasma
+shell package (Plasma 6.1 and later; the Look-and-Feel package in 6.0), and replacing that file
+means shadowing the whole shell package. What it does offer, from 6.0 to today, is the **lock
+screen wallpaper**: a `Plasma/Wallpaper` package the user picks in System Settings, loaded by the
+greeter behind its own lock screen UI. soos ships one, `org.soos.lockscreen`
+(`packaging/kde/org.soos.lockscreen/`), that draws the brand background and the same scene as
+the swaylock-plugin widget (§4): a ring at 78 % of the screen height, the pink star, the words
+"Scanning" or "Not recognized", and the amber "Remote camera view" line (§2.1). The stock lock
+screen, its password field and its clock are unchanged and drawn above it. Decision: ADR
+2026-12-18 "KDE Plasma 6 Lock-Screen Adapter as a Wallpaper Plugin".
+
+### 15.1 Turning it on and off
+
+`scripts/install.sh` installs the package under `<prefix>/share/plasma/wallpapers/` (§3) on every
+host; it does nothing until a user picks it. As the user:
+
+- System Settings, Screen Locking, Appearance: Configure..., wallpaper type **soos lock screen**;
+- or `kwriteconfig6 --file kscreenlockerrc --group Greeter --key WallpaperPlugin org.soos.lockscreen`
+  (the line `scripts/setup.sh` prints when it finds `plasmashell`; it never runs it).
+
+It applies at the next lock. To turn it off pick another wallpaper type, or, for every user at
+once, create `/etc/soos/lockwidget.disable` (`scripts/setup.sh --lock-widget off`): the wallpaper
+then shows only its blue background and runs nothing. The package has no settings page.
+
+### 15.2 How it reads the state
+
+The greeter's QML cannot open a socket or read a file through `XMLHttpRequest` (Qt 6 refuses
+local files without `QML_XHR_ALLOW_FILE_READ`, and kscreenlocker installs a network access manager
+that blocks every non-local URL). The wallpaper therefore runs
+`/usr/bin/soos-lockstatus --once --format text` (the hyprlock path of §5) every 500 ms through
+the Plasma5Support `executable` engine:
+
+- the command is a fixed absolute path without shell metacharacters, so KProcess runs it
+  directly, without a shell; a package installed under `/usr/local/share` runs
+  `/usr/local/bin/soos-lockstatus` instead; nothing is looked up on `PATH`;
+- at most one run at a time; a run that has not answered after 3 s is dropped and the screen
+  shows Idle; a view older than 3 s is cleared;
+- only the exit code, the exit status and stdout are read (stderr never is); the output must be
+  one of the closed set `""`, `Scanning`, `Not recognized`, `Blink twice to unlock`, optionally
+  followed by two spaces and `Remote camera view` (or that line alone), at most 64 characters;
+  anything else, a non-zero exit or a crash reads Idle;
+- only three states are shown. "Blink twice to unlock" (the opt-in intent prompt of §2) is a
+  running scan and is drawn as **Scanning**: the words of the prompt are not shown on KDE.
+
+Every screen of the greeter loads its own wallpaper, so a two-screen lock runs two
+`soos-lockstatus` per poll; they share the per-user cache and lock of §7, so the daemon still
+sees one connection at a time.
+
+### 15.3 Motion
+
+Ring colour cross-fade `T_SHORT` (180 ms), one quarter turn of the star per `T_PENDING` (1200 ms)
+while scanning, for at most four turns after the scan starts, then rest on a half turn, one shake
+of 8 px over `T_MEDIUM` (260 ms) per new Not recognized. Reduced motion follows Plasma's animation
+speed (System Settings, General Behavior, Animation speed at "Instant"): no turn, no shake, no
+cross-fade.
+
+### 15.4 Fail-safe and limits
+
+- **Crash guard.** `kscreenlocker_greet` does not check the wallpaper component before using it,
+  so a wallpaper root file that does not compile would crash the greeter (after four crashes
+  Plasma shows its "screen locker is broken" screen). `main.qml` therefore imports only `QtQuick`
+  and `org.kde.plasma.plasmoid`, the two modules every Plasma wallpaper uses, and loads the card through
+  a `Loader`: a missing `plasma5support`, Kirigami or `QtQuick.Shapes` module, or an error in the
+  card, leaves only the blue background. The QML is checked by
+  `scripts/kde_lockscreen_qml_check.sh` (a Qt 6 `qmllint` syntax pass and an offscreen probe with
+  stub Plasma modules; it warns and skips without Qt 6 tools).
+- **Read-only.** The card subtree is disabled and holds no pointer, key or touch handler; the
+  wallpaper is drawn below the lock screen UI. It cannot unlock, start a scan, wake the camera or
+  send input. Removing the package or picking another wallpaper leaves password and presence
+  unlock exactly as they were (the greeter then draws a black background until another
+  wallpaper is picked).
+- **Blur while the password prompt shows.** When the lock screen UI is shown (a key press or a
+  mouse move, so also during a PAM face attempt after Enter), the stock Breeze lock screen blurs
+  and darkens the wallpaper. The ring colour and motion stay visible; the words are not readable
+  until the prompt hides again. Presence scans run while the prompt is hidden and read clearly.
+- **Your lock screen picture.** The wallpaper replaces the lock screen picture with the brand
+  blue background (the desktop wallpaper is unchanged).
+- **Not a desktop wallpaper.** Picked as the desktop wallpaper it shows the same status and polls
+  every 500 ms while visible; it is meant for the lock screen only.
+- **The `/etc/soos` folder must exist** (it does wherever soos is installed): the kill switch is
+  read through a folder listing of `/etc/soos`, and until that listing is ready nothing runs.
+- Owner hardware check on a real Plasma 6 session: matrix LKK13 (pending).

@@ -37,10 +37,10 @@
 #               not write is first saved as remote.toml.bak-<UTC>), scripts/install_remote.sh,
 #               user units, verification; Tailscale steps are printed, never run
 #   lock screen the adapters install.sh installed (GitHub #432, PR 6 of #352):
-#               swaylock-plugin, hyprlock and gnome-shell detected read-only;
-#               gnome-extensions enable soos-lockscreen@soos as the session owner
-#               from a local GNOME seat only; the swaylock-plugin and hyprlock lines
-#               are printed, a user locker configuration is never edited
+#               swaylock-plugin, hyprlock, gnome-shell and plasmashell detected
+#               read-only; gnome-extensions enable soos-lockscreen@soos as the session
+#               owner from a local GNOME seat only; the swaylock-plugin, hyprlock and
+#               KDE Plasma lines are printed, a user locker configuration is never edited
 #
 # Started as a normal user, it escalates with sudo (or doas) twice at most: once for
 # the package manager, once to re-execute itself with --system-phase (sudo resets
@@ -475,11 +475,12 @@ app override included, are not); without them it is left as it is:
 
 Lock screen (Docs/LOCKSCREEN_WIDGET.md): install.sh installs soos-lockstatus,
 soos-lock-widget, the GNOME Shell system extension soos-lockscreen@soos and the
-hyprlock snippet. After the system phase, as the session owner from a local GNOME
-seat, setup runs gnome-extensions enable soos-lockscreen@soos (GNOME Shell reads a
-new system extension at login: log out and back in if it is not loaded yet). For
-swaylock-plugin and hyprlock it prints the exact line to add; it never edits a
-locker configuration.
+hyprlock snippet and the KDE Plasma lock screen wallpaper org.soos.lockscreen.
+After the system phase, as the session owner from a local GNOME seat, setup runs
+gnome-extensions enable soos-lockscreen@soos (GNOME Shell reads a new system
+extension at login: log out and back in if it is not loaded yet). For
+swaylock-plugin, hyprlock and KDE Plasma it prints the exact line to add or the
+setting to pick; it never edits a locker configuration.
 
 The build always runs as a normal user (never root). Enrollment runs only from a
 local seat (loginctl: Remote=no and a seat); from an SSH or remote session it is
@@ -1035,6 +1036,11 @@ GNOME_EXT_SRC="${WORKSPACE_ROOT}/packaging/gnome-shell/${GNOME_EXTENSION_UUID}"
 GNOME_EXT_DIR="${PREFIX}/share/gnome-shell/extensions/${GNOME_EXTENSION_UUID}"
 HYPRLOCK_SNIPPET_SRC="${WORKSPACE_ROOT}/packaging/lockscreen/hyprlock-soos.conf"
 HYPRLOCK_SNIPPET="${PREFIX}/share/soos/lockscreen/hyprlock-soos.conf"
+# KDE Plasma 6 lock screen wallpaper (GitHub #352 item 5; Docs/LOCKSCREEN_WIDGET.md section 15).
+readonly KDE_WALLPAPER_ID="org.soos.lockscreen"
+readonly KDE_WALLPAPER_FILES=(metadata.json contents/ui/main.qml contents/ui/SoosCard.qml contents/ui/SoosFeed.qml contents/ui/once.js)
+KDE_WALLPAPER_SRC="${WORKSPACE_ROOT}/packaging/kde/${KDE_WALLPAPER_ID}"
+KDE_WALLPAPER_DIR="${PREFIX}/share/plasma/wallpapers/${KDE_WALLPAPER_ID}"
 LOCK_EYES_SRC="${WORKSPACE_ROOT}/packaging/quickshell/SoosLockEyes"
 LOCK_EYES_DIR="${PREFIX}/share/soos/quickshell/SoosLockEyes"
 LOCK_WIDGET_BIN="${PREFIX}/bin/soos-lock-widget"
@@ -1672,6 +1678,12 @@ system_up_to_date() {
     if [[ -f "${HYPRLOCK_SNIPPET_SRC}" ]]; then
         cmp -s -- "${HYPRLOCK_SNIPPET_SRC}" "${HYPRLOCK_SNIPPET}" || return 1
     fi
+    # The KDE Plasma lock screen wallpaper: compared when this checkout has it.
+    if kde_wallpaper_in_checkout; then
+        for name in "${KDE_WALLPAPER_FILES[@]}"; do
+            cmp -s -- "${KDE_WALLPAPER_SRC}/${name}" "${KDE_WALLPAPER_DIR}/${name}" || return 1
+        done
+    fi
     # The quickshell lock-screen eyes module (GitHub #840).
     if [[ -d "${LOCK_EYES_SRC}" ]]; then
         for name in LockEyesFeed.qml LockEyesEyes.qml; do
@@ -1836,12 +1848,20 @@ gnome_extension_in_checkout() {
     done
 }
 
-# Supported lockers found on this host (read-only: command -v only, nothing is run).
+kde_wallpaper_in_checkout() {
+    local name
+    for name in "${KDE_WALLPAPER_FILES[@]}"; do
+        [[ -f "${KDE_WALLPAPER_SRC}/${name}" ]] || return 1
+    done
+}
+
+# Supported lockers found on this host (read-only: command -v only, nothing is run). KDE
+# Plasma is found through plasmashell (its locker, kscreenlocker_greet, lives in libexec).
 LOCKERS=()
 detect_lockers() {
     local locker
     LOCKERS=()
-    for locker in swaylock-plugin hyprlock gnome-shell; do
+    for locker in swaylock-plugin hyprlock gnome-shell plasmashell; do
         if command -v "${locker}" >/dev/null 2>&1; then
             LOCKERS+=("${locker}")
         fi
@@ -1883,10 +1903,15 @@ hyprlock_line() {
     printf 'cat %s >> ~/.config/hypr/hyprlock.conf' "${HYPRLOCK_SNIPPET}"
 }
 
+# The KDE Plasma lock screen wallpaper is a per-user choice: setup only prints it.
+kde_line() {
+    printf 'kwriteconfig6 --file kscreenlockerrc --group Greeter --key WallpaperPlugin %s' "${KDE_WALLPAPER_ID}"
+}
+
 print_lockscreen_plan() {
     local locker blocker
     if [[ ${#LOCKERS[@]} -eq 0 ]]; then
-        plan "lock screen" "skipped (no supported locker found)" "swaylock-plugin, hyprlock and gnome-shell were not found; install.sh still installs the adapters (Docs/LOCKSCREEN_WIDGET.md)"
+        plan "lock screen" "skipped (no supported locker found)" "swaylock-plugin, hyprlock, gnome-shell and plasmashell were not found; install.sh still installs the adapters (Docs/LOCKSCREEN_WIDGET.md)"
         return 0
     fi
     if lock_widget_will_be_off; then
@@ -1913,6 +1938,9 @@ print_lockscreen_plan() {
             hyprlock)
                 plan "lock screen (hyprlock)" "printed only" "append the label: $(hyprlock_line); setup never edits hyprlock.conf"
                 ;;
+            plasmashell)
+                plan "lock screen (KDE Plasma)" "printed only" "pick the wallpaper type \"soos lock screen\" in System Settings, Screen Locking, Appearance, or run as the user: $(kde_line); setup never edits kscreenlockerrc"
+                ;;
         esac
     done
 }
@@ -1922,6 +1950,9 @@ print_lockscreen_lines() {
     local locker
     if lock_widget_will_be_off; then
         info "  Lock screen: off (${LOCK_WIDGET_FLAG}); the swaylock-plugin widget and the hyprlock label do not read it: remove the --command argument or the label to turn them off."
+        if [[ " ${LOCKERS[*]} " == *" plasmashell "* ]]; then
+            info "  Lock screen (KDE Plasma): the soos lock screen wallpaper reads it too and shows only its background while it exists."
+        fi
         if lock_widget_flag_elsewhere; then
             warn "  Lock screen (GNOME card): $(lock_widget_not_applied off)"
         fi
@@ -1938,6 +1969,10 @@ print_lockscreen_lines() {
                 ;;
             hyprlock)
                 info "  Lock screen (hyprlock): append the label once: $(hyprlock_line) (setup never edits it)."
+                ;;
+            plasmashell)
+                info "  Lock screen (KDE Plasma): pick the wallpaper type \"soos lock screen\" in System Settings, Screen Locking, Appearance,"
+                info "    or run as ${TARGET_USER:-the user}: $(kde_line) (setup never edits it; it applies at the next lock)."
                 ;;
             gnome-shell)
                 if [[ -n "$(gnome_enable_blocker)" ]]; then
@@ -5000,7 +5035,7 @@ detect_lockers
 if [[ ${#LOCKERS[@]} -gt 0 ]]; then
     detected "lock screen: ${LOCKERS[*]}"
 else
-    detected "lock screen: none of swaylock-plugin, hyprlock, gnome-shell found"
+    detected "lock screen: none of swaylock-plugin, hyprlock, gnome-shell found, nor plasmashell (KDE Plasma)"
 fi
 detected "user: ${TARGET_USER:-unknown} (build user: ${BUILD_USER:-none})"
 
