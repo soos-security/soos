@@ -131,42 +131,47 @@ fn test_set_u1_static_rules_of_the_user_phase() {
             "setup.sh must never contain `{forbidden}`"
         );
     }
-    // M16: exactly one executed `enroll-code` call, in the function guarded by the interactive,
-    // local-seat, companion-ok and serve-active checks, with no redirection, pipe or
-    // substitution on its line.
+    // M16, amended by the owner decision of 2026-12-13 (GitHub #707/#735): old "exactly one
+    // executed `enroll-code` call, in show_enroll_code" -> new "`enroll-code` is only printed;
+    // exactly one executed `soos-remote phone` call (the pairing QR code), in
+    // show_phone_pairing", guarded by the interactive, local-seat, companion-ok and
+    // serve-active checks, with no redirection, pipe or substitution on its line.
+    for line in code.lines() {
+        let mut from = 0;
+        while let Some(found) = line[from..].find("enroll-code") {
+            let pos = from + found;
+            assert!(
+                quoted_at(line, pos),
+                "`enroll-code` may only be printed inside a quoted message: {line}"
+            );
+            from = pos + "enroll-code".len();
+        }
+    }
     let executed: Vec<&str> = code
         .lines()
-        .filter(|line| {
-            let mut from = 0;
-            let mut unquoted = false;
-            while let Some(found) = line[from..].find("enroll-code") {
-                let pos = from + found;
-                unquoted |= !quoted_at(line, pos);
-                from = pos + "enroll-code".len();
-            }
-            unquoted
-        })
+        .filter(|line| line.contains("/soos-remote\" phone"))
         .collect();
-    assert_eq!(
-        executed.len(),
-        1,
-        "one executed enroll-code call: {executed:?}"
-    );
+    assert_eq!(executed.len(), 1, "one executed phone call: {executed:?}");
     let call = executed[0];
+    assert_eq!(call.trim(), "if ! \"${BIN_DIR}/soos-remote\" phone; then");
     for bad in ["|", ">", "<", "$(", "`"] {
         assert!(
             !call.contains(bad),
-            "the code reaches the terminal directly: {call}"
+            "the QR code reaches the terminal directly: {call}"
         );
     }
+    assert!(
+        !text.contains("show_enroll_code"),
+        "replaced by show_phone_pairing"
+    );
     let start = text
-        .find("\nshow_enroll_code() {")
-        .expect("show_enroll_code");
+        .find("\nshow_phone_pairing() {")
+        .expect("show_phone_pairing");
     let end = text[start + 1..].find("\n}\n").unwrap() + start + 1;
     let body = &text[start..end];
     assert!(
         body.contains(call.trim()),
-        "the call is inside show_enroll_code"
+        "the call is inside show_phone_pairing"
     );
     for guard in [
         "\"${INTERACTIVE}\" == true",
@@ -174,7 +179,7 @@ fn test_set_u1_static_rules_of_the_user_phase() {
         "\"${COMPANION_OK}\" == true",
         "\"${TSD_HANDLER}\" == ours",
     ] {
-        assert!(body.contains(guard), "show_enroll_code checks {guard}");
+        assert!(body.contains(guard), "show_phone_pairing checks {guard}");
     }
     // Prompts only in an interactive run (never with --yes or --dry-run).
     let prompts: Vec<&str> = code.lines().filter(|l| l.contains("read -r -p")).collect();
@@ -3793,42 +3798,91 @@ fn test_stx_b10_outcome_and_exit_precedence() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// STX24 (OD-Q3, STX-B18): the enrollment code is shown only at the end of an interactive
-/// local-seat run with the companion running and our handler published, directly on the
-/// terminal; every other run never calls it.
+/// Writes `prelude` and `call` with the named setup.sh functions loaded into `dir/run.sh`
+/// (the script of [`run_functions`]) and runs it under util-linux `script`, so its stdout is a
+/// pseudo-terminal; returns the transcript (`\r\n` folded to `\n`).
+fn run_functions_on_pty(dir: &Path, names: &[&str], prelude: &str, call: &str) -> String {
+    let setup = workspace_root().join(SETUP);
+    let mut script = String::from("set -euo pipefail\n");
+    for name in names {
+        script.push_str(&format!(
+            "source <(sed -n '/^{name}() {{/,/^}}/p' '{}')\n",
+            setup.display()
+        ));
+    }
+    script.push_str(
+        "info() { printf '[INFO]  %s\\n' \"$*\"; }\nwarn() { printf '[WARN]  %s\\n' \"$*\"; }\n",
+    );
+    script.push_str(prelude);
+    script.push('\n');
+    script.push_str(call);
+    let file = dir.join("run.sh");
+    fs::write(&file, script).expect("write run.sh");
+    let out = Command::new("script")
+        .args(["-qec"])
+        .arg(format!("{} {}", bash_path().display(), file.display()))
+        .arg("/dev/null")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .output()
+        .expect("util-linux script");
+    String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
+}
+
+/// STX24 (OD-Q3, STX-B18), amended by the owner decision of 2026-12-13 (GitHub #707/#735,
+/// SPP1): the pairing QR code of `soos-remote phone` is shown only at the end of an interactive
+/// local-seat run with the companion running and our handler published, on the terminal
+/// itself (the stub draws its sentinel only when its stdout is a terminal); the USB install
+/// step runs before it; every other run never calls it.
+/// Old -> new: the stub answered `enroll-code` with `CODE-424242` on any stdout and the steps
+/// said "Type the code shown below"; now it answers `phone` with a QR sentinel on a pty only,
+/// and the steps say "Scan the QR code below".
 #[test]
-fn test_stx_b18_enroll_code_only_when_guarded() {
+fn test_stx_b18_pairing_qr_only_when_guarded() {
     let dir = std::env::temp_dir().join(format!("soos_stx_enroll_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     write_exec(
         &dir.join("soos-remote"),
         &format!(
-            "#!{}\n[[ \"$1\" == enroll-code ]] && echo 'CODE-424242' && touch '{}/called'\n",
+            "#!{}\ntouch '{}/called'\n[[ \"$1\" == phone && -t 1 ]] || exit 1\necho 'QR-SENTINEL-7731'\n",
             bash_path().display(),
             dir.display()
         ),
     );
+    let prelude = |extra: &str| {
+        format!(
+            "BIN_DIR='{}'; COMPANION_RP_ID={RP_ID}; INTERACTIVE=true; LOCAL_SEAT=true; COMPANION_OK=true; \
+             TSD_STATE=Running; TSD_HANDLER=ours; install_android_app_usb() {{ echo USB-STEP; }}; {extra}",
+            dir.display()
+        )
+    };
     let run = |extra: &str| {
         let _ = fs::remove_file(dir.join("called"));
-        let out = run_functions(
-            &["show_enroll_code"],
-            &format!("BIN_DIR='{}'; COMPANION_RP_ID={RP_ID}; INTERACTIVE=true; LOCAL_SEAT=true; COMPANION_OK=true; TSD_STATE=Running; TSD_HANDLER=ours; {extra}", dir.display()),
-            "show_enroll_code",
-            "",
+        let t = run_functions_on_pty(
+            &dir,
+            &["show_phone_pairing"],
+            &prelude(extra),
+            "show_phone_pairing",
         );
-        (
-            String::from_utf8_lossy(&out.stdout).to_string(),
-            dir.join("called").exists(),
-        )
+        (t, dir.join("called").exists())
     };
     let (t, called) = run("");
     assert!(
         called
-            && t.contains("CODE-424242")
+            && t.contains("QR-SENTINEL-7731")
             && t.contains("turn the Tailscale VPN ON")
+            && t.contains("Scan the QR code below")
+            && t.contains("Open in the soos app")
             && t.contains(&format!("https://{RP_ID}/")),
         "{t}"
+    );
+    let usb = t.find("USB-STEP").expect("the USB step runs");
+    assert!(
+        usb < t.find("QR-SENTINEL-7731").unwrap(),
+        "USB install first: {t}"
     );
     for extra in [
         "INTERACTIVE=false",
@@ -3838,12 +3892,331 @@ fn test_stx_b18_enroll_code_only_when_guarded() {
         "TSD_STATE=Stopped",
     ] {
         let (t, called) = run(extra);
-        assert!(!called && !t.contains("CODE"), "{extra}: {t}");
+        assert!(!called && !t.contains("QR-SENTINEL"), "{extra}: {t}");
     }
+    // The USB step needs the companion and an interactive local seat, not the serve handler.
+    for (extra, usb) in [
+        ("TSD_HANDLER=none", true),
+        ("TSD_STATE=Stopped", true),
+        ("INTERACTIVE=false", false),
+        ("LOCAL_SEAT=false", false),
+        ("COMPANION_OK=false", false),
+    ] {
+        assert_eq!(run(extra).0.contains("USB-STEP"), usb, "{extra}");
+    }
+    // Off a terminal (a pipe), the sentinel never appears: the code is drawn only for a pty.
+    let out = run_functions(
+        &["show_phone_pairing"],
+        &prelude(""),
+        "show_phone_pairing",
+        "",
+    );
+    let piped = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !piped.contains("QR-SENTINEL") && piped.contains("soos-remote phone at this PC"),
+        "{piped}"
+    );
     let _ = fs::remove_dir_all(&dir);
     // A --yes run (u6 and the runs above) never calls it.
     let h = Harness::new("stx_noenroll");
     let out = h.run_companion(&[]);
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert!(!has_line(&h.log_lines(), &["enroll-code"]));
+    assert!(!has_line(&h.log_lines(), &["soos-remote phone"]));
+}
+
+/// SPP1 (owner decision of 2026-12-13, GitHub #735/#707): setup.sh's own part of the USB
+/// install only starts `scripts/setup_android_app.sh install`, as the user, when an `adb` is
+/// already on PATH, and never fails; the download and the checks live in the helper, so
+/// setup.sh itself still downloads nothing (SET3).
+#[test]
+fn test_spp1_setup_starts_the_helper_only_with_adb() {
+    let dir = std::env::temp_dir().join(format!("soos_spp1_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let (with_adb, without) = (dir.join("with_adb"), dir.join("without"));
+    fs::create_dir_all(&with_adb).unwrap();
+    fs::create_dir_all(&without).unwrap();
+    let shebang = format!("#!{}\n", bash_path().display());
+    write_exec(&with_adb.join("adb"), &format!("{shebang}echo ADB-RAN\n"));
+    let helper = dir.join("helper.sh");
+    fs::write(&helper, "echo \"HELPER $*\"\nexit 9\n").unwrap();
+    let run = |extra: &str| {
+        let out = run_functions(
+            &["install_android_app_usb"],
+            &format!(
+                "IS_ROOT=false; ANDROID_HELPER='{}'; PATH='{}:/usr/bin:/bin'; {extra}",
+                helper.display(),
+                with_adb.display()
+            ),
+            "install_android_app_usb; echo \"rc=$?\"",
+            "",
+        );
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert_eq!(
+        run(""),
+        "HELPER install\nrc=0\n",
+        "a failing helper never fails setup"
+    );
+    assert_eq!(run("IS_ROOT=true"), "rc=0\n");
+    assert_eq!(run(&format!("PATH='{}'", without.display())), "rc=0\n");
+    assert_eq!(run("ANDROID_HELPER=/nonexistent"), "rc=0\n");
+    let _ = fs::remove_dir_all(&dir);
+    let text = read_repo(SETUP);
+    assert!(text.contains("ANDROID_HELPER=\"${SCRIPT_DIR}/setup_android_app.sh\""));
+    assert!(is_executable(
+        &workspace_root().join("scripts/setup_android_app.sh")
+    ));
+}
+
+/// SPP2-SPP4 (owner decision of 2026-12-13, GitHub #735/#707): `scripts/setup_android_app.sh`.
+/// Only for exactly one authorized USB phone; the APK of the latest release is fetched over
+/// HTTPS only, bounded, checked against its `.sha256` and against the pinned signer certificate
+/// by apksigner before `adb install -r`; every other case is one `[SKIP] android app:` line (or
+/// nothing when no phone is there) and the helper always exits 0.
+#[test]
+fn test_spp_usb_install_only_of_a_verified_apk() {
+    let dir = std::env::temp_dir().join(format!("soos_spp_usb_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let (full, no_apksigner, tools, release, repo, tmp) = (
+        dir.join("stubs_full"),
+        dir.join("stubs_no_apksigner"),
+        dir.join("tools"),
+        dir.join("release"),
+        dir.join("repo"),
+        dir.join("tmp"),
+    );
+    for d in [&full, &no_apksigner, &tools, &release, &tmp] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let calls = dir.join("calls");
+    let shebang = format!("#!{}\n", bash_path().display());
+    let adb = format!(
+        "{shebang}printf 'adb %s\\n' \"$*\" >> '{}'\ncase \"$1\" in\n  devices) [[ -z \"${{FAKE_ADB_SLEEP:-}}\" ]] || sleep \"$FAKE_ADB_SLEEP\"; printf '%b' \"$FAKE_ADB_DEVICES\" ;;\n  -s) exit \"${{FAKE_INSTALL_RC:-0}}\" ;;\nesac\n",
+        calls.display()
+    );
+    let curl = format!(
+        "{shebang}printf 'curl %s\\n' \"$*\" >> '{rel}/../calls'\nout=''; url=''; prev=''\nfor a in \"$@\"; do [[ \"$prev\" == --output ]] && out=\"$a\"; prev=\"$a\"; url=\"$a\"; done\n[[ -f '{rel}'/\"${{url##*/}}\" ]] || exit 22\ncp '{rel}'/\"${{url##*/}}\" \"$out\"\n[[ -z \"${{FAKE_GROW:-}}\" || \"$url\" != *.apk ]] || truncate -s \"$FAKE_GROW\" \"$out\"\n",
+        rel = release.display()
+    );
+    let apksigner = format!(
+        "{shebang}printf 'apksigner %s\\n' \"$*\" >> '{}'\n[[ \"${{FAKE_APKSIGNER_RC:-0}}\" == 0 ]] || exit 1\nprintf '%b' \"$FAKE_SIGNERS\"\n",
+        calls.display()
+    );
+    for (d, names) in [
+        (&full, &["adb", "curl", "apksigner"][..]),
+        (&no_apksigner, &["adb", "curl"][..]),
+    ] {
+        for name in names {
+            let body = match *name {
+                "adb" => &adb,
+                "curl" => &curl,
+                _ => &apksigner,
+            };
+            write_exec(&d.join(name), body);
+        }
+    }
+    let path_var = std::env::var_os("PATH").expect("PATH");
+    for tool in [
+        "timeout",
+        "stat",
+        "sha256sum",
+        "mktemp",
+        "rm",
+        "sleep",
+        "cp",
+        "id",
+        "dirname",
+        "truncate",
+    ] {
+        let found = std::env::split_paths(&path_var)
+            .map(|d| d.join(tool))
+            .find(|p| is_executable(p))
+            .unwrap_or_else(|| panic!("{tool} on PATH"));
+        std::os::unix::fs::symlink(&found, tools.join(tool)).unwrap();
+    }
+    // The helper runs from a checkout whose pinned certificate is spread over several lines, as
+    // rustfmt writes it.
+    fs::create_dir_all(repo.join("scripts")).unwrap();
+    fs::create_dir_all(repo.join("crates/remote/src")).unwrap();
+    fs::copy(
+        workspace_root().join("scripts/setup_android_app.sh"),
+        repo.join("scripts/setup_android_app.sh"),
+    )
+    .unwrap();
+    let bytes: Vec<String> = (0u8..32).map(|b| format!("0x{b:02x}")).collect();
+    let want: String = (0u8..32).map(|b| format!("{b:02x}")).collect();
+    let pinned = format!(
+        "pub const BUILT_IN_ANDROID_CERT_FINGERPRINT: [u8; 32] = [\n    {},\n    {},\n];\n",
+        bytes[..16].join(", "),
+        bytes[16..].join(", ")
+    );
+    let lib = repo.join("crates/remote/src/lib.rs");
+    fs::write(&lib, &pinned).unwrap();
+    fs::write(release.join("soos-android.apk"), b"fake apk bytes").unwrap();
+    let sum = Command::new(tools.join("sha256sum"))
+        .arg(release.join("soos-android.apk"))
+        .output()
+        .unwrap();
+    let digest = String::from_utf8_lossy(&sum.stdout)[..64].to_string();
+    fs::write(
+        release.join("soos-android.apk.sha256"),
+        format!("{digest}  soos-android.apk\n"),
+    )
+    .unwrap();
+
+    let phone = "List of devices attached\\nR58M12345 device usb:1-2 product:p model:Pixel device:d transport_id:1\\n";
+    let run = |path: &Path, envs: &[(&str, &str)]| -> (String, String) {
+        let _ = fs::remove_file(&calls);
+        let mut cmd = Command::new(bash_path());
+        cmd.arg(repo.join("scripts/setup_android_app.sh"))
+            .arg("install")
+            .env_clear()
+            .env("PATH", format!("{}:{}", path.display(), tools.display()))
+            .env("LC_ALL", "C")
+            .env("TMPDIR", &tmp)
+            .env("FAKE_ADB_DEVICES", phone)
+            .env(
+                "FAKE_SIGNERS",
+                format!("Signer #1 certificate SHA-256 digest: {want}\\n"),
+            )
+            .stdin(Stdio::null());
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("helper");
+        let t = String::from_utf8_lossy(&out.stdout).to_string();
+        assert_eq!(out.status.code(), Some(0), "{envs:?}: never fails: {t}");
+        assert_eq!(
+            fs::read_dir(&tmp).unwrap().count(),
+            0,
+            "{envs:?}: the private directory is removed"
+        );
+        (t, fs::read_to_string(&calls).unwrap_or_default())
+    };
+    let installed = |c: &str| c.contains("adb -s R58M12345 install -r ");
+
+    // SPP2: a verified APK is installed, fetched over HTTPS only with bounds, no ~/.curlrc.
+    let (t, c) = run(&full, &[]);
+    assert!(
+        t == "[DONE] android app: installed on the phone connected over USB (signature verified)\n"
+            && installed(&c),
+        "{t}\n{c}"
+    );
+    for flag in [
+        "curl -q --proto =https --proto-redir =https --tlsv1.2 --fail",
+        "--max-filesize 33554432",
+        "--max-filesize 4096",
+        "--max-time 120",
+        "https://github.com/soos-security/soos/releases/latest/download/soos-android.apk.sha256",
+        "https://github.com/soos-security/soos/releases/latest/download/soos-android.apk\n",
+        "apksigner verify --print-certs ",
+        "adb devices -l",
+    ] {
+        assert!(c.contains(flag), "{flag}: {c}");
+    }
+
+    // SPP3: nothing to say, nothing run beyond the bounded listing.
+    for (envs, expect_calls) in [
+        (
+            vec![("FAKE_ADB_DEVICES", "List of devices attached\\n")],
+            true,
+        ),
+        (
+            vec![(
+                "FAKE_ADB_DEVICES",
+                "List of devices attached\\nemulator-5554 device product:sdk transport_id:2\\n",
+            )],
+            true,
+        ),
+    ] {
+        let (t, c) = run(&full, &envs);
+        assert_eq!(t, "", "{envs:?}: silent");
+        assert_eq!(!c.is_empty(), expect_calls, "{envs:?}: {c}");
+        assert!(!c.contains("curl") && !installed(&c), "{envs:?}: {c}");
+    }
+    let (t, c) = run(&tools, &[]);
+    assert!(t.is_empty() && c.is_empty(), "no adb: {t}{c}");
+
+    // SPP4: every other case is one skip line with its reason and installs nothing.
+    let two = format!("Signer #1 certificate SHA-256 digest: {want}\\nSigner #2 certificate SHA-256 digest: {want}\\n");
+    let cases: Vec<(Vec<(&str, &str)>, &str, bool)> = vec![
+        (vec![("FAKE_ADB_DEVICES", "List of devices attached\\nR58M12345 unauthorized usb:1-2 transport_id:1\\n")], "has not allowed USB debugging", false),
+        (vec![("FAKE_ADB_DEVICES", "List of devices attached\\nA1 device usb:1-1 transport_id:1\\nB2 device usb:1-2 transport_id:2\\n")], "2 phones are connected", false),
+        (vec![("FAKE_ADB_DEVICES", "List of devices attached\\nbad$serial device usb:1-1 transport_id:1\\n")], "serial setup does not accept", false),
+        (vec![("FAKE_ADB_SLEEP", "30")], "did not answer within 10 s", false),
+        (vec![("FAKE_SIGNERS", "Signer #1 certificate SHA-256 digest: 00ff\\n")], "not signed by the pinned release certificate", true),
+        (vec![("FAKE_SIGNERS", two.as_str())], "not signed by the pinned release certificate", true),
+        (vec![("FAKE_APKSIGNER_RC", "1")], "apksigner rejects the APK signature", true),
+        (vec![("FAKE_GROW", "33554433")], "failed or was refused", true),
+        (vec![("FAKE_INSTALL_RC", "1")], "adb install failed", true),
+    ];
+    let check = |t: &str, c: &str, what: &str, reason: &str, fetched: bool| {
+        assert!(
+            t.starts_with("[SKIP] android app: ") && t.contains(reason) && t.lines().count() == 1,
+            "{what}: {t}"
+        );
+        assert_eq!(c.contains("curl"), fetched, "{what}: {c}");
+        if !what.contains("FAKE_INSTALL_RC") {
+            assert!(!installed(c), "{what}: {c}");
+        }
+    };
+    for (envs, reason, fetched) in &cases {
+        let (t, c) = run(&full, envs);
+        check(&t, &c, &format!("{envs:?}"), reason, *fetched);
+    }
+    let (t, c) = run(&no_apksigner, &[]);
+    check(&t, &c, "no apksigner", "apksigner is not installed", false);
+    // The real checkout still pins the all-zero placeholder: always skipped, nothing fetched.
+    let real = fs::read_to_string(workspace_root().join("crates/remote/src/lib.rs")).unwrap();
+    for (source, reason) in [
+        (real.as_str(), "is the placeholder"),
+        (
+            "pub const BUILT_IN_ANDROID_CERT_FINGERPRINT: [u8; 32] = [0x01, 0x02];\n",
+            "cannot be read",
+        ),
+        (&*format!("{pinned}{pinned}"), "cannot be read"),
+        ("", "cannot be read"),
+    ] {
+        fs::write(&lib, source).unwrap();
+        let (t, c) = run(&full, &[]);
+        check(&t, &c, reason, reason, false);
+    }
+    fs::write(&lib, &pinned).unwrap();
+    // A release without the APK, a checksum that does not match, a checksum file without one.
+    fs::remove_file(release.join("soos-android.apk.sha256")).unwrap();
+    let (t, c) = run(&full, &[]);
+    check(
+        &t,
+        &c,
+        "no release",
+        "no GitHub release of soos publishes soos-android.apk yet",
+        true,
+    );
+    fs::write(
+        release.join("soos-android.apk.sha256"),
+        format!("{}  soos-android.apk\n", "0".repeat(64)),
+    )
+    .unwrap();
+    let (t, c) = run(&full, &[]);
+    check(
+        &t,
+        &c,
+        "mismatch",
+        "does not match soos-android.apk.sha256",
+        true,
+    );
+    assert!(!c.contains("apksigner"), "{c}");
+    fs::write(release.join("soos-android.apk.sha256"), "not a digest\n").unwrap();
+    let (t, c) = run(&full, &[]);
+    check(&t, &c, "no digest", "holds no SHA-256", true);
+    // Usage.
+    let out = Command::new(bash_path())
+        .arg(repo.join("scripts/setup_android_app.sh"))
+        .env_clear()
+        .env("PATH", tools.display().to_string())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let _ = fs::remove_dir_all(&dir);
 }
