@@ -213,6 +213,8 @@ const STATUS_POLL_MS = 15000;
 // Results shared by every passkey ceremony.
 const PASSKEY_REASONS = {
   passkey_rejected: "The passkey was not accepted, try again",
+  device_bound_required:
+    "This needs a device-bound passkey or security key, not a synced one (device_bound_actions in remote.toml)",
   passkey_required: "A passkey check (Face ID, fingerprint or screen lock) is required for every unlock",
   passkeys_not_configured: "Passkeys are not configured (rp_id in remote.toml)",
   no_passkey: "No passkey is registered yet",
@@ -2062,6 +2064,8 @@ const CAMERA_REASONS = {
   no_session: "No session on the PC",
   view_token_rejected: "The camera view expired, start it again",
   passkey_rejected: "The passkey was not accepted, try again",
+  device_bound_required:
+    "The camera view needs a device-bound passkey or security key (device_bound_actions in remote.toml)",
 };
 
 let camera = null;

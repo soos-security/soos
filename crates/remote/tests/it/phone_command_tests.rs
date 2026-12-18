@@ -628,3 +628,47 @@ fn test_rsr_sessions_revoke_all_writes_the_local_request() {
         );
     }
 }
+
+/// RDB8 (GitHub #354): `passkeys list` names each credential's kind (`passkey-synced` for a
+/// backup-eligible passkey, `passkey-device-bound` otherwise) and never prints a credential id
+/// or a public key.
+#[test]
+fn test_rdb8_passkeys_list_shows_each_credential_kind() {
+    use crate::common::passkey::{b64url, store_json, Authenticator, StoredPasskey};
+    if is_root() {
+        return;
+    }
+    let fixture = fixture(Some(RP_ID));
+    let synced = Authenticator::owner();
+    let device = Authenticator::device(0x23, b"security-key-credential-id-00001");
+    let path = store_path(&fixture);
+    fs::write(
+        &path,
+        store_json(
+            &[7u8; soos_remote::USER_HANDLE_BYTES],
+            &[StoredPasskey::of(&synced), StoredPasskey::of(&device)],
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let output = run_cli(&fixture, &["passkeys", "list"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "{stdout:?}");
+    assert!(
+        lines[2]
+            .starts_with("1  kind=passkey-synced  created_unix_s=1700000000  synced  fingerprint="),
+        "{stdout:?}"
+    );
+    assert!(
+        lines[3].starts_with(
+            "2  kind=passkey-device-bound  created_unix_s=1700000000  device-bound  fingerprint="
+        ),
+        "{stdout:?}"
+    );
+    for auth in [&synced, &device] {
+        assert!(!stdout.contains(&b64url(&auth.credential_id)), "{stdout:?}");
+        assert!(!stdout.contains(&b64url(&auth.public_key())), "{stdout:?}");
+    }
+}

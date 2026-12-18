@@ -39,6 +39,7 @@ mod challenge_tests;
 mod config_permission_tests;
 mod config_tests;
 mod credentials_tests;
+mod device_bound_tests;
 mod direct_biometric_tests;
 mod enroll_tests;
 mod identity_tests;

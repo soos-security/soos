@@ -543,6 +543,9 @@ pub async fn start_camera(
     if let Some(flag) = options.kill_switch.clone() {
         state = state.with_kill_switch_path(flag);
     }
+    if let Some(policy) = options.device_bound {
+        state = state.with_device_bound(policy);
+    }
     if let Some(transport) = push {
         transport.bind_store(&dir.path().join(PUSH_STORE_FILE_NAME));
         state = state.with_push(

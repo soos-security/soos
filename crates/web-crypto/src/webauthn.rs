@@ -459,6 +459,18 @@ pub fn verify_assertion(
     })
 }
 
+/// The BE (backup eligible) flag of an assertion's `authenticatorData`, read at use time by
+/// the device-bound policy of `soos-remote` (GitHub #354). `None` unless the input is exactly
+/// `ASSERTION_AUTH_DATA_LEN` bytes, so a malformed input is never read as "device-bound".
+/// Pure; never panics. The flag is self-asserted by the authenticator (attestation `none`).
+#[must_use]
+pub fn assertion_backup_eligible(authenticator_data: &[u8]) -> Option<bool> {
+    if authenticator_data.len() != ASSERTION_AUTH_DATA_LEN {
+        return None;
+    }
+    authenticator_data.get(32).map(|f| f & flags::BE != 0)
+}
+
 /// Verification failure; fixed English reason classes, never a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum WebAuthnError {

@@ -17,6 +17,9 @@
 use soos_companion_state::StateFileError;
 pub use soos_companion_state::{FileStamp, StoreLock};
 
+/// The opt-in device-bound credential policy of unlock and camera start (GitHub #354).
+pub mod device_bound;
+
 use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
