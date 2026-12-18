@@ -15,7 +15,7 @@
 //!   to its `major:minor`), so a path trick can never make the daemon read or write anything
 //!   but the enrolled filesystem. A write goes through a `create_new` temporary file, `sync_all`,
 //!   `rename` and a directory sync, and is read back before it counts.
-//! - [`unlock_with_stick`] runs the two-phase rotation: the verification (a clone detection
+//! - [`unlock_with_stick`] runs the rotation under the plain-stick rotation lock: the verification (a clone detection
 //!   included) and the pending pad are persisted to the store before the stick is written, and
 //!   the rotation is committed only after the new pad is read back from the stick. Only that
 //!   commit yields the [`CommittedStick`] the mode decision accepts.
@@ -269,16 +269,119 @@ pub struct StickMount {
     device: Device,
 }
 
+/// The mount point opened once (`O_DIRECTORY | O_NOFOLLOW`) and checked to be on the volume's
+/// device; every entry operation of one read or write goes through this descriptor
+/// (`fstatat`, `unlinkat`, `renameat`, and opens through `/proc/self/fd/<fd>/<name>`), so the
+/// mount point path is never resolved again after the check (review MINOR-1 of #817 PR 4). The
+/// open goes through procfs because turning the raw descriptor of `openat(2)` into a `File`
+/// would need `unsafe`, which this crate forbids.
+struct PinnedDir {
+    dir: File,
+}
+
+/// What `fstatat` saw of an entry.
+struct EntryStat {
+    regular: bool,
+    symlink: bool,
+    device: Device,
+    inode: u64,
+    size: i64,
+}
+
+fn device_of(dev: u64) -> Device {
+    (nix::sys::stat::major(dev), nix::sys::stat::minor(dev))
+}
+
+fn errno_error(errno: nix::errno::Errno) -> StickIoError {
+    StickIoError::from(std::io::Error::from(errno))
+}
+
+impl PinnedDir {
+    fn open(mount: &StickMount) -> Result<Self, StickIoError> {
+        let dir = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&mount.dir)?;
+        let metadata = dir.metadata()?;
+        if !metadata.is_dir() {
+            return Err(StickIoError::WrongType);
+        }
+        if device_of(metadata.dev()) != mount.device {
+            return Err(StickIoError::WrongDevice);
+        }
+        Ok(Self { dir })
+    }
+
+    fn fd(&self) -> std::os::fd::RawFd {
+        std::os::fd::AsRawFd::as_raw_fd(&self.dir)
+    }
+
+    /// The path of `name` inside this very directory.
+    fn child(&self, name: &str) -> PathBuf {
+        PathBuf::from(format!("/proc/self/fd/{}/{name}", self.fd()))
+    }
+
+    /// `lstat` of `name` relative to the directory; `None` when it does not exist.
+    fn stat(&self, name: &str) -> Result<Option<EntryStat>, StickIoError> {
+        use nix::sys::stat::SFlag;
+        match nix::sys::stat::fstatat(
+            Some(self.fd()),
+            name,
+            nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW,
+        ) {
+            Ok(stat) => {
+                let kind = SFlag::from_bits_truncate(stat.st_mode & SFlag::S_IFMT.bits());
+                Ok(Some(EntryStat {
+                    regular: kind == SFlag::S_IFREG,
+                    symlink: kind == SFlag::S_IFLNK,
+                    device: device_of(stat.st_dev),
+                    inode: stat.st_ino,
+                    size: stat.st_size,
+                }))
+            }
+            Err(nix::errno::Errno::ENOENT) => Ok(None),
+            Err(errno) => Err(errno_error(errno)),
+        }
+    }
+
+    /// Unlinks `name` (a file or a link, never followed); a missing entry is fine.
+    fn unlink(&self, name: &str) -> Result<(), StickIoError> {
+        match nix::unistd::unlinkat(
+            Some(self.fd()),
+            name,
+            nix::unistd::UnlinkatFlags::NoRemoveDir,
+        ) {
+            Ok(()) | Err(nix::errno::Errno::ENOENT) => Ok(()),
+            Err(errno) => Err(errno_error(errno)),
+        }
+    }
+
+    fn rename(&self, from: &str, to: &str) -> Result<(), StickIoError> {
+        nix::fcntl::renameat(Some(self.fd()), from, Some(self.fd()), to).map_err(errno_error)
+    }
+
+    /// Syncs the directory; a filesystem that cannot sync directories is not an error.
+    fn sync(&self) -> Result<(), StickIoError> {
+        match self.dir.sync_all() {
+            Ok(()) => Ok(()),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::InvalidInput | ErrorKind::Unsupported
+                ) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
 impl StickMount {
     /// The mount point.
     #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
-    }
-
-    fn on_device(&self, metadata: &fs::Metadata) -> bool {
-        let dev = metadata.dev();
-        (nix::sys::stat::major(dev), nix::sys::stat::minor(dev)) == self.device
     }
 
     /// The pad on the stick.
@@ -288,29 +391,54 @@ impl StickMount {
     /// [`StickIoError::WrongDevice`], [`StickIoError::TooLarge`], [`StickIoError::Malformed`]
     /// or [`StickIoError::Io`].
     pub fn read_pad(&self) -> Result<StickPad, StickIoError> {
-        let bytes = self.read_pad_bytes()?.ok_or(StickIoError::NoPad)?;
+        let pinned = PinnedDir::open(self)?;
+        self.read_pad_in(&pinned)
+    }
+
+    fn read_pad_in(&self, pinned: &PinnedDir) -> Result<StickPad, StickIoError> {
+        let bytes = self.read_pad_bytes(pinned)?.ok_or(StickIoError::NoPad)?;
         decode_stick_pad(&bytes).map_err(|_| StickIoError::Malformed)
     }
 
-    /// The raw pad file, `None` when there is none.
-    fn read_pad_bytes(&self) -> Result<Option<Zeroizing<Vec<u8>>>, StickIoError> {
+    /// The raw pad file, `None` when there is none. The entry is checked with `fstatat`
+    /// before it is opened (a link, a device node or a FIFO is never opened) and again on
+    /// the opened descriptor (same inode, regular, on the volume's device).
+    fn read_pad_bytes(
+        &self,
+        pinned: &PinnedDir,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, StickIoError> {
+        let limit = u64::try_from(MAX_PAD_FILE_LEN).unwrap_or(u64::MAX);
+        let Some(entry) = pinned.stat(PAD_FILE_NAME)? else {
+            return Ok(None);
+        };
+        if entry.symlink {
+            return Err(StickIoError::Symlink);
+        }
+        if !entry.regular {
+            return Err(StickIoError::WrongType);
+        }
+        if entry.device != self.device {
+            return Err(StickIoError::WrongDevice);
+        }
+        if u64::try_from(entry.size).unwrap_or(u64::MAX) > limit {
+            return Err(StickIoError::TooLarge);
+        }
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(self.dir.join(PAD_FILE_NAME))
+            .open(pinned.child(PAD_FILE_NAME))
         {
             Ok(file) => file,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
         let metadata = file.metadata()?;
-        if !metadata.file_type().is_file() {
+        if !metadata.file_type().is_file() || metadata.ino() != entry.inode {
             return Err(StickIoError::WrongType);
         }
-        if !self.on_device(&metadata) {
+        if device_of(metadata.dev()) != self.device {
             return Err(StickIoError::WrongDevice);
         }
-        let limit = u64::try_from(MAX_PAD_FILE_LEN).unwrap_or(u64::MAX);
         if metadata.len() > limit {
             return Err(StickIoError::TooLarge);
         }
@@ -322,15 +450,17 @@ impl StickMount {
         Ok(Some(bytes))
     }
 
-    /// Writes `pad` atomically and reads it back.
+    /// Writes `pad` atomically and reads it back, all through one pinned descriptor of the
+    /// mount point.
     ///
     /// # Errors
     /// [`StickIoError::WrongDevice`] (the mount point is no longer the enrolled filesystem),
     /// [`StickIoError::Malformed`] (the read back differs) or any read or write error.
     pub fn write_pad(&self, pad: &StickPad) -> Result<(), StickIoError> {
+        let pinned = PinnedDir::open(self)?;
         let text = Zeroizing::new(encode_stick_pad(pad));
-        self.write_bytes(text.as_bytes())?;
-        if self.read_pad()? != *pad {
+        self.write_bytes(&pinned, text.as_bytes())?;
+        if self.read_pad_in(&pinned)? != *pad {
             return Err(StickIoError::Malformed);
         }
         Ok(())
@@ -338,66 +468,43 @@ impl StickMount {
 
     /// Puts back the pad file that was there before an enrolment (`None`: removes it).
     fn restore(&self, previous: Option<&[u8]>) {
+        let Ok(pinned) = PinnedDir::open(self) else {
+            return;
+        };
         let _ = match previous {
-            Some(bytes) => self.write_bytes(bytes),
-            None => fs::remove_file(self.dir.join(PAD_FILE_NAME)).map_err(StickIoError::from),
+            Some(bytes) => self.write_bytes(&pinned, bytes),
+            None => pinned.unlink(PAD_FILE_NAME),
         };
     }
 
-    fn write_bytes(&self, bytes: &[u8]) -> Result<(), StickIoError> {
-        let dir = fs::metadata(&self.dir)?;
-        if !dir.is_dir() {
-            return Err(StickIoError::WrongType);
-        }
-        if !self.on_device(&dir) {
-            return Err(StickIoError::WrongDevice);
-        }
-        let temp = self.dir.join(PAD_TEMP_NAME);
-        // A stale temporary file (or anything planted there) is unlinked, never opened.
-        match fs::remove_file(&temp) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-        let result = self.write_temp(&temp, bytes).and_then(|()| {
-            fs::rename(&temp, self.dir.join(PAD_FILE_NAME))?;
-            sync_dir(&self.dir)
+    fn write_bytes(&self, pinned: &PinnedDir, bytes: &[u8]) -> Result<(), StickIoError> {
+        // A stale temporary file (or anything planted there) is unlinked, never opened. The
+        // plain-stick rotation lock (`CredentialStoreFile::stick_lock`) keeps a second soos
+        // writer away from it.
+        pinned.unlink(PAD_TEMP_NAME)?;
+        let result = self.write_temp(pinned, bytes).and_then(|()| {
+            pinned.rename(PAD_TEMP_NAME, PAD_FILE_NAME)?;
+            pinned.sync()
         });
         if result.is_err() {
-            let _ = fs::remove_file(&temp);
+            let _ = pinned.unlink(PAD_TEMP_NAME);
         }
         result
     }
 
-    fn write_temp(&self, temp: &Path, bytes: &[u8]) -> Result<(), StickIoError> {
+    fn write_temp(&self, pinned: &PinnedDir, bytes: &[u8]) -> Result<(), StickIoError> {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(PAD_FILE_MODE)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NOCTTY)
-            .open(temp)?;
-        if !self.on_device(&file.metadata()?) {
+            .open(pinned.child(PAD_TEMP_NAME))?;
+        if device_of(file.metadata()?.dev()) != self.device {
             return Err(StickIoError::WrongDevice);
         }
         file.write_all(bytes)?;
         file.sync_all()?;
         Ok(())
-    }
-}
-
-/// Syncs a directory; a filesystem that cannot sync directories is not an error.
-fn sync_dir(dir: &Path) -> Result<(), StickIoError> {
-    match File::open(dir).and_then(|d| d.sync_all()) {
-        Ok(()) => Ok(()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                ErrorKind::InvalidInput | ErrorKind::Unsupported
-            ) =>
-        {
-            Ok(())
-        }
-        Err(error) => Err(error.into()),
     }
 }
 
@@ -423,10 +530,17 @@ pub enum StickOutcome {
     Refused(StickRefusal),
 }
 
-/// Checks the mounted stick of `user` and rotates its pad to `next` (two phases): the
+/// Checks the mounted stick of `user` and rotates its pad to `next` (three phases): the
 /// verification is persisted to `store` (a clone detection included), the next pad is written
 /// to the stick and read back, then the rotation is committed. Only the first mounted stick of
 /// the user is used.
+///
+/// The plain-stick rotation lock ([`CredentialStoreFile::stick_lock`]) is held from the pad
+/// read to the commit, by the calling thread itself: a caller that gave up waiting (a timed-out
+/// request) cannot release it while this thread still writes, so a retry is refused
+/// ([`StoreFileError::Busy`]) instead of interleaving a second rotation, and the commit
+/// confirms only the rotation this call started ([`PadError::Superseded`] otherwise; review
+/// MAJOR-1 of #817 PR 4).
 #[must_use]
 pub fn unlock_with_stick(
     store: &CredentialStoreFile,
@@ -450,6 +564,10 @@ pub fn unlock_with_stick(
         None => return StickOutcome::NotPlugged,
         Some(Err(error)) => return StickOutcome::Refused(StickRefusal::Io(error)),
         Some(Ok(found)) => found,
+    };
+    let _rotation = match store.stick_lock() {
+        Ok(lock) => lock,
+        Err(error) => return StickOutcome::Refused(StickRefusal::Store(error)),
     };
     let presented = match mount.read_pad() {
         Ok(pad) => pad,
@@ -513,6 +631,7 @@ pub fn enroll_stick(
     key_id: KeyId,
     first: PadSecret,
 ) -> Result<KeyId, StickEnrollError> {
+    let _rotation = store.stick_lock().map_err(StickEnrollError::Store)?;
     store
         .load()
         .map_err(StickEnrollError::Store)?
@@ -521,7 +640,9 @@ pub fn enroll_stick(
     let mount = locator
         .locate(request.volume)
         .map_err(StickEnrollError::Io)?;
-    let previous = mount.read_pad_bytes().map_err(StickEnrollError::Io)?;
+    let previous = PinnedDir::open(&mount)
+        .and_then(|pinned| mount.read_pad_bytes(&pinned))
+        .map_err(StickEnrollError::Io)?;
     let (record, pad) = CredentialRecord::plain_stick_on(
         key_id,
         request.user.clone(),

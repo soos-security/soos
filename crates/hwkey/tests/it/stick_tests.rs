@@ -180,3 +180,27 @@ fn test_hws2_commit_refuses_a_revoked_or_compromised_stick() {
     );
     assert_eq!(store.commit_stick(&late), Err(PadError::Compromised));
 }
+
+/// Review MAJOR-1 of #817 PR 4: a proof commits only the rotation it started. Attempt A records
+/// its pending pad, attempt B (a retry) retires it and commits its own; A's late commit is
+/// refused instead of promoting B's (or any other) pending pad.
+#[test]
+fn test_hws2_a_proof_commits_only_its_own_rotation() {
+    let (mut store, pad0) = bound_store();
+    let alice = user_name("alice");
+    let (proof_a, _pad_a) = store.verify_stick(&alice, &pad0, secret(2)).unwrap();
+    let (proof_b, pad_b) = store.verify_stick(&alice, &pad0, secret(3)).unwrap();
+    // A cannot confirm B's pending pad.
+    assert_eq!(store.commit_stick(&proof_a), Err(PadError::Superseded));
+    store.commit_stick(&proof_b).unwrap();
+    assert_eq!(
+        store.commit_stick(&proof_a),
+        Err(PadError::NoPendingRotation)
+    );
+    // A later rotation started by B is not confirmed by A's stale proof either.
+    let (proof_c, _) = store.verify_stick(&alice, &pad_b, secret(4)).unwrap();
+    assert_eq!(store.commit_stick(&proof_a), Err(PadError::Superseded));
+    store.commit_stick(&proof_c).unwrap();
+    let debug = format!("{proof_a:?}");
+    assert!(debug.contains("redacted"), "{debug}");
+}

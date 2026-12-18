@@ -80,8 +80,29 @@ fn test_hws10_pure_stick_factor_is_committed_only() {
 fn test_hws10_stick_io_is_bounded_and_never_mounts() {
     let stick = code("crates/hwkey-adapter/src/stick.rs");
     assert!(stick.matches("libc::O_NOFOLLOW").count() >= 3);
-    assert!(stick.contains("fn on_device("));
     assert!(stick.contains("StickIoError::WrongDevice"));
+    // Review MINOR-1 of #817 PR 4: one pinned directory descriptor per operation, entry
+    // operations relative to it, the pad checked with fstatat before it is opened.
+    for call in [
+        "struct PinnedDir",
+        "fstatat(",
+        "unlinkat(",
+        "renameat(",
+        "/proc/self/fd/",
+    ] {
+        assert!(stick.contains(call), "{call}");
+    }
+    assert!(!stick.contains("fs::remove_file(") && !stick.contains("fs::rename("));
+    // Review MAJOR-1: the rotation lock is held across the three phases, and the commit
+    // confirms only this attempt's rotation.
+    let unlock = stick
+        .split("pub fn unlock_with_stick(")
+        .nth(1)
+        .expect("unlock_with_stick");
+    let lock = unlock.find("store.stick_lock()").expect("rotation lock");
+    let read = unlock.find("mount.read_pad()").expect("pad read");
+    assert!(lock < read, "locked before the pad is read");
+    assert!(stick.contains("let _rotation = store.stick_lock()"));
     for bound in [
         "MAX_MOUNTINFO_BYTES",
         "MAX_SYSFS_DEV_BYTES",
@@ -146,6 +167,8 @@ fn test_hws10_adr_docs_and_matrix() {
         "--accept-copy-risk",
         "compromised",
         "Test contract changes",
+        "MAJOR-1",
+        "no stronger than face only",
     ] {
         assert!(
             adr.contains(needle),

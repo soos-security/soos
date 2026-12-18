@@ -390,7 +390,15 @@ fn test_hws7_enroll_stick_needs_the_copy_risk_acknowledged() {
     use soos_admin_cli::hwkey::{enroll_stick_with, parse_stick_enroll, STICK_COPY_WARNING};
     use std::os::unix::fs::{symlink, MetadataExt};
 
-    for needle in ["copy", "dd", "face", "never on its own", "FIDO2"] {
+    for needle in [
+        "copy",
+        "dd",
+        "face",
+        "never on its own",
+        "FIDO2",
+        "no touch and no PIN",
+        "adds nothing to the face",
+    ] {
         assert!(STICK_COPY_WARNING.contains(needle), "{needle}");
     }
     assert_eq!(

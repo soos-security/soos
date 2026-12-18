@@ -68,4 +68,4 @@ pub use stick::{
     enroll_stick, unlock_with_stick, StickEnrollError, StickEnrollRequest, StickIoError,
     StickLocator, StickMount, StickOutcome, StickRefusal,
 };
-pub use store_file::{CredentialStoreFile, StoreFileError, HWKEY_DIR, STORE_FILE};
+pub use store_file::{CredentialStoreFile, StickLock, StoreFileError, HWKEY_DIR, STORE_FILE};

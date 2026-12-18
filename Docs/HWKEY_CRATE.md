@@ -64,6 +64,15 @@ Since #817 PR 4 (ADR 2026-12-18 "Physical Security Key Plain-Stick I/O"):
   `CommittedStick`, the only stick factor of `decide`: a stick is never accepted without a
   rotation confirmed on the stick, so a copy can never be used again and again unnoticed. It
   refuses a revoked or compromised stick.
+- `PadProof` carries the digest of the pad its attempt asked to write; `commit_stick` refuses
+  with `PadError::Superseded` when the pending rotation is another attempt's, so a stale proof
+  never confirms someone else's rotation.
+- **What the stick does not add**: a plugged plain stick needs no touch and no PIN. Against the
+  owner's own processes (malware running `sudo` while the owner faces the camera),
+  `key_and_face` with a stick is no stronger than face only, and on a FAT stick automounted
+  with the owner's uid those processes can read and copy the pad. The stick only adds a
+  possession factor against someone without access to the session or the stick; "a plugged
+  key needs a touch" holds for FIDO2 keys only.
 - `PadSecret` is wiped when dropped (`fill(0)` behind `std::hint::black_box`; the crate keeps its
   three dependencies).
 

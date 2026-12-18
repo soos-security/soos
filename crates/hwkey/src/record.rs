@@ -666,7 +666,8 @@ impl CredentialStore {
             return Err(PadError::Revoked);
         }
         let written = state.verify_and_rotate(key_id, presented, next)?;
-        Ok((pad::proof(key_id, user), written))
+        let proof = pad::proof(key_id, user, &written);
+        Ok((proof, written))
     }
 
     /// The pad returned by [`Self::verify_stick`] is on the stick.
@@ -687,7 +688,8 @@ impl CredentialStore {
     ///
     /// # Errors
     /// [`PadError::UnknownKey`] (no such stick of the proof's user), [`PadError::Revoked`],
-    /// [`PadError::Compromised`] or [`PadError::NoPendingRotation`].
+    /// [`PadError::Compromised`], [`PadError::NoPendingRotation`] or [`PadError::Superseded`]
+    /// (the pending rotation is not the one `proof` started).
     pub fn commit_stick(&mut self, proof: &PadProof) -> Result<CommittedStick, PadError> {
         let key_id = proof.key_id();
         let record = self
@@ -702,7 +704,7 @@ impl CredentialStore {
         if status == KeyStatus::Revoked {
             return Err(PadError::Revoked);
         }
-        state.confirm()?;
+        state.confirm_proof(proof)?;
         Ok(pad::committed(proof))
     }
 

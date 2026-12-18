@@ -67,7 +67,26 @@ on a real stick, its enrolment, and the daemon step that accepts it together wit
 - The full workspace gate before the commit (fmt, clippy `-D warnings`, `cargo test --workspace
   --all-targets --all-features`).
 
-## 6. Left for PR 5
+## 6. Candid review of 2026-12-18 (CHANGES_REQUESTED) addressed
+
+- **MAJOR-1** (concurrent rotations after a timeout): the blocking thread owns the daemon's
+  stick guard for its whole life; `unlock_with_stick` and `enroll_stick` hold the new
+  `CredentialStoreFile::stick_lock` (`.stick-lock`, `flock`, 2 s) from the pad read to the
+  commit; `PadProof` carries the digest of its pending pad and `commit_stick` refuses another
+  attempt's rotation (`PadError::Superseded`). Tests: `test_hws2_a_proof_commits_only_its_own_rotation`,
+  `test_hws5_a_second_rotation_never_interleaves_with_a_stuck_one`,
+  `test_hws6_enrolment_waits_for_a_running_rotation`, `test_hws9_a_running_rotation_refuses_a_retry`,
+  `test_hws9_a_found_stick_refused_for_io_ends_the_request` (SUGGESTION-1).
+- **MINOR-1 / SUGGESTION-2**: one pinned directory descriptor per read or write, `fstatat`
+  before any open, `unlinkat` and `renameat`, opens through `/proc/self/fd/<fd>/`;
+  `test_hws4_a_fifo_pad_is_never_opened`.
+- **MINOR-2**: the ADR (item (8), and item (9) of the first hwkey ADR), `Docs/HWKEY_CRATE.md`,
+  `Docs/DAEMON.md` and the enrolment warning now say that a plugged stick needs no action, so
+  against the owner's own processes it adds nothing to the face, and that a FAT stick mounted
+  for the owner can be read and copied by them.
+- No existing assertion changed; HWS7 gained two warning needles, HWS10 new invariants.
+
+## 7. Left for PR 5
 
 The setup Advanced mode (with the clone warning) and the `ReadWritePaths` drop-in for the stick
 mounts next to the hidraw one, `soos-admin status` and the GUI, the hardware check, and the

@@ -439,3 +439,74 @@ fn test_hws6_nothing_is_stored_on_any_failure() {
     );
     assert!(!f.pad_path().exists(), "the pad file is removed");
 }
+
+/// Review MAJOR-1 of #817 PR 4: attempt A has persisted its pending pad and is still writing
+/// (phase 2, its request timed out); a retry B must not start a second rotation. B is refused
+/// while A holds the rotation lock, A then finishes, and the genuine stick keeps working (no
+/// false clone detection).
+#[test]
+fn test_hws5_a_second_rotation_never_interleaves_with_a_stuck_one() {
+    let f = Fixture::new();
+    f.enroll();
+    // Attempt A: lock, phase 1 (pending pad persisted), phase 2 not finished yet.
+    let lock_a = f.store.stick_lock().unwrap();
+    let presented = f.on_stick();
+    let (proof_a, pad_a) = f
+        .store
+        .update(|s| Ok(s.verify_stick(&alice(), &presented, secret(2))))
+        .unwrap()
+        .unwrap();
+    let before = f.store.load().unwrap().encode();
+    // Attempt B (the retry) is refused without touching the store or the stick.
+    assert_eq!(
+        f.unlock(3),
+        StickOutcome::Refused(StickRefusal::Store(StoreFileError::Busy))
+    );
+    assert_eq!(f.store.load().unwrap().encode(), before);
+    assert_eq!(f.on_stick(), presented);
+    // A's late write lands and A commits its own rotation.
+    let mount = f.locator().locate(&volume()).unwrap();
+    mount.write_pad(&pad_a).unwrap();
+    f.store
+        .update(|s| Ok(s.commit_stick(&proof_a)))
+        .unwrap()
+        .unwrap();
+    drop(lock_a);
+    // The genuine stick (now holding A's pad) keeps working.
+    assert!(matches!(f.unlock(4), StickOutcome::Unlocked(_)));
+    assert!(!f.stored().listing()[0].compromised);
+}
+
+/// Review MAJOR-1: enrolment takes the same rotation lock.
+#[test]
+fn test_hws6_enrolment_waits_for_a_running_rotation() {
+    let f = Fixture::new();
+    let _held = f.store.stick_lock().unwrap();
+    let refused = enroll_stick(
+        &f.store,
+        &f.locator(),
+        &StickEnrollRequest {
+            user: &alice(),
+            label: &Label::parse("usb").unwrap(),
+            volume: &volume(),
+        },
+        kid(7),
+        secret(1),
+    );
+    assert_eq!(refused, Err(StickEnrollError::Store(StoreFileError::Busy)));
+    assert!(!f.pad_path().exists());
+}
+
+/// Review SUGGESTION-2: a FIFO planted as the pad is refused from `fstatat`, never opened (an
+/// open would block).
+#[test]
+fn test_hws4_a_fifo_pad_is_never_opened() {
+    let f = Fixture::new();
+    nix::unistd::mkfifo(
+        &f.pad_path(),
+        nix::sys::stat::Mode::from_bits_truncate(0o600),
+    )
+    .unwrap();
+    let mount = f.locator().locate(&volume()).unwrap();
+    assert_eq!(mount.read_pad().unwrap_err(), StickIoError::WrongType);
+}

@@ -1124,3 +1124,40 @@ async fn test_hws9_no_stick_or_no_opt_in_keeps_the_fido2_path() {
     assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
     assert_eq!(h.stick.generation(), 0);
 }
+
+/// HWS9 (review SUGGESTION-1 of #817 PR 4): a stick that is found but cannot be used (here its
+/// write fails) ends the request: no FIDO2 key is opened and no PIN relay starts.
+#[tokio::test]
+async fn test_hws9_a_found_stick_refused_for_io_ends_the_request() {
+    let h = harness_with(stick_options()).await;
+    std::fs::create_dir(h.stick.mount.join(soos_hwkey_adapter::stick::PAD_TEMP_NAME)).unwrap();
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0xd8).await;
+    assert!(!ex.challenged, "no FIDO2 relay after a found stick");
+    assert_eq!(
+        verdict(&ex),
+        (Verdict::Unavailable, ReasonClass::InternalError)
+    );
+    assert_eq!(h.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(h.stick.generation(), 0);
+}
+
+/// HWS9 (review MAJOR-1 of #817 PR 4): while an earlier rotation still holds the rotation lock
+/// (a timed-out request whose thread still writes), a new request is refused without touching
+/// the stick and without falling back to FIDO2.
+#[tokio::test]
+async fn test_hws9_a_running_rotation_refuses_a_retry() {
+    let h = harness_with(stick_options()).await;
+    let held = h.store.stick_lock().unwrap();
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0xd9).await;
+    assert!(!ex.challenged);
+    assert_eq!(
+        verdict(&ex),
+        (Verdict::Unavailable, ReasonClass::RateLimited)
+    );
+    assert_eq!(h.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(h.stick.generation(), 0);
+    drop(held);
+    let ex = exchange(&h.sock, Client::Silent, 0xda).await;
+    assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+    assert_eq!(h.stick.generation(), 1);
+}

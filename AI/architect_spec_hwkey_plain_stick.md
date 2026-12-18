@@ -53,6 +53,11 @@ stick has no lock on removal.
 6. The stick step runs only with `plain_stick` (therefore `key_and_face`) after a matched face;
    `decide` takes only a `CommittedStick`.
 7. The blocking stick I/O runs in `spawn_blocking` under `connection_timeout`; a timeout refuses.
+8. (Review MAJOR-1) One rotation at a time: the blocking thread owns the daemon's stick guard,
+   the adapter holds `stick_lock` from the pad read to the commit, and `commit_stick` confirms
+   only the proof's own pending digest.
+9. (Review MINOR-1) Entry operations relative to one pinned directory descriptor; `fstatat`
+   before any open.
 
 ## 4. Tests (red first)
 

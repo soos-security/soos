@@ -48,7 +48,7 @@ use soos_hwkey::{
 use soos_hwkey_adapter::{
     supports_relay, unlock_with_stick, AssertionRequest, AuthenticatorError, CredentialStoreFile,
     HidrawRelayOpener, PinRelay, PinUvAuthParam, RelayOpener, StickLocator, StickOutcome,
-    StickRefusal,
+    StickRefusal, StoreFileError,
 };
 use soos_protocol::codec::decode_payload;
 use soos_protocol::key_relay::{
@@ -162,6 +162,11 @@ pub struct KeyUnlock {
     pin_entry_timeout: Duration,
     /// Where the plain sticks are looked for (`plain_stick` only).
     sticks: StickLocator,
+    /// Held by the blocking stick thread for its whole life (an owned guard moved into it), so
+    /// a request that timed out never lets a retry start a second rotation while the old
+    /// thread still writes (review MAJOR-1 of #817 PR 4); the adapter's rotation lock covers
+    /// the same window across processes.
+    stick_busy: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Removes its account from the in-flight set when the ceremony ends, whatever the path.
@@ -255,6 +260,7 @@ impl KeyUnlock {
             device: tokio::sync::Mutex::new(()),
             pin_entry_timeout: Duration::from_millis(KEY_PIN_ENTRY_TIMEOUT_MS),
             sticks: StickLocator::system(),
+            stick_busy: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -601,8 +607,11 @@ impl KeyUnlock {
     }
 
     /// The plain-stick step: `None` when no stick of `user` is mounted (the FIDO2 relay runs),
-    /// otherwise the final verdict. The blocking I/O is bounded by `bound`; a stuck stick
-    /// refuses (its thread finishes or fails on its own, the rotation stays consistent).
+    /// otherwise the final verdict. The blocking I/O is bounded by `bound`; past it the request
+    /// is refused, but the thread keeps running until its rotation ends, and it keeps
+    /// `stick_busy` (and the adapter's rotation lock) until then: every stick step meanwhile is
+    /// refused (`Unavailable` / `RateLimited`) without touching any stick, so two rotations
+    /// never interleave (review MAJOR-1 of #817 PR 4).
     async fn stick_step(
         &self,
         user: &UserName,
@@ -612,10 +621,19 @@ impl KeyUnlock {
         let Ok(next) = soos_hwkey_adapter::random::pad_secret() else {
             return Some((Verdict::Unavailable, ReasonClass::InternalError));
         };
+        let Ok(busy) = Arc::clone(&self.stick_busy).try_lock_owned() else {
+            warn!(
+                "An earlier plain stick rotation is still running; refusing (fallback to the next \
+                 PAM module)"
+            );
+            return Some((Verdict::Unavailable, ReasonClass::RateLimited));
+        };
         let store = self.store.clone();
         let locator = self.sticks.clone();
         let stick_user = user.clone();
         let task = tokio::task::spawn_blocking(move || {
+            // Released only when this thread is done, whatever the request became.
+            let _busy = busy;
             unlock_with_stick(&store, &locator, &stick_user, next)
         });
         let outcome = match timeout(bound, task).await {
@@ -655,6 +673,10 @@ impl KeyUnlock {
             StickOutcome::Refused(StickRefusal::Io(error)) => {
                 warn!(error = %error, "Plain stick could not be used (fallback to the next PAM module)");
                 Some((Verdict::Unavailable, ReasonClass::InternalError))
+            }
+            StickOutcome::Refused(StickRefusal::Store(StoreFileError::Busy)) => {
+                warn!("Another plain stick rotation holds the lock; refusing (fallback to the next PAM module)");
+                Some((Verdict::Unavailable, ReasonClass::RateLimited))
             }
             StickOutcome::Refused(StickRefusal::Store(error)) => {
                 warn!(error = %error, "Security key store refused (fallback to the next PAM module)");

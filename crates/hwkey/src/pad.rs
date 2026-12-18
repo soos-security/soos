@@ -47,6 +47,9 @@ pub enum PadError {
     Malformed,
     /// No rotation waits for confirmation.
     NoPendingRotation,
+    /// The pending rotation is not the one this proof started (another attempt rotated the
+    /// stick meanwhile); nothing is confirmed.
+    Superseded,
 }
 
 impl fmt::Display for PadError {
@@ -59,6 +62,7 @@ impl fmt::Display for PadError {
             Self::Mismatch => "plain stick pad does not match",
             Self::Malformed => "plain stick pad file is malformed",
             Self::NoPendingRotation => "no plain stick rotation is pending",
+            Self::Superseded => "plain stick rotation was superseded by another attempt",
         })
     }
 }
@@ -185,11 +189,24 @@ pub(crate) fn parse_canonical_u64(text: &str) -> Option<u64> {
 }
 
 /// Proof that a pad of the plain stick of `user` matched. Not a factor by itself: commit it
-/// with [`crate::CredentialStore::commit_stick`] once the next pad is on the stick.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// with [`crate::CredentialStore::commit_stick`] once the next pad is on the stick. It carries
+/// the digest of the pad this attempt asked to write, so it confirms only its own rotation,
+/// never one another attempt started meanwhile (review MAJOR-1 of #817 PR 4).
+#[derive(Clone, PartialEq, Eq)]
 pub struct PadProof {
     key_id: KeyId,
     user: UserName,
+    pending: [u8; 32],
+}
+
+impl fmt::Debug for PadProof {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PadProof")
+            .field("key_id", &self.key_id)
+            .field("user", &self.user)
+            .field("pending", &"<redacted>")
+            .finish()
+    }
 }
 
 impl PadProof {
@@ -343,12 +360,27 @@ impl PadState {
         }
         self.promote()
     }
+
+    /// The pad of `proof` reached the stick: confirms only when the pending rotation is the
+    /// one `proof` started.
+    pub(crate) fn confirm_proof(&mut self, proof: &PadProof) -> Result<(), PadError> {
+        if self.compromised {
+            return Err(PadError::Compromised);
+        }
+        let pending = self.pending.ok_or(PadError::NoPendingRotation)?;
+        if !bool::from(pending.ct_eq(&proof.pending)) {
+            return Err(PadError::Superseded);
+        }
+        self.promote()
+    }
 }
 
-/// Checks the stick pad and rotates it; used by [`crate::CredentialStore::verify_stick`].
-pub(crate) fn proof(key_id: KeyId, user: &UserName) -> PadProof {
+/// The proof of a verified pad whose next pad is `written`; used by
+/// [`crate::CredentialStore::verify_stick`].
+pub(crate) fn proof(key_id: KeyId, user: &UserName, written: &StickPad) -> PadProof {
     PadProof {
         key_id,
         user: user.clone(),
+        pending: written.digest(),
     }
 }

@@ -29,8 +29,11 @@ use soos_hwkey_adapter::{
 pub const STICK_COPY_WARNING: &str = "WARNING: a plain USB stick is not a security key. Anyone \
 who holds it for a moment can copy it (for example with dd), and soos detects the copy only \
 after the genuine stick was used again. soos therefore accepts the stick only together with \
-the face ([hwkey] mode = \"key_and_face\" and plain_stick = true), never on its own. Prefer \
-a FIDO2 security key.";
+the face ([hwkey] mode = \"key_and_face\" and plain_stick = true), never on its own. A \
+plugged stick needs no touch and no PIN: against programs running in your own session (for \
+example malware calling sudo while you face the camera) it adds nothing to the face, and on a \
+FAT stick mounted for your user those programs can read and copy it. Prefer a FIDO2 security \
+key.";
 
 /// The production store directory.
 pub const DEFAULT_HWKEY_DIR: &str = soos_hwkey_adapter::HWKEY_DIR;
