@@ -69,6 +69,13 @@ fn lookup_error(_uid: u32) -> Result<Option<String>, String> {
     Err("nss backend unavailable".to_string())
 }
 
+/// Serializes the tests of this file. They share `UNBOUND_LOOKUPS` and the process-wide
+/// account-lookup slot pool (`MAX_ACCOUNT_LOOKUPS_IN_FLIGHT`), and the 250 ms lookup bound:
+/// run concurrently, the slow-lookup test holds a slot for 650 ms and the other suites add
+/// load, so a lookup could miss its bound and the counted lookup could be skipped (an
+/// intermittent `before + 1` failure). Test setup only: no assertion changes.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 static UNBOUND_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 
 fn lookup_counting(_uid: u32) -> Result<Option<String>, String> {
@@ -245,6 +252,7 @@ async fn auth(fx: &Fixture) -> Response {
 /// resolves to `bob` is answered `Unavailable` and no match runs.
 #[tokio::test]
 async fn test_bsto01_template_of_another_account_is_unavailable() {
+    let _serial = SERIAL.lock().await;
     let fx = fixture(Some("alice"), lookup_bob).await;
     let resp = auth(&fx).await;
     assert_eq!(resp.verdict, Verdict::Unavailable);
@@ -257,6 +265,7 @@ async fn test_bsto01_template_of_another_account_is_unavailable() {
 
 #[tokio::test]
 async fn test_bsto01_template_whose_uid_has_no_account_is_unavailable() {
+    let _serial = SERIAL.lock().await;
     let fx = fixture(Some("alice"), lookup_none).await;
     let resp = auth(&fx).await;
     assert_eq!(resp.verdict, Verdict::Unavailable);
@@ -265,6 +274,7 @@ async fn test_bsto01_template_whose_uid_has_no_account_is_unavailable() {
 
 #[tokio::test]
 async fn test_bsto01_account_lookup_error_fails_closed() {
+    let _serial = SERIAL.lock().await;
     let fx = fixture(Some("alice"), lookup_error).await;
     let resp = auth(&fx).await;
     assert_eq!(resp.verdict, Verdict::Unavailable);
@@ -273,6 +283,7 @@ async fn test_bsto01_account_lookup_error_fails_closed() {
 
 #[tokio::test]
 async fn test_bsto01_template_of_the_current_account_is_matched() {
+    let _serial = SERIAL.lock().await;
     let fx = fixture(Some("alice"), lookup_alice).await;
     let resp = auth(&fx).await;
     assert_eq!(resp.verdict, Verdict::Allow);
@@ -281,6 +292,7 @@ async fn test_bsto01_template_of_the_current_account_is_matched() {
 
 #[tokio::test]
 async fn test_bsto01_unbound_template_keeps_its_behaviour_without_lookup() {
+    let _serial = SERIAL.lock().await;
     let before = UNBOUND_LOOKUPS.load(Ordering::SeqCst);
     let fx = fixture(None, lookup_counting).await;
     let resp = auth(&fx).await;
@@ -301,6 +313,7 @@ async fn test_bsto01_unbound_template_keeps_its_behaviour_without_lookup() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_bsto01_check_template_account_classifies_and_bounds_the_lookup() {
+    let _serial = SERIAL.lock().await;
     assert_eq!(
         check_template_account(Some("alice"), 1000, lookup_alice).await,
         AccountBinding::Bound
