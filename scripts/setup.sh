@@ -86,6 +86,11 @@ readonly EXIT_INCOMPLETE=3
 readonly EXIT_REFUSED=4
 readonly EXIT_COMPANION=5
 readonly EXIT_PAM=6
+# Face and companion installed, but the Tailscale exposure the run planned is not verified
+# (connection down, handler not configured, Funnel not answering from the Internet, or Funnel
+# requested without the node attribute; spec AI/architect_spec_one_command_setup.md section 4.1,
+# 6 there, renumbered because 6 is the PAM activation).
+readonly EXIT_FUNNEL=8
 readonly EXIT_BUILD=40
 readonly EXIT_NOT_READY=70
 
@@ -249,6 +254,17 @@ TS_LOGIN=""
 RP_ID=""
 COMPANION_OPTS=false
 declare -A FEATURE_FLAG=()
+# Tailscale exposure (GitHub #362/#707 PR B; ADR 2026-12-18 "Setup Exposes the Phone Companion
+# Through Tailscale"): --no-tailscale keeps every step printed, --no-tailscale-recover forbids
+# the one reconnection of a stuck Funnel. The internal --tailscale-* options carry the user
+# half's decisions to the root half (never the login or the node name).
+NO_TAILSCALE=false
+NO_TS_RECOVER=false
+TS_SETUP_ARG=""
+TS_SIGN_IN_ARG=""
+TS_KEY_ARG=""
+TS_EXPOSE_ARG=""
+TS_RECOVER_ARG=""
 
 usage() {
     cat <<EOF
@@ -379,8 +395,25 @@ app override included, are not); without them it is left as it is:
                            camera view and Funnel)
   --ring <on|off>          Ring this PC from the phone (ring); on writes ring = true,
                            and a passkey check is asked for every ring
-  Setup runs no Tailscale command except the read-only version check: the serve or
-  funnel command and the passkey enrollment are printed for you to run.
+  --no-tailscale
+                           Never change Tailscale: the serve or funnel command is
+                           printed for you to run (only the version is read)
+  --no-tailscale-recover   Never reconnect Tailscale (down, then up) when the
+                           Funnel address closes every connection
+  Tailscale (scripts/setup_exposure.sh, in the system phase): setup reads this PC's
+  Tailscale name and account (they become the login and node name when no option or
+  managed remote.toml gives them), installs Tailscale with the distribution's official
+  method and runs the first sign-in when it is missing (Arch package; the pinned and
+  fingerprint-checked repository of pkgs.tailscale.com on Debian, Ubuntu and Fedora),
+  then publishes the companion socket on the tailnet (serve), or on the Internet with
+  Funnel when --funnel is on (an interactive run asks first; --yes does not), checks the
+  public address from outside through Tailscale's own name servers, and reconnects a
+  stuck Funnel once. It never replaces another handler on HTTPS port 443. An
+  interactive run from a local seat ends by showing the passkey enrollment code.
+  --tailscale-setup <install|start|login>, --tailscale-sign-in <yes|no>,
+  --tailscale-key <FILE>, --tailscale-expose <funnel|serve>, --tailscale-recover <yes|no>
+                           Internal: the Tailscale decisions of the user half for
+                           --system-phase
   --system-phase           Internal: root half, run by the user half through sudo
   --artifact-dir <DIR>     Internal: release artifacts for --system-phase
   --local-seat <yes|no>    Internal: local-seat verdict of the user half for
@@ -414,6 +447,9 @@ Exit codes:
   6   installed, but the PAM activation failed (the PAM stack was restored to
       its content before the step; nothing else rolled back); a failed
       enrollment of the same run keeps exit 3
+  8   installed with the phone companion, but the Tailscale exposure is not
+      verified (connection down, handler missing, or the Funnel address does not
+      answer from the Internet); the steps are printed; codes 3, 5 and 6 win
   40  build failed (nothing installed)
   70  installed, but the daemon is not ready (nothing rolled back)
   129 hangup (HUP), 131 quit (QUIT): as 130 and 143
@@ -615,6 +651,31 @@ while [[ $# -gt 0 ]]; do
         --no-remote)
             NO_REMOTE=true
             shift
+            ;;
+        --no-tailscale)
+            NO_TAILSCALE=true
+            shift
+            ;;
+        --no-tailscale-recover)
+            NO_TS_RECOVER=true
+            shift
+            ;;
+        --tailscale-setup|--tailscale-sign-in|--tailscale-expose|--tailscale-recover)
+            require_value "$@"
+            case "$1 $2" in
+                "--tailscale-setup install"|"--tailscale-setup start"|"--tailscale-setup login") TS_SETUP_ARG="$2" ;;
+                "--tailscale-sign-in yes"|"--tailscale-sign-in no") TS_SIGN_IN_ARG="$2" ;;
+                "--tailscale-expose funnel"|"--tailscale-expose serve") TS_EXPOSE_ARG="$2" ;;
+                "--tailscale-recover yes"|"--tailscale-recover no") TS_RECOVER_ARG="$2" ;;
+                *) usage_error "Invalid value for $1: '$2'" ;;
+            esac
+            shift 2
+            ;;
+        --tailscale-key)
+            require_value "$@"
+            [[ "$2" == /* && "/$2/" != */../* && "$2" =~ ^[A-Za-z0-9._/@+-]+$ ]] || usage_error "--tailscale-key takes an absolute path"
+            TS_KEY_ARG="$2"
+            shift 2
             ;;
         --tailscale-login)
             require_value "$@"
@@ -849,6 +910,11 @@ phase_escalates() {
     [[ -z "${ONLY_PHASE}" ]] || phase_root_only
 }
 
+# The Tailscale decisions are internal to the root half of a full run.
+if [[ -n "${TS_SETUP_ARG}${TS_SIGN_IN_ARG}${TS_KEY_ARG}${TS_EXPOSE_ARG}${TS_RECOVER_ARG}" ]] \
+        && [[ "${SYSTEM_PHASE}" != true || -n "${ONLY_PHASE}" ]]; then
+    usage_error "--tailscale-setup, --tailscale-sign-in, --tailscale-key, --tailscale-expose and --tailscale-recover are internal to --system-phase"
+fi
 if [[ "${SYSTEM_PHASE}" == true ]]; then
     # The root half only receives the daemon side of the camera view.
     if [[ "${NO_REMOTE}" == true || -n "${TS_LOGIN}" || -n "${RP_ID}" ]]; then
@@ -984,6 +1050,7 @@ clean_value() {
 OS_ID=""
 OS_ID_LIKE=""
 OS_PRETTY=""
+OS_CODENAME=""
 # os-release is parsed line by line, never sourced or evaluated.
 parse_os_release() {
     local file="$1" line
@@ -992,6 +1059,7 @@ parse_os_release() {
             ID=*) OS_ID="$(clean_value "${line#ID=}")" ;;
             ID_LIKE=*) OS_ID_LIKE="$(clean_value "${line#ID_LIKE=}")" ;;
             PRETTY_NAME=*) OS_PRETTY="$(clean_value "${line#PRETTY_NAME=}")" ;;
+            VERSION_CODENAME=*) OS_CODENAME="$(clean_value "${line#VERSION_CODENAME=}")" ;;
         esac
     done < "${file}"
 }
@@ -1872,6 +1940,32 @@ readonly LEGACY_SENDER_UNIT="soos-push-sender.service"
 SENDER_SOCKET_UNIT=""
 PUSH_SENDER_PLAN=""
 DAEMON_PREVIEW_STATE=""
+# Tailscale exposure (spec AI/architect_spec_one_command_setup.md section 7): the read-only
+# detection of scripts/setup_exposure.sh (the login only in memory, never printed, logged or
+# passed to root), the decision of this run and the outcome after the companion phase.
+EXPOSURE_HELPER="${SCRIPT_DIR}/setup_exposure.sh"
+EXPOSURE_HELPER_OK=false
+[[ -f "${EXPOSURE_HELPER}" && -r "${EXPOSURE_HELPER}" ]] && EXPOSURE_HELPER_OK=true
+TSD_STATE=""
+TSD_HOST=""
+TSD_LOGIN=""
+TSD_TAGGED=no
+TSD_HTTPS=unknown
+TSD_FUNNEL_CAP=unknown
+TSD_HANDLER=unknown
+TSD_FUNNEL=off
+IDENTITY_DETECTED=false
+INTERACTIVE=false
+EXPOSE=""
+EXPOSE_REASON=""
+TS_SETUP=""
+TS_SIGN_IN=no
+TS_KEY_DIR=""
+TS_KEY_FILE=""
+TS_RECOVER=no
+TS_RECOVER_NOTE=""
+FUNNEL_UNAVAILABLE=false
+FUNNEL_FAILED=false
 
 # The daemon.toml setup creates when none exists (camera view, daemon side).
 render_daemon_preview() {
@@ -2612,6 +2706,377 @@ companion_skip_manager() {
     warn "The phone companion is skipped (the rest of setup runs): ${MANAGER_MISMATCH}"
 }
 
+# Reads the Tailscale state through the helper (read-only, also in a dry run). Only strict
+# values are kept; the login stays in memory.
+exposure_detect() {
+    TSD_STATE=""
+    TSD_HOST=""
+    TSD_LOGIN=""
+    TSD_TAGGED=no
+    TSD_HTTPS=unknown
+    TSD_FUNNEL_CAP=unknown
+    TSD_HANDLER=unknown
+    TSD_FUNNEL=off
+    local out="" line key value
+    if [[ "${EXPOSURE_HELPER_OK}" == true ]]; then
+        out="$(bash "${EXPOSURE_HELPER}" detect --uid "${TARGET_UID}" 2>/dev/null)" || out=""
+    fi
+    while IFS= read -r line; do
+        key="${line%%=*}"
+        value="${line#*=}"
+        case "${key}" in
+            state) [[ "${value}" =~ ^[A-Za-z-]{1,32}$ ]] && TSD_STATE="${value}" ;;
+            host) valid_rp_id "${value}" && TSD_HOST="${value}" ;;
+            login) valid_login "${value}" && TSD_LOGIN="${value}" ;;
+            tagged) [[ "${value}" == yes ]] && TSD_TAGGED=yes ;;
+            caps_https) [[ "${value}" =~ ^(yes|no|unknown)$ ]] && TSD_HTTPS="${value}" ;;
+            caps_funnel) [[ "${value}" =~ ^(yes|no|unknown)$ ]] && TSD_FUNNEL_CAP="${value}" ;;
+            handler) [[ "${value}" =~ ^(none|ours|foreign|unknown)$ ]] && TSD_HANDLER="${value}" ;;
+            funnel) [[ "${value}" =~ ^(on|off)$ ]] && TSD_FUNNEL="${value}" ;;
+        esac
+    done <<< "${out}"
+    [[ -n "${TSD_STATE}" ]] || TSD_STATE="unavailable"
+}
+
+# Identity precedence (spec section 7.1, R1-8, R2-9): options, then the managed (or user)
+# file, then this PC's Tailscale node; a configured value that differs from the node is used
+# with a warning that never names the login. An interactive run confirms a detected identity.
+use_detected_identity() {
+    local answer=""
+    IDENTITY_DETECTED=false
+    [[ "${TSD_STATE}" == Running && -n "${TSD_HOST}" ]] || return 0
+    if [[ -n "${COMPANION_RP_ID}" && "${COMPANION_RP_ID}" != "${TSD_HOST}" ]]; then
+        warn "The configured node name ${COMPANION_RP_ID} differs from this PC's Tailscale name ${TSD_HOST}; the configured one is used."
+    fi
+    if [[ -n "${COMPANION_LOGIN}" && -n "${TSD_LOGIN}" && "${COMPANION_LOGIN}" != "${TSD_LOGIN}" ]]; then
+        warn "The configured login differs from this PC's Tailscale account; the configured one is used."
+    fi
+    if [[ -z "${COMPANION_RP_ID}" ]]; then
+        COMPANION_RP_ID="${TSD_HOST}"
+        IDENTITY_DETECTED=true
+    fi
+    if [[ -z "${COMPANION_LOGIN}" && -n "${TSD_LOGIN}" ]]; then
+        COMPANION_LOGIN="${TSD_LOGIN}"
+        IDENTITY_DETECTED=true
+    fi
+    if [[ "${IDENTITY_DETECTED}" == true && "${INTERACTIVE}" == true ]]; then
+        read -r -p "Use this PC's Tailscale name ${TSD_HOST} and the Tailscale account that owns it for the phone companion? [Y/n] " answer || answer=""
+        case "${answer}" in
+            n|N|no|NO)
+                COMPANION_LOGIN="${TS_LOGIN:-${FILE_LOGIN}}"
+                COMPANION_RP_ID="${RP_ID:-${FILE_RP_ID}}"
+                IDENTITY_DETECTED=false
+                ;;
+        esac
+    fi
+}
+
+# Whether this distribution can install Tailscale with its official method (owner decision
+# OD-Q1 of 2026-10-23): the Arch package, or Tailscale's own repository on Debian, Ubuntu and
+# Fedora behind the pinned key fingerprint (gpg reads it).
+tailscale_install_supported() {
+    [[ "${SKIP_PACKAGES}" != true ]] || return 1
+    case "${FAMILY}" in
+        arch) return 0 ;;
+        debian)
+            [[ "${OS_ID}" == ubuntu || "${OS_ID}" == debian ]] || return 1
+            [[ "${OS_CODENAME}" =~ ^[a-z]{1,32}$ ]] || return 1
+            command -v gpg >/dev/null 2>&1
+            ;;
+        fedora) command -v gpg >/dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+
+# The exposure of this run (spec section 7.2): EXPOSE funnel, serve or printed (with
+# EXPOSE_REASON), and TS_SETUP install, start or login when Tailscale is not running yet.
+decide_exposure() {
+    EXPOSE="printed"
+    EXPOSE_REASON=""
+    TS_SETUP=""
+    FUNNEL_UNAVAILABLE=false
+    TS_SIGN_IN=no
+    [[ -t 1 && "${DRY_RUN}" != true ]] && TS_SIGN_IN=yes
+    if [[ "${NO_TAILSCALE}" == true ]]; then
+        EXPOSE_REASON="--no-tailscale"
+        return 0
+    fi
+    if [[ "${EXPOSURE_HELPER_OK}" != true ]]; then
+        EXPOSE_REASON="scripts/setup_exposure.sh is missing"
+        return 0
+    fi
+    local root_half=true
+    [[ -n "${ONLY_PHASE}" ]] && root_half=false
+    case "${TSD_STATE}" in
+        Running) ;;
+        absent)
+            if [[ "${root_half}" == true ]] && tailscale_install_supported; then
+                TS_SETUP="install"
+            else
+                EXPOSE_REASON="Tailscale is not installed"
+                return 0
+            fi
+            ;;
+        daemon-down)
+            if [[ "${root_half}" == true ]]; then
+                TS_SETUP="start"
+            else
+                EXPOSE_REASON="the Tailscale daemon is not running"
+                return 0
+            fi
+            ;;
+        NeedsLogin|NoState|Stopped)
+            if [[ "${root_half}" == true && "${TS_SIGN_IN}" == yes ]]; then
+                TS_SETUP="login"
+            else
+                EXPOSE_REASON="this PC is not signed in to Tailscale"
+                return 0
+            fi
+            ;;
+        *)
+            EXPOSE_REASON="the Tailscale state cannot be read (state ${TSD_STATE})"
+            return 0
+            ;;
+    esac
+    if [[ "${COMPANION_RUN}" != true ]]; then
+        EXPOSE_REASON="the phone companion is not set up in this run"
+        return 0
+    fi
+    if [[ "${CONFIG_ACTION}" == kept ]]; then
+        EXPOSE_REASON="${REMOTE_CONFIG} is not managed by setup"
+        return 0
+    fi
+    if [[ "${root_half}" != true ]]; then
+        EXPOSE_REASON="--only-phase ${ONLY_PHASE} has no system phase"
+        return 0
+    fi
+    if [[ "${XDG_RUNTIME_DIR:-}" != "/run/user/${TARGET_UID}" ]]; then
+        EXPOSE_REASON="the companion socket is outside /run/user/${TARGET_UID}"
+        return 0
+    fi
+    if [[ -z "${TS_SETUP}" ]]; then
+        if [[ "${TSD_HANDLER}" == foreign ]]; then
+            EXPOSE_REASON="HTTPS port 443 of this node already serves something else; setup never replaces it"
+            return 0
+        fi
+        if [[ "${TSD_HTTPS}" == no ]]; then
+            EXPOSE_REASON="HTTPS certificates are off in the tailnet (admin console, DNS, HTTPS Certificates)"
+            return 0
+        fi
+    fi
+    if [[ "${FEATURE_VALUE[allow_funnel]:-false}" != true ]]; then
+        EXPOSE="serve"
+    elif [[ "${TSD_FUNNEL_CAP}" == no ]]; then
+        EXPOSE="serve"
+        FUNNEL_UNAVAILABLE=true
+    else
+        EXPOSE="funnel"
+    fi
+}
+
+# Consent to reconnect a stuck Funnel once (spec section 7.5): never over a tailnet SSH
+# session (tailscale down would cut it), never with --no-tailscale-recover.
+decide_recovery() {
+    TS_RECOVER=yes
+    TS_RECOVER_NOTE=""
+    local conn="${SSH_CONNECTION:-}"
+    local client="${conn%% *}"
+    if [[ "${NO_TS_RECOVER}" == true ]]; then
+        TS_RECOVER=no
+        TS_RECOVER_NOTE="--no-tailscale-recover"
+    elif [[ -n "${SSH_CONNECTION:-}" ]]; then
+        if [[ "${client}" =~ ^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}$ \
+                || "${client,,}" == fd7a:115c:a1e0:* ]]; then
+            TS_RECOVER=no
+            TS_RECOVER_NOTE="SSH over the tailnet"
+        elif [[ ! "${client}" =~ ^[0-9A-Fa-f.:]{2,45}$ ]]; then
+            TS_RECOVER=no
+            TS_RECOVER_NOTE="SSH session of unknown origin"
+        fi
+    elif [[ "${LOCAL_SEAT}" != true && -n "${SSH_CLIENT:-}" ]]; then
+        TS_RECOVER=no
+        TS_RECOVER_NOTE="SSH session of unknown origin"
+    fi
+}
+
+print_exposure_plan() {
+    local socket="/run/user/${TARGET_UID}/soos-remote/remote.sock" host="${COMPANION_RP_ID:-this node}"
+    case "${TS_SETUP}" in
+        install) plan "tailscale install" "will run" "Tailscale from the official ${FAMILY} repository (pinned key fingerprint on Debian, Ubuntu and Fedora), then tailscaled.service enabled and started, in the system phase" ;;
+        start) plan "tailscale start" "will run" "systemctl enable --now tailscaled.service in the system phase" ;;
+    esac
+    if [[ -n "${TS_SETUP}" ]]; then
+        if [[ "${TS_SIGN_IN}" == yes ]]; then
+            plan "tailscale sign-in" "will run" "if this PC is not signed in, Tailscale prints a link to open in a browser; setup waits up to 10 minutes"
+        else
+            plan "tailscale sign-in" "printed only" "no terminal to show the sign-in link"
+        fi
+    fi
+    case "${EXPOSE}" in
+        funnel)
+            plan "tailscale" "expose ${host} to the Internet (Funnel)" "unix:${socket}, in the system phase, then checked from outside through Tailscale's name servers"
+            if [[ "${TS_RECOVER}" == yes ]]; then
+                plan "tailscale recovery" "allowed" "if the public address closes every connection, Tailscale is reconnected once (down, then up: a few seconds offline; at most about 5 minutes)"
+            else
+                plan "tailscale recovery" "not allowed (${TS_RECOVER_NOTE})" "a stuck Funnel is reported with the commands"
+            fi
+            ;;
+        serve)
+            plan "tailscale" "expose on the tailnet only (serve)" "unix:${socket} at https://${host}/, in the system phase"
+            if [[ "${FUNNEL_UNAVAILABLE}" == true ]]; then
+                warn "Funnel is on in remote.toml but the tailnet policy does not grant this node the funnel attribute: the companion is served on the tailnet only (exit ${EXIT_FUNNEL} at the end)."
+            fi
+            ;;
+        printed)
+            if [[ "${EXPOSE_REASON}" == "--no-tailscale" ]]; then
+                plan "tailscale" "printed only" "setup runs no tailscale serve or funnel command; the steps are printed at the end"
+            else
+                plan "tailscale" "printed only" "${EXPOSE_REASON}; the steps are printed at the end"
+            fi
+            ;;
+    esac
+}
+
+# The first Funnel exposure asks a plain y/N question (owner decision OD-Q2; --yes skips it),
+# then the reconnection consent; both at plan time, before the first escalation.
+ask_exposure_questions() {
+    local answer=""
+    [[ "${INTERACTIVE}" == true && "${EXPOSE}" == funnel ]] || return 0
+    if [[ "${TSD_HANDLER}" != ours || "${TSD_FUNNEL}" != on ]]; then
+        read -r -p "Funnel makes the phone companion reachable from the Internet at https://${COMPANION_RP_ID}/ (sign-in needs your passkey). Turn it on? [y/N] " answer || answer=""
+        case "${answer}" in
+            y|Y|yes|YES) ;;
+            *)
+                EXPOSE="serve"
+                info "Funnel stays off for this run: the companion is published on the tailnet only."
+                return 0
+                ;;
+        esac
+    fi
+    if [[ "${TS_RECOVER}" == yes ]]; then
+        answer=""
+        read -r -p "If the public address does not answer, may setup reconnect Tailscale once (down, then up: a few seconds offline for every tailnet connection of this PC)? [Y/n] " answer || answer=""
+        case "${answer}" in
+            n|N|no|NO)
+                TS_RECOVER=no
+                TS_RECOVER_NOTE="declined"
+                ;;
+        esac
+    fi
+}
+
+# Downloads Tailscale's repository key as this user before the escalation (no curl as root);
+# the root half checks its fingerprint again on its own copy.
+fetch_tailscale_key() {
+    local out="" line
+    [[ "${TS_SETUP}" == install && ( "${FAMILY}" == debian || "${FAMILY}" == fedora ) ]] || return 0
+    local id="${OS_ID}"
+    [[ "${FAMILY}" == fedora ]] && id="fedora"
+    TS_KEY_DIR="$(mktemp -d)" || TS_KEY_DIR=""
+    if [[ -n "${TS_KEY_DIR}" ]]; then
+        out="$(bash "${EXPOSURE_HELPER}" fetch-key --id "${id}" --codename "${OS_CODENAME:-none}" --out "${TS_KEY_DIR}")" || out=""
+    fi
+    while IFS= read -r line; do
+        case "${line}" in
+            key=/*) TS_KEY_FILE="${line#key=}" ;;
+            \[*) printf '%s\n' "${line}" ;;
+        esac
+    done <<< "${out}"
+    if [[ -z "${TS_KEY_FILE}" ]]; then
+        printf '[SKIP] tailscale install: the repository key was not verified; the steps stay printed\n'
+        TS_SETUP=""
+        EXPOSE="printed"
+        EXPOSE_REASON="Tailscale is not installed"
+    fi
+}
+
+# The internal arguments of the root half (never the login or the node name).
+exposure_system_args() {
+    if [[ -n "${TS_SETUP}" ]]; then
+        SYSTEM_ARGS+=(--tailscale-setup "${TS_SETUP}" --tailscale-sign-in "${TS_SIGN_IN}")
+        [[ -n "${TS_KEY_FILE}" ]] && SYSTEM_ARGS+=(--tailscale-key "${TS_KEY_FILE}")
+    fi
+    case "${EXPOSE}" in
+        funnel|serve) SYSTEM_ARGS+=(--tailscale-expose "${EXPOSE}" --tailscale-recover "${TS_RECOVER}") ;;
+    esac
+    return 0
+}
+
+# After the companion phase (spec section 7.7): the outcome is derived from the live state,
+# as this user, never from the root half's output. FUNNEL_FAILED leads to exit 8.
+exposure_outcome() {
+    local out="" line result=""
+    FUNNEL_FAILED=false
+    case "${EXPOSE}" in
+        funnel|serve) ;;
+        *) return 0 ;;
+    esac
+    exposure_detect
+    if [[ "${TSD_STATE}" != Running ]]; then
+        bash "${EXPOSURE_HELPER}" hint down || true
+        FUNNEL_FAILED=true
+        return 0
+    fi
+    if [[ "${EXPOSE}" == serve ]]; then
+        if [[ "${TSD_HANDLER}" == ours ]]; then
+            printf '[OK] companion: https://%s/ is published on the tailnet\n' "${COMPANION_RP_ID}"
+        elif [[ "${TSD_HANDLER}" != unknown ]]; then
+            printf '[FAIL] tailscale: the tailnet handler of the companion is not configured\n'
+            FUNNEL_FAILED=true
+        fi
+        [[ "${FUNNEL_UNAVAILABLE}" == true ]] && FUNNEL_FAILED=true
+        return 0
+    fi
+    # Spike 6.c fallback: a handler the user cannot read is judged by the probe alone.
+    if [[ "${TSD_HANDLER}" != unknown && ( "${TSD_HANDLER}" != ours || "${TSD_FUNNEL}" != on ) ]]; then
+        printf '[FAIL] funnel: not configured\n'
+        FUNNEL_FAILED=true
+        return 0
+    fi
+    out="$(bash "${EXPOSURE_HELPER}" probe --host "${COMPANION_RP_ID}" --expect 200 --window e2e 2>/dev/null)" || out=""
+    while IFS= read -r line; do
+        [[ "${line}" == result=* ]] && result="${line#result=}"
+    done <<< "${out}"
+    if [[ "${result}" == answered:200 ]]; then
+        printf '[OK] companion: https://%s/ answers from the Internet\n' "${COMPANION_RP_ID}"
+        return 0
+    fi
+    warn "companion: https://${COMPANION_RP_ID}/ does not answer from the Internet (${result:-no result}): journalctl --user -u soos-remote -n 50"
+    bash "${EXPOSURE_HELPER}" hint unverified --host "${COMPANION_RP_ID}" || true
+    FUNNEL_FAILED=true
+}
+
+# The exit code after the companion phase: the first failing step wins (spec section 4.1).
+final_exit_code() {
+    local rc="$1" crc="$2"
+    if [[ "${rc}" -ne 0 ]]; then
+        printf '%s' "${rc}"
+    elif [[ "${crc}" -ne 0 ]]; then
+        printf '%s' "${crc}"
+    elif [[ "${FUNNEL_FAILED}" == true ]]; then
+        printf '%s' "${EXIT_FUNNEL}"
+    else
+        printf '0'
+    fi
+}
+
+# Owner decision OD-Q3: at the end of an interactive run from a local seat, with the companion
+# running and our handler published, the enrollment code is shown on the terminal directly
+# (never through a pipe, a variable or a log).
+show_enroll_code() {
+    [[ "${INTERACTIVE}" == true && "${LOCAL_SEAT}" == true && "${COMPANION_OK}" == true ]] || return 0
+    [[ "${TSD_STATE}" == Running && "${TSD_HANDLER}" == ours ]] || return 0
+    echo ""
+    info "Register the phone's passkey now:"
+    info "  1. On the phone, turn the Tailscale VPN ON."
+    info "  2. Open https://${COMPANION_RP_ID}/ ."
+    info "  3. Type the code shown below (valid 5 minutes) and create the passkey."
+    info "  4. Then you may turn the VPN off."
+    if ! "${BIN_DIR}/soos-remote" enroll-code; then
+        warn "The code could not be shown: run soos-remote enroll-code at this PC."
+    fi
+}
+
 # Decides whether the companion runs and with what; asks the login and node name in an
 # interactive run. Never writes.
 resolve_companion() {
@@ -2688,6 +3153,9 @@ resolve_companion() {
     done
     classify_remote_config
     CONFIG_FINGERPRINT="$(config_fingerprint)"
+    # This PC's Tailscale node (read-only): identity and exposure (--no-tailscale reads only
+    # the version).
+    [[ "${NO_TAILSCALE}" == true ]] || exposure_detect
     if [[ "${CONFIG_STATE}" == user ]]; then
         # A file setup did not write (owner decision of 2026-10-23): with a Tailscale login and
         # node name (flags first, then the file itself) it is saved as remote.toml.bak-<UTC> and
@@ -2724,6 +3192,7 @@ resolve_companion() {
     if [[ "${ASSUME_YES}" != true && "${DRY_RUN}" != true && -t 0 && -t 1 ]]; then
         INTERACTIVE=true
     fi
+    use_detected_identity
     if [[ "${INTERACTIVE}" == true && -z "${COMPANION_LOGIN}" ]]; then
         read -r -p "Tailscale login for the phone companion (for example you@example.com; empty: skip the companion): " answer || answer=""
         if [[ -n "${answer}" ]]; then
@@ -2805,6 +3274,7 @@ resolve_companion() {
 print_companion_plan() {
     if [[ "${COMPANION_RUN}" != true ]]; then
         plan companion "skipped (${COMPANION_SKIP_SHORT})" "${COMPANION_SKIP}"
+        print_exposure_plan
         return 0
     fi
     plan companion "will run" "scripts/install_remote.sh as ${TARGET_USER} (its own build of soos-remote, a second compile on the first run; binary in ${BIN_DIR}, user unit and its drop-in pinning ${REMOTE_CONFIG}, removal of a retired push sender user unit; unchanged files are reported as already up to date)"
@@ -2827,6 +3297,7 @@ print_companion_plan() {
                     ;;
                 *) what="${REMOTE_CONFIG}" ;;
             esac
+            [[ "${IDENTITY_DETECTED}" == true ]] && login="login from this PC's Tailscale account"
             [[ "${CONFIG_ACTION}" == "already done" ]] && status="already done"
             plan "companion config" "${status}" "${what}; ${login}, node ${COMPANION_RP_ID}: $(features_summary)$(user_config_notes)"
             print_daemon_preview_plan
@@ -2840,7 +3311,7 @@ print_companion_plan() {
             print_push_sender_plan
             ;;
     esac
-    plan "tailscale" "printed only" "setup runs no tailscale serve or funnel command; the steps are printed at the end"
+    print_exposure_plan
 }
 
 # Push sender, system side (ADR 2026-10-23): the root half enables the socket; the companion
@@ -3703,8 +4174,33 @@ finish_with_state() {
         error "Could not write ${STATE_FILE}; the changes of this run are kept (setup can be re-run)."
         exit "${EXIT_FAILURE}"
     fi
+    # The last step of the root half, after the enrollment and the pam phase; it never
+    # changes the exit code (the user half judges the outcome from the live state).
+    if [[ "${rc}" -eq 0 || "${rc}" -eq "${EXIT_INCOMPLETE}" || "${rc}" -eq "${EXIT_PAM}" ]]; then
+        phase_expose || true
+    fi
     print_summary
     exit "${rc}"
+}
+
+# Root half, last step (spec section 7.3; owner decisions OD-T1 and OD-Q1): install, start and
+# sign in to Tailscale, then publish the companion socket of --user, through
+# scripts/setup_exposure.sh, which re-checks every input as root.
+phase_expose() {
+    [[ -n "${TS_SETUP_ARG}${TS_EXPOSE_ARG}" ]] || return 0
+    if [[ "${EXPOSURE_HELPER_OK}" != true ]]; then
+        printf '[SKIP] tailscale: scripts/setup_exposure.sh is missing\n'
+        return 0
+    fi
+    if [[ -n "${TS_SETUP_ARG}" ]]; then
+        local -a prepare=(prepare --action "${TS_SETUP_ARG}" --family "${FAMILY}" --sysconfdir "${SYSCONFDIR}" --sign-in "${TS_SIGN_IN_ARG:-no}")
+        [[ -n "${TS_KEY_ARG}" ]] && prepare+=(--key "${TS_KEY_ARG}")
+        bash "${EXPOSURE_HELPER}" "${prepare[@]}" || true
+    fi
+    if [[ -n "${TS_EXPOSE_ARG}" ]]; then
+        bash "${EXPOSURE_HELPER}" expose --uid "${TARGET_UID}" --user "${TARGET_USER}" \
+            --mode "${TS_EXPOSE_ARG}" --recover "${TS_RECOVER_ARG:-no}" || true
+    fi
 }
 
 SYSTEM_SKIPPED=false
@@ -3900,7 +4396,11 @@ detected "distribution: ${OS_PRETTY:-unknown} (family: ${FAMILY:-unsupported})"
 detected "package manager: ${PKG_MANAGER:-none}"
 detected "init: ${INIT}"
 detected "display manager: ${DISPLAY_MANAGER}"
-detected "tailscale: ${TAILSCALE_VERSION} (read only; setup never runs serve or funnel)"
+if [[ "${NO_TAILSCALE}" == true ]]; then
+    detected "tailscale: ${TAILSCALE_VERSION} (read only; setup never runs serve or funnel)"
+else
+    detected "tailscale: ${TAILSCALE_VERSION} (serve, funnel, install and sign-in run through scripts/setup_exposure.sh in the system phase)"
+fi
 if [[ "${LOCAL_SEAT}" == true ]]; then
     detected "session: local seat"
 elif [[ -n "${SEAT_NOTE}" ]]; then
@@ -3935,6 +4435,12 @@ if [[ "${PREFLIGHT_ERRORS}" -eq 0 && ( -z "${ONLY_PHASE}" || "${ONLY_PHASE}" == 
     resolve_companion
     if [[ "${COMPANION_RUN}" == true && -n "${FAMILY}" && -z "${ONLY_PHASE}" ]]; then
         detect_packages companion
+    fi
+    # The Tailscale exposure of this run (spec section 7.2): decided when the companion runs,
+    # or when Tailscale was read for a companion that waits for its identity.
+    if [[ "${COMPANION_RUN}" == true || -n "${TSD_STATE}" ]]; then
+        decide_exposure
+        decide_recovery
     fi
 fi
 # --only-phase companion: the outputs of the earlier phases it needs (read-only).
@@ -4152,6 +4658,7 @@ if [[ "${ASSUME_YES}" != true ]]; then
             exit "${EXIT_FAILURE}"
             ;;
     esac
+    ask_exposure_questions
 fi
 
 # Runs a command as root: directly, or through the escalation helper.
@@ -4528,7 +5035,6 @@ run_companion_phase() {
 
 # Guided steps: printed for the owner, never run by setup.
 print_companion_guide() {
-    local groups="" group journal_group="" target=""
     echo ""
     info "Phone companion:"
     if [[ "${CONFIG_ACTION}" == kept ]]; then
@@ -4545,6 +5051,28 @@ print_companion_guide() {
         fi
     else
         info "  ring: off (the phone cannot start an alarm on this PC; --ring on turns it on)"
+    fi
+    if [[ "${EXPOSE}" == funnel || "${EXPOSE}" == serve ]]; then
+        local reach_now="sign in, see the lock state and lock it"
+        [[ "${FEATURE_VALUE[allow_unlock]}" == true ]] && reach_now+=", unlock this PC"
+        [[ "${FEATURE_VALUE[camera_view_funnel]}" == true ]] && reach_now+=", open the live camera of this PC"
+        info "  Published by setup (see the tailscale, funnel and companion lines above, and Docs/REMOTE_COMPANION.md section 2m)."
+        info "     Dedicate this Tailscale node name to the companion: do not publish anything else on it (Docs/REMOTE_COMPANION.md section 8)."
+        if [[ "${EXPOSE}" == funnel ]]; then
+            warn "     From the Internet, whoever holds a passkey of this PC (for example a stolen phone that passes its screen lock) can ${reach_now}. If the address does not answer from the phone, see Docs/REMOTE_COMPANION.md section 2m."
+        fi
+        info "  Next steps:"
+        info "  2. On the phone open https://${COMPANION_RP_ID} and add it to the home screen."
+        info "  3. Register the phone's passkey over the tailnet: at this PC run soos-remote enroll-code and type the code on the phone (it is shown only on this PC)."
+        print_companion_guide_tail
+        return 0
+    fi
+    if [[ "${EXPOSE}" == printed && -n "${EXPOSE_REASON}" && "${EXPOSE_REASON}" != "--no-tailscale" ]]; then
+        info "  Setup did not publish the companion (${EXPOSE_REASON}):"
+        case "${TSD_STATE}" in
+            absent) bash "${EXPOSURE_HELPER}" hint missing || true ;;
+            NeedsLogin|NoState|Stopped) bash "${EXPOSURE_HELPER}" hint logged_out || true ;;
+        esac
     fi
     info "  Next steps (setup never runs them):"
     if [[ "${TAILSCALE_VERSION}" == "not installed" ]]; then
@@ -4572,6 +5100,12 @@ print_companion_guide() {
     fi
     info "  2. On the phone open https://${COMPANION_RP_ID} and add it to the home screen."
     info "  3. Register the phone's passkey over the tailnet: at this PC run soos-remote enroll-code and type the code on the phone (it is shown only on this PC)."
+    print_companion_guide_tail
+}
+
+# The guide steps after the publication and the passkey (push, alerts, camera view, linger).
+print_companion_guide_tail() {
+    local groups="" group journal_group="" target=""
     if [[ "${FEATURE_VALUE[push_notifications]}" != true ]] && system_unit_query is-enabled "soos-push-sender@${TARGET_UID}.socket"; then
         info "  Push is off: soos-push-sender@${TARGET_UID}.socket stays enabled but idle (the sender only starts on a connection); stop it with: sudo systemctl disable --now soos-push-sender@${TARGET_UID}.socket"
     fi
@@ -4717,6 +5251,9 @@ if [[ "/${TARGET_DIR}/" == */../* ]]; then
 fi
 printf '[DONE] build: %s\n' "${ARTIFACT_DIR}"
 
+# --- Tailscale repository key (as this user, before the escalation; no curl as root) ---
+fetch_tailscale_key
+
 # --- root half ---
 if [[ "${IS_ROOT}" == true ]]; then
     run_system_phase
@@ -4741,9 +5278,15 @@ fi
 if [[ "${CAMERA_DAEMON}" == on && "${DAEMON_PREVIEW_STATE}" != elsewhere ]]; then
     SYSTEM_ARGS+=(--camera-view on)
 fi
+# The Tailscale decisions (install, sign-in, exposure, reconnection consent): never the login
+# or the node name; the root half re-checks everything itself.
+exposure_system_args
 info "Escalating once for the system phase: ${ESCALATE[0]} bash scripts/setup.sh --system-phase ..."
 rc=0
 as_root bash "${SCRIPT_PATH}" "${SYSTEM_ARGS[@]}" || rc=$?
+if [[ -n "${TS_KEY_DIR}" ]]; then
+    rm -rf -- "${TS_KEY_DIR}"
+fi
 
 # --- user phase: the lock screen (as this user, never root; never changes the exit code) ---
 if [[ "${rc}" -eq 0 || "${rc}" -eq "${EXIT_INCOMPLETE}" || "${rc}" -eq "${EXIT_PAM}" ]]; then
@@ -4763,10 +5306,16 @@ if [[ "${rc}" -ne 0 && "${rc}" -ne "${EXIT_INCOMPLETE}" && "${rc}" -ne "${EXIT_P
     exit "${rc}"
 fi
 crc=0
+COMPANION_OK=false
 run_companion_phase || crc=$?
 if [[ "${crc}" -eq 0 ]]; then
+    COMPANION_OK=true
+    # The exposure outcome from the live state, as this user (spec section 7.7).
+    exposure_outcome
     print_companion_guide
-elif [[ "${rc}" -eq 0 ]]; then
-    rc="${crc}"
+    show_enroll_code
+elif [[ "${EXPOSE}" == funnel && "${EXPOSURE_HELPER_OK}" == true ]]; then
+    # The Funnel stays published but reaches only the companion socket (S-4).
+    bash "${EXPOSURE_HELPER}" hint funnel_off || true
 fi
-exit "${rc}"
+exit "$(final_exit_code "${rc}" "${crc}")"
