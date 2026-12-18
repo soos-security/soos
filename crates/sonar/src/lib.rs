@@ -1,7 +1,8 @@
 //! Pure DSP of the experimental, opt-in ultrasonic sonar presence sensing (GitHub #819; ADR
 //! 2026-12-19 "Experimental Ultrasonic Sonar Presence Sensing"; `Docs/SONAR_CRATE.md`).
 //!
-//! - [`config`]: validated band (never below [`BAND_FLOOR_HZ`]), amplitude cap
+//! - [`config`]: validated band (never below [`BAND_FLOOR_HZ`], with a spectral margin that
+//!   keeps the fades' leakage under the floor [`MIN_OUT_OF_BAND_REJECTION_DB`] down), amplitude cap
 //!   ([`MAX_AMPLITUDE`]), chirp and fade lengths, echo range; every buffer bound.
 //! - [`chirp`]: [`Chirp`], the linear FMCW chirp with raised-cosine fades and its matched-filter
 //!   templates.
@@ -33,11 +34,12 @@ pub use calibration::{
 };
 pub use chirp::Chirp;
 pub use config::{
-    ConfigError, SampleRate, SonarConfig, BAND_CEILING_HZ, BAND_FLOOR_HZ, DEFAULT_AMPLITUDE,
-    DEFAULT_CHIRP_MS, DEFAULT_END_HZ, DEFAULT_FADE_MS, DEFAULT_RANGE_CM, DEFAULT_START_HZ,
-    DIRECT_SEARCH_LAGS, MAX_AMPLITUDE, MAX_CHIRP_MS, MAX_CHIRP_SAMPLES, MAX_ECHO_LAGS,
-    MAX_FRAME_SAMPLES, MAX_GUARD_LAGS, MAX_RANGE_CM, MAX_SAMPLE_RATE_HZ, MIN_BANDWIDTH_HZ,
-    MIN_CHIRP_MS, MIN_FADE_MS, MIN_RANGE_CM, NYQUIST_GUARD_HZ, SPEED_OF_SOUND_M_S,
+    spectral_margin_hz, ConfigError, SampleRate, SonarConfig, BAND_CEILING_HZ, BAND_FLOOR_HZ,
+    DEFAULT_AMPLITUDE, DEFAULT_CHIRP_MS, DEFAULT_END_HZ, DEFAULT_FADE_MS, DEFAULT_RANGE_CM,
+    DEFAULT_START_HZ, DIRECT_SEARCH_LAGS, MAX_AMPLITUDE, MAX_CHIRP_MS, MAX_CHIRP_SAMPLES,
+    MAX_ECHO_LAGS, MAX_FRAME_SAMPLES, MAX_GUARD_LAGS, MAX_RANGE_CM, MAX_SAMPLE_RATE_HZ,
+    MIN_BANDWIDTH_HZ, MIN_CHIRP_MS, MIN_FADE_MS, MIN_OUT_OF_BAND_REJECTION_DB, MIN_RANGE_CM,
+    NYQUIST_GUARD_HZ, SPECTRAL_MARGIN_HZ_MS, SPEED_OF_SOUND_M_S,
 };
 pub use estimator::{
     EstimatorConfig, EstimatorConfigError, PresenceEstimator, UnknownCause, Verdict,

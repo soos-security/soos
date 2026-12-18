@@ -6,12 +6,13 @@ use soos_sonar::{EchoAnalyzer, FrameFault, SonarConfig, CLIP_LEVEL, MAX_FRAME_SA
 
 /// SON5: the direct path is found at its lag, and an echo placed at a known bin peaks there. The
 /// first bins after the guard hold the static tail of the direct path (about -25 dB), which the
-/// empty-room baseline absorbs; the raw peak is checked from bin 60 (about 21 cm) on.
+/// empty-room baseline absorbs: the raw peak is checked from bin 150 on, and a nearer echo (bin
+/// 60, about 21 cm) is located against a direct-path-only reference, as the estimator does.
 #[test]
 fn test_son5_echo_peaks_at_the_simulated_delay() {
     let analyzer = EchoAnalyzer::new(&SonarConfig::default());
     let mut rng = Rng::new(5);
-    for bin in [60.0f32, 150.0, 290.5] {
+    for bin in [150.0f32, 290.5] {
         let mut scene = Scene::empty_room();
         scene.reflectors = vec![(bin, 0.03)];
         let profile = analyzer
@@ -29,6 +30,26 @@ fn test_son5_echo_peaks_at_the_simulated_delay() {
         assert!((profile.magnitude(peak as usize).unwrap() - 0.03).abs() < 0.01);
         assert_eq!(profile.magnitude(profile.len()), None);
     }
+    let mut reference = Scene::empty_room();
+    reference.reflectors.clear();
+    reference.noise = 0.0;
+    let direct_only = analyzer
+        .analyze(&reference.render(&analyzer, &mut rng))
+        .unwrap();
+    let mut near = reference.clone();
+    near.reflectors = vec![(60.0, 0.03)];
+    let profile = analyzer.analyze(&near.render(&analyzer, &mut rng)).unwrap();
+    let change: Vec<f32> = (0..profile.len())
+        .map(|k| profile.change_magnitude(&direct_only, k).unwrap())
+        .collect();
+    assert_eq!(profile.change_magnitude(&direct_only, profile.len()), None);
+    let peak = change
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .unwrap()
+        .0;
+    assert!((peak as f32 - 60.0).abs() <= 1.0, "near echo: peak {peak}");
     let debug = format!(
         "{:?}",
         analyzer

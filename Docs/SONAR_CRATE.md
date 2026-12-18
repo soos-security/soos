@@ -32,16 +32,25 @@ yet (`sonar_crate_contract`, SON17); `pam_soos.so` never will.
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `BAND_FLOOR_HZ` | 18 000 Hz | Nothing is ever emitted below it |
+| `BAND_FLOOR_HZ` | 18 000 Hz | Floor of the band; with the spectral margin, the leakage under it is bounded (below) |
 | `BAND_CEILING_HZ` | 22 000 Hz | Top of the band; also at least `NYQUIST_GUARD_HZ` (1 kHz) under the Nyquist frequency |
 | `MIN_BANDWIDTH_HZ` | 1 000 Hz | Smallest sweep |
 | `MAX_AMPLITUDE` | 0.1 (-20 dBFS) | Hard cap of every emitted sample; default `DEFAULT_AMPLITUDE` 0.05 |
 | `MIN_FADE_MS` | 1 ms | Raised-cosine fade at each end of the chirp; at most a quarter of the chirp |
-| Chirp | 5 to 20 ms, default 10 ms, default sweep 18.5 to 20.5 kHz | 44.1 and 48 kHz devices only |
+| `SPECTRAL_MARGIN_HZ_MS` | 1 500 | The sweep starts `spectral_margin_hz(fade_ms) = ceil(1500 / fade_ms)` Hz above the floor and ends as far under the top limit (1 500 Hz at 1 ms, 750 Hz at 2 ms, 500 Hz at 3 ms) |
+| `MIN_OUT_OF_BAND_REJECTION_DB` | 40 dB | Guaranteed rejection under the floor (below) |
+| Chirp | 5 to 20 ms, default 10 ms with 2 ms fades, default sweep 18.75 to 20.75 kHz | 44.1 and 48 kHz devices only |
 
 `SonarConfig::new` validates every bound and never clamps silently. `Chirp::generate` produces the samples to play
-(first and last exactly zero, so pings never click) and the matched-filter templates. Test SON4 checks that the
-spectrum from 100 Hz to 17 kHz stays at least 40 dB under the in-band peak.
+(first and last exactly zero, so pings never click) and the matched-filter templates.
+
+**Spectral bound.** For every accepted configuration, the DFT magnitude of the emitted chirp at every frequency from
+100 Hz up to `BAND_FLOOR_HZ` (sampled every 50 Hz) stays at least `MIN_OUT_OF_BAND_REJECTION_DB` (40 dB) under its
+largest in-band magnitude. The fades spread energy over about `1 / fade` around the ends of the sweep, which is why the
+margin scales with `1 / fade_ms`; without it a sweep starting at 18 kHz with a 1 ms fade leaked about -10 dB just
+under the floor (candid review of 2026-12-19). The worst case measured over every chirp length, fade and rate with
+the margin is -43.0 dB (48 kHz, 19 ms, 4 ms fade, 18 375 to 21 625 Hz). Test SON4 checks the bound by property test
+over all valid configurations at 44.1 and 48 kHz, plus explicit cases.
 
 The adapter of PR 2 never raises the sink volume: the cap bounds the emitted level at whatever volume the owner set.
 
@@ -52,14 +61,17 @@ emission of one ping:
 
 1. The frame is refused (`FrameFault`) when it has the wrong length, a non-finite sample, a sample at or above
    `CLIP_LEVEL` (0.99), or an RMS under `SILENCE_RMS` (digital silence: a muted microphone).
-2. The direct speaker-to-microphone peak is searched in the first `DIRECT_SEARCH_LAGS` (512) lags.
+2. The direct speaker-to-microphone peak is the strongest correlation in the first `DIRECT_SEARCH_LAGS` (512) lags.
+   On a laptop it dominates every echo; if a reflector ever won, the calibration latency jitter gate and the 6 dB
+   direct-level tolerance of the estimator catch it, and PR 5 checks the assumption on hardware.
 3. The `guard_lags()` after it (`3 * rate / bandwidth`, at most `MAX_GUARD_LAGS` 144) are skipped.
 4. The complex correlation of the next `echo_lags()` lags (the round trip of `range_cm`, 30 to 200 cm, at most
    `MAX_ECHO_LAGS` 576) is the `EchoProfile`.
 
 The template is Hann-tapered (a mismatched filter) so the range sidelobes of the strong direct path stay low. The
 profile is aligned on the direct path, so a constant playback-to-capture latency does not move the echoes. The
-first bins still hold a static tail of the direct path (about -25 dB in the simulation), which the baseline absorbs.
+first bins still hold a static tail of the direct path (about -25 dB in the simulation), which the baseline absorbs;
+`EchoProfile::change_magnitude` gives the complex change of a bin against a reference profile.
 
 ## 5. Calibration and estimator
 

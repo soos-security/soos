@@ -97,6 +97,15 @@ impl EchoProfile {
         self.bins.get(k).map(|b| b.magnitude())
     }
 
+    /// Magnitude of the complex change of echo bin `k` against the same bin of `other` (for
+    /// example a direct-path-only reference), or `None` past either window.
+    #[must_use]
+    pub fn change_magnitude(&self, other: &Self, k: usize) -> Option<f32> {
+        let a = self.bins.get(k)?;
+        let b = other.bins.get(k)?;
+        Some(a.distance_squared(*b).sqrt())
+    }
+
     /// The echo bin with the largest magnitude, or `None` for an empty window.
     #[must_use]
     pub fn peak_bin(&self) -> Option<usize> {
@@ -221,6 +230,11 @@ impl EchoAnalyzer {
         Ok(())
     }
 
+    /// The strongest correlation in the first [`DIRECT_SEARCH_LAGS`] lags. On a laptop the
+    /// speaker-to-microphone path is a few centimetres and dominates every echo; if a reflector
+    /// ever won instead, the calibration refuses with `UnstableLatency` when the pick moves
+    /// between frames, and at run time a level change over `DIRECT_TOLERANCE_DB` is `Unknown`
+    /// (ADR 2026-12-19 item (8)); PR 5 checks the assumption on real hardware.
     fn direct_path(&self, frame: &[f32]) -> (usize, f32) {
         let magnitudes = (0..DIRECT_SEARCH_LAGS).map(|lag| {
             let (re, im) = self.chirp.correlate(frame, lag);

@@ -25,11 +25,22 @@ pub const MAX_AMPLITUDE: f32 = 0.1;
 /// Default emitted amplitude: 0.05 of full scale (about -26 dBFS).
 pub const DEFAULT_AMPLITUDE: f32 = 0.05;
 
-/// Default chirp start, in hertz.
-pub const DEFAULT_START_HZ: u32 = 18_500;
+/// Default chirp start, in hertz (the floor plus the spectral margin of the default 2 ms fade).
+pub const DEFAULT_START_HZ: u32 = 18_750;
 
-/// Default chirp end, in hertz (fits a 44.1 kHz and a 48 kHz device).
-pub const DEFAULT_END_HZ: u32 = 20_500;
+/// Default chirp end, in hertz.
+pub const DEFAULT_END_HZ: u32 = 20_750;
+
+/// Spectral margin constant, in hertz times milliseconds. A raised-cosine fade of `fade_ms`
+/// spreads the chirp's energy over about `1 / fade` around its ends, so the sweep must start at
+/// least [`spectral_margin_hz`]`(fade_ms) = ceil(SPECTRAL_MARGIN_HZ_MS / fade_ms)` above
+/// [`BAND_FLOOR_HZ`] and end at least as far under the top limit of the rate.
+pub const SPECTRAL_MARGIN_HZ_MS: u32 = 1_500;
+
+/// The spectral guarantee every accepted configuration meets (measured, test SON4): the DFT
+/// magnitude of the emitted chirp at every frequency from 100 Hz up to [`BAND_FLOOR_HZ`],
+/// sampled every 50 Hz, stays at least this many decibels under its largest in-band magnitude.
+pub const MIN_OUT_OF_BAND_REJECTION_DB: f32 = 40.0;
 
 /// Shortest chirp, in milliseconds.
 pub const MIN_CHIRP_MS: u32 = 5;
@@ -124,6 +135,10 @@ pub enum ConfigError {
     ChirpLength,
     /// The fade is shorter than [`MIN_FADE_MS`] or longer than a quarter of the chirp.
     Fade,
+    /// The sweep starts less than [`spectral_margin_hz`] above [`BAND_FLOOR_HZ`], or ends less
+    /// than that under the top limit of the rate: the fades would leak under the band floor
+    /// (or past the Nyquist guard) more than [`MIN_OUT_OF_BAND_REJECTION_DB`] allows.
+    SpectralMargin,
     /// The echo range is outside `MIN_RANGE_CM..=MAX_RANGE_CM`.
     Range,
 }
@@ -186,6 +201,12 @@ impl SonarConfig {
         }
         if fade_ms < MIN_FADE_MS || fade_ms > chirp_ms / 4 {
             return Err(ConfigError::Fade);
+        }
+        let margin = spectral_margin_hz(fade_ms);
+        if start_hz < BAND_FLOOR_HZ.saturating_add(margin)
+            || end_hz > sample_rate.max_chirp_hz().saturating_sub(margin)
+        {
+            return Err(ConfigError::SpectralMargin);
         }
         if !(MIN_RANGE_CM..=MAX_RANGE_CM).contains(&range_cm) {
             return Err(ConfigError::Range);
@@ -280,6 +301,15 @@ impl SonarConfig {
             .saturating_sub(1)
             .min(MAX_FRAME_SAMPLES)
     }
+}
+
+/// Distance the sweep keeps from [`BAND_FLOOR_HZ`] and from the top limit of the rate for a
+/// fade of `fade_ms`: `ceil(SPECTRAL_MARGIN_HZ_MS / fade_ms)` (1 500 Hz at 1 ms, 750 Hz at 2 ms,
+/// 500 Hz at 3 ms). A zero fade gets the 1 ms margin.
+#[must_use]
+pub const fn spectral_margin_hz(fade_ms: u32) -> u32 {
+    let fade = if fade_ms == 0 { 1 } else { fade_ms };
+    SPECTRAL_MARGIN_HZ_MS.div_ceil(fade)
 }
 
 /// `rate * ms / 1000` without overflow.
