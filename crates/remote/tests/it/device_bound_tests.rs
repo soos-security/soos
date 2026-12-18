@@ -1,6 +1,6 @@
 //! Contract tests of the opt-in device-bound credential policy of `soos-remote` (GitHub #354
 //! Part 1, ADR 2026-12-18 "Device-Bound Phone Authentication for `soos-remote`", matrix
-//! RDB1–RDB8).
+//! DBA1–DBA8).
 //!
 //! `device_bound_actions = ["unlock", "camera"]` in `remote.toml` makes `POST /api/unlock` and
 //! `POST /api/camera/start` accept only an assertion from a credential that is not backup
@@ -69,14 +69,14 @@ fn parse(extra: &str) -> Result<LoadedConfig, ConfigError> {
 }
 
 // ---------------------------------------------------------------------------------------
-// RDB2 — configuration
+// DBA2 — configuration
 // ---------------------------------------------------------------------------------------
 
-/// RDB2: `device_bound_actions` is absent by default (policy off, the behaviour before the
+/// DBA2: `device_bound_actions` is absent by default (policy off, the behaviour before the
 /// key existed); each known action turns its own gate on; an unknown or repeated name, a
 /// wrong case, a non-array or a non-string entry is a configuration error (`EXIT_CONFIG`).
 #[test]
-fn test_rdb2_device_bound_actions_config_key() {
+fn test_dba2_device_bound_actions_config_key() {
     assert_eq!(
         parse("").unwrap().device_bound,
         DeviceBoundPolicy::default()
@@ -149,10 +149,10 @@ fn test_rdb2_device_bound_actions_config_key() {
     }
 }
 
-/// RDB2: the pure policy parser (`soos-companion-credentials`) refuses at the first bad
+/// DBA2: the pure policy parser (`soos-companion-credentials`) refuses at the first bad
 /// entry and names its index only, never its text.
 #[test]
-fn test_rdb2_policy_parser_is_strict() {
+fn test_dba2_policy_parser_is_strict() {
     let list = |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_string()).collect() };
     assert_eq!(DeviceBoundPolicy::parse(&[]), Ok(policy(false, false)));
     assert_eq!(
@@ -177,11 +177,11 @@ fn test_rdb2_policy_parser_is_strict() {
     assert_eq!(DeviceBoundAction::Camera.as_str(), "camera");
 }
 
-/// RDB1: a credential is device-bound only when the stored record and the assertion both say
+/// DBA1: a credential is device-bound only when the stored record and the assertion both say
 /// `BE = 0`; an unreadable assertion flag is never device-bound (fail closed). The kind label
 /// of `soos-remote passkeys list` follows the stored BE flag.
 #[test]
-fn test_rdb1_device_bound_decision_and_kind() {
+fn test_dba1_device_bound_decision_and_kind() {
     assert!(is_device_bound(false, Some(false)));
     assert!(!is_device_bound(false, Some(true)));
     assert!(!is_device_bound(true, Some(false)));
@@ -201,14 +201,14 @@ fn test_rdb1_device_bound_decision_and_kind() {
 }
 
 // ---------------------------------------------------------------------------------------
-// RDB3–RDB5 — unlock
+// DBA3–DBA5 — unlock
 // ---------------------------------------------------------------------------------------
 
-/// RDB3: with `unlock` in the policy, a valid UV assertion of a synced passkey answers `403
+/// DBA3: with `unlock` in the policy, a valid UV assertion of a synced passkey answers `403
 /// device_bound_required` on the tailnet and on the Funnel, logind `Unlock` is never called;
 /// the same ceremony with the device-bound security key unlocks on both paths.
 #[tokio::test(start_paused = true)]
-async fn test_rdb3_unlock_requires_a_device_bound_credential_on_both_paths() {
+async fn test_dba3_unlock_requires_a_device_bound_credential_on_both_paths() {
     let owner = Authenticator::owner();
     let key = security_key();
     let h = Harness::start_with(Options {
@@ -250,11 +250,11 @@ async fn test_rdb3_unlock_requires_a_device_bound_credential_on_both_paths() {
     assert_eq!(h.source.unlock_ids().len(), 2);
 }
 
-/// RDB4: every device-bound refusal is a counted failure of the unlock limiter key: after
+/// DBA4: every device-bound refusal is a counted failure of the unlock limiter key: after
 /// `MAX_AUTH_FAILURES` refusals the key is locked out (`429 rate_limited`), even for the
 /// security key, and logind is never called.
 #[tokio::test(start_paused = true)]
-async fn test_rdb4_device_bound_refusals_are_counted_failures() {
+async fn test_dba4_device_bound_refusals_are_counted_failures() {
     let owner = Authenticator::owner();
     let h = Harness::start_with(Options {
         store: both_stored(&owner),
@@ -279,11 +279,11 @@ async fn test_rdb4_device_bound_refusals_are_counted_failures() {
     assert!(h.source.unlock_ids().is_empty());
 }
 
-/// RDB5: the policy on with no device-bound credential registered keeps unlock refused, never
+/// DBA5: the policy on with no device-bound credential registered keeps unlock refused, never
 /// open; with the policy off (absent or camera only) the synced passkey unlocks exactly as
 /// before.
 #[tokio::test(start_paused = true)]
-async fn test_rdb5_policy_without_device_bound_credential_fails_closed() {
+async fn test_dba5_policy_without_device_bound_credential_fails_closed() {
     let h = Harness::start_with(Options {
         device_bound: Some(policy(true, false)),
         ..Options::funnel()
@@ -321,10 +321,10 @@ async fn test_rdb5_policy_without_device_bound_credential_fails_closed() {
     }
 }
 
-/// RDB6: with the whole policy on, a synced passkey still signs in on the Funnel, reads the
+/// DBA6: with the whole policy on, a synced passkey still signs in on the Funnel, reads the
 /// status and the passkey list, and locks the PC.
 #[tokio::test(start_paused = true)]
-async fn test_rdb6_synced_passkey_still_signs_in_reads_and_locks() {
+async fn test_dba6_synced_passkey_still_signs_in_reads_and_locks() {
     let owner = Authenticator::owner();
     let h = Harness::start_with(Options {
         store: both_stored(&owner),
@@ -355,15 +355,15 @@ async fn test_rdb6_synced_passkey_still_signs_in_reads_and_locks() {
 }
 
 // ---------------------------------------------------------------------------------------
-// RDB7 — live camera view
+// DBA7 — live camera view
 // ---------------------------------------------------------------------------------------
 
-/// RDB7: with `camera` in the policy, starting the live camera view with a synced passkey
+/// DBA7: with `camera` in the policy, starting the live camera view with a synced passkey
 /// answers `403 device_bound_required` on the tailnet and on the Funnel and never builds a
 /// preview source; the security key starts the view. With `unlock` only, the synced passkey
 /// still starts the view.
 #[tokio::test(start_paused = true)]
-async fn test_rdb7_camera_start_requires_a_device_bound_credential() {
+async fn test_dba7_camera_start_requires_a_device_bound_credential() {
     let owner = Authenticator::owner();
     let key = security_key();
     let spy = SourceSpy::increasing();
@@ -411,9 +411,9 @@ async fn test_rdb7_camera_start_requires_a_device_bound_credential() {
     assert_eq!(started.result(), "view_ready");
 }
 
-/// RDB7: camera device-bound refusals count against the same limiter key as unlock.
+/// DBA7: camera device-bound refusals count against the same limiter key as unlock.
 #[tokio::test(start_paused = true)]
-async fn test_rdb7_camera_refusals_are_counted_failures() {
+async fn test_dba7_camera_refusals_are_counted_failures() {
     let owner = Authenticator::owner();
     let spy = SourceSpy::increasing();
     let h = start_camera(
@@ -435,5 +435,57 @@ async fn test_rdb7_camera_refusals_are_counted_failures() {
         );
     }
     assert_result(&h.unlock_options(&Via::Tailnet).await, 429, "rate_limited");
+    assert_eq!(spy.built(), 0);
+}
+
+/// DBA9 (candid review): a device-bound refusal still stores the valid assertion's sign
+/// counter, on unlock and on camera start, so a later assertion with a lower counter (a
+/// cloned authenticator) is refused as before.
+#[tokio::test(start_paused = true)]
+async fn test_dba9_refusal_still_stores_the_sign_counter() {
+    let owner = Authenticator::owner();
+    let spy = SourceSpy::increasing();
+    let h = start_camera(
+        Options {
+            store: both_stored(&owner),
+            device_bound: Some(policy(true, true)),
+            ..Options::funnel()
+        },
+        camera_on(),
+        &spy,
+        None,
+    )
+    .await;
+    h.source.set_locked();
+    let stored_count = |h: &Harness| h.store_json_value()["passkeys"][0]["sign_count"].clone();
+    assert_eq!(stored_count(&h), 0);
+
+    let c = h.challenge_of(&h.unlock_options(&Via::Tailnet).await);
+    let body = h.assertion(&owner, &c, owner.flags(), 5, Some(&OWNER_HANDLE));
+    assert_result(
+        &h.post_unlock(&Via::Tailnet, Some(&body)).await,
+        403,
+        "device_bound_required",
+    );
+    assert_eq!(stored_count(&h), 5, "the unlock refusal stores the counter");
+
+    let c = h.challenge_of(&camera_options(&h, &Via::Tailnet).await);
+    let body = h.assertion(&owner, &c, owner.flags(), 9, Some(&OWNER_HANDLE));
+    assert_result(
+        &camera_start(&h, &Via::Tailnet, Some(&body)).await,
+        403,
+        "device_bound_required",
+    );
+    assert_eq!(stored_count(&h), 9, "the camera refusal stores the counter");
+
+    // A lower counter is now a regression: rejected, not device_bound_required.
+    let c = h.challenge_of(&h.unlock_options(&Via::Tailnet).await);
+    let body = h.assertion(&owner, &c, owner.flags(), 7, Some(&OWNER_HANDLE));
+    assert_result(
+        &h.post_unlock(&Via::Tailnet, Some(&body)).await,
+        403,
+        "passkey_rejected",
+    );
+    assert!(h.source.unlock_ids().is_empty());
     assert_eq!(spy.built(), 0);
 }

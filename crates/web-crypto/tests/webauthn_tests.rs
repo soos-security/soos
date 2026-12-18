@@ -1016,11 +1016,11 @@ fn test_rmc_passkey_fixtures_are_self_consistent() {
     assert_eq!(b64url(b"\xfb\xff"), "-_8");
 }
 
-/// GitHub #354 Part 1 (matrix RDB1): the BE flag of an assertion's `authenticatorData` is read
+/// GitHub #354 Part 1 (matrix DBA1): the BE flag of an assertion's `authenticatorData` is read
 /// at use time for the device-bound policy. Exactly `ASSERTION_AUTH_DATA_LEN` bytes, else
 /// `None` (fail closed: never "device-bound"); BS alone does not make a credential synced.
 #[test]
-fn test_rdb_assertion_backup_eligible_reads_the_be_flag() {
+fn test_dba_assertion_backup_eligible_reads_the_be_flag() {
     let synced = assertion_auth_data(HOST, UP | UV | BE | BS, 0);
     let capable = assertion_auth_data(HOST, UP | UV | BE, 0);
     let device = assertion_auth_data(HOST, UP | UV, 7);

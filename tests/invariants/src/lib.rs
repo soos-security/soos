@@ -4596,7 +4596,7 @@ mod remote_push_freshness_contract;
 /// only, docs and ADR.
 #[cfg(test)]
 mod absence_lock_contract;
-/// Device-bound credential policy of `soos-remote` (GitHub #354 Part 1, rows RDB-S1 to RDB-S3):
+/// Device-bound credential policy of `soos-remote` (GitHub #354 Part 1, rows DBA-S1 to DBA-S3):
 /// nothing new logged, the refusal wired on unlock and camera start only, docs and ADR.
 #[cfg(test)]
 mod remote_device_bound_contract;

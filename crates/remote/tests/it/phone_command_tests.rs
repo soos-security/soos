@@ -629,11 +629,11 @@ fn test_rsr_sessions_revoke_all_writes_the_local_request() {
     }
 }
 
-/// RDB8 (GitHub #354): `passkeys list` names each credential's kind (`passkey-synced` for a
+/// DBA8 (GitHub #354): `passkeys list` names each credential's kind (`passkey-synced` for a
 /// backup-eligible passkey, `passkey-device-bound` otherwise) and never prints a credential id
 /// or a public key.
 #[test]
-fn test_rdb8_passkeys_list_shows_each_credential_kind() {
+fn test_dba8_passkeys_list_shows_each_credential_kind() {
     use crate::common::passkey::{b64url, store_json, Authenticator, StoredPasskey};
     if is_root() {
         return;

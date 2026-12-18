@@ -2523,9 +2523,13 @@ async fn unlock_route<S: SessionSource>(
     };
     drop(assertion);
     let verified = match checked {
-        Ok(_) if device_bound_refused => {
+        Ok(verified) if device_bound_refused => {
             debug!("unlock refused: device-bound credential required");
             shared.audit_unlock_refused(ctx.class);
+            // The assertion was valid: its counter is stored like on success (clone detection).
+            if let Err(err) = shared.persist_counter(&verified).await {
+                return Some(store_error_response(err));
+            }
             if locked_out_now {
                 audit::unlock_locked_out(ctx.class);
             }
@@ -3523,9 +3527,13 @@ async fn camera_start<S: SessionSource>(
     };
     drop(assertion);
     let verified = match checked {
-        Ok(_) if device_bound_refused => {
+        Ok(verified) if device_bound_refused => {
             debug!("camera start refused: device-bound credential required");
             shared.camera.audit_refused();
+            // The assertion was valid: its counter is stored like on success (clone detection).
+            if let Err(err) = shared.persist_counter(&verified).await {
+                return Some(store_error_response(err));
+            }
             return Some(Response::json(403, "device_bound_required"));
         }
         Ok(verified) => verified,

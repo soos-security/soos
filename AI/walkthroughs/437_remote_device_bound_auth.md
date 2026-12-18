@@ -5,8 +5,8 @@ accepted by default; "Sign in with Proton" dropped), 2026-10-17 and 2026-10-21 (
 on hold), 2026-12-12 (a device-bound credential for unlock and the camera is **opt-in**; the APK would
 use `BIOMETRIC_STRONG` only; Proton Pass documented only as a passkey provider) and the follow-up that a
 FIDO2 security key (#817) is a valid device-bound credential. Branch `feat/remote-device-bound-auth`. ADR
-2026-12-18 "Device-Bound Phone Authentication for `soos-remote`". Matrix rows RDB1–RDB8, RDB-S1–RDB-S3,
-RDB-H1–RDB-H4.
+2026-12-18 "Device-Bound Phone Authentication for `soos-remote`". Matrix rows DBA1–DBA9, DBA-S1–DBA-S3,
+DBA-H1–DBA-H4.
 
 ## Context
 
@@ -32,7 +32,8 @@ option to require one for the two most sensitive actions, without changing daily
   - `server.rs`: `ServerState::with_device_bound`; `unlock_route` and `camera_start` refuse a verified
     assertion that the policy covers and that is not device-bound with `403 device_bound_required`,
     record a failure on the unlock limiter key under the same lock as the assertion check, write the
-    existing refusal audit line and a fixed debug message. logind and the camera slot are never reached.
+    existing refusal audit line and a fixed debug message, and store the valid assertion's sign counter
+    like the success path (candid review). logind and the camera slot are never reached.
   - `main.rs`: the service applies the policy; `passkeys list` prints `kind=...` per credential.
   - `assets/app.js`: the refusal text for unlock and the camera view.
 - The store format is unchanged: BE and BS have been stored since ADR 2026-10-06, and `verify_assertion`
@@ -46,23 +47,23 @@ option to require one for the two most sensitive actions, without changing daily
 
 ## Tests
 
-- `soos-web-crypto` `webauthn_tests::test_rdb_assertion_backup_eligible_reads_the_be_flag`.
-- `soos-remote` `tests/it/device_bound_tests.rs` (RDB1–RDB7: configuration, the pure parser, unlock and
+- `soos-web-crypto` `webauthn_tests::test_dba_assertion_backup_eligible_reads_the_be_flag`.
+- `soos-remote` `tests/it/device_bound_tests.rs` (DBA1–DBA7 and DBA9: configuration, the pure parser, unlock and
   camera start on the tailnet and over Funnel, the limiter, fail-closed without a device-bound credential,
   sign-in, status, passkey list and lock still accepting the synced passkey) and
-  `phone_command_tests::test_rdb8_passkeys_list_shows_each_credential_kind`.
-- `soos-invariants` `remote_device_bound_contract` (RDB-S1 logging, RDB-S2 wiring, RDB-S3 docs).
+  `phone_command_tests::test_dba8_passkeys_list_shows_each_credential_kind`.
+- `soos-invariants` `remote_device_bound_contract` (DBA-S1 logging, DBA-S2 wiring, DBA-S3 docs).
 - Test setup only: the server harness `Options` and the camera harness gained `device_bound` (applied with
   `ServerState::with_device_bound`); no existing assertion changed.
 
 ```sh
 cargo test --locked -p soos-web-crypto --all-features --test webauthn_tests
-cargo test --locked -p soos-remote --all-features --test it -- device_bound_tests test_rdb8
+cargo test --locked -p soos-remote --all-features --test it -- device_bound_tests test_dba8
 cargo test --locked -p soos-invariants --all-features --lib remote_device_bound
 ```
 
 ## Owner checks
 
-RDB-H1 (security key over NFC and USB-C on Android and iPhone) and RDB-H2 (a synced passkey refused for
+DBA-H1 (security key over NFC and USB-C on Android and iPhone) and DBA-H2 (a synced passkey refused for
 unlock and the camera, accepted for sign-in) after setting `device_bound_actions = ["unlock", "camera"]`.
 Enroll two device-bound credentials first: they cannot be recovered.

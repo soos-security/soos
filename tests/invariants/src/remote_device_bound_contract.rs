@@ -1,13 +1,13 @@
 //! Static contracts of the opt-in device-bound credential policy of `soos-remote` (GitHub #354
-//! Part 1, ADR 2026-12-18 "Device-Bound Phone Authentication for `soos-remote`"; matrix RDB-S1
-//! to RDB-S3):
+//! Part 1, ADR 2026-12-18 "Device-Bound Phone Authentication for `soos-remote`"; matrix DBA-S1
+//! to DBA-S3):
 //!
-//! - RDB-S1 nothing new is logged: the pure policy module never logs or prints, and every log
+//! - DBA-S1 nothing new is logged: the pure policy module never logs or prints, and every log
 //!   line of the companion family that names the device-bound policy is a fixed message with no
 //!   field and no inline capture (no credential id, key, challenge or signature);
-//! - RDB-S2 the refusal is wired on the two sensitive routes only (`unlock_route` and
+//! - DBA-S2 the refusal is wired on the two sensitive routes only (`unlock_route` and
 //!   `camera_start`), each answering `device_bound_required` once, after the assertion check;
-//! - RDB-S3 documentation, ADR (owner decisions, rejected options, self-asserted BE, Part 2
+//! - DBA-S3 documentation, ADR (owner decisions, rejected options, self-asserted BE, Part 2
 //!   pending after the TWA shell), matrix rows and walkthrough 437.
 
 #![allow(
@@ -47,10 +47,10 @@ fn function_body<'a>(code: &'a str, signature: &str) -> &'a str {
     &rest[..end]
 }
 
-/// RDB-S1: the policy module is pure (no log, no print, no I/O), and every tracing line of the
+/// DBA-S1: the policy module is pure (no log, no print, no I/O), and every tracing line of the
 /// companion family that mentions the policy carries no field and no capture.
 #[test]
-fn test_rdb_s1_device_bound_policy_logs_nothing_new() {
+fn test_dba_s1_device_bound_policy_logs_nothing_new() {
     let files = remote_family_rust_files();
     let (_, module) = files
         .iter()
@@ -93,11 +93,11 @@ fn test_rdb_s1_device_bound_policy_logs_nothing_new() {
     );
 }
 
-/// RDB-S2: `device_bound_required` is answered by `unlock_route` and `camera_start` only, once
+/// DBA-S2: `device_bound_required` is answered by `unlock_route` and `camera_start` only, once
 /// each, after `check_assertion` and before the unlock flow or the view reservation; the state
 /// keeps the policy off unless the service applies it.
 #[test]
-fn test_rdb_s2_refusal_wired_on_unlock_and_camera_only() {
+fn test_dba_s2_refusal_wired_on_unlock_and_camera_only() {
     let server = strip_comments(production_part(&read("crates/remote/src/server.rs")));
     assert_eq!(
         server.matches("\"device_bound_required\"").count(),
@@ -129,9 +129,9 @@ fn test_rdb_s2_refusal_wired_on_unlock_and_camera_only() {
     assert!(config.contains("device_bound_actions: Option<Vec<String>>"));
 }
 
-/// RDB-S3: documentation, ADR, matrix rows and walkthrough 437.
+/// DBA-S3: documentation, ADR, matrix rows and walkthrough 437.
 #[test]
-fn test_rdb_s3_documentation() {
+fn test_dba_s3_documentation() {
     let decisions = read("AI/DECISIONS.md");
     let adr = decisions
         .lines()
@@ -167,8 +167,8 @@ fn test_rdb_s3_documentation() {
     }
     let matrix = read("AI/VERIFICATION_MATRIX.md");
     for id in [
-        "RDB1", "RDB2", "RDB3", "RDB4", "RDB5", "RDB6", "RDB7", "RDB8", "RDB-S1", "RDB-S2",
-        "RDB-S3", "RDB-H1",
+        "DBA1", "DBA2", "DBA3", "DBA4", "DBA5", "DBA6", "DBA7", "DBA8", "DBA-S1", "DBA-S2",
+        "DBA-S3", "DBA-H1",
     ] {
         assert!(matrix.contains(&format!("| {id} |")), "matrix row {id}");
     }
