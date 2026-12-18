@@ -4125,6 +4125,20 @@ absence_lock_restore() {
     fi
 }
 
+# Undoes the step after a failure. When the restore worked, the journal entry and the backup are
+# dropped and ABSENCE_LOCK_UNDONE reads "restored"; when it failed, both are kept so the rollback
+# of the failed phase retries the restore, ABSENCE_LOCK_UNDONE says so, and it returns 1.
+ABSENCE_LOCK_UNDONE=""
+absence_lock_abort() {
+    if absence_lock_restore; then
+        unset 'JOURNAL[${#JOURNAL[@]}-1]'
+        ABSENCE_LOCK_UNDONE="restored"
+        return 0
+    fi
+    ABSENCE_LOCK_UNDONE="NOT restored: the rollback retries it; check ${DAEMON_TOML}"
+    return 1
+}
+
 # The account opt-in and the costs of the mode (printed with on).
 absence_lock_notes() {
     [[ "${ABSENCE_LOCK}" == on ]] || return 0
@@ -4163,10 +4177,10 @@ phase_absence_lock() {
             --config "${DAEMON_TOML}" 2>&1)" || rc=$?
     fi
     if [[ "${rc}" -ne 0 ]]; then
-        absence_lock_restore
-        unset 'JOURNAL[${#JOURNAL[@]}-1]'
-        printf '[FAIL] absence lock: soos-admin absence-lock refused %s (exit %s; nothing changed): %s\n' \
-            "${DAEMON_TOML}" "${rc}" "${out%%$'\n'*}"
+        local undone="nothing changed"
+        absence_lock_abort || undone="${ABSENCE_LOCK_UNDONE}"
+        printf '[FAIL] absence lock: soos-admin absence-lock refused %s (exit %s; %s): %s\n' \
+            "${DAEMON_TOML}" "${rc}" "${undone}" "${out%%$'\n'*}"
         return 1
     fi
     if { [[ "${ABSENCE_LOCK_EXISTED}" == true ]] && cmp -s -- "${ABSENCE_LOCK_BACKUP}" "${DAEMON_TOML}"; } \
@@ -4179,17 +4193,15 @@ phase_absence_lock() {
     fi
     # The installed daemon validates the file with its own loader before any restart.
     if ! run_bounded "${QUERY_TIMEOUT_S}" "${DAEMON_BIN}" --check-config --config "${DAEMON_TOML}"; then
-        absence_lock_restore
-        unset 'JOURNAL[${#JOURNAL[@]}-1]'
-        printf '[FAIL] absence lock: soos-daemon --check-config refused %s (restored; %s not restarted)\n' "${DAEMON_TOML}" "${UNIT}"
+        absence_lock_abort
+        printf '[FAIL] absence lock: soos-daemon --check-config refused %s (%s; %s not restarted)\n' "${DAEMON_TOML}" "${ABSENCE_LOCK_UNDONE}" "${UNIT}"
         return 1
     fi
     info "Restarting ${UNIT} to load the absence lock setting of ${DAEMON_TOML}"
     if ! run_bounded "${UNIT_START_TIMEOUT_S}" systemctl restart "${UNIT}" || ! daemon_ready; then
-        absence_lock_restore
-        unset 'JOURNAL[${#JOURNAL[@]}-1]'
+        absence_lock_abort
         run_bounded "${UNIT_START_TIMEOUT_S}" systemctl restart "${UNIT}" >/dev/null 2>&1 || true
-        printf '[FAIL] absence lock: %s did not become ready with %s (restored)\n' "${UNIT}" "${DAEMON_TOML}"
+        printf '[FAIL] absence lock: %s did not become ready with %s (%s)\n' "${UNIT}" "${DAEMON_TOML}" "${ABSENCE_LOCK_UNDONE}"
         return 1
     fi
     printf '[DONE] absence lock: %s (%s written by soos-admin absence-lock; %s restarted)\n' \
@@ -4209,6 +4221,9 @@ phase_absence_lock() {
 readonly KEY_DROPIN_DIR="${SYSCONFDIR}/systemd/system/${UNIT}.d"
 readonly KEY_DROPIN_FIDO2="50-soos-hwkey-fido2.conf"
 readonly KEY_DROPIN_STICK="50-soos-hwkey-stick.conf"
+# The first line of both packaged drop-ins: a file of that name without it is an administrator's
+# own, which setup never overwrites or removes (as scripts/uninstall.sh).
+readonly KEY_DROPIN_MARKER="# soos-daemon drop-in: "
 readonly KEY_STICK_WARNING="a plain USB stick can always be copied (dd), and a copy is detected only after the genuine stick was used again; it unlocks only together with the face (key_and_face); once plugged it needs no touch and no PIN, so against your own processes (malware running sudo while you face the camera) it is no stronger than the face alone, and on a FAT or exFAT stick those processes can read, and so copy, the pad"
 KEY_UNLOCK_BACKUP=""
 KEY_UNLOCK_EXISTED=false
@@ -4293,13 +4308,27 @@ key_unlock_drop_backups() {
     return 0
 }
 
+# Whether the drop-in `name` exists without the packaged marker line (an administrator's file,
+# or anything that is not a regular file): 0 when it is foreign, 1 when absent or a soos one.
+key_dropin_foreign() {
+    local target="${KEY_DROPIN_DIR}/$1" first=""
+    [[ -e "${target}" || -L "${target}" ]] || return 1
+    if [[ -f "${target}" && ! -L "${target}" ]] && IFS= read -r first < "${target}" \
+            && [[ "${first}" == "${KEY_DROPIN_MARKER}"* ]]; then
+        return 1
+    fi
+    return 0
+}
+
 # Installs the drop-in `name` (state on) or removes it (state off); returns 2 when it is
-# already so, 1 on a failure. The copy goes through a fresh file of the same directory renamed
+# already so, 3 when an existing file of that name lacks the packaged marker line (left
+# untouched), 1 on a failure. The copy goes through a fresh file of the same directory renamed
 # over the target, mode 0644.
 key_dropin_apply() {
     local name="$1" state="$2" target source tmp
     target="${KEY_DROPIN_DIR}/${name}"
     source="$(key_dropin_source "${name}")" || return 1
+    key_dropin_foreign "${name}" && return 3
     if [[ "${state}" == off ]]; then
         [[ -e "${target}" || -L "${target}" ]] || return 2
         rm -f -- "${target:?}" || return 1
@@ -4331,18 +4360,30 @@ key_unlock_notes() {
     fi
     info "Security key unlock: enrol each key yourself (setup never asks for a PIN): sudo soos-admin key enroll --user ${TARGET_USER} --label <name> (enter the key's PIN, then touch it); a second key as a backup is recommended"
     info "Security key unlock: the key search and the touch need [dispatcher] connection_timeout_ms of at least 5000 and the PAM timeout_ms raised to match; soos-admin status flags a short one (key unlocks then fail closed; the password always works)"
+    # Every mode but fallback (off returned above) needs the key: without an enrolled one the
+    # face is refused (KeyMissing of soos-hwkey).
+    if [[ "${mode}" != fallback ]]; then
+        warn "Security key unlock (${mode}): until a key is enrolled for ${TARGET_USER}, the face alone no longer unlocks, presence unlock included; the password keeps working"
+    fi
     if [[ "${stick}" == on ]]; then
         info "Plain stick: sudo soos-admin key enroll-stick --user ${TARGET_USER} --label usb --uuid <filesystem UUID from lsblk -o NAME,UUID,MOUNTPOINT> --accept-copy-risk (setup never writes the pad)"
         warn "Plain stick: ${KEY_STICK_WARNING}"
     fi
 }
 
-# Undoes the step after a failure: the files restored, the journal entry and the backups
-# dropped.
+# Undoes the step after a failure. When the restore worked, the journal entry and the backups
+# are dropped and KEY_UNLOCK_UNDONE reads "restored"; when it failed, both are kept so the
+# rollback of the failed phase retries the restore, KEY_UNLOCK_UNDONE says so, and it returns 1.
+KEY_UNLOCK_UNDONE=""
 key_unlock_abort() {
-    key_unlock_restore
-    unset 'JOURNAL[${#JOURNAL[@]}-1]'
-    key_unlock_drop_backups
+    if key_unlock_restore; then
+        unset 'JOURNAL[${#JOURNAL[@]}-1]'
+        key_unlock_drop_backups
+        KEY_UNLOCK_UNDONE="restored"
+        return 0
+    fi
+    KEY_UNLOCK_UNDONE="NOT restored: the rollback retries it; check ${DAEMON_TOML} and ${KEY_DROPIN_DIR}"
+    return 1
 }
 
 phase_key_unlock() {
@@ -4357,6 +4398,13 @@ phase_key_unlock() {
         if [[ -L "${name}" ]]; then
             printf '[SKIP] key unlock: %s is a symbolic link; setup never follows it: %s\n' \
                 "${name}" "$(key_unlock_hint)"
+            return 0
+        fi
+    done
+    for name in "${KEY_DROPIN_FIDO2}" "${KEY_DROPIN_STICK}"; do
+        if key_dropin_foreign "${name}"; then
+            printf '[SKIP] key unlock: not applied: %s/%s is not a soos drop-in (no packaged marker line); setup never overwrites or removes it: %s\n' \
+                "${KEY_DROPIN_DIR}" "${name}" "$(key_unlock_hint)"
             return 0
         fi
     done
@@ -4389,9 +4437,10 @@ phase_key_unlock() {
             --config "${DAEMON_TOML}" 2>&1)" || rc=$?
     fi
     if [[ "${rc}" -ne 0 ]]; then
-        key_unlock_abort
-        printf '[FAIL] key unlock: soos-admin key-unlock refused %s (exit %s; nothing changed): %s\n' \
-            "${DAEMON_TOML}" "${rc}" "${out%%$'\n'*}"
+        local undone="nothing changed"
+        key_unlock_abort || undone="${KEY_UNLOCK_UNDONE}"
+        printf '[FAIL] key unlock: soos-admin key-unlock refused %s (exit %s; %s): %s\n' \
+            "${DAEMON_TOML}" "${rc}" "${undone}" "${out%%$'\n'*}"
         return 1
     fi
     while IFS= read -r line; do
@@ -4404,7 +4453,7 @@ phase_key_unlock() {
     done <<< "${out}"
     if [[ -z "${fido2}" || -z "${mode}" ]]; then
         key_unlock_abort
-        printf '[FAIL] key unlock: soos-admin key-unlock reported no drop-in state (%s restored)\n' "${DAEMON_TOML}"
+        printf '[FAIL] key unlock: soos-admin key-unlock reported no drop-in state (%s %s)\n' "${DAEMON_TOML}" "${KEY_UNLOCK_UNDONE}"
         return 1
     fi
     if { [[ "${KEY_UNLOCK_EXISTED}" == true ]] && ! cmp -s -- "${KEY_UNLOCK_BACKUP}" "${DAEMON_TOML}"; } \
@@ -4415,7 +4464,7 @@ phase_key_unlock() {
     if [[ "${changed}" == true ]] \
             && ! run_bounded "${QUERY_TIMEOUT_S}" "${DAEMON_BIN}" --check-config --config "${DAEMON_TOML}"; then
         key_unlock_abort
-        printf '[FAIL] key unlock: soos-daemon --check-config refused %s (restored; %s not restarted)\n' "${DAEMON_TOML}" "${UNIT}"
+        printf '[FAIL] key unlock: soos-daemon --check-config refused %s (%s; %s not restarted)\n' "${DAEMON_TOML}" "${KEY_UNLOCK_UNDONE}" "${UNIT}"
         return 1
     fi
     for name in "${KEY_DROPIN_FIDO2}" "${KEY_DROPIN_STICK}"; do
@@ -4425,12 +4474,22 @@ phase_key_unlock() {
         key_dropin_apply "${name}" "${state}" || rc=$?
         if [[ "${rc}" -eq 0 ]]; then
             dropins_changed=true
+        elif [[ "${rc}" -eq 3 ]]; then
+            # Appeared since the check above: left untouched, the step undone.
+            key_unlock_abort || {
+                printf '[FAIL] key unlock: %s/%s is not a soos drop-in (%s; %s not restarted)\n' \
+                    "${KEY_DROPIN_DIR}" "${name}" "${KEY_UNLOCK_UNDONE}" "${UNIT}"
+                return 1
+            }
+            printf '[SKIP] key unlock: not applied: %s/%s is not a soos drop-in (no packaged marker line); setup never overwrites or removes it (%s restored): %s\n' \
+                "${KEY_DROPIN_DIR}" "${name}" "${DAEMON_TOML}" "$(key_unlock_hint)"
+            return 0
         elif [[ "${rc}" -ne 2 ]]; then
             key_unlock_abort
             verb=remove
             [[ "${state}" == on ]] && verb=install
-            printf '[FAIL] key unlock: cannot %s %s/%s (restored; %s not restarted)\n' \
-                "${verb}" "${KEY_DROPIN_DIR}" "${name}" "${UNIT}"
+            printf '[FAIL] key unlock: cannot %s %s/%s (%s; %s not restarted)\n' \
+                "${verb}" "${KEY_DROPIN_DIR}" "${name}" "${KEY_UNLOCK_UNDONE}" "${UNIT}"
             return 1
         fi
     done
@@ -4446,7 +4505,7 @@ phase_key_unlock() {
             && ! run_bounded "${UNIT_START_TIMEOUT_S}" systemctl daemon-reload; then
         key_unlock_abort
         run_bounded "${UNIT_START_TIMEOUT_S}" systemctl daemon-reload >/dev/null 2>&1 || true
-        printf '[FAIL] key unlock: systemctl daemon-reload failed (restored; %s not restarted)\n' "${UNIT}"
+        printf '[FAIL] key unlock: systemctl daemon-reload failed (%s; %s not restarted)\n' "${KEY_UNLOCK_UNDONE}" "${UNIT}"
         return 1
     fi
     info "Restarting ${UNIT} to load the security key settings of ${DAEMON_TOML}"
@@ -4456,7 +4515,7 @@ phase_key_unlock() {
             run_bounded "${UNIT_START_TIMEOUT_S}" systemctl daemon-reload >/dev/null 2>&1 || true
         fi
         run_bounded "${UNIT_START_TIMEOUT_S}" systemctl restart "${UNIT}" >/dev/null 2>&1 || true
-        printf '[FAIL] key unlock: %s did not become ready with %s (restored)\n' "${UNIT}" "${DAEMON_TOML}"
+        printf '[FAIL] key unlock: %s did not become ready with %s (%s)\n' "${UNIT}" "${DAEMON_TOML}" "${KEY_UNLOCK_UNDONE}"
         return 1
     fi
     printf '[DONE] key unlock: %s (%s written by soos-admin key-unlock; drop-ins: FIDO2 access %s, plain stick access %s; %s restarted)\n' \

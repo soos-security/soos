@@ -1173,7 +1173,12 @@ on|off]`, also with `--only-phase presence`) runs it, checks the file with
 `/etc/systemd/system/soos-daemon.service.d/50-soos-hwkey-fido2.conf` and
 `50-soos-hwkey-stick.conf` only while their option is on (and removes them otherwise), runs
 `systemctl daemon-reload`, restarts the daemon and restores all three files byte for byte on any
-failure. Setup never asks for a PIN and never writes a pad: enrol the keys yourself with
+failure (a failed restore is reported `NOT restored` and retried by the rollback). An existing
+drop-in of either name without the packaged marker line `# soos-daemon drop-in: ` is an
+administrator's own file: setup never overwrites or removes it and reports the step `not
+applied`. With `key_only` or `key_and_face` the face alone no longer unlocks, presence unlock
+included, until a key is enrolled for the account (`KeyMissing`); the password keeps working, and
+setup says so. Setup never asks for a PIN and never writes a pad: enrol the keys yourself with
 `sudo soos-admin key enroll --user <user> --label <name>` (PIN, then touch) and, with the plain
 stick, `sudo soos-admin key enroll-stick --user <user> --label usb --uuid <filesystem UUID>
 --accept-copy-risk`. A key mode needs `[dispatcher] connection_timeout_ms` of at least 5000 and the

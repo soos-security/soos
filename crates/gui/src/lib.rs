@@ -20,6 +20,7 @@ pub mod daemon_pause;
 pub mod enrollment_target;
 pub mod feature_control;
 pub mod header;
+pub mod hwkey_status;
 pub mod intruder_switch;
 pub mod ipc_camera;
 pub mod lock_eyes_switch;

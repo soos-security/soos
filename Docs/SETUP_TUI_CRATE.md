@@ -145,7 +145,7 @@ option**, so `setup.sh` keeps its own rule (current state kept, a feature turned
 | `presence`, `lock_widget` | bool | `--presence`, `--lock-widget` `on`/`off` |
 | `absence_lock` | bool | `--absence-lock on`/`off` (GitHub #811; `true` with `presence = false` is a conflict) |
 | `key_unlock` | string | `--key-unlock <mode>` (GitHub #817 PR 5): one of `off`, `key_only`, `key_and_face`, `fallback` (`decisions::KEY_UNLOCK_MODES`, the mirror of `soos_hwkey::KeyMode::ALL` pinned by `soos-invariants` HWU6; anything else gives no command); `soos-admin key-unlock` checks it again and owns the plain-stick rule |
-| `key_plain_stick` | bool | `--key-plain-stick on`/`off`; needs `key_unlock`; absent keeps the current value |
+| `key_plain_stick` | bool | `--key-plain-stick on`/`off`; needs `key_unlock`; `true` only with `key_unlock = "key_and_face"` (`check_consistency` refuses it otherwise, HWU10); absent keeps the current value |
 | `absence_lock_delay_s` | integer 1 to 999 | `--absence-lock-delay <s>`; needs `absence_lock = true`; the daemon's range is checked by `soos-admin absence-lock`, its default applies when absent |
 | `companion` | bool | `false` → `--no-remote` (no other companion key allowed with it) |
 | `tailscale_login` | login | `--tailscale-login <LOGIN>` |

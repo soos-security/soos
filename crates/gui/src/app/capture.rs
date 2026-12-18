@@ -380,5 +380,7 @@ pub fn capture_app(
         remote_view: None,
         // The capture never reads the daemon's proximity status (GitHub #682).
         proximity: crate::proximity_status::ProximityPoll::disabled(),
+        // Nor the security key settings or status (GitHub #817).
+        hwkey: crate::hwkey_status::HwkeyPoll::disabled(),
     })
 }

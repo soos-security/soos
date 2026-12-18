@@ -39,6 +39,7 @@ use crate::feature_control::{
     SystemFeatureExecutor, SystemProgramRunner,
 };
 use crate::header;
+use crate::hwkey_status::{shown_hwkey_rows, HwkeyPoll};
 use crate::intruder_switch::{
     probe_intruder_in, probe_intruder_threshold, row_subtitle, threshold_line,
     validated_runtime_dir, wall_clock_unix_ms, IntruderSnapshot, ThresholdInfo, ROW_TITLE,
@@ -181,6 +182,9 @@ pub struct SoosApp {
     /// Proximity state rows of the telemetry card (GitHub #682): one bounded read of the
     /// daemon's status file at most every two seconds.
     proximity: ProximityPoll,
+    /// Security key rows of the telemetry card (GitHub #817): one bounded read of `daemon.toml`
+    /// and of the daemon's `hwkey-status` at most every two seconds.
+    hwkey: HwkeyPoll,
 }
 
 /// One step 12 block: a range of shapes of one layer and the rectangle it occupies.
@@ -337,6 +341,10 @@ impl SoosApp {
             profiles_load: ProfilesLoadGate::new(),
             remote_view,
             proximity: ProximityPoll::new(std::path::PathBuf::from(PROXIMITY_RUNTIME_DIR)),
+            hwkey: HwkeyPoll::new(
+                std::path::PathBuf::from(crate::feature_control::DAEMON_CONFIG_PATH),
+                std::path::PathBuf::from(PROXIMITY_RUNTIME_DIR),
+            ),
         };
         motion::install_prefs(&cc.egui_ctx, MotionPrefs::REDUCED);
         app.refresh_features();
@@ -1521,15 +1529,26 @@ impl SoosApp {
                 );
                 // GitHub #682: the paired phone and the proximity gate (enums only), shown
                 // only while the daemon publishes a proximity status.
-                let view = self.proximity.view_at(std::time::Instant::now());
+                let tone_style = |tone| match tone {
+                    RowTone::Muted => (None, theme::INK_MUTED),
+                    RowTone::Good => (Some(BannerKind::Success), theme::SUCCESS),
+                    RowTone::Warning => (Some(BannerKind::Warning), theme::WARN_TEXT),
+                    RowTone::Bad => (Some(BannerKind::Error), theme::DANGER),
+                };
+                let now = std::time::Instant::now();
+                let view = self.proximity.view_at(now);
                 for row in shown_rows(view).into_iter().flatten() {
-                    let (kind, color) = match row.tone {
-                        RowTone::Muted => (None, theme::INK_MUTED),
-                        RowTone::Good => (Some(BannerKind::Success), theme::SUCCESS),
-                        RowTone::Warning => (Some(BannerKind::Warning), theme::WARN_TEXT),
-                        RowTone::Bad => (Some(BannerKind::Error), theme::DANGER),
-                    };
+                    let (kind, color) = tone_style(row.tone);
                     widgets::table_row_status(ui, row.label, kind, &row.value, color);
+                }
+                // GitHub #817: the security key unlock mode and the lock on removal (enums
+                // only), shown only while one of them is on or the daemon publishes a state.
+                for row in shown_hwkey_rows(self.hwkey.view_at(now))
+                    .into_iter()
+                    .flatten()
+                {
+                    let (kind, color) = tone_style(row.tone);
+                    widgets::table_row_status(ui, row.label, kind, row.value, color);
                 }
             });
 

@@ -200,7 +200,8 @@ impl Decision {
 /// The `[hwkey] mode` names offered by the wizard, in soos-daemon's order. A mirror of
 /// `soos_hwkey::KeyMode::ALL` (this crate keeps light dependencies, STW12), pinned equal by
 /// `soos-invariants`; `soos-admin key-unlock` checks the name again with soos-daemon's own
-/// list, and the plain-stick rule is enforced there only.
+/// list, and the plain-stick rule is enforced there (the wizard only refuses the plain stick
+/// with another mode up front, in [`check_consistency`], so an answers file fails before any run).
 pub const KEY_UNLOCK_MODES: [&str; 4] = ["off", "key_only", "key_and_face", "fallback"];
 
 /// The mode under which the plain stick question is asked.
@@ -234,6 +235,13 @@ pub fn check_consistency(a: &Answers) -> Result<(), WizardError> {
         }
     }
     if a.key_plain_stick.is_some() && a.key_unlock.is_none() {
+        return Err(WizardError::InvalidValue {
+            field: "key_plain_stick",
+        });
+    }
+    // The plain stick unlocks only with the face (`soos-admin key-unlock` refuses it with any
+    // other mode): refused here before any run instead of failing the presence phase.
+    if a.key_plain_stick == Some(true) && a.key_unlock.as_deref() != Some(KEY_UNLOCK_WITH_FACE) {
         return Err(WizardError::InvalidValue {
             field: "key_plain_stick",
         });

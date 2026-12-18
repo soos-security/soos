@@ -1,0 +1,60 @@
+# Walkthrough 441 — Physical security key: GUI row and the setup review MINORs
+
+- **Date**: 2026-12-18
+- **Issue**: GitHub #817 (last code piece) — **Branch**: `feat/hwkey-gui-row`
+- **ADR**: 2026-12-18 "Physical Security Key Sandbox Drop-ins and Review Follow-ups", amendment
+  of the last code piece
+- **Matrix criteria**: HWG1–HWG4, HWU7–HWU10, ABL14 (HWK17 and HWP8 stay pending: owner hardware
+  check)
+
+## 1. Context
+
+PR #864 shipped the setup Advanced mode option of the security key unlock and deferred the GUI
+row. Its review left three MINORs on `scripts/setup.sh` (an administrator's own drop-in could be
+overwritten or removed; a failed restore was reported as "restored"; the owner was not told that
+the face stops unlocking in `key_only` and `key_and_face` until a key is enrolled) and one
+suggestion for the wizard. The absence lock step of PR #859 had the same failed-restore pattern.
+
+## 2. Change
+
+- **GUI rows** (`crates/gui/src/hwkey_status.rs`): `Key Unlock:` from `[hwkey] mode` and
+  `Key Removal Lock:` from the daemon's `/run/soos/hwkey-status` (live state first) or
+  `[hwkey] lock_on_removal`, under the proximity rows of the Live Inspection card. The module maps
+  names and the one-line record to display enums, validates nothing, and shows "unknown" for
+  anything it does not recognise or cannot read. It reads `daemon.toml` through the reader the
+  GUI already uses (`soos-camera-v4l`) and the status file with its own bounded read
+  (`O_NOFOLLOW | O_NONBLOCK`, regular file, 64 bytes), at most every 2 s. No new dependency: the
+  GUI depends on neither `soos-hwkey` nor `soos-admin-cli`. The rows are hidden while both
+  settings are off and nothing is published; the README capture never reads.
+- **Foreign drop-ins**: `key_dropin_foreign` checks the packaged marker line
+  `# soos-daemon drop-in: ` (as `scripts/uninstall.sh`). `phase_key_unlock` checks both names
+  before `soos-admin` runs and reports `[SKIP] key unlock: not applied` with the reason;
+  `key_dropin_apply` checks again and returns 3, which undoes the step and reports the same.
+- **Failed restore**: `key_unlock_abort` and the new `absence_lock_abort` drop the journal entry
+  (and the key step's backups) only when the restore worked. Otherwise the FAIL line says
+  `NOT restored: the rollback retries it; check …`, and the kept entry makes the rollback of the
+  failed phase retry the restore.
+- **Notes**: `key_unlock_notes` warns, for every mode but `fallback`, that until a key is enrolled
+  the face alone no longer unlocks, presence unlock included, and that the password keeps
+  working.
+- **Wizard**: `check_consistency` refuses `key_plain_stick = true` unless `key_unlock` is
+  `key_and_face` (`KEY_UNLOCK_WITH_FACE`); `soos-admin key-unlock` stays the authority.
+
+## 3. Tests
+
+- `crates/gui/tests/it/hwkey_status_tests.rs`: HWG1 (config mapping), HWG2 (bounded status
+  read), HWG3 (rows, enums only, hidden while off), HWG4 (throttled poll).
+- `tests/invariants/src/setup_contract.rs`: HWU7 (foreign drop-in untouched, marked one
+  replaced), HWU8 and ABL14 (failed restore reported and retried by the rollback), HWU9 (the
+  face-stops warning). The harness gained `STUB_DROP_BACKUPS`: the fake `soos-admin` and
+  `soos-daemon --check-config` remove setup's `daemon.toml` backups so the restore must fail.
+  The fake `soos-admin key-unlock` now checks `STUB_KEY_UNLOCK_RC` after parsing its arguments
+  (same outcome for every call setup makes). No assertion was migrated.
+- `crates/setup-tui/tests/it/key_unlock_tests.rs`: HWU10.
+
+## 4. Remaining
+
+- The daemon writes `hwkey-status` with the root group (`0640`), so a GUI user who is not root
+  reads `unknown (no access)` while the lock on removal is on; giving it the socket group as the
+  proximity status file does is a daemon follow-up.
+- The owner hardware check (HWK17, HWP8).
