@@ -1202,9 +1202,58 @@ fn test_stx_b14_install_per_family() {
         lines.iter().any(|l| l.starts_with("uid=0 rpm --import ")),
         "{t}"
     );
+    // Review fix (MAJOR): dnf would import whatever key the repository's `gpgkey` URL serves;
+    // it is pointed at the verified copy instead, and the repository file stays verbatim.
     assert!(
-        lines.iter().any(|l| l == "uid=0 dnf install -y tailscale"),
-        "{t}"
+        repo.contains("gpgkey=https://pkgs.tailscale.com/stable/fedora/repo.gpg\n"),
+        "{repo}"
+    );
+    let pinned = h.etc.join("pki/rpm-gpg/RPM-GPG-KEY-tailscale");
+    assert_eq!(fs::read_to_string(&pinned).expect(&t), "stub-key");
+    assert_eq!(
+        fs::metadata(&pinned).unwrap().permissions().mode() & 0o7777,
+        0o644
+    );
+    let want = format!(
+        "uid=0 dnf install -y --setopt=tailscale-stable.gpgkey=file://{} tailscale",
+        pinned.display()
+    );
+    assert!(lines.contains(&want), "{want}\n{t}");
+    assert!(
+        !lines.iter().any(|l| l == "uid=0 dnf install -y tailscale"),
+        "never a dnf install that trusts the gpgkey URL: {t}"
+    );
+
+    // Suggestion: a key file larger than KEY_MAX_BYTES is refused before anything is written.
+    let h = Hx::new("inst_big");
+    fs::remove_file(h.stubs.join("tailscale")).unwrap();
+    let key = h.out.join("tailscale-repo.gpg");
+    fs::write(&key, vec![b'k'; 65_537]).unwrap();
+    let k = key.display().to_string();
+    let out = h.run(
+        &[
+            "prepare",
+            "--action",
+            "install",
+            "--family",
+            "debian",
+            "--sysconfdir",
+            &etc(&h),
+            "--sign-in",
+            "no",
+            "--key",
+            &k,
+        ],
+        true,
+    );
+    let t = text(&out);
+    assert!(t.contains("nothing was written"), "{t}");
+    assert!(!h.etc.join("apt").exists(), "nothing written: {t}");
+    assert!(
+        !h.log_lines()
+            .iter()
+            .any(|l| l.contains("gpg") || l.contains("apt-get")),
+        "the oversized key is never parsed: {t}"
     );
 }
 
@@ -1270,6 +1319,37 @@ fn test_stx_b15_sign_in_is_polled_and_bounded() {
         calls(&h.log_lines(), "status --json"),
         301,
         "one read, then polled every 2 s for 600 s at most"
+    );
+
+    // Review fix: a `tailscale up` that exits with an error ends the polling at once.
+    let h = Hx::new("login_fail");
+    h.touch("ts_state", "NeedsLogin");
+    h.touch("ts_up_fail", "");
+    let out = h.run(
+        &[
+            "prepare",
+            "--action",
+            "login",
+            "--family",
+            "arch",
+            "--sysconfdir",
+            &etc(&h),
+            "--sign-in",
+            "yes",
+        ],
+        true,
+    );
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[FAIL] tailscale: sign-in failed (tailscale up exit 1)"),
+        "{t}"
+    );
+    assert!(!t.contains("not signed in within"), "{t}");
+    assert!(
+        calls(&h.log_lines(), "status --json") < 100,
+        "stops polling once up has failed: {}",
+        calls(&h.log_lines(), "status --json")
     );
 
     let h = Hx::new("login_notty");
@@ -1428,4 +1508,32 @@ fn test_stx_docs_adr_matrix_and_walkthrough() {
     assert!(remote.contains("## 2q. Funnel does not answer"));
     assert!(read_repo("Docs/PACKAGING_AND_PROVISIONING.md").contains("--no-tailscale"));
     assert!(read_repo("README.md").contains("--no-tailscale"));
+}
+
+/// STX25 (review fix): the probe windows, the Running waits and the sign-in wait are bounded by
+/// elapsed monotonic seconds (`/proc/uptime`), so 90 s, 30 s and the about 5 minutes of a
+/// recovery hold however long each curl or status call takes; a round count stays as a backstop.
+#[test]
+fn test_stx_windows_are_bounded_by_elapsed_time() {
+    let helper = read_repo(HELPER);
+    let body = |name: &str| {
+        let start = helper
+            .find(&format!("\n{name}() {{"))
+            .unwrap_or_else(|| panic!("{name}"));
+        let end = helper[start + 1..].find("\n}\n").unwrap() + start + 1;
+        helper[start..end].to_string()
+    };
+    let now = body("now_s");
+    assert!(now.contains("< /proc/uptime"), "monotonic seconds: {now}");
+    for name in ["run_probe", "wait_running"] {
+        let b = body(name);
+        assert!(
+            b.contains("start=\"$(now_s)\"") && b.contains("$(now_s) - start"),
+            "{name} measures elapsed time: {b}"
+        );
+    }
+    assert!(
+        body("run_probe").contains("-ge \"${window}\""),
+        "the window bounds the probe"
+    );
 }

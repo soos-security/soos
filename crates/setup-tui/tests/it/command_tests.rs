@@ -174,6 +174,21 @@ fn test_stw6_value_validators() {
     }
 }
 
+/// STX26: exit code 8 (the Funnel exposure did not answer from the Internet, ADR 2026-12-18
+/// "Setup Exposes the Phone Companion Through Tailscale") has its own outcome and summary.
+#[test]
+fn test_stx_exit_8_maps_to_funnel_unverified() {
+    let outcome = SetupOutcome::from_exit(Some(8));
+    assert_eq!(outcome, SetupOutcome::FunnelUnverified);
+    assert!(outcome.retry_makes_sense());
+    let text = outcome.summary();
+    assert!(
+        text.is_ascii() && text.ends_with('.') && text.contains("Funnel"),
+        "{text}"
+    );
+    assert_ne!(text, SetupOutcome::Unknown.summary());
+}
+
 /// STW7: every documented setup.sh exit code has a fixed English summary.
 #[test]
 fn test_stw7_exit_codes_map_to_fixed_summaries() {

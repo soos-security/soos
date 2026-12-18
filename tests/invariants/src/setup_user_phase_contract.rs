@@ -3562,7 +3562,7 @@ fn test_stx_decide_exposure_table() {
     let base = "NO_TAILSCALE=false; EXPOSURE_HELPER_OK=true; ONLY_PHASE=''; TSD_STATE=Running; \
                 TSD_HANDLER=none; TSD_HTTPS=yes; TSD_FUNNEL_CAP=yes; COMPANION_RUN=true; \
                 CONFIG_ACTION=create; REMOTE_CONFIG=/x/remote.toml; TARGET_UID=1000; \
-                XDG_RUNTIME_DIR=/run/user/1000; DRY_RUN=false; SKIP_PACKAGES=false; FAMILY=arch; \
+                XDG_RUNTIME_DIR=/run/user/1000; DRY_RUN=false; COMPANION_DECLINED=false; SKIP_PACKAGES=false; FAMILY=arch; \
                 OS_ID=arch; OS_CODENAME=''; NO_TS_RECOVER=false; LOCAL_SEAT=true; \
                 declare -A FEATURE_VALUE=([allow_funnel]=true)";
     let decide = |extra: &str| {
@@ -3596,6 +3596,10 @@ fn test_stx_decide_exposure_table() {
         ("TSD_STATE=daemon-down", "funnel|start|false|"),
         ("TSD_STATE=NeedsLogin", "printed||false|this PC is not signed in"),
         ("TSD_STATE=absent; COMPANION_RUN=false", "printed|install|false|the phone companion is not set up in this run"),
+        // Review fix: an empty login (the companion declined) installs and signs in nothing.
+        ("TSD_STATE=absent; COMPANION_RUN=false; COMPANION_DECLINED=true", "printed||false|the phone companion was skipped"),
+        ("TSD_STATE=NeedsLogin; COMPANION_RUN=false; COMPANION_DECLINED=true", "printed||false|the phone companion was skipped"),
+        ("TSD_STATE=daemon-down; COMPANION_RUN=false; COMPANION_DECLINED=true", "printed||false|the phone companion was skipped"),
         ("TSD_STATE=absent; ONLY_PHASE=companion", "printed||false|Tailscale is not installed"),
         ("ONLY_PHASE=companion", "printed||false|--only-phase companion has no system phase"),
         ("CONFIG_ACTION=kept", "printed||false|/x/remote.toml is not managed by setup"),
@@ -3630,6 +3634,16 @@ fn test_stx_decide_exposure_table() {
         "no|SSH session of unknown origin"
     );
     assert_eq!(recover("NO_TS_RECOVER=true"), "no|--no-tailscale-recover");
+    // Both empty answers of the identity prompts mark the companion as declined.
+    let text = read_repo(SETUP);
+    let start = text
+        .find("\nresolve_companion() {")
+        .expect("resolve_companion");
+    let end = text[start + 1..].find("\n}\n").unwrap() + start + 1;
+    assert_eq!(
+        text[start..end].matches("COMPANION_DECLINED=true").count(),
+        2
+    );
 }
 
 /// STX22 (OD-Q2, STX-B17): the first Funnel exposure asks y/N; `N` or empty keeps the tailnet
@@ -3639,7 +3653,7 @@ fn test_stx_b17_first_funnel_exposure_asks_y_n() {
     let ask = |extra: &str, answers: &str| {
         let out = run_functions(
             &["ask_exposure_questions"],
-            &format!("INTERACTIVE=true; EXPOSE=funnel; TSD_HANDLER=none; TSD_FUNNEL=off; TS_RECOVER=yes; TS_RECOVER_NOTE=''; COMPANION_RP_ID={RP_ID}; {extra}"),
+            &format!("INTERACTIVE=true; EXPOSE=funnel; TSD_HANDLER=none; TSD_FUNNEL=off; TS_RECOVER=yes; TS_RECOVER_NOTE=''; COMPANION_RP_ID={RP_ID}; declare -A FEATURE_VALUE=() FEATURE_NOTE=(); {extra}"),
             "ask_exposure_questions; printf '\\n%s|%s' \"$EXPOSE\" \"$TS_RECOVER\"",
             answers,
         );
@@ -3660,6 +3674,20 @@ fn test_stx_b17_first_funnel_exposure_asks_y_n() {
         "funnel|yes",
         "--yes asks nothing"
     );
+    // Review fix: an N is remembered (allow_funnel = false, and the camera view over Funnel
+    // that needs it), so a later --yes or wizard run never turns Funnel on without asking.
+    let features = |answers: &str| {
+        let out = run_functions(
+            &["ask_exposure_questions"],
+            &format!("INTERACTIVE=true; EXPOSE=funnel; TSD_HANDLER=none; TSD_FUNNEL=off; TS_RECOVER=yes; TS_RECOVER_NOTE=''; COMPANION_RP_ID={RP_ID}; \
+                      declare -A FEATURE_VALUE=([allow_funnel]=true [camera_view_funnel]=true [camera_view]=true); declare -A FEATURE_NOTE=()"),
+            "ask_exposure_questions >/dev/null; printf '%s|%s|%s' \"${FEATURE_VALUE[allow_funnel]}\" \"${FEATURE_VALUE[camera_view_funnel]}\" \"${FEATURE_VALUE[camera_view]}\"",
+            answers,
+        );
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert_eq!(features("N\n"), "false|false|true");
+    assert_eq!(features("y\n\n"), "true|true|true");
 }
 
 /// STX23 (spec 7.6, 7.7, 4.1, STX-B10): the outcome after the companion phase comes from the
