@@ -264,32 +264,19 @@ fn test_hwk40_presence_unlock_path_reads_the_key_mode() {
     );
     assert!(!body.contains("_ =>"), "exhaustive: a new mode must decide");
 
-    for entry in walk(&root().join("crates/daemon/src")) {
-        let rel = entry
-            .strip_prefix(root())
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
+    // The whole daemon family (SPL4): `soos-admission` and `soos-presence-core` included.
+    for (rel, content) in crate::remote_companion_contract::daemon_family_rust_files() {
         if rel.ends_with("presence/worker.rs") || rel.ends_with("presence/logind.rs") {
             continue;
         }
+        let code_only = content
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(
-            !code(&rel).contains(".unlock_session("),
+            !code_only.contains(".unlock_session("),
             "{rel} must not unlock a session"
         );
     }
-}
-
-/// Every `.rs` file under `dir`.
-fn walk(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for entry in fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            out.extend(walk(&path));
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-    out
 }
