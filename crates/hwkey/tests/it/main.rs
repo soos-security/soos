@@ -1,5 +1,5 @@
 //! Integration tests of `soos-hwkey` (GitHub #817, ADR 2026-12-12 "Physical Security Key Unlock
-//! (FIDO2) and Lock on Removal", matrix HWK1–HWK9). One test binary per crate (`AGENTS.md`
+//! (FIDO2) and Lock on Removal", matrix HWK1–HWK9, HWS1–HWS2). One test binary per crate (`AGENTS.md`
 //! "Crate Granularity").
 
 #![allow(
@@ -18,5 +18,6 @@ mod ids_tests;
 mod mode_tests;
 mod pad_tests;
 mod removal_tests;
+mod stick_tests;
 mod store_tests;
 mod support;

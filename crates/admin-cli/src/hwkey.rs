@@ -1,6 +1,7 @@
-//! `soos-admin key enroll | list | revoke | purge` (GitHub #817; ADR 2026-12-12 "Physical
-//! Security Key Unlock (FIDO2) and Lock on Removal" and ADR 2026-12-12 "Physical Security Key
-//! Transport and Enrolment").
+//! `soos-admin key enroll | enroll-stick | list | revoke | purge` (GitHub #817; ADR 2026-12-12
+//! "Physical Security Key Unlock (FIDO2) and Lock on Removal", ADR 2026-12-12 "Physical
+//! Security Key Transport and Enrolment" and ADR 2026-12-18 "Physical Security Key Plain-Stick
+//! I/O").
 //!
 //! Root only: the store is root-owned `0600` under `/var/lib/soos/hwkey/`. `list` prints the
 //! key id, user, label, kind, status and whether a plain stick was found copied, never a
@@ -9,17 +10,30 @@
 //! removes every revoked record. `enroll` runs on a terminal: the PIN is read without echo,
 //! the CTAP2 PIN/UV auth protocol runs in this root process, the key is touched, and the
 //! credential is stored; nothing is stored on any failure, and the credential id, the public
-//! key and the PIN are never printed.
+//! key and the PIN are never printed. `enroll-stick` writes the first pad of a plain USB stick
+//! found by its filesystem UUID and stores its record, only after the owner acknowledged that
+//! a plain stick can be copied ([`STICK_COPY_WARNING`]); the pad is never printed.
 
 use std::path::Path;
 use std::time::Instant;
 
 use serde::Serialize;
-use soos_hwkey::{KeyId, KeyListing, Label, StoreError, UserName};
+use soos_hwkey::{KeyId, KeyListing, Label, PadSecret, StoreError, UserName, VolumeId};
 use soos_hwkey_adapter::hidraw::{discover, FidoDevice};
 use soos_hwkey_adapter::{
-    CredentialMaker, CredentialStoreFile, EnrollError, EnrollRequest, Pin, StoreFileError,
+    CredentialMaker, CredentialStoreFile, EnrollError, EnrollRequest, Pin, StickEnrollError,
+    StickEnrollRequest, StickLocator, StoreFileError,
 };
+
+/// The plain-stick warning `enroll-stick` prints (GitHub #817: the owner must be told plainly).
+pub const STICK_COPY_WARNING: &str = "WARNING: a plain USB stick is not a security key. Anyone \
+who holds it for a moment can copy it (for example with dd), and soos detects the copy only \
+after the genuine stick was used again. soos therefore accepts the stick only together with \
+the face ([hwkey] mode = \"key_and_face\" and plain_stick = true), never on its own. A \
+plugged stick needs no touch and no PIN: against programs running in your own session (for \
+example malware calling sudo while you face the camera) it adds nothing to the face, and on a \
+FAT stick mounted for your user those programs can read and copy it. Prefer a FIDO2 security \
+key.";
 
 /// The production store directory.
 pub const DEFAULT_HWKEY_DIR: &str = soos_hwkey_adapter::HWKEY_DIR;
@@ -63,6 +77,20 @@ pub enum KeyCommandError {
     /// The enrolment was refused; nothing was stored.
     #[error("{0}; nothing was stored")]
     Enroll(EnrollError),
+    /// `enroll-stick` without `--accept-copy-risk`.
+    #[error("a plain USB stick can be copied and is accepted only with the face: read the warning and add --accept-copy-risk")]
+    CopyRiskNotAccepted,
+    /// The filesystem UUID is invalid.
+    #[error(
+        "invalid filesystem UUID (letters, digits and '-', as `lsblk -o NAME,UUID` prints it)"
+    )]
+    InvalidVolume,
+    /// The random source failed.
+    #[error("the random source failed; nothing was stored")]
+    Random,
+    /// The stick enrolment was refused; nothing was stored.
+    #[error("{0}; nothing was stored")]
+    EnrollStick(StickEnrollError),
 }
 
 /// Refuses an enrolment without an interactive terminal.
@@ -183,6 +211,77 @@ pub fn parse_enroll_names(user: &str, label: &str) -> Result<(UserName, Label), 
     let user = UserName::parse(user).map_err(|_| KeyCommandError::InvalidUser)?;
     let label = Label::parse(label).map_err(|_| KeyCommandError::InvalidLabel)?;
     Ok((user, label))
+}
+
+/// The validated names of a stick enrolment, once the copy risk is acknowledged.
+///
+/// # Errors
+/// [`KeyCommandError::CopyRiskNotAccepted`], [`KeyCommandError::InvalidUser`],
+/// [`KeyCommandError::InvalidLabel`] or [`KeyCommandError::InvalidVolume`].
+pub fn parse_stick_enroll(
+    user: &str,
+    label: &str,
+    uuid: &str,
+    accept_copy_risk: bool,
+) -> Result<(UserName, Label, VolumeId), KeyCommandError> {
+    if !accept_copy_risk {
+        return Err(KeyCommandError::CopyRiskNotAccepted);
+    }
+    let (user, label) = parse_enroll_names(user, label)?;
+    let volume = VolumeId::parse(uuid).map_err(|_| KeyCommandError::InvalidVolume)?;
+    Ok((user, label, volume))
+}
+
+/// Enrols the mounted plain stick `volume` (found through `locator`) for `user` with `label`
+/// into the store in `dir`, as `key_id` with the first pad `first`; returns the new row.
+///
+/// # Errors
+/// [`KeyCommandError::EnrollStick`] or [`KeyCommandError::Store`]; nothing is stored.
+pub fn enroll_stick_with(
+    dir: &Path,
+    locator: &StickLocator,
+    names: (&UserName, &Label, &VolumeId),
+    key_id: KeyId,
+    first: PadSecret,
+) -> Result<KeyRow, KeyCommandError> {
+    let (user, label, volume) = names;
+    let store = CredentialStoreFile::new(dir);
+    let key_id = soos_hwkey_adapter::enroll_stick(
+        &store,
+        locator,
+        &StickEnrollRequest {
+            user,
+            label,
+            volume,
+        },
+        key_id,
+        first,
+    )
+    .map_err(KeyCommandError::EnrollStick)?;
+    store
+        .load()
+        .map_err(KeyCommandError::Store)?
+        .listing()
+        .iter()
+        .find(|l| l.key_id == key_id)
+        .map(KeyRow::from)
+        .ok_or(KeyCommandError::Store(StoreFileError::Store(
+            StoreError::NotFound,
+        )))
+}
+
+/// `enroll-stick` with a random key id and first pad.
+///
+/// # Errors
+/// [`KeyCommandError::Random`] or those of [`enroll_stick_with`].
+pub fn enroll_stick(
+    dir: &Path,
+    locator: &StickLocator,
+    names: (&UserName, &Label, &VolumeId),
+) -> Result<KeyRow, KeyCommandError> {
+    let key_id = soos_hwkey_adapter::random::key_id().map_err(|_| KeyCommandError::Random)?;
+    let first = soos_hwkey_adapter::random::pad_secret().map_err(|_| KeyCommandError::Random)?;
+    enroll_stick_with(dir, locator, names, key_id, first)
 }
 
 /// Checks the store rules before the PIN is asked (the enrolment checks again under the

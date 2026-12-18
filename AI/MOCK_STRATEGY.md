@@ -200,6 +200,13 @@ The physical key is tested without a security key, a USB port or `/sys`:
   for another nonce first, send keepalives, stay silent, inject raw or foreign-channel reports and
   disappear mid-request. The transport, enrolment and the removal monitor run against it through
   the same `HidDevice` seam as `/dev/hidrawN`; a `socketpair` checks the poll-bounded file I/O.
+- **The plain stick** (GitHub #817 PR 4, ADR 2026-12-18 "Physical Security Key Plain-Stick
+  I/O") needs no device double: a temporary directory holds a fake `/dev/disk/by-uuid` link, a
+  fake `/sys/class/block/<name>/dev` and a fake mountinfo that "mount" a real directory of the
+  test file system with its real device numbers, so `StickLocator` and the `st_dev` check of
+  `StickMount` run unchanged (`crates/hwkey-adapter/tests/it/stick_tests.rs`, the daemon's
+  `StickFixture` in `hwkey_unlock_tests.rs`); a `dd` copy is a saved copy of the pad file.
+  Only a real stick can confirm automounted FAT/exFAT behaviour and the unit's mount view.
 - **The daemon runner** is tested with a scripted `RemovalStepper` and a counting
   `SessionLocker` (`crates/daemon/tests/it/hwkey_removal_tests.rs`): no system bus, no device.
 - Only real hardware can confirm a YubiKey and a Pico 2 with pico-fido end to end (HWK17): INIT,

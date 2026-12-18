@@ -251,7 +251,11 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     // Unlock with a physical security key (GitHub #817, `[hwkey] mode`, off by default): the
     // dispatcher runs the PIN blind relay only behind a mode other than `off`.
     if config.hwkey.mode != soos_hwkey::KeyMode::Off {
-        match soos_hwkey::KeyPolicy::new(config.hwkey.mode, false, config.hwkey.lock_on_removal) {
+        match soos_hwkey::KeyPolicy::new(
+            config.hwkey.mode,
+            config.hwkey.plain_stick,
+            config.hwkey.lock_on_removal,
+        ) {
             Ok(policy) => {
                 let unlock = soos_daemon::hwkey_unlock::KeyUnlock::new(
                     policy,
@@ -262,6 +266,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                 );
                 info!(
                     mode = config.hwkey.mode.as_str(),
+                    plain_stick = config.hwkey.plain_stick,
                     "Security key unlock enabled"
                 );
                 if key_mode_timeout_too_short {

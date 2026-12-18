@@ -21,6 +21,9 @@
 //! - [`hidraw`]: FIDO device discovery through sysfs (`/sys/class/hidraw`), bounded, with a
 //!   stable device identity; the tri-state presence poll of the lock on removal.
 //! - [`removal_monitor`]: [`RemovalMonitor`], the daemon's lock-on-removal steps.
+//! - [`stick`]: plain-stick I/O ([`StickLocator`], [`StickMount`], [`unlock_with_stick`],
+//!   [`enroll_stick`]): the filesystem found by UUID without mounting anything, the pad file
+//!   read and written with `O_NOFOLLOW` and a device identity check, the two-phase rotation.
 //! - [`store_file`]: the root-only `0600` credential store file, atomic writes under a lock.
 //! - [`random`]: key ids, nonces and pads from the system CSPRNG.
 //!
@@ -40,6 +43,7 @@ pub mod pin_protocol;
 pub mod random;
 pub mod relay;
 pub mod removal_monitor;
+pub mod stick;
 pub mod store_file;
 pub mod transport;
 
@@ -60,4 +64,8 @@ pub use removal_monitor::{
     ArmChange, DeviceOpener, HidrawOpener, RemovalMonitor, RemovalStatus, StepReport,
     REMOVAL_POLL_INTERVAL_MS,
 };
-pub use store_file::{CredentialStoreFile, StoreFileError, HWKEY_DIR, STORE_FILE};
+pub use stick::{
+    enroll_stick, unlock_with_stick, StickEnrollError, StickEnrollRequest, StickIoError,
+    StickLocator, StickMount, StickOutcome, StickRefusal,
+};
+pub use store_file::{CredentialStoreFile, StickLock, StoreFileError, HWKEY_DIR, STORE_FILE};

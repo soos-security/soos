@@ -6,6 +6,10 @@
 //! runs the face, `key_and_face` needs both, `fallback` takes the key only when the camera is
 //! unavailable, and a wrong PIN, a blocked key, a replayed or foreign relay message, a missing
 //! key or an out-of-sequence frame never authorizes.
+//!
+//! HWS8–HWS9 (GitHub #817 PR 4): the plain stick with the face. A fake by-uuid link, sysfs
+//! `dev` file and mountinfo point at a real directory, so the stick's pad is really read,
+//! rotated and written.
 
 #![allow(
     clippy::unwrap_used,
@@ -47,7 +51,7 @@ use soos_hwkey::{
 };
 use soos_hwkey_adapter::{
     AssertionRequest, Authenticator, AuthenticatorError, AuthenticatorInfo, CredentialStoreFile,
-    MockAuthenticator, PinRelay, RawAssertion,
+    MockAuthenticator, PinRelay, RawAssertion, StickLocator,
 };
 use soos_policy::FaceBackoffConfig;
 use soos_protocol::codec::{decode, encode};
@@ -138,7 +142,83 @@ struct Harness {
     dead_man: Arc<DeadManRule>,
     dead_man_now: Arc<AtomicU64>,
     backoff: Arc<FaceBackoffStore>,
+    store: CredentialStoreFile,
+    stick: StickFixture,
     _dir: tempfile::TempDir,
+}
+
+/// The fake system view of one plain stick of `alice` (`ABCD-1234`), mounted at `mount`.
+struct StickFixture {
+    root: PathBuf,
+    mount: PathBuf,
+}
+
+impl StickFixture {
+    fn new(root: PathBuf) -> Self {
+        use std::os::unix::fs::{symlink, MetadataExt};
+        let mount = root.join("media/stick");
+        std::fs::create_dir_all(&mount).unwrap();
+        std::fs::create_dir_all(root.join("by-uuid")).unwrap();
+        symlink("../../fake1", root.join("by-uuid/ABCD-1234")).unwrap();
+        let dev = std::fs::metadata(&mount).unwrap().dev();
+        let (major, minor) = (nix::sys::stat::major(dev), nix::sys::stat::minor(dev));
+        std::fs::create_dir_all(root.join("block/fake1")).unwrap();
+        std::fs::write(root.join("block/fake1/dev"), format!("{major}:{minor}\n")).unwrap();
+        let fixture = Self { root, mount };
+        fixture.plug(true);
+        fixture
+    }
+
+    /// Mounts (or unmounts) the stick in the fake mount table.
+    fn plug(&self, mounted: bool) {
+        let dev = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&self.mount).unwrap().dev()
+        };
+        let (major, minor) = (nix::sys::stat::major(dev), nix::sys::stat::minor(dev));
+        let mut table = "22 1 0:21 / /proc rw shared:5 - proc proc rw\n".to_owned();
+        if mounted {
+            table.push_str(&format!(
+                "36 25 {major}:{minor} / {} rw - vfat /dev/fake1 rw\n",
+                self.mount.display()
+            ));
+        }
+        std::fs::write(self.root.join("mountinfo"), table).unwrap();
+    }
+
+    fn locator(&self) -> StickLocator {
+        StickLocator::new(
+            self.root.join("by-uuid"),
+            self.root.join("block"),
+            self.root.join("mountinfo"),
+        )
+    }
+
+    fn pad_path(&self) -> PathBuf {
+        self.mount.join(soos_hwkey_adapter::stick::PAD_FILE_NAME)
+    }
+
+    fn generation(&self) -> u64 {
+        soos_hwkey::decode_stick_pad(&std::fs::read(self.pad_path()).unwrap())
+            .unwrap()
+            .generation()
+    }
+
+    /// Enrols the stick for `alice` in `store`.
+    fn enroll(&self, store: &CredentialStoreFile) {
+        soos_hwkey_adapter::enroll_stick(
+            store,
+            &self.locator(),
+            &soos_hwkey_adapter::StickEnrollRequest {
+                user: &UserName::parse("alice").unwrap(),
+                label: &Label::parse("usb").unwrap(),
+                volume: &soos_hwkey::VolumeId::parse("ABCD-1234").unwrap(),
+            },
+            KeyId::from_bytes([0x52; 16]).unwrap(),
+            soos_hwkey::PadSecret::from_bytes([0x33; 32]).unwrap(),
+        )
+        .unwrap();
+    }
 }
 
 fn enrolled_store(dir: &Path, key: &MockAuthenticator, user: &str) -> CredentialStoreFile {
@@ -174,6 +254,10 @@ struct Options {
     plugged: bool,
     password_locked: bool,
     max_attempts: u32,
+    /// `[hwkey] plain_stick` (with `key_and_face`).
+    plain_stick: bool,
+    /// A plain stick of `alice` is enrolled (and mounted).
+    stick_enrolled: bool,
 }
 
 impl Options {
@@ -184,6 +268,8 @@ impl Options {
             plugged: true,
             password_locked: false,
             max_attempts: 40,
+            plain_stick: false,
+            stick_enrolled: false,
         }
     }
 }
@@ -207,6 +293,10 @@ async fn harness_with(opts: Options) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let mock = MockAuthenticator::new(0x2d, CREDENTIAL, PIN);
     let store = enrolled_store(dir.path(), &mock, opts.enrolled_user);
+    let stick = StickFixture::new(dir.path().join("stick-view"));
+    if opts.stick_enrolled {
+        stick.enroll(&store);
+    }
     let key = SharedKey(Arc::new(Mutex::new(mock)));
     let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let board = LockStateBoard::new();
@@ -250,14 +340,15 @@ async fn harness_with(opts: Options) -> Harness {
     .with_face_backoff_store(Arc::clone(&backoff));
     if let Some(mode) = opts.mode {
         let unlock = KeyUnlock::new(
-            KeyPolicy::new(mode, false, false).unwrap(),
-            store,
+            KeyPolicy::new(mode, opts.plain_stick, false).unwrap(),
+            store.clone(),
             Arc::new(TestOpener {
                 key: opts.plugged.then(|| key.clone()),
                 opens: Arc::clone(&opens),
             }),
         )
-        .with_pin_entry_timeout(Duration::from_secs(2));
+        .with_pin_entry_timeout(Duration::from_secs(2))
+        .with_stick_locator(stick.locator());
         dispatcher = dispatcher.with_hwkey_unlock(Arc::new(unlock));
     }
     let sock = dir.path().join("daemon.sock");
@@ -280,6 +371,8 @@ async fn harness_with(opts: Options) -> Harness {
         dead_man,
         dead_man_now,
         backoff,
+        store,
+        stick,
         _dir: dir,
     }
 }
@@ -927,4 +1020,144 @@ fn test_hwk36_key_mode_with_a_short_connection_timeout_is_flagged() {
     let config = DaemonConfig::from_toml_str("[hwkey]\nmode = \"off\"\n").unwrap();
     assert!(!config.key_mode_timeout_too_short());
     assert!(!DaemonConfig::default().key_mode_timeout_too_short());
+}
+
+/// HWS8: `[hwkey] plain_stick` is off by default, a strict boolean, and refused outside
+/// `key_and_face` (a plain stick never stands without the face).
+#[test]
+fn test_hws8_plain_stick_is_off_by_default_and_needs_key_and_face() {
+    assert!(!DaemonConfig::default().hwkey.plain_stick);
+    let config =
+        DaemonConfig::from_toml_str("[hwkey]\nmode = \"key_and_face\"\nplain_stick = true\n")
+            .unwrap();
+    assert!(config.hwkey.plain_stick);
+    for mode in ["off", "key_only", "fallback"] {
+        assert!(
+            DaemonConfig::from_toml_str(&format!(
+                "[hwkey]\nmode = \"{mode}\"\nplain_stick = true\n"
+            ))
+            .is_err(),
+            "{mode}"
+        );
+    }
+    assert!(DaemonConfig::from_toml_str("[hwkey]\nplain_stick = true\n").is_err());
+    assert!(DaemonConfig::from_toml_str(
+        "[hwkey]\nmode = \"key_and_face\"\nplain_stick = \"yes\"\n"
+    )
+    .is_err());
+    let off =
+        DaemonConfig::from_toml_str("[hwkey]\nmode = \"key_only\"\nplain_stick = false\n").unwrap();
+    assert!(!off.hwkey.plain_stick);
+}
+
+fn stick_options() -> Options {
+    Options {
+        plain_stick: true,
+        stick_enrolled: true,
+        ..Options::new(Some(KeyMode::KeyAndFace))
+    }
+}
+
+/// HWS9: a matched face and the genuine stick unlock without any relay or PIN, and the pad
+/// rotates at every use.
+#[tokio::test]
+async fn test_hws9_face_and_genuine_stick_unlock_without_a_pin() {
+    let h = harness_with(stick_options()).await;
+    assert_eq!(h.stick.generation(), 0);
+    for (round, nonce) in [(1, 0xd1), (2, 0xd2)] {
+        let ex = exchange(&h.sock, Client::Silent, nonce).await;
+        assert!(!ex.challenged, "no PIN relay for the stick");
+        assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+        assert_eq!(h.stick.generation(), round);
+    }
+    assert_eq!(h.opens.load(Ordering::SeqCst), 0, "no FIDO2 key opened");
+}
+
+/// HWS9: a copy presented after a rotation is refused and the stick is marked compromised in
+/// the store.
+#[tokio::test]
+async fn test_hws9_stick_copy_is_refused_and_persisted() {
+    let h = harness_with(stick_options()).await;
+    let copy = std::fs::read(h.stick.pad_path()).unwrap();
+    let ex = exchange(&h.sock, Client::Silent, 0xd3).await;
+    assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+    std::fs::write(h.stick.pad_path(), &copy).unwrap();
+    let ex = exchange(&h.sock, Client::Silent, 0xd4).await;
+    assert!(!ex.challenged);
+    assert_eq!(verdict(&ex), (Verdict::Deny, ReasonClass::PolicyRefused));
+    let listing = h.store.load().unwrap().listing();
+    let stick = listing
+        .iter()
+        .find(|l| l.kind == soos_hwkey::KeyKind::PlainStick)
+        .unwrap();
+    assert!(stick.compromised);
+}
+
+/// HWS9: the stick is never read without a matched face, and the stick alone never unlocks.
+#[tokio::test]
+async fn test_hws9_stick_is_untouched_without_a_matched_face() {
+    let h = harness_with(stick_options()).await;
+    h.parts.other_identity.store(true, Ordering::SeqCst);
+    let ex = exchange(&h.sock, Client::Silent, 0xd5).await;
+    assert!(!ex.challenged);
+    assert_ne!(verdict(&ex).0, Verdict::Allow);
+    assert_eq!(h.stick.generation(), 0, "the stick was not rotated");
+}
+
+/// HWS9: without a mounted stick the FIDO2 relay runs as before; without the opt-in an
+/// enrolled, mounted stick is ignored.
+#[tokio::test]
+async fn test_hws9_no_stick_or_no_opt_in_keeps_the_fido2_path() {
+    let h = harness_with(stick_options()).await;
+    h.stick.plug(false);
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0xd6).await;
+    assert!(ex.challenged, "the FIDO2 relay runs");
+    assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+
+    let h = harness_with(Options {
+        plain_stick: false,
+        ..stick_options()
+    })
+    .await;
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0xd7).await;
+    assert!(ex.challenged, "the stick is ignored without plain_stick");
+    assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+    assert_eq!(h.stick.generation(), 0);
+}
+
+/// HWS9 (review SUGGESTION-1 of #817 PR 4): a stick that is found but cannot be used (here its
+/// write fails) ends the request: no FIDO2 key is opened and no PIN relay starts.
+#[tokio::test]
+async fn test_hws9_a_found_stick_refused_for_io_ends_the_request() {
+    let h = harness_with(stick_options()).await;
+    std::fs::create_dir(h.stick.mount.join(soos_hwkey_adapter::stick::PAD_TEMP_NAME)).unwrap();
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0xd8).await;
+    assert!(!ex.challenged, "no FIDO2 relay after a found stick");
+    assert_eq!(
+        verdict(&ex),
+        (Verdict::Unavailable, ReasonClass::InternalError)
+    );
+    assert_eq!(h.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(h.stick.generation(), 0);
+}
+
+/// HWS9 (review MAJOR-1 of #817 PR 4): while an earlier rotation still holds the rotation lock
+/// (a timed-out request whose thread still writes), a new request is refused without touching
+/// the stick and without falling back to FIDO2.
+#[tokio::test]
+async fn test_hws9_a_running_rotation_refuses_a_retry() {
+    let h = harness_with(stick_options()).await;
+    let held = h.store.stick_lock().unwrap();
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0xd9).await;
+    assert!(!ex.challenged);
+    assert_eq!(
+        verdict(&ex),
+        (Verdict::Unavailable, ReasonClass::RateLimited)
+    );
+    assert_eq!(h.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(h.stick.generation(), 0);
+    drop(held);
+    let ex = exchange(&h.sock, Client::Silent, 0xda).await;
+    assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+    assert_eq!(h.stick.generation(), 1);
 }

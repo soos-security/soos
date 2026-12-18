@@ -29,6 +29,8 @@ pub const HWKEY_DIR: &str = "/var/lib/soos/hwkey";
 pub const STORE_FILE: &str = "credentials";
 /// Lock file name.
 const LOCK_FILE: &str = ".lock";
+/// Lock file of a plain-stick rotation (held across its three phases).
+const STICK_LOCK_FILE: &str = ".stick-lock";
 /// Temporary file of an in-flight write.
 const TEMP_FILE: &str = ".credentials.tmp";
 /// Mode of the files.
@@ -80,6 +82,12 @@ impl From<StoreError> for StoreFileError {
     fn from(error: StoreError) -> Self {
         Self::Store(error)
     }
+}
+
+/// A held plain-stick rotation lock ([`CredentialStoreFile::stick_lock`]); released on drop.
+#[derive(Debug)]
+pub struct StickLock {
+    _lock: Flock<File>,
 }
 
 /// The store file of one directory.
@@ -148,8 +156,28 @@ impl CredentialStoreFile {
         }
     }
 
+    /// The exclusive plain-stick rotation lock (review MAJOR-1 of #817 PR 4), waited for at
+    /// most [`LOCK_TIMEOUT`]: whoever rotates a stick's pad (an unlock, an enrolment) holds it
+    /// across the verification, the write to the stick and the commit, so two rotations never
+    /// interleave, even when a timed-out attempt's thread is still writing. It is released when
+    /// the returned guard is dropped (or the holding process ends). Creates the directory
+    /// `0700` when missing.
+    ///
+    /// # Errors
+    /// [`StoreFileError::Busy`] when another rotation holds it, or a file check error.
+    pub fn stick_lock(&self) -> Result<StickLock, StoreFileError> {
+        self.ensure_dir()?;
+        Ok(StickLock {
+            _lock: self.lock_named(STICK_LOCK_FILE)?,
+        })
+    }
+
     fn lock(&self) -> Result<Flock<File>, StoreFileError> {
-        let path = self.dir.join(LOCK_FILE);
+        self.lock_named(LOCK_FILE)
+    }
+
+    fn lock_named(&self, name: &str) -> Result<Flock<File>, StoreFileError> {
+        let path = self.dir.join(name);
         let file = OpenOptions::new()
             .read(true)
             .write(true)

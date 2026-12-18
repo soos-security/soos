@@ -155,6 +155,28 @@ pub enum KeyAction {
         #[arg(long, default_value = crate::hwkey::DEFAULT_HWKEY_DIR)]
         dir: PathBuf,
     },
+    /// Enrol a plain USB stick for a user (convenience mode, GitHub #817 PR 4). A plain stick
+    /// can always be copied (`dd`); a copy is detected only after the genuine stick was used
+    /// again, so the stick is accepted only together with the face (`[hwkey] mode =
+    /// "key_and_face"` and `plain_stick = true`), never alone. Needs the mounted stick and
+    /// --accept-copy-risk.
+    EnrollStick {
+        /// The account the stick unlocks (with the face).
+        #[arg(long)]
+        user: String,
+        /// A label for the stick, unique per user (for example `usb`).
+        #[arg(long)]
+        label: String,
+        /// The filesystem UUID of the mounted stick (`lsblk -o NAME,UUID,MOUNTPOINT`).
+        #[arg(long)]
+        uuid: String,
+        /// Acknowledge that a plain stick can be copied and only adds to the face.
+        #[arg(long)]
+        accept_copy_risk: bool,
+        /// Key store directory (a tempdir in tests).
+        #[arg(long, default_value = crate::hwkey::DEFAULT_HWKEY_DIR)]
+        dir: PathBuf,
+    },
     /// List the enrolled keys: key id, user, label, kind and status.
     List {
         /// Key store directory (a tempdir in tests).

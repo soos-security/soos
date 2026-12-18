@@ -411,8 +411,9 @@ impl ProximitySettings {
 }
 
 /// `[hwkey]` table (GitHub #817, ADR 2026-12-12 "Physical Security Key Transport and
-/// Enrolment" and "Physical Security Key PIN Blind Relay and Unlock Modes"): the unlock mode
-/// and the lock on removal of a verified FIDO2 key, both off by default.
+/// Enrolment", "Physical Security Key PIN Blind Relay and Unlock Modes" and ADR 2026-12-18
+/// "Physical Security Key Plain-Stick I/O"): the unlock mode, the lock on removal of a verified
+/// FIDO2 key and the plain stick with the face, all off by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HwkeySettings {
     /// `mode`: `off` (default), `key_only`, `key_and_face` or `fallback`.
@@ -420,6 +421,9 @@ pub struct HwkeySettings {
     /// `lock_on_removal`: once a plugged-in enrolled key is verified, unplugging it locks the
     /// seat sessions (`false` by default).
     pub lock_on_removal: bool,
+    /// `plain_stick`: an enrolled plain USB stick may stand for the key in `key_and_face`, with
+    /// the face only (`false` by default; any other mode with `true` is a startup error).
+    pub plain_stick: bool,
 }
 
 /// Global daemon configuration.
@@ -517,7 +521,7 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
             "log_level",
         ],
     ),
-    ("hwkey", &["mode", "lock_on_removal"]),
+    ("hwkey", &["mode", "lock_on_removal", "plain_stick"]),
     ("auth", &["elevation"]),
     ("lost_mode", &["auto_arm_after_hours"]),
     (
@@ -734,6 +738,8 @@ struct HwkeyConfigFile {
     mode: Option<String>,
     /// `true` or `false`.
     lock_on_removal: Option<bool>,
+    /// `true` or `false`; `true` only with `mode = "key_and_face"`.
+    plain_stick: Option<bool>,
 }
 
 /// Applies `[proximity]`; every invalid value is an error naming the key, never the value.
@@ -1595,6 +1601,18 @@ impl DaemonConfig {
             }
             if let Some(on) = hwkey.lock_on_removal {
                 config.hwkey.lock_on_removal = on;
+            }
+            if let Some(on) = hwkey.plain_stick {
+                config.hwkey.plain_stick = on;
+            }
+            // A plain stick can be copied: it is accepted only together with the face, so any
+            // other mode with it is refused at startup rather than silently changed.
+            if config.hwkey.plain_stick && config.hwkey.mode != soos_hwkey::KeyMode::KeyAndFace {
+                return Err(DaemonError::Config(
+                    "[hwkey] plain_stick = true needs mode = \"key_and_face\" (a plain stick is \
+                     accepted only together with the face)"
+                        .to_owned(),
+                ));
             }
         }
 

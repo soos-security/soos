@@ -4639,3 +4639,9 @@ mod lock_eyes_mascot_contract;
 /// 2026-12-12 "Physical Security Key PIN Blind Relay and Unlock Modes", row HWK30).
 #[cfg(test)]
 mod hwkey_relay_contract;
+
+/// Plain-stick I/O of the physical security key (GitHub #817 PR 4, ADR 2026-12-18 "Physical
+/// Security Key Plain-Stick I/O", row HWS10): committed stick factor only, `O_NOFOLLOW` and device
+/// checked pad file I/O that never mounts, the stick only after a matched face, docs and ADR.
+#[cfg(test)]
+mod hwkey_stick_contract;

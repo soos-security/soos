@@ -4,8 +4,9 @@
 //! Format: the header line, then one line per record, fields separated by one space:
 //! - `fido2 <key-id> <user> <label> <active|revoked> <credential-id-hex> <public-key-hex>
 //!   <sign-count>`
-//! - `stick <key-id> <user> <label> <active|revoked> <generation> <current-hex> <pending-hex|->
-//!   <history-hex,...|-> <ok|compromised>`
+//! - `stick <key-id> <user> <label> <active|revoked> <volume|-> <generation> <current-hex>
+//!   <pending-hex|-> <history-hex,...|-> <ok|compromised>` (`volume` is the filesystem UUID of
+//!   the stick, GitHub #817 PR 4; `-` for an unbound record, which the daemon never uses)
 //!
 //! Decoding re-encodes and compares byte for byte, so only the canonical form is accepted.
 
@@ -14,8 +15,10 @@ use std::fmt;
 use subtle::ConstantTimeEq;
 
 use crate::hex;
-use crate::ids::{CredentialId, KeyId, Label, PublicKey, UserName};
-use crate::pad::{self, parse_canonical_u64, PadError, PadProof, PadSecret, PadState, StickPad};
+use crate::ids::{CredentialId, KeyId, Label, PublicKey, UserName, VolumeId};
+use crate::pad::{
+    self, parse_canonical_u64, CommittedStick, PadError, PadProof, PadSecret, PadState, StickPad,
+};
 
 /// First line of the store.
 pub const STORE_HEADER: &str = "soos-hwkey-store v1";
@@ -121,7 +124,10 @@ pub(crate) enum Material {
         public_key: PublicKey,
         sign_count: u32,
     },
-    PlainStick(PadState),
+    PlainStick {
+        volume: Option<VolumeId>,
+        state: PadState,
+    },
 }
 
 /// One enrolled key; credential material is redacted in `Debug`.
@@ -171,13 +177,37 @@ impl CredentialRecord {
         }
     }
 
-    /// A plain stick enrolled with `first`; returns the record and the pad to write on the
-    /// stick (generation 0).
+    /// A plain stick enrolled with `first`, not bound to a filesystem: the pure store rules
+    /// accept it, but the daemon never looks for it (use [`Self::plain_stick_on`]). Returns the
+    /// record and the pad to write on the stick (generation 0).
     #[must_use]
     pub fn plain_stick(
         key_id: KeyId,
         user: UserName,
         label: Label,
+        first: &PadSecret,
+    ) -> (Self, StickPad) {
+        Self::stick(key_id, user, label, None, first)
+    }
+
+    /// A plain stick on the filesystem `volume` enrolled with `first` (`soos-admin key
+    /// enroll-stick`); returns the record and the pad to write on the stick (generation 0).
+    #[must_use]
+    pub fn plain_stick_on(
+        key_id: KeyId,
+        user: UserName,
+        label: Label,
+        volume: VolumeId,
+        first: &PadSecret,
+    ) -> (Self, StickPad) {
+        Self::stick(key_id, user, label, Some(volume), first)
+    }
+
+    fn stick(
+        key_id: KeyId,
+        user: UserName,
+        label: Label,
+        volume: Option<VolumeId>,
         first: &PadSecret,
     ) -> (Self, StickPad) {
         let pad = StickPad::new(key_id, 0, first.clone());
@@ -186,9 +216,21 @@ impl CredentialRecord {
             user,
             label,
             status: KeyStatus::Active,
-            material: Material::PlainStick(PadState::enroll(&pad)),
+            material: Material::PlainStick {
+                volume,
+                state: PadState::enroll(&pad),
+            },
         };
         (record, pad)
+    }
+
+    /// The filesystem UUID of a bound plain stick.
+    #[must_use]
+    pub fn volume(&self) -> Option<&VolumeId> {
+        match &self.material {
+            Material::PlainStick { volume, .. } => volume.as_ref(),
+            Material::Fido2 { .. } => None,
+        }
     }
 
     /// The key id.
@@ -220,7 +262,7 @@ impl CredentialRecord {
     pub fn kind(&self) -> KeyKind {
         match self.material {
             Material::Fido2 { .. } => KeyKind::Fido2,
-            Material::PlainStick(_) => KeyKind::PlainStick,
+            Material::PlainStick { .. } => KeyKind::PlainStick,
         }
     }
 
@@ -229,18 +271,18 @@ impl CredentialRecord {
     pub fn sign_count(&self) -> Option<u32> {
         match self.material {
             Material::Fido2 { sign_count, .. } => Some(sign_count),
-            Material::PlainStick(_) => None,
+            Material::PlainStick { .. } => None,
         }
     }
 
     fn compromised(&self) -> bool {
-        matches!(&self.material, Material::PlainStick(state) if state.compromised)
+        matches!(&self.material, Material::PlainStick { state, .. } if state.compromised)
     }
 
     fn credential_id(&self) -> Option<&CredentialId> {
         match &self.material {
             Material::Fido2 { credential_id, .. } => Some(credential_id),
-            Material::PlainStick(_) => None,
+            Material::PlainStick { .. } => None,
         }
     }
 
@@ -263,7 +305,8 @@ impl CredentialRecord {
                 hex::encode(credential_id.as_bytes()),
                 hex::encode(public_key.as_bytes())
             ),
-            Material::PlainStick(state) => {
+            Material::PlainStick { volume, state } => {
+                let volume = volume.as_ref().map_or("-", VolumeId::as_str);
                 let pending = state
                     .pending
                     .map_or_else(|| "-".to_owned(), |d| hex::encode(&d));
@@ -278,7 +321,7 @@ impl CredentialRecord {
                         .join(",")
                 };
                 format!(
-                    "{head} {} {} {pending} {history} {}",
+                    "{head} {volume} {} {} {pending} {history} {}",
                     state.generation,
                     hex::encode(&state.current),
                     if state.compromised {
@@ -311,7 +354,11 @@ impl CredentialRecord {
                 public_key: PublicKey::from_sec1(&hex::decode(public_key)?).ok()?,
                 sign_count: u32::try_from(parse_canonical_u64(sign_count)?).ok()?,
             },
-            ("stick", [generation, current, pending, history, flag]) => {
+            ("stick", [volume, generation, current, pending, history, flag]) => {
+                let volume = match *volume {
+                    "-" => None,
+                    text => Some(VolumeId::parse(text).ok()?),
+                };
                 let history = if *history == "-" {
                     Vec::new()
                 } else {
@@ -323,20 +370,23 @@ impl CredentialRecord {
                 if history.len() > pad::PAD_HISTORY {
                     return None;
                 }
-                Material::PlainStick(PadState {
-                    generation: parse_canonical_u64(generation)?,
-                    current: hex::decode_array(current)?,
-                    pending: match *pending {
-                        "-" => None,
-                        digest => Some(hex::decode_array(digest)?),
+                Material::PlainStick {
+                    volume,
+                    state: PadState {
+                        generation: parse_canonical_u64(generation)?,
+                        current: hex::decode_array(current)?,
+                        pending: match *pending {
+                            "-" => None,
+                            digest => Some(hex::decode_array(digest)?),
+                        },
+                        history,
+                        compromised: match *flag {
+                            "ok" => false,
+                            "compromised" => true,
+                            _ => return None,
+                        },
                     },
-                    history,
-                    compromised: match *flag {
-                        "ok" => false,
-                        "compromised" => true,
-                        _ => return None,
-                    },
-                })
+                }
             }
             _ => return None,
         };
@@ -433,6 +483,16 @@ impl CredentialStore {
         {
             return Err(StoreError::DuplicateLabel);
         }
+        if let (Some(volume), KeyStatus::Active) = (record.volume(), record.status) {
+            // Two active sticks on one filesystem would read the same pad file.
+            if self
+                .records
+                .iter()
+                .any(|r| r.status == KeyStatus::Active && r.volume() == Some(volume))
+            {
+                return Err(StoreError::DuplicateCredential);
+            }
+        }
         if let Some(new_id) = record.credential_id() {
             if self
                 .records
@@ -471,6 +531,30 @@ impl CredentialStore {
             .any(|r| r.user == *user && r.label == *label)
         {
             return Err(StoreError::DuplicateLabel);
+        }
+        Ok(())
+    }
+
+    /// [`Self::can_enroll`] for a plain stick on `volume`, which must not hold another active
+    /// stick: checked before anything is written on the stick, so a refused enrolment never
+    /// overwrites the pad of an enrolled stick.
+    ///
+    /// # Errors
+    /// [`StoreError::Full`], [`StoreError::TooManyForUser`], [`StoreError::DuplicateLabel`] or
+    /// [`StoreError::DuplicateCredential`].
+    pub fn can_enroll_stick(
+        &self,
+        user: &UserName,
+        label: &Label,
+        volume: &VolumeId,
+    ) -> Result<(), StoreError> {
+        self.can_enroll(user, label)?;
+        if self
+            .records
+            .iter()
+            .any(|r| r.status == KeyStatus::Active && r.volume() == Some(volume))
+        {
+            return Err(StoreError::DuplicateCredential);
         }
         Ok(())
     }
@@ -524,6 +608,17 @@ impl CredentialStore {
             .collect()
     }
 
+    /// The bound plain sticks of `user` the daemon may look for: active, not compromised, with
+    /// their filesystem UUID, in store order.
+    #[must_use]
+    pub fn sticks(&self, user: &UserName) -> Vec<(KeyId, VolumeId)> {
+        self.records
+            .iter()
+            .filter(|r| r.user == *user && r.status == KeyStatus::Active && !r.compromised())
+            .filter_map(|r| r.volume().map(|v| (r.key_id, v.clone())))
+            .collect()
+    }
+
     /// Stores a new counter after a verified assertion.
     pub(crate) fn commit_counter(
         &mut self,
@@ -564,14 +659,15 @@ impl CredentialStore {
             .find(|r| r.key_id == key_id && r.user == *user)
             .ok_or(PadError::UnknownKey)?;
         let status = record.status;
-        let Material::PlainStick(state) = &mut record.material else {
+        let Material::PlainStick { state, .. } = &mut record.material else {
             return Err(PadError::UnknownKey);
         };
         if status == KeyStatus::Revoked {
             return Err(PadError::Revoked);
         }
         let written = state.verify_and_rotate(key_id, presented, next)?;
-        Ok((pad::proof(key_id, user), written))
+        let proof = pad::proof(key_id, user, &written);
+        Ok((proof, written))
     }
 
     /// The pad returned by [`Self::verify_stick`] is on the stick.
@@ -580,10 +676,36 @@ impl CredentialStore {
     /// [`PadError::UnknownKey`], [`PadError::Compromised`] or [`PadError::NoPendingRotation`].
     pub fn confirm_stick_written(&mut self, key_id: &KeyId) -> Result<(), PadError> {
         let record = self.get_mut(key_id).ok_or(PadError::UnknownKey)?;
-        let Material::PlainStick(state) = &mut record.material else {
+        let Material::PlainStick { state, .. } = &mut record.material else {
             return Err(PadError::UnknownKey);
         };
         state.confirm()
+    }
+
+    /// The next pad of `proof` (from [`Self::verify_stick`]) is on the stick, read back:
+    /// confirms the rotation and returns the committed stick, the only stick factor
+    /// [`crate::decide`] takes (GitHub #817 PR 4). Persist the store afterwards.
+    ///
+    /// # Errors
+    /// [`PadError::UnknownKey`] (no such stick of the proof's user), [`PadError::Revoked`],
+    /// [`PadError::Compromised`], [`PadError::NoPendingRotation`] or [`PadError::Superseded`]
+    /// (the pending rotation is not the one `proof` started).
+    pub fn commit_stick(&mut self, proof: &PadProof) -> Result<CommittedStick, PadError> {
+        let key_id = proof.key_id();
+        let record = self
+            .records
+            .iter_mut()
+            .find(|r| r.key_id == key_id && r.user == *proof.user())
+            .ok_or(PadError::UnknownKey)?;
+        let status = record.status;
+        let Material::PlainStick { state, .. } = &mut record.material else {
+            return Err(PadError::UnknownKey);
+        };
+        if status == KeyStatus::Revoked {
+            return Err(PadError::Revoked);
+        }
+        state.confirm_proof(proof)?;
+        Ok(pad::committed(proof))
     }
 
     /// The canonical text form.

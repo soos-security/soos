@@ -478,6 +478,28 @@ fn run_key(action: &soos_admin_cli::KeyAction, format: OutputFormat) -> Result<(
             device,
             dir,
         } => run_key_enroll(user, label, device.as_deref(), dir)?,
+        soos_admin_cli::KeyAction::EnrollStick {
+            user,
+            label,
+            uuid,
+            accept_copy_risk,
+            dir,
+        } => {
+            // The warning is printed whatever happens next (GitHub #817: say it plainly).
+            eprintln!("{}", hwkey::STICK_COPY_WARNING);
+            let (user, label, volume) =
+                hwkey::parse_stick_enroll(user, label, uuid, *accept_copy_risk)?;
+            let row = hwkey::enroll_stick(
+                dir,
+                &soos_hwkey_adapter::StickLocator::system(),
+                (&user, &label, &volume),
+            )?;
+            println!(
+                "[OK] Plain stick {} ({} of {}) enrolled. It unlocks only together with the \
+                 face ([hwkey] mode = \"key_and_face\", plain_stick = true).",
+                row.key_id, row.label, row.user
+            );
+        }
     }
     Ok(())
 }
