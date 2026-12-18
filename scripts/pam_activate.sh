@@ -21,10 +21,14 @@
 #                shape (or that shape with the notification rule already in place), after a
 #                system-auth.soos-backup copy that scripts/uninstall.sh restores; written
 #                through a temporary file in the same directory, same mode and owner, renamed
-#        debian  pam-auth-update --package --enable soos soos-notify
+#        debian  pam-auth-update --package --enable soos soos-notify; when it leaves the stack
+#                unchanged (a locally modified stack), --remove undoes its selection and the
+#                step is a skip; a rollback runs --remove first, then restores the bytes and
+#                deletes any common-* file the tool created
 #        fedora  authselect select custom/soos <current features> --force, only from the
 #                `local` profile the custom profile derives from; the current selection is
-#                recorded first in <sysconfdir>/soos/authselect.previous (uninstall.sh)
+#                recorded first in <sysconfdir>/soos/authselect.previous (uninstall.sh); a
+#                rollback reselects it and puts the record back as it was (or removes it)
 #      Debian and Fedora tools only manage /etc: with another --sysconfdir they are a skip.
 #   5. post-check: the probe reports `active`, the stack file is non-empty and still holds an
 #      `auth` pam_unix.so rule with the same arguments as before (the password prompt stays)
@@ -56,6 +60,8 @@ readonly ARCH_FACE_RULE='auth  [success=4 default=ignore]  pam_soos.so'
 readonly ARCH_EVENT_RULE='auth  optional                       pam_soos.so event=password-failed timeout_ms=20'
 # The files pam-auth-update regenerates.
 readonly DEBIAN_STACK_FILES=(common-auth common-account common-password common-session common-session-noninteractive)
+# The only configuration directory pam-auth-update and authselect manage.
+readonly PAM_TOOL_SYSCONFDIR="/etc"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROBE="${SCRIPT_DIR}/pam_stack_probe.sh"
@@ -296,13 +302,13 @@ case "${FAMILY}" in
         fi
         ;;
     debian)
-        [[ "${SYSCONFDIR}" == /etc ]] || skip "pam-auth-update only manages /etc, not ${SYSCONFDIR}"
+        [[ "${SYSCONFDIR}" == "${PAM_TOOL_SYSCONFDIR}" ]] || skip "pam-auth-update only manages /etc, not ${SYSCONFDIR}"
         command -v pam-auth-update >/dev/null 2>&1 || skip "pam-auth-update is not installed"
         TARGET="${PAM_D}/common-auth"
         stack_file_ok "${TARGET}" || skip "${TARGET} is missing, empty, unreadable or too large"
         ;;
     fedora)
-        [[ "${SYSCONFDIR}" == /etc ]] || skip "authselect only manages /etc, not ${SYSCONFDIR}"
+        [[ "${SYSCONFDIR}" == "${PAM_TOOL_SYSCONFDIR}" ]] || skip "authselect only manages /etc, not ${SYSCONFDIR}"
         command -v authselect >/dev/null 2>&1 || skip "authselect is not installed"
         [[ -d "${SYSCONFDIR}/authselect/custom/soos" ]] || skip "the custom/soos authselect profile is not installed"
         CURRENT="$(bounded "${PROBE_TIMEOUT_S}" authselect current --raw 2>/dev/null)" || CURRENT=""
@@ -346,16 +352,47 @@ case "${FAMILY}" in
     arch) cp -p -- "${TARGET}" "${WORK}/system-auth" || skip "cannot copy ${TARGET}" ;;
     debian)
         for name in "${DEBIAN_STACK_FILES[@]}"; do
-            if [[ -e "${PAM_D}/${name}" ]]; then
+            if [[ -e "${PAM_D}/${name}" || -L "${PAM_D}/${name}" ]]; then
                 [[ -f "${PAM_D}/${name}" && ! -L "${PAM_D}/${name}" ]] || skip "${PAM_D}/${name} is not a regular file"
                 cp -p -- "${PAM_D}/${name}" "${WORK}/${name}" || skip "cannot copy ${PAM_D}/${name}"
             fi
         done
         ;;
+    fedora)
+        if [[ -e "${AUTHSELECT_PREVIOUS_FILE}" || -L "${AUTHSELECT_PREVIOUS_FILE}" ]]; then
+            [[ -f "${AUTHSELECT_PREVIOUS_FILE}" && ! -L "${AUTHSELECT_PREVIOUS_FILE}" ]] \
+                || skip "${AUTHSELECT_PREVIOUS_FILE} is not a regular file"
+            cp -p -- "${AUTHSELECT_PREVIOUS_FILE}" "${WORK}/authselect.previous.orig" \
+                || skip "cannot copy ${AUTHSELECT_PREVIOUS_FILE}"
+        fi
+        ;;
 esac
+
+# Debian: the profiles this step enables, and the ones a rollback removes again (soos-notify is
+# left enabled when the stack already had the notification rule before this step).
+DEBIAN_REMOVE=(soos soos-notify)
+[[ "${status}" == notify-only ]] && DEBIAN_REMOVE=(soos)
+
+# True when no common-* file differs from its private copy and none was created.
+debian_unchanged() {
+    local name
+    for name in "${DEBIAN_STACK_FILES[@]}"; do
+        if [[ -f "${WORK}/${name}" ]]; then
+            cmp -s -- "${PAM_D}/${name}" "${WORK}/${name}" || return 1
+        elif [[ -e "${PAM_D}/${name}" || -L "${PAM_D}/${name}" ]]; then
+            return 1
+        fi
+    done
+}
+
+# Undoes the selection pam-auth-update recorded for this step (debconf and /var/lib/pam).
+debian_remove() {
+    bounded "${TOOL_TIMEOUT_S}" pam-auth-update --package --remove "${DEBIAN_REMOVE[@]}" >&2
+}
 
 CHANGED=false
 BACKUP_CREATED=false
+RECORD_WRITTEN=false
 
 # Puts back what this step changed and checks it. Returns 1 when the restore is incomplete.
 restore() {
@@ -366,17 +403,31 @@ restore() {
                 atomic_replace "${TARGET}" "${WORK}/system-auth" "${WORK}/system-auth" || ok=1
             fi
             cmp -s -- "${TARGET}" "${WORK}/system-auth" || ok=1
+            # Only a backup holding the private copy, or a prefix of it (a signal during the
+            # write), is ours; it may also be absent (a signal before the write).
             if [[ "${BACKUP_CREATED}" == true && ${ok} -eq 0 ]]; then
-                rm -f -- "${TARGET}.soos-backup" || ok=1
+                if [[ -f "${TARGET}.soos-backup" && ! -L "${TARGET}.soos-backup" ]] \
+                        && cmp -s -- "${TARGET}.soos-backup" \
+                            <(head -c "$(stat -c '%s' -- "${TARGET}.soos-backup")" -- "${WORK}/system-auth"); then
+                    rm -f -- "${TARGET}.soos-backup" || ok=1
+                fi
             fi
             ;;
         debian)
+            # The recorded selection first, then the exact bytes: a byte restore alone would
+            # leave pam-auth-update's own state saying soos is enabled.
+            if [[ "${CHANGED}" == true ]]; then
+                debian_remove || ok=1
+            fi
             for name in "${DEBIAN_STACK_FILES[@]}"; do
                 if [[ -f "${WORK}/${name}" ]]; then
                     if ! cmp -s -- "${PAM_D}/${name}" "${WORK}/${name}"; then
                         atomic_replace "${PAM_D}/${name}" "${WORK}/${name}" "${WORK}/${name}" || ok=1
                     fi
                     cmp -s -- "${PAM_D}/${name}" "${WORK}/${name}" || ok=1
+                elif [[ -f "${PAM_D}/${name}" && ! -L "${PAM_D}/${name}" ]]; then
+                    # Created by this step: it did not exist before.
+                    rm -f -- "${PAM_D}/${name}" || ok=1
                 fi
             done
             ;;
@@ -386,6 +437,15 @@ restore() {
                 bounded "${TOOL_TIMEOUT_S}" authselect select ${CURRENT} --force >/dev/null 2>&1 || ok=1
                 now="$(bounded "${PROBE_TIMEOUT_S}" authselect current --raw 2>/dev/null)" || now=""
                 [[ "${now}" == "${CURRENT}" ]] || ok=1
+            fi
+            if [[ "${RECORD_WRITTEN}" == true ]]; then
+                if [[ -f "${WORK}/authselect.previous.orig" ]]; then
+                    atomic_replace "${AUTHSELECT_PREVIOUS_FILE}" "${WORK}/authselect.previous.orig" \
+                        "${WORK}/authselect.previous.orig" || ok=1
+                    cmp -s -- "${AUTHSELECT_PREVIOUS_FILE}" "${WORK}/authselect.previous.orig" || ok=1
+                else
+                    rm -f -- "${AUTHSELECT_PREVIOUS_FILE}" || ok=1
+                fi
             fi
             ;;
     esac
@@ -401,7 +461,7 @@ fail() {
     fi
     case "${FAMILY}" in
         arch) printf 'fail\t%s, and the restore is INCOMPLETE: copy %s back to %s as root\n' "${reason}" "${WORK}/system-auth" "${TARGET}" ;;
-        debian) printf 'fail\t%s, and the restore is INCOMPLETE: copy the files of %s back to %s as root\n' "${reason}" "${WORK}" "${PAM_D}" ;;
+        debian) printf 'fail\t%s, and the restore is INCOMPLETE: as root run pam-auth-update --package --remove %s, then copy the files of %s back to %s\n' "${reason}" "${DEBIAN_REMOVE[*]}" "${WORK}" "${PAM_D}" ;;
         fedora) printf 'fail\t%s, and the restore is INCOMPLETE: run as root: authselect select %s --force\n' "${reason}" "${CURRENT}" ;;
     esac
     # The private copy is the way back: it is kept.
@@ -420,9 +480,10 @@ trap 'on_signal TERM' TERM
 case "${FAMILY}" in
     arch)
         # The backup scripts/uninstall.sh restores (Docs/DISTRIBUTION_DEPLOYMENT.md section 5.2).
+        # Set before the write: a signal during it still lets the restore remove what was written.
+        BACKUP_CREATED=true
         (set -C; cat -- "${WORK}/system-auth" > "${TARGET}.soos-backup") 2>/dev/null \
             || fail "could not write ${TARGET}.soos-backup"
-        BACKUP_CREATED=true
         chmod --reference="${WORK}/system-auth" -- "${TARGET}.soos-backup" \
             || fail "could not set the mode of ${TARGET}.soos-backup"
         CHANGED=true
@@ -433,11 +494,21 @@ case "${FAMILY}" in
         CHANGED=true
         bounded "${TOOL_TIMEOUT_S}" pam-auth-update --package --enable soos soos-notify >&2 \
             || fail "pam-auth-update --package --enable soos soos-notify failed"
+        # pam-auth-update --package leaves a locally modified stack as it is (exit 0): undo the
+        # selection it recorded and skip, nothing else changed.
+        if debian_unchanged; then
+            trap - HUP INT QUIT TERM
+            debian_remove || fail "pam-auth-update left the stack unchanged (locally modified?) and its recorded selection could not be removed"
+            debian_unchanged || fail "the stack changed while its recorded selection was removed"
+            printf 'skip\tpam-auth-update left %s unchanged (a locally modified stack?): activate by hand, Docs/DISTRIBUTION_DEPLOYMENT.md\n' "${TARGET}"
+            exit "${EXIT_SKIP}"
+        fi
         ;;
     fedora)
         mkdir -p -m 0755 -- "${SYSCONFDIR}/soos" || fail "cannot create ${SYSCONFDIR}/soos"
         printf '%s\n' "${CURRENT}" > "${WORK}/authselect.previous" || fail "cannot record the authselect selection"
         chmod 0644 -- "${WORK}/authselect.previous" || fail "cannot record the authselect selection"
+        RECORD_WRITTEN=true
         atomic_replace "${AUTHSELECT_PREVIOUS_FILE}" "${WORK}/authselect.previous" "${WORK}/authselect.previous" \
             || fail "could not write ${AUTHSELECT_PREVIOUS_FILE}"
         CHANGED=true

@@ -4357,7 +4357,7 @@ impl ActivateDir {
         let dir =
             std::env::temp_dir().join(format!("soos_pam_activate_{tag}_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        for sub in ["etc/pam.d", "var", "scripts"] {
+        for sub in ["etc/pam.d", "var", "scripts", "stubs"] {
             fs::create_dir_all(dir.join(sub)).expect("mkdir");
         }
         for rel in [PAM_ACTIVATE, PAM_PROBE, "scripts/pam_snapshot.sh"] {
@@ -4380,18 +4380,54 @@ impl ActivateDir {
     }
 
     fn run(&self, family: &str) -> Output {
-        Command::new(bash_path())
-            .arg(self.dir.join("scripts/pam_activate.sh"))
+        self.run_with(family, &[])
+    }
+
+    /// Runs the helper with `stubs/` first on `PATH` and the extra variables (`STUB_DIR` and
+    /// `STUB_ETC` always set).
+    fn run_with(&self, family: &str, vars: &[(&str, &str)]) -> Output {
+        let mut path = std::ffi::OsString::from(self.dir.join("stubs"));
+        path.push(":");
+        path.push(std::env::var_os("PATH").expect("PATH"));
+        let mut cmd = Command::new(bash_path());
+        cmd.arg(self.dir.join("scripts/pam_activate.sh"))
             .args(["--family", family, "--sysconfdir"])
             .arg(self.etc())
             .arg("--localstatedir")
             .arg(self.dir.join("var"))
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").expect("PATH"))
+            .env("PATH", path)
             .env("LC_ALL", "C")
-            .stdin(Stdio::null())
-            .output()
-            .expect("run pam_activate.sh")
+            .env("STUB_DIR", &self.dir)
+            .env("STUB_ETC", self.etc())
+            .stdin(Stdio::null());
+        for (k, v) in vars {
+            cmd.env(k, v);
+        }
+        cmd.output().expect("run pam_activate.sh")
+    }
+
+    /// Lets the Debian and Fedora tools "manage" this scratch `--sysconfdir` in the helper
+    /// copy (the real helper pins /etc), and installs `tool` as a stub.
+    fn stub_tool(&self, tool: &str, body: &str) {
+        let helper = self.dir.join("scripts/pam_activate.sh");
+        let text = fs::read_to_string(&helper).expect("helper");
+        let pinned = "readonly PAM_TOOL_SYSCONFDIR=\"/etc\"";
+        assert!(text.contains(pinned), "the helper pins the tool directory");
+        let etc = self.etc().display().to_string();
+        fs::write(
+            &helper,
+            text.replace(pinned, &format!("readonly PAM_TOOL_SYSCONFDIR=\"{etc}\"")),
+        )
+        .expect("rewrite helper");
+        write_exec(
+            &self.dir.join("stubs").join(tool),
+            &format!("#!{}\n{body}", bash_path().display()),
+        );
+    }
+
+    fn tool_log(&self) -> String {
+        fs::read_to_string(self.dir.join("tool.log")).unwrap_or_default()
     }
 
     fn tree(&self) -> BTreeMap<String, String> {
@@ -4508,8 +4544,9 @@ fn test_spa2_helper_commands_match_the_documented_profile() {
         "[[ \"${SELECTION[0]}\" == local ]]",
         "AUTHSELECT_PREVIOUS_FILE=\"${SYSCONFDIR}/soos/authselect.previous\"",
         "bash \"${SNAPSHOT}\" snapshot --sysconfdir",
-        "[[ \"${SYSCONFDIR}\" == /etc ]] || skip \"pam-auth-update only manages /etc",
-        "[[ \"${SYSCONFDIR}\" == /etc ]] || skip \"authselect only manages /etc",
+        "readonly PAM_TOOL_SYSCONFDIR=\"/etc\"",
+        "[[ \"${SYSCONFDIR}\" == \"${PAM_TOOL_SYSCONFDIR}\" ]] || skip \"pam-auth-update only manages /etc",
+        "[[ \"${SYSCONFDIR}\" == \"${PAM_TOOL_SYSCONFDIR}\" ]] || skip \"authselect only manages /etc",
     ] {
         assert!(
             helper.contains(needle),
@@ -4820,7 +4857,8 @@ fn test_spa9_documentation_and_traceability() {
     assert!(adr.contains("Setup Activates the Distribution PAM Profile by Default"));
     let matrix = read_repo("AI/VERIFICATION_MATRIX.md");
     for id in [
-        "SPA1", "SPA2", "SPA3", "SPA4", "SPA5", "SPA6", "SPA7", "SPA8", "SPA9",
+        "SPA1", "SPA2", "SPA3", "SPA4", "SPA5", "SPA6", "SPA7", "SPA8", "SPA9", "SPA10", "SPA11",
+        "SPA12",
     ] {
         assert!(
             matrix.contains(&format!("| {id} |")),
@@ -4836,4 +4874,238 @@ fn test_spa9_documentation_and_traceability() {
     assert!(workspace_root()
         .join("AI/walkthroughs/431_setup_pam_activation.md")
         .exists());
+}
+
+/// A stub `pam-auth-update`: logs its arguments; `--enable` writes a `common-auth` with both soos
+/// rules and creates `common-session-noninteractive` (PAU_MODE=ok), the same with a changed
+/// pam_unix argument (badunix), or writes nothing like on a locally modified stack (refuse);
+/// `--remove` fails with PAU_MODE=badunix_removefail.
+const STUB_PAM_AUTH_UPDATE: &str = r#"printf '%s\n' "$*" >> "${STUB_DIR}/tool.log"
+case "$*" in
+    *--enable*)
+        [[ "${PAU_MODE:-ok}" == refuse ]] && exit 0
+        unix="auth [success=1 default=ignore] pam_unix.so nullok"
+        [[ "${PAU_MODE:-ok}" == badunix* ]] && unix="auth [success=1 default=ignore] pam_unix.so"
+        printf 'auth [success=2 default=ignore] pam_soos.so\n%s\nauth [default=ignore] pam_soos.so event=password-failed timeout_ms=20\nauth requisite pam_deny.so\n' "${unix}" > "${STUB_ETC}/pam.d/common-auth"
+        printf 'session required pam_unix.so\n' > "${STUB_ETC}/pam.d/common-session-noninteractive"
+        ;;
+    *--remove*) [[ "${PAU_MODE:-ok}" == badunix_removefail ]] && exit 1 ;;
+esac
+exit 0
+"#;
+
+const DEBIAN_COMMON_AUTH: &str =
+    "auth [success=1 default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so\n";
+
+/// SPA10 (candid review): on Debian the helper enables both profiles; a rollback runs
+/// `pam-auth-update --package --remove soos soos-notify` before the byte restore and deletes a
+/// `common-*` file the tool created; a failed `--remove` is an incomplete restore (exit 4); a
+/// tool that leaves a locally modified stack unchanged ends as a skip (exit 3, never a failure),
+/// after `--remove` undid its recorded selection.
+#[test]
+fn test_spa10_debian_enable_rollback_and_refusal() {
+    let setup = |tag: &str| {
+        let d = ActivateDir::new(tag);
+        d.stub_tool("pam-auth-update", STUB_PAM_AUTH_UPDATE);
+        fs::write(d.etc().join("pam.d/common-auth"), DEBIAN_COMMON_AUTH).expect("common-auth");
+        fs::write(
+            d.etc().join("pam.d/common-account"),
+            "account required pam_unix.so\n",
+        )
+        .expect("common-account");
+        d
+    };
+    let created = |d: &ActivateDir| d.etc().join("pam.d/common-session-noninteractive");
+
+    let d = setup("deb_ok");
+    let out = d.run_with("debian", &[("PAU_MODE", "ok")]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(stdout_line(&out).starts_with("done\t"), "{}", text(&out));
+    assert_eq!(d.tool_log(), "--package --enable soos soos-notify\n");
+
+    let d = setup("deb_rollback");
+    let out = d.run_with("debian", &[("PAU_MODE", "badunix")]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(
+        stdout_line(&out).contains("the PAM stack was restored"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(
+        d.tool_log(),
+        "--package --enable soos soos-notify\n--package --remove soos soos-notify\n"
+    );
+    assert_eq!(
+        fs::read_to_string(d.etc().join("pam.d/common-auth")).expect("common-auth"),
+        DEBIAN_COMMON_AUTH
+    );
+    assert!(!created(&d).exists(), "a file the tool created is removed");
+
+    let d = setup("deb_removefail");
+    let out = d.run_with("debian", &[("PAU_MODE", "badunix_removefail")]);
+    assert_eq!(code(&out), 4, "{}", text(&out));
+    assert!(stdout_line(&out).contains("INCOMPLETE"), "{}", text(&out));
+
+    let d = setup("deb_refuse");
+    let before: BTreeMap<String, String> = {
+        let mut m = BTreeMap::new();
+        snapshot_into(&d.etc(), &d.etc(), &mut m);
+        m
+    };
+    let out = d.run_with("debian", &[("PAU_MODE", "refuse")]);
+    assert_eq!(code(&out), 3, "a refusal is a skip: {}", text(&out));
+    assert!(
+        stdout_line(&out).starts_with("skip\tpam-auth-update left"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(
+        d.tool_log(),
+        "--package --enable soos soos-notify\n--package --remove soos soos-notify\n"
+    );
+    let mut after = BTreeMap::new();
+    snapshot_into(&d.etc(), &d.etc(), &mut after);
+    assert_eq!(before, after, "the refusal changes no stack file");
+
+    // The notification rule was already enabled: the rollback removes only soos.
+    let d = setup("deb_notify");
+    fs::write(
+        d.etc().join("pam.d/common-auth"),
+        format!("{DEBIAN_COMMON_AUTH}auth optional pam_soos.so event=password-failed\n"),
+    )
+    .expect("common-auth");
+    let out = d.run_with("debian", &[("PAU_MODE", "badunix")]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(
+        d.tool_log().ends_with("--package --remove soos\n"),
+        "{}",
+        d.tool_log()
+    );
+}
+
+/// A stub `authselect`: `current --raw` prints `<STUB_DIR>/current`; `select <profile> <features>
+/// --force` records the selection and writes `pam.d/system-auth` (custom/soos: a face rule and
+/// the password rule, changed with AS_MODE=badunix; any other profile: the original stack).
+const STUB_AUTHSELECT: &str = r#"printf '%s\n' "$*" >> "${STUB_DIR}/tool.log"
+case "${1:-}" in
+    current) cat "${STUB_DIR}/current" ;;
+    select)
+        shift
+        args=()
+        for a in "$@"; do [[ "${a}" == --force ]] || args+=("${a}"); done
+        printf '%s\n' "${args[*]}" > "${STUB_DIR}/current"
+        if [[ "${args[0]}" == custom/soos ]]; then
+            unix="auth sufficient pam_unix.so nullok"
+            [[ "${AS_MODE:-ok}" == badunix ]] && unix="auth sufficient pam_unix.so"
+            printf 'auth required pam_env.so\nauth [success=done default=ignore] pam_soos.so\n%s\nauth required pam_deny.so\n' "${unix}" > "${STUB_ETC}/pam.d/system-auth"
+        else
+            cp "${STUB_DIR}/orig-system-auth" "${STUB_ETC}/pam.d/system-auth"
+        fi
+        ;;
+esac
+exit 0
+"#;
+
+const FEDORA_SYSTEM_AUTH: &str =
+    "auth required pam_env.so\nauth sufficient pam_unix.so nullok\nauth required pam_deny.so\n";
+
+/// SPA11 (candid review): on Fedora the helper records the current selection, selects
+/// `custom/soos` with the current features; a failed post-check reselects the recorded selection
+/// and puts `authselect.previous` back as it was (removed when it did not exist, restored when it
+/// did); a profile other than `local` is a skip that changes nothing.
+#[test]
+fn test_spa11_fedora_select_and_rollback() {
+    let setup = |tag: &str, current: &str| {
+        let d = ActivateDir::new(tag);
+        d.stub_tool("authselect", STUB_AUTHSELECT);
+        fs::create_dir_all(d.etc().join("authselect/custom/soos")).expect("profile");
+        fs::write(d.stack(), FEDORA_SYSTEM_AUTH).expect("stack");
+        fs::write(d.dir.join("orig-system-auth"), FEDORA_SYSTEM_AUTH).expect("orig");
+        fs::write(d.dir.join("current"), format!("{current}\n")).expect("current");
+        d
+    };
+    let record = |d: &ActivateDir| d.etc().join("soos/authselect.previous");
+    let current = |d: &ActivateDir| fs::read_to_string(d.dir.join("current")).expect("current");
+
+    let d = setup("fed_ok", "local with-silent-lastlog");
+    let out = d.run_with("fedora", &[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(
+        d.tool_log()
+            .contains("select custom/soos with-silent-lastlog --force\n"),
+        "{}",
+        d.tool_log()
+    );
+    assert_eq!(current(&d), "custom/soos with-silent-lastlog\n");
+    assert_eq!(
+        fs::read_to_string(record(&d)).expect("record"),
+        "local with-silent-lastlog\n"
+    );
+
+    let d = setup("fed_rollback", "local with-silent-lastlog");
+    let out = d.run_with("fedora", &[("AS_MODE", "badunix")]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(
+        stdout_line(&out).contains("the PAM stack was restored"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(current(&d), "local with-silent-lastlog\n");
+    assert!(!record(&d).exists(), "a record this step wrote is removed");
+    assert_eq!(
+        fs::read_to_string(d.stack()).expect("stack"),
+        FEDORA_SYSTEM_AUTH
+    );
+
+    let d = setup("fed_rollback_kept", "local");
+    fs::create_dir_all(d.etc().join("soos")).expect("soos dir");
+    fs::write(record(&d), "local with-faillock\n").expect("record");
+    let out = d.run_with("fedora", &[("AS_MODE", "badunix")]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert_eq!(
+        fs::read_to_string(record(&d)).expect("record"),
+        "local with-faillock\n"
+    );
+
+    let d = setup("fed_sssd", "sssd with-mkhomedir");
+    let before = d.tree();
+    let out = d.run_with("fedora", &[]);
+    assert_eq!(code(&out), 3, "{}", text(&out));
+    assert!(stdout_line(&out).contains("not local"), "{}", text(&out));
+    assert_eq!(before, d.tree());
+    assert!(!d.tool_log().contains("select"), "{}", d.tool_log());
+}
+
+/// SPA12 (candid review): the backup flag is set before the backup is written (a signal during
+/// the write still lets the restore remove it, and the restore removes only a backup holding the
+/// private copy or a prefix of it), and a failed PAM activation never hides a failed enrollment
+/// of the same run: exit 3 wins over exit 6.
+#[test]
+fn test_spa12_backup_flag_before_write_and_enrollment_exit_wins() {
+    let helper = read_repo(PAM_ACTIVATE);
+    let flag = helper
+        .find("        BACKUP_CREATED=true\n")
+        .expect("flag set");
+    let write = helper
+        .find("(set -C; cat -- \"${WORK}/system-auth\" > \"${TARGET}.soos-backup\")")
+        .expect("backup write");
+    assert!(
+        flag < write,
+        "BACKUP_CREATED is set before the backup is written"
+    );
+    assert!(helper.contains(
+        "<(head -c \"$(stat -c '%s' -- \"${TARGET}.soos-backup\")\" -- \"${WORK}/system-auth\")"
+    ));
+    let setup = read_repo(SETUP);
+    let body = setup
+        .split("finish_pam_failed() {\n")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("finish_pam_failed");
+    assert!(body.contains("local rc=\"${EXIT_PAM}\""), "{body}");
+    assert!(
+        body.contains("[[ \"${ENROLL_FAILED}\" == true ]] && rc=\"${EXIT_INCOMPLETE}\""),
+        "{body}"
+    );
+    assert!(body.contains("finish_with_state \"${rc}\""), "{body}");
 }

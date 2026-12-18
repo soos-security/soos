@@ -412,7 +412,8 @@ Exit codes:
   5   installed, but the phone companion setup failed (its changes of this run
       were rolled back; the face install is kept)
   6   installed, but the PAM activation failed (the PAM stack was restored to
-      its content before the step; nothing else rolled back)
+      its content before the step; nothing else rolled back); a failed
+      enrollment of the same run keeps exit 3
   40  build failed (nothing installed)
   70  installed, but the daemon is not ready (nothing rolled back)
   129 hangup (HUP), 131 quit (QUIT): as 130 and 143
@@ -3649,14 +3650,17 @@ phase_pam() {
 }
 
 # Ends the root half after a failed pam phase: the state file is written, the fixed error names
-# what happened, nothing else is rolled back (exit 6).
+# what happened, nothing else is rolled back. Exit 6, except after a failed enrollment of the
+# same run, whose exit 3 wins (the retry it prints comes first).
 finish_pam_failed() {
+    local rc="${EXIT_PAM}"
+    [[ "${ENROLL_FAILED}" == true ]] && rc="${EXIT_INCOMPLETE}"
     if [[ "${PAM_RESTORE_OK}" == true ]]; then
         error "PAM activation FAILED; the PAM stack was restored to its content before the step, the password prompt is unchanged. Nothing else was rolled back. Retry later with: sudo ./scripts/setup.sh --only-phase pam --user ${TARGET_USER}, or keep it off with --pam off."
     else
         error "PAM activation FAILED and the PAM stack could NOT be restored automatically: follow the [FAIL] pam line above now, before you log out; to turn face authentication off at once: sudo touch ${KILL_SWITCH_READ_FLAG}"
     fi
-    finish_with_state "${EXIT_PAM}"
+    finish_with_state "${rc}"
 }
 
 print_summary() {

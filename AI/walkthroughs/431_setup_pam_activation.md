@@ -6,7 +6,7 @@
 - **ADR**: 2026-12-18 "Setup Activates the Distribution PAM Profile by Default" (amends ADR 2026-10-13 "One-Command
   Setup" item (9) and ADR 2026-12-10 "Setup Reports an Already Activated PAM Stack Through a Separate Read-Only
   Probe")
-- **Matrix criteria**: SPA1–SPA9 (new); SET2, SET3, SET47, SPS4, SPS5, SPS8 and SPS10 migrated (wording only)
+- **Matrix criteria**: SPA1–SPA12 (new); SET2, SET3, SET47, SPS4, SPS5, SPS8 and SPS10 migrated (wording only)
 
 ## 1. Context
 
@@ -44,6 +44,11 @@ skip the step.
   `scripts/pam_snapshot.sh` and links `sha256sum`, `sync` and `chown`): default activation after the enrollment,
   `--pam off` recorded and sticky, no template, `--only-phase pam`, and exit 6 with the stack restored.
 - SPA9 checks the documentation.
+- SPA10–SPA12 (after the candid review): Debian with a stub `pam-auth-update` (success, rollback through
+  `--remove` before the byte restore and removal of a created `common-*` file, incomplete restore when
+  `--remove` fails, a refusal on a locally modified stack ending as a skip), Fedora with a stub `authselect`
+  (select with the current features, rollback that reselects and puts `authselect.previous` back, non-`local`
+  skip), the Arch backup flag set before the write, and exit 3 of a failed enrollment winning over exit 6.
 
 Migrated assertions (wording the decision makes false; nothing else changed):
 
@@ -55,6 +60,6 @@ Migrated assertions (wording the decision makes false; nothing else changed):
 
 ## 4. Limits
 
-The Debian and Fedora tool paths act on `/etc` only, so they are covered by static contracts and the skip cases,
-not by a harness run. The setup wizard has no dedicated `pam` step yet; it reaches exit 6 through the `[FAIL]`
+The Debian and Fedora tool paths are exercised with stub tools only (the test copy of the helper repoints its
+pinned `PAM_TOOL_SYSCONFDIR`), never with the real `pam-auth-update` or `authselect`. The setup wizard has no dedicated `pam` step yet; it reaches exit 6 through the `[FAIL]`
 marker.
