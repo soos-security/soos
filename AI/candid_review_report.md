@@ -1,128 +1,71 @@
 # Candid Review Report
 
 - **Date**: 2026-12-18
-- **Target Branch**: `feat/soos-cli`
-- **Base (merge-base)**: `a0f56e01`
-- **Reviewed-Diff-Fingerprint**: `4d7b7b130d06ea026d612d19a54534e82cfeff02e2bbdcaa1f0588fc38e82d6c`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/444_soos_cli_entry_point.md`, `Cargo.lock`, `Cargo.toml`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/README.md`, `Docs/SOOS_CLI_CRATE.md`, `README.md`, `crates/cli/Cargo.toml`, `crates/cli/src/{args,forward,input,lib,main,menu,privilege,terminal,ui}.rs`, `crates/cli/tests/it/{args_tests,forward_binary_tests,forward_tests,input_tests,main,menu_tests,privilege_tests,ui_tests}.rs`, `nix/package.nix`, `packaging/arch/PKGBUILD`, `packaging/rpm/soos.spec`, `scripts/install.sh`, `scripts/setup.sh`, `scripts/uninstall.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/soos_cli_contract.rs`
+- **Target Branch**: `feat/soos-cli-more`
+- **Base (merge-base)**: `90920e60` (equal to `origin/main` after `git fetch`)
+- **Reviewed-Diff-Fingerprint**: `62f7cffbd9813875c58d31bb23d9c0eca919e9f0f7f66750b8d4ddba3e288e2c`
+- **Reviewed Commits**: `efb16087` (feature) and `5a159962` (review fix-up); this is the second review round, over the full diff
+- **Audited Files**: `nix/package.nix`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/445_soos_cli_setup_lights_lockstatus.md`, `Docs/SOOS_CLI_CRATE.md`, `README.md`, `crates/cli/Cargo.toml`, `crates/cli/src/{args,forward,lib,main,menu,terminal,ui}.rs`, `crates/cli/tests/it/{forward_binary_tests,forward_tests,main,menu_tests,more_tools_tests}.rs`, `tests/invariants/src/lib.rs`, `tests/invariants/src/soos_cli_forward_contract.rs`
 
 ## 1. Executive Summary
 
-New business crate `crates/cli` (`soos-cli`): `admin|enroll ARGS` exec the sibling
-`soos-admin`/`soos-enroll` of `/proc/self/exe` with raw `OsString` arguments and a bare
-`argv[0]`; a 10-entry ratatui menu without arguments on a terminal; usage and exit 2 without a
-terminal. Optional install artifact wired into install.sh (journaled `tracked_install`),
-uninstall.sh, PKGBUILD, RPM `%files`, Nix (workspace build) and the setup.sh up-to-date check.
-No setuid, no polkit action, no PAM or daemon change. No existing test assertion changed. No
-CRITICAL or MAJOR finding; three SUGGESTION-level items.
+GitHub #832 PR 3: `soos-cli setup|lights|lockstatus ARGS` forward to the sibling `soos-setup`, `soos-lights`, `soos-lockstatus` on the unchanged PR 2 rule (directory of `/proc/self/exe`, `execv`, raw `OsString` arguments, 127/126). The menu grows from 10 to 13 entries (`lockstatus --once`, `lights probe list`, setup wizard with the new `Privilege::User`). No PATH, cwd or environment lookup was added to the forwarding path. Root never runs the setup wizard (menu refusal plus `soos-setup`'s own euid check). Tests pass locally (`soos-cli` 34/34, invariants `soos_cli` 10/10). Round 1 raised two MINOR findings (a documentation claim that was false for the Nix package, and the cwd dependence of the setup entry). Both are resolved in `5a159962` (see Round 2 below). No CRITICAL or MAJOR findings remain.
 
-Verified locally (shared target, build lock): `cargo test -p soos-cli --all-features` (26 tests
-pass), `cargo clippy -p soos-cli --all-targets --all-features -D warnings` clean, invariants
-`--lib` filters `soos_cli` (6), `installer` (76), `business_crates`, `setup_tui` (STW12, 5),
-`packag`, `rpm`, `arch`, `nix`, `uninstall`, `app_entry`, `workspace`, `tree`, `crate`, `docs`,
-`setup_sh` all green; `bash -n` on install.sh, setup.sh, uninstall.sh and PKGBUILD.
+### Round 2 (fix-up `5a159962`)
+I reviewed the fix-up delta `a9a14e37..5a159962` in full:
+- **`nix/package.nix`**: `postInstall` now runs `rm -f "$out/bin/soos-setup"`. `postInstall` runs inside `installPhase`, after `cargoInstallHook` has copied the release programs, so the removal takes effect. Nothing wraps or links `soos-setup` afterwards, and `flake.nix` does not mention it. The build stays `--workspace`. Round-1 finding 1 is resolved.
+- **SCF7** now also checks three things: that `cargoBuildFlags` is `--workspace`, that the exact `rm -f` line is present, and that every line of every file in `nix/` naming `soos-setup` is either a comment or that removal. It fails if the removal disappears, or if a later `install`, `cp` or `ln` brings the program back. It is not vacuous: it reads the real files and asserts the removal line exists.
+- **`crates/cli/src/terminal.rs` `run_program`**: for `Tool::Setup` only, the "running …" line appends ` in <current_dir>`. It does not panic (`match` on the `Result`), and when `current_dir` fails it falls back to the old line. It only prints, and changes no path resolution, so the sibling rule is untouched. Round-1 finding 2 (the optional hardening) is addressed.
+- **Docs, ADR, walkthrough and matrix wording**: they now state the Nix removal, which matches the code. The ADR line is still the amendment line that SCF8 checks.
+- **Tests**: no test assertion was removed or weakened in the delta; SCF7 only gained checks.
+- **Re-run**: `cargo test -p soos-cli --all-features` passed 34/34, and invariants `--lib soos_cli` passed 10/10.
 
-## 2. Test Changes
+## 2. Test Changes (mechanical listing)
 
-Mechanical listing from `target/candid_diff.patch`:
-- Test files touched: the eight new files under `crates/cli/tests/it/`, new
-  `tests/invariants/src/soos_cli_contract.rs`, and `tests/invariants/src/lib.rs`.
-- Removed/changed assertion lines (`^-` with assert/#[test]/proptest/should_panic): **none**.
-- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance/epsilon): **none**.
-- Inline `mod tests` changes: none.
-- `tests/invariants/src/lib.rs`: only additions (`"cli"` in the `test_business_crates_forbid_unsafe_code`
-  list, and the `mod soos_cli_contract` declaration). The whole patch has six `-` lines, all in
-  docs/comments (project-facts crate count sentence, AGENTS tree line, Cargo.toml comments,
-  README command list). No contract migration needed; the claim holds.
+Test files touched: `crates/cli/tests/it/{forward_binary_tests,forward_tests,main,menu_tests,more_tools_tests}.rs`, `tests/invariants/src/{lib,soos_cli_forward_contract}.rs`.
+
+Removed or changed assertions (exactly two):
+- `forward_tests.rs` SCL2: `assert_eq!(Tool::ALL, [Admin, Enroll])` became the five-tool array. This is required: `Tool::ALL` is the subject of the PR. It is still an exact equality, so nothing is weakened. Declared in the matrix SCL2 row and ADR item (5).
+- `menu_tests.rs` SCL3: `(4..=12)` became `(4..=16)`. This is required, because 13 entries exceed 12. The bound is still finite and still "small", and the other SCL3 checks are unchanged. Declared in the matrix SCL3 row and ADR item (5).
+
+No new `#[ignore]`, `should_panic`, tolerance or `cfg(any())`. No inline test module changed. Everything else is additions: SCF1–SCF4 in the crate and SCF5–SCF8 in invariants.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- `args::parse`: only the first argument is inspected; `admin`/`enroll` must match exactly;
-  `--help admin` is Unknown (exit 2). PASS.
-- `sibling_path`: relative path → None; `/soos-cli` (dir `/`) → None; `" (deleted)"` suffix only
-  affects the file name, the directory is reused. PASS.
-- Exit codes: NotFound → 127, other exec errors → 126 (ENOEXEC, EACCES); test SCL7 covers both
-  on the real binary with PATH decoys. PASS.
-- Menu catalogue: I checked every entry against the clap definitions: `status`, `logs`,
-  `camera list`, `pam check`, `lost-mode status`, `proximity status`, `key list` exist in
-  `crates/admin-cli/src/args.rs`; `enroll`, `verify`, `list` in `crates/enrollment-cli/src/args.rs`.
-  `soos-enroll enroll` without `--username` resolves `SUDO_UID`/`PKEXEC_UID`, so the
-  "Enrol my face" doc claim is correct. PASS.
-- STW12: `soos-cli` depends on `ratatui` and `signal-hook` only, never on `soos-setup-tui`;
-  STW12 invariants pass. PASS.
-- Crate registration (AGENTS.md): `Docs/SOOS_CLI_CRATE.md`, AGENTS and ARCHITECTURE trees,
-  project facts, forbid-unsafe list, `#![forbid(unsafe_code)]` in lib and bin. PASS.
+- **PATH/cwd/env lookup**: `forward.rs` only adds enum variants, names, `missing_hint` (constant strings) and `failure_message`. `resolve_sibling`/`sibling_path`/`command`/`exec` are untouched, so the program path still comes only from `/proc/self/exe`. SCF4 runs the real binary with a decoy first on `PATH` for each new tool: the sibling runs, and a missing sibling exits 127 with no decoy output. PASS.
+- **Hint**: shown only on `NotFound` (a `PermissionDenied` gets none, as SCF2 asserts). It is a fixed string that names no path to try, so it adds no fallback. PASS.
+- **Setup menu entry, relative `scripts/setup.sh`**: `soos-setup` checks `is_file` on `scripts/setup.sh` relative to the menu's current directory (with no `/`-less rewrite needed) and runs it. This is exactly `soos-setup`'s own default (`DEFAULT_SETUP_SCRIPT`, pinned by SCF6), so the entry adds no exposure beyond typing `soos-setup`. The sibling `soos-setup` exists only next to a checkout build (and in the Nix package, see finding 1). Running the menu from an untrusted directory and choosing "Setup wizard" runs that directory's `scripts/setup.sh` as the user, which then asks for `sudo`. It never runs as root: `Menu::handle` returns `MenuAction::None` for `Privilege::User` when `is_root` (SCF3 asserts this, and that the notice has no `sudo`), and `soos-setup` `main()` refuses euid 0 (or an unreadable euid) before it parses arguments. The docs state that the path is relative to the current directory (`Docs/SOOS_CLI_CRATE.md` §4.1). Scenario tried: root menu → Enter on setup → no run. PASS, with finding 2 (MINOR).
+- **`lights probe list`**: `soos-lights` `main_with` dispatches `Invocation::Probe` before `runtime_dir`/`take_lock`. Without `--capture`, `probe::list` connects to the loopback OpenRGB server after the listener-owner check, reads the controllers and prints them (no serial or location). It writes no file and takes no lock. Also tried as root (AnyUser entry): the owner check uses the default server uid, and the command stays read-only. PASS.
+- **`lockstatus` forwarding**: `execv` of the same program with the same arguments and the caller's privileges adds nothing a user cannot do by typing `soos-lockstatus`. The menu offers only `--once`. SCF3 checks that no entry uses `--watch`, `--alarm-frame`, `--alarm-svg`, `flash`, `kbd-flash` or a bare lights service. PASS.
+- **Terminal handover**: the menu path is unchanged from PR 2. Before `run_program`, `drop(terminal); drop(guard)` restores raw mode, the main screen and the cursor. `KeyReader` keeps no read pending after the Enter that produced `Run`, so the child TUI (`soos-setup`) owns stdin. The forwarded CLI path is `execv`, with no terminal state. PASS.
+- **Docs accuracy**: finding 1 (Nix installs `soos-setup`). The rest matches the code: usage, README, crate page §2/§4.1, matrix and ADR.
 
 ### PAM Concurrency & Deadlines
-- No change to `crates/pam`, the daemon or the IPC. Not applicable. PASS.
+Not touched (no `crates/pam`, daemon or protocol change). PASS.
 
-### Panic Safety & Fail-Closed / Privilege
-- No `unwrap`/`expect`/`panic!`/indexing in `src/` (slice access through `get`).
-- Root entries: `Menu::handle` returns `Run` for a `Privilege::Root` entry only when
-  `is_root`; `is_root` is true only when `/proc/self/status` is readable (64 KiB bound) and
-  its effective uid field is 0; unreadable → not root. The menu never calls sudo/pkexec. A
-  non-root menu cannot cause a privileged action; the forwarded programs enforce their own
-  checks anyway. PASS.
-- No untrusted input reaches a command: menu arguments are `&'static` constants; forwarded
-  CLI arguments go to `execv` without a shell. PASS.
-- Exec path security scenarios:
-  - `sudo soos-cli admin …` with `secure_path`: `/usr/bin/soos-cli` → `/usr/bin/soos-admin`. PASS.
-  - `/usr/bin/soos-cli` as a symbolic link to another directory: the kernel resolves it, so the
-    siblings are taken next to the real file (packages install all three in one directory).
-    Not a hijack vector (a user-made symlink resolves back to the root-owned directory). PASS.
-  - Copy or hard link of `soos-cli` in a user-writable directory, run by root: the sibling is
-    then taken from that directory. For a copy, the attacker could equally replace `soos-cli`
-    itself, so it is no worse than running any program from that directory. For a hard link the
-    file content stays genuine (a checksum matches) while the sibling is attacker-chosen; this
-    needs `fs.protected_hardlinks=0` (or the user owning/writing the file) and the same file
-    system, and root running a binary out of a user directory. Not worse in practice than
-    running by path, but undocumented → SUGGESTION 1.
-  - procfs missing: `read_link` fails → 127 with message, no fallback. PASS.
-- Terminal restoration: `Restore` guard drops on every return path, panic hook restores before
-  the previous hook, signals only set flags (raw mode turns Ctrl-C into byte 0x03 → Quit). The
-  guard and terminal are dropped before a forwarded program runs and re-entered afterwards; the
-  key reader has no read pending during the run (a `Run` only follows `Poll::Keys`, which
-  clears `pending`). SIGTERM/SIGHUP during a run end the menu after the child exits. PASS.
-- Forward mode registers no signal handler; std's `exec` resets SIGPIPE to default, so
-  `soos-cli admin logs | head` behaves as `soos-admin`. PASS.
+### Panic Safety & Fail-Closed
+The new production code has no `unwrap`/`expect`/indexing. `failure_message` only formats. `ui.rs` uses an exhaustive `match` on `Privilege`. A failed exec still exits with a non-zero code. PASS.
 
 ### Test Integrity & Anti-Weakening
-- No existing assertion changed (section 2). New tests can fail against plausible wrong code:
-  SCL7 puts decoys first on `PATH` and checks byte-exact non-UTF-8 argv and the sibling's exit
-  code; SCL4 checks the root entry returns `None` action and a `sudo soos-cli …` notice when not
-  root. SCL3's "names existing subcommands" only checks the `soos-cli <sub>` prefix, not the
-  target clap trees → SUGGESTION 2.
+- Both migrations are required and keep an exact or bounded assertion (section 2).
+- **SCF6 vacuity check**: the resolver was read in full. Menu parsing asserts at least 13 entries and that every tool appears, so a format change that drops entries fails. `resolve_clap` requires each word to be a variant of the current struct's `#[command(subcommand)]` enum, and each `--flag` to be a `long` field in scope. A variant without a tuple payload ends the chain, so an extra word fails, and unknown structs or enums panic. Negative probes (`camera lst`, `lost-mode status extra`, `status --no-such-flag`, `enrol`, `--onse`, `probe lst`, `--setup-script setup.sh`) must fail, and positive probes must resolve, so a constant `Ok` or `Err` resolver fails the test. Lights and setup are checked against the exact dispatch and constant source lines, so renaming `list` or `DEFAULT_SETUP_SCRIPT` fails. Limits: `#[command(flatten)]` fields and `#[command(\n name = ...)]` split over lines are not followed. These cases fail loudly or fall back to the kebab name, and none occurs in the current entries (SUGGESTION only).
+- SCF7 checks install.sh, PKGBUILD and RPM, not `nix/package.nix` (related to finding 1).
 
 ### Memory, Bounds & Secrets
-- Bounded reads: `/proc/self/status` 64 KiB, key reader 256-byte chunks with a 64 interrupted
-  reads cap, Enter wait 1 KiB. No logging of credentials, frames or embeddings; output is the
-  command line of fixed menu entries and exec error paths. PASS.
+No new allocation from untrusted input beyond the PR 2 argument vectors. No secrets, frames or embeddings. `probe list` prints no serial or location. PASS.
 
 ### Supply Chain & Automation
-- No new external crate (ratatui and signal-hook already in Cargo.lock for setup-tui; lock
-  adds only the workspace package). Installer: `tracked_install` journals new files and backs up
-  replaced ones, so rollback removes or restores `soos-cli`; optional artifact skipped with an
-  info line; uninstall removes it; setup.sh compares it only when built. Debian goes through
-  install.sh. No workflow change. PASS.
+Only the `Cargo.toml` description changed. No dependency, script, CI or hook changes. PASS.
 
 ### English-Only Policy
-- All code, comments, docs and walkthrough in English. PASS.
+All code, docs, walkthrough and matrix text is in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `Docs/SOOS_CLI_CRATE.md:48` (rule in `crates/cli/src/forward.rs:79`) — the
-  sibling rule trusts the directory of the binary. State the trust assumption: a copy or hard
-  link of `soos-cli` placed in a directory others can write forwards to whatever `soos-admin`/
-  `soos-enroll` sits there, so root should only run the packaged one (as with any program).
-- **[SUGGESTION]** `crates/cli/tests/it/menu_tests.rs:27` — the test name claims the entries name
-  existing subcommands but only checks the `soos-cli <sub>` prefix; a renamed `soos-admin`
-  subcommand would only fail at run time. An invariant reading the clap enums of
-  `crates/admin-cli/src/args.rs` and `crates/enrollment-cli/src/args.rs` would pin it (manually
-  verified correct today).
-- **[SUGGESTION]** `crates/cli/src/terminal.rs:176` — keys after the first action in one chunk
-  are dropped, and bytes beyond the 256-byte chunk stay in std's global `Stdin` buffer where the
-  forwarded child cannot see them (type-ahead only; harmless).
+- **[MINOR — RESOLVED in 5a159962]** `Docs/SOOS_CLI_CRATE.md:120`, `AI/DECISIONS.md:314` (item 1), `AI/walkthroughs/445_soos_cli_setup_lights_lockstatus.md:23`, `crates/cli/src/forward.rs:37`, `tests/invariants/src/soos_cli_forward_contract.rs:408`: the claim that `soos-setup` is "installed by no package", and that an installed `soos-cli setup` exits 127, is false for the Nix package. `nix/package.nix` builds with `cargoBuildFlags = [ "--workspace" ]`, and `buildRustPackage`'s install hook copies every executable of the release directory into `$out/bin`, `soos-setup` included. On NixOS this is harmless, because `soos-setup` refuses NixOS (`NIXOS_HINT`, exit 2) before it reads any argument. With the Nix package on another distribution, the menu's "Setup wizard" would run `./scripts/setup.sh` from the current directory instead of exiting 127. Correction: either remove `soos-setup` from `$out/bin` in `nix/package.nix` `postInstall` (and add `nix/package.nix` to SCF7), or reword the ADR, crate page, walkthrough and comment to name the Nix exception. Fix this before the ADR line is frozen.
+- **[MINOR — RESOLVED in 5a159962]** `crates/cli/src/menu.rs:121`: the setup entry depends on the menu's current directory (`scripts/setup.sh` relative). This is documented and equivalent to `soos-setup`'s own default, and it never runs as root. For clarity, the run line printed by `terminal.rs` could show the resolved script directory (the current directory), so a user who launched the menu elsewhere sees which `setup.sh` is about to run. Optional hardening, not required.
+- **[SUGGESTION]** `tests/invariants/src/soos_cli_forward_contract.rs` `fields`/`variants`: make the parser follow `#[command(flatten)]` fields, or explicitly reject them, so that a future menu entry using a flattened flag gets a precise error.
 
 ## 5. Final Verdict
 

@@ -26,10 +26,10 @@ pub fn render(frame: &mut Frame<'_>, menu: &Menu) {
         .iter()
         .enumerate()
         .map(|(i, entry)| {
-            let root = if entry.privilege == Privilege::Root {
-                " (root)"
-            } else {
-                ""
+            let root = match entry.privilege {
+                Privilege::Root => " (root)",
+                Privilege::User => " (your user, not root)",
+                Privilege::AnyUser => "",
             };
             let text = format!(
                 "{:<width$}{}{root}",

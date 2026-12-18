@@ -17,7 +17,16 @@ fn test_scl2_tools_name_the_existing_programs() {
     assert_eq!(Tool::Admin.program(), "soos-admin");
     assert_eq!(Tool::Enroll.subcommand(), "enroll");
     assert_eq!(Tool::Enroll.program(), "soos-enroll");
-    assert_eq!(Tool::ALL, [Tool::Admin, Tool::Enroll]);
+    assert_eq!(
+        Tool::ALL,
+        [
+            Tool::Admin,
+            Tool::Enroll,
+            Tool::Setup,
+            Tool::Lights,
+            Tool::Lockstatus
+        ]
+    );
     assert_eq!(
         Tool::from_subcommand(OsStr::new("admin")),
         Some(Tool::Admin)

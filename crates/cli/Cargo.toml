@@ -1,6 +1,6 @@
 [package]
 name = "soos-cli"
-description = "soos-cli: the one terminal entry point of soos (GitHub #832 PR 2): a small menu and the admin and enroll subcommands, forwarded unchanged to soos-admin and soos-enroll"
+description = "soos-cli: the one terminal entry point of soos (GitHub #832 PR 2): a small menu and the admin, enroll, setup, lights and lockstatus subcommands, forwarded unchanged to the sibling programs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

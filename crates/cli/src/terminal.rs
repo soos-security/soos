@@ -16,7 +16,9 @@ use ratatui::crossterm::{cursor, execute};
 use ratatui::Terminal;
 use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
-use soos_cli::forward::{command, exit_code_of_error, resolve_sibling, Tool, EXIT_NOT_FOUND};
+use soos_cli::forward::{
+    command, exit_code_of_error, failure_message, resolve_sibling, Tool, EXIT_NOT_FOUND,
+};
 use soos_cli::input::{KeyReader, Poll};
 use soos_cli::menu::{Menu, MenuAction};
 use soos_cli::ui::render;
@@ -125,15 +127,20 @@ fn run_program(tool: Tool, args: &[String]) -> Option<i32> {
         return Some(i32::from(EXIT_NOT_FOUND));
     };
     let os_args: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
+    // The setup wizard runs a script relative to the current directory: say which one.
+    let place = match (tool, std::env::current_dir()) {
+        (Tool::Setup, Ok(dir)) => format!(" in {}", dir.display()),
+        _ => String::new(),
+    };
     say(&format!(
-        "soos-cli: running {} {}",
+        "soos-cli: running {} {}{place}",
         tool.program(),
         args.join(" ")
     ));
     match command(&path, tool, &os_args).status() {
         Ok(status) => status.code(),
         Err(e) => {
-            say(&format!("soos-cli: cannot run {}: {e}", path.display()));
+            say(&format!("soos-cli: {}", failure_message(tool, &path, &e)));
             Some(i32::from(exit_code_of_error(&e)))
         }
     }

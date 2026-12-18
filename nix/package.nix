@@ -114,6 +114,12 @@ rustPlatform.buildRustPackage {
     # soos-cli (GitHub #832 PR 2) is built and installed in $out/bin with soos-admin and
     # soos-enroll, the siblings it forwards to (found next to it through /proc/self/exe).
 
+    # soos-setup (the setup wizard, GitHub #707) drives scripts/setup.sh of a source checkout
+    # and refuses NixOS; no package ships it. It is removed so that `soos-cli setup` from this
+    # package exits 127 with its source-checkout hint instead of running a scripts/setup.sh
+    # of the current directory (ADR 2026-12-18, PR 3 amendment; contract SCF7).
+    rm -f "$out/bin/soos-setup"
+
     # soos-lights (GitHub #743 part 3) is built and installed in $out/bin with the other
     # workspace binaries; its user unit comes from nix/module.nix (services.soos.lights).
 

@@ -1,9 +1,10 @@
 //! The forwarding rule (ADR 2026-12-18 "Two User-Facing Entry Points: `soos` and `soos-cli`",
 //! PR 2 amendment).
 //!
-//! `soos-cli admin ARGS` and `soos-cli enroll ARGS` replace the `soos-cli` process with the
-//! **sibling** program `soos-admin` or `soos-enroll`: the file of that name in the directory of
-//! the running `soos-cli`, read from `/proc/self/exe` (an absolute path the kernel resolved),
+//! `soos-cli <subcommand> ARGS` (`admin`, `enroll`, and since PR 3 `setup`, `lights` and
+//! `lockstatus`) replaces the `soos-cli` process with the **sibling** program (`soos-admin`,
+//! `soos-enroll`, `soos-setup`, `soos-lights`, `soos-lockstatus`): the file of that name in the
+//! directory of the running `soos-cli`, read from `/proc/self/exe` (an absolute path the kernel resolved),
 //! never a `PATH` lookup. The arguments are passed through unchanged (as `OsString`, never
 //! re-encoded) and `argv[0]` is the bare program name, as when it is typed in a shell. Because
 //! the process is replaced (`execv`), the exit code, the signals, the terminal, the environment
@@ -32,17 +33,33 @@ pub enum Tool {
     Admin,
     /// `soos-enroll`, reached as `soos-cli enroll`.
     Enroll,
+    /// `soos-setup`, the setup wizard, reached as `soos-cli setup` (PR 3). Built by the
+    /// workspace but installed by no package: it runs from a source checkout.
+    Setup,
+    /// `soos-lights`, the intruder alarm lights, reached as `soos-cli lights` (PR 3).
+    Lights,
+    /// `soos-lockstatus`, the lock-screen scan state, reached as `soos-cli lockstatus` (PR 3).
+    Lockstatus,
 }
 
 impl Tool {
     /// Every tool, in menu and help order.
-    pub const ALL: [Tool; 2] = [Tool::Admin, Tool::Enroll];
+    pub const ALL: [Tool; 5] = [
+        Tool::Admin,
+        Tool::Enroll,
+        Tool::Setup,
+        Tool::Lights,
+        Tool::Lockstatus,
+    ];
 
     /// The `soos-cli` subcommand.
     pub const fn subcommand(self) -> &'static str {
         match self {
             Tool::Admin => "admin",
             Tool::Enroll => "enroll",
+            Tool::Setup => "setup",
+            Tool::Lights => "lights",
+            Tool::Lockstatus => "lockstatus",
         }
     }
 
@@ -51,6 +68,28 @@ impl Tool {
         match self {
             Tool::Admin => "soos-admin",
             Tool::Enroll => "soos-enroll",
+            Tool::Setup => "soos-setup",
+            Tool::Lights => "soos-lights",
+            Tool::Lockstatus => "soos-lockstatus",
+        }
+    }
+
+    /// A fixed hint printed after the error when the sibling program does not exist: why it
+    /// may be missing. Never a path to try instead: the rule has no fallback.
+    pub const fn missing_hint(self) -> Option<&'static str> {
+        match self {
+            Tool::Admin | Tool::Enroll => None,
+            Tool::Setup => Some(
+                "soos-setup is not installed by the soos packages: run it from a source \
+                 checkout (./target/release/soos-setup), or run scripts/setup.sh",
+            ),
+            Tool::Lights => Some(
+                "soos-lights is an optional program: it is installed only when the build has it",
+            ),
+            Tool::Lockstatus => Some(
+                "soos-lockstatus is an optional program: it is installed only when the build \
+                 has it",
+            ),
         }
     }
 
@@ -89,6 +128,20 @@ pub fn command(path: &Path, tool: Tool, args: &[OsString]) -> Command {
     cmd
 }
 
+/// The message of a program that could not be started at `path`: the error, then the tool's
+/// [`Tool::missing_hint`] when the program does not exist.
+pub fn failure_message(tool: Tool, path: &Path, err: &io::Error) -> String {
+    let mut message = format!("cannot run {}: {err}", path.display());
+    if err.kind() == io::ErrorKind::NotFound {
+        if let Some(hint) = tool.missing_hint() {
+            message.push_str(" (");
+            message.push_str(hint);
+            message.push(')');
+        }
+    }
+    message
+}
+
 /// The exit code for a program that could not be started.
 pub fn exit_code_of_error(err: &io::Error) -> u8 {
     if err.kind() == io::ErrorKind::NotFound {
@@ -124,8 +177,5 @@ pub fn exec(tool: Tool, args: &[OsString]) -> (u8, String) {
         );
     };
     let err = command(&path, tool, args).exec();
-    (
-        exit_code_of_error(&err),
-        format!("cannot run {}: {err}", path.display()),
-    )
+    (exit_code_of_error(&err), failure_message(tool, &path, &err))
 }
