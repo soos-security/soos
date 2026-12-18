@@ -1590,24 +1590,32 @@ fn test_atw7_workflow_builds_twice_and_compares() {
         !job.contains(".apk\n"),
         "no APK path is uploaded or attached"
     );
-    // release.yml never builds, signs or attaches the APK (ADR 2026-12-09 unchanged).
-    let release = read(RELEASE_WORKFLOW).to_ascii_lowercase();
+    // Amended by the owner decision of 2026-12-13 on GitHub #735 (CI signs the release APK):
+    // only the android-apk job of release.yml builds, signs and attaches the APK
+    // (android_release_signing_contract); no other job of it mentions the APK.
+    let release = read(RELEASE_WORKFLOW);
+    let apk_job = &release[release
+        .find("\n  android-apk:\n")
+        .expect("the android-apk job of release.yml")..];
+    let other_jobs = release.replace(apk_job, "").to_ascii_lowercase();
+    let other_jobs = code_lines(&other_jobs);
     for forbidden in ["android", ".apk", "apksigner"] {
         assert!(
-            !release.contains(forbidden),
-            "{RELEASE_WORKFLOW} must not mention {forbidden}"
+            !other_jobs.contains(forbidden),
+            "only the android-apk job of {RELEASE_WORKFLOW} may mention {forbidden}"
         );
     }
 }
 
-/// ATW7 (spec §3.6, R4): the owner rebuilds, compares, signs and attaches the APK under the
-/// fixed name; the built-in fingerprint is the owner's key and stays a marked placeholder until
-/// the owner sets it.
+/// ATW7 (spec §3.6, R4; amended by the owner decision of 2026-12-13 on #735): CI signs and
+/// attaches the APK under the fixed name, and the manual rebuild, compare, sign and attach stays
+/// documented as the fallback; the built-in fingerprint is the owner's key and stays a marked
+/// placeholder until the owner sets it.
 #[test]
 fn test_atw7_owner_signing_step_is_documented() {
     let doc = read(RELEASING);
     let section = &doc[doc
-        .find("### 2.7 Android app APK (owner-signed)")
+        .find("### 2.7 Android app APK (signed by CI)")
         .expect("RELEASING.md section 2.7")..];
     let section = &section[..section.find("\n## ").unwrap_or(section.len())];
     for needle in [

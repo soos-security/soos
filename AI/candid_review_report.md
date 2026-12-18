@@ -1,163 +1,127 @@
 # Candid Review Report
 
 - **Date**: 2026-12-18
-- **Target Branch**: `feat/setup-tailscale-exposure`
-- **Base (merge-base)**: `3c7c1b1c`
-- **Reviewed-Diff-Fingerprint**: `0b6d71a65ad5823be88c44b82a508dfa4c088aaeaee56930fda3abd467e02a6a`
-- **Audited Files**:
-  - `AI/DECISIONS.md`
-  - `AI/VERIFICATION_MATRIX.md`
-  - `AI/architect_spec_one_command_setup.md`
-  - `AI/research_funnel.md`
-  - `AI/walkthroughs/432_setup_tailscale_exposure.md`
-  - `Docs/PACKAGING_AND_PROVISIONING.md`
-  - `Docs/REMOTE_COMPANION.md`
-  - `README.md`
-  - `crates/setup-tui/src/command.rs`
-  - `crates/setup-tui/src/progress.rs`
-  - `crates/setup-tui/tests/it/command_tests.rs`
-  - `scripts/setup.sh`
-  - `scripts/setup_exposure.sh`
-  - `tests/invariants/src/lib.rs`
-  - `tests/invariants/src/setup_deps_contract.rs`
-  - `tests/invariants/src/setup_exposure_contract.rs`
-  - `tests/invariants/src/setup_user_phase_contract.rs`
+- **Target Branch**: `feat/android-ci-release-signing`
+- **Base (merge-base)**: `6ba60574` (rebased onto main with #855; `git range-diff` shows the three commits identical, tests re-run green)
+- **Reviewed-Diff-Fingerprint**: `c3f2ee67bc467577d53222adcbc2de5969ae5e360e1b2bd2e3fc01cfe231a49c`
+- **Audited Files**: `.github/workflows/release.yml`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/walkthroughs/433_android_ci_release_signing.md`, `Docs/CI_CD_AND_SECURITY.md`, `Docs/RELEASING.md`,
+  `Docs/REMOTE_COMPANION.md`, `scripts/android_release_fingerprint.sh`,
+  `tests/invariants/src/android_release_signing_contract.rs`, `tests/invariants/src/android_twa_contract.rs`,
+  `tests/invariants/src/lib.rs`, `tests/invariants/src/release_tag_workflow_contract.rs`
 
 ## 1. Executive Summary
 
-This is the second review of the branch. It covers the full diff against `origin/main`, with
-emphasis on the fixes in `bdcd621d` (tests) and `8e69362d` (code). The first review's MAJOR finding
-is resolved:
+GitHub #735 (owner decision of 2026-12-13): a new `android-apk` job of `release.yml` builds the
+release APK of the verified commit twice, signs it with the keystore from four environment
+secrets, checks a single signer whose certificate SHA-256 equals `BUILT_IN_ANDROID_CERT_FINGERPRINT`,
+re-checks the tag object, then attaches `soos-android.apk` and its `.sha256` to the draft. The
+job is fail-closed on every path that was tried. The changes to the RLW5, RLW7 and ATW7 assertions
+are narrow, and the new ATW10 and ATW11 contracts re-pin the exempted constraints for the new job.
+No CRITICAL or MAJOR finding. The three MINOR or SUGGESTION items below are optional.
 
-- On Fedora, the verified key is installed at `<sysconfdir>/pki/rpm-gpg/RPM-GPG-KEY-tailscale`.
-- `rpm --import` reads that root-owned copy.
-- The install runs `dnf install -y --setopt=tailscale-stable.gpgkey=file://<copy> tailscale`.
-- The repository file stays verbatim, as OD-Q1 requires.
-- dnf therefore never fetches a key from the URL during the install that setup performs.
+## 2. Test Changes
 
-Every earlier MINOR finding is addressed:
-
-- The probe and sign-in waits are bounded by elapsed time read from `/proc/uptime`, with the
-  round count kept as a backstop.
-- A failed `tailscale up` ends the sign-in poll at once, and only its exit code reaches a
-  private temporary file.
-- An N answer to the Funnel question writes `allow_funnel=false` and also turns off
-  `camera_view_funnel`.
-- An empty identity answer skips every Tailscale step.
-- The ADR exit codes are corrected.
-- The key fingerprint is recorded from three sources.
-- Exit 8 maps to `FunnelUnverified` in `soos-setup`.
-- The copy of the key file is capped at 64 KiB before gpg reads it.
-
-One MINOR finding remains: an N answer is not persisted when the managed `remote.toml` is
-already up to date (§4).
-
-Test results:
-
-| Command | Result |
-| --- | --- |
-| `cargo test --locked -p soos-invariants --all-features --lib setup` | 227 passed |
-| `cargo test --locked -p soos-invariants --all-features --lib stx` | 25 passed |
-| `cargo test --locked -p soos-setup-tui --all-features` | 60 passed |
-
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
-
-All changes from the first review still apply: M6, M7, M15, M16 and M18 are narrow, M3 changes
-only a message, and no escape hatch or inline test module was added. The fix commits change three
-more assertions or set-ups:
-
-- **STX-B14**
-  - Old assertion: `uid=0 dnf install -y tailscale` is present.
-  - New assertion: the `--setopt=tailscale-stable.gpgkey=file://…` form is present, **and** the
-    bare form is absent.
-  - Verdict: stronger, and it pins the MAJOR fix.
-- **STX-B17**
-  - Change: the prelude only declares `FEATURE_VALUE` and `FEATURE_NOTE`, which the new N branch
-    writes.
-  - Verdict: no assertion changed. A new check pins `allow_funnel=false` and
-    `camera_view_funnel=false` after an N answer.
-- **STX decision table**
-  - Change: `COMPANION_DECLINED=false` is added to the base prelude, plus three new rows for the
-    declined companion.
-  - New check: `resolve_companion` sets `COMPANION_DECLINED=true` exactly twice.
-  - Verdict: additive.
-- **`soos-setup-tui`**
-  - Change: a new `command_tests` case for exit 8.
-  - Verdict: additive.
+Mechanical listing from `target/candid_diff.patch`:
+- Test files touched: `android_release_signing_contract.rs` (new), `android_twa_contract.rs`,
+  `lib.rs` (module registration), `release_tag_workflow_contract.rs`.
+- No new `#[ignore]`, `should_panic`, tolerance or epsilon.
+- Removed or changed assertions:
+  - **RLW5**: the "exactly one job writes" check (`1`, draft) becomes "exactly two" (`2`), and
+    each of `draft` and `android-apk` must hold `contents: write`. `verify` and `build` stay
+    read-only, and the top-level `contents: read` stays. This is justified by the owner decision
+    (ADR amendment). It is narrow: a third writer still fails.
+  - **RLW7**: the forbidden-token scan (`secrets.`, `gh release upload`, `upload-artifact`, …)
+    now runs on the workflow minus the `android-apk` job. `GH_TOKEN:` is pinned to 1 outside that
+    job and 2 in total. The `${{` inside `run:` injection scan still covers the whole file,
+    the new job included. The exempted constraints are re-pinned for the job by ATW10: one
+    `gh release upload`, one `GH_TOKEN`, no debug APK, secrets only in specific steps, no echo,
+    and no `upload-artifact` or cache. This is justified and narrow.
+  - **RLW7 (verified commit)**: `android-apk` is added to the jobs that must check out
+    `github.sha` and compare it with the verified commit. This strengthens the test.
+  - **ATW7**: "release.yml never mentions android, .apk or apksigner" becomes "no job other than
+    `android-apk` mentions them". The section heading needle changes to "(signed by CI)". This is
+    justified by the owner decision. See MINOR-1 for the slice boundary.
+- Every new test runs a real check: ATW11 executes the script on fixtures for the exit codes 0, 1 and 2.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-
-- **Sign-in.** The subshell writes `up`'s exit code, and only the code, to a private `mktemp -d`
-  file.
-  - A non-zero code stops the poll and prints `[FAIL]`.
-  - Exit 0 clears the file and the poll continues until `Running` or the bound.
-  - The temporary directory is removed after `wait`. PASS.
-- **Probe.** Each round checks elapsed time before it starts.
-  - The stuck rule accepts either the round count or at least two `tls_eof` results spanning
-    `STUCK_SPAN_S`.
-  - `eof_since` is reset on every new run of `tls_eof` results. PASS.
-  - Worst case: the window, plus one round of about 50 s of DNS or 10 s of curl.
-- **Declined companion.** `COMPANION_DECLINED` is set only when an identity prompt gets an empty
-  answer. A non-interactive run without an identity keeps the install planned in ADR item (3).
-  PASS.
-- **Funnel N answer.** The finding is under §4.
+Scenarios tried:
+- **Draft failed**: `needs: [verify, draft]` means the job never runs. PASS.
+- **Placeholder constant (the current `[0; 32]`)**: the script exits 1 before any build. I ran
+  it on the branch: exit 1, empty stdout. The job fails red and attaches nothing. PASS.
+- **Non-canonical constant**: an `[0x00, …]` form that is all zeros also exits 1. A malformed
+  value or a duplicate declaration exits 2. PASS.
+- **Unsigned APK swapped between the build and signing**: the step re-hashes the file against
+  `steps.build.outputs.apk_sha256`. PASS.
+- **Re-run after a partial upload**: `gh release upload` without `--clobber` fails on an
+  existing asset. PASS (it fails closed).
 
 ### PAM Concurrency & Deadlines
-
-N/A: no PAM, daemon or IPC change.
+Not touched (no PAM code changes). PASS.
 
 ### Panic Safety & Fail-Closed
-
-- The `setup-tui` match is exhaustive, with the new variant in `retry_makes_sense`, `summary`
-  and `failure_step`.
-- The shell fixes keep every `[SKIP]`/`[FAIL]` path and leave the root exit code unchanged.
-
-PASS.
+Scenarios tried:
+- **Wrong key in the secrets**: the digest differs, the signed APK is deleted, the step exits 1,
+  and the upload step is skipped. PASS.
+- **Two signers, or a change in the `apksigner` output format**: the line count is not 1, or the
+  digest is empty, so the job fails. PASS.
+- **Corrupt base64**: `base64 -d` fails under the step shell's `-eo pipefail`. PASS.
+- **Empty `EXPECTED_FINGERPRINT`**: the `[[ =~ ^[0-9a-f]{64}$ ]]` check fails, and errexit
+  applies to a failed `[[`. PASS.
+- **Upload order**: the signer check, then the tag-object re-check, then the upload. Each step
+  depends on the success of the previous one. PASS.
 
 ### Test Integrity & Anti-Weakening
-
-See §2. Nothing is weakened, and the new checks would fail against the pre-fix code. PASS.
+See section 2. The test changes are narrow, and the exempted constraints are re-pinned.
+`cargo test --locked -p soos-invariants --all-features --lib` passes with each filter:
+`release` (63 passed), `android` (61 passed), `atw` (36 passed).
 
 ### Memory, Bounds & Secrets
-
-- The key copy is read with `head -c 65537` and refused above 65536 bytes before gpg reads it.
-- The sign-in link still goes only to the terminal. The rc file holds a number.
-- Every wait is bounded by elapsed time.
-
-PASS.
+Scenarios tried:
+- **Logs**: no `set -x` and no `echo` of a secret. The passwords reach `apksigner` through
+  `env:KS_PASS` and `env:KEY_PASS`, not its argv. GitHub masks the secrets.
+- **Keystore**: created under `umask 077` in `$RUNNER_TEMP`, `chmod 0600`, deleted right after
+  signing and again in an `if: always()` step.
+- **Artifacts and cache**: no cache in `setup-java`, no `upload-artifact`, and the keystore is
+  never under the workspace. PASS.
+- The key alias goes on the `apksigner` command line. It is masked in logs and is not
+  confidential (SUGGESTION-3).
 
 ### Supply Chain & Automation
-
-- **Fedora**: the pinned copy is both imported into rpmdb and given to dnf as the only `gpgkey`
-  for this install. The repository's metadata key and its package key both come from the
-  verified file. PASS.
-- **Later updates**: `dnf upgrade` uses the URL from the verbatim repository file, as in
-  Tailscale's own instructions. This is outside setup's install, and the owner chose it in OD-Q1.
-- **Debian and Arch**: unchanged, PASS.
+Scenarios tried:
+- **Forks, pull requests and branches**: the trigger is `push: tags: v*` only. The job also
+  requires `github.repository == 'soos-security/soos'`, `push` and `refs/tags/v`, and runs in
+  the environment `release`. A fork's tag push skips the job. PASS.
+- **Injection**: `github.ref_name` and the `needs.*` outputs reach the shell only through
+  `env:`. No `${{` appears inside `run:`, and RLW7 scans the whole file. The tag is already
+  validated by `release_verify_tag.sh` in `verify`. PASS.
+- **Pinning and permissions**: `checkout` and `setup-java` are pinned by a 40-hex SHA, and
+  `persist-credentials: false` is set. The job-level permission is `contents: write` only, which
+  is needed for the upload. The token is handed only to the upload step. PASS.
+- **Same-job isolation**: the Gradle build (third-party plugins under
+  `--dependency-verification strict` and `--no-daemon`) runs in the same job before the secrets
+  enter the signing step. See SUGGESTION-2.
 
 ### English-Only Policy
-
-PASS.
+All code, comments, docs, the ADR amendment and the walkthrough are in English. PASS.
+The docs match the workflow on: the four secret names, 0600, `always()`, the placeholder
+failing before the build, the single-signer check, and the manual fallback.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** The Funnel N answer is not persisted when the managed `remote.toml` is already up
-  to date.
-  - **Where**: `scripts/setup.sh:2954-2966`, which sets the new values, and
-    `run_companion_phase`, which writes the file.
-  - **Cause**: `ask_exposure_questions` changes `FEATURE_VALUE[allow_funnel]` after
-    `CONFIG_ACTION` has been computed. When the managed file was already identical, for example
-    after an earlier `--no-tailscale` run with `allow_funnel = true`, the action stays
-    `"already done"` and the file is not rewritten.
-  - **Effect**: the new message "allow_funnel = false is saved" is then false, and a later
-    `--yes` run turns Funnel on.
-  - **Fix**: in the N branch, switch `CONFIG_ACTION` from `"already done"` to `rewrite` and clear
-    `UNITS_CURRENT`, then add a decision-table row. Without the fix, the narrow case should be
-    worded honestly.
-  - **Why it does not block**: the scenario needs a pre-existing managed file with Funnel allowed
-    but not exposed. `soos-remote` still enforces whatever the file says.
+- **[MINOR]** `tests/invariants/src/android_twa_contract.rs` (ATW7). `apk_job` is sliced from
+  `\n  android-apk:\n` to the end of the file, so a job added after `android-apk` would also be
+  exempt from the "no APK mention" check. Use the job-bounded `job()` helper, as RLW7 does, in a
+  later change. It is not exploitable today, because `android-apk` is the last job.
+- **[SUGGESTION]** `.github/workflows/release.yml` `android-apk`. The signing step runs in the
+  same job, after build steps that execute third-party Gradle code. That code could leave a
+  process behind or tamper with `$ANDROID_HOME/build-tools`. `--no-daemon` and strict dependency
+  verification mitigate this. Stronger isolation would need a separate signing job, which
+  conflicts with the "no Actions artifact" rule, so this is noted only as residual risk.
+- **[SUGGESTION]** `--ks-key-alias "$KEY_ALIAS"` puts the alias on the command line. It is not
+  confidential, so no change is needed.
 
 ## 5. Final Verdict
 

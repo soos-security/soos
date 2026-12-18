@@ -59,7 +59,9 @@ and manual dispatch. Superseded pull-request runs are cancelled automatically; e
 has its own concurrency group (event + commit), so runs on `main` are never cancelled — they
 seed the shared caches. `.github/workflows/release.yml` runs only on a pushed `v*` tag and
 creates a draft GitHub Release after `scripts/release_verify_tag.sh` (GitHub #716,
-`Docs/RELEASING.md` section 2.5). A separate workflow, `.github/workflows/pr-title.yml`, validates the PR
+`Docs/RELEASING.md` section 2.5); its `android-apk` job then signs the reproducible release APK
+with the Android release key of the environment `release` and attaches `soos-android.apk` to the
+draft, or skips with a notice when the key is not set (GitHub #735, section 2.7). A separate workflow, `.github/workflows/pr-title.yml`, validates the PR
 title with `.githooks/commit-msg` on `opened`, `edited`, `reopened` and `synchronize`, so
 retitling a PR re-validates it without re-running the whole pipeline. The same job also checks
 the PR head branch with `scripts/check_branch_name.sh` (GitHub #715): `feat/`, `fix/`, `test/` or
@@ -147,9 +149,16 @@ verification. `scripts/android_build.sh ci` runs the unit tests, lint and the un
 build and checks the APK with `aapt2` (allowlisted permissions only, not debuggable, application
 id and the version derived from `[workspace.package] version`); `scripts/android_build.sh release
 "$APK_SHA256"` then rebuilds the APK from clean and fails unless the SHA-256 is the same
-(reproducibility), and prints it in the job summary for the owner's signing step
-(`Docs/RELEASING.md` section 2.7). The APK is never signed or uploaded; the only upload is the
-generated dependency verification metadata of a bootstrap run. The job is not a `CI Success`
+(reproducibility), and prints it in the job summary. This workflow never signs or uploads the
+APK; the only upload is the generated dependency verification metadata of a bootstrap run. On a
+`v*` tag, the `android-apk` job of `.github/workflows/release.yml` (`Release: signed Android
+APK`, owner decision of 2026-12-13) repeats the same two builds on the verified commit, signs the
+APK with `apksigner` and the four `SOOS_ANDROID_*` secrets of the environment `release` (keystore
+in `$RUNNER_TEMP`, mode 0600, removed in an `always()` step, no secret printed), refuses it unless
+its signer certificate SHA-256 equals `BUILT_IN_ANDROID_CERT_FINGERPRINT`
+(`scripts/android_release_fingerprint.sh`), and attaches `soos-android.apk` and
+`soos-android.apk.sha256` to the draft; without the secrets it attaches nothing
+(`Docs/RELEASING.md` section 2.7). The job is not a `CI Success`
 dependency, but `scripts/pr_checks_gate.sh` blocks a pull request that touches its paths while it
 fails.
 

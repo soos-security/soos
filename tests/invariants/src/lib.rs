@@ -570,6 +570,14 @@ mod companion_wording_contract;
 #[cfg(all(test, unix))]
 mod android_twa_contract;
 
+/// CI signing of the release APK (GitHub #735, owner decision of 2026-12-13; rows ATW10-ATW11):
+/// the `android-apk` job of `release.yml` runs only on the owner's tag push, builds like
+/// `android.yml`, keeps the keystore in `$RUNNER_TEMP` and removes it in `always()`, checks the
+/// signer against the built-in fingerprint before the upload, never echoes a secret, and skips
+/// with a notice when the secrets are missing; `scripts/android_release_fingerprint.sh`.
+#[cfg(all(test, unix))]
+mod android_release_signing_contract;
+
 /// Android proximity token (GitHub #682 phone side, ADR 2026-12-12 "Android Proximity Token
 /// Service", rows PXA1-PXA6): Kotlin UUIDs equal `gatt.rs`, manifest permissions exactly the APK
 /// allowlist, a non-exported `connectedDevice` service started only by the owner, the GATT,

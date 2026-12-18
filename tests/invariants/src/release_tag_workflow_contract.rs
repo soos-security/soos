@@ -282,16 +282,19 @@ fn test_rlw5_triggers_only_on_version_tags_with_least_privilege() {
         wf.contains("\npermissions:\n  contents: read\n"),
         "read-only by default"
     );
+    // Amended by the owner decision of 2026-12-13 on GitHub #735 (CI signs the release APK):
+    // the draft job and the android-apk job, which attaches the APK to the draft, may write.
     assert_eq!(
         wf.matches("contents: write").count(),
-        1,
-        "exactly one job may write"
+        2,
+        "exactly two jobs may write"
     );
-    let draft = job(&wf, "draft");
-    assert!(
-        draft.contains("contents: write"),
-        "the write permission belongs to the draft job"
-    );
+    for id in ["draft", "android-apk"] {
+        assert!(
+            job(&wf, id).contains("contents: write"),
+            "the write permission belongs to the {id} job"
+        );
+    }
     for id in ["verify", "build"] {
         assert!(
             !job(&wf, id).contains("contents: write"),
@@ -326,7 +329,11 @@ fn test_rlw5_triggers_only_on_version_tags_with_least_privilege() {
 #[test]
 fn test_rlw7_creates_only_a_draft_and_never_signs_or_uploads_artifacts() {
     let wf = workflow();
+    // The android-apk job (owner decision of 2026-12-13 on GitHub #735) is the only place for
+    // the Android signing secrets and the APK upload; android_release_signing_contract pins it.
+    let apk_job = job(&wf, "android-apk");
     let code: String = wf
+        .replace(&apk_job, "")
         .lines()
         .filter(|l| !l.trim_start().starts_with('#'))
         .collect::<Vec<_>>()
@@ -380,13 +387,16 @@ fn test_rlw7_creates_only_a_draft_and_never_signs_or_uploads_artifacts() {
             run_indent = Some(indent);
         }
     }
-    // The GitHub token is handed only to the step that creates the draft.
-    assert_eq!(wf.matches("GH_TOKEN:").count(), 1);
+    // The GitHub token is handed only to the step that creates the draft and to the step that
+    // attaches the signed APK.
+    assert_eq!(code.matches("GH_TOKEN:").count(), 1);
+    assert_eq!(wf.matches("GH_TOKEN:").count(), 2);
     // Job names are unique across workflows.
     for name in [
         "Release: verify the signed tag",
         "Release: reproducible tarballs",
         "Release: draft GitHub Release",
+        "Release: signed Android APK",
     ] {
         assert!(wf.contains(&format!("name: \"{name}\"")), "{name}");
     }
@@ -433,7 +443,7 @@ fn test_rlw7_every_job_works_on_the_verified_commit_with_the_gate_from_main() {
     assert!(verify_job.contains("TRIGGER_SHA: ${{ github.sha }}"));
     assert!(verify_job.contains("\"$commit\" != \"$TRIGGER_SHA\""));
     assert!(verify_job.contains("commit: ${{ steps.verify.outputs.commit }}"));
-    for id in ["build", "draft"] {
+    for id in ["build", "draft", "android-apk"] {
         let j = job(&wf, id);
         assert!(
             j.contains("ref: ${{ github.sha }}") && !j.contains("ref: ${{ github.ref }}"),

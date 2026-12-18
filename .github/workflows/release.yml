@@ -12,9 +12,22 @@
 #           registered. Outputs the verified commit.
 #   build   scripts/release_dry_run.sh on the verified commit (checked out by
 #           SHA, never by tag name again; read-only token).
-#   draft   the only job allowed to write contents: runs the dry run again, compares
-#           its SHA256SUMS with the build job (byte-identical or stop), then
-#           creates a DRAFT release with the two tarballs and SHA256SUMS.
+#   draft   writes contents: runs the dry run again, compares its SHA256SUMS
+#           with the build job (byte-identical or stop), then creates a DRAFT
+#           release with the two tarballs and SHA256SUMS.
+#   android-apk  the only other job allowed to write contents (GitHub #735,
+#           owner decision of 2026-12-13; Docs/RELEASING.md section 2.7): on
+#           the owner's repository only, builds the reproducible release APK
+#           of the verified commit exactly like android.yml (ci build, clean
+#           rebuild, same SHA-256), signs it with apksigner and the release key
+#           of the four SOOS_ANDROID_* secrets of the environment "release",
+#           fails closed unless the signer certificate SHA-256 equals
+#           BUILT_IN_ANDROID_CERT_FINGERPRINT (scripts/android_release_fingerprint.sh),
+#           and attaches soos-android.apk and soos-android.apk.sha256 to the
+#           draft. Without the secrets it skips with a notice: no APK, unsigned
+#           or debug, is ever attached, and the rest of the release is
+#           unaffected. The keystore lives only in $RUNNER_TEMP (0600) and is
+#           removed in an always() step; no secret is printed.
 #
 # This file itself is read from the tagged commit: whoever can push a v* tag
 # can rewrite every job here, including dropping the "release" environment.
@@ -22,10 +35,11 @@
 # is therefore the control that matters; the environment's required reviewer
 # only stops an unmodified run started by mistake (Docs/RELEASING.md 2.5, 3).
 #
-# Never: a published (non-draft) release, a signature (the owner signs
-# SHA256SUMS locally), a push, an Actions artifact, or a secret. The owner
-# compares SHA256SUMS with a local dry run, uploads SHA256SUMS.sig and
-# publishes the draft by hand.
+# Never: a published (non-draft) release, a signature of SHA256SUMS (the
+# owner signs it locally with the SSH release key, which is never a CI
+# secret), a push or an Actions artifact; the Android signing secrets reach
+# only the android-apk job. The owner compares SHA256SUMS with a local dry
+# run, uploads SHA256SUMS.sig and publishes the draft by hand.
 # =============================================================================
 
 name: Release
@@ -173,3 +187,142 @@ jobs:
             "$RUNNER_TEMP/release/soos-${VERSION}.tar.gz" \
             "$RUNNER_TEMP/release/soos-${VERSION}-vendor.tar.zst" \
             "$RUNNER_TEMP/release/SHA256SUMS"
+
+  android-apk:
+    name: "Release: signed Android APK"
+    needs: [verify, draft]
+    # The owner's repository and its pushed v* tag only: never a fork, a pull request or a branch.
+    if: github.repository == 'soos-security/soos' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # The four SOOS_ANDROID_* secrets are secrets of this environment (Docs/RELEASING.md section 2.7).
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Check that the Android signing secrets are set
+        id: secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.SOOS_ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.SOOS_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SOOS_ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.SOOS_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$KEYSTORE_B64" || -z "$KS_PASS" || -z "$KEY_ALIAS" || -z "$KEY_PASS" ]]; then
+            echo "::notice::The Android signing secrets are not set: no soos-android.apk is attached to this release (Docs/RELEASING.md section 2.7)."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.secrets.outputs.present == 'true'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check out only the verified commit
+        if: steps.secrets.outputs.present == 'true'
+        env:
+          VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          if [[ -z "$VERIFIED_COMMIT" || "$(git rev-parse HEAD)" != "$VERIFIED_COMMIT" ]]; then
+            echo "::error::The checked-out commit is not the verified one."
+            exit 1
+          fi
+
+      - name: Read the built-in Android certificate fingerprint
+        id: fingerprint
+        if: steps.secrets.outputs.present == 'true'
+        # Fails closed (exit 1) while the constant is the all-zero placeholder, before any build.
+        run: |
+          fingerprint="$(scripts/android_release_fingerprint.sh)"
+          echo "sha256=${fingerprint}" >> "$GITHUB_OUTPUT"
+
+      - name: JDK (Temurin, pinned)
+        if: steps.secrets.outputs.present == 'true'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17.0.16+8"
+
+      - name: Android SDK licences
+        if: steps.secrets.outputs.present == 'true'
+        # `yes` ends with SIGPIPE; `|| true` keeps the pipefail shell of the step green.
+        run: (yes || true) | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+
+      - name: Android SDK packages (pinned)
+        if: steps.secrets.outputs.present == 'true'
+        run: '"${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-36" "build-tools;35.0.0"'
+
+      - name: Unit tests, lint, release APK and its checks (permissions, not debuggable, version)
+        id: build
+        if: steps.secrets.outputs.present == 'true'
+        run: ./scripts/android_build.sh ci
+
+      - name: Rebuild the release APK from clean and compare the SHA-256 (reproducibility)
+        if: steps.secrets.outputs.present == 'true'
+        env:
+          APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}
+        run: |
+          test -n "$APK_SHA256"
+          ./scripts/android_build.sh release "$APK_SHA256"
+
+      - name: Sign the APK and check its certificate against the built-in fingerprint
+        if: steps.secrets.outputs.present == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.SOOS_ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.SOOS_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SOOS_ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.SOOS_ANDROID_KEY_PASSWORD }}
+          APK_SHA256: ${{ steps.build.outputs.apk_sha256 }}
+          EXPECTED_FINGERPRINT: ${{ steps.fingerprint.outputs.sha256 }}
+        run: |
+          unsigned=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          [[ "$EXPECTED_FINGERPRINT" =~ ^[0-9a-f]{64}$ ]]
+          test -n "$APK_SHA256"
+          [[ "$(sha256sum "$unsigned" | cut -d' ' -f1)" == "$APK_SHA256" ]]
+          keystore="$RUNNER_TEMP/soos-android.jks"
+          (umask 077 && printf '%s' "$KEYSTORE_B64" | base64 -d > "$keystore")
+          chmod 0600 "$keystore"
+          apksigner="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          mkdir -p "$RUNNER_TEMP/apk"
+          signed="$RUNNER_TEMP/apk/soos-android.apk"
+          # The passwords reach apksigner through its environment, never its command line.
+          "$apksigner" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out "$signed" "$unsigned"
+          rm -f "$keystore"
+          certs="$("$apksigner" verify --print-certs "$signed")"
+          digests="$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$certs")"
+          if [[ "$(grep -c . <<< "$digests")" != 1 || "$digests" != "$EXPECTED_FINGERPRINT" ]]; then
+            rm -f "$signed"
+            echo "::error::The APK signer certificate is not BUILT_IN_ANDROID_CERT_FINGERPRINT; nothing is attached."
+            exit 1
+          fi
+
+      - name: Remove the keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/soos-android.jks"
+
+      - name: Check that the tag was not replaced since verification
+        if: steps.secrets.outputs.present == 'true'
+        env:
+          TAG: ${{ github.ref_name }}
+          VERIFIED_TAG_OBJECT: ${{ needs.verify.outputs.tag_object }}
+        run: |
+          git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          if [[ -z "$VERIFIED_TAG_OBJECT" || "$(git rev-parse --verify "refs/tags/${TAG}")" != "$VERIFIED_TAG_OBJECT" ]]; then
+            echo "::error::The tag object changed since verification; no APK is attached."
+            exit 1
+          fi
+
+      - name: Attach soos-android.apk and its SHA-256 to the draft release
+        if: steps.secrets.outputs.present == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd "$RUNNER_TEMP/apk"
+          sha256sum soos-android.apk > soos-android.apk.sha256
+          cat soos-android.apk.sha256
+          gh release upload "$TAG" soos-android.apk soos-android.apk.sha256 --repo "$GITHUB_REPOSITORY"

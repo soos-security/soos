@@ -2094,8 +2094,9 @@ PC is unreachable, and the Bluetooth proximity token (below). Its application id
    GitHub release; open it, allow the install, then tap the link again. The app shows the PC's
    host name and stores it only after you tap **Pair**.
 
-The APK is the owner-signed release build: not debuggable (GitHub #498), not minified, built
-reproducibly by CI (`Docs/RELEASING.md` section 2.7). Android asks you to allow installs from
+The APK is the release build signed with the project's release key: not debuggable (GitHub
+#498), not minified, built reproducibly and signed by the release workflow (`Docs/RELEASING.md`
+section 2.7); `soos-android.apk.sha256` next to it gives its SHA-256. Android asks you to allow installs from
 Chrome (or your file manager) once; revoke that permission afterwards.
 
 **Pairing screen.** The `Open in the soos app` link names the package and carries only the
@@ -2912,8 +2913,9 @@ reason classes.
   first Gradle verification metadata is trusted on first use; the Digital Asset Links check needs
   the public Funnel host, so a tailnet-only PC opens in a Custom Tab with an address bar; after a
   confirmed pairing, another `*.ts.net` site could copy the public statement. The release APK is
-  not debuggable (GitHub #498); one owner key signs every install, and losing it means users
-  reinstall (`Docs/RELEASING.md` section 2.7). Until the owner sets the built-in fingerprint
+  not debuggable (GitHub #498); one release key signs every install, held only in the owner's
+  offline backup and the secrets of the environment `release` from which CI signs, and losing it
+  means users reinstall (`Docs/RELEASING.md` section 2.7). Until the owner sets the built-in fingerprint
   (an owner decision, GitHub #735), the released app opens with an address bar. The owner's
   local rebuild matches CI's SHA-256 only with the same JDK and build tools.
 - PC unreachable alerts of the Android app (section 2o): the heartbeat is best effort. Doze and
