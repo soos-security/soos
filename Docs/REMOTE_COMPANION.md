@@ -2099,6 +2099,15 @@ The APK is the release build signed with the project's release key: not debuggab
 section 2.7); `soos-android.apk.sha256` next to it gives its SHA-256. Android asks you to allow installs from
 Chrome (or your file manager) once; revoke that permission afterwards.
 
+**From setup.** An interactive `scripts/setup.sh` run at the PC does step 3 for you: once the
+companion is published it prints the phone steps and runs `soos-remote phone` directly on the
+terminal. With the phone connected over USB and USB debugging allowed, it first installs the app
+itself (`adb install -r`), only when `adb` and `apksigner` are already installed, the signing
+certificate is pinned in `BUILT_IN_ANDROID_CERT_FINGERPRINT`, and the downloaded release APK
+matches both its `.sha256` file and that certificate; otherwise it prints one
+`[SKIP] android app:` line with the reason and you get the app through **Open in the soos app**
+(`Docs/PACKAGING_AND_PROVISIONING.md` §3.0).
+
 **Pairing screen.** The `Open in the soos app` link names the package and carries only the
 PC's origin, never the enrollment code. The app accepts only `https://<host>.ts.net` with no
 port, path, query or user name, shows **Pair with <host>?** and stores the origin only after
