@@ -1,129 +1,105 @@
 # Candid Review Report
 
 - **Date**: 2026-12-18
-- **Target Branch**: `feat/hwkey-setup`
-- **Base (merge-base)**: `88e94263`
-- **Reviewed-Diff-Fingerprint**: `62da953fdfc9a31ed48e8f247dfc31a4a6ab5645203bf0eb582a39ea1d512d9e`
-- **Audited Files**: AI/DECISIONS.md AI/VERIFICATION_MATRIX.md AI/walkthroughs/440_hwkey_setup_advanced_mode.md Docs/DAEMON.md Docs/HWKEY_ADAPTER_CRATE.md Docs/PACKAGING_AND_PROVISIONING.md Docs/SETUP_TUI_CRATE.md crates/admin-cli/src/args.rs crates/admin-cli/src/error.rs crates/admin-cli/src/key_unlock_config.rs crates/admin-cli/src/lib.rs crates/admin-cli/src/main.rs crates/admin-cli/tests/it/key_command_tests.rs crates/admin-cli/tests/it/key_unlock_config_tests.rs crates/admin-cli/tests/it/main.rs crates/daemon/tests/it/hwkey_unlock_tests.rs crates/hwkey-adapter/src/stick.rs crates/hwkey-adapter/src/store_file.rs crates/hwkey-adapter/tests/it/stick_tests.rs crates/hwkey/src/mode.rs crates/hwkey/src/record.rs crates/setup-tui/src/answers.rs crates/setup-tui/src/command.rs crates/setup-tui/src/decisions.rs crates/setup-tui/src/progress.rs crates/setup-tui/src/ui.rs crates/setup-tui/src/wizard.rs crates/setup-tui/tests/it/decisions_tests.rs crates/setup-tui/tests/it/key_unlock_tests.rs crates/setup-tui/tests/it/main.rs crates/setup-tui/tests/it/wizard_tests.rs scripts/setup.sh scripts/uninstall.sh tests/invariants/src/daemon_check_config_contract.rs tests/invariants/src/hwkey_sandbox_contract.rs tests/invariants/src/hwkey_setup_contract.rs tests/invariants/src/hwkey_stick_contract.rs tests/invariants/src/lib.rs tests/invariants/src/setup_contract.rs 
+- **Target Branch**: `feat/hwkey-gui-row`
+- **Base (merge-base)**: `c3b00c45`
+- **Reviewed-Diff-Fingerprint**: `acbbb3ac45577d4d1b64995fdae3ad8efacc701d5ed9c86c4ce88c739e3aee25`
+- **Audited Files**: AI/DECISIONS.md AI/VERIFICATION_MATRIX.md AI/walkthroughs/441_hwkey_gui_row_and_setup_minors.md Docs/DAEMON.md Docs/GUI_APPLICATION.md Docs/HWKEY_CRATE.md Docs/PACKAGING_AND_PROVISIONING.md Docs/SETUP_TUI_CRATE.md crates/daemon/src/hwkey.rs crates/daemon/src/main.rs crates/daemon/src/presence/worker.rs crates/daemon/tests/it/hwkey_removal_tests.rs crates/daemon/tests/it/main.rs crates/daemon/tests/it/presence_key_mode_tests.rs crates/gui/src/app.rs crates/gui/src/app/capture.rs crates/gui/src/hwkey_status.rs crates/gui/src/lib.rs crates/gui/tests/it/hwkey_status_tests.rs crates/gui/tests/it/main.rs crates/hwkey/src/mode.rs crates/hwkey/tests/it/mode_tests.rs crates/presence-core/src/skip_reason.rs crates/setup-tui/src/decisions.rs crates/setup-tui/tests/it/key_unlock_tests.rs scripts/setup.sh tests/invariants/src/hwkey_setup_contract.rs tests/invariants/src/setup_contract.rs 
 
 ## 1. Executive Summary
 
-GitHub #817 PR 5 second part: the plain-stick rotation lock is keyed on the stick volume
-(`.stick-lock-<sha256("soos-hwkey-stick-lock-v1\0"||UUID)>`), `lock_named` re-checks the
-inode after `flock`, a new `soos-admin key-unlock` writer of a managed `[hwkey]` block,
-`scripts/setup.sh --key-unlock/--key-plain-stick` with transactional drop-in install, the
-uninstall of marked drop-ins, and the Advanced-only wizard questions. No CRITICAL or MAJOR
-defect found after an adversarial pass over the root file edits, the restore paths, the lock
-logic, the config writer and every migrated assertion. Five MINOR/SUGGESTION items below.
+This is a re-review of the full branch after fix d8b1b340, which answers the MAJOR of the
+previous report (7f51ad7c): the setup warning claimed presence auto-unlock stops in the key
+modes, which was false. The fix makes the claim true. `KeyMode::allows_presence_unlock` is an
+exhaustive match (`off` and `fallback` allow; `key_only` and `key_and_face` refuse).
+`main.rs` wires it into the presence worker with `with_key_mode`. The worker skips a tick
+with a locked session before any template read, attempt or camera wake, and checks the mode
+again right before the single `UnlockSession` call. The absence lock and walk-away lock are
+unchanged. The warning, docs, ADR item (g), GUI labels and HWU9/HWG3 now describe the real
+behaviour. Everything from the first pass of this branch (setup MINOR follow-ups, GUI rows,
+`hwkey-status` group) still stands as reviewed in 7f51ad7c. One MINOR about the wording remains.
 
-Verification run (shared target, build lock held): `bash -n scripts/setup.sh scripts/uninstall.sh`
-OK; `cargo test -p soos-hwkey -p soos-hwkey-adapter -p soos-setup-tui --all-features` all green
-(56 + 78 + 70 + others); admin-cli `--test it -- key_unlock key_command` 19 passed;
-invariants `--lib -- hw setup_contract daemon_check_config` 103 passed (includes the HWU4
-runtime setup harness: apply, five failure/restore paths, options, symlink and sysconfdir).
+Verification (shared target, build lock held): `-p soos-daemon --test it -- presence hwk` 291
+passed (HWK39 included); `-p soos-hwkey` 57 passed (HWK38); invariants `--lib -- hw
+setup_contract presence` 163 passed (HWK40, HWU7–HWU10). Earlier pass of this branch:
+`-p soos-gui --test it -- hwkey` 4, `-p soos-setup-tui` 71, `bash -n scripts/setup.sh` OK.
+
+### Delta 194d0b9b..63d9a9d1 (CI SPL4 fix of HWK40)
+
+The "no other `.unlock_session(` call" scan in HWK40 used to walk `crates/daemon/src` only. It
+now iterates `daemon_family_rust_files()` (daemon, `soos-admission`, `soos-presence-core`, minus
+the family's registered test-only files), with the same two exclusions
+(`presence/worker.rs`, `presence/logind.rs`) and the same assertion. Coverage is a strict
+superset of before. Dropping whole `//` lines only removes comments: a real call can never sit
+on such a line, so no real call is hidden; a `/* */` block mention would only make the check
+stricter. The unused `walk` helper is removed. Confirmed: `-p soos-invariants --lib -- hwk40
+spl4` 2 passed (the coordinator also ran the whole lib, 1543 passed, plus clippy and fmt). No
+other file changed. PASS, no new finding.
 
 ## 2. Test Changes (mechanical listing, with justification)
 
-- `crates/hwkey-adapter/tests/it/stick_tests.rs`: `stick_lock(&kid(n))` → `stick_lock(&volume())`
-  / `other_volume(..)` (HWS5, HWS6, HWP1, HWP1 timeout): API change of the lock key, same
-  assertions. HWP3 prune count 2 → 3: one extra planted per-key-id legacy file, asserted removed
-  in a new assertion; every former assertion kept (enrolled kept, stale removed, held kept,
-  legacy removed, second prune 1). Not weakened. New HWU1, HWU2.
-- `crates/admin-cli/tests/it/key_command_tests.rs` HWP3 purge: lock name built with
-  `stick_lock_name(&VolumeId)`; same `exists`/purge assertions.
-- `crates/daemon/tests/it/hwkey_unlock_tests.rs` HWS9/HWP5: `stick_key_id()` → `stick_volume()`
-  (the enrolled fixture UUID `ABCD-1234`); verdict assertions unchanged.
-- `crates/setup-tui/tests/it/wizard_tests.rs` STW14: 15 → 17 cap, Advanced count 15 → 16 and
-  dependent count 12 → 13: exactly one new question asked when `key_unlock` is kept
-  (`key_plain_stick` only applies after `key_and_face`). Equivalent strength.
-- `crates/setup-tui/tests/it/decisions_tests.rs` STW3: two new rows (Off) and keys; the
-  answers-file probe value for `key_unlock` is a string. Additive.
-- `tests/invariants/src/daemon_check_config_contract.rs` DCC9: total `--check-config` calls
-  2 → 3 plus a new per-function assertion (exactly 1 in `phase_key_unlock`). Still pins every
-  call site. Justified by the ADR amendment.
-- `tests/invariants/src/hwkey_sandbox_contract.rs` HWP7 and `hwkey_stick_contract.rs` HWS10:
-  anchors follow the renamed argument; the HWP7 ordering locate < claim < lock < read is kept
-  and one anchor added (`stick_lock_name(volume)`). HWS10 anchor now matches the enrolment's
-  `match store.stick_lock(request.volume)`; the unlock lock-before-read order is still asserted.
-- No `#[ignore]`, `should_panic`, tolerance or removed test found.
+- No `-` line in the patch against origin/main removes or changes an assertion of an existing
+  contract, and no `#[ignore]`, `should_panic` or tolerance is added.
+- Inside the branch, delta 7f51ad7c..d8b1b340 rewords HWU9 (setup warning text) and HWG3 (GUI
+  labels). Both are new tests of this branch, and the change follows the corrected behaviour;
+  the old text pinned a false claim. Not a weakening: the new HWU9 asserts more (face alone
+  refused, presence off, only the password until enrolment, password kept, `fallback` silent).
+- The harness stub change from the first pass (`STUB_KEY_UNLOCK_RC` line moved,
+  `STUB_DROP_BACKUPS` added) behaves as before.
+- New tests: HWK38 (decision table), HWK39 (daemon with a mock camera: no wake, attempt or
+  `UnlockSession` in the key modes; unlocks in off and fallback; the absence watch still
+  locks), HWK40 (static: the unlock call is guarded, has a single call site, and the match has
+  no wildcard).
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Lock keyed on volume: unlock (`stick.rs:659`) and enrolment (`stick.rs:725`) take the same
-  name, so an enrolment of a new key id on a volume of an older record serialises (HWU1). Tag is
-  domain-separated SHA-256, fixed 64-hex form, the UUID never appears. PASS.
-- Prune: live set from `CredentialStore::stick_volumes` (all statuses); legacy `.stick-lock`
-  and per-key-id names (not a live tag) are stale; removal only under a zero-timeout lock while
-  holding the store lock; rotations take stick lock then store lock with a timeout, prune takes
-  store then stick non-blocking: no deadlock. PASS.
-- `lock_named` inode re-check: a waiter that locked an unlinked inode drops it and reopens;
-  every iteration checks the deadline, so the loop is bounded by the timeout (a zero timeout
-  returns Busy at most after one reopen). PASS.
-- `key-unlock` writer: mode names from `KeyMode::ALL/parse`, rule from `KeyPolicy::new`;
-  refuses non-TOML, unbalanced markers, non-table `[hwkey]`, inline/dotted/duplicate headers,
-  hand-set keys unless identical; full re-parse comparison of every other key; off on a missing
-  file creates nothing; atomic replace via `config_write`. PASS.
-- Wizard: `KEY_UNLOCK_MODES` pinned to `KeyMode::ALL` by HWU6; Advanced only; Off
-  recommended; non-applicable answers cleared before Review; Presence retry clears both. PASS.
-- Lock-out scenario: `key_only`/`key_and_face` without an enrolled key makes the face alone
-  refuse (`mode.rs:225-240`, `KeyMissing`); PAM falls through to the password, so no
-  lock-out, but see MINOR-3 on the disclosure.
+- Other paths that can unlock a session, searched in production sources for
+  `unlock_session(` / `UnlockSession`:
+  - The daemon has one call, `presence/worker.rs` `scan()`, now guarded by the key-mode check
+    placed after the proximity re-check. The intent/blink confirmation and the lost-mode and
+    proximity gates are all inside that scan, so the guard covers them. Proximity (#683/#684)
+    and lost mode only gate or lock; neither unlocks.
+  - `crates/remote/src/server.rs`: the companion's opt-in remote unlock (user service,
+    passkey-authenticated, off by default). It is a separate owner-enabled factor, not a face
+    path, and it does not read `[hwkey]`; see MINOR-1 for the wording.
+- Config reload: the daemon has no runtime reload (no SIGHUP handler). The mode is fixed at
+  start, and setup restarts the daemon after a change.
+- TOCTOU between the tick skip and the scan: the flag is an immutable field set at
+  construction, and the scan re-checks it right before the unlock. No window. PASS.
+- Unknown mode: `KeyMode::parse` fails and the daemon refuses to start; the match is
+  exhaustive (HWK40 forbids a wildcard). Default `true` applies only when `with_key_mode` is
+  not called, and the production construction in `main.rs` always calls it. PASS.
+- Lock side: step 5b sits after the unlocked-session branch (absence watch), so locking is
+  unaffected (HWK39). PASS.
 
 ### PAM Concurrency & Deadlines
-- No PAM code changed. Daemon stick lock still bounded by `stick_lock_timeout`. PASS.
+- No PAM change. PASS.
 
 ### Panic Safety & Fail-Closed
-- No `unwrap/expect` in new production code (`unwrap_or_else(Instant::now)`,
-  `let _ = write!` into a String). Unknown mode / bad config → error, file untouched; check-config
-  failure → restore. No error path enables a mode. PASS.
+- No new panic path. The refusal is published as `NotRecognized`, and the log line carries the
+  mode name only. PASS.
 
 ### Test Integrity & Anti-Weakening
-- Every migrated assertion listed in section 2 is justified and of equal or greater strength.
-  HWU2 would fail against the old single-open implementation (third locker would succeed on a
-  fresh inode). HWU4 exercises the restore with a drop-in that did not exist before (stick) and
-  one that did (fido2). PASS.
+- See section 2. PASS.
 
 ### Memory, Bounds & Secrets
-- setup.sh: symlink refusal on daemon.toml, the drop-in dir and both drop-ins; sysconfdir not
-  /etc → not applied; backups under `<sysconfdir>/soos` with umask 077 and `cp -p`; drop-in
-  temp files named `.<name>.XXXXXX` (not `*.conf`, never loaded by systemd) renamed over the
-  target, 0644; all arguments passed as arrays, mode pre-filtered by `^[a-z_]{1,32}$`; journal
-  entry before the write; rollback does restore + daemon-reload + try-restart; backups dropped
-  in the EXIT trap after any rollback. Only root-owned directories are involved, so the
-  check-then-act symlink window needs root. No PIN, pad or secret handled. PASS.
-- uninstall.sh removes a drop-in only when regular, not a link, and first line is the packaged
-  marker. PASS.
+- Unchanged from the first pass (GUI reader bounded and enum-only, `fchown` never widens
+  access, setup symlink, marker and backup handling). PASS.
 
 ### Supply Chain & Automation
-- No dependency, workflow or lockfile change beyond workspace-internal use of `sha2` already
-  in the adapter. PASS.
+- No dependency change. PASS.
 
 ### English-Only Policy
-- All code, comments, docs, walkthrough 440 and messages are English. PASS.
+- PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `scripts/setup.sh:4299` (`key_dropin_apply`) — an existing
-  `50-soos-hwkey-{fido2,stick}.conf` is overwritten (on) or deleted (off) without the packaged
-  marker check that `scripts/uninstall.sh` applies; an administrator-edited file of that name is
-  lost on success (it is backed up and restored only on failure). Consider the same marker rule
-  (keep and report an unmarked file).
-- **[MINOR]** `scripts/setup.sh:4342` (`key_unlock_abort`) — the return code of
-  `key_unlock_restore` is ignored: the FAIL lines say "restored" / "nothing changed" even if a
-  restore failed, and the journal entry is dropped so no later rollback retries. Report a failed
-  restore explicitly.
-- **[MINOR]** `scripts/setup.sh:4326` (`key_unlock_notes`) — for `key_only` and
-  `key_and_face` the notes do not say that the face alone stops unlocking until a key is
-  enrolled (`crates/hwkey/src/mode.rs:225-240`, `KeyMissing`); the password still works, so
-  this is a disclosure gap, not a lock-out. Add one line.
-- **[SUGGESTION]** `crates/hwkey-adapter/src/store_file.rs` (`stick_lock_tag`) — `VolumeId` is
-  case-sensitive, so two records of one FAT UUID written in different case would get two locks.
-  Normalising case at `VolumeId::parse` (or in the tag) would close it.
-- **[SUGGESTION]** `crates/setup-tui/src/decisions.rs:236` — an answers file with
-  `key_plain_stick` and a `key_unlock` other than `key_and_face` passes
-  `check_consistency` and only fails (rolled back) at `soos-admin key-unlock`; `key_plain_stick
-  = true` could be refused early.
+- **[MINOR]** `scripts/setup.sh` (key unlock warning), `Docs/DAEMON.md` section 8c: "until a
+  key is enrolled ... only the password unlocks". When the owner has enabled the soos-remote
+  companion's opt-in remote unlock (passkey), that path also unlocks, whatever the key mode.
+  Say "only the password (and the companion remote unlock, if you enabled it)", or record the
+  owner decision on whether a key mode should also gate remote unlock.
 
 ## 5. Final Verdict
 

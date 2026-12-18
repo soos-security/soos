@@ -286,3 +286,37 @@ fn test_hwu5_interactive_wizard() {
     assert_eq!(w.answers().key_unlock.as_deref(), Some("key_only"));
     assert_eq!(w.answers().key_plain_stick, None, "cleared at the review");
 }
+
+/// HWU10 (review suggestion of #864): the plain stick on is refused up front with any mode other
+/// than `key_and_face`; off is accepted with every mode.
+#[test]
+fn test_hwu10_plain_stick_on_needs_key_and_face() {
+    let consistency = |text: &str| check_consistency(&parse_answers(text).unwrap());
+    for mode in KEY_UNLOCK_MODES {
+        let on = consistency(&format!("key_unlock = \"{mode}\"\nkey_plain_stick = true"));
+        if mode == "key_and_face" {
+            assert_eq!(on, Ok(()), "{mode}");
+        } else {
+            assert_eq!(
+                on,
+                Err(WizardError::InvalidValue {
+                    field: "key_plain_stick"
+                }),
+                "{mode}"
+            );
+            assert!(
+                setup_args(
+                    &parse_answers(&format!("key_unlock = \"{mode}\"\nkey_plain_stick = true"))
+                        .unwrap()
+                )
+                .is_err(),
+                "{mode}: no command"
+            );
+        }
+        assert_eq!(
+            consistency(&format!("key_unlock = \"{mode}\"\nkey_plain_stick = false")),
+            Ok(()),
+            "{mode}"
+        );
+    }
+}

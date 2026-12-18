@@ -14,7 +14,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -34,7 +34,7 @@ pub use soos_hwkey_adapter::REMOVAL_POLL_INTERVAL_MS;
 pub const LOCK_ON_REMOVAL_TIMEOUT_MS: u64 = 3_000;
 /// Status file name inside the daemon's runtime directory.
 pub const HWKEY_STATUS_FILE: &str = "hwkey-status";
-/// Mode of the status file (root and the root group read it).
+/// Mode of the status file (root and the group of the runtime directory read it).
 pub const HWKEY_STATUS_FILE_MODE: u32 = 0o640;
 /// Temporary file of an in-flight status write.
 const HWKEY_STATUS_TEMP_FILE: &str = ".hwkey-status.tmp";
@@ -68,7 +68,11 @@ pub fn encode_status(status: RemovalStatus) -> String {
     format!("lock_on_removal={}\n", status.as_str())
 }
 
-/// Writes the status atomically into `dir` (temporary file, `O_NOFOLLOW`, rename).
+/// Writes the status atomically into `dir` (temporary file, `O_NOFOLLOW`, rename). The file takes
+/// the group of the runtime directory before the rename, as the proximity status file does:
+/// `root:soos` in production, like `/run/soos` (`0750 root:soos`), so the members of the socket
+/// group (`soos-gui`, `soos-admin status` without sudo) read it and nobody else does. A failed
+/// re-grouping (an unprivileged harness) keeps the creator's group: never wider.
 ///
 /// # Errors
 /// The I/O error kind only (no path).
@@ -79,6 +83,7 @@ pub fn write_status(dir: &Path, status: RemovalStatus) -> Result<(), ErrorKind> 
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(error.kind()),
     }
+    let group = fs::metadata(dir).map(|meta| meta.gid()).ok();
     let written = (|| {
         let mut file = OpenOptions::new()
             .write(true)
@@ -86,6 +91,10 @@ pub fn write_status(dir: &Path, status: RemovalStatus) -> Result<(), ErrorKind> 
             .mode(HWKEY_STATUS_FILE_MODE)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&temp)?;
+        if let Some(gid) = group {
+            // Best effort: on failure the file keeps the creator's group (narrower, not wider).
+            let _ = std::os::unix::fs::fchown(&file, None, Some(gid));
+        }
         file.write_all(encode_status(status).as_bytes())?;
         file.sync_all()?;
         fs::rename(&temp, dir.join(HWKEY_STATUS_FILE))

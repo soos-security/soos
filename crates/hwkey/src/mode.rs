@@ -56,6 +56,19 @@ impl KeyMode {
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|m| m.as_str() == text)
     }
+
+    /// Whether presence auto-unlock may unlock a session in this mode (GitHub #817, review of
+    /// PR #864). Presence verifies the face only and can neither ask for a touch nor relay a
+    /// PIN, so the modes that require the key (`key_only`, `key_and_face`) never let it
+    /// unlock: the face alone would otherwise bypass the key the owner chose. `off` and
+    /// `fallback` (the face as before; the key only when the camera is unavailable) allow it.
+    #[must_use]
+    pub fn allows_presence_unlock(self) -> bool {
+        match self {
+            Self::Off | Self::Fallback => true,
+            Self::KeyOnly | Self::KeyAndFace => false,
+        }
+    }
 }
 
 /// A policy refused.

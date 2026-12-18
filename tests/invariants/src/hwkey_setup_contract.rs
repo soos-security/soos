@@ -204,3 +204,79 @@ fn test_hwu6_adr_docs_matrix_and_walkthrough() {
     let adapter = read("Docs/HWKEY_ADAPTER_CRATE.md");
     assert!(adapter.contains("stick_lock(&VolumeId)") && adapter.contains("stick_lock_tag"));
 }
+
+/// HWK40 (GitHub #817, review of PR #864): the presence unlock path reads the key mode. The one
+/// `UnlockSession` call of the presence worker is preceded, in the same function, by the
+/// key-mode check; the tick skips before the camera in a key mode; the daemon wires
+/// `[hwkey] mode` into the worker; and the decision is `KeyMode::allows_presence_unlock`, false
+/// exactly for the modes that require the key. Nothing else in the daemon calls
+/// `unlock_session`.
+#[test]
+fn test_hwk40_presence_unlock_path_reads_the_key_mode() {
+    let worker = code("crates/daemon/src/presence/worker.rs");
+    let calls: Vec<usize> = worker
+        .match_indices("self.logind.unlock_session(")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(calls.len(), 1, "one UnlockSession call in the worker");
+    let call = calls[0];
+    let function_start = worker[..call]
+        .rfind("\n    async fn ")
+        .expect("enclosing fn");
+    let check = worker[function_start..call]
+        .rfind("if self.key_mode_refuses() {")
+        .expect("the key-mode check precedes UnlockSession in the same function");
+    assert!(
+        worker[function_start + check..call].contains("return ScanOutcome::KeyModeRefused;"),
+        "the check refuses the unlock"
+    );
+    let tick = worker
+        .split("pub async fn tick(&mut self) -> PresenceTick {")
+        .nth(1)
+        .expect("tick");
+    let skip = tick
+        .find("return self.skip(SkipReason::KeyModeRequiresKey);")
+        .expect("the tick skips in a key mode");
+    let select = tick.find("self.select(due, &snapshot)").expect("select");
+    assert!(skip < select, "before the template read and the camera");
+    assert!(worker.contains("if self.key_mode_allows_presence {"));
+
+    let main = code("crates/daemon/src/main.rs");
+    assert!(
+        main.contains(
+            ".with_key_mode(\n            config.hwkey.mode.allows_presence_unlock(),\n            config.hwkey.mode.as_str(),\n        )"
+        ),
+        "the daemon wires [hwkey] mode into the presence worker"
+    );
+    let mode = code("crates/hwkey/src/mode.rs");
+    let body = mode
+        .split("pub fn allows_presence_unlock(self) -> bool {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }\n").next())
+        .expect("allows_presence_unlock");
+    assert!(
+        body.contains("Self::Off | Self::Fallback => true"),
+        "{body}"
+    );
+    assert!(
+        body.contains("Self::KeyOnly | Self::KeyAndFace => false"),
+        "{body}"
+    );
+    assert!(!body.contains("_ =>"), "exhaustive: a new mode must decide");
+
+    // The whole daemon family (SPL4): `soos-admission` and `soos-presence-core` included.
+    for (rel, content) in crate::remote_companion_contract::daemon_family_rust_files() {
+        if rel.ends_with("presence/worker.rs") || rel.ends_with("presence/logind.rs") {
+            continue;
+        }
+        let code_only = content
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !code_only.contains(".unlock_session("),
+            "{rel} must not unlock a session"
+        );
+    }
+}

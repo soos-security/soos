@@ -84,6 +84,7 @@ mod presence_face_distance_tests;
 mod presence_followups_connect_tests;
 mod presence_followups_tests;
 mod presence_intent_tests;
+mod presence_key_mode_tests;
 mod presence_logind_error_name_tests;
 mod presence_logind_mapping_tests;
 mod presence_period_tests;

@@ -507,6 +507,8 @@ case "${1:-}" in
             esac
         done
         [[ -n "${cfg}" && ( "${action}" == on || "${action}" == off ) ]] || exit 64
+        # STUB_DROP_BACKUPS: removes setup's daemon.toml backups, so its restore must fail.
+        [[ -n "${STUB_DROP_BACKUPS:-}" ]] && rm -f -- "$(dirname -- "${cfg}")"/.daemon.toml.*
         [[ "${action}" == off && ! -e "${cfg}" ]] && exit 0
         tmp="${cfg}.fake"
         if [[ -e "${cfg}" ]]; then sed '/^# BEGIN fake$/,/^# END fake$/d' "${cfg}" > "${tmp}"; else : > "${tmp}"; fi
@@ -519,7 +521,6 @@ case "${1:-}" in
         echo "absence lock: ${action}" ;;
     key-unlock)
         # GitHub #817 PR 5: emulates the managed [hwkey] block of `soos-admin key-unlock`.
-        [[ "${STUB_KEY_UNLOCK_RC:-0}" == 0 ]] || { echo "key unlock: refused"; exit "${STUB_KEY_UNLOCK_RC}"; }
         mode="${2:-}"
         shift 2
         stick="" cfg=""
@@ -531,6 +532,8 @@ case "${1:-}" in
             esac
         done
         [[ -n "${cfg}" ]] || exit 64
+        [[ -n "${STUB_DROP_BACKUPS:-}" ]] && rm -f -- "$(dirname -- "${cfg}")"/.daemon.toml.*
+        [[ "${STUB_KEY_UNLOCK_RC:-0}" == 0 ]] || { echo "key unlock: refused"; exit "${STUB_KEY_UNLOCK_RC}"; }
         case "${mode}" in off|key_only|key_and_face|fallback) ;; *) echo "key unlock: the mode must be one of off, key_only, key_and_face, fallback"; exit 1 ;; esac
         if [[ -z "${stick}" ]]; then
             stick=off
@@ -558,9 +561,14 @@ case "${1:-}" in
 esac
 "#;
 
-/// The installed daemon: `--check-config` exits `STUB_CHECK_CONFIG_RC` (GitHub #811).
+/// The installed daemon: `--check-config` exits `STUB_CHECK_CONFIG_RC` (GitHub #811); with
+/// `STUB_DROP_BACKUPS` it first removes setup's `daemon.toml` backups next to the checked file,
+/// so the restore of a failed step cannot succeed (GitHub #817 review MINOR).
 const FAKE_SOOS_DAEMON: &str = r#"
-[[ "${1:-}" == --check-config ]] && exit "${STUB_CHECK_CONFIG_RC:-0}"
+if [[ "${1:-}" == --check-config ]]; then
+    [[ -n "${STUB_DROP_BACKUPS:-}" && -n "${3:-}" ]] && rm -f -- "$(dirname -- "$3")"/.daemon.toml.*
+    exit "${STUB_CHECK_CONFIG_RC:-0}"
+fi
 exit 0
 "#;
 
@@ -5876,4 +5884,205 @@ fn test_hwu4_setup_writes_only_through_soos_admin() {
         );
     }
     assert!(!setup.contains("read -rs"), "setup never reads a PIN");
+}
+
+// =============================================================================
+// GitHub #817: review MINORs of the setup key unlock and absence lock steps (matrix HWU7–HWU9,
+// ABL14)
+// =============================================================================
+
+/// HWU7: an existing drop-in without the packaged marker line (an administrator's own file) is
+/// never overwritten (option on) or removed (option off): the step reports "not applied" with
+/// the reason and changes nothing; a marked drop-in is still replaced.
+#[test]
+fn test_hwu7_foreign_drop_in_is_left_untouched() {
+    let h = Harness::new("hwkey_foreign");
+    let toml = read_daemon_toml_in_fake_root(&h);
+    let fido2 = read_repo("packaging/hwkey/hwkey-fido2.conf");
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    let dir = hwkey_dropin_dir(&h);
+    fs::create_dir_all(&dir).unwrap();
+    let mine = "# my own drop-in\n[Service]\nDeviceAllow=char-hidraw rw\n";
+
+    fs::write(dir.join("50-soos-hwkey-fido2.conf"), mine).unwrap();
+    let out = h.run(&["--yes", "--key-unlock", "key_only"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[SKIP] key unlock: not applied")
+            && t.contains("50-soos-hwkey-fido2.conf is not a soos drop-in"),
+        "{t}"
+    );
+    assert_eq!(
+        dropin(&h, "50-soos-hwkey-fido2.conf").as_deref(),
+        Some(mine)
+    );
+    assert!(!has_line(&h.log_lines(), &["soos-admin key-unlock"]));
+    assert!(!has_line(&h.log_lines(), &["daemon-reload"]));
+    assert!(!toml.exists(), "nothing written");
+
+    // Option off: the administrator's file is not removed either.
+    fs::remove_file(dir.join("50-soos-hwkey-fido2.conf")).unwrap();
+    fs::write(dir.join("50-soos-hwkey-stick.conf"), mine).unwrap();
+    let out = h.run(&["--yes", "--key-unlock", "off"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[SKIP] key unlock: not applied")
+            && t.contains("50-soos-hwkey-stick.conf is not a soos drop-in"),
+        "{t}"
+    );
+    assert_eq!(
+        dropin(&h, "50-soos-hwkey-stick.conf").as_deref(),
+        Some(mine)
+    );
+    assert!(
+        key_unlock_backups(&h).is_empty(),
+        "{:?}",
+        key_unlock_backups(&h)
+    );
+
+    // A drop-in carrying the marker is setup's own: replaced by the packaged bytes.
+    fs::remove_file(dir.join("50-soos-hwkey-stick.conf")).unwrap();
+    fs::write(
+        dir.join("50-soos-hwkey-fido2.conf"),
+        "# soos-daemon drop-in: an older copy\n",
+    )
+    .unwrap();
+    let out = h.run(&["--yes", "--key-unlock", "key_only"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("[DONE] key unlock: key_only"), "{t}");
+    assert_eq!(
+        dropin(&h, "50-soos-hwkey-fido2.conf").as_deref(),
+        Some(fido2.as_str())
+    );
+}
+
+/// HWU8: when the restore of a failed key unlock step itself fails, the FAIL line never claims
+/// "restored" or "nothing changed", and the journal entry is kept so the rollback retries it
+/// (its `daemon-reload` shows in the log; without the restore failure it does not).
+#[test]
+fn test_hwu8_failed_restore_is_reported_and_retried() {
+    let mut h = Harness::new("hwkey_restore_fail");
+    let toml = read_daemon_toml_in_fake_root(&h);
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    fs::create_dir_all(toml.parent().unwrap()).unwrap();
+    fs::write(&toml, "# administrator file\n").unwrap();
+    let args = [
+        "--yes",
+        "--only-phase",
+        "presence",
+        "--key-unlock",
+        "key_only",
+    ];
+
+    h.set_env("STUB_CHECK_CONFIG_RC", "1");
+    let out = h.run(&args);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(
+        t.contains("[FAIL] key unlock: soos-daemon --check-config refused")
+            && t.contains("(restored; "),
+        "{t}"
+    );
+    assert!(
+        !has_line(&h.log_lines(), &["daemon-reload"]),
+        "a restored step leaves the journal: {:?}",
+        h.log_lines()
+    );
+
+    h.set_env("STUB_DROP_BACKUPS", "1");
+    let out = h.run(&args);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    let fail = t
+        .lines()
+        .find(|l| l.contains("[FAIL] key unlock: soos-daemon --check-config refused"))
+        .expect("the FAIL line");
+    assert!(fail.contains("NOT restored"), "{fail}");
+    assert!(!fail.contains("(restored"), "{fail}");
+    assert!(
+        has_line(&h.log_lines(), &["uid=0 systemctl daemon-reload"]),
+        "the rollback retries the restore: {:?}",
+        h.log_lines()
+    );
+    h.set_env("STUB_CHECK_CONFIG_RC", "0");
+
+    h.set_env("STUB_KEY_UNLOCK_RC", "1");
+    let out = h.run(&args);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    let fail = t
+        .lines()
+        .find(|l| l.contains("[FAIL] key unlock: soos-admin key-unlock refused"))
+        .expect("the FAIL line");
+    assert!(fail.contains("NOT restored"), "{fail}");
+    assert!(!fail.contains("nothing changed"), "{fail}");
+}
+
+/// HWU9: `key_only` and `key_and_face` tell the owner that the face alone no longer unlocks, that
+/// presence auto-unlock is off in the mode, that only the password unlocks until a key is
+/// enrolled, and that the password keeps working; `fallback` does not.
+#[test]
+fn test_hwu9_key_modes_warn_that_the_face_alone_stops() {
+    let h = Harness::new("hwkey_notes");
+    read_daemon_toml_in_fake_root(&h);
+    for (mode, warned) in [
+        ("key_only", true),
+        ("key_and_face", true),
+        ("fallback", false),
+    ] {
+        let out = h.run(&["--yes", "--key-unlock", mode]);
+        let t = text(&out);
+        assert_eq!(code(&out), 0, "{t}");
+        let note = t.contains(
+            "the face alone no longer unlocks and presence auto-unlock is off in this mode",
+        ) && t.contains("until a key is enrolled for alice only the password unlocks")
+            && t.contains("the password keeps working");
+        assert_eq!(note, warned, "{mode}: {t}");
+    }
+}
+
+/// ABL14: when the restore of a failed absence lock step itself fails, the FAIL line never
+/// claims "restored", and the journal entry is kept so the rollback retries it (its
+/// `try-restart` shows in the log; without the restore failure it does not).
+#[test]
+fn test_abl14_failed_restore_is_reported_and_retried() {
+    let mut h = Harness::new("absence_restore_fail");
+    let toml = read_daemon_toml_in_fake_root(&h);
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    fs::create_dir_all(toml.parent().unwrap()).unwrap();
+    fs::write(&toml, "# administrator file\n").unwrap();
+    let args = ["--yes", "--only-phase", "presence", "--absence-lock", "on"];
+
+    h.set_env("STUB_CHECK_CONFIG_RC", "1");
+    let out = h.run(&args);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(t.contains("(restored; "), "{t}");
+    assert!(
+        !has_line(&h.log_lines(), &["systemctl try-restart"]),
+        "{:?}",
+        h.log_lines()
+    );
+
+    h.set_env("STUB_DROP_BACKUPS", "1");
+    let out = h.run(&args);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    let fail = t
+        .lines()
+        .find(|l| l.contains("[FAIL] absence lock: soos-daemon --check-config refused"))
+        .expect("the FAIL line");
+    assert!(fail.contains("NOT restored"), "{fail}");
+    assert!(!fail.contains("(restored"), "{fail}");
+    assert!(
+        has_line(&h.log_lines(), &["uid=0 systemctl try-restart soos-daemon"]),
+        "the rollback retries the restore: {:?}",
+        h.log_lines()
+    );
 }

@@ -527,6 +527,32 @@ says "permission denied"). A file that is not a valid record, a symlink or a FIF
 `soos-proximity`; no row ever shows the Bluetooth address, the key or a signal value. The README
 capture never reads the file (`ProximityPoll::disabled`).
 
+## 1h. Security Key Rows (GitHub #817)
+
+While a security key unlock mode or the lock on removal is set, or the daemon publishes
+`/run/soos/hwkey-status`, the Live Inspection telemetry card shows two rows under the proximity
+rows:
+
+- **Key Unlock:** `[hwkey] mode` of `/etc/soos/daemon.toml`: `off`, `key only (face not used to
+  unlock; no presence unlock)`, `key and face (no presence unlock)`, `fallback (key when the camera is unavailable)` (green while a mode is
+  set), or `unknown` (unreadable file, invalid TOML, a value this version does not name).
+- **Key Removal Lock:** the daemon's live state when it publishes one: `on, armed (key present)`
+  (green), `on, armed (key removed: locking)` (red), `on, disarmed (no enrolled key verified
+  yet)` or `on, key state unknown (never locks)` (amber); otherwise the configured
+  `lock_on_removal`: `off`, `unknown`, or, while it is on, `unknown (no status: soos-daemon
+  stopped?)`, `unknown (no access)` or `unknown (invalid status)`.
+
+With both settings off and no status file, no key row is shown. The daemon writes the status file
+`root:soos 0640` (the group of `/run/soos`), so the socket group reads it; a user outside that
+group cannot open `/run/soos` and sees `unknown (no access)` while the lock on removal is on. The
+module (`hwkey_status`)
+depends on neither `soos-hwkey` nor `soos-admin-cli`: it maps the four mode names and the one-line
+record to display enums and validates nothing (soos-daemon refuses a bad setting at start). It
+rereads `daemon.toml` (the GUI's shared bounded reader) and the status file (at most 64 bytes,
+`O_NOFOLLOW | O_NONBLOCK`, regular files only) at most every 2 s on the UI thread. No row ever
+shows a key id, a credential, a filesystem UUID, a device path or a raw value of either file. The
+README capture never reads them (`HwkeyPoll::disabled`). Matrix HWG1–HWG4.
+
 ## 2. Camera Error States (GitHub #155, review finding CAM-07)
 
 Every `CameraManager` exposes `status() -> CameraStatus` (see `Docs/CAMERA_V4L_CRATE.md`). When no

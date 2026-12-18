@@ -33,6 +33,10 @@ a FIDO2 security key in, enter its PIN and touch it to unlock; unplug it to lock
 | `key_and_face` | a matched face **and** a verified FIDO2 key or, with the opt-in, the plain stick | either factor alone |
 | `fallback` | a matched face; a verified FIDO2 key only when the camera is unavailable | the key after a face mismatch; the plain stick |
 
+`KeyMode::allows_presence_unlock` is `true` for `off` and `fallback` and `false` for `key_only`
+and `key_and_face`: presence auto-unlock verifies the face only and cannot ask for the key, so the
+daemon's presence worker never unlocks in those modes (review of PR #864, matrix HWK38–HWK40).
+
 A key factor can only be built from a verified proof whose counter is committed
 (`CommittedUnlock::factor`, returned only by `CredentialStore::commit_unlock`), from
 `CommittedStick::factor` (the plain stick, returned only by `CredentialStore::commit_stick`

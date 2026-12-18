@@ -34,6 +34,7 @@ mod feature_restart_check_tests;
 mod gcv_review_tests;
 mod guided_liveness_feed_tests;
 mod guided_spoof_without_embedding_tests;
+mod hwkey_status_tests;
 mod import_json_presize_tests;
 mod import_privacy_tests;
 mod intruder_switch_tests;
