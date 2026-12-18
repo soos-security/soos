@@ -797,8 +797,8 @@ mode_hint() {
         no_https) printf '[INFO]  Turn HTTPS certificates on for the tailnet (admin console, DNS, HTTPS Certificates), then re-run ./scripts/setup.sh\n' ;;
         no_funnel_cap) printf '[INFO]  Grant this node the funnel attribute in the tailnet policy (admin console, Access controls, nodeAttrs), then re-run ./scripts/setup.sh\n' ;;
         foreign_handler) printf '[INFO]  Check: tailscale serve status; move the other port-443 handler away (or dedicate another node name), then re-run ./scripts/setup.sh\n' ;;
-        stuck) printf '[INFO]  The Funnel ingress closes every connection: run sudo tailscale down, then sudo tailscale up, and re-run ./scripts/setup.sh (Docs/REMOTE_COMPANION.md section 2m)\n' ;;
-        unverified) printf '[INFO]  Check from the phone with Wi-Fi and the Tailscale VPN off: open https://%s/ ; if it does not load, see Docs/REMOTE_COMPANION.md section 2m\n' "${host}" ;;
+        stuck) printf '[INFO]  The Funnel ingress closes every connection: run sudo tailscale down, then sudo tailscale up, and re-run ./scripts/setup.sh (Docs/REMOTE_COMPANION.md section 2q)\n' ;;
+        unverified) printf '[INFO]  Check from the phone with Wi-Fi and the Tailscale VPN off: open https://%s/ ; if it does not load, see Docs/REMOTE_COMPANION.md section 2q\n' "${host}" ;;
         manual) printf '[INFO]  Publish it yourself: tailscale serve --bg unix:%s (tailnet), or tailscale funnel --bg unix:%s (Internet)\n' "${socket}" "${socket}" ;;
         *) usage_error "hint: unknown reason" ;;
     esac

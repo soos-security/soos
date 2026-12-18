@@ -5056,10 +5056,10 @@ print_companion_guide() {
         local reach_now="sign in, see the lock state and lock it"
         [[ "${FEATURE_VALUE[allow_unlock]}" == true ]] && reach_now+=", unlock this PC"
         [[ "${FEATURE_VALUE[camera_view_funnel]}" == true ]] && reach_now+=", open the live camera of this PC"
-        info "  Published by setup (see the tailscale, funnel and companion lines above, and Docs/REMOTE_COMPANION.md section 2m)."
+        info "  Published by setup (see the tailscale, funnel and companion lines above, and Docs/REMOTE_COMPANION.md section 2q)."
         info "     Dedicate this Tailscale node name to the companion: do not publish anything else on it (Docs/REMOTE_COMPANION.md section 8)."
         if [[ "${EXPOSE}" == funnel ]]; then
-            warn "     From the Internet, whoever holds a passkey of this PC (for example a stolen phone that passes its screen lock) can ${reach_now}. If the address does not answer from the phone, see Docs/REMOTE_COMPANION.md section 2m."
+            warn "     From the Internet, whoever holds a passkey of this PC (for example a stolen phone that passes its screen lock) can ${reach_now}. If the address does not answer from the phone, see Docs/REMOTE_COMPANION.md section 2q."
         fi
         info "  Next steps:"
         info "  2. On the phone open https://${COMPANION_RP_ID} and add it to the home screen."

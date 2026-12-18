@@ -108,7 +108,7 @@ Supported hosts: Debian 12, Ubuntu 24.04, Fedora 40 / RHEL 9 and Arch Linux (x86
 When this PC is signed in to Tailscale, setup uses its node name and account for the phone companion, installs or
 starts Tailscale when it is missing or stopped (official repository, pinned key fingerprint), publishes the companion
 (Funnel only after a y/N question, otherwise on the tailnet only) and checks from outside that it answers. A Funnel
-that does not answer ends with exit code 8 and the steps to fix it (`Docs/REMOTE_COMPANION.md` section 2m).
+that does not answer ends with exit code 8 and the steps to fix it (`Docs/REMOTE_COMPANION.md` section 2q).
 
 `scripts/setup.sh` runs the steps below for you and reports each one as done, already done or skipped, so
 running it again is safe. It enrolls your face only from a local seat (from SSH it prints the command to run

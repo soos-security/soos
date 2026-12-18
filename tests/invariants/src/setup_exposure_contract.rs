@@ -1394,7 +1394,7 @@ fn test_stx_hint_prints_the_manual_steps() {
         ("no_https", "HTTPS Certificates"),
         ("no_funnel_cap", "funnel attribute"),
         ("foreign_handler", "tailscale serve status"),
-        ("stuck", "Docs/REMOTE_COMPANION.md section 2m"),
+        ("stuck", "Docs/REMOTE_COMPANION.md section 2q"),
         ("unverified", "Wi-Fi and the Tailscale VPN off"),
     ] {
         let out = h.run(&["hint", reason], false);
@@ -1425,7 +1425,7 @@ fn test_stx_docs_adr_matrix_and_walkthrough() {
         assert!(research.contains(needle), "{needle}");
     }
     let remote = read_repo("Docs/REMOTE_COMPANION.md");
-    assert!(remote.contains("## 2m. Funnel does not answer"));
+    assert!(remote.contains("## 2q. Funnel does not answer"));
     assert!(read_repo("Docs/PACKAGING_AND_PROVISIONING.md").contains("--no-tailscale"));
     assert!(read_repo("README.md").contains("--no-tailscale"));
 }

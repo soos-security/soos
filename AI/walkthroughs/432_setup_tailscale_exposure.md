@@ -6,6 +6,8 @@
 - **ADR**: 2026-12-18 "Setup Exposes the Phone Companion Through Tailscale" (amends ADR 2026-10-13 "One-Command
   Setup" item (8) and ADR 2026-10-15 "Setup User Phase" item (4))
 - **Spec**: `AI/architect_spec_one_command_setup.md` §7, §17–§20
+- **Docs**: new `Docs/REMOTE_COMPANION.md` section 2q "Funnel does not answer" (the spec's §2m letter was
+  already taken twice)
 - **Matrix criteria**: STX1–STX24 (new); SET20, SDP-S2, SDP-S3 and the user-phase harness migrated (M3, M6, M7,
   M16, M18)
 
@@ -41,5 +43,5 @@ node reaches its own Funnel ingress, so the verification runs automatically.
 
 Exit code 8 (6 is the PAM phase), no `tailscale` package group, apt keyring under `<sysconfdir>/apt/keyrings`, the
 sign-in link printed by Tailscale and never captured, a missing identity skips the companion for this run (re-run
-after sign-in), migration M18 pending owner confirmation, spike items 6.c, 6.d, 6.e and the second 6.f source
+after sign-in), migration M18 (approved by the owner on 2026-12-18), spike items 6.c, 6.d, 6.e and the second 6.f source
 pending with fallbacks.
