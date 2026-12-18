@@ -5,7 +5,7 @@
 - **ADR**: 2026-12-18 "Wording Sweep of the Entry Points" (PR 4 of, and amending, "Two
   User-Facing Entry Points: `soos` and `soos-cli`")
 - **Matrix criteria**: EPW1–EPW3
-- **Behaviour**: unchanged; only user-facing text, its documentation and its contracts move
+- **Behaviour**: unchanged; only user-facing text, its documentation and its contracts move. One-time effect: the comment of the generated `remote.toml` changed, so the first `scripts/setup.sh` run after this change plans a rewrite (with backup) of an existing setup-managed `remote.toml` and reruns the companion unit step instead of reporting "already done"; keys and values are unchanged
 
 ## 1. Context
 
