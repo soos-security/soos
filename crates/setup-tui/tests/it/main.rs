@@ -15,6 +15,7 @@
     reason = "contract tests assert directly and panic on failure"
 )]
 
+mod absence_lock_tests;
 mod answers_tests;
 mod cli_tests;
 mod command_tests;

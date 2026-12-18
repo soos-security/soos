@@ -13,10 +13,8 @@
 //! The command never captures a frame and never parses TOML itself (the camera crate does).
 //! It runs on a single thread, so the blocked signal mask is the process mask.
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Write as _};
 use std::ops::RangeInclusive;
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use nix::sys::signal::{pthread_sigmask, SigSet, SigmaskHow, Signal};
@@ -33,7 +31,7 @@ use soos_camera_v4l::uvc_xu::{
 use soos_camera_v4l::SensorType;
 
 use crate::camera::CameraEnvironment;
-use crate::daemon_config::MAX_DAEMON_CONFIG_BYTES;
+use crate::config_write::{read_original, replace_file, strip_managed_block};
 use crate::error::AdminCliError;
 
 /// First line of the block written by `configure`.
@@ -49,8 +47,6 @@ pub const MAX_DEVICE_TEST_QUERIES: usize = 11;
 const CONFIGURE_PRECHECK_QUERIES: usize = 2;
 /// Driver whose nodes expose UVC extension units.
 const UVC_DRIVER: &str = "uvcvideo";
-/// Attempts at a fresh temporary file name.
-const MAX_TEMP_ATTEMPTS: u32 = 16;
 
 /// Displayable path: control characters and bidirectional overrides replaced.
 fn sanitize_path_text(path: &Path) -> String {
@@ -505,95 +501,15 @@ pub fn test_emitter_on_device(
     })
 }
 
-/// The original file as found: its text and identity.
-struct Original {
-    text: String,
-    dev: u64,
-    ino: u64,
-    len: u64,
-    mtime: (i64, i64),
-    mode: u32,
-    owner: (u32, u32),
-}
-
-/// Reads `path` without following a symbolic link, bounded by [`MAX_DAEMON_CONFIG_BYTES`].
-fn read_original(path: &Path) -> Result<Option<Original>, AdminCliError> {
-    let shown = sanitize_path_text(path);
-    let file = match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
-            return Err(ir_error(format!(
-                "{shown} is a symbolic link; edit its target instead"
-            )))
-        }
-        Err(e) => return Err(ir_error(format!("cannot open {shown}: {e}"))),
-    };
-    let meta = file
-        .metadata()
-        .map_err(|e| ir_error(format!("cannot examine {shown}: {e}")))?;
-    if !meta.is_file() {
-        return Err(ir_error(format!("{shown} is not a regular file")));
-    }
-    if meta.len() > MAX_DAEMON_CONFIG_BYTES {
-        return Err(ir_error(format!(
-            "{shown} is larger than {MAX_DAEMON_CONFIG_BYTES} bytes"
-        )));
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_DAEMON_CONFIG_BYTES.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| ir_error(format!("cannot read {shown}: {e}")))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_DAEMON_CONFIG_BYTES {
-        return Err(ir_error(format!(
-            "{shown} is larger than {MAX_DAEMON_CONFIG_BYTES} bytes"
-        )));
-    }
-    let text =
-        String::from_utf8(bytes).map_err(|_| ir_error(format!("{shown} is not UTF-8 text")))?;
-    Ok(Some(Original {
-        text,
-        dev: meta.dev(),
-        ino: meta.ino(),
-        len: meta.len(),
-        mtime: (meta.mtime(), meta.mtime_nsec()),
-        mode: meta.mode(),
-        owner: (meta.uid(), meta.gid()),
-    }))
-}
-
-/// Removes the managed block from `text` (refusing unbalanced or duplicated markers).
-fn strip_managed_block(text: &str) -> Result<String, AdminCliError> {
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let is = |line: &str, marker: &str| line.trim_end_matches(['\n', '\r']) == marker;
-    let begins: Vec<usize> = (0..lines.len())
-        .filter(|i| lines.get(*i).is_some_and(|l| is(l, IR_EMITTER_BLOCK_BEGIN)))
-        .collect();
-    let ends: Vec<usize> = (0..lines.len())
-        .filter(|i| lines.get(*i).is_some_and(|l| is(l, IR_EMITTER_BLOCK_END)))
-        .collect();
-    match (begins.as_slice(), ends.as_slice()) {
-        ([], []) => Ok(text.to_string()),
-        ([begin], [end]) if begin < end => Ok(lines
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| i < begin || i > end)
-            .map(|(_, l)| *l)
-            .collect()),
-        _ => Err(ir_error(
-            "the managed [camera.ir_emitter] block markers are unbalanced or duplicated; fix \
-             the file by hand",
-        )),
-    }
-}
-
 /// Builds the new configuration text, validated like soos-daemon would load it.
 fn render_config(original: &str, settings: &IrEmitterSettings) -> Result<String, AdminCliError> {
-    let mut text = strip_managed_block(original)?;
+    let mut text = strip_managed_block(original, IR_EMITTER_BLOCK_BEGIN, IR_EMITTER_BLOCK_END)
+        .ok_or_else(|| {
+            ir_error(
+                "the managed [camera.ir_emitter] block markers are unbalanced or duplicated; fix \
+                 the file by hand",
+            )
+        })?;
     match ir_emitter_section_present(&text) {
         Ok(false) => {}
         Ok(true) => {
@@ -624,53 +540,11 @@ fn render_config(original: &str, settings: &IrEmitterSettings) -> Result<String,
     }
 }
 
-/// `true` when `path` still is the file read (or still absent).
-fn unchanged(path: &Path, original: Option<&Original>) -> bool {
-    match (std::fs::symlink_metadata(path), original) {
-        (Err(e), None) => e.kind() == std::io::ErrorKind::NotFound,
-        (Ok(meta), Some(o)) => {
-            meta.is_file()
-                && meta.dev() == o.dev
-                && meta.ino() == o.ino
-                && meta.len() == o.len
-                && (meta.mtime(), meta.mtime_nsec()) == o.mtime
-        }
-        _ => false,
-    }
-}
-
-/// Creates a fresh temporary sibling of `path`.
-fn create_temp(dir: &Path, name: &str) -> Result<(PathBuf, File), AdminCliError> {
-    let pid = std::process::id();
-    for attempt in 0..MAX_TEMP_ATTEMPTS {
-        let tmp = dir.join(format!(".{name}.soos-admin.{pid}.{attempt}.tmp"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(&tmp)
-        {
-            Ok(file) => return Ok((tmp, file)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => {
-                return Err(ir_error(format!(
-                    "cannot create a temporary file in {}: {e}",
-                    sanitize_path_text(dir)
-                )))
-            }
-        }
-    }
-    Err(ir_error(format!(
-        "no free temporary file name in {}",
-        sanitize_path_text(dir)
-    )))
-}
-
 /// Writes the managed `[camera.ir_emitter]` block into `config_path` atomically.
 ///
 /// The original is read without following a symbolic link (a link is refused), bounded by
-/// [`MAX_DAEMON_CONFIG_BYTES`]; the result must load like soos-daemon loads it; the new text
+/// [`crate::daemon_config::MAX_DAEMON_CONFIG_BYTES`]; the result must load like soos-daemon
+/// loads it; the new text
 /// goes to a fresh temporary sibling (mode of the original masked to 0644, or 0644 for a new
 /// file; owner of the original kept when running as root), is synced, and replaces the target
 /// only if the target is still the file read (same device, inode, size and mtime). The
@@ -683,57 +557,17 @@ pub fn write_ir_emitter_section(
     config_path: &Path,
     settings: &IrEmitterSettings,
 ) -> Result<WriteOutcome, AdminCliError> {
-    let original = read_original(config_path)?;
+    let original = read_original(config_path, AdminCliError::IrEmitter)?;
     let text = render_config(original.as_ref().map_or("", |o| o.text.as_str()), settings)?;
-    let dir = config_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let name = config_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .ok_or_else(|| ir_error("the configuration path has no file name"))?;
-    let (tmp, file) = create_temp(dir, &name)?;
-    let result = publish(file, &tmp, config_path, dir, &text, original.as_ref());
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result?;
+    replace_file(
+        config_path,
+        &text,
+        original.as_ref(),
+        AdminCliError::IrEmitter,
+    )?;
     Ok(if original.is_some() {
         WriteOutcome::Updated
     } else {
         WriteOutcome::Created
     })
-}
-
-/// Writes, syncs, re-checks and renames the temporary file.
-fn publish(
-    mut file: File,
-    tmp: &Path,
-    target: &Path,
-    dir: &Path,
-    text: &str,
-    original: Option<&Original>,
-) -> Result<(), AdminCliError> {
-    let shown = sanitize_path_text(target);
-    let io = |e: std::io::Error| ir_error(format!("cannot write {shown}: {e}"));
-    file.write_all(text.as_bytes()).map_err(io)?;
-    let mode = original.map_or(0o644, |o| o.mode & 0o644);
-    file.set_permissions(std::fs::Permissions::from_mode(mode))
-        .map_err(io)?;
-    if let Some(o) = original {
-        if nix::unistd::geteuid().is_root() {
-            std::os::unix::fs::fchown(&file, Some(o.owner.0), Some(o.owner.1)).map_err(io)?;
-        }
-    }
-    file.sync_all().map_err(io)?;
-    drop(file);
-    if !unchanged(target, original) {
-        return Err(ir_error(format!(
-            "{shown} changed while it was being updated; nothing was written"
-        )));
-    }
-    std::fs::rename(tmp, target).map_err(io)?;
-    File::open(dir).and_then(|d| d.sync_all()).map_err(io)?;
-    Ok(())
 }

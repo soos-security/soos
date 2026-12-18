@@ -11,9 +11,9 @@ use soos_camera_v4l::daemon_config::{read_daemon_config_text, DaemonConfigError}
 /// `[presence] absence_lock_delay_s` bounds and default of soos-daemon (GitHub #811), mirrored
 /// from `soos_presence_core::absence_lock` (only soos-daemon depends on that crate; the copy is
 /// pinned equal by `soos-invariants::absence_lock_contract`).
-const ABSENCE_LOCK_MIN_DELAY_S: u64 = 3;
+pub(crate) const ABSENCE_LOCK_MIN_DELAY_S: u64 = 3;
 /// Upper bound, see [`ABSENCE_LOCK_MIN_DELAY_S`].
-const ABSENCE_LOCK_MAX_DELAY_S: u64 = 120;
+pub(crate) const ABSENCE_LOCK_MAX_DELAY_S: u64 = 120;
 /// Default, see [`ABSENCE_LOCK_MIN_DELAY_S`].
 const ABSENCE_LOCK_DEFAULT_DELAY_S: u64 = 8;
 

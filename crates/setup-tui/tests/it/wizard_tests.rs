@@ -24,7 +24,7 @@ fn keep_all(w: &mut Wizard) -> usize {
     while let Screen::Question(_) = w.screen() {
         assert_eq!(w.handle(Key::Enter), Action::None);
         asked += 1;
-        assert!(asked <= 14, "at most 14 questions");
+        assert!(asked <= 15, "at most 15 questions");
     }
     asked
 }
@@ -145,8 +145,8 @@ fn test_stw14_dependent_questions_back_and_advanced() {
     w.handle(Key::Down);
     w.handle(Key::Enter);
     assert_eq!(w.mode(), Mode::Advanced);
-    assert_eq!(w.question_position(), Some((1, 14)));
-    assert_eq!(keep_all(&mut w), 14);
+    assert_eq!(w.question_position(), Some((1, 15)));
+    assert_eq!(keep_all(&mut w), 15);
     w.handle(Key::Back);
     assert_eq!(w.screen(), Screen::Question(Decision::Ring));
 
@@ -169,7 +169,7 @@ fn test_stw14_dependent_questions_back_and_advanced() {
     ] {
         assert!(!asked.contains(&gone), "{gone:?} no longer applies");
     }
-    assert_eq!(asked.len(), 11);
+    assert_eq!(asked.len(), 12);
 }
 
 /// STW14: quitting before any run changes nothing (exit 1); `q` is text inside a text

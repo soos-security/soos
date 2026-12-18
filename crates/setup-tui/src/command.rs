@@ -71,6 +71,25 @@ fn push_switch(args: &mut Vec<String>, option: &str, value: Option<bool>) {
     }
 }
 
+/// Largest `--absence-lock-delay` value `setup.sh` takes (one to three digits); the daemon's
+/// range is checked by `soos-admin absence-lock`, never copied here.
+pub const MAX_ABSENCE_LOCK_DELAY_DIGITS_VALUE: u32 = 999;
+
+/// `--absence-lock on|off` and `--absence-lock-delay <s>` (GitHub #811), when answered.
+fn push_absence_lock(args: &mut Vec<String>, a: &Answers) -> Result<(), WizardError> {
+    push_switch(args, "--absence-lock", a.absence_lock);
+    if let Some(delay) = a.absence_lock_delay_s {
+        if delay == 0 || delay > MAX_ABSENCE_LOCK_DELAY_DIGITS_VALUE {
+            return Err(WizardError::InvalidValue {
+                field: "absence_lock_delay_s",
+            });
+        }
+        args.push("--absence-lock-delay".to_string());
+        args.push(delay.to_string());
+    }
+    Ok(())
+}
+
 /// The `scripts/setup.sh` arguments of a non-interactive run: always `--yes` first, then one
 /// option per answered key in a fixed order. Inconsistent answers or an invalid value yield no
 /// command at all.
@@ -88,6 +107,7 @@ pub fn setup_args(a: &Answers) -> Result<Vec<String>, WizardError> {
         args.push("--no-enroll".to_string());
     }
     push_switch(&mut args, "--presence", a.presence);
+    push_absence_lock(&mut args, a)?;
     push_switch(&mut args, "--lock-widget", a.lock_widget);
     if a.companion == Some(false) {
         args.push("--no-remote".to_string());
@@ -236,8 +256,9 @@ impl RootPhase {
 }
 
 /// The arguments of a root-flag-phase retry: `--yes --only-phase <phase>`, a validated `--user`,
-/// then `--presence on|off` for the presence phase or `--lock-widget on|off` for the lock widget
-/// phase when answered, exactly as [`setup_args`] emits them. `setup.sh` refuses every option of
+/// then `--presence on|off` (and `--absence-lock on|off`, `--absence-lock-delay <s>`, GitHub
+/// #811) for the presence phase or `--lock-widget on|off` for the lock widget phase when
+/// answered, exactly as [`setup_args`] emits them. `setup.sh` refuses every option of
 /// another phase with `--only-phase`, so none is emitted.
 pub fn root_phase_retry_args(a: &Answers, phase: RootPhase) -> Result<Vec<String>, WizardError> {
     check_consistency(a)?;
@@ -255,7 +276,10 @@ pub fn root_phase_retry_args(a: &Answers, phase: RootPhase) -> Result<Vec<String
     }
     match phase {
         RootPhase::Access => {}
-        RootPhase::Presence => push_switch(&mut args, "--presence", a.presence),
+        RootPhase::Presence => {
+            push_switch(&mut args, "--presence", a.presence);
+            push_absence_lock(&mut args, a)?;
+        }
         RootPhase::LockWidget => push_switch(&mut args, "--lock-widget", a.lock_widget),
     }
     Ok(args)

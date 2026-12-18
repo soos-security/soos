@@ -233,6 +233,12 @@ TARGET_USER=""
 ENROLL=true
 ENROLL_OTHER_USER=false
 PRESENCE=""
+# --absence-lock on|off and --absence-lock-delay <s> (GitHub #811, ADR 2026-12-12 "Presence
+# Absence Lock (Maximum Security Mode)", amendment of 2026-12-18): empty means "not given", the
+# mode is then neither read nor changed. The delay range is soos-admin's (soos-daemon's), never
+# copied here.
+ABSENCE_LOCK=""
+ABSENCE_LOCK_DELAY=""
 LOCK_WIDGET=""
 # --pam on|off (GitHub #707): empty means "not given": on, unless the state file records off.
 PAM_OPT=""
@@ -299,6 +305,21 @@ Options:
                            <sysconfdir> is /etc (soos-daemon reads
                            /etc/soos/presence.disable), otherwise the exact
                            command is printed and reported not applied
+  --absence-lock <on|off>  Presence absence lock (maximum security mode), off by
+                           default: on locks the session when the owner's face has
+                           been out of the camera frame for the delay; the camera
+                           and its LED stay on while the session is unlocked (CPU
+                           and battery), and it can lock by mistake in poor light;
+                           it watches only accounts with presence on (soos-enroll
+                           presence on --username <user>). Written through
+                           soos-admin absence-lock into daemon.toml, checked with
+                           soos-daemon --check-config, then soos-daemon restarts;
+                           without it the mode is kept as it is; applied only when
+                           <sysconfdir> is /etc, otherwise the exact command is
+                           printed and reported not applied
+  --absence-lock-delay <s> Delay of --absence-lock on in seconds (1 to 3 digits;
+                           soos-admin checks the daemon's range); without it the
+                           daemon default applies
   --lock-widget <on|off>   Lock-screen face-scan widget, on by default: off
                            creates <sysconfdir>/soos/lockwidget.disable (the
                            GNOME card is off for every user and setup enables
@@ -574,6 +595,21 @@ while [[ $# -gt 0 ]]; do
             esac
             shift 2
             ;;
+        --absence-lock)
+            require_value "$@"
+            case "$2" in
+                on|off) ABSENCE_LOCK="$2" ;;
+                *) usage_error "--absence-lock takes on or off: '$2'" ;;
+            esac
+            shift 2
+            ;;
+        --absence-lock-delay)
+            require_value "$@"
+            [[ "$2" =~ ^[1-9][0-9]{0,2}$ ]] \
+                || usage_error "--absence-lock-delay takes a number of seconds (1 to 3 digits): '$2'"
+            ABSENCE_LOCK_DELAY="$2"
+            shift 2
+            ;;
         --lock-widget)
             require_value "$@"
             case "$2" in
@@ -714,6 +750,10 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [[ -n "${ABSENCE_LOCK_DELAY}" && "${ABSENCE_LOCK}" != on ]]; then
+    usage_error "--absence-lock-delay needs --absence-lock on"
+fi
 
 IS_ROOT=false
 [[ "$(id -u)" == "0" ]] && IS_ROOT=true
@@ -875,11 +915,11 @@ ask_features() {
 # --only-phase changes no other phase: an option that would is refused (spec
 # AI/architect_spec_setup_phase_model.md section 3.2, AI/architect_spec_setup_root_phase_retry.md
 # section 2). The companion options belong to the companion, --enroll-other-user to the
-# enrollment, --presence to the presence phase, --lock-widget to the lock widget phase, --pam to
-# the pam phase.
+# enrollment, --presence and --absence-lock to the presence phase, --lock-widget to the lock
+# widget phase, --pam to the pam phase.
 if [[ -n "${ONLY_PHASE}" ]]; then
     if [[ "${ENROLL}" != true || "${REINSTALL}" == true || "${SKIP_PACKAGES}" == true \
-            || ( "${ONLY_PHASE}" != presence && -n "${PRESENCE}" ) \
+            || ( "${ONLY_PHASE}" != presence && -n "${PRESENCE}${ABSENCE_LOCK}" ) \
             || ( "${ONLY_PHASE}" != lock-widget && -n "${LOCK_WIDGET}" ) \
             || ( "${ONLY_PHASE}" != pam && -n "${PAM_OPT}" ) \
             || "${NO_REMOTE}" == true \
@@ -889,7 +929,7 @@ if [[ -n "${ONLY_PHASE}" ]]; then
         case "${ONLY_PHASE}" in
             enrollment) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --enroll-other-user, --distro and the directory options" ;;
             companion) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --distro, the directory options and the phone companion options" ;;
-            presence) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --presence, --distro and the directory options" ;;
+            presence) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --presence, --absence-lock, --absence-lock-delay, --distro and the directory options" ;;
             lock-widget) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --lock-widget, --distro and the directory options" ;;
             pam) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --pam, --distro and the directory options" ;;
             *) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --distro and the directory options" ;;
@@ -3634,6 +3674,10 @@ rollback_journal() {
                 rm -f -- "${DAEMON_TOML}"
                 run_bounded "${UNIT_START_TIMEOUT_S}" systemctl try-restart "${UNIT}" >/dev/null 2>&1
                 ;;
+            absence_lock_written)
+                absence_lock_restore
+                run_bounded "${UNIT_START_TIMEOUT_S}" systemctl try-restart "${UNIT}" >/dev/null 2>&1
+                ;;
             push_sender_enabled:*)
                 run_bounded "${SENDER_UNIT_TIMEOUT_S}" systemctl disable --now "${JOURNAL[i]#push_sender_enabled:}" >/dev/null 2>&1
                 ;;
@@ -3676,6 +3720,9 @@ on_signal() {
 # shellcheck disable=SC2329 # Invoked by the EXIT trap.
 on_exit_system() {
     local rc=$?
+    if [[ -n "${ABSENCE_LOCK_BACKUP}" ]]; then
+        rm -f -- "${ABSENCE_LOCK_BACKUP}"
+    fi
     if [[ "${DAEMON_STOPPED}" == true ]]; then
         DAEMON_STOPPED=false
         if ! run_bounded "${UNIT_START_TIMEOUT_S}" systemctl start "${UNIT}"; then
@@ -3988,6 +4035,101 @@ phase_preview() {
         "${DAEMON_TOML}" "${TARGET_UID}" "${UNIT}"
 }
 
+# --- Absence lock (GitHub #811, ADR 2026-12-12 "Presence Absence Lock (Maximum Security Mode)",
+# amendment of 2026-12-18) ---
+# Only with --absence-lock: soos-admin writes its managed block of daemon.toml (setup never
+# writes the keys itself), soos-daemon --check-config checks the result, soos-daemon restarts.
+# A private backup (mode 0600) restores the file byte for byte on any failure, also from the
+# journal; it is removed when the root half exits.
+ABSENCE_LOCK_BACKUP=""
+ABSENCE_LOCK_EXISTED=false
+
+# The exact administrator command of the requested mode.
+absence_lock_hint() {
+    local cmd="sudo soos-admin absence-lock ${ABSENCE_LOCK}"
+    [[ -n "${ABSENCE_LOCK_DELAY}" ]] && cmd+=" --delay-s ${ABSENCE_LOCK_DELAY}"
+    printf '%s --config %s && sudo systemctl restart soos-daemon' "${cmd}" "${DAEMON_READ_CONFIG}"
+}
+
+# Puts daemon.toml back as it was before this step (removed when the step created it).
+absence_lock_restore() {
+    if [[ "${ABSENCE_LOCK_EXISTED}" == true ]]; then
+        if [[ -n "${ABSENCE_LOCK_BACKUP}" && -f "${ABSENCE_LOCK_BACKUP}" ]] \
+                && ! cmp -s -- "${ABSENCE_LOCK_BACKUP}" "${DAEMON_TOML}"; then
+            cat -- "${ABSENCE_LOCK_BACKUP}" > "${DAEMON_TOML}"
+        fi
+    else
+        rm -f -- "${DAEMON_TOML}"
+    fi
+}
+
+# The account opt-in and the costs of the mode (printed with on).
+absence_lock_notes() {
+    [[ "${ABSENCE_LOCK}" == on ]] || return 0
+    info "Absence lock: it watches only accounts with presence on; for ${TARGET_USER}, if not done yet: sudo ${ENROLL_BIN} presence on --username ${TARGET_USER}"
+    info "Absence lock costs: the camera and its LED stay on while the session is unlocked (CPU and battery), and it can lock by mistake in poor light; turn it off with ./scripts/setup.sh --absence-lock off"
+}
+
+phase_absence_lock() {
+    [[ -n "${ABSENCE_LOCK}" ]] || return 0
+    local out="" rc=0
+    if [[ "${DAEMON_TOML}" != "${DAEMON_READ_CONFIG}" ]]; then
+        printf '[SKIP] absence lock: not applied: soos-daemon reads %s, not %s; as an administrator run: %s\n' \
+            "${DAEMON_READ_CONFIG}" "${DAEMON_TOML}" "$(absence_lock_hint)"
+        return 0
+    fi
+    if [[ -L "${DAEMON_TOML}" ]]; then
+        printf '[SKIP] absence lock: %s is a symbolic link; setup never follows it: %s\n' \
+            "${DAEMON_TOML}" "$(absence_lock_hint)"
+        return 0
+    fi
+    ensure_soos_conf_dir || return 1
+    ABSENCE_LOCK_EXISTED=false
+    if [[ -e "${DAEMON_TOML}" ]]; then
+        ABSENCE_LOCK_EXISTED=true
+        ABSENCE_LOCK_BACKUP="$(umask 077 && mktemp "${SYSCONFDIR}/soos/.daemon.toml.absence-lock.XXXXXX")" || return 1
+        cat -- "${DAEMON_TOML}" > "${ABSENCE_LOCK_BACKUP}" || return 1
+    fi
+    if [[ -n "${ABSENCE_LOCK_DELAY}" ]]; then
+        out="$(run_bounded "${QUERY_TIMEOUT_S}" "${ADMIN_BIN}" absence-lock "${ABSENCE_LOCK}" \
+            --delay-s "${ABSENCE_LOCK_DELAY}" --config "${DAEMON_TOML}" 2>&1)" || rc=$?
+    else
+        out="$(run_bounded "${QUERY_TIMEOUT_S}" "${ADMIN_BIN}" absence-lock "${ABSENCE_LOCK}" \
+            --config "${DAEMON_TOML}" 2>&1)" || rc=$?
+    fi
+    if [[ "${rc}" -ne 0 ]]; then
+        absence_lock_restore
+        printf '[FAIL] absence lock: soos-admin absence-lock refused %s (exit %s; nothing changed): %s\n' \
+            "${DAEMON_TOML}" "${rc}" "${out%%$'\n'*}"
+        return 1
+    fi
+    if { [[ "${ABSENCE_LOCK_EXISTED}" == true ]] && cmp -s -- "${ABSENCE_LOCK_BACKUP}" "${DAEMON_TOML}"; } \
+            || { [[ "${ABSENCE_LOCK_EXISTED}" != true ]] && [[ ! -e "${DAEMON_TOML}" ]]; }; then
+        printf '[DONE] absence lock: already done (%s)\n' "${ABSENCE_LOCK}"
+        absence_lock_notes
+        return 0
+    fi
+    JOURNAL+=(absence_lock_written)
+    # The installed daemon validates the file with its own loader before any restart.
+    if ! run_bounded "${QUERY_TIMEOUT_S}" "${DAEMON_BIN}" --check-config --config "${DAEMON_TOML}"; then
+        absence_lock_restore
+        unset 'JOURNAL[${#JOURNAL[@]}-1]'
+        printf '[FAIL] absence lock: soos-daemon --check-config refused %s (restored; %s not restarted)\n' "${DAEMON_TOML}" "${UNIT}"
+        return 1
+    fi
+    info "Restarting ${UNIT} to load the absence lock setting of ${DAEMON_TOML}"
+    if ! run_bounded "${UNIT_START_TIMEOUT_S}" systemctl restart "${UNIT}" || ! daemon_ready; then
+        absence_lock_restore
+        unset 'JOURNAL[${#JOURNAL[@]}-1]'
+        run_bounded "${UNIT_START_TIMEOUT_S}" systemctl restart "${UNIT}" >/dev/null 2>&1 || true
+        printf '[FAIL] absence lock: %s did not become ready with %s (restored)\n' "${UNIT}" "${DAEMON_TOML}"
+        return 1
+    fi
+    printf '[DONE] absence lock: %s (%s written by soos-admin absence-lock; %s restarted)\n' \
+        "${ABSENCE_LOCK}" "${DAEMON_TOML}" "${UNIT}"
+    absence_lock_notes
+}
+
 daemon_ready() {
     bash "${SCRIPT_DIR}/wait_daemon_ready.sh" \
         --socket "${RUNSTATEDIR}/soos/daemon.sock" \
@@ -4295,7 +4437,10 @@ run_root_phase_only() {
     ROLLBACK_ARMED=true
     case "${ONLY_PHASE}" in
         access) phase_access || fail_and_rollback "access" ;;
-        presence) phase_presence || fail_and_rollback "presence" ;;
+        presence)
+            phase_presence || fail_and_rollback "presence"
+            phase_absence_lock || fail_and_rollback "absence lock"
+            ;;
         lock-widget) phase_lock_widget || fail_and_rollback "lock widget" ;;
     esac
     finish_with_state 0
@@ -4340,6 +4485,8 @@ run_system_phase() {
         fi
         fail_and_rollback "camera view (daemon)"
     fi
+    # After the camera view: a daemon.toml it creates is never taken for an administrator file.
+    phase_absence_lock || fail_and_rollback "absence lock"
     if ! phase_verify; then
         finish_with_state "${EXIT_NOT_READY}"
     fi
@@ -4544,6 +4691,20 @@ plan_access() {
     fi
 }
 
+# The plan line of the absence lock (GitHub #811): only with --absence-lock.
+plan_absence_lock() {
+    [[ -n "${ABSENCE_LOCK}" ]] || return 0
+    local delay="the daemon default delay"
+    [[ -n "${ABSENCE_LOCK_DELAY}" ]] && delay="${ABSENCE_LOCK_DELAY} s (soos-admin checks the range)"
+    if [[ "${DAEMON_TOML}" != "${DAEMON_READ_CONFIG}" ]]; then
+        plan "absence lock" "manual (not applied)" "soos-daemon reads ${DAEMON_READ_CONFIG}, not ${DAEMON_TOML} (--sysconfdir): $(absence_lock_hint)"
+    elif [[ "${ABSENCE_LOCK}" == on ]]; then
+        plan "absence lock" "will run" "soos-admin absence-lock on (${delay}) in ${DAEMON_TOML}, soos-daemon --check-config, restart soos-daemon; already done when unchanged; the camera and its LED stay on while the session is unlocked (CPU and battery), false locks are possible in poor light"
+    else
+        plan "absence lock" "will run" "soos-admin absence-lock off in ${DAEMON_TOML}, soos-daemon --check-config, restart soos-daemon; already done when unchanged"
+    fi
+}
+
 plan_presence() {
     # With a non-default --sysconfdir every presence plan line also says "not applied".
     PRESENCE_PLAN_NOTE=""
@@ -4639,6 +4800,7 @@ else
     fi
     plan_access
     plan_presence
+    plan_absence_lock
     plan_lock_widget
 fi
 # The user phases run alone print their own plan only (spec AI/architect_spec_setup_phase_model.md).
@@ -4649,7 +4811,10 @@ elif [[ "${ONLY_PHASE}" == lockscreen ]]; then
 elif phase_root_flag; then
     case "${ONLY_PHASE}" in
         access) plan_access ;;
-        presence) plan_presence ;;
+        presence)
+            plan_presence
+            plan_absence_lock
+            ;;
         lock-widget) plan_lock_widget ;;
         pam) plan_pam ;;
     esac
@@ -5206,7 +5371,8 @@ fi
 # with its own journal (run_root_phase_only, GitHub #707.8), then setup ends with its exit code.
 # The internal arguments are those of the full run below, without --artifact-dir (nothing is
 # built or installed) and without any option of another phase (push sender, camera view,
-# reinstall); --presence and --lock-widget reach only their own phase (refused otherwise).
+# reinstall); --presence, --absence-lock and --lock-widget reach only their own phase (refused
+# otherwise).
 if phase_root_only; then
     if [[ "${IS_ROOT}" == true ]]; then
         run_system_phase
@@ -5219,6 +5385,8 @@ if phase_root_only; then
         --runstatedir "${RUNSTATEDIR}")
     [[ "${ENROLL_OTHER_USER}" == true ]] && SYSTEM_ARGS+=(--enroll-other-user)
     [[ -n "${PRESENCE}" ]] && SYSTEM_ARGS+=(--presence "${PRESENCE}")
+    [[ -n "${ABSENCE_LOCK}" ]] && SYSTEM_ARGS+=(--absence-lock "${ABSENCE_LOCK}")
+    [[ -n "${ABSENCE_LOCK_DELAY}" ]] && SYSTEM_ARGS+=(--absence-lock-delay "${ABSENCE_LOCK_DELAY}")
     [[ -n "${LOCK_WIDGET}" ]] && SYSTEM_ARGS+=(--lock-widget "${LOCK_WIDGET}")
     [[ -n "${PAM_OPT}" ]] && SYSTEM_ARGS+=(--pam "${PAM_OPT}")
     if [[ "${ONLY_PHASE}" == enrollment ]]; then
@@ -5306,6 +5474,8 @@ SYSTEM_ARGS=(--system-phase --yes --user "${TARGET_USER}" --artifact-dir "${ARTI
     --prefix "${PREFIX}" --sysconfdir "${SYSCONFDIR}" --localstatedir "${LOCALSTATEDIR}"
     --runstatedir "${RUNSTATEDIR}")
 [[ -n "${PRESENCE}" ]] && SYSTEM_ARGS+=(--presence "${PRESENCE}")
+[[ -n "${ABSENCE_LOCK}" ]] && SYSTEM_ARGS+=(--absence-lock "${ABSENCE_LOCK}")
+[[ -n "${ABSENCE_LOCK_DELAY}" ]] && SYSTEM_ARGS+=(--absence-lock-delay "${ABSENCE_LOCK_DELAY}")
 [[ -n "${LOCK_WIDGET}" ]] && SYSTEM_ARGS+=(--lock-widget "${LOCK_WIDGET}")
 [[ -n "${PAM_OPT}" ]] && SYSTEM_ARGS+=(--pam "${PAM_OPT}")
 [[ "${ENROLL}" != true ]] && SYSTEM_ARGS+=(--no-enroll)

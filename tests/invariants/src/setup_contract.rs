@@ -468,7 +468,7 @@ printf 'cargo-env SOOS_BINDIR=%s CARGO_TARGET_DIR=%s PWD=%s HOME=%s USER=%s CARG
 [[ "${STUB_CARGO_RC:-0}" == 0 ]] || exit "${STUB_CARGO_RC}"
 out="${CARGO_TARGET_DIR:?}/release"
 mkdir -p "${out}"
-printf 'daemon\n' > "${out}/soos-daemon"
+cp "${STUB_FAKES}/soos-daemon" "${out}/soos-daemon"
 cp "${STUB_FAKES}/soos-admin" "${out}/soos-admin"
 cp "${STUB_FAKES}/soos-enroll" "${out}/soos-enroll"
 printf 'gui\n' > "${out}/soos-gui"
@@ -492,9 +492,39 @@ case "${1:-}" in
     add-user)
         [[ "${STUB_ADDUSER_RC:-0}" == 0 ]] || exit "${STUB_ADDUSER_RC}"
         touch "${STUB_STATE}/in_group" ;;
+    absence-lock)
+        # GitHub #811: emulates the managed block of `soos-admin absence-lock on|off`.
+        [[ "${STUB_ABSENCE_RC:-0}" == 0 ]] || exit "${STUB_ABSENCE_RC}"
+        action="${2:-}"
+        shift 2
+        delay="" cfg=""
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --delay-s) delay="$2"; shift 2 ;;
+                --config) cfg="$2"; shift 2 ;;
+                *) exit 64 ;;
+            esac
+        done
+        [[ -n "${cfg}" && ( "${action}" == on || "${action}" == off ) ]] || exit 64
+        [[ "${action}" == off && ! -e "${cfg}" ]] && exit 0
+        tmp="${cfg}.fake"
+        if [[ -e "${cfg}" ]]; then sed '/^# BEGIN fake$/,/^# END fake$/d' "${cfg}" > "${tmp}"; else : > "${tmp}"; fi
+        if [[ "${action}" == on ]]; then
+            printf '# BEGIN fake\n[presence]\nabsence_lock = "on"\n' >> "${tmp}"
+            [[ -n "${delay}" ]] && printf 'absence_lock_delay_s = %s\n' "${delay}" >> "${tmp}"
+            printf '# END fake\n' >> "${tmp}"
+        fi
+        if [[ -e "${cfg}" ]] && cmp -s "${tmp}" "${cfg}"; then rm -f "${tmp}"; else chmod 0644 "${tmp}"; mv -f "${tmp}" "${cfg}"; fi
+        echo "absence lock: ${action}" ;;
     camera) echo "selected: /dev/video0 (stub)"; exit "${STUB_CAMERA_RC:-0}" ;;
     *) exit 0 ;;
 esac
+"#;
+
+/// The installed daemon: `--check-config` exits `STUB_CHECK_CONFIG_RC` (GitHub #811).
+const FAKE_SOOS_DAEMON: &str = r#"
+[[ "${1:-}" == --check-config ]] && exit "${STUB_CHECK_CONFIG_RC:-0}"
+exit 0
 "#;
 
 /// Like the real CLI, enrollment fails with "Camera is busy" while the daemon runs.
@@ -705,6 +735,7 @@ impl Harness {
             &format!("{shebang}{baked}{STUB_GETENT}"),
         );
         write_exec(&fakes.join("soos-admin"), &stub(FAKE_SOOS_ADMIN));
+        write_exec(&fakes.join("soos-daemon"), &stub(FAKE_SOOS_DAEMON));
         write_exec(&fakes.join("soos-enroll"), &stub(FAKE_SOOS_ENROLL));
         write_exec(&fakes.join("cargo"), &stub(STUB_CARGO));
 
@@ -5108,4 +5139,282 @@ fn test_spa12_backup_flag_before_write_and_enrollment_exit_wins() {
         "{body}"
     );
     assert!(body.contains("finish_with_state \"${rc}\""), "{body}");
+}
+
+// =============================================================================
+// GitHub #811: the presence absence lock in setup (ADR 2026-12-12 "Presence Absence Lock
+// (Maximum Security Mode)", amendment of 2026-12-18; matrix ABL12)
+// =============================================================================
+
+/// Points the copied setup.sh at the fake root's `daemon.toml` as the file soos-daemon reads,
+/// as `test_pfp3_read_path_presence_flag_is_reported_done` does for the presence flag.
+fn read_daemon_toml_in_fake_root(h: &Harness) -> PathBuf {
+    let toml = h.root.join("etc/soos/daemon.toml");
+    let path = h.repo.join(SETUP);
+    let original = "readonly DAEMON_READ_CONFIG=\"/etc/soos/daemon.toml\"";
+    let script = fs::read_to_string(&path).unwrap();
+    assert!(script.contains(original), "read path line present");
+    fs::write(
+        &path,
+        script.replace(
+            original,
+            &format!("readonly DAEMON_READ_CONFIG=\"{}\"", toml.display()),
+        ),
+    )
+    .unwrap();
+    toml
+}
+
+/// Leftover backup copies of `daemon.toml` in the fake `/etc/soos`.
+fn daemon_toml_backups(h: &Harness) -> Vec<String> {
+    fs::read_dir(h.root.join("etc/soos"))
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(".daemon.toml"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// ABL12: `--absence-lock on|off` and `--absence-lock-delay` write the mode through
+/// `soos-admin absence-lock` (never by setup itself), check the file with
+/// `soos-daemon --check-config`, restart the daemon, and are idempotent; without the option
+/// nothing is read or changed; the costs and the per-account opt-in are printed.
+#[test]
+fn test_abl12_setup_applies_the_absence_lock_through_soos_admin() {
+    let h = Harness::new("absence_on");
+    let toml = read_daemon_toml_in_fake_root(&h);
+
+    let plain = h.run(&["--yes"]);
+    assert_eq!(code(&plain), 0, "{}", text(&plain));
+    assert!(!has_line(&h.log_lines(), &["absence-lock"]));
+    assert!(!text(&plain).contains("absence lock"), "{}", text(&plain));
+    assert!(!toml.exists());
+
+    let out = h.run(&["--yes", "--absence-lock", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    let lines = h.log_lines();
+    let write = find_line(
+        &lines,
+        &[
+            "uid=0 soos-admin absence-lock on --config",
+            &toml.display().to_string(),
+        ],
+    );
+    let check = find_line(&lines, &["uid=0 soos-daemon --check-config --config"]);
+    let restart = find_line(&lines, &["uid=0 systemctl restart soos-daemon"]);
+    assert!(write < check && check < restart, "{lines:?}");
+    assert!(
+        !has_line(&lines, &["absence-lock on --delay-s"]),
+        "{lines:?}"
+    );
+    let written = fs::read_to_string(&toml).unwrap();
+    assert!(written.contains("absence_lock = \"on\""), "{written}");
+    assert!(t.contains("[PLAN] absence lock: will run"), "{t}");
+    assert!(t.contains("[DONE] absence lock: on"), "{t}");
+    for needle in [
+        "soos-enroll presence on --username alice",
+        "LED",
+        "poor light",
+    ] {
+        assert!(t.contains(needle), "{needle}: {t}");
+    }
+    assert!(
+        daemon_toml_backups(&h).is_empty(),
+        "{:?}",
+        daemon_toml_backups(&h)
+    );
+
+    let again = h.run(&["--yes", "--absence-lock", "on"]);
+    let t = text(&again);
+    assert_eq!(code(&again), 0, "{t}");
+    assert!(t.contains("[DONE] absence lock: already done (on)"), "{t}");
+    let lines = h.log_lines();
+    assert!(!has_line(&lines, &["--check-config"]), "{lines:?}");
+    assert!(
+        !has_line(&lines, &["systemctl restart soos-daemon"]),
+        "{lines:?}"
+    );
+    assert_eq!(fs::read_to_string(&toml).unwrap(), written);
+
+    let delay = h.run(&[
+        "--yes",
+        "--absence-lock",
+        "on",
+        "--absence-lock-delay",
+        "30",
+    ]);
+    assert_eq!(code(&delay), 0, "{}", text(&delay));
+    assert!(has_line(
+        &h.log_lines(),
+        &["uid=0 soos-admin absence-lock on --delay-s 30 --config"]
+    ));
+    assert!(fs::read_to_string(&toml)
+        .unwrap()
+        .contains("absence_lock_delay_s = 30"));
+
+    let off = h.run(&["--yes", "--absence-lock", "off"]);
+    let t = text(&off);
+    assert_eq!(code(&off), 0, "{t}");
+    assert!(t.contains("[DONE] absence lock: off"), "{t}");
+    assert!(!fs::read_to_string(&toml).unwrap().contains("absence_lock"));
+    assert!(has_line(
+        &h.log_lines(),
+        &["uid=0 systemctl restart soos-daemon"]
+    ));
+    assert!(daemon_toml_backups(&h).is_empty());
+}
+
+/// ABL12: a refusal of `soos-admin`, or of `soos-daemon --check-config`, restores the file byte
+/// for byte (or removes the file the step created), rolls the run back and leaves no backup.
+#[test]
+fn test_abl12_setup_failures_restore_daemon_toml() {
+    let mut h = Harness::new("absence_fail");
+    let toml = read_daemon_toml_in_fake_root(&h);
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    fs::create_dir_all(toml.parent().unwrap()).unwrap();
+    let mine = "# administrator file\n[pipeline]\ncamera_device = \"/dev/video2\"\n";
+    fs::write(&toml, mine).unwrap();
+
+    h.set_env("STUB_CHECK_CONFIG_RC", "1");
+    let out = h.run(&["--yes", "--absence-lock", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(t.contains("[FAIL] absence lock"), "{t}");
+    assert_eq!(fs::read_to_string(&toml).unwrap(), mine);
+    assert!(
+        daemon_toml_backups(&h).is_empty(),
+        "{:?}",
+        daemon_toml_backups(&h)
+    );
+
+    fs::remove_file(&toml).unwrap();
+    let out = h.run(&["--yes", "--absence-lock", "on"]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(
+        !toml.exists(),
+        "the file this step created is removed again"
+    );
+    assert!(daemon_toml_backups(&h).is_empty());
+
+    h.set_env("STUB_CHECK_CONFIG_RC", "0");
+    h.set_env("STUB_ABSENCE_RC", "1");
+    fs::write(&toml, mine).unwrap();
+    let out = h.run(&["--yes", "--only-phase", "presence", "--absence-lock", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(t.contains("[FAIL] absence lock"), "{t}");
+    assert_eq!(fs::read_to_string(&toml).unwrap(), mine);
+    assert!(daemon_toml_backups(&h).is_empty());
+}
+
+/// ABL12: `--only-phase presence` runs the absence lock step after the presence step; the
+/// options are refused elsewhere and with bad values; a non-`/etc` `--sysconfdir` or a
+/// symbolic link is reported "not applied" with the exact command, and nothing is written.
+#[test]
+fn test_abl12_options_only_phase_and_not_applied() {
+    let h = Harness::new("absence_opts");
+    let before = h.snapshot();
+    for args in [
+        vec!["--absence-lock", "maybe"],
+        vec!["--absence-lock"],
+        vec!["--absence-lock-delay", "30"],
+        vec!["--absence-lock", "off", "--absence-lock-delay", "30"],
+        vec!["--absence-lock", "on", "--absence-lock-delay", "1234"],
+        vec!["--absence-lock", "on", "--absence-lock-delay", "x"],
+        vec!["--absence-lock", "on", "--absence-lock-delay", "-5"],
+        vec!["--only-phase", "access", "--absence-lock", "on"],
+        vec!["--only-phase", "lock-widget", "--absence-lock", "off"],
+    ] {
+        let mut full = args.clone();
+        full.push("--yes");
+        let out = h.run(&full);
+        assert_eq!(code(&out), 2, "{args:?} must exit 2: {}", text(&out));
+        assert!(h.log_lines().iter().all(|l| is_read_only_call(l)));
+    }
+    assert_eq!(before, h.snapshot(), "refused options write nothing");
+
+    // The fake root is not /etc: not applied, the exact command printed, nothing written.
+    let out = h.run(&[
+        "--yes",
+        "--absence-lock",
+        "on",
+        "--absence-lock-delay",
+        "15",
+    ]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[SKIP] absence lock: not applied")
+            && t.contains("sudo soos-admin absence-lock on --delay-s 15"),
+        "{t}"
+    );
+    assert!(!has_line(&h.log_lines(), &["soos-admin absence-lock"]));
+    assert!(!h.root.join("etc/soos/daemon.toml").exists());
+
+    let h = Harness::new("absence_only");
+    let toml = read_daemon_toml_in_fake_root(&h);
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    let out = h.run(&[
+        "--yes",
+        "--only-phase",
+        "presence",
+        "--presence",
+        "on",
+        "--absence-lock",
+        "on",
+    ]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    let lines = h.log_lines();
+    // The presence phase alone, plus the daemon restart the new mode needs.
+    assert_no_forbidden_calls(&lines);
+    for absent in [
+        "cargo",
+        "install.sh",
+        "soos-enroll",
+        "add-user",
+        "gnome-extensions",
+    ] {
+        assert!(!has_line(&lines, &[absent]), "{absent}: {lines:?}");
+    }
+    assert_eq!(
+        lines.iter().filter(|l| l.contains("uid=1000 sudo")).count(),
+        1,
+        "one escalation: {lines:?}"
+    );
+    assert!(has_line(
+        &lines,
+        &[
+            "uid=1000 sudo",
+            "--only-phase presence",
+            "--absence-lock on"
+        ]
+    ));
+    assert!(has_line(&lines, &["uid=0 systemctl restart soos-daemon"]));
+    assert!(
+        t.find("] presence: ").unwrap() < t.find("] absence lock: ").unwrap(),
+        "{t}"
+    );
+    assert!(fs::read_to_string(&toml)
+        .unwrap()
+        .contains("absence_lock = \"on\""));
+
+    // A symbolic link is never followed.
+    let target = h.dir.join("elsewhere.toml");
+    fs::write(&target, "").unwrap();
+    fs::remove_file(&toml).unwrap();
+    std::os::unix::fs::symlink(&target, &toml).unwrap();
+    let out = h.run(&["--yes", "--only-phase", "presence", "--absence-lock", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[SKIP] absence lock: ") && t.contains("symbolic link"),
+        "{t}"
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "");
 }
