@@ -543,8 +543,9 @@ rows:
   stopped?)`, `unknown (no access)` or `unknown (invalid status)`.
 
 With both settings off and no status file, no key row is shown. The daemon writes the status file
-`0640` with the root group, so a GUI user who is not root sees `unknown (no access)` while the
-lock on removal is on (`sudo soos-admin status` shows the state). The module (`hwkey_status`)
+`root:soos 0640` (the group of `/run/soos`), so the socket group reads it; a user outside that
+group cannot open `/run/soos` and sees `unknown (no access)` while the lock on removal is on. The
+module (`hwkey_status`)
 depends on neither `soos-hwkey` nor `soos-admin-cli`: it maps the four mode names and the one-line
 record to display enums and validates nothing (soos-daemon refuses a bad setting at start). It
 rereads `daemon.toml` (the GUI's shared bounded reader) and the status file (at most 64 bytes,

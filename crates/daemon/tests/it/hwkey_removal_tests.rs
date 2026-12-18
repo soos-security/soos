@@ -247,3 +247,35 @@ async fn test_hwk26_stop_is_checked_between_probes_of_one_step() {
     assert_eq!(stopped_early.load(Ordering::SeqCst), 1);
     assert!(probes.load(Ordering::SeqCst) < 50);
 }
+
+/// HWK37 (GitHub #817 last code piece): the status file takes the group of the runtime directory
+/// (`root:soos` in production, like `/run/soos`), so the socket group (`soos-gui`) reads it; the
+/// mode stays `0640`. Mirrors PXY43: the directory moves to a supplementary group of the test
+/// user when it has one, so the file must be re-grouped rather than inherit the creator's group.
+#[test]
+fn test_hwk37_status_file_takes_the_runtime_directory_group() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let temp = tempfile::tempdir().unwrap();
+    let egid = nix::unistd::getegid();
+    if let Some(other) = nix::unistd::getgroups()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|g| *g != egid)
+    {
+        nix::unistd::chown(temp.path(), None, Some(other)).unwrap();
+    }
+    let dir_gid = std::fs::metadata(temp.path()).unwrap().gid();
+    soos_daemon::hwkey::write_status(temp.path(), RemovalStatus::Present).unwrap();
+    let meta = std::fs::symlink_metadata(temp.path().join(HWKEY_STATUS_FILE)).unwrap();
+    assert_eq!(
+        meta.gid(),
+        dir_gid,
+        "the status file has the directory's group"
+    );
+    assert_eq!(meta.permissions().mode() & 0o7777, 0o640);
+    assert_eq!(meta.uid(), nix::unistd::geteuid().as_raw());
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join(HWKEY_STATUS_FILE)).unwrap(),
+        "lock_on_removal=present\n"
+    );
+}

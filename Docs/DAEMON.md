@@ -1198,7 +1198,8 @@ newly plugged FIDO key once with a silent CTAP2 assertion (bounded by 1.5 s), an
 the armed device's presence as `present`, `absent` or `unknown`. A confirmed removal sends one lock
 request to an async task that calls the shared `SessionLocker` (bounded by 3 s); `unknown` never
 locks. State changes are logged once with enums only, and the view is written to
-`<socket.socket_dir>/hwkey-status` (`0640`). Off by default: without `[hwkey]` no thread starts and
+`<socket.socket_dir>/hwkey-status` (`0640`, the group of the runtime directory: `root:soos`, so the
+socket group reads it). Off by default: without `[hwkey]` no thread starts and
 every path is unchanged. See `Docs/HWKEY_ADAPTER_CRATE.md` and ADR 2026-12-12 "Physical Security Key
 Transport and Enrolment".
 

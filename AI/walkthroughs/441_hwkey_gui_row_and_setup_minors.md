@@ -4,7 +4,7 @@
 - **Issue**: GitHub #817 (last code piece) — **Branch**: `feat/hwkey-gui-row`
 - **ADR**: 2026-12-18 "Physical Security Key Sandbox Drop-ins and Review Follow-ups", amendment
   of the last code piece
-- **Matrix criteria**: HWG1–HWG4, HWU7–HWU10, ABL14 (HWK17 and HWP8 stay pending: owner hardware
+- **Matrix criteria**: HWG1–HWG4, HWU7–HWU10, ABL14, HWK37 (HWK17 and HWP8 stay pending: owner hardware
   check)
 
 ## 1. Context
@@ -37,6 +37,10 @@ suggestion for the wizard. The absence lock step of PR #859 had the same failed-
 - **Notes**: `key_unlock_notes` warns, for every mode but `fallback`, that until a key is enrolled
   the face alone no longer unlocks, presence unlock included, and that the password keeps
   working.
+- **Status file group**: `soos_daemon::hwkey::write_status` gives `hwkey-status` the group of
+  the runtime directory before the rename, exactly as the proximity status file does
+  (`root:soos 0640` in production; a failed re-grouping keeps the creator's group). Without it the
+  file kept the root group and the GUI read `unknown (no access)`.
 - **Wizard**: `check_consistency` refuses `key_plain_stick = true` unless `key_unlock` is
   `key_and_face` (`KEY_UNLOCK_WITH_FACE`); `soos-admin key-unlock` stays the authority.
 
@@ -51,10 +55,8 @@ suggestion for the wizard. The absence lock step of PR #859 had the same failed-
   The fake `soos-admin key-unlock` now checks `STUB_KEY_UNLOCK_RC` after parsing its arguments
   (same outcome for every call setup makes). No assertion was migrated.
 - `crates/setup-tui/tests/it/key_unlock_tests.rs`: HWU10.
+- `crates/daemon/tests/it/hwkey_removal_tests.rs`: HWK37 (mirrors PXY43).
 
 ## 4. Remaining
 
-- The daemon writes `hwkey-status` with the root group (`0640`), so a GUI user who is not root
-  reads `unknown (no access)` while the lock on removal is on; giving it the socket group as the
-  proximity status file does is a daemon follow-up.
 - The owner hardware check (HWK17, HWP8).
