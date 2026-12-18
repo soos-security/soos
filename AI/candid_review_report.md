@@ -3,7 +3,7 @@
 - **Date**: 2026-12-18
 - **Target Branch**: `feat/setup-absence-lock`
 - **Base (merge-base)**: `383e66e5`
-- **Reviewed-Diff-Fingerprint**: `11a58a5c4e8b1f92c356aaaa77f0e028ddc16e84cc40d64f1123c7f6cc23a3d0`
+- **Reviewed-Diff-Fingerprint**: `2dd17cb0117249cdcac9fcccce9c9a5ac91a41884e63ee0e686057274a58b81a`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/436_setup_absence_lock.md`, `Docs/DAEMON.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/SETUP_TUI_CRATE.md`, `crates/admin-cli/src/absence_lock_config.rs`, `crates/admin-cli/src/args.rs`, `crates/admin-cli/src/config_write.rs`, `crates/admin-cli/src/error.rs`, `crates/admin-cli/src/ir_emitter.rs`, `crates/admin-cli/src/lib.rs`, `crates/admin-cli/src/main.rs`, `crates/admin-cli/src/presence_mode.rs`, `crates/admin-cli/tests/it/absence_lock_config_tests.rs`, `crates/admin-cli/tests/it/main.rs`, `crates/setup-tui/src/answers.rs`, `crates/setup-tui/src/command.rs`, `crates/setup-tui/src/decisions.rs`, `crates/setup-tui/src/progress.rs`, `crates/setup-tui/src/wizard.rs`, `crates/setup-tui/tests/it/absence_lock_tests.rs`, `crates/setup-tui/tests/it/decisions_tests.rs`, `crates/setup-tui/tests/it/main.rs`, `crates/setup-tui/tests/it/wizard_tests.rs`, `scripts/setup.sh`, `tests/invariants/src/absence_lock_contract.rs`, `tests/invariants/src/daemon_check_config_contract.rs`, `tests/invariants/src/setup_contract.rs`
 
 ## 1. Executive Summary
@@ -129,29 +129,46 @@ Code, comments, docs, walkthrough 436 and the ADR amendment are in English. PASS
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `crates/admin-cli/src/main.rs:722` — `run_absence_lock` was inserted between the doc
-  comment of `run_feature_switch` and its function: `run_absence_lock` now carries the stale line
-  "`soos-admin face|presence enable|disable` (GitHub #758) ..." and `run_feature_switch` (line 749)
-  lost its doc comment. Move line 722 back above `run_feature_switch`.
-- **[MINOR]** `scripts/setup.sh:4059` — `absence_lock_restore` restores with `cat backup >
-  "${DAEMON_TOML}"`: truncate-then-write (an interruption mid-restore leaves a partial file) and it
-  follows a symbolic link placed at the path after the step started. `/etc/soos` is root-owned so
-  this is not exploitable by another user; an atomic restore (copy the backup to a sibling with
-  the original mode, then `mv -f`) would match the writer's guarantees.
-- **[MINOR]** `scripts/setup.sh:4112` — `JOURNAL+=(absence_lock_written)` is appended only after
-  soos-admin returned and the `cmp` ran. A signal in that window leaves the edited (valid,
-  soos-admin-checked, user-requested) file in place without restore, and the EXIT trap deletes the
-  backup. Same pattern as `phase_preview`; arming the journal entry before calling soos-admin
-  (restore is idempotent) would close it.
-- **[MINOR]** `crates/admin-cli/src/absence_lock_config.rs:175` — `on` then `off` on a file without
-  a final newline is not byte-identical (the added `\n` stays). Documented and tested, and setup's
-  own failure path restores from the backup, but the module doc and ADR say `off` gives "the
-  earlier bytes"; state the exception or drop the added newline on `off`.
-- **[SUGGESTION]** `tests/invariants/src/setup_contract.rs:5273` — add a case where `systemctl
-  restart` / readiness fails after a passing check, asserting the byte-exact restore and that no
-  backup remains.
-- **[SUGGESTION]** `crates/admin-cli/src/ir_emitter.rs:547` — the re-wrapped doc line "loads it;
-  the new text" breaks the paragraph flow; reflow.
+### Re-review of the fix commit `b2735695` (delta `967e1391..b2735695`)
+
+The first review (fingerprint `11a58a5c…`, report commit `967e1391`) raised four MINOR findings and
+two suggestions. The fix commit was reviewed with the same procedure; this report is now bound to
+the full branch diff including it.
+
+- **[RESOLVED, was MINOR]** `crates/admin-cli/src/main.rs` — the `face|presence enable|disable`
+  doc line is back above `run_feature_switch`; `run_absence_lock` has only its own doc.
+- **[RESOLVED, was MINOR]** `scripts/setup.sh` `absence_lock_restore` — the restore now copies the
+  backup with `cp -p` to a fresh `mktemp` sibling in `<sysconfdir>/soos` and renames it over
+  `daemon.toml` (`mv -f` replaces a link, never follows it); the `cmp` short-cut is skipped when
+  the path is a link; the temp file is removed when the copy or rename fails. The backup is now a
+  `cp -p` copy (the original's mode and owner, at most 0644 as the file itself, in the root-owned
+  directory), so no confidentiality is lost; it is still removed by the EXIT trap. `cp` is added
+  to `REQUIRED_TOOLS`. Tried: link planted at the path → replaced, not followed; partial restore
+  on interruption → the target is either the old or the restored inode. PASS.
+- **[RESOLVED, was MINOR]** `scripts/setup.sh` journal window — `absence_lock_written` is appended
+  before soos-admin runs and removed on refusal and on the unchanged path, so a signal at any
+  point after the backup restores the file (a no-op while unchanged). Tried: signal before the
+  backup is complete → no journal entry, file untouched, backup removed by the EXIT trap; signal
+  during soos-admin with a file the step would create (`ABSENCE_LOCK_EXISTED=false`) → `rm -f`
+  of a file that did not exist before the step. PASS. The `unset 'JOURNAL[${#JOURNAL[@]}-1]'`
+  calls remove the entry just appended (nothing is appended in between). PASS.
+- **[RESOLVED, was MINOR]** `crates/admin-cli/src/absence_lock_config.rs` — the module doc (and the
+  ADR amendment / walkthrough) now state the final-newline exception of `off`.
+- **[RESOLVED, was SUGGESTION]** `tests/invariants/src/setup_contract.rs` — `test_abl12_setup_failures_restore_daemon_toml`
+  gains a readiness-failure case (check passes, daemon not ready) asserting exit 1, the
+  `did not become ready` line, the byte-exact restore and no leftover backup. Purely additive.
+- **[MINOR, new]** `scripts/setup.sh` `phase_absence_lock` failure branches — the return status of
+  `absence_lock_restore` is ignored, so if the restore itself fails (for example `mktemp` or `mv`
+  failing on a full disk) the `[FAIL]` lines still say "nothing changed" / "restored". The run
+  still fails and rolls back, so this is a reporting inaccuracy only; consider naming the backup
+  path in that case.
+- **[SUGGESTION, open]** `crates/admin-cli/src/ir_emitter.rs:547` — the re-wrapped doc paragraph
+  ("loads it; the new text") still reads awkwardly; reflow.
+
+Evidence for the delta (build lock, shared target): `soos-admin-cli --test it absence` 7/7;
+`soos-invariants --lib` filters `setup_` 232, `absence_lock` 7, `daemon_check_config` 5,
+`onboarding_packaging` 10, all green; `cargo fmt --all -- --check` clean. No assertion was removed
+or changed by the delta.
 
 ## 5. Final Verdict
 
