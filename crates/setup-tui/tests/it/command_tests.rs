@@ -4,6 +4,7 @@ use soos_setup_tui::answers::parse_answers;
 use soos_setup_tui::command::{
     setup_args, valid_rp_id, valid_tailscale_login, valid_user_name, SetupOutcome,
 };
+use soos_setup_tui::progress::{failure_step, RunReport};
 use soos_setup_tui::WizardError;
 
 fn args(text: &str) -> Vec<String> {
@@ -189,6 +190,22 @@ fn test_stx_exit_8_maps_to_funnel_unverified() {
     assert_ne!(text, SetupOutcome::Unknown.summary());
 }
 
+/// STW7b (GitHub #707 follow-up of #854): exit code 6 (installed, the PAM activation failed
+/// and the PAM stack was restored) has its own outcome and summary instead of `Unknown`.
+#[test]
+fn test_stw7b_exit_6_maps_to_pam_rolled_back() {
+    let outcome = SetupOutcome::from_exit(Some(6));
+    assert_eq!(outcome, SetupOutcome::PamRolledBack);
+    assert!(outcome.retry_makes_sense());
+    let text = outcome.summary();
+    assert!(
+        text.is_ascii() && text.ends_with('.') && text.contains("PAM") && text.contains("restored"),
+        "{text}"
+    );
+    assert_ne!(text, SetupOutcome::Unknown.summary());
+    assert_eq!(failure_step(outcome, &RunReport::new()), None);
+}
+
 /// STW7: every documented setup.sh exit code has a fixed English summary.
 #[test]
 fn test_stw7_exit_codes_map_to_fixed_summaries() {
@@ -206,7 +223,7 @@ fn test_stw7_exit_codes_map_to_fixed_summaries() {
         (Some(131), SetupOutcome::Interrupted, true),
         (Some(143), SetupOutcome::Interrupted, true),
         (None, SetupOutcome::Interrupted, true),
-        (Some(6), SetupOutcome::Unknown, false),
+        (Some(6), SetupOutcome::PamRolledBack, true),
         (Some(-1), SetupOutcome::Unknown, false),
     ];
     let mut summaries = std::collections::BTreeSet::new();
@@ -217,5 +234,5 @@ fn test_stw7_exit_codes_map_to_fixed_summaries() {
         assert!(text.is_ascii() && text.ends_with('.') && !text.is_empty());
         summaries.insert(text);
     }
-    assert_eq!(summaries.len(), 10, "one distinct summary per outcome");
+    assert_eq!(summaries.len(), 11, "one distinct summary per outcome");
 }

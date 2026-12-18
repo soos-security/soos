@@ -235,6 +235,7 @@ pub fn failure_step(outcome: SetupOutcome, report: &RunReport) -> Option<Step> {
         SetupOutcome::SystemPhaseRefused => Some(Step::System),
         SetupOutcome::DaemonNotReady => report.first_failed().or(Some(Step::DaemonCheck)),
         SetupOutcome::Failed
+        | SetupOutcome::PamRolledBack
         | SetupOutcome::UsageError
         | SetupOutcome::Interrupted
         | SetupOutcome::Unknown => report.first_failed(),

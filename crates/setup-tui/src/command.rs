@@ -276,6 +276,9 @@ pub enum SetupOutcome {
     SystemPhaseRefused,
     /// 5: installed, companion setup failed and rolled back.
     CompanionFailed,
+    /// 6: installed, but the PAM activation failed and the PAM stack was restored (ADR
+    /// 2026-12-18 "Setup Activates the Distribution PAM Profile by Default").
+    PamRolledBack,
     /// 40: build failed, nothing installed.
     BuildFailed,
     /// 70: installed, daemon not ready.
@@ -299,6 +302,7 @@ impl SetupOutcome {
             Some(3) => SetupOutcome::EnrollmentFailed,
             Some(4) => SetupOutcome::SystemPhaseRefused,
             Some(5) => SetupOutcome::CompanionFailed,
+            Some(6) => SetupOutcome::PamRolledBack,
             Some(8) => SetupOutcome::FunnelUnverified,
             Some(40) => SetupOutcome::BuildFailed,
             Some(70) => SetupOutcome::DaemonNotReady,
@@ -314,6 +318,7 @@ impl SetupOutcome {
             SetupOutcome::Failed
                 | SetupOutcome::EnrollmentFailed
                 | SetupOutcome::CompanionFailed
+                | SetupOutcome::PamRolledBack
                 | SetupOutcome::BuildFailed
                 | SetupOutcome::DaemonNotReady
                 | SetupOutcome::FunnelUnverified
@@ -337,6 +342,9 @@ impl SetupOutcome {
             }
             SetupOutcome::CompanionFailed => {
                 "soos is installed, but the phone companion setup failed and was rolled back."
+            }
+            SetupOutcome::PamRolledBack => {
+                "soos is installed, but the PAM activation failed and the PAM stack was restored; password login is unchanged."
             }
             SetupOutcome::BuildFailed => "The build failed; nothing was installed.",
             SetupOutcome::DaemonNotReady => "soos is installed, but the daemon is not ready yet.",
