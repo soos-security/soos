@@ -1,92 +1,152 @@
 # Candid Review Report
 
-- **Date**: 2026-12-17
-- **Target Branch**: `chore/remote-next-extraction`
-- **Base (merge-base)**: `3c317dd0`
-- **Reviewed-Diff-Fingerprint**: `74e1969e9ff8f3b170096579e7c5bb81fd2515207917ba90a52db5d26f46e336`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_extract_companion_credentials.md`, `AI/architect_spec_split_remote_daemon.md`, `AI/walkthroughs/430_extract_companion_credentials.md`, `Cargo.lock`, `Cargo.toml`, `Docs/COMPANION_CREDENTIALS_CRATE.md`, `Docs/README.md`, `Docs/REMOTE_COMPANION.md`, `crates/companion-credentials/Cargo.toml`, `crates/companion-credentials/src/{lib,credentials,enroll,passkey_watch,websession}.rs`, `crates/remote/Cargo.toml`, `crates/remote/src/lib.rs`, `crates/remote/src/{credentials,enroll,passkey_watch,websession}.rs` (deleted), `tests/invariants/src/{crate_split_contract,lib,remote_battery_contract,remote_companion_contract,remote_direct_biometric_contract,remote_passkey_contract}.rs`
+- **Date**: 2026-12-18
+- **Target Branch**: `feat/setup-pam-activation`
+- **Base (merge-base)**: `54c66dc8`
+- **Reviewed-Diff-Fingerprint**: `b11c46a1034f4c0e1cc4dd14c6bd5ff3ec0b9e8191d94d71f0173973ef1bc92b`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/walkthroughs/431_setup_pam_activation.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`,
+  `Docs/PACKAGING_AND_PROVISIONING.md`, `README.md`, `scripts/pam_activate.sh` (new),
+  `scripts/setup.sh`, `tests/invariants/src/setup_contract.rs`
 
 ## 1. Executive Summary
 
-GitHub #671 extraction of `soos-companion-credentials` from `soos-remote`. Verified with
-`git diff -M origin/main...HEAD`: the four modules are renames at 98-99 % similarity, and the
-only hunks in each are the `use` blocks (`crate::auth::RandomSource` / `RandomError` and
-`crate::webauthn::b64url_*` replaced by the identical `soos_web_crypto` items that
-`crates/remote/src/auth.rs:42` and `crates/remote/src/lib.rs` already re-exported, so trait and
-type identity is unchanged). The 16 constants removed from `crates/remote/src/lib.rs` reappear
-in `crates/companion-credentials/src/lib.rs` with identical values, types and doc lines, and the
-two compile-time asserts (`WEB_SESSION_EVICT_IDLE_MS < WEB_SESSION_IDLE_MS`,
-`MAX_PASSKEYS * 67 + 64 <= MAX_PASSKEY_BASELINE_BYTES`) moved with them. The former paths are
-re-exported (`pub use soos_companion_credentials::{credentials, enroll, passkey_watch,
-websession}` and the constant list). `p256`/`sha2` left `crates/remote/Cargo.toml`; no remaining
-`p256::`/`sha2::` use in `crates/remote` (tests included). The moved modules had no inline test
-modules; their tests in `crates/remote/tests` reach them through the re-exports. The pattern
-matches the push-core extraction (d6e197e2). No behaviour change found. `crates/remote/src` is
-now 19,028 lines, below the 20,000 threshold, as AGENTS.md states.
+This is the second review of the default PAM activation (GitHub #707). The first review asked
+for changes, with one MAJOR finding on the Debian rollback and four MINOR findings. Commit
+`a6106b89` addresses all of them:
+
+- **Debian.** The rollback now runs `pam-auth-update --package --remove` before the byte
+  restore. It removes only `soos` when the notification profile was already on, and it deletes
+  any `common-*` file the tool created. A failed removal is reported as INCOMPLETE (exit 4).
+- **Debian, customised stack.** When `pam-auth-update` leaves a customised stack unchanged, the
+  helper removes the selection the tool recorded and reports a skip.
+- **Fedora.** The rollback restores `authselect.previous` from the private copy, or removes it
+  when this step created it.
+- **Arch.** The backup flag is now set before the write, and only a backup that holds the
+  private copy, or a prefix of it, is removed.
+- **Exit codes.** A failed enrollment keeps exit 3 over exit 6.
+
+The Arch, Fedora and setup behaviour accepted in the first review is unchanged. No CRITICAL or
+MAJOR finding remains.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- Removed check lines: only the two `const _: () = assert!(..)` in `crates/remote/src/lib.rs`
-  (moved verbatim to the new lib.rs) and comment/doc text. No `#[test]` removed.
-- No new `#[ignore]`, `should_panic`, tolerance or `#[cfg(any())]`.
-- `remote_passkey_contract.rs` RMC-S13: the `p256`/`sha2` workspace-dependency assertion moved
-  from `crates/remote/Cargo.toml` to `crates/companion-credentials/Cargo.toml` (same property on
-  the crate that now uses them; forbidden-crate scans still cover every listed manifest; SPL22
-  adds that `crates/remote` must not regain them). Same-property migration.
-- RMC-S17: cookie constants read from the new lib.rs, where they are now defined; the exact same
-  literals are asserted. `passkey_sources()`: paths migrated, still asserts each file exists.
-- `remote_direct_biometric_contract.rs`: `CREDENTIALS` path migrated only.
-- `remote_battery_contract.rs` RBS-S6: the allow-list of remote dependencies swaps `p256`,`sha2`
-  for `soos-companion-credentials` (narrower: two third-party crates out, one in-house crate in).
-- `remote_companion_contract.rs`: family scan dirs extended (wider coverage); the RMC-S4 leaf
-  rule allows the new in-house crate and applies the forbidden list to its manifest (stricter).
-- `crate_split_contract.rs`: new crate added to `EXTRACTED`, `REMOTE_SOOS_DEPS`, the SPL4 plant
-  fixture, the SPL7 constant list and the SPL13 consumer list; new SPL22 test. All additive.
-- `tests/invariants/src/lib.rs`: crate added to `test_business_crates_forbid_unsafe_code`.
+- **SET2, SET3, SET47, SPS4, SPS5, SPS8 and SPS10.** These changes are the same as in the first
+  review and were justified there:
+  - SET2 now skips the word `pam`, which is also the phase name.
+  - SET3 changed only its doc comment, plus three tools added to `SAFE_TOOLS`. Its banned
+    needles are unchanged.
+  - SET47 adds `pam` to the allow-list.
+  - The SPS changes migrate the wording of the not-activated summary and plan lines.
+- **SPA2.** This test was added on this branch. Two of its needles now name the new constant:
+  `/etc` became `${PAM_TOOL_SYSCONFDIR}`. A new needle pins `readonly PAM_TOOL_SYSCONFDIR="/etc"`,
+  so the contract is unchanged.
+- **`ActivateDir` harness.** The harness now rewrites that constant only in its scratch copy of
+  the helper, so the Debian and Fedora paths can run under a temporary directory.
+- **SPA9.** The traceability list gains SPA10 to SPA12.
+- **New tests SPA10, SPA11 and SPA12.** They use stub `pam-auth-update` and `authselect` tools
+  and assert:
+  - the exact tool call log;
+  - the exit codes 0, 1, 3 and 4;
+  - the bytes restored;
+  - that a created file is removed;
+  - that the record file is restored or removed;
+  - the exit-code precedence.
 
-All changes are Planned Contract Migrations (spec rule 6) or additions; no weakening found.
+  Each would fail against the implementation from the first review.
+- No `#[ignore]`, tolerance or escape hatch was added.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-Scenarios: a constant value silently changed during the move (all 16 compared line by line:
-PASS); a `RandomSource` trait split into two distinct traits (both paths resolve to the
-`soos_web_crypto` item: PASS); a moved module keeping a `crate::` reference to a remote-only
-item (grep: none: PASS); a dependency cycle (the new crate depends only on
-`soos-companion-state` and `soos-web-crypto`, never on `soos-remote`: PASS). PASS.
+
+**Debian**
+
+- **Rollback order.** The rollback runs `--remove` first, then the byte restore, then a `cmp`
+  check of every file.
+  - **Scenario:** the post-check fails after a successful `--enable`.
+  - **Result:** both the tool selection and the bytes are back, as SPA10 shows. PASS.
+- **Notification profile already on.** When the probe reported `notify-only`, `DEBIAN_REMOVE`
+  is only `soos`, so the profile that was already enabled is kept. Covered by SPA10. PASS.
+- **Customised stack refused.** `debian_unchanged` runs after `--enable`, then `--remove`, then
+  `debian_unchanged` again, and the result is a skip (exit 3) with no file changed. PASS.
+- **File created by the tool.** A `common-*` file that did not exist before is deleted only if
+  it is a regular file and not a link. PASS.
+
+**Fedora**
+
+- `RECORD_WRITTEN` is set before `atomic_replace`.
+- If the rename did not happen, the restore rewrites the same original bytes, or removes a file
+  that does not exist. Both are harmless.
+- The original record is copied with `cp -p`, so the restore keeps its mode. PASS.
+
+**Arch**
+
+- `BACKUP_CREATED` is set before the write that uses `set -C`.
+- **Scenario:** a foreign backup appears between the check and the write.
+  - `set -C` refuses to overwrite it.
+  - The restore removes a backup only when it is byte-identical to a prefix of the private
+    copy.
+  - A foreign file is therefore kept, and is lost only if it happens to be such a prefix. A
+    zero-byte file counts as one, so a zero-byte foreign backup would be removed, which is
+    harmless.
+- If `stat` fails, `cmp` fails too, and the backup is kept, which fails safe. PASS.
+
+**setup.sh exit codes**
+
+`finish_pam_failed` keeps exit 3 when the enrollment failed. The help text documents this, and
+SPA12 covers it. PASS.
 
 ### PAM Concurrency & Deadlines
-No `crates/pam` change. PASS.
+
+There is no change to `crates/pam`. Every new tool call goes through `bounded`, with a 60 s
+limit plus `--kill-after`. PASS.
 
 ### Panic Safety & Fail-Closed
-Code bodies unchanged; no new `unwrap`/`expect`/indexing introduced. PASS.
+
+- The password rule is still checked before and after the edit.
+- Every failure path either restores and verifies, or exits 4 with exact manual steps. The
+  Debian steps now include `--remove`.
+- No path reports `done` without the post-check. PASS.
 
 ### Test Integrity & Anti-Weakening
-See section 2. Every modified assertion keeps its property; SPL22 adds new checks. PASS.
+
+- The changes are listed and justified in section 2.
+- Test runs:
+
+  | Command | Passed |
+  |---|---|
+  | `cargo test --locked -p soos-invariants --all-features --lib setup` | 202 (includes SPA10 to SPA12) |
+  | `... --lib pam` | 119 |
+
+PASS.
 
 ### Memory, Bounds & Secrets
-Bounds, `Zeroizing`, constant-time comparison and owner-checked file I/O moved unchanged;
-SPL22 forbids `tracing`, spawn, sockets and the wall clock in the new crate. PASS.
+
+There is no new unbounded read. `head -c` in the prefix check is limited to the size of the
+backup. No secret is involved. PASS.
 
 ### Supply Chain & Automation
-No new third-party crate (all workspace-pinned, already in `Cargo.lock`);
-`#![forbid(unsafe_code)]` and `[lints] workspace = true` present; tokio limited to workspace
-features already in use. PASS.
+
+There is no dependency or CI change, and no `eval`. PASS.
 
 ### English-Only Policy
-All added text is English. PASS.
+
+The `candid_review.sh` English audit passes, and a manual scan of the new lines found nothing.
+PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `AI/VERIFICATION_MATRIX.md` (SPL1, SPL2, SPL3, SPL4, SPL7 rows): the edit replaced
-  "and the push extraction" with "the push extraction ... and the owner-credentials extraction"
-  without a separating comma ("walkthrough 380) the push extraction"). Add the comma.
-- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md` SPL7 row: the italic note lists the constants
-  moved by PR 9 and the push extraction but not the 16 moved here (only SPL22 mentions them);
-  add one sentence for consistency.
+- **[MINOR]** `scripts/pam_activate.sh`, Debian skip path: the signal traps are cleared before
+  `debian_remove`.
+  - If a signal arrives during that removal, the files are already unchanged.
+  - The selection `pam-auth-update` recorded may still list soos.
+  - The run stops with an interrupt instead of a skip.
+  - Suggested fix: keep the traps armed until the removal returns.
+- **[SUGGESTION]** On Arch, the restore removes a foreign `.soos-backup` that appeared during
+  the step if it is a byte prefix of the private copy. This needs a race in `/etc/pam.d`, a
+  root-only directory, and it is harmless.
 
 ## 5. Final Verdict
-
-No CRITICAL or MAJOR finding.
 
 **VERDICT: APPROVED**

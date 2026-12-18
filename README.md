@@ -100,13 +100,18 @@ Supported hosts: Debian 12, Ubuntu 24.04, Fedora 40 / RHEL 9 and Arch Linux (x86
 
 ```bash
 ./scripts/setup.sh --dry-run      # detect the host and print the plan; changes nothing
-./scripts/setup.sh                # packages, verified Rust toolchain, build, install, socket access, check, face enrollment
+./scripts/setup.sh                # packages, verified Rust toolchain, build, install, socket access, check, face enrollment, PAM
+./scripts/setup.sh --pam off      # the same, but leaves the PAM stack as it is (step 4 stays yours)
 ```
 
 `scripts/setup.sh` runs the steps below for you and reports each one as done, already done or skipped, so
 running it again is safe. It enrolls your face only from a local seat (from SSH it prints the command to run
 at the PC), stops `soos-daemon` during the enrollment (the daemon owns the camera) and starts it again. Presence
-auto-unlock stays on (`--presence off` turns it off). It does **not** activate PAM (step 4 stays explicit).
+auto-unlock stays on (`--presence off` turns it off). After the enrollment it activates the PAM profile of
+your distribution, without a question (step 4 below, done for you; `--pam off` skips it and is remembered):
+only when the daemon is healthy and your face is enrolled, after a snapshot of the PAM stack, with a check
+afterwards and the stack restored on any failure (exit 6). The password prompt stays, the GDM stack is never
+touched, and an Arch `system-auth` that is not the stock pambase stack is left for you to edit by hand.
 With your Tailscale login and node name (`--tailscale-login you@example.com --rp-id mypc.tail1234.ts.net`, or
 asked interactively) it also sets up the phone companion as you, with every feature on except remote unlock and the
 camera view over Funnel, which it asks about (all but the failed-password
@@ -177,10 +182,11 @@ soos-admin status                                # daemon, socket and unit healt
 soos-admin test-pam                              # a REAL authentication attempt through the daemon (uses the camera, counts against rate limits)
 ```
 
-### 4. Activate PAM (Explicit Step)
+### 4. Activate PAM
 
-PAM is never modified by `install.sh`. Activate the profile for your distribution, keeping a root
-shell open until a password login has been tested:
+PAM is never modified by `install.sh`. `scripts/setup.sh` does this step for you (see above); by hand,
+activate the profile for your distribution, keeping a root shell open until a password login has been
+tested:
 
 ```bash
 sudo pam-auth-update --package --enable soos soos-notify      # Debian / Ubuntu

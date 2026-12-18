@@ -127,7 +127,9 @@ fn test_set_s2_package_lists_come_only_from_check_build_deps() {
     let words: Vec<&str> = code
         .split(|c: char| c.is_whitespace() || "\"'()=;|&".contains(c))
         .collect();
-    for token in &tokens {
+    // `pam` is also the name of the pam phase and its option (GitHub #707), never a package
+    // install: setup installs only the groups above.
+    for token in tokens.iter().filter(|t| t.as_str() != "pam") {
         assert!(
             !words.contains(&token.as_str()),
             "setup.sh names the package '{token}' of check_build_deps.sh"
@@ -144,8 +146,9 @@ fn test_set_s2_package_lists_come_only_from_check_build_deps() {
     }
 }
 
-/// SET3: setup.sh never touches PAM or the network lock, never runs a Tailscale command other
-/// than the read-only `tailscale version` (`serve` / `funnel` steps are only printed, inside a
+/// SET3: setup.sh never names a PAM tool or stack path (its `pam` phase delegates every edit to
+/// `scripts/pam_activate.sh`, GitHub #707, ADR 2026-12-18), never touches the network lock,
+/// never runs a Tailscale command other than the read-only `tailscale version` (`serve` / `funnel` steps are only printed, inside a
 /// quoted message), never downloads anything itself and never loosens a mode.
 ///
 /// Contract migration approved by the owner on 2026-10-15 (GitHub #400, part 2 of #362): the
@@ -280,12 +283,50 @@ fn test_set_s5_docs_adr_matrix_and_walkthrough() {
 // ---------------------------------------------------------------------------
 
 const SAFE_TOOLS: &[&str] = &[
-    "bash", "env", "cat", "cp", "mv", "rm", "mkdir", "chmod", "sed", "grep", "head", "tail", "tr",
-    "cut", "sort", "wc", "stat", "touch", "find", "mktemp", "dirname", "basename", "cmp",
-    "install", "timeout", "ln", "readlink", "uname", "ls", "rmdir", "sleep", "tee", "date",
-    "realpath", "printf", "true", "false", "od",
+    "bash",
+    "env",
+    "cat",
+    "cp",
+    "mv",
+    "rm",
+    "mkdir",
+    "chmod",
+    "sed",
+    "grep",
+    "head",
+    "tail",
+    "tr",
+    "cut",
+    "sort",
+    "wc",
+    "stat",
+    "touch",
+    "find",
+    "mktemp",
+    "dirname",
+    "basename",
+    "cmp",
+    "install",
+    "timeout",
+    "ln",
+    "readlink",
+    "uname",
+    "ls",
+    "rmdir",
+    "sleep",
+    "tee",
+    "date",
+    "realpath",
+    "printf",
+    "true",
+    "false",
+    "od",
     // Harness wiring M3 (spec §12.2): `cksum` joins the base scope of REQUIRED_TOOLS.
     "cksum",
+    // The pam phase (GitHub #707): scripts/pam_snapshot.sh hashes the stack, the helper flushes.
+    "sha256sum",
+    "sync",
+    "chown",
 ];
 
 /// Common prologue of every stub: logs `uid=<0|1000> <name> <args>`. `uid=1000` is a role label
@@ -595,6 +636,8 @@ impl Harness {
             "scripts/setup.sh",
             "scripts/check_build_deps.sh",
             "scripts/pam_stack_probe.sh",
+            "scripts/pam_activate.sh",
+            "scripts/pam_snapshot.sh",
             "scripts/provision_master_key.sh",
             "packaging/soos-daemon.service",
             "packaging/pam/arch/system-auth.snippet",
@@ -1753,8 +1796,10 @@ fn test_set44_only_phase_enrollment_retries_enrollment_alone() {
 }
 
 /// SET47 (GitHub #707.8, spec `AI/architect_spec_setup_phase_model.md`; second PR
-/// `AI/architect_spec_setup_root_phase_retry.md` section 1): the `--only-phase` allow-list is
-/// exactly `enrollment|companion|lockscreen|access|presence|lock-widget`, documented by
+/// `AI/architect_spec_setup_root_phase_retry.md` section 1; `pam` added by GitHub #707, ADR
+/// 2026-12-18 "Setup Activates the Distribution PAM Profile by Default"): the `--only-phase`
+/// allow-list is exactly `enrollment|companion|lockscreen|access|presence|lock-widget|pam`,
+/// documented by
 /// `--help`; packages, toolchain, build, system, verify, state, push sender and camera view stay
 /// refused; the user phases have no root half (`--system-phase --only-phase
 /// companion|lockscreen` exits 2); the full-run escalation is unchanged.
@@ -1775,7 +1820,7 @@ fn test_set47_only_phase_allow_list_is_enumerated() {
     assert_eq!(
         labels,
         [
-            "enrollment|companion|lockscreen|access|presence|lock-widget",
+            "enrollment|companion|lockscreen|access|presence|lock-widget|pam",
             "*"
         ],
         "the allow-list is one enumerated case label: {block}"
@@ -1801,6 +1846,7 @@ fn test_set47_only_phase_allow_list_is_enumerated() {
         "access",
         "presence",
         "lock-widget",
+        "pam",
     ] {
         assert!(option.contains(phase), "--help documents {phase}: {option}");
     }
@@ -1821,7 +1867,7 @@ fn test_set47_only_phase_allow_list_is_enumerated() {
         assert_eq!(code(&out), 2, "{phase} must stay refused: {}", text(&out));
         assert!(
             text(&out).contains(
-                "--only-phase takes enrollment, companion, lockscreen, access, presence or lock-widget"
+                "--only-phase takes enrollment, companion, lockscreen, access, presence, lock-widget or pam"
             ),
             "{}",
             text(&out)
@@ -3957,12 +4003,16 @@ fn test_sps4_active_stack_is_reported_and_never_called_not_activated() {
     assert_eq!(code(&out), 0, "{t}");
     assert!(t.contains("[DONE] state: already up to date"), "{t}");
 
-    // Once the owner removes the rule, the key goes away and the old wording is back.
+    // Once the owner removes the rule, the key goes away and the not-activated wording is back
+    // (this stack is not the stock pambase shape, so the pam phase skips it, GitHub #707).
     write_fake_stack(&h, ARCH_STACK_INACTIVE);
     let out = h.run(&["--yes"]);
     let t = text(&out);
     assert_eq!(code(&out), 0, "{t}");
-    assert!(t.contains("PAM is not activated by this version"), "{t}");
+    assert!(
+        t.contains("PAM is not activated: no pam_soos.so rule in the shared arch stack"),
+        "{t}"
+    );
     let state = fs::read_to_string(h.state_file()).expect("state");
     assert!(!state.contains("\"pam_stack\""), "{state}");
 }
@@ -3978,9 +4028,7 @@ fn test_sps5_inactive_stack_keeps_the_not_activated_wording() {
     assert_eq!(code(&out), 0, "{t}");
     assert!(t.contains("[DETECT] PAM: not activated"), "{t}");
     assert!(
-        t.contains(
-            "[PLAN] later: not in this version - PAM activation (Docs/DISTRIBUTION_DEPLOYMENT.md)"
-        ),
+        t.contains("[PLAN] pam: will run - scripts/pam_activate.sh: add the two pam_soos.so rules"),
         "{t}"
     );
     assert!(!t.contains("takes effect immediately"), "{t}");
@@ -3999,16 +4047,13 @@ fn test_sps5_inactive_stack_keeps_the_not_activated_wording() {
         )),
         "{t}"
     );
-    assert!(t.contains("[PLAN] later: not in this version"), "{t}");
+    assert!(t.contains("[PLAN] pam: will run"), "{t}");
 
     let out = h.run(&["--yes"]);
     let t = text(&out);
     assert_eq!(code(&out), 0, "{t}");
     let summary = t.find("Summary:").expect("summary");
-    assert!(
-        t[summary..].contains("PAM is not activated by this version"),
-        "{t}"
-    );
+    assert!(t[summary..].contains("PAM is not activated: "), "{t}");
     let state = fs::read_to_string(h.state_file()).expect("state");
     assert!(!state.contains("\"pam_stack\""), "{state}");
 
@@ -4103,10 +4148,7 @@ fn test_sps8_unchecked_probe_has_its_own_summary_wording() {
         ),
         "summary line:\n{t}"
     );
-    assert!(
-        !t[summary..].contains("PAM is not activated by this version"),
-        "{t}"
-    );
+    assert!(!t[summary..].contains("PAM is not activated"), "{t}");
     let matrix = read_repo("AI/VERIFICATION_MATRIX.md");
     for id in ["SPS7", "SPS8"] {
         assert!(
@@ -4234,7 +4276,7 @@ fn test_sps10_gdm_only_stack_is_reported_and_never_called_not_activated() {
     );
     let summary = t.find("Summary:").expect("summary");
     assert!(
-        t[summary..].contains("PAM is not activated by this version: no pam_soos.so rule in the shared arch stack or in the GDM stack"),
+        t[summary..].contains("PAM is not activated: no pam_soos.so rule in the shared arch stack or in the GDM stack"),
         "{t}"
     );
     let state = fs::read_to_string(h.state_file()).expect("state");
@@ -4265,4 +4307,805 @@ fn test_sps6_documentation_and_traceability() {
     assert!(workspace_root()
         .join("AI/walkthroughs/323_setup_pam_stack_probe.md")
         .exists());
+}
+
+// ---------------------------------------------------------------------------
+// pam phase: the distribution's PAM profile activated by default (GitHub #707, owner decision
+// of 2026-12-13; ADR 2026-12-18 "Setup Activates the Distribution PAM Profile by Default";
+// rows SPA1-SPA9)
+// ---------------------------------------------------------------------------
+
+const PAM_ACTIVATE: &str = "scripts/pam_activate.sh";
+const ARCH_EDITED: &str = "packaging/pam/arch/system-auth";
+
+/// The stock pambase `system-auth`, derived from the documented result by undoing the edit
+/// (the two pam_soos.so rules removed, the two widened jumps put back).
+fn arch_stock_stack() -> String {
+    read_repo(ARCH_EDITED)
+        .lines()
+        .filter(|l| !l.contains("pam_soos.so"))
+        .map(|l| {
+            if l.contains("pam_systemd_home.so") && l.starts_with("-auth") {
+                l.replacen("success=3", "success=2", 1)
+            } else if l.contains("pam_unix.so") && l.starts_with("auth") {
+                l.replacen("success=2", "success=1", 1)
+            } else {
+                l.to_string()
+            }
+        })
+        .map(|l| l + "\n")
+        .collect()
+}
+
+/// The documented result with only the notification rule (both jumps already widened).
+fn arch_notify_only_stack() -> String {
+    read_repo(ARCH_EDITED)
+        .lines()
+        .filter(|l| !(l.contains("pam_soos.so") && !l.contains("event=")))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+/// Scratch root for direct helper runs: `<dir>/etc`, `<dir>/var`, and a `scripts` copy of the
+/// helper, the probe and the snapshot script (the probe may be replaced by a stub).
+struct ActivateDir {
+    dir: PathBuf,
+}
+
+impl ActivateDir {
+    fn new(tag: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("soos_pam_activate_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for sub in ["etc/pam.d", "var", "scripts", "stubs"] {
+            fs::create_dir_all(dir.join(sub)).expect("mkdir");
+        }
+        for rel in [PAM_ACTIVATE, PAM_PROBE, "scripts/pam_snapshot.sh"] {
+            fs::copy(
+                workspace_root().join(rel),
+                dir.join("scripts")
+                    .join(Path::new(rel).file_name().expect("name")),
+            )
+            .expect("copy script");
+        }
+        Self { dir }
+    }
+
+    fn etc(&self) -> PathBuf {
+        self.dir.join("etc")
+    }
+
+    fn stack(&self) -> PathBuf {
+        self.etc().join("pam.d/system-auth")
+    }
+
+    fn run(&self, family: &str) -> Output {
+        self.run_with(family, &[])
+    }
+
+    /// Runs the helper with `stubs/` first on `PATH` and the extra variables (`STUB_DIR` and
+    /// `STUB_ETC` always set).
+    fn run_with(&self, family: &str, vars: &[(&str, &str)]) -> Output {
+        let mut path = std::ffi::OsString::from(self.dir.join("stubs"));
+        path.push(":");
+        path.push(std::env::var_os("PATH").expect("PATH"));
+        let mut cmd = Command::new(bash_path());
+        cmd.arg(self.dir.join("scripts/pam_activate.sh"))
+            .args(["--family", family, "--sysconfdir"])
+            .arg(self.etc())
+            .arg("--localstatedir")
+            .arg(self.dir.join("var"))
+            .env_clear()
+            .env("PATH", path)
+            .env("LC_ALL", "C")
+            .env("STUB_DIR", &self.dir)
+            .env("STUB_ETC", self.etc())
+            .stdin(Stdio::null());
+        for (k, v) in vars {
+            cmd.env(k, v);
+        }
+        cmd.output().expect("run pam_activate.sh")
+    }
+
+    /// Lets the Debian and Fedora tools "manage" this scratch `--sysconfdir` in the helper
+    /// copy (the real helper pins /etc), and installs `tool` as a stub.
+    fn stub_tool(&self, tool: &str, body: &str) {
+        let helper = self.dir.join("scripts/pam_activate.sh");
+        let text = fs::read_to_string(&helper).expect("helper");
+        let pinned = "readonly PAM_TOOL_SYSCONFDIR=\"/etc\"";
+        assert!(text.contains(pinned), "the helper pins the tool directory");
+        let etc = self.etc().display().to_string();
+        fs::write(
+            &helper,
+            text.replace(pinned, &format!("readonly PAM_TOOL_SYSCONFDIR=\"{etc}\"")),
+        )
+        .expect("rewrite helper");
+        write_exec(
+            &self.dir.join("stubs").join(tool),
+            &format!("#!{}\n{body}", bash_path().display()),
+        );
+    }
+
+    fn tool_log(&self) -> String {
+        fs::read_to_string(self.dir.join("tool.log")).unwrap_or_default()
+    }
+
+    fn tree(&self) -> BTreeMap<String, String> {
+        let mut map = BTreeMap::new();
+        snapshot_into(&self.etc(), &self.etc(), &mut map);
+        snapshot_into(&self.dir.join("var"), &self.dir.join("var"), &mut map);
+        map
+    }
+}
+
+impl Drop for ActivateDir {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(self.etc().join("pam.d"), fs::Permissions::from_mode(0o755));
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn stdout_line(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+}
+
+/// SPA1: on the stock pambase stack (and on that stack with only the notification rule), the
+/// helper writes exactly `packaging/pam/arch/system-auth`, keeps the file mode, leaves the
+/// pre-edit bytes in `system-auth.soos-backup` for `scripts/uninstall.sh`, records the
+/// pre-install snapshot `scripts/pam_snapshot.sh` keeps, removes its private copy, and a second
+/// run reports `active` and changes nothing.
+#[test]
+fn test_spa1_arch_edit_writes_the_documented_stack_with_backup_and_snapshot() {
+    for (tag, before) in [
+        ("stock", arch_stock_stack()),
+        ("notify", arch_notify_only_stack()),
+    ] {
+        let d = ActivateDir::new(tag);
+        fs::write(d.stack(), &before).expect("stack");
+        fs::set_permissions(d.stack(), fs::Permissions::from_mode(0o644)).expect("mode");
+        let out = d.run("arch");
+        assert_eq!(code(&out), 0, "{tag}: {}", text(&out));
+        assert!(
+            stdout_line(&out).starts_with("done\tpam_soos.so added to "),
+            "{}",
+            text(&out)
+        );
+        assert_eq!(
+            fs::read_to_string(d.stack()).expect("stack"),
+            read_repo(ARCH_EDITED),
+            "{tag}"
+        );
+        let mode = fs::metadata(d.stack()).expect("meta").permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o644, "{tag}: the mode is kept");
+        let backup = d.etc().join("pam.d/system-auth.soos-backup");
+        assert_eq!(
+            fs::read_to_string(&backup).expect("backup"),
+            before,
+            "{tag}"
+        );
+        let state = d.dir.join("var/lib/soos/state");
+        assert_eq!(
+            fs::read_to_string(state.join("pam-backup/pam.d/system-auth")).expect("snapshot"),
+            before,
+            "{tag}: the pre-install snapshot holds the stack before the edit"
+        );
+        let leftovers: Vec<_> = fs::read_dir(&state)
+            .expect("state")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n != "pam-backup")
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "{tag}: no private copy left: {leftovers:?}"
+        );
+        let tree = d.tree();
+        let again = d.run("arch");
+        assert_eq!(code(&again), 0, "{}", text(&again));
+        assert!(
+            stdout_line(&again).starts_with("active\t"),
+            "{}",
+            text(&again)
+        );
+        assert_eq!(tree, d.tree(), "{tag}: a second run changes nothing");
+    }
+}
+
+/// SPA2: the helper's two rules are the lines of `packaging/pam/arch/system-auth.snippet`, its
+/// Debian and Fedora commands are the documented ones (the current authselect features carried
+/// over, `local` only, `authselect.previous` recorded first), it never names the GDM stack, and
+/// setup.sh still never names a PAM tool or a stack path itself (SET3): it calls the helper.
+#[test]
+fn test_spa2_helper_commands_match_the_documented_profile() {
+    let helper = read_repo(PAM_ACTIVATE);
+    assert!(helper.starts_with("#!/usr/bin/env bash\n"));
+    assert!(helper.lines().any(|l| l.trim() == "set -euo pipefail"));
+    let mode = fs::metadata(workspace_root().join(PAM_ACTIVATE))
+        .expect("helper")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o111, 0o111, "the helper is executable");
+    let snippet = read_repo("packaging/pam/arch/system-auth.snippet");
+    for constant in ["ARCH_FACE_RULE", "ARCH_EVENT_RULE"] {
+        let line = helper
+            .lines()
+            .find(|l| l.starts_with(&format!("readonly {constant}='")))
+            .unwrap_or_else(|| panic!("{constant} declared"));
+        let rule = line.split('\'').nth(1).expect("quoted rule");
+        assert!(
+            snippet.lines().any(|l| l == rule),
+            "{constant} is a snippet line: {rule}"
+        );
+    }
+    for needle in [
+        "pam-auth-update --package --enable soos soos-notify",
+        "authselect current --raw",
+        "authselect select custom/soos \"${FEATURES[@]}\" --force",
+        "[[ \"${SELECTION[0]}\" == local ]]",
+        "AUTHSELECT_PREVIOUS_FILE=\"${SYSCONFDIR}/soos/authselect.previous\"",
+        "bash \"${SNAPSHOT}\" snapshot --sysconfdir",
+        "readonly PAM_TOOL_SYSCONFDIR=\"/etc\"",
+        "[[ \"${SYSCONFDIR}\" == \"${PAM_TOOL_SYSCONFDIR}\" ]] || skip \"pam-auth-update only manages /etc",
+        "[[ \"${SYSCONFDIR}\" == \"${PAM_TOOL_SYSCONFDIR}\" ]] || skip \"authselect only manages /etc",
+    ] {
+        assert!(
+            helper.contains(needle),
+            "pam_activate.sh must contain {needle}"
+        );
+    }
+    let code: String = helper
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !code.contains("gdm-password"),
+        "the helper never touches the GDM stack"
+    );
+    assert!(!code.contains("eval"), "no eval");
+    let setup = setup_code();
+    assert!(setup.contains(
+        "bash \"${PAM_HELPER}\" --family \"${FAMILY}\" --sysconfdir \"${SYSCONFDIR}\" --localstatedir \"${LOCALSTATEDIR}\""
+    ));
+    assert!(setup.contains("PAM_HELPER=\"${SCRIPT_DIR}/pam_activate.sh\""));
+}
+
+/// SPA3: every unmet condition is a `skip` (exit 3) that changes nothing: no stack, a stack
+/// that is not the stock pambase shape, a symbolic link, an existing `.soos-backup`, a stack
+/// without the password rule, and Debian or Fedora with a `--sysconfdir` other than /etc.
+#[test]
+fn test_spa3_unmet_conditions_skip_and_change_nothing() {
+    let d = ActivateDir::new("skip");
+    let check = |family: &str, why: &str| {
+        let before = d.tree();
+        let out = d.run(family);
+        assert_eq!(code(&out), 3, "{why}: {}", text(&out));
+        assert!(
+            stdout_line(&out).starts_with("skip\t"),
+            "{why}: {}",
+            text(&out)
+        );
+        assert_eq!(before, d.tree(), "{why}: nothing changed");
+    };
+    check("arch", "no stack");
+    fs::write(d.stack(), ARCH_STACK_INACTIVE).expect("stack");
+    check("arch", "not the stock shape");
+    fs::write(
+        d.stack(),
+        "auth required pam_faillock.so preauth\nauth optional pam_permit.so\n",
+    )
+    .expect("stack");
+    check("arch", "no password rule");
+    fs::write(d.stack(), arch_stock_stack()).expect("stack");
+    fs::write(d.etc().join("pam.d/system-auth.soos-backup"), "old").expect("backup");
+    check("arch", "existing backup");
+    fs::remove_file(d.etc().join("pam.d/system-auth.soos-backup")).expect("rm");
+    fs::write(d.dir.join("real-stack"), arch_stock_stack()).expect("real");
+    fs::remove_file(d.stack()).expect("rm");
+    std::os::unix::fs::symlink(d.dir.join("real-stack"), d.stack()).expect("link");
+    check("arch", "symbolic link");
+    fs::remove_file(d.stack()).expect("rm");
+    fs::write(
+        d.etc().join("pam.d/common-auth"),
+        "auth [success=1 default=ignore] pam_unix.so nullok\n",
+    )
+    .expect("common-auth");
+    check("debian", "debian outside /etc");
+    check("fedora", "fedora outside /etc");
+}
+
+/// SPA4: a failure after the edit restores the exact pre-step bytes and removes the backup it
+/// wrote (exit 1, `fail` line saying so): a probe that never reports `active` after the edit, and
+/// a PAM directory where the backup cannot be written.
+#[test]
+fn test_spa4_failures_restore_the_stack() {
+    let d = ActivateDir::new("rollback");
+    fs::write(d.stack(), arch_stock_stack()).expect("stack");
+    // The probe answers `inactive` whatever the stack holds: the post-check fails.
+    fs::write(
+        d.dir.join("scripts/pam_stack_probe.sh"),
+        "printf 'inactive\\n'\n",
+    )
+    .expect("probe");
+    let out = d.run("arch");
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    let line = stdout_line(&out);
+    assert!(
+        line.starts_with("fail\t")
+            && line.ends_with("the PAM stack was restored to its content before this step"),
+        "{line}"
+    );
+    assert_eq!(
+        fs::read_to_string(d.stack()).expect("stack"),
+        arch_stock_stack()
+    );
+    assert!(
+        !d.etc().join("pam.d/system-auth.soos-backup").exists(),
+        "the backup it wrote is removed"
+    );
+
+    let d = ActivateDir::new("readonly");
+    fs::write(d.stack(), arch_stock_stack()).expect("stack");
+    fs::set_permissions(d.etc().join("pam.d"), fs::Permissions::from_mode(0o555)).expect("chmod");
+    let out = d.run("arch");
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(
+        stdout_line(&out).contains("the PAM stack was restored"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(d.stack()).expect("stack"),
+        arch_stock_stack()
+    );
+}
+
+/// SPA5: a default run activates PAM after the enrollment, with no question: the dry run plans it
+/// (`[PLAN] pam: will run`) and writes nothing, `--yes` writes the documented stack, prints
+/// `[DONE] pam`, the summary says setup activated it and the password prompt stays, the state
+/// records `"pam_stack": "active"`, and a second run is `already done`.
+#[test]
+fn test_spa5_default_run_activates_pam_after_enrollment() {
+    let h = Harness::new("pamdefault");
+    let stack = write_fake_stack(&h, &arch_stock_stack());
+    let before = h.snapshot();
+    let out = h.run(&["--dry-run"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert_eq!(before, h.snapshot(), "the dry run writes nothing");
+    assert!(
+        t.contains("[PLAN] pam: will run - scripts/pam_activate.sh"),
+        "{t}"
+    );
+
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    let enrolled = t
+        .find("[DONE] enrollment: alice enrolled")
+        .expect("enrollment");
+    let done = t
+        .find("[DONE] pam: pam_soos.so added to")
+        .expect("pam done");
+    assert!(
+        enrolled < done,
+        "the pam phase runs after the enrollment:\n{t}"
+    );
+    assert_eq!(
+        fs::read_to_string(&stack).expect("stack"),
+        read_repo(ARCH_EDITED)
+    );
+    let summary = t.find("Summary:").expect("summary");
+    assert!(
+        t[summary..].contains(&format!("PAM: activated by setup in {}", stack.display()))
+            && t[summary..].contains("the password prompt stays"),
+        "{t}"
+    );
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert!(state.contains("  \"pam_stack\": \"active\",\n"), "{state}");
+    assert!(
+        !state.contains("\"pam\":"),
+        "on is the default, not written: {state}"
+    );
+    // On Arch nothing runs a PAM tool; scripts/pam_snapshot.sh may only read the authselect
+    // selection when the command exists (here a stub).
+    for line in h.log_lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        assert_ne!(words.get(1), Some(&"pam-auth-update"), "{line}");
+        if words.get(1) == Some(&"authselect") {
+            assert_eq!(words.get(2..), Some(&["current", "--raw"][..]), "{line}");
+        }
+    }
+
+    let out = h.run(&["--yes"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("[DONE] pam: already done"), "{t}");
+    assert_eq!(
+        fs::read_to_string(&stack).expect("stack"),
+        read_repo(ARCH_EDITED)
+    );
+}
+
+/// SPA6: `--pam off` skips the step, leaves the stack unchanged and is recorded (`"pam": "off"`);
+/// a later run without `--pam` keeps it off; `--pam on` activates and drops the key. Without a
+/// face template (`--no-enroll`) the step is a skip with the reason, never a failure.
+#[test]
+fn test_spa6_pam_off_is_recorded_and_no_template_is_a_skip() {
+    let h = Harness::new("pamoffopt");
+    let stack = write_fake_stack(&h, &arch_stock_stack());
+    let out = h.run(&["--dry-run", "--pam", "off"]);
+    assert!(
+        text(&out).contains("[PLAN] pam: skipped (--pam off)"),
+        "{}",
+        text(&out)
+    );
+    let out = h.run(&["--yes", "--pam", "off"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("[SKIP] pam: --pam off"), "{t}");
+    assert_eq!(
+        fs::read_to_string(&stack).expect("stack"),
+        arch_stock_stack()
+    );
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert!(state.contains("  \"pam\": \"off\",\n"), "{state}");
+    let out = h.run(&["--yes"]);
+    assert!(
+        text(&out).contains("[SKIP] pam: --pam off"),
+        "sticky: {}",
+        text(&out)
+    );
+    assert_eq!(
+        fs::read_to_string(&stack).expect("stack"),
+        arch_stock_stack()
+    );
+    let out = h.run(&["--yes", "--pam", "on"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(
+        text(&out).contains("[DONE] pam: pam_soos.so added to"),
+        "{}",
+        text(&out)
+    );
+    let state = fs::read_to_string(h.state_file()).expect("state");
+    assert!(!state.contains("\"pam\":"), "{state}");
+    let out = h.run(&["--yes", "--pam", "maybe"]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+
+    let h = Harness::new("pamnotemplate");
+    let stack = write_fake_stack(&h, &arch_stock_stack());
+    let out = h.run(&["--yes", "--no-enroll"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[SKIP] pam: alice has no face template yet"),
+        "{t}"
+    );
+    assert_eq!(
+        fs::read_to_string(&stack).expect("stack"),
+        arch_stock_stack()
+    );
+}
+
+/// SPA7: `--only-phase pam` runs the pam phase alone on an installed soos (one escalation, no
+/// enrollment), takes `--pam`, and refuses another phase's option.
+#[test]
+fn test_spa7_only_phase_pam_runs_the_step_alone() {
+    let h = Harness::new("onlypam");
+    let stack = write_fake_stack(&h, &arch_stock_stack());
+    let first = h.run(&["--yes", "--pam", "off"]);
+    assert_eq!(code(&first), 0, "{}", text(&first));
+    let out = h.run(&["--yes", "--only-phase", "pam", "--presence", "off"]);
+    assert_eq!(code(&out), 2, "{}", text(&out));
+    assert!(text(&out).contains("--only-phase pam only takes --yes, --dry-run, --user, --pam"));
+    let out = h.run(&["--yes", "--only-phase", "pam", "--pam", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("[DONE] pam: pam_soos.so added to"), "{t}");
+    assert!(
+        !t.contains("[DONE] enrollment") && !t.contains("[DONE] build"),
+        "{t}"
+    );
+    let lines = h.log_lines();
+    find_line(&lines, &["uid=1000 sudo", "--only-phase pam", "--pam on"]);
+    assert!(!has_line(&lines, &["soos-enroll"]), "{lines:?}");
+    assert_eq!(
+        fs::read_to_string(&stack).expect("stack"),
+        read_repo(ARCH_EDITED)
+    );
+}
+
+/// SPA8: a failed activation restores the stack and ends setup with exit 6 and the fixed error;
+/// the state file is still written and nothing else is rolled back (the user stays in the group).
+#[test]
+fn test_spa8_failed_activation_restores_and_exits_6() {
+    let h = Harness::new("pamfail");
+    let stack = write_fake_stack(&h, &arch_stock_stack());
+    let pam_d = h.root.join("etc/pam.d");
+    fs::set_permissions(&pam_d, fs::Permissions::from_mode(0o555)).expect("chmod");
+    let out = h.run(&["--yes"]);
+    fs::set_permissions(&pam_d, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let t = text(&out);
+    assert_eq!(code(&out), 6, "{t}");
+    assert!(t.contains("[FAIL] pam: "), "{t}");
+    assert!(
+        t.contains(
+            "PAM activation FAILED; the PAM stack was restored to its content before the step"
+        ),
+        "{t}"
+    );
+    assert_eq!(
+        fs::read_to_string(&stack).expect("stack"),
+        arch_stock_stack()
+    );
+    assert!(h.state_file().exists(), "the state file is written");
+    assert!(
+        h.state.join("in_group").exists(),
+        "nothing else is rolled back"
+    );
+    let help = text(&h.run(&["--help"]));
+    assert!(
+        help.contains("  6   installed, but the PAM activation failed"),
+        "{help}"
+    );
+}
+
+/// SPA9: documentation and traceability.
+#[test]
+fn test_spa9_documentation_and_traceability() {
+    let adr = read_repo("AI/DECISIONS.md");
+    assert!(adr.contains("Setup Activates the Distribution PAM Profile by Default"));
+    let matrix = read_repo("AI/VERIFICATION_MATRIX.md");
+    for id in [
+        "SPA1", "SPA2", "SPA3", "SPA4", "SPA5", "SPA6", "SPA7", "SPA8", "SPA9", "SPA10", "SPA11",
+        "SPA12",
+    ] {
+        assert!(
+            matrix.contains(&format!("| {id} |")),
+            "matrix row {id} missing"
+        );
+    }
+    let readme = read_repo("README.md");
+    assert!(readme.contains("--pam off"), "README documents --pam off");
+    let provisioning = read_repo("Docs/PACKAGING_AND_PROVISIONING.md");
+    assert!(provisioning.contains("scripts/pam_activate.sh") && provisioning.contains("--pam off"));
+    let deploy = read_repo("Docs/DISTRIBUTION_DEPLOYMENT.md");
+    assert!(deploy.contains("scripts/pam_activate.sh"));
+    assert!(workspace_root()
+        .join("AI/walkthroughs/431_setup_pam_activation.md")
+        .exists());
+}
+
+/// A stub `pam-auth-update`: logs its arguments; `--enable` writes a `common-auth` with both soos
+/// rules and creates `common-session-noninteractive` (PAU_MODE=ok), the same with a changed
+/// pam_unix argument (badunix), or writes nothing like on a locally modified stack (refuse);
+/// `--remove` fails with PAU_MODE=badunix_removefail.
+const STUB_PAM_AUTH_UPDATE: &str = r#"printf '%s\n' "$*" >> "${STUB_DIR}/tool.log"
+case "$*" in
+    *--enable*)
+        [[ "${PAU_MODE:-ok}" == refuse ]] && exit 0
+        unix="auth [success=1 default=ignore] pam_unix.so nullok"
+        [[ "${PAU_MODE:-ok}" == badunix* ]] && unix="auth [success=1 default=ignore] pam_unix.so"
+        printf 'auth [success=2 default=ignore] pam_soos.so\n%s\nauth [default=ignore] pam_soos.so event=password-failed timeout_ms=20\nauth requisite pam_deny.so\n' "${unix}" > "${STUB_ETC}/pam.d/common-auth"
+        printf 'session required pam_unix.so\n' > "${STUB_ETC}/pam.d/common-session-noninteractive"
+        ;;
+    *--remove*) [[ "${PAU_MODE:-ok}" == badunix_removefail ]] && exit 1 ;;
+esac
+exit 0
+"#;
+
+const DEBIAN_COMMON_AUTH: &str =
+    "auth [success=1 default=ignore] pam_unix.so nullok\nauth requisite pam_deny.so\n";
+
+/// SPA10 (candid review): on Debian the helper enables both profiles; a rollback runs
+/// `pam-auth-update --package --remove soos soos-notify` before the byte restore and deletes a
+/// `common-*` file the tool created; a failed `--remove` is an incomplete restore (exit 4); a
+/// tool that leaves a locally modified stack unchanged ends as a skip (exit 3, never a failure),
+/// after `--remove` undid its recorded selection.
+#[test]
+fn test_spa10_debian_enable_rollback_and_refusal() {
+    let setup = |tag: &str| {
+        let d = ActivateDir::new(tag);
+        d.stub_tool("pam-auth-update", STUB_PAM_AUTH_UPDATE);
+        fs::write(d.etc().join("pam.d/common-auth"), DEBIAN_COMMON_AUTH).expect("common-auth");
+        fs::write(
+            d.etc().join("pam.d/common-account"),
+            "account required pam_unix.so\n",
+        )
+        .expect("common-account");
+        d
+    };
+    let created = |d: &ActivateDir| d.etc().join("pam.d/common-session-noninteractive");
+
+    let d = setup("deb_ok");
+    let out = d.run_with("debian", &[("PAU_MODE", "ok")]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(stdout_line(&out).starts_with("done\t"), "{}", text(&out));
+    assert_eq!(d.tool_log(), "--package --enable soos soos-notify\n");
+
+    let d = setup("deb_rollback");
+    let out = d.run_with("debian", &[("PAU_MODE", "badunix")]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(
+        stdout_line(&out).contains("the PAM stack was restored"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(
+        d.tool_log(),
+        "--package --enable soos soos-notify\n--package --remove soos soos-notify\n"
+    );
+    assert_eq!(
+        fs::read_to_string(d.etc().join("pam.d/common-auth")).expect("common-auth"),
+        DEBIAN_COMMON_AUTH
+    );
+    assert!(!created(&d).exists(), "a file the tool created is removed");
+
+    let d = setup("deb_removefail");
+    let out = d.run_with("debian", &[("PAU_MODE", "badunix_removefail")]);
+    assert_eq!(code(&out), 4, "{}", text(&out));
+    assert!(stdout_line(&out).contains("INCOMPLETE"), "{}", text(&out));
+
+    let d = setup("deb_refuse");
+    let before: BTreeMap<String, String> = {
+        let mut m = BTreeMap::new();
+        snapshot_into(&d.etc(), &d.etc(), &mut m);
+        m
+    };
+    let out = d.run_with("debian", &[("PAU_MODE", "refuse")]);
+    assert_eq!(code(&out), 3, "a refusal is a skip: {}", text(&out));
+    assert!(
+        stdout_line(&out).starts_with("skip\tpam-auth-update left"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(
+        d.tool_log(),
+        "--package --enable soos soos-notify\n--package --remove soos soos-notify\n"
+    );
+    let mut after = BTreeMap::new();
+    snapshot_into(&d.etc(), &d.etc(), &mut after);
+    assert_eq!(before, after, "the refusal changes no stack file");
+
+    // The notification rule was already enabled: the rollback removes only soos.
+    let d = setup("deb_notify");
+    fs::write(
+        d.etc().join("pam.d/common-auth"),
+        format!("{DEBIAN_COMMON_AUTH}auth optional pam_soos.so event=password-failed\n"),
+    )
+    .expect("common-auth");
+    let out = d.run_with("debian", &[("PAU_MODE", "badunix")]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(
+        d.tool_log().ends_with("--package --remove soos\n"),
+        "{}",
+        d.tool_log()
+    );
+}
+
+/// A stub `authselect`: `current --raw` prints `<STUB_DIR>/current`; `select <profile> <features>
+/// --force` records the selection and writes `pam.d/system-auth` (custom/soos: a face rule and
+/// the password rule, changed with AS_MODE=badunix; any other profile: the original stack).
+const STUB_AUTHSELECT: &str = r#"printf '%s\n' "$*" >> "${STUB_DIR}/tool.log"
+case "${1:-}" in
+    current) cat "${STUB_DIR}/current" ;;
+    select)
+        shift
+        args=()
+        for a in "$@"; do [[ "${a}" == --force ]] || args+=("${a}"); done
+        printf '%s\n' "${args[*]}" > "${STUB_DIR}/current"
+        if [[ "${args[0]}" == custom/soos ]]; then
+            unix="auth sufficient pam_unix.so nullok"
+            [[ "${AS_MODE:-ok}" == badunix ]] && unix="auth sufficient pam_unix.so"
+            printf 'auth required pam_env.so\nauth [success=done default=ignore] pam_soos.so\n%s\nauth required pam_deny.so\n' "${unix}" > "${STUB_ETC}/pam.d/system-auth"
+        else
+            cp "${STUB_DIR}/orig-system-auth" "${STUB_ETC}/pam.d/system-auth"
+        fi
+        ;;
+esac
+exit 0
+"#;
+
+const FEDORA_SYSTEM_AUTH: &str =
+    "auth required pam_env.so\nauth sufficient pam_unix.so nullok\nauth required pam_deny.so\n";
+
+/// SPA11 (candid review): on Fedora the helper records the current selection, selects
+/// `custom/soos` with the current features; a failed post-check reselects the recorded selection
+/// and puts `authselect.previous` back as it was (removed when it did not exist, restored when it
+/// did); a profile other than `local` is a skip that changes nothing.
+#[test]
+fn test_spa11_fedora_select_and_rollback() {
+    let setup = |tag: &str, current: &str| {
+        let d = ActivateDir::new(tag);
+        d.stub_tool("authselect", STUB_AUTHSELECT);
+        fs::create_dir_all(d.etc().join("authselect/custom/soos")).expect("profile");
+        fs::write(d.stack(), FEDORA_SYSTEM_AUTH).expect("stack");
+        fs::write(d.dir.join("orig-system-auth"), FEDORA_SYSTEM_AUTH).expect("orig");
+        fs::write(d.dir.join("current"), format!("{current}\n")).expect("current");
+        d
+    };
+    let record = |d: &ActivateDir| d.etc().join("soos/authselect.previous");
+    let current = |d: &ActivateDir| fs::read_to_string(d.dir.join("current")).expect("current");
+
+    let d = setup("fed_ok", "local with-silent-lastlog");
+    let out = d.run_with("fedora", &[]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(
+        d.tool_log()
+            .contains("select custom/soos with-silent-lastlog --force\n"),
+        "{}",
+        d.tool_log()
+    );
+    assert_eq!(current(&d), "custom/soos with-silent-lastlog\n");
+    assert_eq!(
+        fs::read_to_string(record(&d)).expect("record"),
+        "local with-silent-lastlog\n"
+    );
+
+    let d = setup("fed_rollback", "local with-silent-lastlog");
+    let out = d.run_with("fedora", &[("AS_MODE", "badunix")]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(
+        stdout_line(&out).contains("the PAM stack was restored"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(current(&d), "local with-silent-lastlog\n");
+    assert!(!record(&d).exists(), "a record this step wrote is removed");
+    assert_eq!(
+        fs::read_to_string(d.stack()).expect("stack"),
+        FEDORA_SYSTEM_AUTH
+    );
+
+    let d = setup("fed_rollback_kept", "local");
+    fs::create_dir_all(d.etc().join("soos")).expect("soos dir");
+    fs::write(record(&d), "local with-faillock\n").expect("record");
+    let out = d.run_with("fedora", &[("AS_MODE", "badunix")]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert_eq!(
+        fs::read_to_string(record(&d)).expect("record"),
+        "local with-faillock\n"
+    );
+
+    let d = setup("fed_sssd", "sssd with-mkhomedir");
+    let before = d.tree();
+    let out = d.run_with("fedora", &[]);
+    assert_eq!(code(&out), 3, "{}", text(&out));
+    assert!(stdout_line(&out).contains("not local"), "{}", text(&out));
+    assert_eq!(before, d.tree());
+    assert!(!d.tool_log().contains("select"), "{}", d.tool_log());
+}
+
+/// SPA12 (candid review): the backup flag is set before the backup is written (a signal during
+/// the write still lets the restore remove it, and the restore removes only a backup holding the
+/// private copy or a prefix of it), and a failed PAM activation never hides a failed enrollment
+/// of the same run: exit 3 wins over exit 6.
+#[test]
+fn test_spa12_backup_flag_before_write_and_enrollment_exit_wins() {
+    let helper = read_repo(PAM_ACTIVATE);
+    let flag = helper
+        .find("        BACKUP_CREATED=true\n")
+        .expect("flag set");
+    let write = helper
+        .find("(set -C; cat -- \"${WORK}/system-auth\" > \"${TARGET}.soos-backup\")")
+        .expect("backup write");
+    assert!(
+        flag < write,
+        "BACKUP_CREATED is set before the backup is written"
+    );
+    assert!(helper.contains(
+        "<(head -c \"$(stat -c '%s' -- \"${TARGET}.soos-backup\")\" -- \"${WORK}/system-auth\")"
+    ));
+    let setup = read_repo(SETUP);
+    let body = setup
+        .split("finish_pam_failed() {\n")
+        .nth(1)
+        .and_then(|s| s.split("\n}\n").next())
+        .expect("finish_pam_failed");
+    assert!(body.contains("local rc=\"${EXIT_PAM}\""), "{body}");
+    assert!(
+        body.contains("[[ \"${ENROLL_FAILED}\" == true ]] && rc=\"${EXIT_INCOMPLETE}\""),
+        "{body}"
+    );
+    assert!(body.contains("finish_with_state \"${rc}\""), "{body}");
 }

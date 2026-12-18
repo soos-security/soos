@@ -96,9 +96,27 @@ A face match ends the auth phase (`success=done` / `success=end` on Fedora and D
 
 Use the password for these accounts and features; the profiles that enable `with-systemd-homed`, `with-ecryptfs` or `with-pam-gnome-keyring` keep working, only without the face shortcut for that secret.
 
+### `scripts/setup.sh` activates the profile of this page (GitHub #707)
+
+Since the owner decision of 2026-12-13 (ADR 2026-12-18 "Setup Activates the Distribution PAM
+Profile by Default"), `scripts/setup.sh` performs the activation of this page for you, after the
+enrollment and without a question; `--pam off` skips it. The edit is made only by
+`scripts/pam_activate.sh`: Arch, the section 5.2 edit of `system-auth` (stock pambase stack only,
+`system-auth.soos-backup` written first, atomic rename with the same mode and owner); Debian and
+Ubuntu, `pam-auth-update --package --enable soos soos-notify`; Fedora and RHEL, `authselect
+select custom/soos <current features> --force` from the `local` profile only, the selection
+recorded in `/etc/soos/authselect.previous` first (section 4.4). It runs only when the daemon is
+healthy, the user has a face template and `pam_soos.so` and the family template are installed;
+it takes the `scripts/pam_snapshot.sh` snapshot first, checks after the edit that the stack calls
+`pam_soos.so` and still holds the same `pam_unix.so` rule, and restores the stack on any failure
+(setup exit 6). It never touches `gdm-password` (section 2.1) or any other service file, and a
+stack it does not recognise is left for the manual procedure below. `scripts/uninstall.sh` rolls
+the activation back like a manual one (backup, `pam-auth-update --remove`, recorded authselect
+selection).
+
 ### `scripts/setup.sh` reports an activated stack (GitHub #623)
 
-`scripts/setup.sh` never activates PAM and never edits a stack file. It reads, through the
+Outside its `pam` phase, `scripts/setup.sh` never edits a stack file. It reads, through the
 bounded read-only parser `scripts/pam_stack_probe.sh`, the shared auth stack of the family
 (`system-auth` on Arch, `common-auth` on Debian and Ubuntu, `system-auth`, `password-auth` and
 their authselect-managed copies on Fedora) and the GDM service file `gdm-password` that
