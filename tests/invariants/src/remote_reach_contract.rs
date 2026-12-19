@@ -226,14 +226,15 @@ fn test_camera_awareness_names_presence_scans() {
 /// `path` and `credential` fields.
 #[test]
 fn test_rcat_camera_view_lines_are_attributed() {
-    let audit = strip_comments(&read("crates/remote/src/audit.rs"));
+    // GitHub #671 (planned contract migration): the audit lines moved to `soos-companion-audit`.
+    let audit = strip_comments(&read("crates/companion-audit/src/audit.rs"));
     for function in [
         "pub fn camera_view_started(path: PathClass, credential_hash: &[u8; 32])",
         "pub fn camera_view_ended(path: PathClass, credential_hash: &[u8; 32])",
     ] {
         assert!(
             audit.contains(function),
-            "crates/remote/src/audit.rs defines `{function}`"
+            "crates/companion-audit/src/audit.rs defines `{function}`"
         );
     }
     for rel in ["crates/remote/src/server.rs", "crates/remote/src/camera.rs"] {

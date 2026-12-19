@@ -167,10 +167,13 @@ mod ia1b {
         consumers.sort();
         // GitHub #743 part 3 (spec §3.11 "Migrations"): soos-lights reads the alarm signal
         // and the strobe step table, the same precedent as the GUI. GitHub #743 part 4 (spec
-        // §4.7, migration M2): soos-lockstatus reads the signal for the other lockers.
+        // §4.7, migration M2): soos-lockstatus reads the signal for the other lockers. GitHub
+        // #671 (planned contract migration): the audit lines of the companion, which name
+        // `ArmSource` and `ThresholdSource`, moved to soos-companion-audit.
         assert_eq!(
             consumers,
             [
+                "crates/companion-audit/Cargo.toml",
                 "crates/gui/Cargo.toml",
                 "crates/lights/Cargo.toml",
                 "crates/lockstatus/Cargo.toml",

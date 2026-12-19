@@ -524,6 +524,10 @@ fn test_rbs_s6_no_new_dependency() {
         // Tailscale login and the challenge store moved to `soos-companion-identity`; every
         // external dependency stays (still used by the companion), none left or joined.
         "soos-companion-identity",
+        // GitHub #671 (Planned Contract Migration, spec rule 6): the audit lines moved to
+        // `soos-companion-audit`; `tracing` stays (still used by the companion), no external
+        // dependency left or joined.
+        "soos-companion-audit",
         // GitHub #671 PR 1 (Planned Contract Migration, spec rule 6): `ciborium`, `getrandom`,
         // `hmac` and `aes-gcm` left with the web cryptography for `soos-web-crypto`.
         "base64ct",

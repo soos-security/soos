@@ -43,6 +43,8 @@ soos-companion-credentials = { workspace = true }
 # The request identity checks, the Tailscale login and the challenge store live in
 # soos-companion-identity (GitHub #671).
 soos-companion-identity = { workspace = true }
+# The fixed-text audit lines live in soos-companion-audit (GitHub #671).
+soos-companion-audit = { workspace = true }
 # The battery level's power-supply reader lives in soos-power-supply (GitHub #671).
 soos-power-supply = { workspace = true }
 # Owner-checked state files and the clock and future aliases (GitHub #671 PR 8).

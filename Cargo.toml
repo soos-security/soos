@@ -24,6 +24,7 @@ members = [
     "crates/companion-state",
     "crates/companion-credentials",
     "crates/companion-identity",
+    "crates/companion-audit",
     "crates/password-alerts",
     "crates/push-core",
     "crates/ring",
@@ -34,6 +35,7 @@ members = [
     "crates/brand-reveal",
     "crates/intruder",
     "crates/locate",
+    "crates/locate-types",
     "crates/intent",
     "crates/tflite-onnx",
     "crates/proximity",
@@ -214,6 +216,9 @@ soos-companion-credentials = { path = "crates/companion-credentials", version = 
 # Request identity checks, Tailscale login and challenge store of soos-remote (host, identity and
 # Funnel classification, single-use WebAuthn challenges; GitHub #671); only soos-remote depends on it
 soos-companion-identity = { path = "crates/companion-identity", version = "0.1.0" }
+# Fixed-text audit lines of soos-remote (static tracing callsites, target soos_remote::audit;
+# GitHub #671); only soos-remote depends on it
+soos-companion-audit = { path = "crates/companion-audit", version = "0.1.0" }
 # Failed-password alerts of soos-remote (journal parser and classifier, correlation, bounded
 # history, acknowledgement file; GitHub #671); soos-remote and soos-push-core depend on it
 soos-password-alerts = { path = "crates/password-alerts", version = "0.1.0" }
@@ -241,6 +246,9 @@ soos-brand-reveal = { path = "crates/brand-reveal", version = "0.1.0" }
 soos-intruder = { path = "crates/intruder", version = "0.1.0" }
 # On-request position of the PC through GeoClue2 (GitHub #679); only soos-remote depends on it
 soos-locate = { path = "crates/locate", version = "0.1.0" }
+# Pure, I/O-free locate mode, error and outcome enums (GitHub #671); soos-locate re-exports them,
+# soos-companion-audit reads the outcome
+soos-locate-types = { path = "crates/locate-types", version = "0.1.0" }
 soos-kbd-backlight = { path = "crates/kbd-backlight", version = "0.1.0" }
 # Opt-in setting of the lock-screen eyes companion (GitHub #840); soos-lockstatus and soos-gui
 # depend on it

@@ -7,10 +7,12 @@ it from the phone (GitHub #679, ADR 2026-12-12 "Locate the PC on Request From th
 Exception to the No-Location Rule", matrix LOC1 to LOC8 and LOC-S1 to LOC-S9, user-facing description
 `Docs/REMOTE_COMPANION.md` section 2p "Locate this PC").
 
-It is a small leaf business crate: `#![forbid(unsafe_code)]`, no soos dependency, no logging (no `tracing`
-dependency), no file I/O, no environment read. Its normal dependencies are `thiserror`, `serde` (the
-`Serialize` bound of the D-Bus call bodies), `tokio` (the deadline and the gate's instants), `zbus` (the
-version every other soos zbus user locks) and `zeroize`. The `mock` feature (off by default, never in a
+It is a small leaf business crate: `#![forbid(unsafe_code)]`, no logging (no `tracing` dependency), no file
+I/O, no environment read. Its normal dependencies are `thiserror`, `serde` (the `Serialize` bound of the D-Bus
+call bodies), `tokio` (the deadline and the gate's instants), `zbus` (the version every other soos zbus user
+locks), `zeroize` and its only soos dependency, `soos-locate-types` (`Docs/LOCATE_TYPES_CRATE.md`), the I/O-free
+crate that defines `LocateMode`, `LocateError` and `LocateOutcome` since GitHub #671 (owner decision of
+2026-12-19 on LOC-S1, matrix LOC-S11); `soos-locate` re-exports the three at their former paths. The `mock` feature (off by default, never in a
 production build) adds the scripted source. Only `soos-remote` depends on it; no push crate does, so a push
 payload builder cannot take a position (LOC-S1, LOC-S5).
 
@@ -18,7 +20,7 @@ payload builder cannot take a position (LOC-S1, LOC-S5).
 
 | Module | Role |
 |---|---|
-| `lib` | the constants (`LOCATE_DEADLINE_MS` 15 000, `LOCATE_MIN_INTERVAL_MS` 10 000, `SYSTEM_BUS_ADDRESS`, `MAX_ACCURACY_M` 1 000 000), `LocateMode` (`off` / `on_request`), `LocateError` and `LocateOutcome` |
+| `lib` | the constants (`LOCATE_DEADLINE_MS` 15 000, `LOCATE_MIN_INTERVAL_MS` 10 000, `SYSTEM_BUS_ADDRESS`, `MAX_ACCURACY_M` 1 000 000), the re-exports of `LocateMode` (`off` / `on_request`), `LocateError` and `LocateOutcome` (defined in `soos-locate-types`), and `From<GateRefusal> for LocateOutcome` |
 | `fix` | `Fix`: the bounded, redacted position and its only rendering, `response_body` |
 | `gate` | `LocateGate` and its `InFlight` guard: one fix in flight, one start per 10 s |
 | `source` | the `PositionSource` seam and `locate_within`, the deadline of one fix |

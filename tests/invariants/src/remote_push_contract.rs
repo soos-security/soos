@@ -553,7 +553,8 @@ fn test_rmc_s37_push_modules_never_log_and_types_are_redacted() {
         );
         assert!(!code.contains("tracing::"), "{rel} must not use tracing");
     }
-    let audit = code_of("crates/remote/src/audit.rs");
+    // GitHub #671 (planned contract migration): the audit lines moved to `soos-companion-audit`.
+    let audit = code_of("crates/companion-audit/src/audit.rs");
     for message in [
         "\"push subscription added\"",
         "\"push subscription removed\"",

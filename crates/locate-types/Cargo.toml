@@ -1,0 +1,15 @@
+[package]
+name = "soos-locate-types"
+description = "Pure, I/O-free types of locate-on-request (GitHub #679, #671): the `locate` mode of remote.toml, the closed error enum and the audit outcome of one request; no coordinate, no bus, no runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

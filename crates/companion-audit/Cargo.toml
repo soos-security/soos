@@ -1,0 +1,24 @@
+[package]
+name = "soos-companion-audit"
+description = "Fixed-text audit lines of the soos remote companion: static tracing callsites with target soos_remote::audit and fixed-vocabulary fields only (GitHub #671)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Static callsites and metadata of the audit events, dispatched to the current subscriber.
+tracing = { workspace = true }
+# `PathClass`, the `path` field of an attributed line.
+soos-companion-identity = { workspace = true }
+# `PasskeySetChange`, the `added`/`removed` counts of a passkey-set change.
+soos-companion-credentials = { workspace = true }
+# `ArmSource` and `ThresholdSource` of the intruder alarm lines.
+soos-intruder = { workspace = true }
+# `LocateOutcome`, the only value of the locate audit line (never `soos-locate`, LOC-S1).
+soos-locate-types = { workspace = true }
+
+[lints]
+workspace = true
