@@ -25,6 +25,8 @@ const MODEL_FILE_MISSING: &str = "double blink: model file missing (soos-daemon 
      while its manifest attests a missing file; run scripts/download_models.sh --with-optional)";
 const MODEL_ATTESTED: &str = "double blink (eye-state model attested; soos-daemon checks its \
      hash at start-up and logs whether it loaded)";
+const PRESENCE_OFF: &str = "double blink (presence off: [presence] enabled = false, the eye-state \
+     model is not loaded)";
 const INVALID: &str = "unknown (invalid [presence] presence_intent: soos-daemon refuses to start)";
 
 /// The line for the `daemon.toml` at `path`, reading the deployed manifest it names.
@@ -63,6 +65,9 @@ pub fn presence_intent_summary_from(
     let Some(models_dir) = models_dir else {
         return "off".to_string();
     };
+    let Some(models_dir) = models_dir else {
+        return PRESENCE_OFF.to_string();
+    };
     let manifest = match read_manifest(&models_dir.join("manifest.toml")) {
         Ok(text) => text,
         Err(std::io::ErrorKind::PermissionDenied) => {
@@ -97,26 +102,36 @@ pub fn presence_intent_summary_from(
     }
 }
 
-/// `None` when soos-daemon refuses the text; `Some(None)` without the gesture; otherwise the
-/// models directory.
-fn double_blink_models_dir(text: &str) -> Option<Option<PathBuf>> {
+/// `None` when soos-daemon refuses the text; `Some(None)` without the gesture;
+/// `Some(Some(None))` with the gesture but `[presence] enabled = false` (soos-daemon then never
+/// starts presence nor loads the model); otherwise the models directory.
+fn double_blink_models_dir(text: &str) -> Option<Option<Option<PathBuf>>> {
     let root: toml::Table = text.parse().ok()?;
-    let intent = match root.get("presence") {
+    let presence = match root.get("presence") {
         None => None,
-        Some(presence) => presence.as_table()?.get("presence_intent"),
+        Some(presence) => Some(presence.as_table()?),
     };
+    let intent = presence.and_then(|table| table.get("presence_intent"));
     match intent.map(toml::Value::as_str) {
         None | Some(Some("none")) => return Some(None),
         Some(Some("double_blink")) => {}
         Some(_) => return None,
+    }
+    // `[presence] enabled` defaults to true in soos-daemon; a non-boolean value is refused.
+    let enabled = match presence.and_then(|table| table.get("enabled")) {
+        None => true,
+        Some(value) => value.as_bool()?,
+    };
+    if !enabled {
+        return Some(Some(None));
     }
     let dir = match root.get("pipeline") {
         None => None,
         Some(pipeline) => pipeline.as_table()?.get("models_dir"),
     };
     match dir {
-        None => Some(Some(PathBuf::from(DEFAULT_MODELS_DIR))),
-        Some(value) => Some(Some(PathBuf::from(value.as_str()?))),
+        None => Some(Some(Some(PathBuf::from(DEFAULT_MODELS_DIR)))),
+        Some(value) => Some(Some(Some(PathBuf::from(value.as_str()?)))),
     }
 }
 

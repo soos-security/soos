@@ -998,6 +998,7 @@ gesture is a double blink, the default is `"none"`, a 1 to 4 MB eye-state model 
   missing or altered stops the daemon at start-up (the pipeline hashes every attested model),
   like the optional PAD member. Neither `scripts/setup.sh` nor `soos-admin` downloads it yet
   (follow-up). `soos-admin status` prints a `Presence Intent:` line: `off`, `double blink
+  (presence off: ...)` (`[presence] enabled = false`: the model is never loaded), `double blink
   (eye-state model attested; ...)`, `double blink: model missing (...)`, `double blink: model
   file missing (...)` or `unknown (...)`; it never prints a raw value of either file.
 - **Cost.** One eye-state read (Face Mesh V2 then Blendshape V2 on the 112x112 aligned crop

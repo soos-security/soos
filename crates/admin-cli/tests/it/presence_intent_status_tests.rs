@@ -185,3 +185,26 @@ fn test_dbi26_reads_real_files() {
         "off"
     );
 }
+
+/// DBI26 (review MINOR 1): with `[presence] enabled = false` soos-daemon never starts presence
+/// and never loads the model, so the line says presence is off, without reading the manifest;
+/// a non-boolean `enabled` is refused like soos-daemon refuses it.
+#[test]
+fn test_dbi26_gesture_with_presence_off_reads_presence_off() {
+    let text = "[presence]\nenabled = false\npresence_intent = \"double_blink\"\n";
+    let summary =
+        presence_intent_summary_from(text, |_| panic!("manifest read"), |_| panic!("file check"));
+    assert_eq!(
+        summary,
+        "double blink (presence off: [presence] enabled = false, the eye-state model is not loaded)"
+    );
+    let on = "[presence]\nenabled = true\npresence_intent = \"double_blink\"\n";
+    assert!(
+        presence_intent_summary_from(on, |_| Ok(ATTESTED_MANIFEST.into()), |_| true)
+            .starts_with("double blink (eye-state model attested")
+    );
+    let bad = "[presence]\nenabled = \"no\"\npresence_intent = \"double_blink\"\n";
+    let summary =
+        presence_intent_summary_from(bad, |_| panic!("manifest read"), |_| panic!("file check"));
+    assert!(summary.starts_with("unknown ("), "{summary}");
+}

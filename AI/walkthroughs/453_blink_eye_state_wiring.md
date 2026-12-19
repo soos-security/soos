@@ -58,7 +58,8 @@ would take face authentication down for an opt-in presence feature.
 
 `soos-admin status` prints `Presence Intent:` after `Absence Lock:`. It reads `daemon.toml` with the
 shared bounded reader, then, for `"double_blink"`, the manifest under `[pipeline] models_dir`
-(default `/var/lib/soos/models`): `off`, `double blink (eye-state model attested; ...)`,
+(default `/var/lib/soos/models`): `off`, `double blink (presence off: ...)` when
+`[presence] enabled = false` (the daemon never loads the model then; the manifest is not read), `double blink (eye-state model attested; ...)`,
 `double blink: model missing (...)`, `double blink: model file missing (...)`, or
 `unknown (...)`. It prints only fixed words. A refused `presence_intent` value is never echoed, and
 a manifest file name that is not a plain name is never joined to the directory. The hash is the
