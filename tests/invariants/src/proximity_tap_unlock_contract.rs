@@ -117,6 +117,9 @@ fn test_ptu23_docs_adr_matrix_walkthrough() {
     let doc = read(DOC);
     for needle in [
         "tap_unlock",
+        "tap_unlock_user",
+        "Which session is unlocked",
+        "account guard",
         "off by default",
         "relay",
         "56db3068-b0d3-4b45-96b9-1d28c70d815e",
@@ -146,6 +149,9 @@ fn test_ptu23_docs_adr_matrix_walkthrough() {
         "#876",
         "activity notice",
         "UnlockSession",
+        "tap_unlock_user",
+        "AccountGuard",
+        "withdrawn",
     ] {
         assert!(
             adr.contains(needle),
@@ -153,7 +159,7 @@ fn test_ptu23_docs_adr_matrix_walkthrough() {
         );
     }
     let matrix = read("AI/VERIFICATION_MATRIX.md");
-    for row in 1..=23 {
+    for row in 1..=28 {
         assert!(
             matrix.contains(&format!("| PTU{row} |")),
             "AI/VERIFICATION_MATRIX.md has row PTU{row}"

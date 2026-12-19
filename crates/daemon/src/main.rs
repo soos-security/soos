@@ -398,6 +398,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                     runner.gate().clone(),
                     Arc::new(move || lost_probe.is_engaged()),
                     config.hwkey.mode.allows_remote_unlock(),
+                    Arc::new(SystemAccountGuard::new()),
                 );
                 let runner_task = tokio::spawn(runner.run(stop_rx.clone()));
                 let runner_abort = runner_task.abort_handle();
@@ -408,6 +409,12 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                                 key_mode = config.hwkey.mode.as_str(),
                                 "Proximity tap unlock is on but the security key mode requires \
                                  the key: every tap is refused"
+                            );
+                        }
+                        if proximity_settings.tap_unlock_user.is_none() {
+                            warn!(
+                                "Proximity tap unlock is on but [proximity] tap_unlock_user is \
+                                 not set: every tap is refused"
                             );
                         }
                         info!("Proximity tap unlock started");

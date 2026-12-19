@@ -13,8 +13,16 @@ The feature is **off by default**. In `/etc/soos/daemon.toml`:
 
 ```toml
 [proximity]
-tap_unlock = true   # default false
+tap_unlock = true          # default false
+tap_unlock_user = "alice"  # required: the one account whose session a tap may unlock
 ```
+
+**Which session is unlocked.** Only the locked graphical session of the account named in
+`tap_unlock_user`, and only when it is the one local `user` session on the seat. A tap never
+unlocks the session of any other account, never chooses between several sessions (fast user
+switching refuses), and never unlocks a login screen, `sudo`, `su` or polkit. Without
+`tap_unlock_user` every tap is refused (`owner_unset`). The pairing record has no account field
+(ADR, item (12)), so the owner is set here, in the root-owned configuration.
 
 then restart `soos-daemon`. It also needs a paired phone (`sudo soos-admin proximity pair`,
 `Docs/PROXIMITY_PAIRING.md`). With `tap_unlock = false` the daemon builds no tap driver: it never
@@ -32,13 +40,19 @@ One task of `soos-daemon` steps every second:
    as for the remote unlock of `soos-remote`, #876). No Bluetooth or logind call is made then.
 2. **Session.** logind lists the seat sessions (bounded). The candidate is the one local seat
    session of class `user`; none or several (fast user switching, a remote session) is ambiguous
-   and refused, as is a candidate that is not locked.
+   and refused, as is a candidate that is not locked. A candidate whose logind user name is not
+   `tap_unlock_user` (or whose UID is unknown) is refused (`not_owner`) before any Bluetooth call.
 3. **Answer.** The PC reads the phone's response characteristic (bounded). An empty value means
    no tap. A value is checked by `soos_proximity::TapUnlock::verify`.
 4. **Challenge.** Without an answer, the PC writes a fresh challenge every 2 s: a 32-byte nonce
    from the OS CSPRNG (`getrandom`, never all-zero), this PC's id (random per daemon start), the
    issue time and an expiry 5 s later on the PC clock. At most four challenges are open.
-5. **Unlock.** A grant leads to one logind `UnlockSession` on the candidate session through the
+5. **Confirm.** After a grant and right before the unlock: the owner's account passes the account
+   guard of presence unlock (`pam_faillock`, shadow expiry, locked password, disabled account;
+   bounded, an undeterminable answer refuses: `account_refused`), and logind is read again: the
+   same session id must still exist, be locked, and belong to the same user name and UID
+   (`session_changed` otherwise).
+6. **Unlock.** A grant leads to one logind `UnlockSession` on the candidate session through the
    daemon's existing logind client (the call presence unlock makes, and the call `soos-remote`
    makes for `POST /api/unlock`). Never `SetLockedHint`, never another session.
 
@@ -56,7 +70,12 @@ One task of `soos-daemon` steps every second:
 | `zero_nonce` | the CSPRNG gave an all-zero nonce (nothing issued) |
 | `malformed` | not a 207-byte v1 answer, or an invalid echoed challenge or key |
 | `wrong_pc_id` | the echoed challenge names another PC |
-| `unknown_challenge` | never issued here, forgotten, or altered |
+| `owner_unset` | `tap_unlock_user` is not set |
+| `not_owner` | the candidate session belongs to another account |
+| `account_refused` | the owner's account is refused by the account guard |
+| `session_changed` | the session vanished, was unlocked or changed owner before the unlock |
+| `unknown_challenge` | never issued here, or altered |
+| `withdrawn` | a challenge this PC withdrew itself (context reset, eviction): an honest late answer, not counted |
 | `replay` | the nonce was already answered once (64 nonces remembered) |
 | `expired` | past the 5 s lifetime on the PC clock or on the monotonic clock |
 | `unpaired_key` | the answer carries another public key than the paired one |
@@ -64,7 +83,9 @@ One task of `soos-daemon` steps every second:
 | `duplicate` | the same answer as the last one processed: ignored, never an attempt |
 
 Suspicious refusals (malformed, wrong PC id, unknown, replay, unpaired key, bad signature) count
-towards the lockout; an honest late tap (`expired`) does not. A known nonce is consumed by its
+towards the lockout; an honest late tap (`expired`) and an answer to a challenge the PC withdrew
+itself after a one-tick `Uncertain` or a logind failure (`withdrawn`, the 16 last are remembered)
+do not, so a flickering signal never locks the owner out while forged answers still do. A known nonce is consumed by its
 first attempt, whatever the outcome.
 
 ### Rate limit

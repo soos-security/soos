@@ -42,6 +42,9 @@ pub const TAP_CHALLENGE_LIFETIME_MS: u64 = MAX_CHALLENGE_LIFETIME_MS;
 pub const MAX_OUTSTANDING_CHALLENGES: usize = 4;
 /// Accepted or refused nonces remembered against replay (a nonce outlives its challenge here).
 pub const MAX_CONSUMED_NONCES: usize = 64;
+/// Challenges this PC withdrew itself (context reset, eviction) remembered so a late honest
+/// answer to one is [`TapRefusal::Withdrawn`], not a suspicious [`TapRefusal::UnknownChallenge`].
+pub const MAX_WITHDRAWN_CHALLENGES: usize = 16;
 /// Shortest time between two verified attempts; equal to `soos-remote`'s
 /// `MIN_UNLOCK_INTERVAL_MS` (pinned by an invariant test).
 pub const MIN_TAP_ATTEMPT_INTERVAL_MS: u64 = 2_000;
@@ -63,6 +66,15 @@ const SIGNATURE_START: usize = KEY_START + PUBLIC_KEY_LEN;
 pub enum TapRefusal {
     /// `[proximity] tap_unlock` is off.
     FeatureOff,
+    /// `[proximity] tap_unlock_user` is not set: no owner account, so no session may be opened.
+    OwnerUnset,
+    /// The candidate session belongs to another account than the configured owner.
+    NotOwner,
+    /// The owner's account is refused by the account guard (locked, expired, disabled, or
+    /// undeterminable).
+    AccountRefused,
+    /// The session changed between the answer and the unlock (gone, unlocked, other user).
+    SessionChanged,
     /// Lost mode is armed (#570): no proximity unlock path.
     LostMode,
     /// `[hwkey] mode` is `key_only` or `key_and_face`: the security key is required (#876).
@@ -81,8 +93,10 @@ pub enum TapRefusal {
     Malformed,
     /// The echoed challenge names another PC.
     WrongPcId,
-    /// The echoed challenge was never issued by this PC (or was forgotten).
+    /// The echoed challenge was never issued by this PC (or was altered or forgotten).
     UnknownChallenge,
+    /// The echoed challenge is one this PC withdrew itself (an honest late answer after a reset).
+    Withdrawn,
     /// The nonce was already answered once.
     Replay,
     /// The challenge expired on the PC clock or on the monotonic clock.
@@ -101,6 +115,10 @@ impl TapRefusal {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::FeatureOff => "feature_off",
+            Self::OwnerUnset => "owner_unset",
+            Self::NotOwner => "not_owner",
+            Self::AccountRefused => "account_refused",
+            Self::SessionChanged => "session_changed",
             Self::LostMode => "lost_mode",
             Self::KeyRequired => "key_required",
             Self::SessionNotLocked => "session_not_locked",
@@ -112,6 +130,7 @@ impl TapRefusal {
             Self::Malformed => "malformed",
             Self::WrongPcId => "wrong_pc_id",
             Self::UnknownChallenge => "unknown_challenge",
+            Self::Withdrawn => "withdrawn",
             Self::Replay => "replay",
             Self::Expired => "expired",
             Self::UnpairedKey => "unpaired_key",
@@ -121,7 +140,8 @@ impl TapRefusal {
     }
 
     /// Whether the refusal counts towards the lockout (an answer that an honest phone would not
-    /// send). An expired honest tap does not count.
+    /// send). An expired honest tap and an answer to a challenge this PC withdrew itself do not
+    /// count.
     #[must_use]
     pub const fn is_suspicious(self) -> bool {
         matches!(
@@ -147,6 +167,8 @@ impl fmt::Display for TapRefusal {
 pub struct TapContext {
     /// `[proximity] tap_unlock`.
     pub enabled: bool,
+    /// `[proximity] tap_unlock_user` is set.
+    pub owner_set: bool,
     /// Lost mode armed.
     pub lost_mode: bool,
     /// `KeyMode::allows_remote_unlock()` of `[hwkey] mode`.
@@ -163,6 +185,8 @@ impl TapContext {
     pub const fn refusal(&self) -> Option<TapRefusal> {
         if !self.enabled {
             Some(TapRefusal::FeatureOff)
+        } else if !self.owner_set {
+            Some(TapRefusal::OwnerUnset)
         } else if self.lost_mode {
             Some(TapRefusal::LostMode)
         } else if !self.remote_unlock_allowed {
@@ -320,6 +344,7 @@ pub struct TapUnlock {
     device: PairedDevice,
     outstanding: Vec<Outstanding>,
     consumed: Vec<[u8; NONCE_LEN]>,
+    withdrawn: Vec<ProximityChallenge>,
     last_attempt_mono_ms: Option<u64>,
     failures: u32,
     locked_until_mono_ms: Option<u64>,
@@ -335,6 +360,7 @@ impl TapUnlock {
             device,
             outstanding: Vec::with_capacity(MAX_OUTSTANDING_CHALLENGES),
             consumed: Vec::with_capacity(MAX_CONSUMED_NONCES),
+            withdrawn: Vec::with_capacity(MAX_WITHDRAWN_CHALLENGES),
             last_attempt_mono_ms: None,
             failures: 0,
             locked_until_mono_ms: None,
@@ -367,10 +393,26 @@ impl TapUnlock {
             .is_some_and(|until| now_mono_ms < until)
     }
 
-    /// Forgets every open challenge (the context no longer allows a tap). Answered nonces, the
-    /// limiter and the lockout are kept.
+    /// Forgets every open challenge (the context no longer allows a tap); each is remembered as
+    /// withdrawn. Answered nonces, the limiter and the lockout are kept.
     pub fn clear_outstanding(&mut self) {
-        self.outstanding.clear();
+        let open = std::mem::take(&mut self.outstanding);
+        for entry in open {
+            self.withdraw(entry.challenge);
+        }
+    }
+
+    fn withdraw(&mut self, challenge: ProximityChallenge) {
+        if self.withdrawn.len() >= MAX_WITHDRAWN_CHALLENGES {
+            self.withdrawn.remove(0);
+        }
+        self.withdrawn.push(challenge);
+    }
+
+    /// Challenges remembered as withdrawn (at most [`MAX_WITHDRAWN_CHALLENGES`]).
+    #[must_use]
+    pub fn withdrawn(&self) -> usize {
+        self.withdrawn.len()
     }
 
     /// Issues a challenge with `nonce` (from the OS CSPRNG) at `now_unix_ms` / `now_mono_ms`,
@@ -404,7 +446,8 @@ impl TapUnlock {
         let challenge = ProximityChallenge::new(nonce, self.pc_id, now_unix_ms, expires)
             .map_err(|_| TapRefusal::Malformed)?;
         if self.outstanding.len() >= MAX_OUTSTANDING_CHALLENGES {
-            self.outstanding.remove(0);
+            let oldest = self.outstanding.remove(0);
+            self.withdraw(oldest.challenge);
         }
         self.outstanding.push(Outstanding {
             challenge,
@@ -492,6 +535,12 @@ impl TapUnlock {
             .iter()
             .position(|open| open.challenge.nonce() == &nonce)
         else {
+            // An exact challenge this PC withdrew itself: honest, late, never suspicious.
+            if let Some(at) = self.withdrawn.iter().position(|w| w == challenge) {
+                self.withdrawn.remove(at);
+                self.remember(nonce);
+                return Err(TapRefusal::Withdrawn);
+            }
             return Err(TapRefusal::UnknownChallenge);
         };
         let open = self.outstanding.remove(index);

@@ -33,10 +33,11 @@ use super::adapter::BluezError;
 use super::gate::ProximityGate;
 use super::locker::LockFailure;
 use crate::config::ProximitySettings;
+use crate::presence::account::{AccountGuard, AccountState, UserName};
 use crate::presence::logind::{
     LogindSessionState, PresenceLogind, PresenceLogindError, SessionId, ZbusLogind,
 };
-use crate::presence::DBUS_CONNECT_TIMEOUT_MS;
+use crate::presence::{ACCOUNT_CHECK_TIMEOUT_MS, DBUS_CONNECT_TIMEOUT_MS};
 
 /// Period of one tap step.
 pub const TAP_POLL_INTERVAL_MS: u64 = 1_000;
@@ -112,8 +113,8 @@ pub trait TapTransport: Send + Sync + 'static {
 /// The candidate session of a tap unlock.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeatLock {
-    /// Exactly one local `user` seat session, and it is locked.
-    Locked(SessionId),
+    /// Exactly one local `user` seat session, and it is locked (logind's view of it).
+    Locked(LogindSessionState),
     /// Exactly one, and it is not locked.
     NotLocked,
     /// None, or more than one: the phone cannot say whose session to open, so nothing is.
@@ -130,7 +131,7 @@ pub fn select_tap_session(sessions: &[LogindSessionState]) -> SeatLock {
             && s.record.remote != Some(true)
     });
     match (candidates.next(), candidates.next()) {
-        (Some(only), None) if only.locked => SeatLock::Locked(only.id.clone()),
+        (Some(only), None) if only.locked => SeatLock::Locked(only.clone()),
         (Some(_), None) => SeatLock::NotLocked,
         _ => SeatLock::Ambiguous,
     }
@@ -140,6 +141,13 @@ pub fn select_tap_session(sessions: &[LogindSessionState]) -> SeatLock {
 pub trait TapSessions: Send + Sync + 'static {
     /// The candidate session ([`select_tap_session`] over the seat sessions).
     fn seat_lock(&self) -> impl Future<Output = Result<SeatLock, LockFailure>> + Send;
+
+    /// Fresh state of one session (`None` when it no longer exists), read right before the
+    /// unlock.
+    fn session(
+        &self,
+        id: &SessionId,
+    ) -> impl Future<Output = Result<Option<LogindSessionState>, LockFailure>> + Send;
 
     /// `Manager.UnlockSession(id)`.
     fn unlock(&self, id: &SessionId) -> impl Future<Output = Result<(), LockFailure>> + Send;
@@ -162,6 +170,13 @@ impl TapSessions for ZbusLogind {
             _ => LockFailure::Unavailable,
         })?;
         Ok(select_tap_session(&sessions))
+    }
+
+    async fn session(&self, id: &SessionId) -> Result<Option<LogindSessionState>, LockFailure> {
+        self.session_state(id).await.map_err(|err| match err {
+            PresenceLogindError::Timeout => LockFailure::Timeout,
+            _ => LockFailure::Unavailable,
+        })
     }
 
     async fn unlock(&self, id: &SessionId) -> Result<(), LockFailure> {
@@ -204,7 +219,15 @@ pub struct TapUnlockDriver<T, S> {
     gate: ProximityGate,
     lost_mode: Arc<dyn Fn() -> bool + Send + Sync>,
     remote_unlock_allowed: bool,
+    owner: Option<UserName>,
+    account_guard: Arc<dyn AccountGuard>,
     last_issue_mono_ms: Option<u64>,
+}
+
+/// The owner's candidate session, as seen before the BLE read.
+struct Candidate {
+    id: SessionId,
+    uid: u32,
 }
 
 async fn bounded<V, E>(
@@ -219,7 +242,13 @@ async fn bounded<V, E>(
 
 impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
     /// The driver when `settings.tap_unlock` is on; `None` (nothing built, nothing reachable)
-    /// when it is off or the CSPRNG cannot draw a PC id.
+    /// when it is off or the CSPRNG cannot draw a PC id. The owner is
+    /// `settings.tap_unlock_user`; without one every step refuses (`OwnerUnset`). The account
+    /// guard is the one presence unlock uses.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one constructor wiring every independent input of the driver"
+    )]
     pub fn from_settings(
         settings: &ProximitySettings,
         device: PairedDevice,
@@ -228,6 +257,7 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
         gate: ProximityGate,
         lost_mode: Arc<dyn Fn() -> bool + Send + Sync>,
         remote_unlock_allowed: bool,
+        account_guard: Arc<dyn AccountGuard>,
     ) -> Option<Self> {
         if !settings.tap_unlock {
             return None;
@@ -241,6 +271,8 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
             gate,
             lost_mode,
             remote_unlock_allowed,
+            owner: settings.tap_unlock_user.clone(),
+            account_guard,
             last_issue_mono_ms: None,
         })
     }
@@ -254,6 +286,7 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
     fn context(&self, session_locked: bool) -> TapContext {
         TapContext {
             enabled: true,
+            owner_set: self.owner.is_some(),
             lost_mode: (self.lost_mode)(),
             remote_unlock_allowed: self.remote_unlock_allowed,
             session_locked,
@@ -275,7 +308,14 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
         )
         .await
         {
-            Ok(SeatLock::Locked(id)) => id,
+            Ok(SeatLock::Locked(state)) => match self.owners(&state) {
+                Some(candidate) => candidate,
+                None => {
+                    // Another account's session: no BLE call, nothing is unlocked.
+                    self.tap.clear_outstanding();
+                    return TapStep::Idle(TapRefusal::NotOwner);
+                }
+            },
             Ok(SeatLock::NotLocked | SeatLock::Ambiguous) => {
                 self.tap.clear_outstanding();
                 return TapStep::Idle(TapRefusal::SessionNotLocked);
@@ -303,7 +343,13 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
                 .tap
                 .verify(&answer, &context, now_unix_ms, now_mono_ms, &P256Verifier)
             {
-                Ok(grant) => return self.unlock(&session, &grant.device().to_hex()).await,
+                Ok(grant) => {
+                    if let Err(refusal) = self.confirm(&session).await {
+                        audit_refusal(refusal);
+                        return TapStep::Refused(refusal);
+                    }
+                    return self.unlock(&session.id, &grant.device().to_hex()).await;
+                }
                 Err(TapRefusal::Duplicate) => {}
                 Err(refusal) => {
                     audit_refusal(refusal);
@@ -312,6 +358,51 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
             }
         }
         self.issue(&address, now_unix_ms, now_mono_ms).await
+    }
+
+    /// The candidate when `state` is the owner's session with a known UID.
+    fn owners(&self, state: &LogindSessionState) -> Option<Candidate> {
+        let owner = self.owner.as_ref()?;
+        if state.user_name.as_ref() != Some(owner) {
+            return None;
+        }
+        Some(Candidate {
+            id: state.id.clone(),
+            uid: state.record.uid?,
+        })
+    }
+
+    /// After a grant, right before `UnlockSession`: the owner's account is usable (the account
+    /// guard of presence unlock, bounded, on the blocking pool), and logind still shows the same
+    /// session, locked, of the same owner and UID.
+    async fn confirm(&self, candidate: &Candidate) -> Result<(), TapRefusal> {
+        let owner = self.owner.clone().ok_or(TapRefusal::OwnerUnset)?;
+        let guard = Arc::clone(&self.account_guard);
+        let uid = candidate.uid;
+        let user = owner.clone();
+        let job = tokio::task::spawn_blocking(move || guard.check(&user, uid));
+        match tokio::time::timeout(Duration::from_millis(ACCOUNT_CHECK_TIMEOUT_MS), job).await {
+            Ok(Ok(AccountState::Usable)) => {}
+            Ok(Ok(AccountState::Refused(_)) | Err(_)) | Err(_) => {
+                return Err(TapRefusal::AccountRefused)
+            }
+        }
+        let fresh = bounded(
+            TAP_LOGIND_TIMEOUT_MS,
+            LockFailure::Timeout,
+            self.sessions.session(&candidate.id),
+        )
+        .await;
+        match fresh {
+            Ok(Some(state))
+                if state.locked
+                    && state.user_name.as_ref() == Some(&owner)
+                    && state.record.uid == Some(candidate.uid) =>
+            {
+                Ok(())
+            }
+            Ok(_) | Err(_) => Err(TapRefusal::SessionChanged),
+        }
     }
 
     async fn issue(
@@ -406,7 +497,12 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
 
 /// One log line per refused answer: the refusal name only.
 fn audit_refusal(refusal: TapRefusal) {
-    if refusal.is_suspicious() || refusal == TapRefusal::LockedOut {
+    if refusal.is_suspicious()
+        || matches!(
+            refusal,
+            TapRefusal::LockedOut | TapRefusal::AccountRefused | TapRefusal::SessionChanged
+        )
+    {
         warn!(
             refusal = refusal.as_str(),
             "Proximity tap unlock refused an answer of the phone; the session stays locked"
@@ -427,6 +523,7 @@ impl<T, S> std::fmt::Debug for TapUnlockDriver<T, S> {
         f.debug_struct("TapUnlockDriver")
             .field("tap", &self.tap)
             .field("remote_unlock_allowed", &self.remote_unlock_allowed)
+            .field("owner_set", &self.owner.is_some())
             .finish_non_exhaustive()
     }
 }

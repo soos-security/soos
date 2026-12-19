@@ -102,6 +102,9 @@ pub struct ZbusBluez {
     device: tokio::sync::Mutex<Option<String>>,
     /// When the last lookup found nothing, the earliest time of the next one.
     lookup: tokio::sync::Mutex<LookupThrottle>,
+    /// Tap unlock characteristic object paths by UUID (GitHub #684), resolved once per
+    /// connection; cleared by [`Self::reset`] and after any failed call on one of them.
+    tap_paths: tokio::sync::Mutex<HashMap<&'static str, String>>,
 }
 
 impl ZbusBluez {
@@ -121,6 +124,7 @@ impl ZbusBluez {
         *self.slot.lock().await = None;
         *self.device.lock().await = None;
         self.lookup.lock().await.clear();
+        self.tap_paths.lock().await.clear();
     }
 
     /// The object path of the device whose `Address` / `AddressType` is `address`, from one
@@ -371,9 +375,10 @@ impl ZbusBluez {
     async fn tap_characteristic(
         &self,
         address: &IdentityAddress,
-        uuid: &str,
+        uuid: &'static str,
     ) -> Result<String, BluezError> {
         BluezAdapter::connect(self).await?;
+        let cached = self.tap_paths.lock().await.get(uuid).cloned();
         let Some(device) = self.device_object(address).await? else {
             return Err(BluezError::Call);
         };
@@ -381,6 +386,9 @@ impl ZbusBluez {
             Ok(_) => {}
             Err(CallFailure::Method(name)) if name == ALREADY_CONNECTED => {}
             Err(failure) => return Err(Self::adapter_failure(failure)),
+        }
+        if let Some(path) = cached {
+            return Ok(path);
         }
         let reply = self
             .call("/", OBJECT_MANAGER_IFACE, "GetManagedObjects", &())
@@ -390,7 +398,14 @@ impl ZbusBluez {
             self.reset().await;
             return Err(BluezError::Malformed);
         };
-        find_characteristic(&objects, &device, uuid).ok_or(BluezError::Call)
+        let path = find_characteristic(&objects, &device, uuid).ok_or(BluezError::Call)?;
+        self.tap_paths.lock().await.insert(uuid, path.clone());
+        Ok(path)
+    }
+
+    /// Forgets the cached path of `uuid` after a failed call on it.
+    async fn forget_tap_path(&self, uuid: &'static str) {
+        self.tap_paths.lock().await.remove(uuid);
     }
 }
 
@@ -405,15 +420,22 @@ impl super::tap_unlock::TapTransport for ZbusBluez {
             .await?;
         let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
         options.insert("type", Variant::from("request"));
-        self.call(
-            &path,
-            GATT_CHARACTERISTIC_IFACE,
-            "WriteValue",
-            &(challenge.to_vec(), options),
-        )
-        .await
-        .map(|_| ())
-        .map_err(Self::adapter_failure)
+        let uuid = soos_proximity::TAP_CHALLENGE_CHARACTERISTIC_UUID;
+        match self
+            .call(
+                &path,
+                GATT_CHARACTERISTIC_IFACE,
+                "WriteValue",
+                &(challenge.to_vec(), options),
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(failure) => {
+                self.forget_tap_path(uuid).await;
+                Err(Self::adapter_failure(failure))
+            }
+        }
     }
 
     async fn read_answer(&self, address: &IdentityAddress) -> Result<Vec<u8>, BluezError> {
@@ -421,10 +443,17 @@ impl super::tap_unlock::TapTransport for ZbusBluez {
             .tap_characteristic(address, soos_proximity::TAP_RESPONSE_CHARACTERISTIC_UUID)
             .await?;
         let options: HashMap<&str, Variant<'_>> = HashMap::new();
-        let reply = self
+        let reply = match self
             .call(&path, GATT_CHARACTERISTIC_IFACE, "ReadValue", &(options,))
             .await
-            .map_err(Self::adapter_failure)?;
+        {
+            Ok(reply) => reply,
+            Err(failure) => {
+                self.forget_tap_path(soos_proximity::TAP_RESPONSE_CHARACTERISTIC_UUID)
+                    .await;
+                return Err(Self::adapter_failure(failure));
+            }
+        };
         match reply.body().deserialize::<Vec<u8>>() {
             Ok(value) if value.len() <= super::tap_unlock::MAX_TAP_ANSWER_LEN => Ok(value),
             Ok(_) | Err(_) => Err(BluezError::Malformed),

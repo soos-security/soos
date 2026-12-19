@@ -8,8 +8,9 @@ use soos_proximity::{
     ChallengeSignature, DeviceId, DevicePublicKey, IdentityAddress, PairedDevice, PcId,
     ProximityChallenge, ProximityState, SignatureVerifier, TapContext, TapRefusal, TapResponse,
     TapUnlock, CHALLENGE_LEN, MAX_CONSUMED_NONCES, MAX_OUTSTANDING_CHALLENGES,
-    MIN_TAP_ATTEMPT_INTERVAL_MS, PUBLIC_KEY_LEN, RESPONSE_LEN, RESPONSE_MAGIC, SIGNATURE_LEN,
-    SIGNING_DOMAIN, TAP_CHALLENGE_LIFETIME_MS, TAP_LOCKOUT_AFTER_FAILURES, TAP_LOCKOUT_MS,
+    MAX_WITHDRAWN_CHALLENGES, MIN_TAP_ATTEMPT_INTERVAL_MS, PUBLIC_KEY_LEN, RESPONSE_LEN,
+    RESPONSE_MAGIC, SIGNATURE_LEN, SIGNING_DOMAIN, TAP_CHALLENGE_LIFETIME_MS,
+    TAP_LOCKOUT_AFTER_FAILURES, TAP_LOCKOUT_MS,
 };
 
 const T0: u64 = 1_800_000_000_000;
@@ -59,6 +60,7 @@ fn device() -> PairedDevice {
 fn open() -> TapContext {
     TapContext {
         enabled: true,
+        owner_set: true,
         lost_mode: false,
         remote_unlock_allowed: true,
         session_locked: true,
@@ -190,12 +192,23 @@ fn test_ptu2_context_refusals() {
     // Feature off wins over everything else.
     let all = TapContext {
         enabled: false,
+        owner_set: false,
         lost_mode: true,
         remote_unlock_allowed: false,
         session_locked: false,
         state: ProximityState::Away,
     };
     assert_eq!(all.refusal(), Some(TapRefusal::FeatureOff));
+    assert_eq!(
+        TapContext {
+            owner_set: false,
+            lost_mode: true,
+            ..open()
+        }
+        .refusal(),
+        Some(TapRefusal::OwnerUnset),
+        "no owner account refuses right after the feature switch"
+    );
     assert_eq!(open().refusal(), None);
     assert_eq!(TapRefusal::FeatureOff.as_str(), "feature_off");
 }
@@ -490,8 +503,8 @@ fn test_ptu12_bounds_and_zero_nonce() {
             1,
             &Scripted::new(true)
         ),
-        Err(TapRefusal::UnknownChallenge),
-        "the oldest open challenge was forgotten"
+        Err(TapRefusal::Withdrawn),
+        "the oldest open challenge was withdrawn by the PC itself"
     );
 
     let ok = Scripted::new(true);
@@ -567,4 +580,68 @@ fn test_ptu13_valid_signature_refused_by_context() {
         assert!(ok.messages.borrow().is_empty(), "no signature was checked");
         assert_eq!(t.outstanding(), 0);
     }
+}
+
+/// PTU24 (review of #684): five honest answers to challenges this PC withdrew itself (a logind
+/// failure or a one-tick `Uncertain` reset) never lock the owner out, while five answers to
+/// challenges never issued (forged) still do; the withdrawn memory is bounded.
+#[test]
+fn test_ptu24_withdrawn_challenges_do_not_lock_out() {
+    let ok = Scripted::new(true);
+    let mut t = tap();
+    let mut now = 0_u64;
+    for i in 0..(TAP_LOCKOUT_AFTER_FAILURES * 2) {
+        let c = t
+            .issue(nonce(10 + i as u8), &open(), T0 + now, now)
+            .unwrap();
+        t.clear_outstanding(); // our own reset between the challenge and the tap
+        assert_eq!(
+            t.verify(&answer(&c, key(1)), &open(), T0 + now + 10, now + 10, &ok),
+            Err(TapRefusal::Withdrawn)
+        );
+        // Answered once: the same withdrawn challenge again is a replay.
+        now += MIN_TAP_ATTEMPT_INTERVAL_MS;
+    }
+    assert!(!t.locked_out_at(now), "flickers never lock the owner out");
+    assert!(!TapRefusal::Withdrawn.is_suspicious());
+    let c = t.issue(nonce(99), &open(), T0 + now, now).unwrap();
+    assert!(t
+        .verify(&answer(&c, key(1)), &open(), T0 + now + 10, now + 10, &ok)
+        .is_ok());
+
+    let mut t = tap();
+    let mut now = 0_u64;
+    for i in 0..TAP_LOCKOUT_AFTER_FAILURES {
+        let forged = ProximityChallenge::new(
+            nonce(40 + i as u8),
+            PcId::from_bytes(PC),
+            T0 + now,
+            T0 + now + 1_000,
+        )
+        .unwrap();
+        assert_eq!(
+            t.verify(&answer(&forged, key(1)), &open(), T0 + now, now, &ok),
+            Err(TapRefusal::UnknownChallenge)
+        );
+        now += MIN_TAP_ATTEMPT_INTERVAL_MS;
+    }
+    assert!(t.locked_out_at(now), "forged answers still lock out");
+
+    // A withdrawn nonce with altered times is not honest: unknown, suspicious.
+    let mut t = tap();
+    let c = t.issue(nonce(1), &open(), T0, 0).unwrap();
+    t.clear_outstanding();
+    let altered =
+        ProximityChallenge::new(*c.nonce(), PcId::from_bytes(PC), T0 + 1, T0 + 1_000).unwrap();
+    assert_eq!(
+        t.verify(&answer(&altered, key(1)), &open(), T0 + 10, 10, &ok),
+        Err(TapRefusal::UnknownChallenge)
+    );
+
+    let mut t = tap();
+    for i in 0..(MAX_WITHDRAWN_CHALLENGES + 8) {
+        t.issue(nonce(1 + i as u8), &open(), T0, 0).unwrap();
+        t.clear_outstanding();
+    }
+    assert_eq!(t.withdrawn(), MAX_WITHDRAWN_CHALLENGES);
 }

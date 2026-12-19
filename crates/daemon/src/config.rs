@@ -370,7 +370,7 @@ pub struct LostModeConfig {
 
 /// `[proximity]` table (GitHub #683, ADR 2026-12-12 "Proximity Gate and Walk-Away Lock"): the
 /// proximity gate and the walk-away lock, both off by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProximitySettings {
     /// `gate`: which unlock paths need the paired phone near (`off` by default).
     pub gate: soos_proximity::GateMode,
@@ -385,6 +385,10 @@ pub struct ProximitySettings {
     /// Unlock: Signed Challenge From the Paired Phone"). `false` by default: no challenge is
     /// written to the phone and no tap unlock code path runs.
     pub tap_unlock: bool,
+    /// `tap_unlock_user`: the one account whose session a tap may unlock (GitHub #684, review
+    /// MAJOR). `None` by default: with `tap_unlock` on and no owner, every tap is refused
+    /// (`TapRefusal::OwnerUnset`).
+    pub tap_unlock_user: Option<crate::presence::account::UserName>,
 }
 
 impl Default for ProximitySettings {
@@ -394,6 +398,7 @@ impl Default for ProximitySettings {
             walk_away_lock: false,
             walk_away_delay_s: soos_proximity::DEFAULT_WALK_AWAY_DELAY_S,
             tap_unlock: false,
+            tap_unlock_user: None,
         }
     }
 }
@@ -742,6 +747,8 @@ struct ProximityConfigFile {
     walk_away_delay_s: Option<toml::Value>,
     /// `true` or `false` (GitHub #684).
     tap_unlock: Option<bool>,
+    /// A login name (GitHub #684).
+    tap_unlock_user: Option<String>,
 }
 
 /// `[hwkey]` table (GitHub #817). Unknown keys are a hard error (a typo must never leave the
@@ -777,6 +784,13 @@ fn apply_proximity(
     }
     if let Some(on) = file.tap_unlock {
         settings.tap_unlock = on;
+    }
+    if let Some(raw) = file.tap_unlock_user {
+        settings.tap_unlock_user = Some(
+            crate::presence::account::UserName::parse(&raw).ok_or_else(|| {
+                DaemonError::Config("[proximity] tap_unlock_user must be a valid login name".into())
+            })?,
+        );
     }
     if let Some(raw) = file.walk_away_delay_s {
         let invalid = || {

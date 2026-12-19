@@ -1,5 +1,5 @@
 //! Contract tests of tap to unlock in `soos-daemon` (GitHub #684; ADR 2026-12-19 "Proximity Tap
-//! Unlock: Signed Challenge From the Paired Phone"; matrix PTU14–PTU20).
+//! Unlock: Signed Challenge From the Paired Phone"; matrix PTU14–PTU20, PTU25–PTU28).
 //!
 //! Nothing here talks to the system bus: the phone is the scripted [`PhoneGatt`] double, which
 //! signs with a real P-256 key, and logind is the counting [`Seat`] double
@@ -32,7 +32,8 @@ use soos_proximity::{
     TapResponse, CHALLENGE_LEN, MIN_TAP_ATTEMPT_INTERVAL_MS,
 };
 
-use crate::common::{bound_record, sid, user};
+use crate::common::{bound_record, session, sid, user, StaticAccountGuard};
+use soos_daemon::presence::account::{AccountRefusal, AccountState};
 
 const T0: u64 = 1_800_000_000_000;
 
@@ -99,18 +100,32 @@ impl PhoneGatt {
     }
 }
 
-/// logind: a scripted seat lock and a counter of `UnlockSession` calls.
+/// logind: a scripted seat lock, a scripted fresh re-read (defaults to the seat lock's
+/// session) and a counter of `UnlockSession` calls.
 #[derive(Clone)]
 struct Seat {
     lock: Arc<Mutex<SeatLock>>,
+    reread: Arc<Mutex<Option<Option<LogindSessionState>>>>,
     listed: Arc<AtomicUsize>,
     unlocked: Arc<Mutex<Vec<String>>>,
 }
 
+const OWNER: &str = "owner";
+const OWNER_UID: u32 = 1000;
+
+fn owner_session(locked: bool) -> LogindSessionState {
+    session("c7", OWNER_UID, OWNER, locked)
+}
+
 impl Seat {
     fn locked() -> Self {
+        Self::with(SeatLock::Locked(owner_session(true)))
+    }
+
+    fn with(lock: SeatLock) -> Self {
         Self {
-            lock: Arc::new(Mutex::new(SeatLock::Locked(sid("c7")))),
+            lock: Arc::new(Mutex::new(lock)),
+            reread: Arc::new(Mutex::new(None)),
             listed: Arc::new(AtomicUsize::new(0)),
             unlocked: Arc::new(Mutex::new(Vec::new())),
         }
@@ -121,6 +136,16 @@ impl TapSessions for Seat {
     async fn seat_lock(&self) -> Result<SeatLock, LockFailure> {
         self.listed.fetch_add(1, Ordering::SeqCst);
         Ok(self.lock.lock().unwrap().clone())
+    }
+
+    async fn session(&self, _id: &SessionId) -> Result<Option<LogindSessionState>, LockFailure> {
+        if let Some(scripted) = self.reread.lock().unwrap().clone() {
+            return Ok(scripted);
+        }
+        Ok(match self.lock.lock().unwrap().clone() {
+            SeatLock::Locked(state) => Some(state),
+            _ => None,
+        })
     }
 
     async fn unlock(&self, id: &SessionId) -> Result<(), LockFailure> {
@@ -138,8 +163,13 @@ fn near_gate() -> ProximityGate {
 fn on() -> ProximitySettings {
     ProximitySettings {
         tap_unlock: true,
+        tap_unlock_user: Some(user(OWNER)),
         ..ProximitySettings::default()
     }
+}
+
+fn usable() -> Arc<StaticAccountGuard> {
+    Arc::new(StaticAccountGuard(AccountState::Usable))
 }
 
 struct Rig {
@@ -152,20 +182,29 @@ struct Rig {
 }
 
 fn rig(remote_unlock_allowed: bool) -> Rig {
+    rig_with(remote_unlock_allowed, &on(), Seat::locked(), usable())
+}
+
+fn rig_with(
+    remote_unlock_allowed: bool,
+    settings: &ProximitySettings,
+    seat: Seat,
+    guard: Arc<StaticAccountGuard>,
+) -> Rig {
     let key = signing_key(3);
     let phone = PhoneGatt::default();
-    let seat = Seat::locked();
     let gate = near_gate();
     let lost = Arc::new(AtomicBool::new(false));
     let probe = Arc::clone(&lost);
     let driver = TapUnlockDriver::from_settings(
-        &on(),
+        settings,
         device(&key),
         phone.clone(),
         seat.clone(),
         gate.clone(),
         Arc::new(move || probe.load(Ordering::SeqCst)),
         remote_unlock_allowed,
+        guard,
     )
     .expect("tap unlock on builds a driver");
     Rig {
@@ -229,6 +268,7 @@ fn test_ptu15_off_by_default_nothing_reachable() {
         near_gate(),
         Arc::new(|| false),
         true,
+        usable(),
     );
     assert!(driver.is_none(), "tap_unlock off builds nothing");
     assert_eq!(phone.calls.load(Ordering::SeqCst), 0);
@@ -241,6 +281,14 @@ fn test_ptu15_off_by_default_nothing_reachable() {
     assert!(!config.proximity.tap_unlock);
     assert!(DaemonConfig::from_toml_str("[proximity]\ntap_unlok = true\n").is_err());
     assert!(DaemonConfig::from_toml_str("[proximity]\ntap_unlock = \"yes\"\n").is_err());
+    assert_eq!(ProximitySettings::default().tap_unlock_user, None);
+    let config = DaemonConfig::from_toml_str(
+        "[proximity]\ntap_unlock = true\ntap_unlock_user = \"owner\"\n",
+    )
+    .unwrap();
+    assert_eq!(config.proximity.tap_unlock_user, Some(user("owner")));
+    assert!(DaemonConfig::from_toml_str("[proximity]\ntap_unlock_user = \"bad name\"\n").is_err());
+    assert!(DaemonConfig::from_toml_str("[proximity]\ntap_unlock_user = 7\n").is_err());
 }
 
 /// PTU16: end to end with doubles: locked and near, a challenge is written; the owner's signed
@@ -385,7 +433,7 @@ fn test_ptu19_candidate_session() {
     };
     assert_eq!(
         select_tap_session(&[make("1", "user", false, true)]),
-        SeatLock::Locked(sid("1"))
+        SeatLock::Locked(make("1", "user", false, true))
     );
     assert_eq!(
         select_tap_session(&[
@@ -420,4 +468,114 @@ fn test_ptu20_random_sources() {
     assert_ne!(a, [0; 32]);
     assert_ne!(a, b);
     assert_ne!(random_pc_id().unwrap().as_bytes(), &[0; 16]);
+}
+
+/// PTU25 (review MAJOR): only the configured owner's session is ever unlocked. The lone locked
+/// session of another user, or no `tap_unlock_user`, makes no BLE call and no `UnlockSession`.
+#[tokio::test]
+async fn test_ptu25_only_the_owner_session() {
+    let stranger = SeatLock::Locked(session("c9", 1001, "guest", true));
+    let mut r = rig_with(true, &on(), Seat::with(stranger), usable());
+    for t in [0, 2_000, 4_000] {
+        assert_eq!(
+            r.driver.step(T0 + t, t).await,
+            TapStep::Idle(TapRefusal::NotOwner)
+        );
+    }
+    assert_eq!(r.phone.calls.load(Ordering::SeqCst), 0);
+    assert!(r.seat.unlocked.lock().unwrap().is_empty());
+
+    // A valid answer to an earlier challenge is not enough once the session is another user's.
+    let mut r = rig(true);
+    r.driver.step(T0, 0).await;
+    r.phone.set_answer(sign(&r.key, &r.phone.last_challenge()));
+    *r.seat.lock.lock().unwrap() = SeatLock::Locked(session("c9", 1001, "guest", true));
+    assert_eq!(
+        r.driver.step(T0 + 500, 500).await,
+        TapStep::Idle(TapRefusal::NotOwner)
+    );
+    assert!(r.seat.unlocked.lock().unwrap().is_empty());
+
+    let unset = ProximitySettings {
+        tap_unlock: true,
+        ..ProximitySettings::default()
+    };
+    let mut r = rig_with(true, &unset, Seat::locked(), usable());
+    assert_eq!(
+        r.driver.step(T0, 0).await,
+        TapStep::Idle(TapRefusal::OwnerUnset)
+    );
+    assert_eq!(r.phone.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(r.seat.listed.load(Ordering::SeqCst), 0);
+}
+
+/// PTU26 (review MINOR): the account guard of presence unlock applies: a locked, expired or
+/// otherwise refused owner account never unlocks, even with a valid tap.
+#[tokio::test]
+async fn test_ptu26_account_guard() {
+    for refusal in [
+        AccountRefusal::AccountExpired,
+        AccountRefusal::PasswordLocked,
+        AccountRefusal::Faillocked,
+    ] {
+        let guard = Arc::new(StaticAccountGuard(AccountState::Refused(refusal)));
+        let mut r = rig_with(true, &on(), Seat::locked(), guard);
+        assert_eq!(r.driver.step(T0, 0).await, TapStep::Issued);
+        r.phone.set_answer(sign(&r.key, &r.phone.last_challenge()));
+        assert_eq!(
+            r.driver.step(T0 + 500, 500).await,
+            TapStep::Refused(TapRefusal::AccountRefused)
+        );
+        assert!(r.seat.unlocked.lock().unwrap().is_empty());
+    }
+}
+
+/// PTU27 (review MINOR): logind is read again right before `UnlockSession`; a session that
+/// vanished, was unlocked, or now belongs to another user or UID is not unlocked.
+#[tokio::test]
+async fn test_ptu27_session_reread_before_unlock() {
+    for fresh in [
+        None,
+        Some(owner_session(false)),
+        Some(session("c7", OWNER_UID, "guest", true)),
+        Some(session("c7", 4242, OWNER, true)),
+    ] {
+        let mut r = rig(true);
+        assert_eq!(r.driver.step(T0, 0).await, TapStep::Issued);
+        r.phone.set_answer(sign(&r.key, &r.phone.last_challenge()));
+        *r.seat.reread.lock().unwrap() = Some(fresh.clone());
+        assert_eq!(
+            r.driver.step(T0 + 500, 500).await,
+            TapStep::Refused(TapRefusal::SessionChanged),
+            "{fresh:?}"
+        );
+        assert!(r.seat.unlocked.lock().unwrap().is_empty());
+    }
+}
+
+/// PTU28 (review MINOR): a challenge withdrawn by our own reset (one-tick `Uncertain`) and then
+/// answered is `Withdrawn`, never counted: five such flickers leave tap unlock usable.
+#[tokio::test]
+async fn test_ptu28_flickers_do_not_lock_out() {
+    let mut r = rig(true);
+    let mut t = 0_u64;
+    for _ in 0..5 {
+        assert_eq!(r.driver.step(T0 + t, t).await, TapStep::Issued);
+        r.phone.set_answer(sign(&r.key, &r.phone.last_challenge()));
+        r.gate
+            .update(ProximityState::Uncertain, AdapterHealth::Working);
+        r.driver.step(T0 + t + 100, t + 100).await;
+        r.gate.update(ProximityState::Near, AdapterHealth::Working);
+        assert_eq!(
+            r.driver.step(T0 + t + 200, t + 200).await,
+            TapStep::Refused(TapRefusal::Withdrawn)
+        );
+        r.phone.set_answer(Vec::new());
+        t += 2 * MIN_TAP_ATTEMPT_INTERVAL_MS;
+    }
+    assert!(!r.driver.tap().locked_out_at(t));
+    assert_eq!(r.driver.step(T0 + t, t).await, TapStep::Issued);
+    r.phone.set_answer(sign(&r.key, &r.phone.last_challenge()));
+    let t = t + MIN_TAP_ATTEMPT_INTERVAL_MS;
+    assert_eq!(r.driver.step(T0 + t, t).await, TapStep::Unlocked);
 }
