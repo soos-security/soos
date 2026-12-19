@@ -1197,10 +1197,15 @@ async fn test_rng_funnel_start_pushes_activity_once() {
         "PC rung over the Internet"
     );
     let text = notices[0].to_string();
+    // The notification's `data.r` is a random tag (base64url), which can contain "50" by
+    // chance; every other notification field is checked for the volume and the output.
+    let mut shown = notices[0]["notification"].clone();
+    if let Some(fields) = shown.as_object_mut() {
+        fields.remove("data");
+    }
     for leak in ["50", "volume", "speaker", "output"] {
         assert!(
-            !text.contains(&format!("\"{leak}"))
-                && !notices[0]["notification"].to_string().contains(leak),
+            !text.contains(&format!("\"{leak}")) && !shown.to_string().contains(leak),
             "{leak}: {text}"
         );
     }
