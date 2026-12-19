@@ -87,6 +87,12 @@ pub struct EndpointInfo {
     pub active_port_type: Option<String>,
     /// Description of the active port in the `Ports:` list.
     pub active_port_description: Option<String>,
+    /// The active port is listed exactly once in the `Ports:` list.
+    pub active_port_listed: bool,
+    /// A key the rule reads (`Name:`, `Active Port:`, `device.bus`, `device.form_factor`,
+    /// `device.profile.name`, `device.class`) appeared twice in the block, for example through a
+    /// newline inside another value: the block is ambiguous and never internal.
+    pub duplicated: bool,
 }
 
 /// Why the route allows no emission.
@@ -102,6 +108,9 @@ pub enum RouteRefusal {
     SourceExternal,
     /// The default input could not be shown to be the built-in microphone.
     SourceUnknown,
+    /// The route is still internal but names another output or input than the one the run
+    /// started with (re-check before the ping run of a calibration).
+    Changed,
 }
 
 impl RouteRefusal {
@@ -114,6 +123,7 @@ impl RouteRefusal {
             Self::SinkUnknown => "output-not-internal-speaker",
             Self::SourceExternal => "input-external",
             Self::SourceUnknown => "input-not-internal-microphone",
+            Self::Changed => "route-changed",
         }
     }
 }
@@ -191,6 +201,9 @@ pub fn classify(info: &EndpointInfo, direction: Direction) -> EndpointClass {
     let port = lower(info.active_port.as_ref());
     let port_type = lower(info.active_port_type.as_ref());
     let port_description = lower(info.active_port_description.as_ref());
+    if info.duplicated {
+        return EndpointClass::Unknown;
+    }
     if matches!(bus.as_str(), "bluetooth" | "usb")
         || class == "monitor"
         || name.ends_with(".monitor")
@@ -220,7 +233,7 @@ pub fn classify(info: &EndpointInfo, direction: Direction) -> EndpointClass {
                     || port_description.contains("digital microphone"))
         }
     };
-    if built_in_card && port_ok {
+    if built_in_card && port_ok && info.active_port_listed {
         EndpointClass::Internal
     } else {
         EndpointClass::Unknown
@@ -232,6 +245,15 @@ fn property_value(line: &str, key: &str) -> Option<String> {
     let rest = line.trim().strip_prefix(key)?.trim_start();
     let value = rest.strip_prefix('=')?.trim();
     Some(value.trim_matches('"').to_string())
+}
+
+/// Stores the first value of a key and flags any repetition.
+fn set_once(slot: &mut Option<String>, value: String, duplicated: &mut bool) {
+    if slot.is_some() {
+        *duplicated = true;
+    } else {
+        *slot = Some(value);
+    }
 }
 
 /// One port of a `Ports:` list: name, description, type.
@@ -308,23 +330,29 @@ pub fn find_endpoint(
             }
             continue;
         }
+        let mut duplicated = block.duplicated;
         if let Some(rest) = trimmed.strip_prefix("Name:") {
             if block.name.is_empty() {
                 block.name = rest.trim().to_string();
+            } else {
+                duplicated = true;
             }
         } else if let Some(rest) = trimmed.strip_prefix("Active Port:") {
-            block
-                .active_port
-                .get_or_insert_with(|| rest.trim().to_string());
+            set_once(
+                &mut block.active_port,
+                rest.trim().to_string(),
+                &mut duplicated,
+            );
         } else if let Some(v) = property_value(line, "device.bus") {
-            block.bus.get_or_insert(v);
+            set_once(&mut block.bus, v, &mut duplicated);
         } else if let Some(v) = property_value(line, "device.form_factor") {
-            block.form_factor.get_or_insert(v);
+            set_once(&mut block.form_factor, v, &mut duplicated);
         } else if let Some(v) = property_value(line, "device.profile.name") {
-            block.profile.get_or_insert(v);
+            set_once(&mut block.profile, v, &mut duplicated);
         } else if let Some(v) = property_value(line, "device.class") {
-            block.device_class.get_or_insert(v);
+            set_once(&mut block.device_class, v, &mut duplicated);
         }
+        block.duplicated = duplicated;
     }
     if let Some(block) = blocks.pop() {
         if finished.len() < MAX_ENDPOINTS {
@@ -338,11 +366,17 @@ pub fn find_endpoint(
         return Ok(None);
     };
     if let Some(active) = block.active_port.clone() {
-        if let Some((_, description, port_type)) =
-            block_ports.into_iter().find(|(name, _, _)| *name == active)
-        {
-            block.active_port_description = Some(description);
-            block.active_port_type = port_type;
+        let mut listed = block_ports
+            .into_iter()
+            .filter(|(name, _, _)| *name == active);
+        match (listed.next(), listed.next()) {
+            (Some((_, description, port_type)), None) => {
+                block.active_port_description = Some(description);
+                block.active_port_type = port_type;
+                block.active_port_listed = true;
+            }
+            (Some(_), Some(_)) => block.duplicated = true,
+            _ => {}
         }
     }
     Ok(Some(block))

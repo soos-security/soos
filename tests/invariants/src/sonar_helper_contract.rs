@@ -291,7 +291,7 @@ fn test_sah17_fixed_tool_paths_and_no_mixer_change() {
         .and_then(|s| s.split("\n}\n").next())
         .expect("candidates");
     let paths: Vec<&str> = candidates.split('"').skip(1).step_by(2).collect();
-    assert_eq!(paths.len(), 9, "{paths:?}");
+    assert_eq!(paths.len(), 6, "{paths:?}");
     for path in paths {
         assert!(
             [

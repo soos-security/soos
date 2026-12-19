@@ -169,7 +169,7 @@ fn test_son16_std_only_no_io_no_logging() {
 /// workspace dependency table); the presence integration of PR 3 amends this list, and the PAM
 /// module never depends on it.
 #[test]
-fn test_son17_no_dependent_yet() {
+fn test_son17_only_the_helper_depends_on_it() {
     let root = workspace_root();
     let mut manifests = vec![root.join("Cargo.toml")];
     for dir in ["crates", "tests"] {

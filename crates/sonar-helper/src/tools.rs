@@ -43,10 +43,8 @@ const READER_GRACE: Duration = Duration::from_millis(100);
 pub enum Tool {
     /// Read-only route queries (PulseAudio, or PipeWire through `pipewire-pulse`).
     Pactl,
-    /// PipeWire playback and capture.
+    /// PipeWire playback and capture (the only stream tool: see `audio::stream_args`).
     PwCat,
-    /// PulseAudio playback and capture (the fallback without `pw-cat`).
-    Pacat,
 }
 
 /// The fixed absolute candidate list of `tool`.
@@ -62,11 +60,6 @@ pub fn candidates(tool: Tool) -> &'static [&'static str] {
             "/usr/bin/pw-cat",
             "/run/current-system/sw/bin/pw-cat",
             "/usr/local/bin/pw-cat",
-        ],
-        Tool::Pacat => &[
-            "/usr/bin/pacat",
-            "/run/current-system/sw/bin/pacat",
-            "/usr/local/bin/pacat",
         ],
     }
 }

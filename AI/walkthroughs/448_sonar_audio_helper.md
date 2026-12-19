@@ -23,7 +23,7 @@ DSP, without root, without storing or logging any audio, and only on the built-i
    digital-array microphone (input). Checking the port is stricter than the ring's sink class,
    because headphones in the jack of the built-in card keep the same sink. Anything unknown, a
    missing or ambiguous default, or a failing query plays nothing.
-3. **Streams** through `pw-cat` (or `pacat`) from the ring's fixed path list, cleared environment,
+3. **Streams** through `pw-cat` only (see section 2a) from the ring's fixed path list, cleared environment,
    raw mono `f32` at 48 kHz on the named device, `node.dont-reconnect` on PipeWire, and no
    volume, mute, port, profile or default argument anywhere.
 4. **Alignment**: playback and capture are separate processes, so each run reads one period plus
@@ -42,6 +42,27 @@ DSP, without root, without storing or logging any audio, and only on the built-i
    option `services.soos.sonar.enable` (default `false`).
 9. **Baseline**: kept in memory only; the monitor calibrates at every start. Persisting it is a
    PR 3 / PR 4 decision.
+
+## 2a. Review follow-up (three MINOR findings on the emit-only-on-the-built-in-speaker guarantee)
+
+1. **No fallback at link time.** `node.dont-reconnect` stops a move after the target goes away,
+   but not a fallback to the default device when the target is missing when the stream links
+   (about 0.6 s of pings on an unverified sink). Every stream now also sets `node.dont-fallback`
+   (`STREAM_PROPERTIES`). `pacat` has no equivalent, so the `pacat` path is removed: a
+   PulseAudio-only system plays nothing (the safest option; recorded in the ADR).
+2. **Duplicated keys.** The parser kept the first value of a key, so a newline inside a property
+   value could inject `device.bus = "pci"` or an `Active Port:` line. Any key the rule reads seen
+   twice in a block, an active port listed twice, or an active port missing from `Ports:` now
+   makes the endpoint unknown (`test_sah1_duplicated_or_unlisted_keys_are_refused`).
+3. **Re-check before the ping run.** The calibration checked the route once, then recorded the
+   silent run and started the ping run. The route is now checked again right before the ping run
+   (and must name the same devices), and every 2 s inside it like the monitor, whose in-run check
+   now also requires the same devices (`test_sah8_route_change_before_the_ping_run_emits_nothing`,
+   `test_sah8_route_change_during_the_ping_run_stops_it`).
+
+Also: `test_son17_no_dependent_yet` is renamed `test_son17_only_the_helper_depends_on_it`
+(assertion unchanged), and the docs tell the owner to start the unit by hand after leaving the
+desk, since `--monitor` calibrates at start.
 
 ## 3. The crate
 

@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use soos_sonar_helper::audio::{stream_args, StreamTools};
+use soos_sonar_helper::audio::{stream_args, STREAM_PROPERTIES};
 use soos_sonar_helper::error::AudioError;
 use soos_sonar_helper::tools::{
     accept_candidate, candidates, resolve_from, run_query, StreamChildren, Tool,
@@ -24,7 +24,7 @@ fn tmp() -> PathBuf {
 /// nothing is ever looked up through `PATH`.
 #[test]
 fn test_sah4_candidates_are_fixed_absolute_paths() {
-    for tool in [Tool::Pactl, Tool::PwCat, Tool::Pacat] {
+    for tool in [Tool::Pactl, Tool::PwCat] {
         let list = candidates(tool);
         assert!(!list.is_empty());
         for path in list {
@@ -199,24 +199,26 @@ fn test_sah4_children_end_with_their_run() {
 }
 
 /// SAH5: stream arguments are raw mono 32-bit float at 48 kHz on the named device, never set a
-/// volume, a mute, a port or a default, and pin a PipeWire stream to its target.
+/// volume, a mute, a port or a default, and pin the stream to its target: no move when it goes
+/// away (`node.dont-reconnect`) and no fallback to the default device when it is missing at link
+/// time (`node.dont-fallback`). `pw-cat` is the only stream tool (no `pacat` fallback).
 #[test]
 fn test_sah5_stream_arguments_change_nothing() {
-    for tools in [StreamTools::PipeWire, StreamTools::Pulse] {
-        for playback in [true, false] {
-            let list = stream_args(tools, playback, "alsa_output.pci-0.analog-stereo");
-            let joined = list.join(" ");
-            assert!(joined.contains("48000"), "{joined}");
-            assert!(joined.contains("f32") || joined.contains("float32le"));
-            assert!(joined.contains(if playback { "--playback" } else { "--record" }));
-            assert!(joined.contains("alsa_output.pci-0.analog-stereo"));
-            for banned in ["volume", "mute", "port", "default", "profile"] {
-                assert!(!joined.contains(banned), "{banned} in {joined}");
-            }
-            if tools == StreamTools::PipeWire {
-                assert!(joined.contains("node.dont-reconnect"));
-                assert_eq!(list.last().map(String::as_str), Some("-"));
-            }
+    assert!(STREAM_PROPERTIES.contains("\"node.dont-reconnect\": true"));
+    assert!(STREAM_PROPERTIES.contains("\"node.dont-fallback\": true"));
+    for playback in [true, false] {
+        let list = stream_args(playback, "alsa_output.pci-0.analog-stereo");
+        let joined = list.join(" ");
+        assert!(joined.contains("48000"), "{joined}");
+        assert!(joined.contains("f32"));
+        assert!(joined.contains(if playback { "--playback" } else { "--record" }));
+        let target = list.iter().position(|a| a == "--target").unwrap();
+        assert_eq!(list[target + 1], "alsa_output.pci-0.analog-stereo");
+        let properties = list.iter().position(|a| a == "--properties").unwrap();
+        assert_eq!(list[properties + 1], STREAM_PROPERTIES);
+        for banned in ["volume", "mute", "port", "default", "profile"] {
+            assert!(!joined.contains(banned), "{banned} in {joined}");
         }
+        assert_eq!(list.last().map(String::as_str), Some("-"));
     }
 }

@@ -6,8 +6,8 @@
 //!   speaker and microphone means no emission.
 //! - [`tools`]: fixed absolute tool paths (never `PATH`), cleared environment, deadlines and
 //!   output bounds, children killed and reaped with their run.
-//! - [`audio`]: the [`audio::AudioBackend`] seam, the ping train, the `pw-cat` / `pacat` stream
-//!   arguments and the production [`audio::SystemAudio`].
+//! - [`audio`]: the [`audio::AudioBackend`] seam, the ping train, the `pw-cat` stream arguments
+//!   and the production [`audio::SystemAudio`].
 //! - [`sync`]: alignment of a ping run on the direct path.
 //! - [`flow`]: self-test, calibration and the monitor loop.
 //! - [`message`]: [`message::SonarReport`], the verdict message PR 3 sends to the daemon.

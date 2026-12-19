@@ -18,7 +18,7 @@ use crate::audio::{AudioBackend, Capture, Emission, PingTrain, PINGS_PER_SECOND,
 use crate::buffer::SampleBuf;
 use crate::error::{AudioError, HelperError};
 use crate::message::{ReportUnknown, ReportVerdict, SonarReport};
-use crate::route::{InternalRoute, Route};
+use crate::route::{InternalRoute, Route, RouteRefusal};
 use crate::sync::{sync_len, FrameCutter};
 
 /// Samples discarded at the start of every run (0.5 s): stream start-up, and time for the
@@ -154,6 +154,11 @@ pub fn calibrate(
         }
     }
 
+    // Re-check right before anything is played: the default output or input may have changed
+    // (headphones plugged in) while the silent run was recorded.
+    if internal_route(backend)? != route {
+        return Err(HelperError::Route(RouteRefusal::Changed));
+    }
     let train = PingTrain::new(&analyzer)?;
     let period = train.period_len();
     let ping_budget = to_u64(WARMUP_SAMPLES)
@@ -166,11 +171,18 @@ pub fn calibrate(
     let mut capture = backend.start(&route, &Emission::Pings(train), ping_budget)?;
     discard(capture.as_mut(), WARMUP_SAMPLES)?;
     let mut cutter = FrameCutter::align(capture.as_mut(), &analyzer, period)?;
-    for _ in 0..plan.pings {
+    for index in 1..=plan.pings {
         let frame = cutter.next_frame(capture.as_mut())?;
         let pushed = calibrator.push_ping(frame);
         cutter.wipe();
         pushed?;
+        // The same in-run check as the monitor: stop emitting when the route stops being
+        // internal (the ping run is shorter than one check interval with the default plans).
+        if index.checked_rem(ROUTE_CHECK_FRAMES) == Some(0)
+            && !matches!(backend.route(), Ok(Route::Internal(ref now)) if *now == route)
+        {
+            return Err(HelperError::Route(RouteRefusal::Changed));
+        }
     }
     drop(capture);
     Ok(calibrator.finish()?)
@@ -367,7 +379,7 @@ fn run_once(
         }
         reporter.report(verdict.into());
         if index.checked_rem(check_every) == Some(0)
-            && !matches!(backend.route(), Ok(Route::Internal(_)))
+            && !matches!(backend.route(), Ok(Route::Internal(ref now)) if now == route)
         {
             drop(capture);
             return Ok(RunEnd::RouteChanged);

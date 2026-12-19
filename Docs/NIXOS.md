@@ -452,6 +452,11 @@ services.soos.sonar.enable = true;   # the soos-sonar-helper user unit (default 
 - Until the presence integration (GitHub #819 PR 3) it only prints verdict classes to the
   journal; the sonar never unlocks and never locks. `soos-sonar-helper --check-route` and
   `--self-test` check a machine by hand (`Docs/SONAR_HELPER_CRATE.md`).
+- Streams use `pw-cat` only (pinned with `node.dont-reconnect` and `node.dont-fallback`), so
+  `services.pipewire.enable = true` is needed; PulseAudio alone plays nothing.
+- `--monitor` calibrates the empty room when it starts: `wantedBy` starts it at login, while
+  you sit in front of the screen. Until PR 3/4 settle the baseline, restart it by hand after
+  leaving the desk (`systemctl --user restart soos-sonar-helper.service`).
 
 ---
 

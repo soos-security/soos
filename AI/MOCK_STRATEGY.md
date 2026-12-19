@@ -235,5 +235,5 @@ records audio:
 - **The process layer** (`tools.rs`) is tested with harmless coreutils programs (`env`,
   `printf`, `false`, `sleep`, `head`, `true`): the cleared environment, the output bound, the
   deadline, end of stream and the reaping of both children; never an audio tool.
-- Only real laptops can confirm the band response, `pw-cat --properties` and the `pactl` port
-  names of each driver (matrix SAH20, GitHub #819 PR 5).
+- Only real laptops can confirm the band response, `pw-cat --properties` (`node.dont-fallback`
+  included) and the `pactl` port names of each driver (matrix SAH20, GitHub #819 PR 5).

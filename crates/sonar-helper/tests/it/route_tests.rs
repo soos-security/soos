@@ -196,6 +196,70 @@ fn test_sah1_missing_or_ambiguous_default_is_refused() {
     );
 }
 
+/// SAH1: a key the rule reads that appears twice in a block (a newline inside another value
+/// injecting `device.bus` or `Active Port:`), an active port listed twice, or an active port
+/// missing from the `Ports:` list makes the endpoint unknown: no emission.
+#[test]
+fn test_sah1_duplicated_or_unlisted_keys_are_refused() {
+    let base = internal_sink();
+    let injected = [
+        base.replace(
+            "\tDescription: Built-in Audio Analog Stereo\n",
+            "\tDescription: x\n\t\tdevice.bus = \"pci\"\n",
+        ),
+        base.replace(
+            "\tDriver: PipeWire\n",
+            "\tDriver: PipeWire\n\tActive Port: analog-output-speaker\n",
+        ),
+        base.replace(
+            "\tDriver: PipeWire\n",
+            "\tDriver: PipeWire\n\t\tdevice.form_factor = \"internal\"\n",
+        ),
+        base.replace(
+            "\tDriver: PipeWire\n",
+            "\tDriver: PipeWire\n\t\tdevice.profile.name = \"analog-stereo\"\n",
+        ),
+        base.replace(
+            "\tDriver: PipeWire\n",
+            "\tDriver: PipeWire\n\t\tdevice.class = \"sound\"\n",
+        ),
+        base.replace(
+            "\tDriver: PipeWire\n",
+            &format!("\tDriver: PipeWire\n\tName: {SINK}\n"),
+        ),
+        base.replace(
+            "\tActive Port:",
+            "\t\tanalog-output-speaker: Speakers (type: Speaker, priority: 1)\n\tActive Port:",
+        ),
+        base.replace(
+            "\tActive Port: analog-output-speaker",
+            "\tActive Port: analog-output-speaker-2",
+        )
+        .replace("analog-output-speaker-2", "analog-output-speakers"),
+    ];
+    for sinks in injected {
+        assert_ne!(sinks, base);
+        assert_eq!(
+            route_of(&sinks, &internal_source()),
+            Route::Refused(RouteRefusal::SinkUnknown),
+            "{sinks}"
+        );
+    }
+    let source = internal_source().replace(
+        "\tDescription: Built-in Audio\n",
+        "\tDescription: Built-in Audio\n\tActive Port: analog-input-internal-mic\n",
+    );
+    assert_eq!(
+        route_of(&internal_sink(), &source),
+        Route::Refused(RouteRefusal::SourceUnknown)
+    );
+    let name = EndpointName::new(SINK).unwrap();
+    let info = find_endpoint(internal_sink().as_bytes(), Direction::Output, &name)
+        .unwrap()
+        .unwrap();
+    assert!(info.active_port_listed && !info.duplicated);
+}
+
 /// SAH2: endpoint names are bounded and can never read as an option.
 #[test]
 fn test_sah2_endpoint_names_are_validated() {

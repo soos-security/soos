@@ -25,7 +25,7 @@ dependencies: `soos-sonar` and `zeroize` only. Nothing depends on it.
 |---|---|
 | `route` | The internal-speaker rule: four read-only `pactl` queries, bounded parsers, `Route` / `RouteRefusal`, `InternalRoute` (only the rule builds one) |
 | `tools` | Fixed absolute tool paths, cleared environment, bounded queries, `StreamChildren` (capture reader thread, playback pump, both reaped on drop) |
-| `audio` | The `AudioBackend` / `Capture` seam, `PingTrain`, `Emission`, the `pw-cat` / `pacat` arguments, `SystemAudio` |
+| `audio` | The `AudioBackend` / `Capture` seam, `PingTrain`, `Emission`, the `pw-cat` arguments and `STREAM_PROPERTIES`, `SystemAudio` |
 | `sync` | Alignment of a ping run on the direct path (`find_direct_offset`, `FrameCutter`) |
 | `flow` | `calibrate` (self-test and calibration plans), `monitor`, their bounds |
 | `message` | `SonarReport`, `ReportVerdict`, `ReportUnknown`: the verdict message and its strict 8-byte encoding |
@@ -62,17 +62,30 @@ whatever volume the owner set.
 
 ## 4. Streams and bounds
 
-- **Tools**: `pw-cat` (PipeWire) or, without it, `pacat` (PulseAudio), and `pactl`, each resolved from a fixed list
+- **Tools**: `pw-cat` (PipeWire) for both streams and `pactl` for the route, each resolved from a fixed list
   (`/usr/bin`, `/run/current-system/sw/bin`, `/usr/local/bin`), root-owned, not group or world writable, executable;
   never through `PATH`. Every child runs with only `XDG_RUNTIME_DIR` in its environment, in `/`, stderr discarded.
-- **Format**: raw mono 32-bit float at 48 kHz on the named device (`--target <sink>` / `--device=<sink>`); a PipeWire
-  stream sets `node.dont-reconnect`, so it is not moved to another device when its target goes away.
+- **Format**: raw mono 32-bit float at 48 kHz on the named device (`--target <sink>`, `--target <source>`). Every
+  stream sets `node.dont-reconnect` (never moved to another device when its target goes away) and
+  `node.dont-fallback` (never linked to the default device when its target is missing at link time): the stream
+  fails, and the run with it, instead of playing on an unverified device.
+- **No `pacat`**: `pacat` cannot forbid PulseAudio's fallback to the default device (no "don't move" or "don't
+  fall back" option), so a PulseAudio-only system plays nothing (`audio tool-not-found`). `pactl` is still needed for
+  the route (PulseAudio or `pipewire-pulse`).
 - **Ping train**: one period is the chirp then zeros, `max(frame, 48 000 / 25)` samples (1 920 by default), played
   over and over by a pump thread; 25 pings per second.
 - **Alignment**: playback and capture are separate processes, so the helper reads one period plus one frame, scans it
   with the `soos-sonar` analyser in windows 256 samples apart, and cuts every later period so that the direct path
   sits 128 samples into the frame (`DIRECT_LEAD_LAGS`). A drift smaller than the 512-lag search is absorbed by the
   analyser; a larger one is an output change and restarts the run.
+- **Route re-checks**: the rule runs before every run, again right before the ping run of a calibration (the
+  silent run takes about 0.7 s, long enough to plug in headphones; a refused or different route is
+  `route route-changed` or the refusal itself, and nothing is played), and every 2 s inside ping runs. Both must
+  name the same output and input as at the start of the run.
+- **Parser hardening**: a key the rule reads (`Name:`, `Active Port:`, `device.bus`, `device.form_factor`,
+  `device.profile.name`, `device.class`) that appears twice in a block, for example through a newline inside another
+  value, an active port listed twice, or an active port missing from the `Ports:` list makes the endpoint unknown: no
+  emission.
 - **Bounds**: every run has a sample budget (warm-up of 0.5 s, the alignment, its frames) and every chunk a 2 s read
   deadline; queries a 1.5 s deadline and a 16 KiB (one line) or 1 MiB (enumeration) output bound; the capture channel
   holds at most 8 chunks of 4 KiB. A monitor run lasts at most 60 s (1 500 frames): its children are then killed and
@@ -101,6 +114,9 @@ Exit codes: `0` success, `1` an audio failure (retried by the unit), `2` a refus
 usable `XDG_RUNTIME_DIR`).
 
 In PR 2 the monitor calibrates at every start, in memory: the owner must be away from the desk when it starts.
+So start the unit by hand after leaving the desk (`systemctl --user start soos-sonar-helper.service`, from a phone
+session or with `sleep 30;` in front), rather than enabling it at login, where the owner sits in front of the screen
+and the calibration would take them for the empty room.
 Whether a calibrated baseline (echo magnitudes, not audio) may be kept between starts, and where, is decided with
 the daemon integration and the setup question (PR 3 and PR 4).
 
@@ -135,18 +151,20 @@ other `Protect*` / `Private*` settings are deliberately absent: in a user manage
 fails with `226/NAMESPACE` where unprivileged user namespaces are refused; the no-file-write and no-network rules are
 enforced in code and by `RestrictAddressFamilies=AF_UNIX`.
 
-Opt in (experimental): `systemctl --user enable --now soos-sonar-helper.service`; opt out with `disable --now`. The
+Opt in (experimental): `systemctl --user start soos-sonar-helper.service` after leaving the desk (it calibrates at
+start); `enable` makes it start at login, which is only useful once PR 3/4 settle the baseline. Opt out with
+`systemctl --user disable --now soos-sonar-helper.service`. The
 uninstaller removes the binary and the unit; a user who enabled it runs `systemctl --user disable
 soos-sonar-helper.service`.
 
 ## 9. Limits
 
 - Unverified on hardware (PR 5): the band response of each laptop, the `pactl` port names of each driver (the rule
-  fails closed on names it does not know), `pw-cat --properties` on older PipeWire releases (a refused option is an
-  audio error, never an emission), the playback-to-capture latency stability, mixing with music and calls.
+  fails closed on names it does not know), `pw-cat --properties` and `node.dont-fallback` on older PipeWire releases
+  (a refused option is an audio error, never an emission; a release that ignores `node.dont-fallback` would leave the
+  link-time fallback the direct-path check stops within one frame), the playback-to-capture latency stability, mixing with music and calls.
 - The internal-speaker rule needs `pactl` (PulseAudio or `pipewire-pulse`); without it nothing is emitted.
-- With PulseAudio a stream whose device disappears may be moved by the server; the direct-path check then stops the
-  run within one frame.
+- PulseAudio without PipeWire plays nothing: `pacat` cannot be pinned to the built-in device.
 - Pets, fans and passers-by change the echo; the sonar only restricts when the camera runs (ADR item (1)).
 
 ## 10. Build cost

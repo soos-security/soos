@@ -61,6 +61,51 @@ fn test_sah8_refused_route_emits_nothing() {
     assert!(mock.log.lock().unwrap().runs.is_empty());
 }
 
+/// SAH8: the route is checked again right before the ping run: a change while the silent run
+/// was recorded (headphones plugged in, another default) plays nothing.
+#[test]
+fn test_sah8_route_change_before_the_ping_run_emits_nothing() {
+    for second in [
+        Ok(Route::Refused(RouteRefusal::SinkExternal)),
+        Err(AudioError::Timeout),
+    ] {
+        let expected = match &second {
+            Ok(_) => HelperError::Route(RouteRefusal::SinkExternal),
+            Err(e) => HelperError::Audio(*e),
+        };
+        let mut mock = MockAudio::new(vec![Ok(internal_route()), second], vec![scene(empty())]);
+        let log = mock.log.clone();
+        assert_eq!(
+            calibrate(&mut mock, &helper_config(), CalibrationPlan::SELF_TEST).unwrap_err(),
+            expected
+        );
+        // Only the silent run (no playback process) was started.
+        assert_eq!(log.lock().unwrap().runs, vec![false]);
+    }
+}
+
+/// SAH8: a ping run longer than one check interval stops when the route changes during it.
+#[test]
+fn test_sah8_route_change_during_the_ping_run_stops_it() {
+    let mut mock = MockAudio::new(
+        vec![
+            Ok(internal_route()),
+            Ok(internal_route()),
+            Ok(Route::Refused(RouteRefusal::SinkExternal)),
+        ],
+        vec![scene(empty())],
+    );
+    let log = mock.log.clone();
+    let plan = CalibrationPlan::new(64, 4).unwrap();
+    assert_eq!(
+        calibrate(&mut mock, &helper_config(), plan).unwrap_err(),
+        HelperError::Route(RouteRefusal::Changed)
+    );
+    let log = log.lock().unwrap();
+    assert_eq!(log.runs, vec![false, true]);
+    assert_eq!(log.route_checks, 3);
+}
+
 /// SAH8: the calibrator's refusals come back as typed errors (muted output: the band does not
 /// pass; heavy noise: the echo is too weak).
 #[test]
@@ -197,6 +242,7 @@ fn test_sah10_output_change_stops_the_emission() {
         vec![
             Ok(internal_route()),
             Ok(internal_route()),
+            Ok(internal_route()),
             Ok(Route::Refused(RouteRefusal::SinkExternal)),
         ],
         vec![scene(empty()), scene(empty()), run],
@@ -224,6 +270,7 @@ fn test_sah10_output_change_stops_the_emission() {
 fn test_sah10_route_check_during_a_run() {
     let mut mock = MockAudio::new(
         vec![
+            Ok(internal_route()),
             Ok(internal_route()),
             Ok(internal_route()),
             Ok(internal_route()),

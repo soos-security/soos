@@ -122,62 +122,43 @@ pub trait AudioBackend {
     fn pause(&mut self, duration: Duration);
 }
 
-/// Which family of stream tools a run uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StreamTools {
-    /// `pw-cat --playback` and `pw-cat --record`.
-    PipeWire,
-    /// `pacat --playback` and `pacat --record`.
-    Pulse,
-}
+/// The PipeWire node properties of every stream: never moved to another device when the target
+/// goes away (`node.dont-reconnect`), and never linked to the default device when the target is
+/// missing at link time (`node.dont-fallback`). The stream fails instead, and so does the run.
+pub const STREAM_PROPERTIES: &str =
+    "{ \"node.dont-reconnect\": true, \"node.dont-fallback\": true }";
 
 fn strings(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| (*w).to_string()).collect()
 }
 
-/// Arguments of a playback (`playback = true`) or capture stream on `target`: raw mono 32-bit
-/// float at [`STREAM_RATE_HZ`]. No volume, mute, port or default is ever set; a PipeWire stream
-/// is not moved to another device when its target goes away.
+/// `pw-cat` arguments of a playback (`playback = true`) or capture stream on `target`: raw mono
+/// 32-bit float at [`STREAM_RATE_HZ`], pinned to `target` by [`STREAM_PROPERTIES`]. No volume,
+/// mute, port or default is ever set. There is no `pacat` path: `pacat` cannot forbid the
+/// server's fallback to the default device, so without `pw-cat` nothing is played.
 #[must_use]
-pub fn stream_args(tools: StreamTools, playback: bool, target: &str) -> Vec<String> {
-    match tools {
-        StreamTools::PipeWire => {
-            let mut args = strings(&[
-                if playback { "--playback" } else { "--record" },
-                "--raw",
-                "--rate",
-                "48000",
-                "--channels",
-                "1",
-                "--format",
-                "f32",
-                "--latency",
-                "20ms",
-                "--properties",
-                "{ \"node.dont-reconnect\": true }",
-                "--target",
-            ]);
-            args.push(target.to_string());
-            args.push("-".to_string());
-            args
-        }
-        StreamTools::Pulse => {
-            let mut args = strings(&[
-                if playback { "--playback" } else { "--record" },
-                "--raw",
-                "--format=float32le",
-                "--rate=48000",
-                "--channels=1",
-                "--latency-msec=20",
-                "--client-name=soos-sonar-helper",
-            ]);
-            args.push(format!("--device={target}"));
-            args
-        }
-    }
+pub fn stream_args(playback: bool, target: &str) -> Vec<String> {
+    let mut args = strings(&[
+        if playback { "--playback" } else { "--record" },
+        "--raw",
+        "--rate",
+        "48000",
+        "--channels",
+        "1",
+        "--format",
+        "f32",
+        "--latency",
+        "20ms",
+        "--properties",
+        STREAM_PROPERTIES,
+        "--target",
+    ]);
+    args.push(target.to_string());
+    args.push("-".to_string());
+    args
 }
 
-/// The production backend: route through `pactl`, streams through `pw-cat` (or `pacat`).
+/// The production backend: route through `pactl`, streams through `pw-cat` only.
 pub struct SystemAudio<R: QueryRunner> {
     runner: R,
     runtime_dir: PathBuf,
@@ -220,16 +201,14 @@ impl<R: QueryRunner> AudioBackend for SystemAudio<R> {
         emission: &Emission,
         max_samples: u64,
     ) -> Result<Box<dyn Capture>, AudioError> {
-        let (tools, path) = match resolve(Tool::PwCat) {
-            Ok(path) => (StreamTools::PipeWire, path),
-            Err(_) => (StreamTools::Pulse, resolve(Tool::Pacat)?),
-        };
-        let capture_args = stream_args(tools, false, route.source().as_str());
+        // No `pw-cat`: no stream at all (a PulseAudio-only system plays nothing).
+        let path = resolve(Tool::PwCat)?;
+        let capture_args = stream_args(false, route.source().as_str());
         let playback = match emission {
             Emission::Silence => None,
             Emission::Pings(train) => Some((
                 path.as_path(),
-                stream_args(tools, true, route.sink().as_str()),
+                stream_args(true, route.sink().as_str()),
                 train.samples().to_vec(),
             )),
         };
