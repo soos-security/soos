@@ -6733,3 +6733,54 @@ fn test_emd11_setup_eye_model_review_follow_ups() {
     assert_eq!(code(&out), 0, "{t}");
     assert!(t.contains("the double blink of"), "{t}");
 }
+
+/// EMD12 (second review of GitHub #881): a copy of the same-name file that fails partway is
+/// deleted and never restored over the intact file; a hand-appended table is skipped before
+/// the candidate size check, so a large administrator manifest is a `[SKIP]`, not a failure.
+#[test]
+fn test_emd12_partial_backup_and_foreign_table_before_size_check() {
+    let h = Harness::new("eye_review2");
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    let manifest = eye_models_dir(&h).join("manifest.toml");
+    let bundle = eye_models_dir(&h).join("face_landmarker.task");
+    let repo_manifest = read_repo("models/manifest.toml");
+
+    // A `cp` that writes part of the backup copy, then fails.
+    let real_cp = h.dir.join("tools/cp");
+    write_exec(
+        &h.stubs.join("cp"),
+        &format!(
+            "#!{}\nlast=\"${{!#}}\"\nif [[ \"${{last}}\" == */.face_landmarker.task.eye.* ]]; then\n    printf 'par' > \"${{last}}\"\n    exit 1\nfi\nexec {} \"$@\"\n",
+            bash_path().display(),
+            real_cp.display()
+        ),
+    );
+    fs::write(&bundle, "older bytes\n").unwrap();
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(t.contains("could not be kept aside"), "{t}");
+    assert_eq!(fs::read_to_string(&bundle).unwrap(), "older bytes\n");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), repo_manifest);
+    assert!(
+        eye_model_leftovers(&h).is_empty(),
+        "{:?}",
+        eye_model_leftovers(&h)
+    );
+    assert!(!has_line(&h.log_lines(), &["--optional-only"]));
+    fs::remove_file(h.stubs.join("cp")).unwrap();
+
+    // A hand-appended table in a manifest too large for the candidate: skipped, untouched.
+    let mut foreign = format!("{repo_manifest}\n{}\n", eye_table());
+    foreign.push_str(&format!("#{}\n", "x".repeat(65_000 - foreign.len())));
+    fs::write(&manifest, &foreign).unwrap();
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[SKIP] eye model: ") && !t.contains("would be larger"),
+        "{t}"
+    );
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), foreign);
+}

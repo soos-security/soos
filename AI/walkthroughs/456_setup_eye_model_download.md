@@ -5,7 +5,7 @@
   `feat/setup-eye-model-download`
 - **ADR**: 2026-12-19 "Eye-State Model for the Double-Blink Intent Signal", amendment "Setup
   download"
-- **Matrix criteria**: EMD1–EMD11 verified
+- **Matrix criteria**: EMD1–EMD12 verified
 - **Behaviour**: unchanged for every installed system. Nothing is downloaded or removed unless
   the owner passes `./scripts/setup.sh --eye-model on|off`, or answers the new question of the
   `soos-setup` Advanced mode, which is asked only when `daemon.toml` already sets
@@ -97,6 +97,9 @@ staging file would add a window to swap it.
   `'double_blink'`.
 - Setup passes `--require-url-prefix https://storage.googleapis.com/mediapipe-models/`, so
   `download_models.sh` itself also refuses a source outside the official prefix.
+- The file kept aside is named for the undo only after its copy or move succeeded; a partial
+  copy is deleted, never restored over the intact file (EMD12).
+- A hand-appended table is skipped before the candidate size check (EMD12).
 
 ## 4. Wizard (`soos-setup`)
 

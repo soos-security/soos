@@ -4670,6 +4670,27 @@ eye_model_notes() {
     fi
 }
 
+# Keeps the model file aside ("cp": a copy, "mv": moved away) so an undo puts its bytes back.
+# EYE_MODEL_FILE_BACKUP names the copy only once it is complete: a partial copy is deleted and
+# never restored over the intact file. A failure undoes the step and says so.
+eye_model_set_aside() {
+    local file="${MODELS_DIR}/${EYE_MODEL_FILE}" backup="" ok=false
+    if backup="$(umask 077 && mktemp "${MODELS_DIR}/.${EYE_MODEL_FILE}.eye.XXXXXX")"; then
+        if [[ "$1" == mv ]]; then
+            mv -f -- "${file}" "${backup}" && ok=true
+        else
+            cp -p -- "${file}" "${backup}" && ok=true
+        fi
+    fi
+    if [[ "${ok}" != true ]]; then
+        [[ -n "${backup}" ]] && rm -f -- "${backup}"
+        eye_model_abort || true
+        printf '[FAIL] eye model: %s could not be kept aside (%s; the double blink stays refused)\n' "${file}" "${EYE_MODEL_UNDONE}"
+        return 1
+    fi
+    EYE_MODEL_FILE_BACKUP="${backup}"
+}
+
 # Runs the step. A failure undoes it (journal entry eye_model_changed) and says the gesture
 # stays refused.
 phase_eye_model() {
@@ -4695,15 +4716,15 @@ phase_eye_model() {
             "${manifest}" "${EYE_MODEL_BEGIN}"
         return 1
     fi
+    if [[ "${state}" == foreign ]]; then
+        printf '[SKIP] eye model: %s attests %s without the setup block (an administrator appended it); setup never changes it\n' "${manifest}" "${EYE_MODEL_ID}"
+        return 0
+    fi
     if [[ "${want}" != off ]] \
             && [[ "$(eye_model_with_block "${manifest}" | wc -c)" -gt "${EYE_MODEL_MAX_MANIFEST_BYTES}" ]]; then
         printf '[FAIL] eye model: %s with the opt-in table would be larger than %s bytes (soos-daemon refuses it); nothing changed, the double blink stays refused\n' \
             "${manifest}" "${EYE_MODEL_MAX_MANIFEST_BYTES}"
         return 1
-    fi
-    if [[ "${state}" == foreign ]]; then
-        printf '[SKIP] eye model: %s attests %s without the setup block (an administrator appended it); setup never changes it\n' "${manifest}" "${EYE_MODEL_ID}"
-        return 0
     fi
     if [[ "${want}" == off && "${state}" == absent ]]; then
         printf '[DONE] eye model: already done (off)\n'
@@ -4726,15 +4747,13 @@ phase_eye_model() {
     JOURNAL+=(eye_model_changed)
     if [[ "${want}" == off ]]; then
         if [[ -e "${MODELS_DIR}/${EYE_MODEL_FILE}" ]]; then
-            EYE_MODEL_FILE_BACKUP="$(umask 077 && mktemp "${MODELS_DIR}/.${EYE_MODEL_FILE}.eye.XXXXXX")" || { eye_model_abort; return 1; }
-            mv -f -- "${MODELS_DIR}/${EYE_MODEL_FILE}" "${EYE_MODEL_FILE_BACKUP}" || { eye_model_abort; return 1; }
+            eye_model_set_aside mv || return 1
         fi
     else
         # on: a file of the same name (another hash, or not attested) is kept aside first, so an
         # undo puts its bytes back, as off does.
         if [[ "${want}" == on && "${EYE_MODEL_FILE_ADDED}" == false ]]; then
-            EYE_MODEL_FILE_BACKUP="$(umask 077 && mktemp "${MODELS_DIR}/.${EYE_MODEL_FILE}.eye.XXXXXX")" || { eye_model_abort; return 1; }
-            cp -p -- "${MODELS_DIR}/${EYE_MODEL_FILE}" "${EYE_MODEL_FILE_BACKUP}" || { eye_model_abort; return 1; }
+            eye_model_set_aside cp || return 1
         fi
         local -a fetch=(--optional-only "${EYE_MODEL_ID}" --optional-manifest "${OPTIONAL_MODELS}"
             --require-url-prefix "${EYE_MODEL_URL_PREFIX}" --target-dir "${MODELS_DIR}")

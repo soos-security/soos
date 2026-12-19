@@ -449,7 +449,7 @@ fn test_emd10_documentation_and_traceability() {
         "the ADR carries the amendment"
     );
     let matrix = read("AI/VERIFICATION_MATRIX.md");
-    for n in 1..=11 {
+    for n in 1..=12 {
         assert!(matrix.contains(&format!("| EMD{n} |")), "matrix row EMD{n}");
     }
     assert!(root()
