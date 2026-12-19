@@ -446,6 +446,24 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     // waits for the system bus (the logind client connects lazily, with backoff).
     let presence = if config.presence.enabled && enforce_active_session {
         let (presence_stop, presence_rx) = tokio::sync::watch::channel(false);
+        // GitHub #680: the opt-in eye-state model of the double-blink gesture, built only when
+        // the gesture is configured and the deployed manifest attests it (blocking: file read,
+        // hash, in-memory conversion and session build). Any other case passes no backend, so
+        // every presence scan fails closed; it never falls back to "no intent required".
+        let eye_state = {
+            let pipeline_config = config.pipeline.clone();
+            let gesture = config.presence_intent.gesture();
+            tokio::task::spawn_blocking(move || {
+                soos_daemon::eye_state_backend::load_eye_state_backend(&pipeline_config, gesture)
+            })
+            .await
+            .unwrap_or(soos_daemon::eye_state_backend::EyeStateBackend::LoadFailed)
+        };
+        match eye_state.startup_notice() {
+            Some(soos_daemon::eye_state_backend::StartupNotice::Info(text)) => info!("{text}"),
+            Some(soos_daemon::eye_state_backend::StartupNotice::Warn(text)) => warn!("{text}"),
+            None => {}
+        }
         let worker = PresenceWorker::new(
             config.presence.clone(),
             ZbusLogind::new(),
@@ -464,9 +482,9 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         .with_min_face_ratio(config.presence_face_distance.min_face_ratio)
         // GitHub #686: opt-in attention gate (`[presence] attention = "head"`).
         .with_attention(config.presence_attention.gate())
-        // GitHub #680: opt-in double-blink intent gesture. No eye-state model is shipped yet, so
-        // no backend is passed: with the gesture configured every presence scan fails closed.
-        .with_intent(config.presence_intent.gesture(), None)
+        // GitHub #680: opt-in double-blink intent gesture, read by the attested eye-state
+        // backend; without it (model missing or not loaded) every presence scan fails closed.
+        .with_intent(config.presence_intent.gesture(), eye_state.estimator())
         // GitHub #516: a verified face unlocks only after the room was seen empty in usable
         // light during this lock period.
         .with_absence_arm()
@@ -497,13 +515,6 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                 delay_s = config.presence_absence_lock.delay_s,
                 "Absence lock on: the camera samples the owner while the session is unlocked and \
                  the owner's seat sessions lock once the owner is not seen for the delay"
-            );
-        }
-        if config.presence_intent.gesture().is_some() {
-            warn!(
-                "[presence] presence_intent is set but no eye-state model is installed yet \
-                 (GitHub #680): presence auto-unlock never unlocks until the model ships; the \
-                 password and face unlock without presence are unchanged"
             );
         }
         let worker = match dead_man {

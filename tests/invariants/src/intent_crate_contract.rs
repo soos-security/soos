@@ -270,15 +270,34 @@ fn test_dbi23_eye_state_model_is_pending_never_faked() {
         "models/manifest.toml records the pending eye-state model"
     );
     assert!(manifest.contains("a placeholder digest is never written here"));
+    // Wiring change of 2026-12-19 (ADR "Eye-State Model for the Double-Blink Intent Signal"
+    // item (6)(a)/(b), DBI24/DBI25): the backend is the opt-in attested model or nothing.
     let main = read("crates/daemon/src/main.rs");
     assert!(
-        main.contains(".with_intent(config.presence_intent.gesture(), None)"),
-        "soos-daemon passes no eye-state backend until the model ships"
+        main.contains(".with_intent(config.presence_intent.gesture(), eye_state.estimator())"),
+        "soos-daemon passes only the selected eye-state backend"
     );
     assert!(
-        main.contains("presence_intent is set but no eye-state model is installed yet"),
-        "soos-daemon warns at start-up"
+        !main.contains(".with_intent(config.presence_intent.gesture(), None)")
+            && main.contains("load_eye_state_backend(&pipeline_config, gesture)")
+            && main.contains("eye_state.startup_notice()"),
+        "soos-daemon builds the backend through the selection and logs its start-up notice"
     );
+    let backend = read("crates/daemon/src/eye_state_backend.rs");
+    for needle in [
+        "(double blink: model missing)",
+        "(double blink: model load failed)",
+        "if gesture.is_none() {\n        return EyeStateBackend::NotRequested;",
+        "if !attested {\n        return EyeStateBackend::ModelMissing;",
+        "EyeStateBackend::LoadFailed",
+        "OrtEyeStateEstimator::from_registry(&registry)",
+        "registry.verify_pinned()?;",
+    ] {
+        assert!(
+            backend.contains(needle),
+            "eye_state_backend.rs keeps the fail-closed selection: `{needle}`"
+        );
+    }
 }
 
 /// DBI23: the burst module and the worker log no eye value, crop, embedding, similarity or
@@ -390,5 +409,69 @@ fn test_dbi23_docs_and_adr_amendment() {
     assert!(read("AI/MOCK_STRATEGY.md").contains("MockEyeStateEstimator"));
     assert!(workspace_root()
         .join("AI/walkthroughs/402_presence_double_blink_intent.md")
+        .is_file());
+}
+
+/// DBI26: `soos-admin status` prints the `Presence Intent:` line, and soos-admin's copy of the
+/// eye-state model id equals the one `soos-inference-ort` loads.
+#[test]
+fn test_dbi26_admin_status_line_mirrors_the_model_id() {
+    let id = "\"mediapipe_face_landmarker_v2\";";
+    assert!(read("crates/inference-ort/src/eye_state_model.rs")
+        .contains(&format!("pub const FACE_LANDMARKER_MODEL_ID: &str = {id}")));
+    assert!(read("crates/admin-cli/src/presence_intent.rs")
+        .contains(&format!("pub const EYE_STATE_MODEL_ID: &str = {id}")));
+    let main = read("crates/admin-cli/src/main.rs");
+    assert!(main.contains("\"Presence Intent:     {}\""));
+    assert!(main.contains("presence_intent::presence_intent_summary("));
+}
+
+/// DBI27: the docs, the ADR and the walkthrough of the wiring change record the opt-in
+/// selection, the fail-closed cases, the status line, the thresholds and the lock-screen split.
+#[test]
+fn test_dbi27_wiring_docs_and_adr() {
+    let decisions = read("AI/DECISIONS.md");
+    let adr = decisions
+        .lines()
+        .find(|l| l.contains("Double-Blink Eye-State Backend Wired Into `soos-daemon` (amends"))
+        .expect("ADR 2026-12-19 on the eye-state wiring");
+    for needle in [
+        "#680",
+        "ModelMissing",
+        "LoadFailed",
+        "Aborted(ModelUnavailable)",
+        "never \"no intent required\"",
+        "Presence Intent:",
+        "`EYE_OPEN_ABOVE` **0.6**",
+        "not yet checked on real frames",
+        "LKK9",
+        "feat/lockscreen-blink-prompt",
+        "DBI24-DBI27",
+        "walkthrough 453",
+    ] {
+        assert!(
+            adr.contains(needle),
+            "the wiring ADR must record `{needle}`"
+        );
+    }
+    let daemon = read("Docs/DAEMON.md");
+    for needle in [
+        "- **Eye-state model (opt-in).**",
+        "double blink: model missing",
+        "double blink: model load failed",
+        "scripts/download_models.sh --with-optional",
+        "`Presence Intent:`",
+    ] {
+        assert!(
+            daemon.contains(needle),
+            "Docs/DAEMON.md must describe `{needle}`"
+        );
+    }
+    assert!(!daemon.contains("No eye-state model ships yet"));
+    assert!(
+        read("Docs/INFERENCE_ORT_CRATE.md").contains("wired into `soos-daemon` (walkthrough 453)")
+    );
+    assert!(workspace_root()
+        .join("AI/walkthroughs/453_blink_eye_state_wiring.md")
         .is_file());
 }

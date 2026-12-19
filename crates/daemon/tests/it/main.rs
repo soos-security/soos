@@ -45,6 +45,7 @@ mod event_camera_order_tests;
 mod evidence_global_cap_config_tests;
 mod evidence_key_opt_in_tests;
 mod evidence_retention_tests;
+mod eye_state_backend_tests;
 mod face_backoff_password_required_config_tests;
 mod face_quality_gate_tests;
 mod face_service_scope_tests;

@@ -21,6 +21,7 @@ pub mod consensus;
 pub mod dead_man;
 pub mod dispatcher;
 pub mod error;
+pub mod eye_state_backend;
 pub use soos_admission::event_gate;
 pub mod health;
 pub mod inference;

@@ -266,8 +266,10 @@ Double-Blink Intent Signal"), attested as `mediapipe_face_landmarker_v2` in
   Blendshape V2; openness is `1 - eyeBlinkLeft` and `1 - eyeBlinkRight` (blendshapes 9 and 10, the
   subject's eyes); a non-finite or out-of-range value fails closed. The input tensor, the landmark
   copy and every ORT output are wiped; nothing is logged.
-- **Status**: not wired into `soos-daemon` yet (next change); about 7 ms per frame on the
-  development laptop (one sample, test profile).
+- **Status**: wired into `soos-daemon` (walkthrough 453): with `[presence] presence_intent =
+  "double_blink"` the daemon builds it through `from_registry` when the deployed manifest attests
+  the bundle, otherwise it passes no backend (fail closed, `Docs/DAEMON.md` §6.5); about 7 ms per
+  frame on the development laptop (one sample, test profile).
 - **Tests**: `tests/eye_state_model_tests.rs` (EYM6-EYM9): per-operator equivalence of converted
   synthetic graphs against reference arithmetic, backend plumbing on synthetic mesh and blendshape
   graphs, the digest pin, and (with the real bundle in `SOOS_MODELS_DIR`) the pinned conversion and
