@@ -105,13 +105,25 @@ fn test_spi11_no_unlock_or_lock_path_from_the_sonar() {
         !scan_path.to_ascii_lowercase().contains("sonar"),
         "the tick and the scan path never read the sonar"
     );
-    // The absence watch consults it only between the due check and the camera sample.
+    // The absence watch consults it only inside the camera sample, after the due check and
+    // every non-camera check (closed lid, camera trust) and right before the camera wakes.
     let watch = read("crates/daemon/src/presence/worker/absence_lock.rs");
     let due = watch.find("watch.sample_due(").expect("due check");
+    let sample_fn = watch
+        .find("async fn absence_sample(")
+        .expect("camera sample");
+    let lid = watch
+        .find("self.logind.lid_closed()")
+        .expect("closed-lid check");
+    let trust = watch
+        .find(".face_allowed(uid, camera_epoch)")
+        .expect("camera trust check");
     let consult = watch.find("link.camera_needed(").expect("sonar consulted");
-    let sample = watch.find("self.absence_sample(").expect("camera sample");
-    assert!(due < consult && consult < sample);
-    assert!(watch.contains("return self.skip(SkipReason::SonarCameraOff);"));
+    let wake = watch.find("wake_camera(").expect("camera wake");
+    assert!(due < sample_fn && sample_fn < lid && lid < trust && trust < consult);
+    assert!(consult < wake);
+    assert_eq!(watch.matches("link.camera_needed(").count(), 1);
+    assert!(watch.contains("return Err((SkipReason::SonarCameraOff, true));"));
     // The PAM module never depends on the presence core or sees a sonar report.
     let pam = read("crates/pam/Cargo.toml");
     assert!(!pam.contains("soos-presence-core") && !pam.contains("soos-sonar"));

@@ -1,7 +1,8 @@
 //! SPI10 (GitHub #819 PR 3): the helper's link to the daemon. The frame is exactly the one the
 //! daemon decodes (`soos_protocol::sonar`), the pacer sends a change at once (at most every
 //! 250 ms) and repeats the verdict every second with a growing sequence, the sender thread writes
-//! frames on a Unix socket and survives a missing daemon, and `--monitor` forwards exactly the
+//! each frame on its own Unix socket connection, survives a missing daemon and stops within a
+//! bound, and `--monitor` forwards exactly the
 //! reports it prints while the other modes forward nothing. No sound device is opened.
 
 use std::io::Read;
@@ -14,7 +15,8 @@ use soos_sonar::EchoAnalyzer;
 use soos_sonar_helper::cli::{run_forwarding, Mode, EXIT_OK};
 use soos_sonar_helper::flow::helper_config;
 use soos_sonar_helper::link::{
-    frame, DaemonLink, Pacer, DAEMON_SOCKET, FRAME_LEN, HEARTBEAT_MS, MIN_GAP_MS, REPORT_TAG,
+    frame, DaemonLink, Pacer, CONNECT_TIMEOUT_MS, DAEMON_SOCKET, FRAME_LEN, HEARTBEAT_MS,
+    MIN_GAP_MS, REPORT_TAG, SHUTDOWN_TIMEOUT_MS, WRITE_TIMEOUT_MS,
 };
 use soos_sonar_helper::message::{ReportUnknown, ReportVerdict, SonarReport};
 use soos_sonar_helper::mock::{internal_route, MockAudio, MockRoom};
@@ -131,7 +133,7 @@ fn test_spi10_pacer_sends_changes_and_heartbeats() {
 }
 
 #[test]
-fn test_spi10_link_writes_frames_and_survives_a_missing_daemon() {
+fn test_spi10_link_writes_one_frame_per_connection_and_survives_a_missing_daemon() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("daemon.sock");
     // No daemon yet: offers never block and nothing panics.
@@ -140,20 +142,57 @@ fn test_spi10_link_writes_frames_and_survives_a_missing_daemon() {
     std::thread::sleep(Duration::from_millis(50));
     let listener = UnixListener::bind(&path).unwrap();
     link.offer(ReportVerdict::Approaching);
-    let (mut conn, _) = listener.accept().unwrap();
-    conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let mut seqs = Vec::new();
     let start = Instant::now();
     while seqs.len() < 2 && start.elapsed() < Duration::from_secs(5) {
-        let mut buf = [0_u8; FRAME_LEN];
-        conn.read_exact(&mut buf).unwrap();
-        let report = decode_sonar_report(&buf[4..]).unwrap();
+        let (mut conn, _) = listener.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        // The whole connection is exactly one frame: the helper closes it right after, so it
+        // never holds one of the owner's per-UID connection slots between two reports.
+        let mut all = Vec::new();
+        conn.read_to_end(&mut all).unwrap();
+        assert_eq!(
+            all.len(),
+            FRAME_LEN,
+            "one frame, then the connection is closed"
+        );
+        let report = decode_sonar_report(&all[4..]).unwrap();
         assert_eq!(report.verdict, SonarVerdict::Approaching);
         seqs.push(report.seq);
     }
     assert_eq!(seqs.len(), 2, "the verdict is repeated (heartbeat)");
-    assert!(seqs[1] > seqs[0], "the sequence grows on the connection");
+    assert!(seqs[1] > seqs[0], "the sequence grows");
     drop(link);
+}
+
+/// SPI10: dropping the link is bounded, with a daemon that never accepts or reads and with no
+/// daemon at all.
+#[test]
+fn test_spi10_link_shutdown_is_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("daemon.sock");
+    let _listener = UnixListener::bind(&path).unwrap();
+    let link = DaemonLink::spawn(path.clone()).unwrap();
+    link.offer(ReportVerdict::Present);
+    std::thread::sleep(Duration::from_millis(100));
+    let start = Instant::now();
+    drop(link);
+    assert!(
+        start.elapsed() <= Duration::from_millis(SHUTDOWN_TIMEOUT_MS + 500),
+        "drop waited {:?}",
+        start.elapsed()
+    );
+    assert_eq!(
+        (CONNECT_TIMEOUT_MS, WRITE_TIMEOUT_MS, SHUTDOWN_TIMEOUT_MS),
+        (250, 250, 1_000),
+        "the stop outlasts one bounded connect and write"
+    );
+    let link = DaemonLink::spawn(dir.path().join("missing.sock")).unwrap();
+    link.offer(ReportVerdict::Absent);
+    std::thread::sleep(Duration::from_millis(100));
+    let start = Instant::now();
+    drop(link);
+    assert!(start.elapsed() <= Duration::from_millis(SHUTDOWN_TIMEOUT_MS + 500));
 }
 
 #[test]

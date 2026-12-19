@@ -1087,13 +1087,16 @@ Source of truth: `crates/presence-core/src/sonar.rs` (`SonarScheduler`, pure),
   user-level helper `soos-sonar-helper --monitor` of the owner (`Docs/SONAR_HELPER_CRATE.md`)
   sends its verdict (`present`, `absent`, `approaching`, `leaving`, `unknown`) to the daemon socket
   (`Docs/IPC_PROTOCOL.md` §16). On a due tick of the absence watch (§6.6) the camera stays off
-  (skip reason `sonar_camera_off`, nothing recorded in the watch) only when the owner's latest
+  (skip reason `sonar_camera_off`, nothing recorded in the watch, the period kept) only when the owner's latest
   report is a `present` received at most 3 s ago (`SONAR_REPORT_STALE_MS`) **and** the camera
   matched the owner less than `sonar_max_unconfirmed_s` ago. Every other case samples the camera
   exactly as without the sonar: no report, a stale or future-dated one, `unknown`, `absent`,
   `leaving` (the camera confirms before any lock), `approaching` (the camera looks), the first
   sample of a period, a camera miss (the camera then samples on every due tick until it matches
-  again), or a clock failure.
+  again), or a clock failure. The sonar replaces only the camera capture itself: it is asked
+  after every non-camera check of the sample (presence opt-in, template, account, closed lid,
+  PAM priority, camera trust), so a closed lid still counts as absence and locks exactly as
+  without the sonar.
 - **Restrict-only.** The sonar never unlocks and never locks on its own: its only output is
   "the camera may stay off this tick". Every lock still follows a camera miss of the #811 watch,
   and the presence unlock path of a locked session never reads it (the face consensus decides
@@ -1106,10 +1109,13 @@ Source of truth: `crates/presence-core/src/sonar.rs` (`SonarScheduler`, pure),
   per UID, with a sequence number that grows on its connection; it is kept under that UID, and
   the absence watch reads only the report of the UID it watches. Any refusal or malformed frame
   closes the connection; the daemon never answers a report. With the sonar off, every report is
-  refused.
+  refused. A report refused because the sonar is off or because the peer is root or a
+  subordinate account is logged as a (throttled) `warn` with the UID and the reason, so probing
+  stays visible; the other refusals log at `debug`. The helper opens one connection per report and
+  never keeps one between reports.
 - **Clock.** `CLOCK_BOOTTIME`: suspended time counts, so after a resume the report is stale and
   the confirmation bound has passed; the camera samples at once.
-- **Visibility.** The journal carries the UID and enum reasons only (`debug`): never a level, a
+- **Visibility.** The journal carries the UID and enum reasons only: never a level, a
   score or a time. `soos-admin status`, the setup question and the GUI row come with PR 4.
 - **Not done yet.** Hardware validation (PR 5).
 

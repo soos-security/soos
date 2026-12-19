@@ -394,6 +394,53 @@ async fn test_spi8_forged_present_cannot_prevent_the_lock() {
     assert_never_unlocks(&fx, "forged present");
 }
 
+/// SPI8: the sonar only replaces the camera capture: with the lid closed and a steady
+/// `Present`, every non-camera check still runs, so the watch is tick for tick the camera-only
+/// watch (lid-closed misses, then the lock at the same tick, no camera wake).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_spi8_closed_lid_with_present_is_the_camera_only_watch() {
+    test_clock!(OFFSET_ON, clock_on);
+    test_clock!(OFFSET_OFF, clock_off);
+    let board = SonarBoard::new();
+    let mut on = watcher(clock_on, Some(sonar_on()), &board).await;
+    let mut off = watcher(clock_off, None, &board).await;
+    report(&board, clock_on, SonarVerdict::Present);
+    assert_eq!(on.worker.tick().await, seen());
+    assert_eq!(off.worker.tick().await, seen());
+    let wakes = on.parts.camera.wakes();
+    on.logind.set_lid(Ok(true));
+    off.logind.set_lid(Ok(true));
+    let mut locked = false;
+    for _ in 0..8 {
+        advance(&OFFSET_ON, 2000);
+        advance(&OFFSET_OFF, 2000);
+        report(&board, clock_on, SonarVerdict::Present);
+        let a = on.worker.tick().await;
+        let b = off.worker.tick().await;
+        assert_eq!(a, b, "the sonar never delays the closed-lid lock");
+        assert_ne!(a, camera_off(), "a closed lid is checked before the sonar");
+        if a == PresenceTick::Watched(AbsenceOutcome::Locked {
+            cause: MissCause::LidClosed,
+            sessions: 1,
+        }) {
+            locked = true;
+            break;
+        }
+        assert_eq!(
+            a,
+            PresenceTick::Watched(AbsenceOutcome::Missed(MissCause::LidClosed))
+        );
+    }
+    assert!(locked, "the closed lid locks within the absence delay");
+    assert_eq!(
+        on.parts.camera.wakes(),
+        wakes,
+        "the lid closed: no camera wake"
+    );
+    assert_eq!(on.logind.lock_calls(), 1);
+    assert_never_unlocks(&on, "lid closed with present");
+}
+
 /// SPI8: `Absent` and `Leaving` never lock by themselves: with the owner in front of the camera
 /// the session is never locked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

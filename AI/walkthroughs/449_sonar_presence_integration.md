@@ -34,8 +34,17 @@ restrict when the camera of the absence watch (#811) has to sample, never more.
 5. **Configuration** `sonar_enabled` (default `false`, needs `absence_lock = "on"`) and
    `sonar_max_unconfirmed_s` (`10..=300`, default 60); any other `sonar` key is a startup error.
 6. **Helper** `--monitor` keeps printing and also sends through a sender thread (change at once,
-   at most every 250 ms; heartbeat every second; reconnect on the next due report). Its normal
+   at most every 250 ms; heartbeat every second), one connection per report (connect, write,
+   close), so it never holds one of the owner's two per-UID daemon connections; the connect and
+   the write are bounded (250 ms each) and the stop waits at most 1 s. Its normal
    dependencies are unchanged (`soos-protocol` is a dev-dependency for the parity test).
+
+7. **Review follow-up** (candid review, four MINOR findings). The sonar is asked inside the
+   camera sample, after every non-camera check (opt-in, template, account, closed lid, PAM
+   priority, camera trust), so it can only replace the capture itself: a closed lid with a steady
+   `Present` locks tick for tick like the camera-only watch (new SPI8 test). The helper connects
+   per report with a bounded connect and a bounded stop (above). A report refused because the
+   sonar is off or the peer is root or subordinate logs a throttled `warn` (no report content).
 
 ## 3. Files
 
@@ -63,7 +72,8 @@ contracts; format, workspace clippy and the i686 check of the touched crates.
 
 ## 5. Open points
 
-- Owner: the 60 s default of `sonar_max_unconfirmed_s`; whether a first camera miss after a long
-  sonar-covered stretch should lock at once (current) or start a fresh delay.
+- Owner answers of 2026-12-19, recorded in the ADR: the 60 s default of `sonar_max_unconfirmed_s`
+  is confirmed, the first camera miss after a sonar-covered stretch locks at once, and
+  `sonar_enabled = true` without the absence lock stays a startup error.
 - PR 4: the baseline kept between starts, `soos-admin status`, the setup question, the GUI row.
 - PR 5: hardware validation.

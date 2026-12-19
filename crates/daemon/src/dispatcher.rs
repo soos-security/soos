@@ -1277,13 +1277,28 @@ impl ConnectionDispatcher {
             .admit_sonar_report(peer_uid, account, &report, last_seq)
             .await;
         if let Err(refusal) = refusal {
+            // A report while the sonar is off, or from root or a subordinate account, is a
+            // probe or a misconfiguration worth seeing: warning (throttled, no report content).
+            let visible = matches!(
+                refusal,
+                SonarRefusal::Disabled | SonarRefusal::PeerNotAllowed
+            );
             self.log_rejection(|suppressed| {
-                debug!(
-                    peer_uid,
-                    reason = refusal.as_str(),
-                    suppressed,
-                    "Sonar report refused; closing connection"
-                );
+                if visible {
+                    warn!(
+                        peer_uid,
+                        reason = refusal.as_str(),
+                        suppressed,
+                        "Sonar report refused; closing connection"
+                    );
+                } else {
+                    debug!(
+                        peer_uid,
+                        reason = refusal.as_str(),
+                        suppressed,
+                        "Sonar report refused; closing connection"
+                    );
+                }
             });
             return Err(DaemonError::Protocol(format!(
                 "Sonar report refused: {}",

@@ -522,14 +522,19 @@ nor a subordinate account; the monotonic and boot clocks read; the per-UID quota
 `SONAR_MAX_REPORTS_PER_SEC` (8) per `SONAR_RATE_WINDOW_NS` (1 s), `SONAR_MAX_TRACKED_UIDS` (16);
 the peer UID owns a local seat session (blocking pool, `SONAR_SESSION_CHECK_TIMEOUT_MS` = 250 ms);
 `seq` is strictly greater than the previous admitted report of the connection (the first one of
-a connection is any). The verdict class is then kept under the peer UID with its
+a connection is any; the helper opens one connection per report, so the sequence is only a
+sanity check on a connection, never a replay guard: every reporter is the owner's own UID). The verdict class is then kept under the peer UID with its
 `CLOCK_BOOTTIME` receive time (`SonarBoard`, at most 8 UIDs).
 
-**Client** (`crates/sonar-helper/src/link.rs`). One persistent connection to
-`/run/soos/daemon.sock`, a frame at once on a verdict change (at most every 250 ms) and the latest
-verdict again every second (the daemon treats a report older than 3 s as stale); write timeout
-1 s; on any error the connection is dropped and the next due report reconnects (it survives the
-daemon's `connection_timeout` and `max_connection_lifetime` caps of §11).
+**Client** (`crates/sonar-helper/src/link.rs`). **One connection per report**: connect to
+`/run/soos/daemon.sock`, write the 13-byte frame, close. The helper never holds a connection
+between two reports, so it never keeps one of the owner's `max_connections_per_uid` (2) slots of
+§11 that the GUI preview and the lock-screen pollers share. A frame goes out at once on a verdict
+change (at most every 250 ms) and the latest verdict again every second (the daemon treats a
+report older than 3 s as stale). The connect is bounded by `CONNECT_TIMEOUT_MS` (250 ms; it runs
+on a short-lived thread, at most one at a time, because std has no connect timeout for Unix
+sockets), the write by `WRITE_TIMEOUT_MS` (250 ms), and stopping the sender waits at most
+`SHUTDOWN_TIMEOUT_MS` (1 s). Any error drops that report; the next due report tries again.
 
 **Verification.** `crates/protocol/tests/sonar_report_tests.rs`, the fuzz target
 `decode_sonar_report`, `crates/daemon/tests/it/sonar_intake_tests.rs`,

@@ -104,7 +104,9 @@ soos-sonar-helper --monitor [--seconds N]    # calibrate, then a verdict line on
 
 Since #819 PR 3, `--monitor` also hands every verdict to `link::DaemonLink`, which sends it to the daemon socket
 `/run/soos/daemon.sock` (one-way, `Docs/IPC_PROTOCOL.md` §16): at once on a change (at most every 250 ms) and again
-every second, on one persistent connection, reconnecting on the next due report after any error. The printed lines
+every second, each frame on its own connection (connect, write, close: it never holds one of the owner's two per-UID
+daemon connections between reports), the connect and the write bounded by 250 ms each and the stop by 1 s; any error
+drops that report and the next due report tries again. The printed lines
 are unchanged; self-test, calibration and `--check-route` send nothing. The daemon admits the reports only with
 `[presence] sonar_enabled = true` and the absence lock on (`Docs/DAEMON.md` §6.7); without a daemon, or with the
 sonar off there, the monitor runs as before and the daemon stays camera-only.

@@ -116,14 +116,11 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         if !watch.sample_due(now_ns, interval) {
             return self.skip(SkipReason::NotDue);
         }
-        // GitHub #819 PR 3: the experimental sonar may only let the camera stay off this tick
-        // (nothing is recorded in the watch); it never produces a sample.
-        if let Some(link) = self.sonar.as_mut() {
-            if new_period {
+        // GitHub #819 PR 3: a new period clears the sonar confirmation; the sonar itself is
+        // consulted inside `absence_sample`, after every non-camera check.
+        if new_period {
+            if let Some(link) = self.sonar.as_mut() {
                 link.reset();
-            }
-            if !link.camera_needed(self.boot_clock_fn, target.uid) {
-                return self.skip(SkipReason::SonarCameraOff);
             }
         }
         let sample = match self.absence_sample(&target).await {
@@ -214,6 +211,14 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         }
         if !self.camera_trust.face_allowed(uid, camera_epoch) {
             return Ok(WatchSample::Missed(MissCause::CameraUntrusted));
+        }
+        // GitHub #819 PR 3: the experimental sonar may only replace the camera capture itself,
+        // after every check above (opt-in, template, account, closed lid, PAM priority, camera
+        // trust) ran as without it. Nothing is recorded in the watch; the period is kept.
+        if let Some(link) = self.sonar.as_mut() {
+            if !link.camera_needed(self.boot_clock_fn, uid) {
+                return Err((SkipReason::SonarCameraOff, true));
+            }
         }
         let woke = !self.pipeline.camera.is_ready();
         self.pipeline.camera.notify_activity();
