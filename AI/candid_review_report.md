@@ -1,90 +1,140 @@
 # Candid Review Report
 
 - **Date**: 2026-12-19
-- **Target Branch**: `feat/lockscreen-blink-prompt`
-- **Base (merge-base)**: `f488559d` (rebased; `git range-diff c0b535b9..48dd43e3 f488559d..d3f57d55` reports the commit identical, `=`)
-- **Reviewed-Diff-Fingerprint**: `f14ccd8c5b3ab1e5318bbb9bb1d42c898f6eb122af6e1c9cf947d79ee24c8d0e`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/454_lockscreen_blink_prompt.md`, `Docs/LOCKSCREEN_WIDGET.md`, `packaging/gnome-shell/soos-lockscreen@soos/extension.js`, `packaging/gnome-shell/soos-lockscreen@soos/stylesheet.css`, `packaging/kde/org.soos.lockscreen/contents/ui/SoosCard.qml`, `packaging/kde/org.soos.lockscreen/contents/ui/SoosFeed.qml`, `packaging/kde/org.soos.lockscreen/contents/ui/once.js`, `tests/invariants/src/lockscreen_gnome_contract.rs`, `tests/invariants/src/lockscreen_kde_contract.rs`
+- **Target Branch**: `feat/blink-eye-state-wiring`
+- **Base (merge-base)**: `9641d8ce` (rebased after #878 and #879; reviewed commits `27dbbcb7` + `288b5671`)
+- **Reviewed-Diff-Fingerprint**: `910e99d53ae27888adb3e2181f01a0412aa03692c5df825f1df079947017934d`
+- **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/walkthroughs/453_blink_eye_state_wiring.md`, `Docs/DAEMON.md`, `Docs/INFERENCE_ORT_CRATE.md`,
+  `Docs/INTENT_CRATE.md`, `crates/admin-cli/src/lib.rs`, `crates/admin-cli/src/main.rs`,
+  `crates/admin-cli/src/presence_intent.rs`, `crates/admin-cli/tests/it/main.rs`,
+  `crates/admin-cli/tests/it/presence_intent_status_tests.rs`,
+  `crates/daemon/src/eye_state_backend.rs`, `crates/daemon/src/lib.rs`,
+  `crates/daemon/src/main.rs`, `crates/daemon/tests/it/eye_state_backend_tests.rs`,
+  `crates/daemon/tests/it/main.rs`, `tests/invariants/src/intent_crate_contract.rs`
 
 ## 1. Executive Summary
 
-The KDE wallpaper plugin and the GNOME Shell extension now show the opt-in double-blink prompt
-(GitHub #680, owner decision 2026-12-19) as its own state `awaiting_intent` with the words
-"Blink twice to unlock", the bright (PALE) ring and the turning star of Scanning, instead of
-drawing it as Scanning. The wire strings match the bridge exactly; both parsers stay strict; no
-Rust crate, PAM, daemon, protocol or `soos-lockstatus` code changes. No CRITICAL or MAJOR finding.
+The change wires the opt-in MediaPipe eye-state backend (GitHub #680) into `soos-daemon`. A new
+module selects `NotRequested` / `ModelMissing` / `LoadFailed` / `Ready`; only `Ready` hands a
+backend to `PresenceWorker::with_intent`, and the worker's existing guard
+(`crates/daemon/src/presence/worker.rs:1190`) aborts every scan with
+`Aborted(ModelUnavailable)` when a gesture is configured without a backend. No fail-open path was
+found. The loader runs on the blocking pool after the socket is bound, a join error (panic) maps
+to `LoadFailed`, and the separate registry applies the same `verify_pinned` and root-owned store
+checks as `initialize_pipeline`; `from_registry` hashes the very bytes it converts. `soos-admin
+status` gains a bounded, fixed-word `Presence Intent:` line. Targeted tests pass (daemon
+`--test it -- eye_state_backend presence_intent`: 26 passed; admin-cli `--test it --
+presence_intent`: 9 passed; invariants `--lib -- dbi intent`: 11 passed). No CRITICAL or MAJOR
+finding; two MINOR remarks, the first fixed by `58139a2e`.
+
+Re-review after rebase: `git range-diff` shows `38a033fe = c811e42a` (identical content); the
+follow-up `58139a2e` only touches `crates/admin-cli/src/presence_intent.rs`, its integration test,
+the DBI26 row, `Docs/DAEMON.md` §6.5 and walkthrough 453. `soos-admin-cli --test it --
+presence_intent`: 10 passed after the fix.
+
+Second rebase onto `9641d8ce` (#879): the added and removed lines of `9641d8ce..288b5671` are
+byte-identical to those of `f488559d..58139a2e` (1,122 lines, `diff` empty), so the range-diff
+differences are context only. `AI/DECISIONS.md` carries the wiring ADR exactly once and
+`AI/VERIFICATION_MATRIX.md` carries DBI16 and DBI23–DBI27 exactly once each; no duplicate ADR
+title remains.
 
 ## 2. Test Changes
 
-Mechanical listing (`target/candid_diff.patch`): only `tests/invariants/src/lockscreen_gnome_contract.rs`
-and `tests/invariants/src/lockscreen_kde_contract.rs` touched; no `#[ignore]`, `should_panic`,
-tolerance or inline test module change. Removed/changed checks:
+Mechanical listing from `target/candid_diff.patch`:
 
-- LKG5 (`const STATES = [...]` three → four; quoted states `3` → `4`; label list gains
-  `'Blink twice to unlock'`): exact-string assertions replaced by the exact new string; the
-  forbidden-word list is unchanged. Required by the owner decision; not weaker.
-- LKG8: one more required stylesheet selector (`.soos-lock-ring.soos-awaiting-intent`). Stronger.
-- LKG13: one more valid `awaiting_intent` line expected to parse; every previously rejected line
-  still expected `null`. Stronger.
-- LKK5 (`STATE_NAMES` three → four; `words` map gains the prompt; new assertion that
-  `case "Blink twice to unlock":` returns `"awaiting_intent"`; node reader: the prompt now yields
-  `awaiting_intent` instead of `scanning`, plus a new `Blink twice to unlock  Remote camera view`
-  case). The old expectation encoded the superseded "drawn as Scanning" decision; the migration is
-  required and the malformed/oversized/non-string cases still read Idle.
-- LKK6 (`if (shown === "scanning" && !reducedMotion)` → `pending` property, asserted exactly with
-  its two-state definition, plus `if (pending && !reducedMotion) {`). Same reduced-motion guard,
-  pinned at least as tightly.
+- Test files touched: `crates/admin-cli/tests/it/main.rs` (module added),
+  `crates/admin-cli/tests/it/presence_intent_status_tests.rs` (new),
+  `crates/daemon/tests/it/eye_state_backend_tests.rs` (new), `crates/daemon/tests/it/main.rs`
+  (module added), `tests/invariants/src/intent_crate_contract.rs` (DBI23 migrated, DBI26/DBI27
+  added).
+- Removed/changed assertion lines (`^-...assert`): none on single lines. Multi-line inspection of
+  `intent_crate_contract.rs` shows the DBI23 migration: the two removed predicates
+  (`.with_intent(config.presence_intent.gesture(), None)` and the "no eye-state model is installed
+  yet" warning) were bound to the pre-model state that the ADR 2026-12-19 "Eye-State Model for the
+  Double-Blink Intent Signal" item (6) retires (matrix DBI23 text updated). They are replaced by
+  stronger checks: the `None` call must be **absent**, the call must pass
+  `eye_state.estimator()`, the selection must go through `load_eye_state_backend`, and
+  `eye_state_backend.rs` must keep the `NotRequested` / `ModelMissing` / `LoadFailed` early
+  returns and `verify_pinned`. Justified, not weakened.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
+- Inline test modules: none changed.
+- `58139a2e` adds `test_dbi26_gesture_with_presence_off_reads_presence_off` only (no assertion
+  removed): `enabled = false` reads `double blink (presence off: ...)` with seams that panic if
+  the manifest or file is touched, `enabled = true` still reads attested, and a non-boolean
+  `enabled` reads `unknown (...)`.
+- `test_dbi25_real_bundle_loads_when_attested` returns early (printing a SKIPPED line) when
+  `SOOS_MODELS_DIR` is unset; this follows the existing real-model gating convention and the
+  matrix row says "real bundle run locally".
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Wire text: `crates/lockstatus/src/format.rs:25` `AWAITING_INTENT_TEXT = "Blink twice to unlock"`
-  equals the `once.js` case string; `format.rs:98` JSON state `"awaiting_intent"` equals the GNOME
-  `STATES` entry. Combined form `Blink twice to unlock  Remote camera view` is 41 chars, under
-  `MAX_OUTPUT_CHARS = 64`, and is parsed (node test). PASS.
-- `SoosFeed.qml:45` still filters through `Once.STATE_NAMES`, now containing the new name. PASS.
-- Transitions scanning ↔ awaiting_intent: KDE `pending` stays true, `onShownChanged` resets
-  `turnsLeft` to the bounded `pendingTurns`; GNOME `_startTurning` stays bounded by
-  `PENDING_LOOP_MAX_MS` and `SCAN_MAX_AGE_MS`. Not recognized shake path untouched. PASS.
-- `available:false` still presented as Idle (`present()` unchanged). PASS.
+- Gesture set, manifest lacks the entry → `ModelMissing` → `estimator()` is `None` → worker guard
+  aborts before the camera wakes. PASS.
+- Gesture set, manifest refused (pin mismatch, non-root-owned store) → `open_registry` error →
+  `LoadFailed`, no backend. PASS.
+- Gesture set, entry attested but file altered or missing → the pipeline's `verify_integrity`
+  already refuses to start the daemon; independently `from_registry` fails → `LoadFailed`. PASS.
+- `presence.enabled = false` → loader never runs (inside the presence branch). PASS.
+- Estimator runtime error during a burst: handled by the pre-existing `run_intent_burst`
+  (`Aborted` / `NotConfirmed`), unchanged by this diff; no path maps an error to `Confirmed`. PASS.
+- The removed start-up warning is replaced by `startup_notice()`, logged once. PASS.
 
 ### PAM Concurrency & Deadlines
-No `crates/pam` change; LKG7/LKK9 change-set guards pass. PASS.
+- `crates/pam` untouched; the PAM path never uses the burst. PASS.
+- Start-up: the blocking load is awaited in `crates/daemon/src/main.rs` inside the presence
+  branch, after `bind_socket` and the spawned accept task, so PAM requests are not delayed. The
+  load is a size-bounded manifest read, one hash of the 3.76 MB bundle, an in-memory conversion
+  and two session builds: no network, no unbounded wait. PASS.
 
 ### Panic Safety & Fail-Closed
-Unknown lines still rejected: GNOME `parseLine` requires the exact key set and a state in
-`STATES`; KDE `scanState` default returns `null` → Idle. Crash guard (`main.qml` single `Loader`)
-untouched; LKK2 passes. The widgets still have no unlock path. PASS.
+- `spawn_blocking(...).await.unwrap_or(EyeStateBackend::LoadFailed)`: a panic in the loader
+  becomes `LoadFailed` (release profile keeps `panic = "unwind"`). PASS.
+- No `unwrap` / `expect` / indexing in `eye_state_backend.rs` or `presence_intent.rs`. PASS.
+- Registry parity: `open_registry` performs `ModelRegistry::new(registry_config_for(config))`,
+  `verify_pinned`, `verify_store_owner_for_euid(geteuid)`, the same sequence as
+  `crates/daemon/src/pipeline.rs:817-823`. `from_registry` re-checks the compiled pin and calls
+  `take_verified_model_bytes`, which on this fresh registry reads and hashes once
+  (`read_verified_model`) and converts those same zeroized bytes: no verify-then-reopen TOCTOU.
+  PASS.
 
 ### Test Integrity & Anti-Weakening
-See section 2. `cargo test -p soos-invariants --lib -- lkk lkg`: 28 passed (node v20 present, so
-the LKG13/LKK5 node runs executed); `scripts/kde_lockscreen_qml_check.sh`: qmllint ok, offscreen
-probe ok. PASS.
+- DBI24 tests cover every selection arm, including "load is never called without attestation"; a
+  plausible wrong implementation (a backend or "no intent required" on failure) fails them. DBI25
+  covers a missing file, wrong bytes and a missing manifest without panics. PASS.
 
 ### Memory, Bounds & Secrets
-Bounds unchanged (256-byte lines, 64-char output). The only new on-screen datum is a fixed prompt
-string the bridge already emits and the swaylock/hyprlock adapters already show; it reveals only
-that the gesture is configured, which the owner decision accepts. PASS.
+- Logs: fixed strings plus the `InferenceError` display (ids and paths, no frames, crops or eye
+  values); `Debug` prints the variant name only. PASS.
+- Admin parser on a hostile `daemon.toml` or manifest: both read through `read_daemon_config_text`
+  (O_PATH pin, regular-file check, 1 MiB bound); an invalid `presence_intent` is a fixed
+  `unknown (...)`, never echoed; the manifest `filename` must be a single plain component (no `/`,
+  `.`, `..`, NUL) before it is joined. A hostile `models_dir` only redirects a read-only check of
+  a root-run CLI that prints fixed words. PASS.
 
 ### Supply Chain & Automation
-No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. PASS.
+- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. N/A.
 
 ### English-Only Policy
-All added text is English; no non-ASCII French characters in the diff. ADR title unique (no duplicated
-ADR title remains in `AI/DECISIONS.md` after #878); no duplicated matrix ID; walkthrough 454
-unique. `cargo fmt --check` clean. PASS.
+- Code, comments, docs, walkthrough and ADR in English. PASS.
+- ADR register: no new duplicate title (only the two pre-existing ones). Matrix IDs DBI24–DBI27
+  unique. The ADR states the code thresholds accurately (0.3 / 0.6,
+  `crates/intent/src/lib.rs:39,42`) and marks them "not yet checked on real frames", keeping DBI16
+  open: no overclaim.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `tests/invariants/src/lockscreen_gnome_contract.rs:320` and
-  `tests/invariants/src/lockscreen_kde_contract.rs:325` — function names
-  `test_lkg5_three_states_four_fields_bounded_lines` / `test_lkk5_closed_vocabulary_and_three_states`
-  still say "three states". Cosmetic; renaming is optional (matrix rows reference `test_lkg5_*`).
-- **[MINOR]** `packaging/kde/org.soos.lockscreen/contents/ui/SoosCard.qml:7` — the rewrapped header
-  comment line exceeds the surrounding ~100-column wrap. Cosmetic.
-- **[SUGGESTION]** `scripts/kde_lockscreen_qml_check.sh` offscreen probe only renders
-  `Scanning  Remote camera view`; a probe of the prompt words would cover the QML `words` lookup at
-  runtime (today covered statically by LKK5 and by hardware row LKK15).
+- **[MINOR, RESOLVED in `58139a2e`]** `crates/admin-cli/src/presence_intent.rs` — the line
+  reported `attested` with `[presence] enabled = false`. Now `double blink (presence off: ...)`,
+  without reading the manifest; `enabled` defaults to true (matching
+  `soos-presence-core` `DEFAULT_PRESENCE_ENABLED`) and a non-boolean value reads `unknown`. The
+  values are fixed words, nothing from the file is echoed. Residual (SUGGESTION): the daemon also
+  skips presence when the active-session rule is off; the line does not reflect that, which is
+  harmless (no unlock path either way).
+- **[MINOR]** `crates/daemon/src/eye_state_backend.rs:166-172` — the second registry means the
+  bundle is hashed twice at start-up (documented in ADR item (2), about 10 ms). Acceptable;
+  threading the pipeline's registry through later would remove the duplicate read.
 
 ## 5. Final Verdict
 
