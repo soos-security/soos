@@ -370,7 +370,7 @@ pub struct LostModeConfig {
 
 /// `[proximity]` table (GitHub #683, ADR 2026-12-12 "Proximity Gate and Walk-Away Lock"): the
 /// proximity gate and the walk-away lock, both off by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProximitySettings {
     /// `gate`: which unlock paths need the paired phone near (`off` by default).
     pub gate: soos_proximity::GateMode,
@@ -380,6 +380,15 @@ pub struct ProximitySettings {
     /// `walk_away_delay_s`: `MIN_WALK_AWAY_DELAY_S..=MAX_WALK_AWAY_DELAY_S`, default
     /// `DEFAULT_WALK_AWAY_DELAY_S` (30 s).
     pub walk_away_delay_s: u64,
+    /// `tap_unlock`: unlock the locked session with a tap on the paired phone, which signs a
+    /// fresh challenge of this PC while it is `Near` (GitHub #684, ADR 2026-12-19 "Proximity Tap
+    /// Unlock: Signed Challenge From the Paired Phone"). `false` by default: no challenge is
+    /// written to the phone and no tap unlock code path runs.
+    pub tap_unlock: bool,
+    /// `tap_unlock_user`: the one account whose session a tap may unlock (GitHub #684, review
+    /// MAJOR). `None` by default: with `tap_unlock` on and no owner, every tap is refused
+    /// (`TapRefusal::OwnerUnset`).
+    pub tap_unlock_user: Option<crate::presence::account::UserName>,
 }
 
 impl Default for ProximitySettings {
@@ -388,15 +397,18 @@ impl Default for ProximitySettings {
             gate: soos_proximity::GateMode::Off,
             walk_away_lock: false,
             walk_away_delay_s: soos_proximity::DEFAULT_WALK_AWAY_DELAY_S,
+            tap_unlock: false,
+            tap_unlock_user: None,
         }
     }
 }
 
 impl ProximitySettings {
-    /// `true` when the gate or the walk-away lock is enabled (the runner is needed).
+    /// `true` when the gate, the walk-away lock or the tap unlock is enabled (the runner is
+    /// needed).
     #[must_use]
     pub fn enabled(&self) -> bool {
-        self.gate != soos_proximity::GateMode::Off || self.walk_away_lock
+        self.gate != soos_proximity::GateMode::Off || self.walk_away_lock || self.tap_unlock
     }
 
     /// The walk-away timer when the lock is enabled (the delay is validated at load time).
@@ -733,6 +745,10 @@ struct ProximityConfigFile {
     walk_away_lock: Option<bool>,
     /// Seconds; read raw so every invalid shape is reported with the key name.
     walk_away_delay_s: Option<toml::Value>,
+    /// `true` or `false` (GitHub #684).
+    tap_unlock: Option<bool>,
+    /// A login name (GitHub #684).
+    tap_unlock_user: Option<String>,
 }
 
 /// `[hwkey]` table (GitHub #817). Unknown keys are a hard error (a typo must never leave the
@@ -765,6 +781,16 @@ fn apply_proximity(
     }
     if let Some(on) = file.walk_away_lock {
         settings.walk_away_lock = on;
+    }
+    if let Some(on) = file.tap_unlock {
+        settings.tap_unlock = on;
+    }
+    if let Some(raw) = file.tap_unlock_user {
+        settings.tap_unlock_user = Some(
+            crate::presence::account::UserName::parse(&raw).ok_or_else(|| {
+                DaemonError::Config("[proximity] tap_unlock_user must be a valid login name".into())
+            })?,
+        );
     }
     if let Some(raw) = file.walk_away_delay_s {
         let invalid = || {

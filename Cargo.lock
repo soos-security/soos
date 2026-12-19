@@ -4095,10 +4095,12 @@ name = "soos-daemon"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "getrandom 0.4.3",
  "jpeg-encoder",
  "libc",
  "nix",
  "ort",
+ "p256",
  "postcard",
  "proptest",
  "serde",

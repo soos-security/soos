@@ -30,7 +30,7 @@ use soos_daemon::presence::{DEFAULT_DRM_SYSFS_DIR, DEFAULT_KILL_SWITCH_DIR};
 use soos_daemon::proximity::gate::load_pairing_record;
 use soos_daemon::proximity::{
     remove_status, supervise_runner, write_status, PairingStore, ProximityGate, ProximityMonitor,
-    ProximityRunner, ZbusBluez, BLUEZ_CALL_TIMEOUT_MS,
+    ProximityRunner, TapUnlockDriver, ZbusBluez, BLUEZ_CALL_TIMEOUT_MS,
 };
 use soos_daemon::sd_notify::{self, NotifyOutcome};
 use soos_daemon::shutdown::{
@@ -225,6 +225,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             gate = proximity_settings.gate.as_str(),
             walk_away_lock = proximity_settings.walk_away_lock,
             walk_away_delay_s = proximity_settings.walk_away_delay_s,
+            tap_unlock = proximity_settings.tap_unlock,
             pairing = pairing.as_str(),
             "Proximity gate configured"
         );
@@ -386,8 +387,45 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                     ZbusLogind::new(),
                 )
                 .with_status_dir(runtime_dir.clone());
+                // Tap to unlock (GitHub #684, `[proximity] tap_unlock`, off by default): nothing
+                // is built when it is off, so no challenge is ever written to the phone.
+                let lost_probe = lost_mode.clone();
+                let tap_driver = TapUnlockDriver::from_settings(
+                    &proximity_settings,
+                    *phone.device(),
+                    ZbusBluez::new(),
+                    ZbusLogind::new(),
+                    runner.gate().clone(),
+                    Arc::new(move || lost_probe.is_engaged()),
+                    config.hwkey.mode.allows_remote_unlock(),
+                    Arc::new(SystemAccountGuard::new()),
+                );
                 let runner_task = tokio::spawn(runner.run(stop_rx.clone()));
                 let runner_abort = runner_task.abort_handle();
+                let tap_abort = match tap_driver {
+                    Some(driver) => {
+                        if !config.hwkey.mode.allows_remote_unlock() {
+                            warn!(
+                                key_mode = config.hwkey.mode.as_str(),
+                                "Proximity tap unlock is on but the security key mode requires \
+                                 the key: every tap is refused"
+                            );
+                        }
+                        if proximity_settings.tap_unlock_user.is_none() {
+                            warn!(
+                                "Proximity tap unlock is on but [proximity] tap_unlock_user is \
+                                 not set: every tap is refused"
+                            );
+                        }
+                        info!("Proximity tap unlock started");
+                        Some(tokio::spawn(driver.run(stop_rx.clone())).abort_handle())
+                    }
+                    None if proximity_settings.tap_unlock => {
+                        error!("Proximity tap unlock not started: the random source failed");
+                        None
+                    }
+                    None => None,
+                };
                 // The supervisor refuses through the gate if the runner dies or stalls.
                 let task = tokio::spawn(supervise_runner(
                     runner_task,
@@ -396,7 +434,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                     Some(runtime_dir.clone()),
                 ));
                 info!("Proximity runner started");
-                Some((stop, task, runner_abort))
+                Some((stop, task, runner_abort, tap_abort))
             }
             Err(err) => {
                 error!(error = %err, "Proximity runner not started: invalid thresholds");
@@ -588,7 +626,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         worker_abort.abort();
     }
 
-    if let Some((stop, task, runner_abort)) = proximity_runner {
+    if let Some((stop, task, runner_abort, tap_abort)) = proximity_runner {
         let _ = stop.send(true);
         let abort = task.abort_handle();
         if tokio::time::timeout(PROXIMITY_STOP_BUDGET, task)
@@ -597,6 +635,10 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         {
             abort.abort();
             runner_abort.abort();
+        }
+        // The tap task holds no state worth a graceful stop: aborted after the stop signal.
+        if let Some(tap_abort) = tap_abort {
+            tap_abort.abort();
         }
     }
     if proximity_gate.is_some() {

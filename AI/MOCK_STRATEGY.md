@@ -166,6 +166,13 @@ The BLE proximity token is tested without a phone, an adapter or BlueZ:
   (exactly one per change, the log line follows it), the status file through a temporary runtime
   directory, and the dispatcher and presence paths through a `ProximityGate` set by hand over the
   shared `SpyCamera` pipeline (zero wakes and captures on a refusal).
+- **Tap unlock (GitHub #684, `PhoneGatt`, `Seat`).** `crates/daemon/tests/it/proximity_tap_unlock_tests.rs`
+  drives `TapUnlockDriver::step` with `PhoneGatt`, a `TapTransport` double that records every
+  challenge written and serves a scripted answer signed with a real P-256 `SigningKey`, and `Seat`, a
+  `TapSessions` double that scripts the candidate session and records `UnlockSession` calls. The
+  pure `TapUnlock` is tested with a scripted `SignatureVerifier` (`crates/proximity/tests/it/tap_tests.rs`);
+  times are numbers passed to `step` / `verify`. The production `ZbusBluez` GATT calls are checked
+  statically (bounded, PTU22) and on hardware only.
 - **Pairing (GitHub #682, `MockBluez` of the admin CLI, `ScriptedUi`).** `soos-admin proximity
   pair | unpair` drive the synchronous `soos_bluez_pairing::PairingBluez` seam.
   `crates/admin-cli/tests/it/proximity_pair_tests.rs` scripts each step (adapter check, scan, bond

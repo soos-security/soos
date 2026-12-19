@@ -31,7 +31,8 @@ distance bounding.
 | `challenge` | `ProximityChallenge`, `PcId`, `ChallengeSignature`, `ChallengeError` | Wire format of the signed challenge of #684. |
 | `record` | `encode_record`, `decode_record`, `PairingRecord`, `encode_pairing_record`, `decode_pairing_record`, `RecordError` | Canonical text form of the pairing record; v2 carries the calibrated thresholds. |
 | `calibration` | `calibrate`, `RssiThresholds`, `CalibrationError` | Per-phone `Near` / `Away` thresholds from desk samples at pairing (GitHub #682). |
-| `gatt` | `PROXIMITY_SERVICE_UUID`, `PROXIMITY_KEY_CHARACTERISTIC_UUID` | The phone contract: advertised service and public-key characteristic (`Docs/PROXIMITY_PAIRING.md`). |
+| `gatt` | `PROXIMITY_SERVICE_UUID`, `PROXIMITY_KEY_CHARACTERISTIC_UUID`, `TAP_CHALLENGE_CHARACTERISTIC_UUID`, `TAP_RESPONSE_CHARACTERISTIC_UUID` | The phone contract: advertised service, public-key characteristic (`Docs/PROXIMITY_PAIRING.md`) and the two tap unlock characteristics of #684 (`Docs/PROXIMITY_TAP_UNLOCK.md`). |
+| `tap` | `TapUnlock`, `TapContext`, `TapResponse`, `TapRefusal`, `TapGrant`, `SignatureVerifier` | Tap to unlock of #684: challenge issue, bounded replay cache, rate limit and lockout, typed refusals; the ECDSA check is a seam the daemon implements with `p256` (`Docs/PROXIMITY_TAP_UNLOCK.md`). |
 | `gate` | `GateMode`, `GatePath`, `AdapterHealth`, `PairingState`, `GateDecision`, `decide` | The proximity gate decision of #683 (table below). |
 | `walk_away` | `WalkAwayTimer`, `DEFAULT_WALK_AWAY_DELAY_S` (30), `MIN_`/`MAX_WALK_AWAY_DELAY_S` (10/600) | One-shot walk-away lock timer of #683. |
 | `status` | `RuntimeStatus`, `encode_status`, `decode_status`, `StatusError` | Canonical text form of the daemon's runtime status file. |
@@ -62,7 +63,9 @@ for Bluetooth off or broken).
 PC id (16), issued at (8, Unix ms), expires at (8, Unix ms, lifetime `1..=5000` ms). The device
 signs `soos-proximity-challenge-v1\0` followed by the encoding with its Keystore P-256 key and
 answers the raw 64-byte `r || s` signature. `is_live_at(now)` holds on `[issued_at, expires_at)`.
-Nothing verifies a signature in this slice.
+The answer and its verification are the `tap` module (GitHub #684, ADR 2026-12-19 "Proximity Tap
+Unlock: Signed Challenge From the Paired Phone", `Docs/PROXIMITY_TAP_UNLOCK.md`); the crate still
+has no dependency: `soos-daemon` checks the ECDSA P-256 signature behind `SignatureVerifier`.
 
 ## Pairing record (`record`)
 
