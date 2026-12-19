@@ -31,11 +31,13 @@ const DIGEST_SCRIPT: &str = "scripts/onnx_graph_digest.py";
 const COMPARE_SCRIPT: &str = "scripts/compare_pad_models.py";
 const CONVERSION_SCRIPT: &str = "scripts/convert_pad_models.py";
 const MANIFESTS: [&str; 2] = ["models/manifest.toml", "models/optional_models.toml"];
-/// Official publishers whose commit-pinned files need no structural attestation. The second
-/// entry is Google's MediaPipe model bucket, the source the MediaPipe documentation names, added
-/// for the Face Landmarker bundle of the eye-state backend (GitHub #680, ADR 2026-12-19
-/// "Eye-State Model for the Double-Blink Intent Signal"): it is a TFLite bundle converted in
-/// memory, whose converted graphs are pinned too (`eye_state_model_contract`, EYM10).
+/// Official publishers whose files need no structural attestation. Hugging Face sources are
+/// commit-pinned. The second entry is Google's MediaPipe model bucket, the source the MediaPipe
+/// documentation names, added for the Face Landmarker bundle of the eye-state backend (GitHub
+/// #680, ADR 2026-12-19 "Eye-State Model for the Double-Blink Intent Signal"): its path is
+/// versioned (`float16/1/`) but not immutable, so the protection is the SHA-256 pin of the file
+/// (manifest and compiled allow-list) plus the pinned digests of its in-memory conversion
+/// (`eye_state_model_contract`, EYM10).
 const OFFICIAL_SOURCE_PREFIXES: [&str; 2] = [
     "https://huggingface.co/opencv/",
     "https://storage.googleapis.com/mediapipe-models/",

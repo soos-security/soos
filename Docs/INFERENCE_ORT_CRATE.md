@@ -250,12 +250,13 @@ for tests that check a phase boundary without depending on the scheduler of the 
 Double-Blink Intent Signal"), attested as `mediapipe_face_landmarker_v2` in
 `models/optional_models.toml` and in the compiled allow-list (`pinned.rs`):
 
-- **Loading** (`OrtEyeStateEstimator::from_registry`): the registry hands over the hashed bundle
-  bytes (`ModelRegistry::take_verified_model_bytes`); `convert_face_landmarker` extracts
+- **Loading** (`OrtEyeStateEstimator::from_registry`): the manifest hash must equal the compiled
+  pin (checked here, whether or not the caller ran `verify_pinned`), then the registry hands over
+  the hashed bundle bytes (crate-private `take_verified_model_bytes`); `convert_face_landmarker` extracts
   `face_landmarks_detector.tflite` (Face Mesh V2) and `face_blendshapes.tflite` (Blendshape V2) and
   converts both with `soos-tflite-onnx` (`Docs/TFLITE_ONNX_CRATE.md`); each conversion must equal its
   pinned SHA-256 (`LANDMARKS_ONNX_SHA256`, `BLENDSHAPES_ONNX_SHA256`) or loading fails with
-  `ModelCorrupted`. Sessions are built with the registry options (`ModelRegistry::build_session`);
+  `ModelCorrupted`. Sessions are built with the registry options (crate-private `build_session`);
   the mesh session is checked against the manifest entry, both against fixed I/O shapes
   (`from_sessions`).
 - **Inference**: the 112×112 crop is resized bilinearly (half-pixel centres) to the 256×256 RGB mesh

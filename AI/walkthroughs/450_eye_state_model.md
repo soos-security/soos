@@ -3,7 +3,7 @@
 - **Date**: 2026-12-19
 - **Issue**: GitHub #680 (slice 2b, model and backend) — **Branch**: `feat/blink-eye-state-model`
 - **ADR**: 2026-12-19 "Eye-State Model for the Double-Blink Intent Signal"
-- **Matrix criteria**: EYM1–EYM12 verified (EYM9 locally, with the real bundle)
+- **Matrix criteria**: EYM1–EYM13 verified (EYM9 locally, with the real bundle)
 - **Behaviour**: unchanged for every installed system. The model is attested in the opt-in
   manifest and a backend exists, but `soos-daemon` does not load it yet: with
   `presence_intent = "double_blink"` presence still fails closed (`Aborted(ModelUnavailable)`)
@@ -37,7 +37,10 @@ exception, and a Python conversion would break the Python-free download script. 
 reads the stored ZIP member and the TFLite flatbuffer with bounds-checked readers and emits ONNX
 (IR 7, opset 13) for the 21 operators the two graphs use, keeping the TFLite channels-last shapes
 and wrapping convolution and pooling in transposes. `soos-inference-ort` refuses any conversion
-whose SHA-256 differs from the pinned values, so the graph that runs is reviewed.
+whose SHA-256 differs from the pinned values, so the graph that runs is reviewed. After the candid
+review, a weight shared by several convolutions is transposed and emitted once and every emitted
+initializer counts against `MAX_EMITTED_ELEMENTS`, so a crafted graph cannot amplify its output
+(EYM13); the real graphs share no weight, so their pinned digests are unchanged.
 
 Equivalence was checked offline against the TFLite reference interpreter: landmark coordinates
 differ by at most 3e-4 pixel, blendshape scores by 2e-6. EYM9 pins golden outputs of that
@@ -45,7 +48,8 @@ interpreter so a regression shows up whenever the bundle is present.
 
 ## 4. Backend (`OrtEyeStateEstimator`)
 
-`from_registry` takes the hashed bundle bytes from the registry, converts, builds two sessions with
+`from_registry` first checks the manifest hash against the compiled pin itself (not relying on
+the caller's `verify_pinned`), takes the hashed bundle bytes from the registry, converts, builds two sessions with
 the registry's settings and checks their I/O shapes. `eye_openness` resizes the crop to 256×256,
 runs Face Mesh V2 (fails closed below a face presence of 0.5), feeds the 146-landmark subset to
 Blendshape V2 and returns `1 - blink` per eye; buffers and ORT outputs are wiped and nothing is
@@ -66,7 +70,7 @@ laptop.
 
 | Rows | Where | What |
 |---|---|---|
-| EYM1–EYM5 | `crates/tflite-onnx/tests/it` | bundle refusals, determinism, unsupported and inconsistent graphs, truncations and proptests |
+| EYM1–EYM5, EYM13 | `crates/tflite-onnx/tests/it`, `src/convert.rs` | bundle refusals, determinism, unsupported and inconsistent graphs, truncations and proptests, shared weights emitted once and the output budget |
 | EYM6–EYM9 | `crates/inference-ort/tests/eye_state_model_tests.rs` | per-operator ORT equivalence, backend plumbing, digest pin, real-bundle goldens |
 | EYM10–EYM12 | `tests/invariants/src/eye_state_model_contract.rs` | manifest and pins agree, opt-in only, converter dependency-free and silent |
 
@@ -81,6 +85,7 @@ unchanged (ort-sys → ort → soos-inference-ort → …).
 ## 8. Next change (ADR item (6))
 
 Load the backend in `soos-daemon` when the gesture is configured and the deployed manifest attests
-the bundle; otherwise keep the fail-closed path. Check the `soos-intent` thresholds (0.3 / 0.7) on
+the bundle; otherwise keep the fail-closed path. Compare the tight 112×112 crop with MediaPipe's
+enlarged face region on the same real frames before trusting the thresholds. Check the `soos-intent` thresholds (0.3 / 0.7) on
 recorded real frames, measure the per-frame cost in the 3,090 ms burst and the RGB and IR
 false-confirm and success rates (DBI16), and update DBI23 and `Docs/DAEMON.md`.

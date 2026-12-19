@@ -47,6 +47,9 @@ pub const MAX_TENSOR_ELEMENTS: usize = 1 << 24;
 /// Most float constant elements of one graph after dequantisation (the attested graphs have
 /// about 1.3 million and 0.5 million).
 pub const MAX_CONSTANT_ELEMENTS: usize = 1 << 23;
+/// Most initializer elements of one emitted ONNX graph, all initializers together (the attested
+/// graphs emit about 1.3 million and 0.5 million). Bounds the output whatever the operators reuse.
+pub const MAX_EMITTED_ELEMENTS: usize = 1 << 24;
 
 /// Converts one TFLite flatbuffer into the bytes of an ONNX `ModelProto` (IR 7, opset 13).
 ///

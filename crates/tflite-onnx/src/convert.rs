@@ -16,7 +16,7 @@ use crate::error::ConvertError;
 use crate::flatbuffer::Table;
 use crate::model::{Graph, Operator, Tensor, TYPE_FLOAT16, TYPE_FLOAT32, TYPE_INT32};
 use crate::onnx;
-use crate::MAX_CONSTANT_ELEMENTS;
+use crate::{MAX_CONSTANT_ELEMENTS, MAX_EMITTED_ELEMENTS};
 
 const ADD: i32 = 0;
 const CONCATENATION: i32 = 2;
@@ -103,6 +103,11 @@ struct Converter<'g, 'a> {
     constant_elements: usize,
     nodes: Vec<Vec<u8>>,
     initializers: Vec<Vec<u8>>,
+    /// Elements of every initializer emitted so far, bounded by [`MAX_EMITTED_ELEMENTS`].
+    emitted_elements: usize,
+    /// ONNX layout copy of a convolution weight, keyed by (weight tensor, depthwise): emitted
+    /// once and shared by every operator that reuses the weight.
+    conv_weights: Vec<((usize, bool), String)>,
     counter: usize,
 }
 
@@ -115,6 +120,8 @@ impl<'g, 'a> Converter<'g, 'a> {
             constant_elements: 0,
             nodes: Vec::new(),
             initializers: Vec::new(),
+            emitted_elements: 0,
+            conv_weights: Vec::new(),
             counter: 0,
         };
         for (index, tensor) in graph.tensors.iter().enumerate() {
@@ -164,6 +171,20 @@ impl<'g, 'a> Converter<'g, 'a> {
         self.constants.get(index).and_then(Option::as_ref)
     }
 
+    /// Adds one initializer of `elements` elements, refusing a graph whose initializers would
+    /// exceed [`MAX_EMITTED_ELEMENTS`] in total.
+    fn push_initializer(&mut self, tensor: Vec<u8>, elements: usize) -> Result<(), ConvertError> {
+        self.emitted_elements = self
+            .emitted_elements
+            .checked_add(elements)
+            .filter(|&n| n <= MAX_EMITTED_ELEMENTS)
+            .ok_or(ConvertError::Bounds(
+                "more emitted initializer elements than MAX_EMITTED_ELEMENTS",
+            ))?;
+        self.initializers.push(tensor);
+        Ok(())
+    }
+
     fn fresh(&mut self, stem: &str) -> String {
         self.counter = self.counter.saturating_add(1);
         format!("{stem}_{}", self.counter)
@@ -186,7 +207,8 @@ impl<'g, 'a> Converter<'g, 'a> {
         if let Some(constant) = self.constant(index) {
             if !self.emitted.get(index).copied().unwrap_or(true) {
                 let tensor = onnx::float_tensor(&name, &constant.shape, &constant.values);
-                self.initializers.push(tensor);
+                let elements = constant.values.len();
+                self.push_initializer(tensor, elements)?;
                 if let Some(flag) = self.emitted.get_mut(index) {
                     *flag = true;
                 }
@@ -223,10 +245,10 @@ impl<'g, 'a> Converter<'g, 'a> {
         self.nodes.push(onnx::node(op, inputs, outputs, attrs));
     }
 
-    fn int64_init(&mut self, stem: &str, values: &[i64]) -> String {
+    fn int64_init(&mut self, stem: &str, values: &[i64]) -> Result<String, ConvertError> {
         let name = self.fresh(stem);
-        self.initializers.push(onnx::int64_tensor(&name, values));
-        name
+        self.push_initializer(onnx::int64_tensor(&name, values), values.len())?;
+        Ok(name)
     }
 
     /// Emits `op(inputs)` followed by the fused activation, writing `output`.
@@ -260,10 +282,8 @@ impl<'g, 'a> Converter<'g, 'a> {
                 };
                 let lo_name = self.fresh("clip_min");
                 let hi_name = self.fresh("clip_max");
-                self.initializers
-                    .push(onnx::float_tensor(&lo_name, &[], &[lo]));
-                self.initializers
-                    .push(onnx::float_tensor(&hi_name, &[], &[hi]));
+                self.push_initializer(onnx::float_tensor(&lo_name, &[], &[lo]), 1)?;
+                self.push_initializer(onnx::float_tensor(&hi_name, &[], &[hi]), 1)?;
                 self.emit("Clip", &[input, &lo_name, &hi_name], &[output], &[]);
             }
             other => return Err(unsupported(format!("fused activation {other}"))),
@@ -363,7 +383,7 @@ impl<'g, 'a> Converter<'g, 'a> {
                     .iter()
                     .map(|&d| i64_of(d))
                     .collect::<Result<Vec<_>, _>>()?;
-                let shape = self.int64_init("shape", &dims);
+                let shape = self.int64_init("shape", &dims)?;
                 self.emit("Reshape", &[&x, &shape], &[&out_name], &[]);
                 Ok(())
             }
@@ -390,7 +410,7 @@ impl<'g, 'a> Converter<'g, 'a> {
                 let begins = pairs.iter().step_by(2).copied();
                 let ends = pairs.iter().skip(1).step_by(2).copied();
                 let pads: Vec<i64> = begins.chain(ends).collect();
-                let pads_name = self.int64_init("pads", &pads);
+                let pads_name = self.int64_init("pads", &pads)?;
                 self.emit("Pad", &[&x, &pads_name], &[&out_name], &[]);
                 Ok(())
             }
@@ -406,7 +426,7 @@ impl<'g, 'a> Converter<'g, 'a> {
                     ];
                     self.emit("ReduceMean", &[&x], &[&out_name], &attrs);
                 } else {
-                    let axes_name = self.int64_init("axes", &axes);
+                    let axes_name = self.int64_init("axes", &axes)?;
                     let attrs = [onnx::attr_int("keepdims", keep)];
                     self.emit("ReduceSum", &[&x, &axes_name], &[&out_name], &attrs);
                 }
@@ -495,16 +515,16 @@ impl<'g, 'a> Converter<'g, 'a> {
             axes.push(i64_of(axis)?);
             steps.push(step);
         }
-        let s = self.int64_init("starts", &starts);
-        let e = self.int64_init("ends", &ends);
-        let a = self.int64_init("axes", &axes);
-        let st = self.int64_init("steps", &steps);
+        let s = self.int64_init("starts", &starts)?;
+        let e = self.int64_init("ends", &ends)?;
+        let a = self.int64_init("axes", &axes)?;
+        let st = self.int64_init("steps", &steps)?;
         if squeeze.is_empty() {
             self.emit("Slice", &[&x, &s, &e, &a, &st], &[out_name], &[]);
         } else {
             let sliced = self.fresh("sliced");
             self.emit("Slice", &[&x, &s, &e, &a, &st], &[&sliced], &[]);
-            let sq = self.int64_init("squeeze_axes", &squeeze);
+            let sq = self.int64_init("squeeze_axes", &squeeze)?;
             self.emit("Squeeze", &[&sliced, &sq], &[out_name], &[]);
         }
         let _ = output;
@@ -549,7 +569,13 @@ impl<'g, 'a> Converter<'g, 'a> {
                 positive(opts.i32(5, 1)?)?,
             )
         };
-        let (out_channels, group, onnx_w): (usize, usize, Vec<f32>) = if depthwise {
+        // A weight shared by several operators is transposed and emitted once.
+        let cached = self
+            .conv_weights
+            .iter()
+            .find(|(key, _)| *key == (w_index, depthwise))
+            .map(|(_, name)| name.clone());
+        let (out_channels, group) = if depthwise {
             // TFLite [1, kh, kw, C*m] -> ONNX [C*m, 1, kh, kw], group = C.
             if o_dim != 1 || i_dim % c != 0 {
                 return Err(graph_err(
@@ -562,19 +588,7 @@ impl<'g, 'a> Converter<'g, 'a> {
                     "depthwise multiplier disagrees with the weights".into(),
                 ));
             }
-            let mut out = vec![0.0f32; w.values.len()];
-            for y in 0..kh {
-                for xk in 0..kw {
-                    for oc in 0..i_dim {
-                        let src = (y * kw + xk) * i_dim + oc;
-                        let dst = (oc * kh + y) * kw + xk;
-                        if let (Some(v), Some(slot)) = (w.values.get(src), out.get_mut(dst)) {
-                            *slot = *v;
-                        }
-                    }
-                }
-            }
-            (i_dim, c, out)
+            (i_dim, c)
         } else {
             // TFLite [O, kh, kw, I] -> ONNX [O, I, kh, kw].
             if i_dim != c {
@@ -582,21 +596,7 @@ impl<'g, 'a> Converter<'g, 'a> {
                     "convolution weights disagree with the input channels".into(),
                 ));
             }
-            let mut out = vec![0.0f32; w.values.len()];
-            for oc in 0..o_dim {
-                for y in 0..kh {
-                    for xk in 0..kw {
-                        for ic in 0..i_dim {
-                            let src = ((oc * kh + y) * kw + xk) * i_dim + ic;
-                            let dst = ((oc * i_dim + ic) * kh + y) * kw + xk;
-                            if let (Some(v), Some(slot)) = (w.values.get(src), out.get_mut(dst)) {
-                                *slot = *v;
-                            }
-                        }
-                    }
-                }
-            }
-            (o_dim, 1, out)
+            (o_dim, 1)
         };
         let (oh, pt, pb) = spatial(h, kh, sh, dh, padding)?;
         let (ow, pl, pr) = spatial(wd, kw, sw, dw, padding)?;
@@ -605,14 +605,26 @@ impl<'g, 'a> Converter<'g, 'a> {
                 "convolution output shape disagrees with its options".into(),
             ));
         }
-        let w_name = self.fresh("weights_oihw");
-        let w_dims = if depthwise {
-            [out_channels, 1, kh, kw]
-        } else {
-            [o_dim, i_dim, kh, kw]
+        let w_name = match cached {
+            Some(name) => name,
+            None => {
+                let onnx_w = if depthwise {
+                    depthwise_weights_to_onnx(&w.values, kh, kw, i_dim)
+                } else {
+                    conv_weights_to_onnx(&w.values, o_dim, kh, kw, i_dim)
+                };
+                let name = self.fresh("weights_oihw");
+                let w_dims = if depthwise {
+                    [out_channels, 1, kh, kw]
+                } else {
+                    [o_dim, i_dim, kh, kw]
+                };
+                let tensor = onnx::float_tensor(&name, &w_dims, &onnx_w);
+                self.push_initializer(tensor, onnx_w.len())?;
+                self.conv_weights.push(((w_index, depthwise), name.clone()));
+                name
+            }
         };
-        self.initializers
-            .push(onnx::float_tensor(&w_name, &w_dims, &onnx_w));
         let x = self.data(x_index)?;
         let x_nchw = self.fresh("nchw");
         self.emit(
@@ -759,6 +771,48 @@ impl<'a> Options<'a> {
     }
 }
 
+/// TFLite depthwise weights `[1, kh, kw, C*m]` to ONNX `[C*m, 1, kh, kw]`.
+fn depthwise_weights_to_onnx(values: &[f32], kh: usize, kw: usize, channels: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; values.len()];
+    for y in 0..kh {
+        for xk in 0..kw {
+            for oc in 0..channels {
+                let src = (y * kw + xk) * channels + oc;
+                let dst = (oc * kh + y) * kw + xk;
+                if let (Some(v), Some(slot)) = (values.get(src), out.get_mut(dst)) {
+                    *slot = *v;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// TFLite convolution weights `[O, kh, kw, I]` to ONNX `[O, I, kh, kw]`.
+fn conv_weights_to_onnx(
+    values: &[f32],
+    o_dim: usize,
+    kh: usize,
+    kw: usize,
+    i_dim: usize,
+) -> Vec<f32> {
+    let mut out = vec![0.0f32; values.len()];
+    for oc in 0..o_dim {
+        for y in 0..kh {
+            for xk in 0..kw {
+                for ic in 0..i_dim {
+                    let src = ((oc * kh + y) * kw + xk) * i_dim + ic;
+                    let dst = ((oc * i_dim + ic) * kh + y) * kw + xk;
+                    if let (Some(v), Some(slot)) = (values.get(src), out.get_mut(dst)) {
+                        *slot = *v;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn four(shape: &[usize]) -> Result<[usize; 4], ConvertError> {
     <[usize; 4]>::try_from(shape)
         .map_err(|_| unsupported("a convolution or pool that is not 4-D".into()))
@@ -852,4 +906,41 @@ pub(crate) fn to_onnx(graph: &Graph<'_>) -> Result<Vec<u8>, ConvertError> {
         &inputs,
         &outputs,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic, reason = "Unit test assertions")]
+
+    use super::*;
+
+    /// EYM13: the total of emitted initializer elements is bounded whatever the graph (the
+    /// limit is not reachable from a bounded TFLite input once weights are shared, so it is
+    /// checked on the converter directly).
+    #[test]
+    fn test_eym13_emitted_initializers_are_budgeted() {
+        let graph = Graph {
+            tensors: Vec::new(),
+            operators: Vec::new(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+        };
+        let mut conv = Converter::new(&graph).unwrap();
+        conv.push_initializer(Vec::new(), MAX_EMITTED_ELEMENTS - 1)
+            .unwrap();
+        conv.push_initializer(Vec::new(), 1).unwrap();
+        assert!(matches!(
+            conv.push_initializer(Vec::new(), 1),
+            Err(ConvertError::Bounds(_))
+        ));
+        assert!(matches!(
+            conv.push_initializer(Vec::new(), usize::MAX),
+            Err(ConvertError::Bounds(_))
+        ));
+        assert_eq!(
+            conv.initializers.len(),
+            2,
+            "a refused initializer is not kept"
+        );
+    }
 }

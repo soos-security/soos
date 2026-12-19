@@ -41,14 +41,18 @@ change of this converter is a reviewed change of the graph that runs.
 `#![forbid(unsafe_code)]`, no dependency, no I/O, no clock, no logging. Every flatbuffer and ZIP
 read is bounds-checked and returns an error instead of panicking. Bounds: bundle and TFLite input
 16 MiB, 64 bundle members, 4,096 tensors and operators, 64 inputs or outputs per operator, rank 6,
-2^24 elements per tensor, 2^23 float constant elements per graph.
+2^24 elements per tensor, 2^23 float constant elements per graph, and 2^24 initializer elements
+emitted per ONNX graph (`MAX_EMITTED_ELEMENTS`). A convolution weight shared by several operators is
+transposed to the ONNX layout and emitted once, so reusing one weight across many operators grows
+the output by the operator nodes only, never by a copy of the weight per operator.
 
 ## 4. Verification
 
-- `crates/tflite-onnx/tests/it` (EYM1-EYM5): bundle lookup and refusals (missing, duplicated,
+- `crates/tflite-onnx/tests/it` (EYM1-EYM5, EYM13): bundle lookup and refusals (missing, duplicated,
   compressed, truncated, out-of-range, oversized), deterministic emission, unsupported constructs,
   inconsistent graphs, every truncation of a valid model, and property tests on arbitrary and
-  corrupted bytes (no panic). Synthetic models come from `tests/fixtures/tflite_builder.rs`.
+  corrupted bytes (no panic); a weight shared by up to 256 convolutions is emitted once and the
+  emitted-element budget refuses beyond its limit (EYM13). Synthetic models come from `tests/fixtures/tflite_builder.rs`.
 - `crates/inference-ort/tests/eye_state_model_tests.rs` (EYM6-EYM9): converted graphs run in ONNX
   Runtime against reference arithmetic for every operator family, and the real bundle reproduces
   the TFLite reference interpreter on fixed inputs.

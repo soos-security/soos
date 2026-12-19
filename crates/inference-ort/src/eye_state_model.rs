@@ -176,8 +176,9 @@ pub struct OrtEyeStateEstimator {
 }
 
 impl OrtEyeStateEstimator {
-    /// Loads the backend from the attested bundle of `registry`: the bytes are the hashed file
-    /// ([`ModelRegistry::take_verified_model_bytes`]), both graphs are converted and checked
+    /// Loads the backend from the attested bundle of `registry`: the manifest hash must equal the
+    /// compiled pin ([`crate::pinned::pinned_model_hashes`]) whether or not the caller ran
+    /// [`ModelRegistry::verify_pinned`], the bytes are the hashed file, both graphs are converted and checked
     /// against their pinned digests, the mesh session is checked against the manifest entry and
     /// both sessions against the fixed I/O shapes.
     ///
@@ -192,6 +193,16 @@ impl OrtEyeStateEstimator {
                 path: registry.config().models_dir.clone(),
             })?
             .clone();
+        let pins = crate::pinned::pinned_model_hashes()?;
+        let pinned = pins
+            .get(FACE_LANDMARKER_MODEL_ID)
+            .is_some_and(|pin| pin.eq_ignore_ascii_case(&meta.sha256));
+        if !pinned {
+            return Err(InferenceError::ModelCorrupted {
+                id: FACE_LANDMARKER_MODEL_ID.to_string(),
+                message: "the manifest hash differs from the compiled pin".to_string(),
+            });
+        }
         let bundle = Zeroizing::new(registry.take_verified_model_bytes(FACE_LANDMARKER_MODEL_ID)?);
         let converted = convert_face_landmarker(&bundle)?;
         drop(bundle);

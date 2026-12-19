@@ -257,7 +257,7 @@ impl ModelRegistry {
     ///
     /// # Errors
     /// [`InferenceError::Ort`] when ONNX Runtime refuses the options or the graph.
-    pub fn build_session(&self, id: &str, onnx: &[u8]) -> Result<Session, InferenceError> {
+    pub(crate) fn build_session(&self, id: &str, onnx: &[u8]) -> Result<Session, InferenceError> {
         self.session_builder(id)?
             .commit_from_memory(onnx)
             .map_err(|e| InferenceError::Ort(format!("Failed loading session {}: {}", id, e)))
@@ -286,7 +286,7 @@ impl ModelRegistry {
     ///
     /// # Errors
     /// The errors of [`ModelManifest::read_verified_model`]; nothing is returned on a mismatch.
-    pub fn take_verified_model_bytes(&self, id: &str) -> Result<Vec<u8>, InferenceError> {
+    pub(crate) fn take_verified_model_bytes(&self, id: &str) -> Result<Vec<u8>, InferenceError> {
         if let Some(bytes) = self.lock_verified_bytes().remove(id) {
             return Ok(bytes);
         }

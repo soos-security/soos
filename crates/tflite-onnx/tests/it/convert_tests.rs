@@ -237,3 +237,73 @@ proptest! {
         let _ = tflite_to_onnx(&tflite);
     }
 }
+
+/// `n` chained 3x3 SAME convolutions on 1x4x4x8 (and, when `depthwise`, one depthwise
+/// convolution after each), every one of them reusing the same constant weight tensor.
+fn shared_weight_model(n: usize, depthwise: bool) -> Vec<u8> {
+    let conv_w: Vec<f32> = (0..8 * 3 * 3 * 8).map(|i| (i % 7) as f32 * 0.1).collect();
+    let dw_w: Vec<f32> = (0..3 * 3 * 8).map(|i| (i % 5) as f32 * 0.1).collect();
+    let mut tensors = vec![
+        activation(&[1, 4, 4, 8]),
+        f32_const(&[8, 3, 3, 8], &conv_w),
+        f32_const(&[1, 3, 3, 8], &dw_w),
+    ];
+    let mut ops = Vec::new();
+    let mut current = 0i32;
+    let steps = if depthwise { 2 * n } else { n };
+    for step in 0..steps {
+        tensors.push(activation(&[1, 4, 4, 8]));
+        let out = i32::try_from(tensors.len() - 1).unwrap();
+        let is_dw = depthwise && step % 2 == 1;
+        ops.push(op_with(
+            if is_dw {
+                code::DEPTHWISE_CONV_2D
+            } else {
+                code::CONV_2D
+            },
+            &[current, if is_dw { 2 } else { 1 }, -1],
+            &[out],
+            if is_dw {
+                code::OPT_DEPTHWISE
+            } else {
+                code::OPT_CONV
+            },
+            vec![(0, Fb::U8(0)), (1, Fb::I32(1)), (2, Fb::I32(1))],
+        ));
+        current = out;
+    }
+    model(&tensors, &ops, &[0], &[current])
+}
+
+/// EYM13: a weight reused by many convolutions is transposed and emitted once, so the ONNX output
+/// grows by the size of the operator nodes only (the reviewer's 1 MB -> 256 MB amplification).
+#[test]
+fn test_eym13_shared_convolution_weight_is_emitted_once() {
+    for depthwise in [false, true] {
+        let one = tflite_to_onnx(&shared_weight_model(1, depthwise))
+            .unwrap()
+            .len();
+        let many = tflite_to_onnx(&shared_weight_model(256, depthwise))
+            .unwrap()
+            .len();
+        // One copy of the 3x3x8x8 weight alone is 2,304 bytes.
+        assert!(
+            many - one < 255 * 1024,
+            "output grows with the reuse of one weight: {one} -> {many} bytes"
+        );
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// EYM13: whatever the number of operators sharing a weight, the output stays within a
+    /// per-operator bound above the single-operator graph.
+    #[test]
+    fn prop_eym13_output_is_linear_in_nodes_not_in_weight_copies(n in 1usize..64, dw in any::<bool>()) {
+        let one = tflite_to_onnx(&shared_weight_model(1, dw)).unwrap().len();
+        let many = tflite_to_onnx(&shared_weight_model(n, dw)).unwrap().len();
+        let per_op = if dw { 2 * 1024 } else { 1024 };
+        prop_assert!(many <= one + (n - 1) * per_op);
+    }
+}

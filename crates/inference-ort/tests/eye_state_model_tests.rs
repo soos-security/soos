@@ -550,6 +550,40 @@ fn test_eym8_conversion_digest_is_pinned() {
     }
 }
 
+/// EYM8: `from_registry` checks the manifest hash against the compiled pin itself, so a
+/// registry whose caller never ran `verify_pinned` cannot load another bundle, even one whose
+/// file matches its (tampered) manifest entry.
+#[test]
+fn test_eym8_from_registry_refuses_a_bundle_that_is_not_the_compiled_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = stored_zip(&[
+        (LANDMARKS_MEMBER, &synthetic_mesh(5.0)),
+        (BLENDSHAPES_MEMBER, &synthetic_blendshapes(0.0, 0.0)),
+    ]);
+    let path = dir.path().join(BUNDLE_FILE);
+    std::fs::write(&path, &bundle).unwrap();
+    let sha = ModelManifest::compute_sha256(&path).unwrap();
+    let table = optional_entry_toml()
+        .replace(
+            "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+            &sha,
+        )
+        .replace(
+            "size_bytes = 3758596",
+            &format!("size_bytes = {}", bundle.len()),
+        );
+    let manifest = ModelManifest::from_toml_str(&table).unwrap();
+    let registry = ModelRegistry::with_manifest(RegistryConfig::new(dir.path()), manifest);
+    registry.verify_integrity().unwrap();
+    match OrtEyeStateEstimator::from_registry(&registry) {
+        Err(InferenceError::ModelCorrupted { id, message }) => {
+            assert_eq!(id, FACE_LANDMARKER_MODEL_ID);
+            assert!(message.contains("compiled pin"), "{message}");
+        }
+        other => panic!("expected a pin refusal, got {:?}", other.err()),
+    }
+}
+
 // -------------------------------------------------------------------------------------------
 // Real model (EYM9)
 // -------------------------------------------------------------------------------------------
@@ -570,16 +604,18 @@ fn repo_file(rel: &str) -> String {
 
 /// The `[models.mediapipe_face_landmarker_v2]` table of the optional manifest, as a manifest.
 fn optional_entry_manifest() -> ModelManifest {
+    ModelManifest::from_toml_str(&optional_entry_toml())
+        .expect("the optional entry uses the manifest schema")
+}
+
+/// The same table as manifest TOML text.
+fn optional_entry_toml() -> String {
     let optional = repo_file("models/optional_models.toml");
     let header = format!("[models.{FACE_LANDMARKER_MODEL_ID}]");
     let start = optional.find(&header).expect("optional eye-state table");
     let rest = &optional[start..];
     let end = rest[1..].find("\n[").map_or(rest.len(), |i| i + 1);
-    ModelManifest::from_toml_str(&format!(
-        "[manifest]\nversion = \"2.0.0\"\n{}",
-        &rest[..end]
-    ))
-    .expect("the optional entry uses the manifest schema")
+    format!("[manifest]\nversion = \"2.0.0\"\n{}", &rest[..end])
 }
 
 /// Deterministic input in `[0, 1)`, identical to the generator of the TFLite golden values.
