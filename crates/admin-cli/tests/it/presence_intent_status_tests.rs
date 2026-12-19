@@ -208,3 +208,24 @@ fn test_dbi26_gesture_with_presence_off_reads_presence_off() {
         presence_intent_summary_from(bad, |_| panic!("manifest read"), |_| panic!("file check"));
     assert!(summary.starts_with("unknown ("), "{summary}");
 }
+
+/// EMD9 (GitHub #881): both "missing" lines name the setup step that downloads, verifies and
+/// attests the model, and keep the manual path.
+#[test]
+fn test_emd9_missing_lines_name_the_setup_step() {
+    let missing = presence_intent_summary_from(
+        &blink(None),
+        |_| Ok(SHIPPED_MANIFEST.into()),
+        |_| panic!("no file check without an entry"),
+    );
+    let file_missing =
+        presence_intent_summary_from(&blink(None), |_| Ok(ATTESTED_MANIFEST.into()), |_| false);
+    for summary in [&missing, &file_missing] {
+        assert!(
+            summary.contains("./scripts/setup.sh --eye-model on"),
+            "{summary}"
+        );
+        assert!(summary.is_ascii() && !summary.contains('\n'), "{summary}");
+    }
+    assert!(missing.contains("scripts/download_models.sh --with-optional"));
+}

@@ -17,7 +17,8 @@ use std::process::{Command, ExitCode};
 use soos_setup_tui::answers::load_answers;
 use soos_setup_tui::command::{setup_args, SetupOutcome};
 use soos_setup_tui::platform::{
-    effective_uid_from_status, platform_from_os_release, Platform, NIXOS_HINT,
+    double_blink_configured, effective_uid_from_status, platform_from_os_release, Platform,
+    NIXOS_HINT,
 };
 use soos_setup_tui::steps::Step;
 
@@ -25,6 +26,9 @@ use soos_setup_tui::steps::Step;
 const EXIT_USAGE: u8 = 2;
 /// Bound of every host file read (os-release, `/proc/self/status`).
 const MAX_HOST_FILE_BYTES: u64 = 64 * 1024;
+/// The soos-daemon configuration read for the double blink (GitHub #881): only read, never
+/// echoed; unreadable means "not configured".
+const DAEMON_TOML: &str = "/etc/soos/daemon.toml";
 /// Script run when `--setup-script` is absent (relative to the checkout).
 const DEFAULT_SETUP_SCRIPT: &str = "scripts/setup.sh";
 
@@ -123,7 +127,9 @@ fn interactive(print_command: bool, setup_script: Option<PathBuf>) -> ExitCode {
         Ok(s) => s,
         Err(_) => return fail("the signal handlers cannot be installed"),
     };
-    ExitCode::from(terminal::run_wizard(&script, &signals))
+    let double_blink =
+        read_bounded(Path::new(DAEMON_TOML)).is_some_and(|text| double_blink_configured(&text));
+    ExitCode::from(terminal::run_wizard(&script, &signals, double_blink))
 }
 
 fn main() -> ExitCode {

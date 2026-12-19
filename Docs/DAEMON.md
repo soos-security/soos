@@ -991,13 +991,27 @@ gesture is a double blink, the default is `"none"`, a 1 to 4 MB eye-state model 
   scan ends `Aborted(ModelUnavailable)` before the camera wakes: opting in without the model
   turns presence unlock off, never into "no intent required". Without the gesture nothing is
   read. The password and face unlock without presence are unchanged.
-- **Installing the model.** `scripts/download_models.sh --with-optional` downloads and verifies
-  the bundle next to the attested models; then append the `[models.mediapipe_face_landmarker_v2]`
-  table of `models/optional_models.toml` (without its `[manifest]` header) to the deployed
+- **Installing the model.** `./scripts/setup.sh --eye-model on` (asked by the `soos-setup`
+  wizard in its Advanced mode when `daemon.toml` already sets `presence_intent = "double_blink"`;
+  GitHub #881) runs `scripts/download_models.sh --optional-only mediapipe_face_landmarker_v2`:
+  HTTPS only from the official `https://storage.googleapis.com/mediapipe-models/` source,
+  `curl --max-filesize` and the pinned `size_bytes`, a temporary file, the pinned SHA-256 of
+  `models/optional_models.toml` (any other file is discarded), root-owned `0644` in the models
+  directory. Setup then appends the opt-in table in a **managed block** (`# BEGIN soos-setup
+  optional model ...` / `# END ...`) to the deployed `manifest.toml`, atomically and only after
+  `download_models.sh --check-only` verified every model of the candidate manifest, and restarts
+  `soos-daemon`; on any failure the manifest and the models directory are restored, nothing is
+  attested and the double blink stays refused. `--eye-model off` removes the block and the file.
+  A reinstall replaces the deployed manifest; setup attests its block again from the file
+  already there (no download) and the system phase stays "already done" with the block. A table
+  appended by hand (no managed block) is never changed by setup. By hand:
+  `scripts/download_models.sh --with-optional` downloads and verifies the bundle next to the
+  attested models; then append the `[models.mediapipe_face_landmarker_v2]` table of
+  `models/optional_models.toml` (without its `[manifest]` header) to the deployed
   `/var/lib/soos/models/manifest.toml` and restart `soos-daemon`. An appended table whose file is
   missing or altered stops the daemon at start-up (the pipeline hashes every attested model),
-  like the optional PAD member. Neither `scripts/setup.sh` nor `soos-admin` downloads it yet
-  (follow-up). `soos-admin status` prints a `Presence Intent:` line: `off`, `double blink
+  like the optional PAD member. `soos-admin` has no models subcommand, so it does not download
+  the model (follow-up). `soos-admin status` prints a `Presence Intent:` line: `off`, `double blink
   (presence off: ...)` (`[presence] enabled = false`: the model is never loaded), `double blink
   (eye-state model attested; ...)`, `double blink: model missing (...)`, `double blink: model
   file missing (...)` or `unknown (...)`; it never prints a raw value of either file.

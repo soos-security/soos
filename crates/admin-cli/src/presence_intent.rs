@@ -19,10 +19,12 @@ pub const EYE_STATE_MODEL_ID: &str = "mediapipe_face_landmarker_v2";
 pub const DEFAULT_MODELS_DIR: &str = "/var/lib/soos/models";
 
 const MODEL_MISSING: &str = "double blink: model missing (presence never unlocks; run \
-     scripts/download_models.sh --with-optional, then append its opt-in table to the deployed \
-     manifest.toml and restart soos-daemon; Docs/DAEMON.md section 6.5)";
+     ./scripts/setup.sh --eye-model on, or by hand scripts/download_models.sh --with-optional, \
+     then append its opt-in table to the deployed manifest.toml and restart soos-daemon; \
+     Docs/DAEMON.md section 6.5)";
 const MODEL_FILE_MISSING: &str = "double blink: model file missing (soos-daemon refuses to start \
-     while its manifest attests a missing file; run scripts/download_models.sh --with-optional)";
+     while its manifest attests a missing file; run ./scripts/setup.sh --eye-model on, or \
+     scripts/download_models.sh --with-optional)";
 const MODEL_ATTESTED: &str = "double blink (eye-state model attested; soos-daemon checks its \
      hash at start-up and logs whether it loaded)";
 const PRESENCE_OFF: &str = "double blink (presence off: [presence] enabled = false, the eye-state \

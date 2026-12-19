@@ -249,3 +249,19 @@ records audio:
   socket (`sonar_intake_tests.rs`), and the helper's link tests use a `UnixListener` in a
   temporary directory (`crates/sonar-helper/tests/it/link_tests.rs`). The pure scheduler is
   tested alone (`crates/presence-core/tests/it/sonar_scheduler_tests.rs`).
+
+## Eye-State Model Download Doubles (GitHub #881, ADR 2026-12-19 "Eye-State Model for the Double-Blink Intent Signal", amendment "Setup download")
+
+No test downloads the MediaPipe bundle or reaches the network.
+
+- **Real `download_models.sh` on `file://` fixtures.** `--optional-only` is exercised with a
+  generated optional models file whose sources are local files: the right bytes, wrong bytes
+  of the same size, a wrong size, unknown and malformed ids
+  (`tests/invariants/src/eye_model_setup_contract.rs`, EMD1).
+- **Fake downloader of the setup harness.** `tests/invariants/src/setup_contract.rs`
+  (`STUB_MODELS_SH`) stands for `download_models.sh`: `--optional-only` writes a fake bundle or,
+  with `STUB_EYE_DL_RC`, prints the checksum mismatch and leaves no file; `--check-only` fails
+  while a checked manifest attests the model without its file, or with `STUB_EYE_CHECK_RC`
+  (EMD2–EMD6). The pin check itself is the real script's (EMD1).
+- **The real bundle** is checked once by hand against its pin from a copy downloaded earlier,
+  never by the test suite (walkthrough 456).

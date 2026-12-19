@@ -9,6 +9,10 @@
 # next to the attested models. The deployed manifest.toml is still the repository manifest,
 # so the models stay disabled.
 #
+# The eye-state model of the double blink: `./scripts/setup.sh --eye-model on` downloads it
+# (`download_models.sh --optional-only`), verifies it and appends its table in a managed block
+# to the deployed manifest; `--eye-model off` removes both (GitHub #881).
+#
 # Enabling (operator decision, NOT the default): append the `[models.<id>]` table below,
 # without the `[manifest]` header, to the deployed /var/lib/soos/models/manifest.toml and
 # restart soos-daemon. The daemon then wires the member (crates/daemon/src/pipeline.rs

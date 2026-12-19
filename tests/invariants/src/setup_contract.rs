@@ -654,8 +654,41 @@ const STUB_READY_SH: &str = r#"
 exit "${STUB_READY_RC:-0}"
 "#;
 
+/// The fake `download_models.sh`: `--check-only` exits `STUB_MODELS_RC`, and fails while the
+/// checked manifest attests the opt-in eye-state model without its file (or with
+/// `STUB_EYE_CHECK_RC`); `--optional-only <id>` (GitHub #881) stands for the download and its
+/// SHA-256 check: it writes the fake bundle, or exits `STUB_EYE_DL_RC` with the mismatch error
+/// and no file (as the real script discards a file that does not match its pin).
 const STUB_MODELS_SH: &str = r#"
+manifest="" target="" only=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+    case "${args[i]}" in
+        --manifest) manifest="${args[i+1]}" ;;
+        --target-dir) target="${args[i+1]}" ;;
+        --optional-only) only="${args[i+1]}" ;;
+    esac
+done
+eye="face_landmarker.task"
+if [[ -n "${only}" ]]; then
+    [[ "${only}" == mediapipe_face_landmarker_v2 && -d "${target}" ]] || exit 64
+    if [[ " $* " == *" --check-only "* ]]; then
+        [[ -f "${target}/${eye}" ]] && grep -qx 'fake bundle' "${target}/${eye}" || exit 1
+        exit "${STUB_EYE_CHECK_RC:-0}"
+    fi
+    if [[ "${STUB_EYE_DL_RC:-0}" != 0 ]]; then
+        echo "[ERROR] SECURITY VIOLATION: SHA-256 CHECKSUM MISMATCH! The downloaded file was discarded fail-closed." >&2
+        exit "${STUB_EYE_DL_RC}"
+    fi
+    printf 'fake bundle\n' > "${target}/${eye}"
+    chmod 0644 "${target}/${eye}"
+    exit 0
+fi
 [[ " $* " == *" --check-only "* ]] || exit 64
+if [[ -n "${manifest}" ]] && grep -qx '\[models.mediapipe_face_landmarker_v2\]' "${manifest}" 2>/dev/null; then
+    [[ -f "${target}/${eye}" ]] || exit 1
+    exit "${STUB_EYE_CHECK_RC:-${STUB_MODELS_RC:-0}}"
+fi
 exit "${STUB_MODELS_RC:-0}"
 "#;
 
@@ -745,6 +778,8 @@ impl Harness {
             "packaging/hwkey/hwkey-stick.conf",
             "packaging/pam/arch/system-auth.snippet",
             "models/manifest.toml",
+            // GitHub #881: the opt-in table setup appends with --eye-model.
+            "models/optional_models.toml",
         ] {
             let dst = repo.join(rel);
             fs::create_dir_all(dst.parent().expect("parent")).expect("mkdir");
@@ -6268,4 +6303,484 @@ fn test_abl14_failed_restore_is_reported_and_retried() {
         "the rollback retries the restore: {:?}",
         h.log_lines()
     );
+}
+
+// =============================================================================
+// GitHub #881: the opt-in eye-state model of the double blink in setup (ADR 2026-12-19
+// "Eye-State Model for the Double-Blink Intent Signal", amendment "Setup download"; matrix
+// EMD2-EMD6)
+// =============================================================================
+
+/// The deployed models directory of the fake root.
+fn eye_models_dir(h: &Harness) -> PathBuf {
+    h.root.join("var/lib/soos/models")
+}
+
+/// Leftover backups and temporary files of the eye model step in the models directory.
+fn eye_model_leftovers(h: &Harness) -> Vec<String> {
+    fs::read_dir(eye_models_dir(h))
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with('.'))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+const EYE_BEGIN: &str =
+    "# BEGIN soos-setup optional model mediapipe_face_landmarker_v2 (scripts/setup.sh --eye-model)";
+const EYE_END: &str = "# END soos-setup optional model mediapipe_face_landmarker_v2";
+
+/// The opt-in table of `models/optional_models.toml`, as setup appends it.
+fn eye_table() -> String {
+    let optional = read_repo("models/optional_models.toml");
+    let start = optional
+        .find("[models.mediapipe_face_landmarker_v2]")
+        .expect("eye-state table");
+    let rest = &optional[start..];
+    let end = rest[1..].find("\n[").map_or(rest.len(), |i| i + 1);
+    rest[..end].trim_end().to_string()
+}
+
+/// EMD2: `--eye-model on` downloads only the opt-in model through
+/// `download_models.sh --optional-only` (never curl from setup itself), verifies the candidate
+/// manifest with `--check-only` before it replaces the deployed one, appends the managed block
+/// (repository manifest, then the exact opt-in table), restarts soos-daemon and is idempotent;
+/// the system phase stays "already done" with the block; without the option nothing is read
+/// for the model; the plan names the source, the size and the pin.
+#[test]
+fn test_emd2_setup_downloads_and_attests_the_eye_model() {
+    let h = Harness::new("eye_on");
+    let toml = read_daemon_toml_in_fake_root(&h);
+    let plain = h.run(&["--yes"]);
+    assert_eq!(code(&plain), 0, "{}", text(&plain));
+    assert!(!has_line(&h.log_lines(), &["--optional-only"]));
+    assert!(!text(&plain).contains("eye model"), "{}", text(&plain));
+    let manifest = eye_models_dir(&h).join("manifest.toml");
+    let repo_manifest = read_repo("models/manifest.toml");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), repo_manifest);
+
+    let out = h.run(&["--yes", "--eye-model", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    let lines = h.log_lines();
+    let fetch = find_line(
+        &lines,
+        &[
+            "uid=0 download_models.sh --optional-only mediapipe_face_landmarker_v2 --optional-manifest",
+            "models/optional_models.toml --require-url-prefix https://storage.googleapis.com/mediapipe-models/ --target-dir",
+        ],
+    );
+    assert!(!lines[fetch].contains("--check-only"), "{lines:?}");
+    let check = lines
+        .iter()
+        .enumerate()
+        .skip(fetch)
+        .find(|(_, l)| {
+            l.contains("download_models.sh --check-only --manifest")
+                && l.contains(".manifest.toml.new.")
+        })
+        .map(|(i, _)| i)
+        .expect("the candidate manifest is verified");
+    let restart = lines
+        .iter()
+        .enumerate()
+        .skip(check)
+        .find(|(_, l)| l.contains("uid=0 systemctl restart soos-daemon"))
+        .map(|(i, _)| i)
+        .expect("soos-daemon restarts after the attestation");
+    assert!(fetch < check && check < restart, "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains(" curl ")), "{lines:?}");
+    let expected = format!("{repo_manifest}{EYE_BEGIN}\n{}\n{EYE_END}\n", eye_table());
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), expected);
+    let bundle = eye_models_dir(&h).join("face_landmarker.task");
+    assert_eq!(fs::read_to_string(&bundle).unwrap(), "fake bundle\n");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(&manifest).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    assert!(
+        eye_model_leftovers(&h).is_empty(),
+        "{:?}",
+        eye_model_leftovers(&h)
+    );
+    for needle in [
+        "[PLAN] eye model: will run",
+        "https://storage.googleapis.com/mediapipe-models/",
+        "3.8 MB",
+        "pinned SHA-256",
+        "any other file refused",
+        "the double blink stays refused",
+        "[DONE] eye model: on",
+        "unused until [presence] presence_intent = \"double_blink\"",
+    ] {
+        assert!(t.contains(needle), "the run prints `{needle}`: {t}");
+    }
+
+    // Idempotent: attested and verified, nothing is downloaded or restarted for the model; the
+    // block keeps the system phase "already done".
+    fs::create_dir_all(toml.parent().unwrap()).unwrap();
+    fs::write(&toml, "[presence]\npresence_intent = \"double_blink\"\n").unwrap();
+    let again = h.run(&["--yes", "--eye-model", "on"]);
+    let t = text(&again);
+    assert_eq!(code(&again), 0, "{t}");
+    assert!(t.contains("[DONE] eye model: already done (on)"), "{t}");
+    assert!(t.contains("the double blink of"), "{t}");
+    assert!(t.contains("[PLAN] system: already done"), "{t}");
+    let lines = h.log_lines();
+    assert!(!lines
+        .iter()
+        .any(|l| l.contains("--optional-only") && !l.contains("--check-only")));
+    assert!(!has_line(&lines, &["install.sh"]), "{lines:?}");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), expected);
+
+    // Without the option the model is kept as it is.
+    let plain = h.run(&["--yes"]);
+    assert_eq!(code(&plain), 0, "{}", text(&plain));
+    assert!(!text(&plain).contains("eye model"), "{}", text(&plain));
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), expected);
+    assert!(bundle.is_file());
+}
+
+/// EMD3: a refused download (pin mismatch), a candidate manifest that does not verify or a
+/// daemon that does not come back leaves the manifest byte for byte and no file behind, rolls
+/// the run back (exit 1) and says the double blink stays refused; no backup is left.
+#[test]
+fn test_emd3_setup_eye_model_failures_attest_nothing() {
+    let mut h = Harness::new("eye_fail");
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    let manifest = eye_models_dir(&h).join("manifest.toml");
+    let bundle = eye_models_dir(&h).join("face_landmarker.task");
+    let before = fs::read_to_string(&manifest).unwrap();
+
+    for (key, needle) in [
+        (
+            "STUB_EYE_DL_RC",
+            "[FAIL] eye model: download or verification refused",
+        ),
+        (
+            "STUB_EYE_CHECK_RC",
+            "[FAIL] eye model: the candidate manifest does not verify",
+        ),
+        (
+            "STUB_READY_RC",
+            "[FAIL] eye model: soos-daemon.service did not become ready",
+        ),
+    ] {
+        h.set_env(key, "1");
+        let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+        let t = text(&out);
+        assert_eq!(code(&out), 1, "{key}: {t}");
+        assert!(t.contains(needle), "{key}: {t}");
+        assert!(t.contains("the double blink stays refused"), "{key}: {t}");
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), before, "{key}");
+        assert!(!bundle.exists(), "{key}: no file is left");
+        assert!(
+            eye_model_leftovers(&h).is_empty(),
+            "{key}: {:?}",
+            eye_model_leftovers(&h)
+        );
+        h.set_env(key, "0");
+    }
+    let healthy = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    assert_eq!(code(&healthy), 0, "{}", text(&healthy));
+    assert!(bundle.is_file());
+
+    // A source outside the official HTTPS prefix is refused before any download.
+    let h = Harness::new("eye_prefix");
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    let optional = h.repo.join("models/optional_models.toml");
+    let text_in = fs::read_to_string(&optional).unwrap();
+    fs::write(
+        &optional,
+        text_in.replace(
+            "https://storage.googleapis.com/mediapipe-models/",
+            "http://storage.googleapis.com/mediapipe-models/",
+        ),
+    )
+    .unwrap();
+    let before = h.snapshot();
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(t.contains("[PLAN] eye model: refused"), "{t}");
+    assert!(
+        t.contains("[FAIL] eye model: ") && t.contains("HTTPS source under"),
+        "{t}"
+    );
+    assert!(!has_line(&h.log_lines(), &["--optional-only"]));
+    assert_eq!(before, h.snapshot(), "nothing is changed");
+}
+
+/// EMD4: `--eye-model off` removes setup's block and the file and restarts soos-daemon; off
+/// again is already done; a table an administrator appended by hand is never changed, by on or
+/// off; with the double blink configured, off warns that presence never unlocks.
+#[test]
+fn test_emd4_setup_eye_model_off_and_foreign_table() {
+    let h = Harness::new("eye_off");
+    let toml = read_daemon_toml_in_fake_root(&h);
+    let on = h.run(&["--yes", "--eye-model", "on"]);
+    assert_eq!(code(&on), 0, "{}", text(&on));
+    fs::create_dir_all(toml.parent().unwrap()).unwrap();
+    fs::write(
+        &toml,
+        "[presence]\npresence_intent = \"double_blink\" # gesture\n",
+    )
+    .unwrap();
+    let manifest = eye_models_dir(&h).join("manifest.toml");
+    let bundle = eye_models_dir(&h).join("face_landmarker.task");
+    let repo_manifest = read_repo("models/manifest.toml");
+
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "off"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("[DONE] eye model: off"), "{t}");
+    assert!(
+        t.contains("presence never unlocks without the model"),
+        "{t}"
+    );
+    assert!(has_line(
+        &h.log_lines(),
+        &["uid=0 systemctl restart soos-daemon"]
+    ));
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), repo_manifest);
+    assert!(!bundle.exists());
+    assert!(
+        eye_model_leftovers(&h).is_empty(),
+        "{:?}",
+        eye_model_leftovers(&h)
+    );
+    let again = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "off"]);
+    assert!(text(&again).contains("[DONE] eye model: already done (off)"));
+
+    // An administrator's own table: never changed.
+    let foreign = format!("{repo_manifest}\n{}\n", eye_table());
+    fs::write(&manifest, &foreign).unwrap();
+    fs::write(&bundle, "fake bundle\n").unwrap();
+    for mode in ["on", "off"] {
+        let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", mode]);
+        let t = text(&out);
+        assert_eq!(code(&out), 0, "{mode}: {t}");
+        assert!(
+            t.contains("[SKIP] eye model: ") && t.contains("an administrator appended it"),
+            "{t}"
+        );
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), foreign);
+        assert!(bundle.is_file());
+        assert!(!has_line(&h.log_lines(), &["--optional-only"]));
+    }
+}
+
+/// EMD5: a reinstall replaces the deployed manifest with the repository one; a model setup
+/// attested is attested again from the file already there (`--check-only`, never a download)
+/// without the option; a missing file is reported and nothing is attested.
+#[test]
+fn test_emd5_setup_keeps_the_eye_model_across_a_reinstall() {
+    let h = Harness::new("eye_keep");
+    let on = h.run(&["--yes", "--eye-model", "on"]);
+    assert_eq!(code(&on), 0, "{}", text(&on));
+    let manifest = eye_models_dir(&h).join("manifest.toml");
+    let bundle = eye_models_dir(&h).join("face_landmarker.task");
+    let attested = fs::read_to_string(&manifest).unwrap();
+
+    let out = h.run(&["--yes", "--reinstall"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[PLAN] eye model: will run") && t.contains("kept"),
+        "{t}"
+    );
+    let lines = h.log_lines();
+    assert!(has_line(&lines, &["install.sh"]), "{lines:?}");
+    assert!(has_line(
+        &lines,
+        &["download_models.sh --check-only --optional-only mediapipe_face_landmarker_v2"]
+    ));
+    assert!(!lines
+        .iter()
+        .any(|l| l.contains("--optional-only") && !l.contains("--check-only")));
+    assert!(t.contains("[DONE] eye model: on"), "{t}");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), attested);
+
+    fs::remove_file(&bundle).unwrap();
+    let out = h.run(&["--yes", "--reinstall"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("[SKIP] eye model: not attested again"), "{t}");
+    assert!(t.contains("--eye-model on"), "{t}");
+    assert_eq!(
+        fs::read_to_string(&manifest).unwrap(),
+        read_repo("models/manifest.toml")
+    );
+    assert!(
+        eye_model_leftovers(&h).is_empty(),
+        "{:?}",
+        eye_model_leftovers(&h)
+    );
+}
+
+/// EMD6: bad values and the option with another single phase are refused before any change;
+/// the option reaches the root half of a full run and of `--only-phase presence`; `--help`
+/// documents it.
+#[test]
+fn test_emd6_setup_eye_model_options() {
+    let h = Harness::new("eye_opts");
+    let help = text(&h.run(&["--help"]));
+    assert!(help.contains("--eye-model <on|off>"), "{help}");
+    let before = h.snapshot();
+    for args in [
+        vec!["--eye-model", "yes"],
+        vec!["--eye-model"],
+        vec!["--only-phase", "access", "--eye-model", "on"],
+        vec!["--only-phase", "lock-widget", "--eye-model", "off"],
+        vec!["--only-phase", "pam", "--eye-model", "on"],
+    ] {
+        let mut full = args.clone();
+        full.push("--yes");
+        let out = h.run(&full);
+        assert_eq!(code(&out), 2, "{args:?} must exit 2: {}", text(&out));
+        assert!(h.log_lines().iter().all(|l| is_read_only_call(l)));
+    }
+    assert_eq!(before, h.snapshot(), "refused options write nothing");
+    let out = h.run(&["--yes", "--eye-model", "on"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(has_line(
+        &h.log_lines(),
+        &["uid=1000 sudo", "--system-phase", "--eye-model on"]
+    ));
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "off"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(has_line(
+        &h.log_lines(),
+        &["uid=1000 sudo", "--only-phase presence", "--eye-model off"]
+    ));
+}
+
+/// EMD11 (review of GitHub #881): a setup BEGIN line without its END line is refused by on and
+/// off with nothing changed (no content dropped); a candidate manifest over 64 KiB is refused
+/// before any download; an existing file of the same name gets its bytes back when the step is
+/// undone; a literal TOML string for the double blink is recognised like a basic one.
+#[test]
+fn test_emd11_setup_eye_model_review_follow_ups() {
+    let mut h = Harness::new("eye_review");
+    let toml = read_daemon_toml_in_fake_root(&h);
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    let manifest = eye_models_dir(&h).join("manifest.toml");
+    let bundle = eye_models_dir(&h).join("face_landmarker.task");
+    let repo_manifest = read_repo("models/manifest.toml");
+
+    // 1. An unterminated block: refused, the administrator's lines after it are kept.
+    let broken = format!("{repo_manifest}{EYE_BEGIN}\n[models.mine]\nid = \"mine\"\n");
+    fs::write(&manifest, &broken).unwrap();
+    for mode in ["on", "off"] {
+        let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", mode]);
+        let t = text(&out);
+        assert_eq!(code(&out), 1, "{mode}: {t}");
+        assert!(t.contains("without its END line"), "{mode}: {t}");
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), broken, "{mode}");
+        assert!(!has_line(&h.log_lines(), &["--optional-only"]));
+        assert!(eye_model_leftovers(&h).is_empty());
+    }
+
+    // 2. The candidate would pass the 64 KiB bound of soos-daemon: refused before any change.
+    let padded = format!(
+        "{repo_manifest}#{}\n",
+        "x".repeat(65_536 - repo_manifest.len() - 2 - 100)
+    );
+    assert!(padded.len() <= 65_536);
+    fs::write(&manifest, &padded).unwrap();
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(t.contains("would be larger than 65536 bytes"), "{t}");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), padded);
+    assert!(!has_line(&h.log_lines(), &["--optional-only"]));
+    assert!(!bundle.exists());
+
+    // 3. A file of the same name with other bytes: an undo puts them back.
+    fs::write(&manifest, &repo_manifest).unwrap();
+    fs::write(&bundle, "older bytes\n").unwrap();
+    h.set_env("STUB_READY_RC", "1");
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert_eq!(fs::read_to_string(&bundle).unwrap(), "older bytes\n");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), repo_manifest);
+    assert!(
+        eye_model_leftovers(&h).is_empty(),
+        "{:?}",
+        eye_model_leftovers(&h)
+    );
+    h.set_env("STUB_READY_RC", "0");
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert_eq!(fs::read_to_string(&bundle).unwrap(), "fake bundle\n");
+    assert!(
+        eye_model_leftovers(&h).is_empty(),
+        "{:?}",
+        eye_model_leftovers(&h)
+    );
+
+    // 4. A literal string asks for the double blink too.
+    fs::create_dir_all(toml.parent().unwrap()).unwrap();
+    fs::write(&toml, "[presence]\npresence_intent = 'double_blink'\n").unwrap();
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("the double blink of"), "{t}");
+}
+
+/// EMD12 (second review of GitHub #881): a copy of the same-name file that fails partway is
+/// deleted and never restored over the intact file; a hand-appended table is skipped before
+/// the candidate size check, so a large administrator manifest is a `[SKIP]`, not a failure.
+#[test]
+fn test_emd12_partial_backup_and_foreign_table_before_size_check() {
+    let h = Harness::new("eye_review2");
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    let manifest = eye_models_dir(&h).join("manifest.toml");
+    let bundle = eye_models_dir(&h).join("face_landmarker.task");
+    let repo_manifest = read_repo("models/manifest.toml");
+
+    // A `cp` that writes part of the backup copy, then fails.
+    let real_cp = h.dir.join("tools/cp");
+    write_exec(
+        &h.stubs.join("cp"),
+        &format!(
+            "#!{}\nlast=\"${{!#}}\"\nif [[ \"${{last}}\" == */.face_landmarker.task.eye.* ]]; then\n    printf 'par' > \"${{last}}\"\n    exit 1\nfi\nexec {} \"$@\"\n",
+            bash_path().display(),
+            real_cp.display()
+        ),
+    );
+    fs::write(&bundle, "older bytes\n").unwrap();
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(t.contains("could not be kept aside"), "{t}");
+    assert_eq!(fs::read_to_string(&bundle).unwrap(), "older bytes\n");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), repo_manifest);
+    assert!(
+        eye_model_leftovers(&h).is_empty(),
+        "{:?}",
+        eye_model_leftovers(&h)
+    );
+    assert!(!has_line(&h.log_lines(), &["--optional-only"]));
+    fs::remove_file(h.stubs.join("cp")).unwrap();
+
+    // A hand-appended table in a manifest too large for the candidate: skipped, untouched.
+    let mut foreign = format!("{repo_manifest}\n{}\n", eye_table());
+    foreign.push_str(&format!("#{}\n", "x".repeat(65_000 - foreign.len())));
+    fs::write(&manifest, &foreign).unwrap();
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[SKIP] eye model: ") && !t.contains("would be larger"),
+        "{t}"
+    );
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), foreign);
 }

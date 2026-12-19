@@ -15,6 +15,13 @@
 #                             models/optional_models.toml (they stay disabled: the deployed
 #                             manifest.toml is still the main manifest; GitHub #212)
 #   --optional-manifest <P>   Path to the optional models file (default: models/optional_models.toml)
+#   --optional-only <ID>      Fetch/verify ONLY the optional model <ID> of the optional models
+#                             file: no attested model is touched and the deployed manifest.toml
+#                             is neither copied nor changed (scripts/setup.sh --eye-model attests
+#                             it itself; GitHub #881)
+#   --require-url-prefix <P>  With --optional-only: refuse that model unless its source_url starts
+#                             with <P>, an https:// prefix (scripts/setup.sh passes the official
+#                             MediaPipe prefix; GitHub #881)
 #   -h, --help                Display this help message
 #
 # Requirements: bash >= 4, coreutils (sha256sum), and curl + ca-certificates for
@@ -39,6 +46,8 @@
 #   - Optional models are fetched only with --with-optional, through the same
 #     validation, size bound and SHA-256 check, and are never written into the
 #     deployed manifest.toml: enabling one is a separate operator step (GitHub #212).
+#   - --optional-only <ID> runs the same validation, size bound and SHA-256 check for that one
+#     optional model only; it never writes manifest.toml (GitHub #881).
 # =============================================================================
 
 set -euo pipefail
@@ -80,6 +89,8 @@ DRY_RUN=false
 PREFLIGHT=false
 WITH_OPTIONAL=false
 OPTIONAL_MANIFEST_PATH="${DEFAULT_OPTIONAL_MANIFEST}"
+OPTIONAL_ONLY=""
+REQUIRE_URL_PREFIX=""
 
 # Upper bound for one model file (GitHub #208). The largest attested model
 # (sface_2021dec.onnx) is 38,696,353 bytes; 256 MiB leaves ample headroom while
@@ -101,6 +112,8 @@ Options:
   --preflight              Validate manifest and required tools only (no writes)
   --with-optional          Also fetch/verify the disabled optional models (they stay disabled)
   --optional-manifest <P>  Optional models file (default: ${DEFAULT_OPTIONAL_MANIFEST})
+  --optional-only <ID>     Fetch/verify only that optional model; manifest.toml is untouched
+  --require-url-prefix <P> With --optional-only: its source must start with this https:// prefix
   -h, --help               Show this help message and exit
 
 Environment Variables:
@@ -142,6 +155,23 @@ while [[ $# -gt 0 ]]; do
             OPTIONAL_MANIFEST_PATH="$2"
             shift 2
             ;;
+        --optional-only)
+            [[ $# -ge 2 && "$2" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || {
+                error "--optional-only takes a model id ([A-Za-z0-9_-], 1 to 64 characters)"
+                exit 1
+            }
+            OPTIONAL_ONLY="$2"
+            WITH_OPTIONAL=true
+            shift 2
+            ;;
+        --require-url-prefix)
+            [[ $# -ge 2 && "$2" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]*$ && "$2" != *..* ]] || {
+                error "--require-url-prefix takes an https:// URL prefix"
+                exit 1
+            }
+            REQUIRE_URL_PREFIX="$2"
+            shift 2
+            ;;
         -h|--help)
             usage
             exit 0
@@ -161,6 +191,11 @@ fi
 
 if [[ "${WITH_OPTIONAL}" = true && ! -f "${OPTIONAL_MANIFEST_PATH}" ]]; then
     error "Optional models file not found at: ${OPTIONAL_MANIFEST_PATH}"
+    exit 1
+fi
+
+if [[ -n "${REQUIRE_URL_PREFIX}" && -z "${OPTIONAL_ONLY}" ]]; then
+    error "--require-url-prefix needs --optional-only"
     exit 1
 fi
 
@@ -326,6 +361,33 @@ if [[ "${WITH_OPTIONAL}" = true ]]; then
         exit 1
     fi
     info "Optional models: ${OPTIONAL_MANIFEST_PATH} (fetched and verified, NOT enabled)"
+fi
+# --optional-only <ID> (GitHub #881): keep exactly that optional entry, after the whole
+# validation above; an id that only the main manifest declares is refused.
+if [[ -n "${OPTIONAL_ONLY}" ]]; then
+    keep=-1
+    for ((idx = 0; idx < ${#M_IDS[@]}; idx++)); do
+        if [[ "${M_IDS[idx]}" == "${OPTIONAL_ONLY}" && "${M_OPTIONAL[idx]}" == true ]]; then
+            keep=${idx}
+        fi
+    done
+    if (( keep < 0 )); then
+        error "Optional model '${OPTIONAL_ONLY}' is not declared by ${OPTIONAL_MANIFEST_PATH}"
+        exit 1
+    fi
+    M_IDS=("${M_IDS[keep]}")
+    M_FILES=("${M_FILES[keep]}")
+    M_SHAS=("${M_SHAS[keep]}")
+    M_URLS=("${M_URLS[keep]}")
+    M_LICENSES=("${M_LICENSES[keep]}")
+    M_SIZES=("${M_SIZES[keep]}")
+    M_OPTIONAL=(true)
+    if [[ -n "${REQUIRE_URL_PREFIX}" ]] \
+            && [[ "${M_URLS[0]}" != "${REQUIRE_URL_PREFIX}"* || "${M_URLS[0]}" == *..* ]]; then
+        error "Optional model '${OPTIONAL_ONLY}': source_url is not under the required prefix ${REQUIRE_URL_PREFIX}: ${M_URLS[0]}"
+        exit 1
+    fi
+    info "Optional model only: ${OPTIONAL_ONLY} (manifest.toml is neither copied nor changed)"
 fi
 TOTAL_MODELS=${#M_IDS[@]}
 
@@ -516,6 +578,11 @@ done
 
 if [[ "${DRY_RUN}" = true ]]; then
     success "Dry run complete. ${TOTAL_MODELS} models cataloged."
+    exit 0
+fi
+
+if [[ -n "${OPTIONAL_ONLY}" ]]; then
+    success "Optional model ${OPTIONAL_ONLY} verified in ${TARGET_DIR} (${VERIFIED_MODELS}/${TOTAL_MODELS}); manifest.toml unchanged"
     exit 0
 fi
 

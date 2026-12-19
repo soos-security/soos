@@ -245,6 +245,11 @@ ABSENCE_LOCK_DELAY=""
 # also turns off a sonar that soos-admin turned on, since the sonar needs the watch). Setup only
 # writes the daemon side through soos-admin sonar; the user helper is never started by setup.
 SONAR=""
+# --eye-model on|off (GitHub #881, ADR 2026-12-19 "Eye-State Model for the Double-Blink Intent
+# Signal", amendment "Setup download"): the opt-in MediaPipe eye-state model of the double blink;
+# empty means "not given": the model is neither downloaded nor removed (a model setup attested is
+# attested again after a reinstall replaced the deployed manifest, from the file already there).
+EYE_MODEL=""
 # --key-unlock <mode> and --key-plain-stick on|off (GitHub #817 PR 5, ADR 2026-12-18 "Physical
 # Security Key Sandbox Drop-ins and Review Follow-ups"): empty means "not given", the settings
 # are then neither read nor changed. The mode names and the plain-stick rule are soos-admin's
@@ -344,6 +349,20 @@ Options:
                            plays a tone and never starts the user helper: it prints
                            the calibration and user unit steps to run in your
                            session; applied only when <sysconfdir> is /etc
+  --eye-model <on|off>     Optional eye-state model of the double blink
+                           ([presence] presence_intent = "double_blink" in
+                           daemon.toml), not installed by default: on downloads
+                           Google's MediaPipe Face Landmarker v2 bundle (about
+                           3.8 MB) from its official HTTPS source with
+                           scripts/download_models.sh --optional-only, checks the
+                           pinned size and SHA-256 of models/optional_models.toml
+                           (any other file is refused), installs it root-owned
+                           0644 in the models directory, attests it in a managed
+                           block of the deployed manifest.toml and restarts
+                           soos-daemon; off removes the block and the file.
+                           Without it nothing is downloaded or removed; on any
+                           failure nothing is attested and the double blink stays
+                           refused (presence never unlocks)
   --key-unlock <mode>      Physical security key unlock ([hwkey] mode), off by
                            default: off, key_only, key_and_face or fallback
                            (soos-admin checks the name against soos-daemon's own
@@ -408,7 +427,7 @@ Options:
                            only (one escalation), on an installed and verified
                            system; a failure rolls back that step only.
                            presence also takes --presence, --absence-lock,
-                           --sonar and --key-unlock, lock-widget also
+                           --sonar, --eye-model and --key-unlock, lock-widget also
                            takes --lock-widget, pam also takes --pam. Each also takes --yes,
                            --dry-run, --user, --distro and the directory
                            options, nothing else
@@ -656,6 +675,14 @@ while [[ $# -gt 0 ]]; do
             case "$2" in
                 on|off) SONAR="$2" ;;
                 *) usage_error "--sonar takes on or off: '$2'" ;;
+            esac
+            shift 2
+            ;;
+        --eye-model)
+            require_value "$@"
+            case "$2" in
+                on|off) EYE_MODEL="$2" ;;
+                *) usage_error "--eye-model takes on or off: '$2'" ;;
             esac
             shift 2
             ;;
@@ -997,7 +1024,7 @@ ask_features() {
 # phase.
 if [[ -n "${ONLY_PHASE}" ]]; then
     if [[ "${ENROLL}" != true || "${REINSTALL}" == true || "${SKIP_PACKAGES}" == true \
-            || ( "${ONLY_PHASE}" != presence && -n "${PRESENCE}${ABSENCE_LOCK}${SONAR}${KEY_UNLOCK}${KEY_PLAIN_STICK}" ) \
+            || ( "${ONLY_PHASE}" != presence && -n "${PRESENCE}${ABSENCE_LOCK}${SONAR}${EYE_MODEL}${KEY_UNLOCK}${KEY_PLAIN_STICK}" ) \
             || ( "${ONLY_PHASE}" != lock-widget && -n "${LOCK_WIDGET}" ) \
             || ( "${ONLY_PHASE}" != pam && -n "${PAM_OPT}" ) \
             || "${NO_REMOTE}" == true \
@@ -1007,7 +1034,7 @@ if [[ -n "${ONLY_PHASE}" ]]; then
         case "${ONLY_PHASE}" in
             enrollment) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --enroll-other-user, --distro and the directory options" ;;
             companion) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --distro, the directory options and the phone companion options" ;;
-            presence) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --presence, --absence-lock, --absence-lock-delay, --sonar, --key-unlock, --key-plain-stick, --distro and the directory options" ;;
+            presence) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --presence, --absence-lock, --absence-lock-delay, --sonar, --eye-model, --key-unlock, --key-plain-stick, --distro and the directory options" ;;
             lock-widget) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --lock-widget, --distro and the directory options" ;;
             pam) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --pam, --distro and the directory options" ;;
             *) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --distro and the directory options" ;;
@@ -1734,7 +1761,9 @@ system_up_to_date() {
         "${PREFIX}/libexec/soos/provision-master-key" || return 1
     cmp -s -- "${WORKSPACE_ROOT}/packaging/soos-daemon.service" \
         "${SYSCONFDIR}/systemd/system/${UNIT}" || return 1
-    cmp -s -- "${WORKSPACE_ROOT}/models/manifest.toml" "${MODELS_DIR}/manifest.toml" || return 1
+    # The deployed manifest is the repository one, or that one with the managed block of the
+    # opt-in eye-state model (GitHub #881): the model never makes the system phase run again.
+    eye_model_manifest_current "${WORKSPACE_ROOT}/models/manifest.toml" "${MODELS_DIR}/manifest.toml" || return 1
     [[ -e "${MASTER_KEY}" ]] || return 1
     run_bounded "${QUERY_TIMEOUT_S}" getent group soos >/dev/null 2>&1 || return 1
     pam_template_present || return 1
@@ -3801,6 +3830,10 @@ rollback_journal() {
                 sonar_restore
                 run_bounded "${UNIT_START_TIMEOUT_S}" systemctl try-restart "${UNIT}" >/dev/null 2>&1
                 ;;
+            eye_model_changed)
+                eye_model_restore
+                run_bounded "${UNIT_START_TIMEOUT_S}" systemctl try-restart "${UNIT}" >/dev/null 2>&1
+                ;;
             key_unlock_written)
                 key_unlock_restore
                 run_bounded "${UNIT_START_TIMEOUT_S}" systemctl daemon-reload >/dev/null 2>&1
@@ -3855,6 +3888,7 @@ on_exit_system() {
         rm -f -- "${SONAR_BACKUP}"
     fi
     key_unlock_drop_backups
+    eye_model_drop_backups
     if [[ "${DAEMON_STOPPED}" == true ]]; then
         DAEMON_STOPPED=false
         if ! run_bounded "${UNIT_START_TIMEOUT_S}" systemctl start "${UNIT}"; then
@@ -4416,6 +4450,376 @@ phase_sonar() {
     printf '[DONE] sonar: %s (%s written by soos-admin sonar; %s restarted)\n' \
         "${want}" "${DAEMON_TOML}" "${UNIT}"
     sonar_notes "${want}"
+}
+
+# --- Optional eye-state model of the double blink (GitHub #881, ADR 2026-12-19 "Eye-State Model
+# for the Double-Blink Intent Signal", amendment "Setup download") ---
+# Only with --eye-model (or to keep a model that setup attested before a reinstall replaced the
+# deployed manifest). on: scripts/download_models.sh --optional-only fetches the opt-in table of
+# models/optional_models.toml (HTTPS from the official MediaPipe prefix only, size-bounded,
+# temporary file, pinned SHA-256, root:root 0644), then setup appends that table in a managed
+# block to the deployed manifest.toml, atomically and only after download_models.sh --check-only
+# verified every attested model against the candidate manifest, and restarts soos-daemon. off:
+# the managed block and the file go. Both are journaled and restored on any failure. A table an
+# administrator appended by hand (no managed block) is never changed. Setup never edits
+# daemon.toml here: [presence] presence_intent = "double_blink" stays the owner's own setting.
+readonly EYE_MODEL_ID="mediapipe_face_landmarker_v2"
+readonly EYE_MODEL_URL_PREFIX="https://storage.googleapis.com/mediapipe-models/"
+readonly EYE_MODEL_BEGIN="# BEGIN soos-setup optional model ${EYE_MODEL_ID} (scripts/setup.sh --eye-model)"
+readonly EYE_MODEL_END="# END soos-setup optional model ${EYE_MODEL_ID}"
+# Bounds: the download (curl --max-time 900 inside download_models.sh, plus the hash) and the
+# manifest read (soos-daemon's MAX_MANIFEST_BYTES) and the opt-in table (lines).
+readonly EYE_MODEL_DOWNLOAD_TIMEOUT_S=960
+readonly EYE_MODEL_MAX_MANIFEST_BYTES=65536
+readonly EYE_MODEL_MAX_TABLE_LINES=128
+OPTIONAL_MODELS="${WORKSPACE_ROOT}/models/optional_models.toml"
+EYE_MODEL_TABLE=""
+EYE_MODEL_FILE=""
+EYE_MODEL_SIZE=""
+EYE_MODEL_URL=""
+EYE_MODEL_WAS_MANAGED=false
+EYE_MODEL_MANIFEST_BACKUP=""
+EYE_MODEL_FILE_BACKUP=""
+EYE_MODEL_FILE_BACKUP_MOVED=false
+EYE_MODEL_FILE_ADDED=false
+
+# Reads the opt-in table of the eye-state model from models/optional_models.toml (from its
+# header to the next table, at most EYE_MODEL_MAX_TABLE_LINES lines) into EYE_MODEL_TABLE, with
+# its file name, size and source; refuses a missing table, a file name that is not a bare name
+# and any source outside the official HTTPS prefix.
+eye_model_load_table() {
+    local line in_table=false count=0 re_str='^([a-z_]+)[[:space:]]*=[[:space:]]*"([^"\\]*)"[[:space:]]*(#.*)?$'
+    local -a lines=()
+    EYE_MODEL_TABLE="" EYE_MODEL_FILE="" EYE_MODEL_SIZE="" EYE_MODEL_URL=""
+    [[ -f "${OPTIONAL_MODELS}" && ! -L "${OPTIONAL_MODELS}" ]] || return 1
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        line="${line%$'\r'}"
+        if [[ "${in_table}" == false ]]; then
+            [[ "${line}" == "[models.${EYE_MODEL_ID}]" ]] && in_table=true || continue
+        elif [[ "${line}" == \[* ]]; then
+            break
+        fi
+        count=$((count + 1))
+        [[ "${count}" -le "${EYE_MODEL_MAX_TABLE_LINES}" ]] || return 1
+        lines+=("${line}")
+        if [[ "${line}" =~ ${re_str} ]]; then
+            case "${BASH_REMATCH[1]}" in
+                filename) EYE_MODEL_FILE="${BASH_REMATCH[2]}" ;;
+                source_url) EYE_MODEL_URL="${BASH_REMATCH[2]}" ;;
+            esac
+        elif [[ "${line}" =~ ^size_bytes[[:space:]]*=[[:space:]]*([0-9]{1,10})[[:space:]]*$ ]]; then
+            EYE_MODEL_SIZE="${BASH_REMATCH[1]}"
+        fi
+    done < "${OPTIONAL_MODELS}"
+    [[ "${in_table}" == true ]] || return 1
+    # Trailing blank lines are not part of the table.
+    while [[ ${#lines[@]} -gt 0 && -z "${lines[-1]//[[:space:]]/}" ]]; do
+        unset 'lines[-1]'
+    done
+    [[ "${EYE_MODEL_FILE}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+    [[ "${EYE_MODEL_URL}" == "${EYE_MODEL_URL_PREFIX}"* && "${EYE_MODEL_URL}" != *..* ]] || return 1
+    [[ -n "${EYE_MODEL_SIZE}" ]] || return 1
+    EYE_MODEL_TABLE="$(printf '%s\n' "${lines[@]}")"
+}
+
+# The managed block appended to the deployed manifest.
+eye_model_block() {
+    printf '%s\n%s\n%s\n' "${EYE_MODEL_BEGIN}" "${EYE_MODEL_TABLE}" "${EYE_MODEL_END}"
+}
+
+# The size of the model in megabytes, one decimal (3758596 bytes: 3.8 MB).
+eye_model_size_mb() {
+    local tenths=$(( (10#${EYE_MODEL_SIZE:-0} + 50000) / 100000 ))
+    printf '%d.%d MB' $((tenths / 10)) $((tenths % 10))
+}
+
+# "managed" (the block of setup), "foreign" (the table without the block: an administrator's)
+# or "absent", for the manifest at "$1".
+eye_model_state() {
+    local manifest="$1"
+    [[ -f "${manifest}" ]] || { printf 'absent'; return 0; }
+    if grep -qxF -- "${EYE_MODEL_BEGIN}" "${manifest}"; then
+        printf 'managed'
+    elif grep -qxF -- "[models.${EYE_MODEL_ID}]" "${manifest}"; then
+        printf 'foreign'
+    else
+        printf 'absent'
+    fi
+}
+
+# Prints the manifest at "$1" without the managed block (exact marker lines, block included).
+# A BEGIN line without its END line is refused (status 1, nothing printed): the rest of the
+# file is never dropped with it.
+eye_model_strip() {
+    local line skip=false kept=""
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        if [[ "${skip}" == false && "${line}" == "${EYE_MODEL_BEGIN}" ]]; then
+            skip=true
+            continue
+        fi
+        if [[ "${skip}" == true ]]; then
+            [[ "${line}" == "${EYE_MODEL_END}" ]] && skip=false
+            continue
+        fi
+        kept+="${line}"$'\n'
+    done < "$1"
+    [[ "${skip}" == false ]] || return 1
+    printf '%s' "${kept}"
+}
+
+# Prints the manifest at "$1" with the managed block (any older block replaced); fails, and
+# prints nothing, on an unterminated block.
+eye_model_with_block() {
+    local stripped
+    stripped="$(eye_model_strip "$1" && printf x)" || return 1
+    printf '%s' "${stripped%x}"
+    eye_model_block
+}
+
+# True when the deployed manifest at "$2" is the repository manifest at "$1", or that manifest
+# followed by the current managed block (the system phase stays "already done" with the model).
+eye_model_manifest_current() {
+    cmp -s -- "$1" "$2" && return 0
+    eye_model_load_table || return 1
+    cmp -s -- <(eye_model_with_block "$1") "$2"
+}
+
+# True when daemon.toml asks for the double blink: [presence] presence_intent = "double_blink".
+eye_model_intent_configured() {
+    local line table="" count=0
+    local re_header='^[[:space:]]*\[([A-Za-z0-9_.-]+)\][[:space:]]*(#.*)?$'
+    # A basic or a literal TOML string, like soos-daemon and the wizard
+    # (soos_setup_tui::platform::double_blink_configured).
+    local re_intent="^[[:space:]]*presence_intent[[:space:]]*=[[:space:]]*(\"double_blink\"|'double_blink')[[:space:]]*(#.*)?\$"
+    [[ -f "${DAEMON_TOML}" && ! -L "${DAEMON_TOML}" ]] || return 1
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        count=$((count + 1))
+        [[ "${count}" -le 4096 ]] || return 1
+        line="${line%$'\r'}"
+        if [[ "${line}" =~ ${re_header} ]]; then
+            table="${BASH_REMATCH[1]}"
+        elif [[ "${table}" == presence && "${line}" =~ ${re_intent} ]]; then
+            return 0
+        fi
+    done < "${DAEMON_TOML}"
+    return 1
+}
+
+# The requested mode: --eye-model, or "keep" when setup's block was in the deployed manifest
+# before this run's system phase replaced it.
+eye_model_request() {
+    if [[ -n "${EYE_MODEL}" ]]; then
+        printf '%s' "${EYE_MODEL}"
+    elif [[ "${EYE_MODEL_WAS_MANAGED}" == true ]] \
+            && [[ "$(eye_model_state "${MODELS_DIR}/manifest.toml")" == absent ]]; then
+        printf 'keep'
+    fi
+}
+
+# Puts the manifest and the model file back as they were before this step.
+eye_model_restore() {
+    local manifest="${MODELS_DIR}/manifest.toml" file="" tmp rc=0
+    [[ -n "${EYE_MODEL_FILE}" ]] && file="${MODELS_DIR}/${EYE_MODEL_FILE}"
+    if [[ -n "${EYE_MODEL_MANIFEST_BACKUP}" && -f "${EYE_MODEL_MANIFEST_BACKUP}" ]]; then
+        if [[ -L "${manifest}" ]] || ! cmp -s -- "${EYE_MODEL_MANIFEST_BACKUP}" "${manifest}"; then
+            tmp="$(mktemp "${MODELS_DIR}/.manifest.toml.restore.XXXXXX")" || return 1
+            if ! { cp -p -- "${EYE_MODEL_MANIFEST_BACKUP}" "${tmp}" && mv -f -- "${tmp}" "${manifest}"; }; then
+                rm -f -- "${tmp}"
+                rc=1
+            fi
+        fi
+    fi
+    if [[ -n "${file}" && "${EYE_MODEL_FILE_ADDED}" == true ]]; then
+        rm -f -- "${file}" || rc=1
+    fi
+    if [[ -n "${file}" && -n "${EYE_MODEL_FILE_BACKUP}" && -f "${EYE_MODEL_FILE_BACKUP}" ]]; then
+        if [[ "${EYE_MODEL_FILE_BACKUP_MOVED}" == true && -e "${file}" ]]; then
+            # The rename never happened (signal before it): the original is intact and the backup
+            # is only the empty mktemp placeholder.
+            rm -f -- "${EYE_MODEL_FILE_BACKUP}" || rc=1
+        else
+            mv -f -- "${EYE_MODEL_FILE_BACKUP}" "${file}" || rc=1
+        fi
+        EYE_MODEL_FILE_BACKUP=""
+        EYE_MODEL_FILE_BACKUP_MOVED=false
+    fi
+    return "${rc}"
+}
+
+EYE_MODEL_UNDONE=""
+eye_model_abort() {
+    if eye_model_restore; then
+        unset 'JOURNAL[${#JOURNAL[@]}-1]'
+        EYE_MODEL_UNDONE="restored"
+        return 0
+    fi
+    EYE_MODEL_UNDONE="NOT restored: the rollback retries it; check ${MODELS_DIR}"
+    return 1
+}
+
+# Removes the backups of this step (EXIT trap and after a success).
+eye_model_drop_backups() {
+    [[ -n "${EYE_MODEL_MANIFEST_BACKUP}" ]] && rm -f -- "${EYE_MODEL_MANIFEST_BACKUP}"
+    [[ -n "${EYE_MODEL_FILE_BACKUP}" ]] && rm -f -- "${EYE_MODEL_FILE_BACKUP}"
+    EYE_MODEL_MANIFEST_BACKUP=""
+    EYE_MODEL_FILE_BACKUP=""
+    EYE_MODEL_FILE_BACKUP_MOVED=false
+}
+
+# What the model changes for the double blink, after the step.
+eye_model_notes() {
+    if [[ "$1" == on ]]; then
+        if eye_model_intent_configured; then
+            info "Eye model: the double blink of ${DAEMON_TOML} can now unlock; soos-admin status prints Presence Intent"
+        else
+            info "Eye model: unused until [presence] presence_intent = \"double_blink\" is set in ${DAEMON_TOML} (then restart soos-daemon); see Docs/DAEMON.md section 6.5"
+        fi
+    elif eye_model_intent_configured; then
+        warn "Eye model: ${DAEMON_TOML} asks for the double blink, so presence never unlocks without the model (fail closed); turn it back on with ./scripts/setup.sh --eye-model on, or set presence_intent = \"none\""
+    fi
+}
+
+# Keeps the model file aside ("cp": a copy, "mv": moved away) so an undo puts its bytes back.
+# EYE_MODEL_FILE_BACKUP names the copy only once it is complete: a partial copy is deleted and
+# never restored over the intact file. A failure undoes the step and says so.
+eye_model_set_aside() {
+    local file="${MODELS_DIR}/${EYE_MODEL_FILE}" backup="" ok=false
+    if backup="$(umask 077 && mktemp "${MODELS_DIR}/.${EYE_MODEL_FILE}.eye.XXXXXX")"; then
+        if [[ "$1" == mv ]]; then
+            # Named before the rename, so a signal right after it still restores the file; the
+            # restore tells a rename that never happened by the original still being in place.
+            EYE_MODEL_FILE_BACKUP="${backup}"
+            EYE_MODEL_FILE_BACKUP_MOVED=true
+            mv -f -- "${file}" "${backup}" && ok=true
+        else
+            cp -p -- "${file}" "${backup}" && ok=true
+        fi
+    fi
+    if [[ "${ok}" != true ]]; then
+        [[ -n "${backup}" ]] && rm -f -- "${backup}"
+        EYE_MODEL_FILE_BACKUP=""
+        EYE_MODEL_FILE_BACKUP_MOVED=false
+        eye_model_abort || true
+        printf '[FAIL] eye model: %s could not be kept aside (%s; the double blink stays refused)\n' "${file}" "${EYE_MODEL_UNDONE}"
+        return 1
+    fi
+    EYE_MODEL_FILE_BACKUP="${backup}"
+}
+
+# Runs the step. A failure undoes it (journal entry eye_model_changed) and says the gesture
+# stays refused.
+phase_eye_model() {
+    local want manifest="${MODELS_DIR}/manifest.toml" state tmp rc=0 out=""
+    want="$(eye_model_request)"
+    [[ -n "${want}" ]] || return 0
+    if [[ -L "${MODELS_DIR}" || ! -d "${MODELS_DIR}" || -L "${manifest}" || ! -f "${manifest}" ]]; then
+        printf '[FAIL] eye model: %s or its manifest.toml is missing or a symbolic link; nothing changed\n' "${MODELS_DIR}"
+        return 1
+    fi
+    if [[ "$(wc -c < "${manifest}")" -gt "${EYE_MODEL_MAX_MANIFEST_BYTES}" ]]; then
+        printf '[FAIL] eye model: %s is larger than %s bytes; nothing changed\n' "${manifest}" "${EYE_MODEL_MAX_MANIFEST_BYTES}"
+        return 1
+    fi
+    if ! eye_model_load_table; then
+        printf '[FAIL] eye model: %s has no valid %s table (bare file name, size, HTTPS source under %s); nothing changed, the double blink stays refused\n' \
+            "${OPTIONAL_MODELS}" "${EYE_MODEL_ID}" "${EYE_MODEL_URL_PREFIX}"
+        return 1
+    fi
+    state="$(eye_model_state "${manifest}")"
+    if [[ "${state}" == managed ]] && ! eye_model_strip "${manifest}" >/dev/null; then
+        printf '[FAIL] eye model: %s has "%s" without its END line; setup never guesses where its block ends; nothing changed, the double blink stays refused (fix the file by hand)\n' \
+            "${manifest}" "${EYE_MODEL_BEGIN}"
+        return 1
+    fi
+    if [[ "${state}" == foreign ]]; then
+        printf '[SKIP] eye model: %s attests %s without the setup block (an administrator appended it); setup never changes it\n' "${manifest}" "${EYE_MODEL_ID}"
+        return 0
+    fi
+    if [[ "${want}" != off ]] \
+            && [[ "$(eye_model_with_block "${manifest}" | wc -c)" -gt "${EYE_MODEL_MAX_MANIFEST_BYTES}" ]]; then
+        printf '[FAIL] eye model: %s with the opt-in table would be larger than %s bytes (soos-daemon refuses it); nothing changed, the double blink stays refused\n' \
+            "${manifest}" "${EYE_MODEL_MAX_MANIFEST_BYTES}"
+        return 1
+    fi
+    if [[ "${want}" == off && "${state}" == absent ]]; then
+        printf '[DONE] eye model: already done (off)\n'
+        eye_model_notes off
+        return 0
+    fi
+    if [[ "${want}" != off ]] && cmp -s -- <(eye_model_with_block "${manifest}") "${manifest}" \
+            && run_bounded "${QUERY_TIMEOUT_S}" bash "${SCRIPT_DIR}/download_models.sh" --check-only \
+                --optional-only "${EYE_MODEL_ID}" --optional-manifest "${OPTIONAL_MODELS}" \
+                --target-dir "${MODELS_DIR}" >/dev/null 2>&1; then
+        printf '[DONE] eye model: already done (on)\n'
+        eye_model_notes on
+        return 0
+    fi
+    EYE_MODEL_FILE_ADDED=false
+    [[ -e "${MODELS_DIR}/${EYE_MODEL_FILE}" ]] || EYE_MODEL_FILE_ADDED=true
+    EYE_MODEL_MANIFEST_BACKUP="$(umask 077 && mktemp "${MODELS_DIR}/.manifest.toml.eye.XXXXXX")" || return 1
+    cp -p -- "${manifest}" "${EYE_MODEL_MANIFEST_BACKUP}" || return 1
+    # Journaled before any change, so a signal in any later window restores both files.
+    JOURNAL+=(eye_model_changed)
+    if [[ "${want}" == off ]]; then
+        if [[ -e "${MODELS_DIR}/${EYE_MODEL_FILE}" ]]; then
+            eye_model_set_aside mv || return 1
+        fi
+    else
+        # on: a file of the same name (another hash, or not attested) is kept aside first, so an
+        # undo puts its bytes back, as off does.
+        if [[ "${want}" == on && "${EYE_MODEL_FILE_ADDED}" == false ]]; then
+            eye_model_set_aside cp || return 1
+        fi
+        local -a fetch=(--optional-only "${EYE_MODEL_ID}" --optional-manifest "${OPTIONAL_MODELS}"
+            --require-url-prefix "${EYE_MODEL_URL_PREFIX}" --target-dir "${MODELS_DIR}")
+        # keep: never a download, only the file already there (verified by its pinned hash).
+        [[ "${want}" == keep ]] && fetch=(--check-only "${fetch[@]}")
+        [[ "${want}" == on ]] && info "Eye model: downloading ${EYE_MODEL_FILE} ($(eye_model_size_mb)) from ${EYE_MODEL_URL} (pinned SHA-256 and size)"
+        out="$(run_bounded "${EYE_MODEL_DOWNLOAD_TIMEOUT_S}" bash "${SCRIPT_DIR}/download_models.sh" "${fetch[@]}" 2>&1)" || rc=$?
+        if [[ "${rc}" -ne 0 ]]; then
+            eye_model_abort || true
+            if [[ "${want}" == keep ]]; then
+                printf '[SKIP] eye model: not attested again after the reinstall: %s does not verify (exit %s); the double blink stays refused; run ./scripts/setup.sh --eye-model on\n' \
+                    "${MODELS_DIR}/${EYE_MODEL_FILE}" "${rc}"
+                return 0
+            fi
+            printf '[FAIL] eye model: download or verification refused (exit %s; %s; nothing attested, the double blink stays refused): %s\n' \
+                "${rc}" "${EYE_MODEL_UNDONE}" "$(printf '%s\n' "${out}" | grep -m1 -E 'ERROR|MISMATCH|refused' || printf '%s' "${out%%$'\n'*}")"
+            return 1
+        fi
+    fi
+    tmp="$(umask 077 && mktemp "${MODELS_DIR}/.manifest.toml.new.XXXXXX")" || { eye_model_abort; return 1; }
+    if [[ "${want}" == off ]]; then
+        eye_model_strip "${manifest}" > "${tmp}" || { rm -f -- "${tmp}"; eye_model_abort; return 1; }
+    else
+        eye_model_with_block "${manifest}" > "${tmp}" || { rm -f -- "${tmp}"; eye_model_abort; return 1; }
+    fi
+    chmod 0644 -- "${tmp}" || { rm -f -- "${tmp}"; eye_model_abort; return 1; }
+    # Attested only after every model named by the candidate manifest verifies.
+    if ! run_bounded "${EYE_MODEL_DOWNLOAD_TIMEOUT_S}" bash "${SCRIPT_DIR}/download_models.sh" --check-only \
+            --manifest "${tmp}" --target-dir "${MODELS_DIR}" >/dev/null 2>&1; then
+        rm -f -- "${tmp}"
+        eye_model_abort || true
+        printf '[FAIL] eye model: the candidate manifest does not verify (%s; nothing attested, the double blink stays refused)\n' "${EYE_MODEL_UNDONE}"
+        return 1
+    fi
+    mv -f -- "${tmp}" "${manifest}" || { rm -f -- "${tmp}"; eye_model_abort; return 1; }
+    [[ "${want}" == keep ]] && want=on
+    info "Restarting ${UNIT} to load the models manifest ${manifest}"
+    if ! run_bounded "${UNIT_START_TIMEOUT_S}" systemctl restart "${UNIT}" || ! daemon_ready; then
+        eye_model_abort || true
+        run_bounded "${UNIT_START_TIMEOUT_S}" systemctl restart "${UNIT}" >/dev/null 2>&1 || true
+        printf '[FAIL] eye model: %s did not become ready with the new manifest (%s; the double blink stays refused)\n' "${UNIT}" "${EYE_MODEL_UNDONE}"
+        return 1
+    fi
+    if [[ "${want}" == on ]]; then
+        printf '[DONE] eye model: on (%s verified by its pinned SHA-256, root-owned 0644 in %s, attested in %s; %s restarted)\n' \
+            "${EYE_MODEL_FILE}" "${MODELS_DIR}" "${manifest}" "${UNIT}"
+    else
+        # The file backup goes with the EXIT trap: a later failure of this run restores it.
+        printf '[DONE] eye model: off (%s removed from %s and its file deleted; %s restarted)\n' "${EYE_MODEL_ID}" "${manifest}" "${UNIT}"
+    fi
+    eye_model_notes "${want}"
 }
 
 # --- Security key unlock (GitHub #817 PR 5, ADR 2026-12-18 "Physical Security Key Sandbox
@@ -5048,6 +5452,7 @@ run_root_phase_only() {
             phase_absence_lock || fail_and_rollback "absence lock"
             phase_sonar on || fail_and_rollback "sonar"
             phase_key_unlock || fail_and_rollback "key unlock"
+            phase_eye_model || fail_and_rollback "eye model"
             ;;
         lock-widget) phase_lock_widget || fail_and_rollback "lock widget" ;;
     esac
@@ -5071,6 +5476,8 @@ run_system_phase() {
         run_root_phase_only
     fi
     local rc=0
+    # A model setup attested is attested again if the system phase replaces the manifest.
+    [[ "$(eye_model_state "${MODELS_DIR}/manifest.toml")" == managed ]] && EYE_MODEL_WAS_MANAGED=true
     phase_system || rc=$?
     if [[ "${rc}" -eq "${EXIT_NOT_READY}" ]]; then
         printf '[FAIL] system: installed, but the daemon is not ready (exit 70; nothing rolled back)\n'
@@ -5098,6 +5505,7 @@ run_system_phase() {
     phase_absence_lock || fail_and_rollback "absence lock"
     phase_sonar on || fail_and_rollback "sonar"
     phase_key_unlock || fail_and_rollback "key unlock"
+    phase_eye_model || fail_and_rollback "eye model"
     if ! phase_verify; then
         finish_with_state "${EXIT_NOT_READY}"
     fi
@@ -5336,6 +5744,34 @@ plan_sonar() {
     fi
 }
 
+# The plan line of the opt-in eye-state model (GitHub #881): only with --eye-model, or when a
+# reinstall will replace a manifest that carries setup's block.
+plan_eye_model() {
+    local manifest="${MODELS_DIR}/manifest.toml" state
+    state="$(eye_model_state "${manifest}")"
+    if [[ -z "${EYE_MODEL}" ]]; then
+        if [[ "${state}" == managed && -z "${ONLY_PHASE}" ]] \
+                && { [[ "${REINSTALL}" == true ]] || ! system_up_to_date "${ARTIFACT_DIR}"; }; then
+            plan "eye model" "will run" "kept: attested again in ${manifest} after the reinstall, from the verified file already in ${MODELS_DIR} (no download)"
+        fi
+        return 0
+    fi
+    if ! eye_model_load_table; then
+        plan "eye model" "refused" "${OPTIONAL_MODELS} has no valid ${EYE_MODEL_ID} table (HTTPS source under ${EYE_MODEL_URL_PREFIX}); the run fails at this step"
+        return 0
+    fi
+    if [[ "${state}" == foreign ]]; then
+        plan "eye model" "skipped" "${manifest} attests ${EYE_MODEL_ID} without the setup block (an administrator appended it); setup never changes it"
+    elif [[ "${EYE_MODEL}" == on ]]; then
+        plan "eye model" "will run" "download ${EYE_MODEL_FILE} ($(eye_model_size_mb), Google MediaPipe Face Landmarker v2, Apache-2.0) from ${EYE_MODEL_URL} with scripts/download_models.sh --optional-only ${EYE_MODEL_ID} (HTTPS only, size-bounded, pinned SHA-256 of models/optional_models.toml, any other file refused), install it root-owned 0644 in ${MODELS_DIR}, attest it in a managed block of ${manifest} after every model verifies, restart soos-daemon; already done when attested; on any failure nothing is attested and the double blink stays refused"
+        if ! eye_model_intent_configured; then
+            plan "eye model" "note" "unused until [presence] presence_intent = \"double_blink\" is set in ${DAEMON_TOML}"
+        fi
+    else
+        plan "eye model" "will run" "remove the managed ${EYE_MODEL_ID} block from ${manifest} and delete ${MODELS_DIR}/${EYE_MODEL_FILE}, restart soos-daemon; already done when absent; with presence_intent = \"double_blink\" presence then never unlocks (fail closed)"
+    fi
+}
+
 # The plan line of the security key unlock (GitHub #817 PR 5): only with --key-unlock.
 plan_key_unlock() {
     [[ -n "${KEY_UNLOCK}" ]] || return 0
@@ -5449,6 +5885,7 @@ else
     plan_absence_lock
     plan_sonar
     plan_key_unlock
+    plan_eye_model
     plan_lock_widget
 fi
 # The user phases run alone print their own plan only (spec AI/architect_spec_setup_phase_model.md).
@@ -5464,6 +5901,7 @@ elif phase_root_flag; then
             plan_absence_lock
             plan_sonar
             plan_key_unlock
+            plan_eye_model
             ;;
         lock-widget) plan_lock_widget ;;
         pam) plan_pam ;;
@@ -6038,6 +6476,7 @@ if phase_root_only; then
     [[ -n "${ABSENCE_LOCK}" ]] && SYSTEM_ARGS+=(--absence-lock "${ABSENCE_LOCK}")
     [[ -n "${ABSENCE_LOCK_DELAY}" ]] && SYSTEM_ARGS+=(--absence-lock-delay "${ABSENCE_LOCK_DELAY}")
     [[ -n "${SONAR}" ]] && SYSTEM_ARGS+=(--sonar "${SONAR}")
+    [[ -n "${EYE_MODEL}" ]] && SYSTEM_ARGS+=(--eye-model "${EYE_MODEL}")
     [[ -n "${KEY_UNLOCK}" ]] && SYSTEM_ARGS+=(--key-unlock "${KEY_UNLOCK}")
     [[ -n "${KEY_PLAIN_STICK}" ]] && SYSTEM_ARGS+=(--key-plain-stick "${KEY_PLAIN_STICK}")
     [[ -n "${LOCK_WIDGET}" ]] && SYSTEM_ARGS+=(--lock-widget "${LOCK_WIDGET}")
@@ -6130,6 +6569,7 @@ SYSTEM_ARGS=(--system-phase --yes --user "${TARGET_USER}" --artifact-dir "${ARTI
 [[ -n "${ABSENCE_LOCK}" ]] && SYSTEM_ARGS+=(--absence-lock "${ABSENCE_LOCK}")
 [[ -n "${ABSENCE_LOCK_DELAY}" ]] && SYSTEM_ARGS+=(--absence-lock-delay "${ABSENCE_LOCK_DELAY}")
 [[ -n "${SONAR}" ]] && SYSTEM_ARGS+=(--sonar "${SONAR}")
+[[ -n "${EYE_MODEL}" ]] && SYSTEM_ARGS+=(--eye-model "${EYE_MODEL}")
 [[ -n "${KEY_UNLOCK}" ]] && SYSTEM_ARGS+=(--key-unlock "${KEY_UNLOCK}")
 [[ -n "${KEY_PLAIN_STICK}" ]] && SYSTEM_ARGS+=(--key-plain-stick "${KEY_PLAIN_STICK}")
 [[ -n "${LOCK_WIDGET}" ]] && SYSTEM_ARGS+=(--lock-widget "${LOCK_WIDGET}")

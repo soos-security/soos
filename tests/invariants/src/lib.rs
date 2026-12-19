@@ -4729,3 +4729,10 @@ mod hwkey_sandbox_contract;
 /// source for the mode names, the uninstaller removes only marked drop-ins, docs and ADR.
 #[cfg(test)]
 mod hwkey_setup_contract;
+
+/// The opt-in eye-state model of the double blink in setup (GitHub #881; ADR 2026-12-19
+/// "Eye-State Model for the Double-Blink Intent Signal", amendment "Setup download"; rows EMD1,
+/// EMD10): `download_models.sh --optional-only` on fixtures, one model id, the official HTTPS
+/// prefix, the step rules and the documentation.
+#[cfg(test)]
+mod eye_model_setup_contract;

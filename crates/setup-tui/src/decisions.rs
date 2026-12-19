@@ -42,6 +42,9 @@ pub enum Decision {
     /// Experimental ultrasonic sonar of the absence lock (GitHub #819 PR 4); asked only when
     /// the absence lock is answered on.
     Sonar,
+    /// Opt-in eye-state model of the double blink (GitHub #881); asked only when `daemon.toml`
+    /// already sets `[presence] presence_intent = "double_blink"`.
+    EyeModel,
     /// Lock-screen face-scan widget.
     LockWidget,
     /// Failed-password alerts.
@@ -60,7 +63,7 @@ pub enum Decision {
 
 impl Decision {
     /// Every decision, in catalogue (and Advanced question) order.
-    pub const ALL: [Decision; 18] = [
+    pub const ALL: [Decision; 19] = [
         Decision::Companion,
         Decision::TailscaleLogin,
         Decision::RpId,
@@ -72,6 +75,7 @@ impl Decision {
         Decision::KeyUnlock,
         Decision::KeyPlainStick,
         Decision::Sonar,
+        Decision::EyeModel,
         Decision::LockWidget,
         Decision::PasswordAlerts,
         Decision::Push,
@@ -93,6 +97,7 @@ impl Decision {
             Decision::Presence => "presence",
             Decision::AbsenceLock => "absence_lock",
             Decision::Sonar => "sonar",
+            Decision::EyeModel => "eye_model",
             Decision::KeyUnlock => "key_unlock",
             Decision::KeyPlainStick => "key_plain_stick",
             Decision::LockWidget => "lock_widget",
@@ -108,7 +113,8 @@ impl Decision {
     /// The recommended default: the default of `scripts/setup.sh` (owner decision: every
     /// companion feature on, except remote unlock and the camera view over Funnel; the absence
     /// lock, the experimental sonar, the security key unlock and the plain stick are off, their
-    /// defaults in soos-daemon).
+    /// defaults in soos-daemon; the eye-state model is on, because the question is asked only
+    /// when the owner already chose the double blink, which never unlocks without it).
     pub fn recommended(self) -> Recommended {
         match self {
             Decision::TailscaleLogin | Decision::RpId => Recommended::Ask,
@@ -122,6 +128,7 @@ impl Decision {
             | Decision::Funnel
             | Decision::Enroll
             | Decision::Presence
+            | Decision::EyeModel
             | Decision::LockWidget
             | Decision::PasswordAlerts
             | Decision::Push
@@ -160,6 +167,9 @@ impl Decision {
             }
             Decision::Sonar => {
                 "Experimental: the speaker plays near-ultrasonic tones (18-21 kHz) and the microphone hears their echo, so the camera of maximum security can stay off while someone is in front of the screen; some young people and most pets can hear these tones. It never unlocks or locks, the camera still checks you at least every minute, and no audio is stored; then, as you, calibrate with soos-sonar-helper --calibrate (away from the desk) and enable its user unit."
+            }
+            Decision::EyeModel => {
+                "Your daemon.toml asks for the double blink, which never unlocks without its eye-state model: download Google's MediaPipe Face Landmarker v2 (Apache-2.0, about 3.8 MB) from storage.googleapis.com/mediapipe-models over HTTPS, check its pinned size and SHA-256 (any other file is refused), and attest it in the deployed models manifest; it is converted in memory and never leaves this PC."
             }
             Decision::KeyUnlock => {
                 "Security key unlock: key_only unlocks with a FIDO2 key (PIN and touch) instead of the face, key_and_face needs both, fallback uses the key only when the camera is unavailable; the password always works, and setup never asks for the PIN: it prints the soos-admin key enroll command to run."
@@ -260,8 +270,9 @@ pub fn check_consistency(a: &Answers) -> Result<(), WizardError> {
             field: "absence_lock_delay_s",
         });
     }
-    let rules: [(Option<bool>, Option<bool>, &'static str, &'static str); 6] = [
+    let rules: [(Option<bool>, Option<bool>, &'static str, &'static str); 7] = [
         (a.absence_lock, a.presence, "absence_lock", "presence"),
+        (a.eye_model, a.presence, "eye_model", "presence"),
         (a.sonar, a.absence_lock, "sonar", "absence_lock"),
         (a.push, a.password_alerts, "push", "password_alerts"),
         (a.offline_alerts, a.push, "offline_alerts", "push"),

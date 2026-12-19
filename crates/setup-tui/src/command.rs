@@ -128,6 +128,8 @@ pub fn setup_args(a: &Answers) -> Result<Vec<String>, WizardError> {
     push_switch(&mut args, "--presence", a.presence);
     push_absence_lock(&mut args, a)?;
     push_key_unlock(&mut args, a)?;
+    // GitHub #881: the opt-in eye-state model, reported under the presence step.
+    push_switch(&mut args, "--eye-model", a.eye_model);
     push_switch(&mut args, "--lock-widget", a.lock_widget);
     if a.companion == Some(false) {
         args.push("--no-remote".to_string());
@@ -277,7 +279,8 @@ impl RootPhase {
 
 /// The arguments of a root-flag-phase retry: `--yes --only-phase <phase>`, a validated `--user`,
 /// then `--presence on|off` (and `--absence-lock on|off`, `--absence-lock-delay <s>`, GitHub
-/// #811, `--key-unlock <mode>`, `--key-plain-stick on|off`, GitHub #817) for the presence phase or `--lock-widget on|off` for the lock widget phase when
+/// #811, `--key-unlock <mode>`, `--key-plain-stick on|off`, GitHub #817, `--eye-model on|off`,
+/// GitHub #881) for the presence phase or `--lock-widget on|off` for the lock widget phase when
 /// answered, exactly as [`setup_args`] emits them. `setup.sh` refuses every option of
 /// another phase with `--only-phase`, so none is emitted.
 pub fn root_phase_retry_args(a: &Answers, phase: RootPhase) -> Result<Vec<String>, WizardError> {
@@ -300,6 +303,7 @@ pub fn root_phase_retry_args(a: &Answers, phase: RootPhase) -> Result<Vec<String
             push_switch(&mut args, "--presence", a.presence);
             push_absence_lock(&mut args, a)?;
             push_key_unlock(&mut args, a)?;
+            push_switch(&mut args, "--eye-model", a.eye_model);
         }
         RootPhase::LockWidget => push_switch(&mut args, "--lock-widget", a.lock_widget),
     }
