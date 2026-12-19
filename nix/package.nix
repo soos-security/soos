@@ -122,6 +122,8 @@ rustPlatform.buildRustPackage {
 
     # soos-lights (GitHub #743 part 3) is built and installed in $out/bin with the other
     # workspace binaries; its user unit comes from nix/module.nix (services.soos.lights).
+    # soos-sonar-helper (GitHub #819 PR 2) likewise; its user unit comes from nix/module.nix
+    # (services.soos.sonar, off by default).
 
     # Lock-screen adapters (Docs/LOCKSCREEN_WIDGET.md).
     for f in metadata.json extension.js stylesheet.css; do

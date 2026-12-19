@@ -109,6 +109,10 @@ install -m 0644 packaging/soos-push-sender@.service %{buildroot}%{_unitdir}/soos
 install -m 0755 target/release/soos-lights %{buildroot}%{_bindir}/soos-lights
 install -d -m 0755 %{buildroot}%{_userunitdir}
 install -m 0644 packaging/soos-lights.service %{buildroot}%{_userunitdir}/soos-lights.service
+# Experimental ultrasonic sonar helper (GitHub #819 PR 2): a user unit that the package never turns
+# on (off by default; no user preset, no user scriptlet); the owner opts in.
+install -m 0755 target/release/soos-sonar-helper %{buildroot}%{_bindir}/soos-sonar-helper
+install -m 0644 packaging/soos-sonar-helper.service %{buildroot}%{_userunitdir}/soos-sonar-helper.service
 
 # Install Fedora custom authselect profile
 install -d -m 0755 %{buildroot}%{_sysconfdir}/authselect/custom/soos
@@ -351,6 +355,8 @@ fi
 %{_bindir}/soos-lock-widget
 %{_bindir}/soos-lights
 %{_userunitdir}/soos-lights.service
+%{_bindir}/soos-sonar-helper
+%{_userunitdir}/soos-sonar-helper.service
 %{_datadir}/gnome-shell/extensions/soos-lockscreen@soos
 %dir %{_datadir}/soos
 %dir %{_datadir}/soos/lockscreen

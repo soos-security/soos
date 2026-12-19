@@ -226,6 +226,26 @@ in
         '';
       };
     };
+
+    # Experimental ultrasonic sonar helper (GitHub #819 PR 2, Docs/SONAR_HELPER_CRATE.md).
+    sonar = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Experimental, off by default: install the soos-sonar-helper user service
+          (a port of packaging/soos-sonar-helper.service). It plays a
+          near-ultrasonic chirp (18.75-20.75 kHz, at most -20 dBFS, the sink volume
+          never changed) on the built-in speaker only, never on headphones,
+          Bluetooth, USB or HDMI, and analyses its echo in memory; no audio is
+          stored, logged or sent. Some young people and most pets hear 18-20 kHz
+          tones: enable it only with the consent of everyone in the room. The
+          sonar never unlocks and never locks; until the presence integration
+          (GitHub #819 PR 3) it only prints verdicts to the journal. Like every
+          option here it is gated on `services.soos.enable`.
+        '';
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -309,6 +329,39 @@ in
         UMask = "0077";
         UnsetEnvironment = "RUST_LOG";
         LimitCORE = 0;
+        SystemCallFilter = "@system-service";
+        SystemCallErrorNumber = "EPERM";
+        RestrictNamespaces = true;
+      };
+    };
+
+    # Experimental ultrasonic sonar helper (GitHub #819 PR 2): same sandbox as
+    # packaging/soos-sonar-helper.service; off by default, never enabled by
+    # services.soos.enable alone.
+    systemd.user.services.soos-sonar-helper = lib.mkIf cfg.sonar.enable {
+      description = "soos experimental ultrasonic sonar helper (opt-in, off by default)";
+      documentation = [ "https://github.com/soos-security/soos/blob/main/Docs/SONAR_HELPER_CRATE.md" ];
+      after = [ "pipewire.service" "pipewire-pulse.service" "pulseaudio.service" ];
+      wantedBy = [ "default.target" ];
+
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = "${cfg.package}/bin/soos-sonar-helper --monitor";
+        Restart = "on-failure";
+        RestartSec = 30;
+        # 2: a refusal (route or calibration), 78 (EX_CONFIG): bad argument or environment.
+        RestartPreventExitStatus = "2 78";
+        NoNewPrivileges = true;
+        RestrictAddressFamilies = "AF_UNIX";
+        IPAddressDeny = "any";
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        SystemCallArchitectures = "native";
+        UMask = "0077";
+        LimitCORE = 0;
+        MemorySwapMax = 0;
         SystemCallFilter = "@system-service";
         SystemCallErrorNumber = "EPERM";
         RestrictNamespaces = true;

@@ -835,6 +835,14 @@ if [[ -e "${LIGHTS_USER_UNIT}" || -L "${LIGHTS_USER_UNIT}" || -e "${TARGET_BIN_D
     rm -f "${LIGHTS_USER_UNIT}"
     info "Removed soos-lights; users who turned it on run: systemctl --user disable soos-lights.service"
 fi
+# 3a2. Experimental ultrasonic sonar helper (GitHub #819 PR 2): the binary and its user unit,
+#      removed the same way (root never drives a user's manager).
+SONAR_USER_UNIT="${DESTDIR}${PREFIX}/lib/systemd/user/soos-sonar-helper.service"
+if [[ -e "${SONAR_USER_UNIT}" || -L "${SONAR_USER_UNIT}" || -e "${TARGET_BIN_DIR}/soos-sonar-helper" ]]; then
+    rm -f "${TARGET_BIN_DIR}/soos-sonar-helper"
+    rm -f "${SONAR_USER_UNIT}"
+    info "Removed soos-sonar-helper; users who turned it on run: systemctl --user disable soos-sonar-helper.service"
+fi
 GNOME_EXT_DIR="${DESTDIR}${PREFIX}/share/gnome-shell/extensions/soos-lockscreen@soos"
 if [[ -L "${GNOME_EXT_DIR}" ]]; then
     warn "${GNOME_EXT_DIR} is a symbolic link: not followed, left in place."
