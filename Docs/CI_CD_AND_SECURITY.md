@@ -388,10 +388,15 @@ the flag, untouched profiles and the printed `PATH` line.
 - **Least privilege**: the workflow token is `contents: read`; `actions/checkout` does not persist
   credentials.
 - **Pinned actions**: every third-party action is pinned to a full commit SHA with the release tag
-  in a comment. Dependabot (`.github/dependabot.yml`) proposes weekly grouped updates with
-  Conventional Commit titles (`ci(deps): ...`, short group name `actions`) and a 7-day cooldown
-  before adopting a release. A Dependabot title over 72 characters fails the `PR Title` check and
-  must be retitled by hand.
+  in a comment. Dependabot (`.github/dependabot.yml`) proposes weekly ungrouped updates with
+  Conventional Commit titles (`ci: bump <action> from X to Y`, `test: bump @playwright/test from X
+  to Y in /tests/browser`) and a 7-day cooldown before adopting a release. Groups and the `(deps)`
+  scope are not used: a group with one update is titled `... in the <group> group`, which passed
+  the 72-character `PR Title` limit (#843, #844); `action_pin::test_dependabot_titles_fit_the_pr_title_limit`
+  keeps the configuration that way. The CI contracts never hard-code an action SHA: they read the
+  one pin of each action through `tests/invariants/src/action_pin.rs`, which requires
+  `uses: <action>@<40-hex SHA> # vX.Y.Z` on every use and the same pin in every workflow, so a
+  correct Dependabot bump passes and a tag, short SHA, missing version or second pin fails (CIW6).
 - **Injection-safe**: untrusted event data (PR title, SHAs) reaches shell steps only through `env:`.
 - **Reproducible dependencies**: `--locked` on every Cargo command rejects an outdated `Cargo.lock`.
 - **Time-bounded**: every job declares `timeout-minutes`.
@@ -435,7 +440,7 @@ The [`deny.toml`](../deny.toml) configuration enforces strict third-party depend
 - **Sources**: Only the official `crates.io` index is permitted (no unverified git repositories or alternate registries).
 - **Duplicates**: `multiple-versions = "deny"`; every tolerated duplicate is listed in `skip` with a reason that names the direct dependents of the skipped version, as printed by `cargo tree --locked -i <crate>@<version> --target all -e normal,build,dev --depth 1`. A version used directly by a workspace crate is never described as transitive, and every version of a crate locked three times is documented in `deny.toml` (enforced by `tests/invariants/src/dependency_tooling_contract.rs`, GitHub #243). Rewrite the reason whenever `cargo update` changes who pulls the old version in.
 - **Pre-release pins**: a pre-release workspace dependency is pinned with `=` (today `ort = "=2.0.0-rc.13"`), so a `cargo update` never adopts the API changes of the next release candidate silently; upgrade it deliberately and rerun the real-model tests. Workspace crates use `getrandom` 0.4 (0.2 and 0.3 remain only through `rand_core` and `ahash`).
-- **Cargo updates**: Dependabot does not update crates; it covers only GitHub Actions and the dev-only npm bench of `tests/browser` (grouped `test(deps): ...` titles, 7-day cooldown; a `@playwright/test` bump must also move the image digest of `scripts/remote_browser_tests.sh` by hand). Crate updates go through the normal dev-workflow (see `.github/dependabot.yml`).
+- **Cargo updates**: Dependabot does not update crates; it covers only GitHub Actions and the dev-only npm bench of `tests/browser` (ungrouped `test: ...` titles, 7-day cooldown; a `@playwright/test` bump must also move the image digest of `scripts/remote_browser_tests.sh` by hand). Crate updates go through the normal dev-workflow (see `.github/dependabot.yml`).
 - **Banned Crates**: `opencv` and `nokhwa` (see [`AI/ARCHITECTURE.md`](../AI/ARCHITECTURE.md)).
 
 To execute the security audit locally (cargo-deny ≥ 0.20):

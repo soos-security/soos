@@ -69,6 +69,12 @@ mod release_workflow_contract;
 #[cfg(test)]
 mod ci_runner_contract;
 
+/// One full-SHA pin per GitHub Action across every workflow, shared by the CI contracts so a
+/// correct Dependabot bump passes (ADR 2026-12-12 "CI Wall Time", amendment "Dependabot-Safe
+/// Action Pins", GitHub #843).
+#[cfg(test)]
+mod action_pin;
+
 /// CI wall time: system ONNX Runtime job off pull requests, main-only cache writes, no runtime
 /// token near a container (GitHub #789).
 #[cfg(test)]

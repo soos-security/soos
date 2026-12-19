@@ -349,11 +349,12 @@ fn test_systemd_acceptance_harness_asserts_ready_ordering_and_clean_stop() {
 fn test_ci_runs_systemd_acceptance_and_gates_on_it() {
     let ci = read(CI);
     let job = ci_job(&ci, "systemd-unit");
+    let checkout_pin = crate::action_pin::action_pin("actions/checkout");
     for needle in [
         "if: github.event_name != 'schedule'",
         "needs: lint",
         "timeout-minutes:",
-        "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+        checkout_pin.as_str(),
         "persist-credentials: false",
         "run: ./tests/docker/systemd_unit_acceptance_test.sh --models download",
     ] {

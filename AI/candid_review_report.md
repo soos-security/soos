@@ -1,158 +1,95 @@
 # Candid Review Report
 
 - **Date**: 2026-12-19
-- **Target Branch**: `feat/proximity-tap-unlock`
-- **Base (merge-base)**: `099a2df3`
-- **Reviewed-Diff-Fingerprint**: `1e442a1414ae04320155a171fdafddf1e489baf9c86e58a02ed8b74cff791795`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`,
-  `AI/MOCK_STRATEGY.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/459_proximity_tap_unlock.md`,
-  `Cargo.lock`, `Docs/DAEMON.md`, `Docs/PROXIMITY_CRATE.md`, `Docs/PROXIMITY_TAP_UNLOCK.md`,
-  `Docs/README.md`, `crates/daemon/Cargo.toml`, `crates/daemon/src/config.rs`,
-  `crates/daemon/src/main.rs`, `crates/daemon/src/proximity/bluez.rs`,
-  `crates/daemon/src/proximity/mod.rs`, `crates/daemon/src/proximity/tap_unlock.rs`,
-  `crates/daemon/tests/it/main.rs`, `crates/daemon/tests/it/proximity_tap_unlock_tests.rs`,
-  `crates/proximity/src/gatt.rs`, `crates/proximity/src/lib.rs`, `crates/proximity/src/tap.rs`,
-  `crates/proximity/tests/it/main.rs`, `crates/proximity/tests/it/tap_tests.rs`,
-  `tests/invariants/src/hwkey_setup_contract.rs`, `tests/invariants/src/lib.rs`,
-  `tests/invariants/src/presence_unlock_contract.rs`,
-  `tests/invariants/src/proximity_tap_unlock_contract.rs`
+- **Target Branch**: `chore/dependabot-pins`
+- **Base (merge-base)**: `b2947705`
+- **Reviewed-Diff-Fingerprint**: `9b67983f10c73a29dd36074a10f71f4e7e8a667c58fcca9f454c022f1b74478d`
+- **Audited Files**: `.github/dependabot.yml`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/walkthroughs/460_dependabot_safe_action_pins.md`, `Docs/CI_CD_AND_SECURITY.md`,
+  `tests/invariants/src/action_pin.rs` (new), `tests/invariants/src/arch_faillock_ci_contract.rs`,
+  `tests/invariants/src/ci_wall_time_contract.rs`, `tests/invariants/src/distro_matrix.rs`,
+  `tests/invariants/src/lib.rs`, `tests/invariants/src/setup_user_phase_contract.rs`,
+  `tests/invariants/src/systemd_unit_acceptance_contract.rs`
 
 ## 1. Executive Summary
+Test-only and configuration change. Nine hard-coded action pin literals in six CI contract files are
+replaced by `crate::action_pin::action_pin(<action>)`, which scans every `.github/workflows/*.y{a,}ml`,
+requires every non-comment use of the action to be exactly `uses: <action>@<40 lowercase hex> # vX.Y.Z`
+and requires all uses to be the same line, then returns that line. Every call site keeps its
+position, count and step checks. `.github/dependabot.yml` drops `groups:` and `include: scope`, so
+titles become `ci: bump <action> from X to Y` / `test: bump @playwright/test from X to Y in
+/tests/browser`. No production code, no PAM path, no workflow file is touched. The only freedom
+gained by the migration is the SHA value, which the owner ruling of 2026-12-19 explicitly accepts.
+No CRITICAL or MAJOR finding.
 
-Second review of the branch (commits `7d307e10` + fix `a2f70d49` on `099a2df3`). The first review
-(fingerprint `6ad6492a…`) returned CHANGES_REQUESTED with one MAJOR (the tap could unlock another
-account's session) and four MINOR findings. The fix delta (`git diff 7d307e10 a2f70d49`) was
-reviewed in full with the same security lens, on top of the first review of the whole diff.
-
-All five findings are resolved:
-
-1. MAJOR (cross-user unlock): a required `[proximity] tap_unlock_user` (a validated login name).
-   Unset → `OwnerUnset` from the I/O-free context, before any BLE or logind call. A candidate
-   session whose logind `Name` differs, or whose `User` UID is unknown → `NotOwner` before any BLE
-   call (PTU25).
-2. Account guard: `SystemAccountGuard` (the one presence unlock uses, which also refuses UID 0)
-   runs after a grant, on the blocking pool, bounded by `ACCOUNT_CHECK_TIMEOUT_MS`; any refusal,
-   panic or timeout → `AccountRefused` (PTU26).
-3. TOCTOU: `TapSessions::session(id)` re-reads the session right before `UnlockSession` and
-   requires the same id, locked, same `Name` and same UID, else `SessionChanged` (PTU27).
-4. Owner lockout: challenges the PC dropped itself (reset or eviction) are remembered (≤ 16).
-   An exact echo of one → `Withdrawn`, which is not suspicious and consumes the nonce. A forged or
-   altered challenge is still `UnknownChallenge` and still counts (PTU24, PTU28).
-5. Docs: a "Which session is unlocked" section; the ADR is amended (item 12).
-
-No new CRITICAL or MAJOR defect found. Two MINOR robustness notes remain (section 4).
-
-## 2. Test Changes (mechanical listing, with justification per change)
-
-Removed lines in test files of the fix delta (`git diff 7d307e10 a2f70d49 -- '*tests*' tests/`):
-
-- `crates/proximity/tests/it/tap_tests.rs` **PTU2**: `owner_set` field added to the literal
-  contexts, plus one **new** assertion (`OwnerUnset` right after the feature switch). The
-  `FeatureOff` and `open() → None` assertions are unchanged. Not weakened.
-- `tap_tests.rs` **PTU12**: the evicted oldest challenge now expects `Err(TapRefusal::Withdrawn)`
-  instead of `Err(UnknownChallenge)`. This is the intended contract change of finding 4: eviction
-  is a withdrawal by the PC. It is still an exact-variant assertion that the answer is refused.
-  The suspicious path is covered by the new PTU24 (forged → `UnknownChallenge` → lockout; altered
-  withdrawn nonce → `UnknownChallenge`). Justified, not weakened.
-- `crates/daemon/tests/it/proximity_tap_unlock_tests.rs` **PTU19**:
-  `SeatLock::Locked(sid("1"))` → `SeatLock::Locked(make("1", "user", false, true))`. This follows
-  the type change of `SeatLock::Locked` (it now carries the session state). Same selection
-  expectation; a stranger-session case is added. Rig helpers (`Seat::locked`) are migrated to the
-  new type; no assertion was removed. Not weakened.
-- `tests/invariants/src/proximity_tap_unlock_contract.rs` **PTU23**: the row loop goes from
-  `1..=23` to `1..=28` (stricter), and new doc/ADR needles were added (`tap_unlock_user`,
-  "Which session is unlocked", account guard, `AccountGuard`, withdrawn). Stricter.
-- Module doc comments (`PTU14–PTU20` → extended ranges) and import lists: no assertion content.
-- New tests: PTU24 (pure), PTU25–PTU28 (daemon). Matrix rows PTU24–PTU28 exist.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
-
-The two invariant migrations of the first commit (PAU call-site list, HWK40 exemption) are
-unchanged; first-review judgement stands (required, exact-list / wiring-pinned).
-
-Runs (shared target, sources touched first):
-- `soos-proximity --test it -- tap ptu`: 14 passed.
-- `soos-daemon --test it -- ptu tap`: 20 passed.
-- `soos-invariants --lib -- ptu pau hwk40`: 33 passed.
+## 2. Test Changes (mechanical listing from step 3, with justification per change)
+- Removed-assertion grep: no `assert`/`#[test]` line removed (the only hit is the ADR paragraph in
+  `AI/DECISIONS.md`, an appended amendment, not test code).
+- Escape-hatch grep (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance): none.
+- Inline `mod tests`: none.
+- Removed literals (each replaced in place, same assertion):
+  - `arch_faillock_ci_contract.rs` `CACHE_RESTORE` / `CACHE_SAVE` (AFC4): still `job.find(..)` with the
+    restore-before-build ordering and the save lookup; only the needle source changed.
+  - `ci_wall_time_contract.rs` `CACHE_RESTORE_PIN` / `CACHE_SAVE_PIN` (CIW3): same restore/save step
+    needle loops.
+  - `ci_wall_time_contract.rs` buildx `at(job, "- uses: ...")` and build-push needle (CIW5): `at()`
+    position kept with the same `- ` prefix; build-push needle still in the same step loop.
+  - `ci_wall_time_contract.rs` `NEXTEST_INSTALLER` (CIW4): `test_job_at` position, `ci.matches(..).count() >= 2`
+    and the non-comment installer-step lookup all kept.
+  - `distro_matrix.rs` (2), `setup_user_phase_contract.rs` SET-U24, `systemd_unit_acceptance_contract.rs`:
+    `job.contains(checkout pin)` kept.
+- Justification: owner ruling 2026-12-19 (CI-text invariants may migrate when each migrated
+  assertion is at least as strict; "any full 40-hex SHA pin with an exact version comment"
+  accepted). Strictness check: old needle = one exact line; new needle = an exact line that must be
+  a full lowercase 40-hex SHA plus `vX.Y.Z`, and additionally identical across all workflows (new
+  rule the old literals lacked). The returned needle is the trimmed line in the same form as the old
+  literal (`uses: ...`), so `contains`/`find`/`matches` semantics are unchanged.
 
 ## 3. Deep Reasoning Audit
-
 ### Logic & Architecture
-
-- *Source of the owner comparison*: the configured name is compared with the session's
-  `user_name`, which is logind's `Name` property, validated by `UserName::parse`. The UID comes
-  from logind's `User` (`record.uid`) and must be present. Both are logind's view of the session,
-  which an unprivileged user cannot forge. The account guard then runs on that `(name, uid)`
-  pair: UID 0 refused, PAM stacks, tally and shadow. Scenario (B alone on the seat, A's phone,
-  `tap_unlock_user = "a"`) → `NotOwner`, zero BLE calls (PTU25). PASS.
-- *Who can set `tap_unlock_user`*: it lives in `/etc/soos/daemon.toml`. It is read through the
-  same bounded loader as every other daemon setting, including `[auth] elevation` and
-  `[hwkey] mode`. A non-root user can change it only if they can already write `/etc/soos`,
-  i.e. already have root's trust; the fix adds no new exposure. An invalid name fails the config
-  load (fail closed). PASS.
-- *Race after the re-read*: the remaining window is one D-Bus round trip between
-  `session(id)` and `UnlockSession(id)`. Logind session ids are not reused within a boot, so
-  the id still names the owner's session; the worst case is unlocking a session the owner just
-  unlocked (no-op) or relocked (the owner's own). No path to another account's session. PASS.
-- *Withdrawn path as a bypass*: `Withdrawn` returns before the expiry, key and signature checks,
-  but it is never `Ok`. It consumes the nonce (a second answer is `Replay`) and a rate-limit slot.
-  It requires an exact echo of a challenge the PC sent; any alteration is `UnknownChallenge`
-  (suspicious). It cannot grant, and it only avoids lockout counting for bytes the PC itself sent
-  in clear. PASS.
-- *Order*: `OwnerUnset` sits right after `FeatureOff` in `TapContext::refusal`, so it applies
-  before any I/O. `NotOwner` applies after the logind listing and before BLE. Account guard and
-  re-read apply after a grant and before the unlock. The nonce is consumed before the confirm
-  step, so a refused confirm cannot be retried with the same answer. PASS.
-
+- Predicate `is_pinned_uses_line` (action_pin.rs:46-60): tried `@v2`, `@v2.90.12`, bare SHA, `# v2`,
+  `# v2.90`, `# 2.90.12`, `# v2.90.12-rc1`, 39 and 41 hex, uppercase SHA, trailing text after the
+  version (`split_once(" # ")` leaves `"v2.90.12 trailing"`, the third part is not all digits),
+  `# v1.2.3 # x` (same), prefixed path `other/<action>` (prefix match fails), quoted value
+  (`uses: "..."` fails the prefix) → all refused. PASS.
+- `action_pin` scan (action_pin.rs:77-101): a non-pinned or divergent use anywhere in any workflow
+  panics, so a partial Dependabot bump fails closed; zero uses panic. A line containing the needle
+  under another owner (`x/actions/checkout@`) panics rather than being skipped: fail-closed. PASS.
+- Dependabot titles: with `prefix: "ci"` and no `include: scope`, Dependabot emits `ci: bump <repo>
+  from X to Y` (root directory adds no suffix); the version comes from the `# vX.Y.Z` comment, which
+  the pin rule now enforces on every use. Longest repo today `docker/setup-buildx-action` (26) →
+  41 + 26 = 67 <= 72 even with `999.999.999` versions; the test computes this for every workflow
+  action. npm: 67 chars for 1.64.0 -> 1.65.2. `ci` and `test` are Conventional types. PASS.
 ### PAM Concurrency & Deadlines
-
-- No PAM change. PASS.
-
+Not touched (no `crates/` change). PASS.
 ### Panic Safety & Fail-Closed
-
-- `spawn_blocking` join error (guard panic) and timeout both map to `AccountRefused`; a session
-  that is missing, unlocked, or has another name or UID, and any logind failure, map to
-  `SessionChanged`. No `unwrap`/`expect`/indexing added; `withdrawn.remove(0)` is length-guarded
-  and `remove(at)` uses a found position. PASS.
-
+Panics only in `#[cfg(test)]` contract code, with the module-level clippy allow matching the other
+contract modules. PASS.
 ### Test Integrity & Anti-Weakening
-
-- See section 2. PTU25–PTU28 would fail against an implementation that skipped the owner check,
-  the guard, the re-read, or counted withdrawn answers. PASS.
-
+See section 2. The new tests can fail: a tag, short SHA or second pin in any workflow fails
+`test_every_hard_pinned_ci_action_has_one_full_sha_pin` and every migrated contract; reintroducing
+`groups:` or `include: scope` fails the title test. PASS.
 ### Memory, Bounds & Secrets
-
-- `withdrawn` ≤ 16 entries, the tap path cache holds 2 entries. Logs carry refusal names and the
-  `owner_set` bool only; the owner name is not logged. PASS.
-- **FINDING (MINOR 1)**: the cached characteristic paths are reused without re-checking their
-  UUID.
-
+No production I/O; reads repository files in tests only. PASS.
 ### Supply Chain & Automation
-
-- No dependency change in the delta. PASS.
-
+No workflow change; all `uses:` in `.github/workflows` remain full-SHA pins (verified: cache
+restore/save, checkout, setup-java, upload-artifact, build-push, setup-buildx, rust-cache,
+install-action). Dependabot keeps the 7-day cooldown on both ecosystems; no bot exemption from the
+candid review. No other hard-coded 40-hex action SHA remains in `tests/` or `scripts/`. PASS.
 ### English-Only Policy
-
-- Delta in English; the ADR amendment is inside the same ADR entry (no duplicate title). PASS.
+All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
-
-1. **[MINOR]** `crates/daemon/src/proximity/bluez.rs` `tap_characteristic` / `tap_paths`. A
-   cached path is returned without confirming it still carries the expected UUID. After a GATT
-   "service changed" (phone app update or restart), BlueZ can re-create handle-based paths
-   (`serviceXXXX/charYYYY`) with different characteristics, and a call on the reused path may
-   succeed. Two consequences: a challenge could be written to the wrong characteristic, and a
-   read of the wrong one could return bytes that count as `Malformed` (suspicious), adding to the
-   owner's lockout. This is not a bypass (the signature path is unchanged). Suggested fix:
-   invalidate the cache on `InterfacesRemoved`/reconnect, or check the `UUID` property on a cache
-   hit. Add a hardware check (open point (d)).
-2. **[MINOR]** `crates/daemon/src/proximity/tap_unlock.rs` `confirm`. On timeout, the blocking
-   account-guard job is not cancelled (the same pattern as presence unlock). It is bounded by the
-   guard's own bounded reads, so it is acceptable; noted for completeness.
-
-Open points carried over (non-blocking while off by default, as judged in the first review): the
-activity notice must land before setup offers the feature; the rate limit is not shared with
-`soos-remote`; there is no hardware validation yet.
+- **[MINOR]** `tests/invariants/src/action_pin.rs:212-213` — the npm title check is a constant string
+  whose length is asserted; it does not read the `@playwright/test` version from
+  `tests/browser/package.json`, so a future 2.x or longer version scheme would not be caught by it.
+  Harmless today (the PR Title CI check still catches an over-long title); optional follow-up.
+- **[SUGGESTION]** `tests/invariants/src/action_pin.rs:33-42` — `is_exact_version_comment` accepts
+  leading zeros (`v01.2.3`); Dependabot never emits them, so no practical impact.
+- **[SUGGESTION]** `tests/invariants/src/action_pin.rs:136-148` — the one-pin rule covers only the six
+  actions the contracts used to hard-code; extending the list to `actions/setup-java`,
+  `actions/upload-artifact` and `Swatinem/rust-cache` would make the "one pin per action" rule
+  repository-wide. Not a regression: those were never hard-coded.
 
 ## 5. Final Verdict
-
 **VERDICT: APPROVED**

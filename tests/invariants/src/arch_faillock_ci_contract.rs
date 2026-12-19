@@ -221,10 +221,6 @@ fn test_systemd_runtime_image_uses_the_build_image_digest() {
 // AFC4 – AFC6 — ONNX Runtime download cache and bounded retry
 // ---------------------------------------------------------------------------
 
-const CACHE_RESTORE: &str =
-    "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
-const CACHE_SAVE: &str =
-    "uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
 const ORT_CACHE_PATH: &str = "path: ~/.cache/ort.pyke.io";
 const ORT_CACHE_KEY: &str = "key: ort-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}";
 
@@ -259,9 +255,12 @@ fn test_ci_caches_and_retries_the_onnxruntime_download() {
         ),
     ] {
         let job = ci_job(&ci, name);
+        // One full-SHA pin per action across the workflows (`crate::action_pin`).
+        let cache_restore = crate::action_pin::action_pin("actions/cache/restore");
+        let cache_save = crate::action_pin::action_pin("actions/cache/save");
         let restore = job
-            .find(CACHE_RESTORE)
-            .unwrap_or_else(|| panic!("{name}: must restore the ORT cache ({CACHE_RESTORE})"));
+            .find(&cache_restore)
+            .unwrap_or_else(|| panic!("{name}: must restore the ORT cache ({cache_restore})"));
         let build = job
             .find(first_build)
             .unwrap_or_else(|| panic!("{name}: `{first_build}` not found"));
@@ -270,8 +269,8 @@ fn test_ci_caches_and_retries_the_onnxruntime_download() {
             "{name}: the ORT cache must be restored before {first_build}"
         );
         let save = job
-            .find(CACHE_SAVE)
-            .unwrap_or_else(|| panic!("{name}: must save the ORT cache ({CACHE_SAVE})"));
+            .find(&cache_save)
+            .unwrap_or_else(|| panic!("{name}: must save the ORT cache ({cache_save})"));
         assert_eq!(
             job.matches(ORT_CACHE_PATH).count(),
             2,
