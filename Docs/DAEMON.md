@@ -260,7 +260,7 @@ larger frames decimated), because `soos-remote` has no image decoder.
 | `attention_max_yaw_deg` | integer (degrees) | `20` | Largest accepted absolute yaw (head turned left or right); `5..=45`. |
 | `attention_min_pitch_deg` | integer (degrees) | `-15` | Lower end of the pitch window (negative: head tilted up); `-60..=60`, lower than `attention_max_pitch_deg`. |
 | `attention_max_pitch_deg` | integer (degrees) | `30` | Upper end of the pitch window (positive: head tilted down; a camera above the screen sees a slightly lowered head); `-60..=60`. |
-| `presence_intent` | string | `"none"` | Intent gesture of presence unlock (GitHub #680): `"none"` (presence unchanged) or `"double_blink"`, exact lower-case strings. `"long_close"` is not offered (owner decision 2026-12-12) and is refused like any other value; the error names the key, never the value. **No eye-state model ships yet**: with `"double_blink"` presence never unlocks and the daemon warns at start-up. See §6.5. |
+| `presence_intent` | string | `"none"` | Intent gesture of presence unlock (GitHub #680): `"none"` (presence unchanged) or `"double_blink"`, exact lower-case strings. `"long_close"` is not offered (owner decision 2026-12-12) and is refused like any other value; the error names the key, never the value. The eye-state model is opt-in: with `"double_blink"` presence unlocks only when the deployed models manifest attests `mediapipe_face_landmarker_v2` and the model loads; otherwise presence never unlocks and the daemon warns at start-up ("double blink: model missing" or "model load failed"). See §6.5. |
 | `absence_lock` | string | `"off"` | Maximum security mode (GitHub #811): `"off"` or `"on"`, exact lower-case strings. With `"on"` the camera samples the owner while the owner's seat session is **unlocked**, and the owner's unlocked seat sessions are locked once the owner has not been seen for `absence_lock_delay_s`. It only ever locks. `"on"` needs `enabled = true` (a startup error otherwise). Any other value, and any other key that looks like these (ASCII case-insensitive: starting with `abs` or containing `absen`, such as `absense_lock` or `Absence_Lock`, in `[presence]`, at the root or in another table), is a startup error naming the key, never the value. It applies only to users who opted in to presence (§6 "Per-user opt-in"). See §6.6 for the costs. |
 | `absence_lock_delay_s` | integer (s) | `8` | Time without the owner in front of the camera before the lock; `3..=120`, validated even when `absence_lock = "off"`. |
 | `sonar_enabled` | boolean | `false` | **Experimental** ultrasonic sonar of the absence watch (GitHub #819 PR 3, §6.7): with `true`, the latest sonar verdict of the owner's user-level helper `soos-sonar-helper` may keep the camera off on a tick of the absence watch. It needs `absence_lock = "on"` (a startup error otherwise). Off by default; the sonar never unlocks and never locks on its own. |
@@ -976,12 +976,34 @@ gesture is a double blink, the default is `"none"`, a 1 to 4 MB eye-state model 
   during the burst: `SpoofVetoed`, with the same back-off and lock-period cap as a consensus veto.
   An eye-state or vision model failure: `Aborted(ModelUnavailable)`. A PAM request preempts the
   burst. No outcome ever falls back to "no intent required".
-- **No model yet.** The eye-state ONNX model is not chosen: no candidate with a verified licence,
-  source URL and SHA-256 exists in the repository, so `models/manifest.toml` has no entry and
-  `soos-daemon` passes no backend. With `"double_blink"` every presence scan ends
-  `Aborted(ModelUnavailable)` before the camera wakes and the daemon logs one start-up warning:
-  opting in turns presence unlock off until the model ships. The password and face unlock without
-  presence are unchanged.
+- **Eye-state model (opt-in).** The backend is Google's MediaPipe Face Landmarker v2
+  (`mediapipe_face_landmarker_v2`, 3.76 MB, Apache-2.0), attested in `models/optional_models.toml`
+  and converted in memory by `soos-tflite-onnx` (ADR 2026-12-19 "Eye-State Model for the
+  Double-Blink Intent Signal"). `models/manifest.toml` does not ship it. At start-up, with the
+  gesture configured, `soos-daemon` (`crates/daemon/src/eye_state_backend.rs`,
+  `load_eye_state_backend`, off the async threads) reads the deployed manifest with the same
+  checks as the pipeline (compiled pins, root-owned store), and builds the backend with
+  `OrtEyeStateEstimator::from_registry` only if the manifest attests the bundle: the bundle is
+  read and hashed once, both converted graphs must match their pinned SHA-256. One start-up line
+  says what happened: `info` when it loaded; a `warn` naming **"double blink: model missing"**
+  (the manifest does not attest it) or **"double blink: model load failed"** (attestation,
+  conversion or session error). In both warning cases no backend is passed and every presence
+  scan ends `Aborted(ModelUnavailable)` before the camera wakes: opting in without the model
+  turns presence unlock off, never into "no intent required". Without the gesture nothing is
+  read. The password and face unlock without presence are unchanged.
+- **Installing the model.** `scripts/download_models.sh --with-optional` downloads and verifies
+  the bundle next to the attested models; then append the `[models.mediapipe_face_landmarker_v2]`
+  table of `models/optional_models.toml` (without its `[manifest]` header) to the deployed
+  `/var/lib/soos/models/manifest.toml` and restart `soos-daemon`. An appended table whose file is
+  missing or altered stops the daemon at start-up (the pipeline hashes every attested model),
+  like the optional PAD member. Neither `scripts/setup.sh` nor `soos-admin` downloads it yet
+  (follow-up). `soos-admin status` prints a `Presence Intent:` line: `off`, `double blink
+  (eye-state model attested; ...)`, `double blink: model missing (...)`, `double blink: model
+  file missing (...)` or `unknown (...)`; it never prints a raw value of either file.
+- **Cost.** One eye-state read (Face Mesh V2 then Blendshape V2 on the 112x112 aligned crop
+  resized to 256x256) took about 7 ms on the development laptop, inside the burst budget; the
+  thresholds of `soos-intent` (`EYE_CLOSED_BELOW` 0.3, `EYE_OPEN_ABOVE` 0.6) are not yet
+  checked on recorded real frames (DBI16, owner hardware check).
 - **Lock screen.** An intent scan reads `AwaitingIntent` ("Blink twice to unlock") from its start
   instead of `Scanning`, whatever the face check decides, so the prompt never reveals a match.
   Its reveal floor and the worker's post-scan hold grow by `INTENT_BURST_BUDGET_MS`, so an early

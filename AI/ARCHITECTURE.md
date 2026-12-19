@@ -288,9 +288,11 @@ floor and post-scan hold grow by the same amount. The eye-state model is a fourt
 4 MB (owner decision 2026-12-12): Google's MediaPipe Face Landmarker v2 bundle (3.76 MB, Apache-2.0),
 attested in `models/optional_models.toml` and converted in memory to two pinned ONNX graphs by
 `soos-tflite-onnx` (ADR 2026-12-19 "Eye-State Model for the Double-Blink Intent Signal"). One
-eye-state read (Face Mesh V2 then Blendshape V2) took about 7 ms on the development laptop. It is
-**not wired into the daemon yet**: until the next change, the gesture fails closed (ADR 2026-12-12
-"Double Blink Wired Behind an Eye-State Trait"). The PAM decision budget above is unchanged.
+eye-state read (Face Mesh V2 then Blendshape V2) took about 7 ms on the development laptop. The daemon
+builds the backend only when the gesture is configured and the deployed manifest attests the
+bundle; otherwise the gesture fails closed (ADR 2026-12-19 "Double-Blink Eye-State Backend Wired
+Into `soos-daemon`"). Loading it costs one extra hash of the 3.76 MB bundle, its in-memory
+conversion and two session builds at daemon start, off the async threads. The PAM decision budget above is unchanged.
 
 ---
 

@@ -82,6 +82,13 @@ fn run() -> Result<(), AdminCliError> {
                             soos_admin_cli::daemon_config::DEFAULT_DAEMON_CONFIG_PATH
                         ))
                     );
+                    // GitHub #680: the double-blink gesture and its opt-in eye-state model.
+                    println!(
+                        "Presence Intent:     {}",
+                        soos_admin_cli::presence_intent::presence_intent_summary(Path::new(
+                            soos_admin_cli::daemon_config::DEFAULT_DAEMON_CONFIG_PATH
+                        ))
+                    );
                     // GitHub #817: the security key unlock mode, flagged when the daemon's
                     // connection timeout is too short for the key touch.
                     println!(

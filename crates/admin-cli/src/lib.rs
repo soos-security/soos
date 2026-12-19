@@ -45,6 +45,7 @@ pub mod lost_mode;
 pub mod network_lock;
 pub mod pam_check;
 mod pam_stack;
+pub mod presence_intent;
 pub mod presence_mode;
 pub mod programs;
 pub mod proximity;
