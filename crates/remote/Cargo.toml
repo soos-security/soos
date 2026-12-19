@@ -40,7 +40,7 @@ soos-web-crypto = { workspace = true }
 # The passkey store, the passkey-set watch, the enrolment code file and the web sessions live
 # in soos-companion-credentials (GitHub #671), with `p256` and `sha2`.
 soos-companion-credentials = { workspace = true }
-# The request identity checks, the Tailscale login and the fixed-text audit lines live in
+# The request identity checks, the Tailscale login and the challenge store live in
 # soos-companion-identity (GitHub #671).
 soos-companion-identity = { workspace = true }
 # The battery level's power-supply reader lives in soos-power-supply (GitHub #671).

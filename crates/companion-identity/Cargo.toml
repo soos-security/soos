@@ -12,8 +12,8 @@ publish.workspace = true
 thiserror = { workspace = true }
 # Constant-time comparison of challenge bytes.
 subtle = { workspace = true }
-# `time` only: the monotonic `Instant` of the challenge lifetimes (paused-time tests stay
-# valid); never `process`.
+# Only `tokio::time::Instant` is used (SPL23 pins it): the monotonic clock of the challenge
+# lifetimes, so paused-time tests stay valid; the workspace feature set applies, never `process`.
 tokio = { workspace = true }
 # The WebAuthn challenge and user-handle lengths.
 soos-web-crypto = { workspace = true }
