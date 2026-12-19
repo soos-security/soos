@@ -5560,6 +5560,7 @@ fn test_ssw9_setup_applies_the_sonar_through_soos_admin() {
         .contains("sonar_enabled = true"));
     for needle in [
         "[PLAN] sonar: will run",
+        "cannot change while the sonar is on",
         "[DONE] sonar: on",
         "pets",
         "young people",

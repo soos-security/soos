@@ -116,6 +116,17 @@ fn verb(error: HelperError) -> &'static str {
     }
 }
 
+/// The absolute path of a file store (`baseline path <path>`), so the owner sees where
+/// `--calibrate` saved and where `--monitor` looked: a shell with another `XDG_STATE_HOME` than
+/// the systemd user manager uses another file (GitHub #819 PR 4 review). Nothing for a store
+/// without a path. The path is the owner's own state directory, never a secret.
+fn write_location(out: &mut dyn Write, store: &dyn BaselineStore) -> std::io::Result<()> {
+    match store.location() {
+        Some(path) => writeln!(out, "baseline path {}", path.display()),
+        None => Ok(()),
+    }
+}
+
 /// Runs `mode` on `backend` with the baseline `store`, writing result lines to `out`. Returns
 /// the exit code.
 pub fn run(
@@ -184,6 +195,7 @@ pub fn run_forwarding(
                     plan.silences(),
                     stream_rate_hz()
                 )
+                .and_then(|()| write_location(out, store))
                 .map(|()| EXIT_OK),
                 Err(error) => writeln!(out, "calibration {} {}", verb(error), error.describe())
                     .map(|()| exit_for(error)),
@@ -191,8 +203,16 @@ pub fn run_forwarding(
         }
         Mode::Monitor(seconds) => match load_baseline(store) {
             Err(error) => {
+                let missing = error == BaselineError::Missing;
                 let error = HelperError::Baseline(error);
                 writeln!(out, "monitor {} {}", verb(error), error.describe())
+                    .and_then(|()| {
+                        if missing {
+                            write_location(out, store)
+                        } else {
+                            Ok(())
+                        }
+                    })
                     .map(|()| exit_for(error))
             }
             // A different built-in output or input at start: the baseline is not for it.

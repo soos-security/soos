@@ -33,6 +33,12 @@ pub trait BaselineStore {
     ///
     /// A [`BaselineError`]; the previous record is then unchanged.
     fn save(&mut self, bytes: &[u8]) -> Result<(), BaselineError>;
+
+    /// The absolute path of the stored record, when the store is a file (printed by the command
+    /// line so the owner sees where `--calibrate` saved and where `--monitor` looked).
+    fn location(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// The `soos` state directory: `<XDG_STATE_HOME>/soos` when `XDG_STATE_HOME` is absolute, else
@@ -87,7 +93,11 @@ fn check_dir(dir: &Path, uid: u32) -> Result<(), BaselineError> {
 }
 
 /// Creates each missing component of the absolute `dir` alone, mode 0700 (never a recursive
-/// create that follows links); an existing component must be a real directory.
+/// create), then applies [`check_dir`] to `dir` itself: the rule [`FileStore::load`] applies.
+/// An existing ancestor is resolved like any path the reader opens (a link such as
+/// `/home -> var/home` is followed and must lead to a directory); only the `soos` directory
+/// itself must not be a link (GitHub #819 PR 4 review: the writer and the reader apply the same
+/// rule).
 fn ensure_dir(dir: &Path, uid: u32) -> Result<(), BaselineError> {
     if !dir.is_absolute() {
         return Err(BaselineError::NoStateDir);
@@ -99,15 +109,19 @@ fn ensure_dir(dir: &Path, uid: u32) -> Result<(), BaselineError> {
             Component::CurDir => continue,
             Component::ParentDir | Component::Prefix(_) => return Err(BaselineError::NoStateDir),
         }
-        match fs::symlink_metadata(&path) {
+        let is_last = path.as_path() == dir;
+        let found = if is_last {
+            fs::symlink_metadata(&path)
+        } else {
+            fs::metadata(&path)
+        };
+        match found {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => return Err(BaselineError::Unsafe),
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 match DirBuilder::new().mode(0o700).create(&path) {
                     Ok(()) => {}
-                    Err(e)
-                        if e.kind() == ErrorKind::AlreadyExists
-                            && fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) => {}
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
                     Err(_) => return Err(BaselineError::Io),
                 }
             }
@@ -121,6 +135,10 @@ fn ensure_dir(dir: &Path, uid: u32) -> Result<(), BaselineError> {
 static TEMP_COUNTER: AtomicU32 = AtomicU32::new(0);
 
 impl BaselineStore for FileStore {
+    fn location(&self) -> Option<PathBuf> {
+        self.path()
+    }
+
     fn load(&mut self) -> Result<Vec<u8>, BaselineError> {
         let dir = self.dir()?;
         check_dir(dir, self.uid)?;

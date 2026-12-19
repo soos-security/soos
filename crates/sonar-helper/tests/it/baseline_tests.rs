@@ -257,6 +257,71 @@ fn test_ssw3_file_store_refuses_unsafe_files() {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+/// SSW3 (review of PR 4): the writer and the reader apply the same rule. A linked ancestor
+/// (such as `/home -> var/home`) is followed on both sides; the `soos` directory itself must not
+/// be a link on either side.
+#[test]
+fn test_ssw3_linked_ancestor_allowed_linked_state_dir_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let real = root.path().join("var-home");
+    fs::create_dir(&real).unwrap();
+    let home = root.path().join("home");
+    symlink(&real, &home).unwrap();
+    let (_, bytes) = record();
+    let mut store = FileStore::new(Some(home.join(".local/state/soos")), uid());
+    store.save(&bytes).unwrap();
+    assert_eq!(store.load().unwrap(), bytes);
+    assert!(real
+        .join(".local/state/soos")
+        .join(BASELINE_FILE_NAME)
+        .is_file());
+
+    let elsewhere = root.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o700)).unwrap();
+    let state = root.path().join("state");
+    fs::create_dir(&state).unwrap();
+    symlink(&elsewhere, state.join("soos")).unwrap();
+    let mut linked = FileStore::new(Some(state.join("soos")), uid());
+    assert_eq!(linked.save(&bytes).unwrap_err(), BaselineError::Unsafe);
+    assert_eq!(linked.load().unwrap_err(), BaselineError::Unsafe);
+    assert_eq!(
+        fs::read_dir(&elsewhere).unwrap().count(),
+        0,
+        "nothing written"
+    );
+}
+
+/// SSW4 (review of PR 4): `--calibrate` prints the absolute path it saved to, and `--monitor`
+/// prints the path it looked at when the baseline is missing (a shell with another
+/// `XDG_STATE_HOME` than the user manager uses another file).
+#[test]
+fn test_ssw4_file_store_paths_printed() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("soos");
+    let path = dir.join(BASELINE_FILE_NAME);
+    let mut store = FileStore::new(Some(dir), uid());
+    let line = format!("baseline path {}", path.display());
+
+    let mut out = Vec::new();
+    let code = run(
+        Mode::Monitor(Some(1)),
+        &mut empty_room(),
+        &mut store,
+        &mut out,
+    );
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(code, EXIT_REFUSED, "{text}");
+    assert_eq!(text, format!("monitor refused baseline missing\n{line}\n"));
+
+    let mut out = Vec::new();
+    let code = run(Mode::Calibrate, &mut empty_room(), &mut store, &mut out);
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(code, EXIT_OK, "{text}");
+    assert!(text.ends_with(&format!(" saved\n{line}\n")), "{text}");
+    assert!(path.is_file());
+}
+
 fn run_text(mode: Mode, mock: &mut MockAudio, store: &mut MemoryStore) -> (u8, String) {
     let mut out = Vec::new();
     let code = run(mode, mock, store, &mut out);

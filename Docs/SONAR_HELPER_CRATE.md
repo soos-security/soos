@@ -142,7 +142,8 @@ version and DSP revision (`version`), the helper's configuration (`config-change
 The file is `$XDG_STATE_HOME/soos/sonar-baseline` (else `$HOME/.local/state/soos/sonar-baseline`; the `soos` state
 directory of `soos-lights`), the **only file the helper writes** (`store.rs`, contract SAH16 as migrated by PR 4 and
 SSW10): missing directories created one at a time with mode 0700, the directory owned by the owner and not group or
-other writable, a temp `.sonar-baseline.<pid>.<n>.tmp` created with `create_new` mode **0600**, written, synced,
+other writable (writer and reader apply the same rule: an existing ancestor is resolved like any path, so a linked
+`/home -> var/home` works, but the `soos` directory itself must not be a link), a temp `.sonar-baseline.<pid>.<n>.tmp` created with `create_new` mode **0600**, written, synced,
 renamed over the file, the directory synced. Reading refuses a link, a non-regular file, another owner, any group or
 other permission bit (`unsafe-file`), a file over the bound (`too-large`), and a file swapped between the check and the
 open.
@@ -155,6 +156,14 @@ the monitor reports `verdict unknown route-not-internal` (`RouteRefusal::NotCali
 `route-not-calibrated`) until the calibrated route comes back. A configuration change (a future retune of PR 5) is
 `config-changed`. In every case: calibrate again with `soos-sonar-helper --calibrate`, then `systemctl --user restart
 soos-sonar-helper.service`.
+
+**Same state directory on both sides.** The path comes from the environment of each process: `--calibrate` run from a
+shell uses that shell's `XDG_STATE_HOME` (else `HOME`), the unit uses the systemd user manager's. When they differ
+(a shell that exports another `XDG_STATE_HOME`, `sudo -u`, a container), `--calibrate` saves where `--monitor` does not
+look, and the monitor refuses with `baseline missing`. Both sides print the absolute path: `--calibrate` adds `baseline
+path <path>` after `... saved`, and the monitor adds it after `monitor refused baseline missing` (in the user journal).
+Compare it with `systemctl --user show-environment`, and calibrate from a shell with the same environment (or unset
+`XDG_STATE_HOME` in both). The path is the owner's own state directory; nothing else is printed.
 
 ## 6. The verdict message
 

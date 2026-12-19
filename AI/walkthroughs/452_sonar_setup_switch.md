@@ -48,13 +48,20 @@ hear the tones).
    when the absence lock is answered on, recommended off, with the consent text.
 7. **GUI**: a read-only `Sonar:` row, hidden while off.
 
+8. **Review follow-ups**: writer and reader apply the same directory rule (linked ancestors
+   followed, the `soos` directory itself never a link); `--calibrate` and a `baseline missing`
+   refusal print `baseline path <absolute path>` (the shell and the user manager may have
+   different `XDG_STATE_HOME`); the setup plan warns that the absence lock and its delay cannot
+   change while the sonar is on; SSW10 also bans `print!(`, `eprint!(`, `extern ` and
+   `tempfile` in `store.rs`.
+
 ## 3. Planned migrations (old -> new)
 
 | Item | Old | New |
 |---|---|---|
 | SAH16 (`sonar_helper_contract`) | no file write anywhere in the helper | the only writer is `store.rs` (baseline file and its temp), pinned by SSW10 |
 | `--monitor` | calibrates at start (owner away at every start) | loads the stored baseline; refuses without one |
-| `--calibrate` output | `calibration ok pings 32 silences 8 rate 48000` | `... rate 48000 saved` |
+| `--calibrate` output | `calibration ok pings 32 silences 8 rate 48000` | `... rate 48000 saved`, then `baseline path <path>` for a file store |
 | `cli::run`, `cli::run_forwarding` | `(mode, backend, out[, forward])` | `(mode, backend, store, out[, forward])`; CLI and link tests set up `MemoryStore::calibrated()` (assertions unchanged) |
 | `soos_sonar::Baseline` | magnitudes crate-private | `direct_magnitude`, `noise_power`, `magnitudes` public, `restore` added |
 | `Decision::ALL` | 17 | 18 (`Sonar` after `KeyPlainStick`); `decisions_tests` expected list gains it; the Advanced count with defaults kept stays 16 |

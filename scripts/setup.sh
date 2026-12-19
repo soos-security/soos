@@ -5320,6 +5320,12 @@ plan_absence_lock() {
 plan_sonar() {
     local want
     want="$(sonar_request)"
+    # soos-admin absence-lock refuses any change (the delay included) while the sonar is on:
+    # warn before the run when the sonar is (or will be) on and an absence lock option is given.
+    if [[ "${want}" != off && -n "${ABSENCE_LOCK}" ]] \
+        && { [[ "${want}" == on ]] || grep -qsxF -- "${SONAR_BLOCK_BEGIN}" "${DAEMON_TOML}"; }; then
+        plan "sonar" "warning" "the absence lock and its delay cannot change while the sonar is on: soos-admin absence-lock refuses it; to change them, run setup with --sonar off first, then turn the sonar on again"
+    fi
     [[ -n "${want}" ]] || return 0
     if [[ "${DAEMON_TOML}" != "${DAEMON_READ_CONFIG}" ]]; then
         plan "sonar" "manual (not applied)" "soos-daemon reads ${DAEMON_READ_CONFIG}, not ${DAEMON_TOML} (--sysconfdir): $(sonar_hint)"

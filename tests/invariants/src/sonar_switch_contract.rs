@@ -101,6 +101,11 @@ fn test_ssw10_helper_writes_only_the_baseline_file() {
         "writeln!",
         "dbg!",
         "unsafe ",
+        // Review of PR 4 (additive): no other print or foreign code, no temp-file crate.
+        "print!(",
+        "eprint!(",
+        "extern ",
+        "tempfile",
         "SampleBuf",
         "f32]",
     ] {
