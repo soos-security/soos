@@ -35,7 +35,9 @@ fn arb_request() -> impl Strategy<Value = Request> {
             Just(RequestKind::Auth),
             Just(RequestKind::Status),
             Just(RequestKind::PreviewFrame),
-            Just(RequestKind::LostMode)
+            Just(RequestKind::LostMode),
+            Just(RequestKind::LockState),
+            Just(RequestKind::RemoteUnlockPermit)
         ],
         proptest::array::uniform32(any::<u8>()),
         any::<u32>(),

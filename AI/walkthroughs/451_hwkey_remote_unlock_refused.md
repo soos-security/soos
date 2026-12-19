@@ -17,7 +17,7 @@ so both modes refuse it too.
 
 `soos-remote` runs as the owner, cannot read `/etc/soos/daemon.toml`, and calls logind
 `UnlockSession` for its own session; the daemon is not on that path. The daemon owns
-`[hwkey] mode`, so it must give the answer and the companion must obey it, failing closed.
+`[hwkey] mode`, so it decides and the companion obeys, failing closed. The check is cooperative: it covers the phone path through the companion, not the owner's account; code running as the owner (a compromised `soos-remote` included) can still call logind `UnlockSession` directly, as it always could.
 
 ## 2. Change
 
@@ -51,6 +51,9 @@ so both modes refuse it too.
 - `fallback` allows the remote unlock: the key is optional there, as for presence.
 - The options route (`POST /api/auth/unlock/options`) is not gated: it runs before any
   authentication, and asking the daemon there would tell an anonymous caller the mode.
+- Any local UID can learn whether the mode requires the key by asking for itself; accepted as a
+  one-bit, low-sensitivity disclosure (`daemon.toml` is usually world-readable), recorded in the
+  ADR amendment.
 - No new audit line: the refusal sits where the kill-switch refusal already answers without one.
 - The GUI `Key Unlock:` labels (pinned by HWG3) are unchanged; the setup warning and the docs carry
   the new rule.

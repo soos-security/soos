@@ -1223,7 +1223,7 @@ answers from `[hwkey] mode` alone (`soos_hwkey::KeyMode::allows_remote_unlock`, 
 presence: `off` and `fallback` permit). `main.rs` wires the mode with `with_key_mode` for every
 mode, independently of the key unlock of the PAM path. The companion answers `403 key_required`
 on a refusal and `503 unavailable` when the daemon gives no answer (`Docs/REMOTE_COMPANION.md`
-section 2a). Remote lock is unchanged.
+section 2a). Remote lock is unchanged. The daemon decides, the companion obeys: the check is cooperative: it covers the phone path through the companion, not the owner's account; code running as the owner (a compromised `soos-remote` included) can still call logind `UnlockSession` directly, as it always could.
 
 ## 8c. Setting the Security Key Unlock Up (GitHub #817 PR 5)
 

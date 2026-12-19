@@ -38,7 +38,7 @@ and `key_and_face`: presence auto-unlock verifies the face only and cannot ask f
 daemon's presence worker never unlocks in those modes (review of PR #864, matrix HWK38–HWK40).
 `KeyMode::allows_remote_unlock` follows the same rule for the companion's remote unlock (owner
 decision of 2026-12-19, "key required" means required everywhere): the daemon answers the
-companion's `RemoteUnlockPermit` request from it (matrix HWK41–HWK45).
+companion's `RemoteUnlockPermit` request from it (matrix HWK41–HWK45). The check is cooperative: it covers the phone path through the companion, not the owner's account; code running as the owner (a compromised `soos-remote` included) can still call logind `UnlockSession` directly, as it always could.
 
 A key factor can only be built from a verified proof whose counter is committed
 (`CommittedUnlock::factor`, returned only by `CredentialStore::commit_unlock`), from

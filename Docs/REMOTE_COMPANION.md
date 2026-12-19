@@ -278,7 +278,7 @@ alone (`soos_hwkey::KeyMode::allows_remote_unlock`: `off` and `fallback` permit,
 stopped, an older daemon, a timeout) answers `503 unavailable` (fail closed). Neither reaches
 logind nor uses up the 2 s unlock interval. The daemon is asked only for an authenticated request,
 so an anonymous caller never learns the mode. Lock, status and every other route are
-unchanged.
+unchanged. The daemon decides; the check is cooperative: it covers the phone path through the companion, not the owner's account; code running as the owner (a compromised `soos-remote` included) can still call logind `UnlockSession` directly, as it always could.
 
 **Accepted risk** (owner decisions, ADR 2026-10-06 "Remote Unlock" as amended by the Funnel and
 passkey ADR): an unlock needs the owner's passkey and its user verification (Face ID, fingerprint or screen lock)
