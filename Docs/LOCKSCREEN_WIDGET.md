@@ -36,7 +36,8 @@ killing one leaves password and presence unlock exactly as they were.
 ## 2. What the lock screen shows
 
 Only three states are ever shown (owner decision Q2 of 2026-10-13), plus the opt-in presence intent
-prompt of GitHub #680 (owner decisions of 2026-12-12 on #680):
+prompt of GitHub #680 (owner decisions of 2026-12-12 on #680). Every adapter shows the prompt as its
+own state with its own words, never drawn as Scanning (owner decision of 2026-12-19):
 
 | State | When | swaylock-plugin widget | hyprlock label |
 |---|---|---|---|
@@ -377,10 +378,9 @@ decision of 2026-10-12: a **system** extension; extensions.gnome.org is out of s
 runs `soos-lockstatus --watch --remote-view` with `Gio.Subprocess` (fixed argument list, no shell), reads its
 JSON lines (at most 256 bytes per line; a longer one stops the bridge) and shows one card at the
 top centre of the primary monitor, below the top bar: brand blue, a ring, the pink star and the words
-"Scanning" or "Not recognized", exactly the three states of §2. It does not know the intent prompt
-of GitHub #680 yet: it drops an `awaiting_intent` line as malformed and keeps its last view (never a
-success), so with `presence_intent = "double_blink"` it shows no blink prompt until it is updated
-(pending, a separate change). `"available":false` looks like
+"Scanning", "Not recognized" or "Blink twice to unlock", the four states of §2: the intent prompt of
+GitHub #680 has its own words and the star turns like Scanning (owner decision of 2026-12-19: a
+dedicated prompt, never drawn as Scanning). `"available":false` looks like
 Idle. While a `soos-remote` live camera view runs (§2.1), a second line "Remote camera view" in
 amber on brand blue shows below the card; it never moves (the card shakes alone) and it cannot be
 hidden. A line is accepted only with exactly the four keys `state`, `available`, `sequence` and a
@@ -1291,7 +1291,7 @@ screen wallpaper**: a `Plasma/Wallpaper` package the user picks in System Settin
 greeter behind its own lock screen UI. soos ships one, `org.soos.lockscreen`
 (`packaging/kde/org.soos.lockscreen/`), that draws the brand background and the same scene as
 the swaylock-plugin widget (§4): a ring at 78 % of the screen height, the pink star, the words
-"Scanning" or "Not recognized", and the amber "Remote camera view" line (§2.1). The stock lock
+"Scanning", "Not recognized" or "Blink twice to unlock", and the amber "Remote camera view" line (§2.1). The stock lock
 screen, its password field and its clock are unchanged and drawn above it. Decision: ADR
 2026-12-18 "KDE Plasma 6 Lock-Screen Adapter as a Wallpaper Plugin".
 
@@ -1325,8 +1325,9 @@ the Plasma5Support `executable` engine:
   one of the closed set `""`, `Scanning`, `Not recognized`, `Blink twice to unlock`, optionally
   followed by two spaces and `Remote camera view` (or that line alone), at most 64 characters;
   anything else, a non-zero exit or a crash reads Idle;
-- only three states are shown. "Blink twice to unlock" (the opt-in intent prompt of §2) is a
-  running scan and is drawn as **Scanning**: the words of the prompt are not shown on KDE.
+- four states are shown. "Blink twice to unlock" (the opt-in intent prompt of §2) is its own
+  state `awaiting_intent` (owner decision of 2026-12-19: a dedicated prompt, never drawn as
+  Scanning): the card shows its words, with the bright ring and the turning star of Scanning.
 
 Every screen of the greeter loads its own wallpaper, so a two-screen lock runs two
 `soos-lockstatus` per poll; they share the per-user cache and lock of §7, so the daemon still
@@ -1335,7 +1336,7 @@ sees one connection at a time.
 ### 15.3 Motion
 
 Ring colour cross-fade `T_SHORT` (180 ms), one quarter turn of the star per `T_PENDING` (1200 ms)
-while scanning, for at most four turns after the scan starts, then rest on a half turn, one shake
+while scanning or while the "Blink twice to unlock" prompt shows, for at most four turns after the scan starts, then rest on a half turn, one shake
 of 8 px over `T_MEDIUM` (260 ms) per new Not recognized. Reduced motion follows Plasma's animation
 speed (System Settings, General Behavior, Animation speed at "Instant"): no turn, no shake, no
 cross-fade.

@@ -4,10 +4,12 @@
  *
  * While the session is locked, runs `soos-lockstatus --watch --remote-view` (fixed argv, no
  * shell), reads its JSON lines with a bounded length and shows one non-reactive card on the lock
- * screen: a ring, the pink star and the words "Scanning" or "Not recognized". Only three states
- * exist (Idle, Scanning, Not recognized); `available: false` looks exactly like Idle. While a
- * soos-remote live camera view runs, a motionless amber line "Remote camera view" shows below the
- * card (GitHub 763; ADR 2026-12-12 "On-Screen Remote View Indicator" item (10)). The extension
+ * screen: a ring, the pink star and the words "Scanning", "Not recognized" or "Blink twice to
+ * unlock". Only four states exist (Idle, Scanning, Not recognized, and the prompt of the opt-in
+ * double-blink gesture, GitHub 680: a running scan shown with its own words, never as Scanning);
+ * `available: false` looks exactly like Idle. While a soos-remote live camera view runs, a
+ * motionless amber line "Remote camera view" shows below the card (GitHub 763; ADR 2026-12-12
+ * "On-Screen Remote View Indicator" item (10)). The extension
  * reads a coarse state and one flag, nothing else: it cannot unlock, start a scan, wake the
  * camera or send input, and it connects no input signal at all.
  *
@@ -34,7 +36,7 @@ const KILL_SWITCH_PATH = '/etc/soos/lockwidget.disable';
  * The fourth key is always present in that mode: a line without it is a protocol error.
  */
 const WATCH_KEYS = ['available', 'remote_view', 'sequence', 'state'];
-const STATES = ['idle', 'scanning', 'not_recognized'];
+const STATES = ['idle', 'scanning', 'not_recognized', 'awaiting_intent'];
 /* A bridge line is at most 128 bytes; anything longer than this bound is a protocol error. */
 const MAX_LINE_BYTES = 256;
 const READ_CHUNK_BYTES = 256;
@@ -52,12 +54,29 @@ const PENDING_LOOP_MAX_MS = 4800;
 /* The two spikes of the brand star (STAR_SPIKES of crates/gui/src/brand.rs). */
 const STAR_VIEWBOX = 508;
 
-const LABELS = {idle: '', scanning: 'Scanning', not_recognized: 'Not recognized'};
+const LABELS = {
+    idle: '',
+    scanning: 'Scanning',
+    not_recognized: 'Not recognized',
+    awaiting_intent: 'Blink twice to unlock',
+};
 const RING_CLASSES = {
     idle: 'soos-idle',
     scanning: 'soos-scanning',
     not_recognized: 'soos-not-recognized',
+    awaiting_intent: 'soos-awaiting-intent',
 };
+
+/**
+ * Whether a scan runs: Scanning, or the double-blink prompt (GitHub 680), which turns the star
+ * exactly like Scanning.
+ *
+ * @param {string} shown - one of STATES
+ * @returns {boolean} true while a scan runs
+ */
+function isPending(shown) {
+    return shown === 'scanning' || shown === 'awaiting_intent';
+}
 const REMOTE_VIEW_LABEL = 'Remote camera view';
 const IDLE_VIEW = {state: 'idle', available: false, sequence: 0, remoteView: false};
 
@@ -400,7 +419,7 @@ export default class SoosLockscreenExtension extends Extension {
         this._label.text = LABELS[shown];
         this._label.visible = shown !== 'idle';
         this._remoteLabel.visible = view.remoteView === true;
-        if (shown === 'scanning') {
+        if (isPending(shown)) {
             const now = nowMs();
             if (view.sequence !== this._scanSequence || now - this._scanStartMs > SCAN_MAX_AGE_MS) {
                 this._scanSequence = view.sequence;
@@ -415,7 +434,7 @@ export default class SoosLockscreenExtension extends Extension {
         }
     }
 
-    /* One quarter turn per T_PENDING_MS while scanning, bounded by PENDING_LOOP_MAX_MS. */
+    /* One quarter turn per T_PENDING_MS while a scan runs, bounded by PENDING_LOOP_MAX_MS. */
     _startTurning() {
         if (this._turnId !== 0 || this._reducedMotion())
             return;
@@ -436,7 +455,7 @@ export default class SoosLockscreenExtension extends Extension {
                 this._turnId = 0;
                 return GLib.SOURCE_REMOVE;
             }
-            const turning = present(this._view) === 'scanning' && !this._reducedMotion() &&
+            const turning = isPending(present(this._view)) && !this._reducedMotion() &&
                 nowMs() - this._scanStartMs < PENDING_LOOP_MAX_MS;
             /* The mark repeats every half turn: always come to rest on one. */
             if (turning || this._starAngle % 180 !== 0) {

@@ -13,8 +13,8 @@
 //! - no unlock path, no input handler, the card subtree disabled;
 //! - one Plasma5Support `executable` source with a fixed absolute command, at most one run at
 //!   a time, a watchdog and a stale-view reset; no other process, network or file API;
-//! - the closed output vocabulary of `soos-lockstatus --once --format text` and only three
-//!   shown states;
+//! - the closed output vocabulary of `soos-lockstatus --once --format text` and only four
+//!   shown states (the double-blink prompt is its own state, owner decision 2026-12-19);
 //! - the `/etc/soos/lockwidget.disable` kill switch and reduced motion;
 //! - no logging at all, `stderr` never read;
 //! - brand palette, motion tokens, star and layout mirror their sources; documentation and ADR;
@@ -324,7 +324,11 @@ fn test_lkk4_one_executable_source_with_a_fixed_command() {
 #[test]
 fn test_lkk5_closed_vocabulary_and_three_states() {
     let once = code("contents/ui/once.js");
-    assert!(once.contains("var STATE_NAMES = [\"idle\", \"scanning\", \"not_recognized\"];"));
+    // Owner decision 2026-12-19 (GitHub #680): the intent prompt is its own state, never
+    // drawn as Scanning.
+    assert!(once.contains(
+        "var STATE_NAMES = [\"idle\", \"scanning\", \"not_recognized\", \"awaiting_intent\"];"
+    ));
     assert!(once.contains("var MAX_OUTPUT_CHARS = 64;"));
     assert!(once.contains("var REMOTE_VIEW_TEXT = \"Remote camera view\";"));
     assert!(once.contains("var REMOTE_VIEW_SEPARATOR = \"  \";"));
@@ -356,10 +360,11 @@ fn test_lkk5_closed_vocabulary_and_three_states() {
     ] {
         assert!(format.contains(line), "format.rs {line}");
     }
-    // The card shows only the three states' words.
+    // The card shows only the four states' words; the prompt maps to its own state.
+    assert!(scan.contains("case \"Blink twice to unlock\":\n        return \"awaiting_intent\";"));
     let card = code("contents/ui/SoosCard.qml");
     assert!(card.contains(
-        "readonly property var words: ({idle: \"\", scanning: \"Scanning\", not_recognized: \"Not recognized\"})"
+        "readonly property var words: ({idle: \"\", scanning: \"Scanning\", not_recognized: \"Not recognized\", awaiting_intent: \"Blink twice to unlock\"})"
     ));
     let feed = code("contents/ui/SoosFeed.qml");
     assert!(feed.contains("Once.STATE_NAMES.indexOf(view.state) >= 0 ? view.state : \"idle\""));
@@ -380,7 +385,7 @@ fn test_lkk5_reader_behaviour_with_node_when_available() {
         "{body}\nconst outputs = [\n  '', 'Scanning', 'Not recognized', 'Blink twice to unlock',\n  \
          'Remote camera view', 'Scanning  Remote camera view', 'Not recognized  Remote camera view',\n  \
          '  Remote camera view', 'Scanning ', 'scanning', 'Recognized', 'Scanning  Remote camera viewX',\n  \
-         'x'.repeat(65), null, 42,\n];\n\
+         'x'.repeat(65), null, 42, 'Blink twice to unlock  Remote camera view',\n];\n\
          const runs = [\n  {{'exit code': 0, 'exit status': 0, stdout: 'Scanning'}},\n  \
          {{'exit code': 1, 'exit status': 0, stdout: 'Scanning'}},\n  \
          {{'exit code': 0, 'exit status': 1, stdout: 'Scanning'}},\n  \
@@ -403,10 +408,12 @@ fn test_lkk5_reader_behaviour_with_node_when_available() {
     );
     let idle = "{\"state\":\"idle\",\"remoteView\":false}";
     let scanning = "{\"state\":\"scanning\",\"remoteView\":false}";
+    let prompt = "{\"state\":\"awaiting_intent\",\"remoteView\":false}";
     let expected = format!(
-        "{{\"parse\":[{idle},{scanning},{{\"state\":\"not_recognized\",\"remoteView\":false}},{scanning},\
+        "{{\"parse\":[{idle},{scanning},{{\"state\":\"not_recognized\",\"remoteView\":false}},{prompt},\
          {{\"state\":\"idle\",\"remoteView\":true}},{{\"state\":\"scanning\",\"remoteView\":true}},\
-         {{\"state\":\"not_recognized\",\"remoteView\":true}},{idle},{idle},{idle},{idle},{idle},{idle},{idle},{idle}],\
+         {{\"state\":\"not_recognized\",\"remoteView\":true}},{idle},{idle},{idle},{idle},{idle},{idle},{idle},{idle},\
+         {{\"state\":\"awaiting_intent\",\"remoteView\":true}}],\
          \"runs\":[{scanning},{idle},{idle},{idle},{idle}],\
          \"commands\":[\"/usr/bin/soos-lockstatus --once --format text\",\
          \"/usr/local/bin/soos-lockstatus --once --format text\",\
@@ -433,7 +440,10 @@ fn test_lkk6_kill_switch_and_reduced_motion() {
         .contains("readonly LOCK_WIDGET_READ_FLAG=\"/etc/soos/lockwidget.disable\""));
     let card = code("contents/ui/SoosCard.qml");
     assert!(card.contains("readonly property bool reducedMotion: Kirigami.Units.longDuration <= 1"));
-    assert!(card.contains("if (shown === \"scanning\" && !reducedMotion) {"));
+    assert!(card.contains(
+        "readonly property bool pending: shown === \"scanning\" || shown === \"awaiting_intent\""
+    ));
+    assert!(card.contains("if (pending && !reducedMotion) {"));
     assert!(card.contains("if (!card.reducedMotion)\n                shake.restart();"));
     assert!(card.contains("ColorAnimation { duration: card.reducedMotion ? 0 : card.shortMs }"));
 }

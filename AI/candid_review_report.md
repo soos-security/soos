@@ -1,94 +1,90 @@
 # Candid Review Report
 
 - **Date**: 2026-12-19
-- **Target Branch**: `chore/adr-dedup-flaky-ring`
-- **Base (merge-base)**: `c0b535b9`
-- **Reviewed-Diff-Fingerprint**: `d00ca0a8c46eeb1a49e55947727130adf53d0f16ec1e33626cbf132ca6349b0a`
-- **Audited Files**: `AI/DECISIONS.md`, `crates/remote/tests/ring_server_tests.rs`
+- **Target Branch**: `feat/lockscreen-blink-prompt`
+- **Base (merge-base)**: `f488559d` (rebased; `git range-diff c0b535b9..48dd43e3 f488559d..d3f57d55` reports the commit identical, `=`)
+- **Reviewed-Diff-Fingerprint**: `f14ccd8c5b3ab1e5318bbb9bb1d42c898f6eb122af6e1c9cf947d79ee24c8d0e`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/454_lockscreen_blink_prompt.md`, `Docs/LOCKSCREEN_WIDGET.md`, `packaging/gnome-shell/soos-lockscreen@soos/extension.js`, `packaging/gnome-shell/soos-lockscreen@soos/stylesheet.css`, `packaging/kde/org.soos.lockscreen/contents/ui/SoosCard.qml`, `packaging/kde/org.soos.lockscreen/contents/ui/SoosFeed.qml`, `packaging/kde/org.soos.lockscreen/contents/ui/once.js`, `tests/invariants/src/lockscreen_gnome_contract.rs`, `tests/invariants/src/lockscreen_kde_contract.rs`
 
 ## 1. Executive Summary
 
-Two independent changes. (a) `AI/DECISIONS.md` drops one of two copies of two ADR entries that
-appeared twice. (b) The Funnel activity push test of the ring server stops searching the random
-receipt tag `notification.data.r` for the substring `50`, which made the test fail at random
-(about 21 positions x 1/4096, roughly 0.5% per run, for a 22-character base64url tag). Both
-changes were verified against the code and the base revision; no finding blocks the merge.
+The KDE wallpaper plugin and the GNOME Shell extension now show the opt-in double-blink prompt
+(GitHub #680, owner decision 2026-12-19) as its own state `awaiting_intent` with the words
+"Blink twice to unlock", the bright (PALE) ring and the turning star of Scanning, instead of
+drawing it as Scanning. The wire strings match the bridge exactly; both parsers stay strict; no
+Rust crate, PAM, daemon, protocol or `soos-lockstatus` code changes. No CRITICAL or MAJOR finding.
 
 ## 2. Test Changes
 
-Mechanical listing of the frozen patch: one test file touched,
-`crates/remote/tests/ring_server_tests.rs`, one hunk in `test_rng_funnel_start_pushes_activity_once`
-(RNG13). No `#[ignore]`, `should_panic`, tolerance or inline test module change. The step-3
-regexes do not catch the change because the changed lines are continuation lines of an
-`assert!`, so it is listed by hand:
+Mechanical listing (`target/candid_diff.patch`): only `tests/invariants/src/lockscreen_gnome_contract.rs`
+and `tests/invariants/src/lockscreen_kde_contract.rs` touched; no `#[ignore]`, `should_panic`,
+tolerance or inline test module change. Removed/changed checks:
 
-- **Old**: for each `leak` in `["50", "volume", "speaker", "output"]`,
-  `!text.contains("\"<leak>")` (whole payload) **and**
-  `!notices[0]["notification"].to_string().contains(leak)` (whole notification object,
-  `data` included).
-- **New**: the whole-payload check `!text.contains("\"<leak>")` is unchanged; the
-  notification check becomes `!shown.to_string().contains(leak)`, where `shown` is the
-  notification object with its `data` member removed.
-
-Justification (verified, not taken from the commit message): `notification.data` is built
-only by `NotificationData::of` (`crates/push-core/src/push.rs`, struct `NotificationData`),
-a typed struct with exactly three optional fields: `t` (event time, `u64`), `s` (message
-sequence number, `u64`) and `r` (the receipt tag, `PUSH_RECEIPT_TAG_CHARS` base64url
-characters from `receipt_tag`, an HMAC under the random per-store receipt key). The activity
-payload passes `NotificationData::of(None, stamp)`, so only `s` and `r` can be present. None of
-these fields can carry a volume level or an output/speaker name by type; a future field that
-did would need a new key, and a key named `volume`, `speaker` or `output` (or a quoted value
-starting with `50`) is still caught by the whole-payload `"\"<leak>"` check, which includes
-`data`. The only check given up is a bare unquoted substring inside `data` (for example a
-numeric `50` under an existing key `t`/`s`), which is not a leak surface: `t` is absent for
-activity and `s` is a counter. Every human-visible field (`title`, `body`, `navigate`, `lang`,
-`tag`) is still checked with the strict substring rule. The old assertion was nondeterministic
-on correct code, so it was not a valid contract. Verdict on this change: justified, not a
-weakening of the acceptance criterion (no volume/output in the activity notice).
+- LKG5 (`const STATES = [...]` three → four; quoted states `3` → `4`; label list gains
+  `'Blink twice to unlock'`): exact-string assertions replaced by the exact new string; the
+  forbidden-word list is unchanged. Required by the owner decision; not weaker.
+- LKG8: one more required stylesheet selector (`.soos-lock-ring.soos-awaiting-intent`). Stronger.
+- LKG13: one more valid `awaiting_intent` line expected to parse; every previously rejected line
+  still expected `null`. Stronger.
+- LKK5 (`STATE_NAMES` three → four; `words` map gains the prompt; new assertion that
+  `case "Blink twice to unlock":` returns `"awaiting_intent"`; node reader: the prompt now yields
+  `awaiting_intent` instead of `scanning`, plus a new `Blink twice to unlock  Remote camera view`
+  case). The old expectation encoded the superseded "drawn as Scanning" decision; the migration is
+  required and the malformed/oversized/non-string cases still read Idle.
+- LKK6 (`if (shown === "scanning" && !reducedMotion)` → `pending` property, asserted exactly with
+  its two-state definition, plus `if (pending && !reducedMotion) {`). Same reduced-motion guard,
+  pinned at least as tightly.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- ADR dedup, face back-off: the removed copy (base line 194) and the kept copy (base line 192)
-  were split sentence by sentence and diffed. The only differences: the removed copy ends with
-  "Walkthrough 276." while the kept one ends with "Walkthrough 278." plus the supersession note
-  pointing at ADR 2026-12-03 "Face Back-off Enabled by Default, Ending in Password Required".
-  `AI/walkthroughs/278_face_backoff.md` exists; walkthrough 276 is
-  `276_pam_stack_done_migration_and_peer_invoker_cap.md`, an unrelated topic, so the removed
-  copy's reference was wrong. The header also says walkthrough 278 in both. Kept copy is a strict
-  superset. PASS.
-- ADR dedup, absence lock: removed copy (base line 291) vs kept copy (base line 292). Four
-  sentences differ, each a strengthening in the kept copy: the typo guard (any `abs*`/`*absen*`
-  key, case-insensitive, at any path, is a startup error; candid MINOR 2), the presence opt-in
-  marker of #516 required for the target UID (candid MAJOR 1), and the partial-lock count log
-  (candid MINOR 3). Nothing in the removed copy is absent from the kept one. PASS.
-- Exactly one copy of each heading remains in the file (checked with grep). PASS.
-- Test: `notices[0]["notification"]` is proven to be an object by the preceding `body`
-  assertion, so `as_object_mut()` cannot silently produce a `null` that matches nothing. PASS.
+- Wire text: `crates/lockstatus/src/format.rs:25` `AWAITING_INTENT_TEXT = "Blink twice to unlock"`
+  equals the `once.js` case string; `format.rs:98` JSON state `"awaiting_intent"` equals the GNOME
+  `STATES` entry. Combined form `Blink twice to unlock  Remote camera view` is 41 chars, under
+  `MAX_OUTPUT_CHARS = 64`, and is parsed (node test). PASS.
+- `SoosFeed.qml:45` still filters through `Once.STATE_NAMES`, now containing the new name. PASS.
+- Transitions scanning ↔ awaiting_intent: KDE `pending` stays true, `onShownChanged` resets
+  `turnsLeft` to the bounded `pendingTurns`; GNOME `_startTurning` stays bounded by
+  `PENDING_LOOP_MAX_MS` and `SCAN_MAX_AGE_MS`. Not recognized shake path untouched. PASS.
+- `available:false` still presented as Idle (`present()` unchanged). PASS.
 
 ### PAM Concurrency & Deadlines
-No PAM code touched. PASS (not applicable).
+No `crates/pam` change; LKG7/LKK9 change-set guards pass. PASS.
 
 ### Panic Safety & Fail-Closed
-No production code touched. PASS (not applicable).
+Unknown lines still rejected: GNOME `parseLine` requires the exact key set and a state in
+`STATES`; KDE `scanState` default returns `null` → Idle. Crash guard (`main.qml` single `Loader`)
+untouched; LKK2 passes. The widgets still have no unlock path. PASS.
 
 ### Test Integrity & Anti-Weakening
-See section 2. Scenario tried: a regression that puts the volume into the notification text
-(`body`/`title`) is still caught; one that adds a `volume` key anywhere (including in `data`)
-is still caught by the whole-payload check. PASS.
+See section 2. `cargo test -p soos-invariants --lib -- lkk lkg`: 28 passed (node v20 present, so
+the LKG13/LKK5 node runs executed); `scripts/kde_lockscreen_qml_check.sh`: qmllint ok, offscreen
+probe ok. PASS.
 
 ### Memory, Bounds & Secrets
-No change. PASS.
+Bounds unchanged (256-byte lines, 64-char output). The only new on-screen datum is a fixed prompt
+string the bridge already emits and the swaylock/hyprlock adapters already show; it reveals only
+that the gesture is configured, which the owner decision accepts. PASS.
 
 ### Supply Chain & Automation
 No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. PASS.
 
 ### English-Only Policy
-The new comment and the commit text are English. PASS.
+All added text is English; no non-ASCII French characters in the diff. ADR title unique (no duplicated
+ADR title remains in `AI/DECISIONS.md` after #878); no duplicated matrix ID; walkthrough 454
+unique. `cargo fmt --check` clean. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-None.
+- **[MINOR]** `tests/invariants/src/lockscreen_gnome_contract.rs:320` and
+  `tests/invariants/src/lockscreen_kde_contract.rs:325` — function names
+  `test_lkg5_three_states_four_fields_bounded_lines` / `test_lkk5_closed_vocabulary_and_three_states`
+  still say "three states". Cosmetic; renaming is optional (matrix rows reference `test_lkg5_*`).
+- **[MINOR]** `packaging/kde/org.soos.lockscreen/contents/ui/SoosCard.qml:7` — the rewrapped header
+  comment line exceeds the surrounding ~100-column wrap. Cosmetic.
+- **[SUGGESTION]** `scripts/kde_lockscreen_qml_check.sh` offscreen probe only renders
+  `Scanning  Remote camera view`; a probe of the prompt words would cover the QML `words` lookup at
+  runtime (today covered statically by LKK5 and by hardware row LKK15).
 
 ## 5. Final Verdict
 
