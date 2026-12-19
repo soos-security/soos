@@ -1,87 +1,74 @@
 # Candid Review Report
 
 - **Date**: 2026-12-19
-- **Target Branch**: `chore/remote-extract-identity`
-- **Base (merge-base)**: `fae93ead`
-- **Reviewed-Diff-Fingerprint**: `03836682df59db5740c07a3e73cf09a5bbc5007dde3b5d3cace53fb4edbedd56`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_extract_companion_identity.md`, `AI/architect_spec_split_remote_daemon.md`, `AI/walkthroughs/455_extract_companion_identity.md`, `Cargo.lock`, `Cargo.toml`, `Docs/COMPANION_IDENTITY_CRATE.md`, `Docs/README.md`, `Docs/REMOTE_COMPANION.md`, `crates/companion-identity/Cargo.toml`, `crates/companion-identity/src/{lib,login,identity,challenge}.rs`, `crates/companion-identity/tests/it/{main,identity_tests,challenge_tests}.rs`, `crates/remote/Cargo.toml`, `crates/remote/src/{config,lib}.rs`, `crates/remote/tests/it/main.rs`, `tests/invariants/src/{crate_split_contract,intruder_alarm_contract,lib,remote_battery_contract,remote_companion_contract,remote_passkey_contract}.rs`
+- **Target Branch**: `feat/setup-eye-model-download`
+- **Base (merge-base)**: `cf47be97`
+- **Reviewed-Diff-Fingerprint**: `15619be32a06ea3c99e5a2a7b14029683fcd15fae12d5f32951bca3910d2ab90`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/MOCK_STRATEGY.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/456_setup_eye_model_download.md`, `Docs/DAEMON.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/SETUP_TUI_CRATE.md`, `crates/admin-cli/src/presence_intent.rs`, `crates/admin-cli/tests/it/presence_intent_status_tests.rs`, `crates/daemon/src/eye_state_backend.rs`, `crates/setup-tui/src/answers.rs`, `crates/setup-tui/src/command.rs`, `crates/setup-tui/src/decisions.rs`, `crates/setup-tui/src/main.rs`, `crates/setup-tui/src/platform.rs`, `crates/setup-tui/src/progress.rs`, `crates/setup-tui/src/terminal.rs`, `crates/setup-tui/src/wizard.rs`, `crates/setup-tui/tests/it/decisions_tests.rs`, `crates/setup-tui/tests/it/eye_model_tests.rs`, `crates/setup-tui/tests/it/main.rs`, `models/optional_models.toml`, `scripts/download_models.sh`, `scripts/setup.sh`, `tests/invariants/src/eye_model_setup_contract.rs`, `tests/invariants/src/lib.rs`, `tests/invariants/src/setup_contract.rs`
 
 ## 1. Executive Summary
 
-Pure code move of the request identity of `soos-remote` (`identity.rs`, `challenge.rs`,
-`TailscaleLogin`, 20 bounds) into the new crate `soos-companion-identity` (GitHub #671). With
-rename detection (`git diff -M`) `identity.rs` differs from `fae93ead:crates/remote/src/identity.rs`
-by one `use` line (`crate::config::TailscaleLogin` -> `crate::login::TailscaleLogin`) and
-`challenge.rs` only by its import block (`CHALLENGE_BYTES`, `USER_HANDLE_BYTES` now imported from
-`soos_web_crypto`, where `soos-remote` already re-exported them from). `TailscaleLogin` (struct,
-`parse`, `as_str`, redacted `Debug`) is byte-identical to the removed definition, and `config.rs`
-re-exports it instead of duplicating it. All 20 constants keep their values and expressions; the
-compile-time relation `MAX_LOGIN_CHALLENGES_PER_HINT < MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES`
-moved with them. No behaviour change, no visibility widening (all moved items were already `pub`;
-no `pub(crate)` item had to be opened). Only documentation-comment inaccuracies were found.
+Third pass on `feat/setup-eye-model-download` (GitHub #881) after the rebase onto origin/main
+cf47be97 (#882). `git range-diff fae93ead..97f9f65b cf47be97..e8e069da` shows that dcbb689e and e8e069da
+equal the reviewed 364ebcc5 and 97f9f65b. The only differences are context lines of `AI/DECISIONS.md`
+added upstream by #882, so the earlier APPROVED analysis carries over.
+
+The new commit c2f0f965 resolves the open points:
+- It adds `eye_model_set_aside cp|mv`. `EYE_MODEL_FILE_BACKUP` is set only after the copy or move
+  succeeds. A partial backup is deleted and never moved over the intact file, and the failure is
+  reported after a full undo.
+- The candidate-size check now runs after the foreign-table SKIP, so an administrator's own table
+  is skipped instead of failing.
+
+One new MINOR finding (a narrow signal window on the `off` path) fails closed and does not block approval.
 
 ## 2. Test Changes
 
-Mechanical listing of the frozen patch (no rename detection) shows the full deletion of
-`crates/remote/tests/it/{identity_tests,challenge_tests}.rs`; with `git diff -M` both files are
-renames (98 % / 95 % similarity) whose only hunks are `use` lines (`soos_remote::...` ->
-`soos_companion_identity::...`, `soos_web_crypto::CHALLENGE_BYTES`,
-`soos_companion_credentials::MAX_WEB_SESSIONS`). Test count unchanged: 18 + 2 `#[test]` before
-and after; the new `it` target runs 20 tests, all green. No new `#[ignore]`, `should_panic`,
-tolerance or `cfg(any())`. The `-const _: () = assert!(...)` hit is the compile-time relation,
-re-added verbatim in `crates/companion-identity/src/lib.rs`.
-
-Invariant migrations (old -> new), each a path/location migration that keeps the property:
-- RBS-S6 (`remote_battery_contract.rs`): allowed new dependency list + `soos-companion-identity`; required because `soos-remote` gains that dependency; no external dependency added or removed.
-- RMC-S4 (`remote_companion_contract.rs`): allowed `soos-*` deps of `soos-remote` + `soos-companion-identity`; the extracted-manifest forbidden-dependency scan now also covers the new crate (strengthened).
-- RMC family dirs: `REMOTE_FAMILY_SRC_DIRS` 9 -> 10 (scans now include the new crate); `remote_sources()` path `crates/remote/src/identity.rs` -> `crates/companion-identity/src/identity.rs`.
-- RMC-S21 (`remote_passkey_contract.rs`): the single `"x-forwarded-for"` literal and definition are now asserted in `crates/companion-identity/src/lib.rs`; a new branch asserts the companion's `lib.rs` has zero literals and exactly one name use (the re-export). Same property, stricter.
-- Passkey sources / IA1c: `crates/remote/src/challenge.rs` -> `crates/companion-identity/src/challenge.rs` (path only).
-- SPL22: the "only soos-remote depends on soos-companion-credentials" check now also exempts `crates/companion-identity/Cargo.toml`; required because the Funnel pool bounds are `MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS` and `MAX_WEB_SESSIONS` is single-sourced in `soos-companion-credentials`. Documented as a planned migration in the ADR. Relaxation is scoped to one named manifest.
-- SPL1-4/SPL7: arrays extended (`EXTRACTED` 10 -> 11, `REMOTE_SOOS_DEPS` 13 -> 14, SPL4 fixture plant + expected list, SPL7 `COMPANION_IDENTITY_CONSTANTS`).
-- SPL23 (new): modules moved and re-exported, no re-definition in the family, no logging/fs/socket/spawn/wall clock, tokio used only for `Instant`, exact dependency list, single `tests/it`, only `soos-remote` depends on the crate.
+- `tests/invariants/src/eye_model_setup_contract.rs`: `for n in 1..=11` becomes `1..=12`. The
+  matrix-row check now also requires EMD12, so it is stricter.
+- `tests/invariants/src/setup_contract.rs`: the new EMD12 tests are additions only.
+- No assertion is removed or loosened, and no escape hatch is added. Justified.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Tried: a constant whose value drifted in the move -> compared each of the 20 removed lines with the added ones: identical values and expressions. PASS.
-- Tried: `TailscaleLogin` left in `config.rs` as well (two types, `!=` across crates) -> removed, re-exported; SPL23 asserts no `struct TailscaleLogin` elsewhere in the family. PASS.
-- Tried: cycle -> new crate depends on `soos-companion-credentials` and `soos-web-crypto`, neither depends on `soos-remote` or the new crate; only `soos-remote` depends on it (SPL23 last loop). PASS.
-- `WEBAUTHN_TIMEOUT_MS == CHALLENGE_TTL_MS` relation stays in `soos-remote` reading the re-export. PASS.
-- AGENTS.md figures checked with `wc -l`: `crates/remote/src` 18,431, total 72,469; `crates/companion-identity/src` 954, total 2,034; margin 1,569. Accurate.
-- Duplicate ADR title check prints nothing; matrix IDs unique (SPL23 new). PASS.
-- FINDING (MINOR): two dependency comments say the audit lines moved, which is false (`audit.rs` stays, per spec and Docs).
+- `cp` failure on `on`: the partial backup is removed and the variable stays empty.
+  `eye_model_abort` restores the manifest and leaves the original file untouched (EYE_MODEL_FILE_ADDED
+  is false). The original 4.1 is fixed. PASS.
+- `mv` failure on `off`: `mv` within one filesystem is atomic, so the file stays in place and the
+  empty mktemp is removed. PASS.
+- Foreign table with a near-limit manifest: SKIP now comes before the size check. PASS.
+- Ordering: `set_aside` runs after `JOURNAL+=(eye_model_changed)`, so on failure `eye_model_abort`
+  pops exactly that entry. PASS.
 
 ### PAM Concurrency & Deadlines
-- No `crates/pam` change. N/A, PASS.
+Not touched. PASS.
 
 ### Panic Safety & Fail-Closed
-- Funnel detection, host checks, tailnet caller, client hint and challenge single-use / `subtle::ConstantTimeEq` comparison are unchanged (only import lines differ). No new `unwrap`/`expect`/indexing in production (`lib.rs`, `login.rs` are constants and the verbatim copy). PASS.
+See finding 4.1. Every failure exits through the abort path, and the double blink stays refused. PASS.
 
 ### Test Integrity & Anti-Weakening
-- See section 2; moved assertions identical, count identical; the one relaxation (SPL22) is required and narrowly scoped. PASS.
-- Ran (`CARGO_TARGET_DIR=/home/willi363/projet/soos-wf/target`, sources touched): `cargo test --locked -p soos-companion-identity` 20 passed; `cargo test --locked -p soos-remote --all-features --test it -- identity challenge auth` 62 passed; `cargo test --locked -p soos-invariants --lib -- spl rmc rbs ia1c` 113 passed.
+Section 2. `soos-invariants --lib -- emd setup_contract`: 109 passed. `bash -n` on both scripts: OK. PASS.
 
 ### Memory, Bounds & Secrets
-- Redacted `Debug` of `TailscaleLogin` and the challenge types kept; nothing logs (SPL23 forbids `tracing`). Bounds unchanged. PASS.
+The backup is a 0600 mktemp in the root-owned models directory. No change to the download or
+verification path since the second pass. PASS.
 
 ### Supply Chain & Automation
-- No new external crate; `Cargo.lock` adds only the new workspace member. The new crate uses the workspace `tokio` feature set (unified anyway with `soos-remote`), while its manifest comment says "`time` only"; the code itself only imports `tokio::time::Instant` (pinned by SPL23). No CI/script change. PASS.
+Unchanged since the second pass. PASS.
 
 ### English-Only Policy
-- All new text English. PASS.
+All additions are in English. Matrix EMD1-EMD12 IDs are unique. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-Re-review after commit `cd7ad4b0` ("correct the companion-identity dependency comments"): the
-commit touches only `#` comment lines of `Cargo.toml` (214-215), `crates/remote/Cargo.toml` (43)
-and `crates/companion-identity/Cargo.toml` (tokio comment); no key, value or code changed. Both
-earlier items are resolved:
-
-- **[RESOLVED, was MINOR]** `Cargo.toml:214`, `crates/remote/Cargo.toml:43` now name the challenge store instead of the audit lines, matching the spec and `Docs/COMPANION_IDENTITY_CRATE.md`.
-- **[RESOLVED, was SUGGESTION]** `crates/companion-identity/Cargo.toml` tokio comment now states that only `tokio::time::Instant` is used (pinned by SPL23) and that the workspace feature set applies (which has no `process`).
-
-No open findings.
+- **4.1 [MINOR]** `scripts/setup.sh:4676` (`eye_model_set_aside mv`). For the `off` path the
+  variable is now set only after `mv` returns. A SIGINT/SIGTERM handled between the `mv` and the
+  assignment runs `rollback_journal` with an empty `EYE_MODEL_FILE_BACKUP`. The manifest (still
+  attesting the model) is restored, but the moved file stays orphaned under its hidden name.
+  soos-daemon would then refuse to start at its next restart. This fails closed, the window is a few
+  shell statements, and the old code had no such window for `mv` because a rename is never partial.
+  Fix: for `mv`, assign the variable before the rename (keep the deferred assignment for `cp` only).
 
 ## 5. Final Verdict
 
