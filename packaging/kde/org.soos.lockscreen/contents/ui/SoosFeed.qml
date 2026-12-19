@@ -4,10 +4,10 @@
  *
  * While `active`, runs `soos-lockstatus --once --format text` every POLL_INTERVAL_MS through the
  * Plasma5Support "executable" engine, at most one run at a time, and publishes `scanState`
- * (idle, scanning or not_recognized) and `remoteView`. The command is a fixed absolute path
- * without shell metacharacters, so KProcess runs it directly, without a shell. Every failure
- * reads Idle: a run that does not finish within WATCHDOG_TICKS polls is dropped, and a view
- * older than STALE_TICKS polls is cleared.
+ * (idle, scanning, not_recognized or awaiting_intent) and `remoteView`. The command is a fixed
+ * absolute path without shell metacharacters, so KProcess runs it directly, without a shell.
+ * Every failure reads Idle: a run that does not finish within WATCHDOG_TICKS polls is dropped,
+ * and a view older than STALE_TICKS polls is cleared.
  *
  * Kill switch: while /etc/soos/lockwidget.disable exists (a regular file), nothing runs and
  * Idle is shown. The feed reads a coarse state and one flag, nothing else: it cannot unlock,

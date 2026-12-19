@@ -11,8 +11,9 @@
 //! - no unlock path, no keyboard or other input signal, a non-reactive actor;
 //! - `Gio.Subprocess` with a fixed argv and absolute root-owned candidates, never a shell, no
 //!   network or D-Bus;
-//! - exactly three states and the four `--watch --remote-view` fields, read with a bounded line
-//!   length; the "Remote camera view" line (GitHub #763) is strict, motionless and documented;
+//! - exactly four states (the double-blink prompt included) and the four `--watch --remote-view`
+//!   fields, read with a bounded line length; the "Remote camera view" line (GitHub #763) is
+//!   strict, motionless and documented;
 //! - `disable()` carries the review comment and removes every process, source, signal and actor;
 //!   every callback is wrapped in `try`/`catch`;
 //! - the `/etc/soos/lockwidget.disable` kill switch and `enable-animations` reduced motion;
@@ -319,7 +320,10 @@ fn test_lkg4_subprocess_without_shell_and_no_network() {
 fn test_lkg5_three_states_four_fields_bounded_lines() {
     let code = js_code();
     assert!(code.contains("const WATCH_KEYS = ['available', 'remote_view', 'sequence', 'state'];"));
-    assert!(code.contains("const STATES = ['idle', 'scanning', 'not_recognized'];"));
+    // Owner decision 2026-12-19 (GitHub #680): the double-blink prompt is its own state.
+    assert!(
+        code.contains("const STATES = ['idle', 'scanning', 'not_recognized', 'awaiting_intent'];")
+    );
     assert!(code.contains("const MAX_LINE_BYTES = 256;"));
     assert!(code.contains("const READ_CHUNK_BYTES = 256;"));
     assert!(code.contains("read_bytes_async(READ_CHUNK_BYTES,"));
@@ -332,7 +336,7 @@ fn test_lkg5_three_states_four_fields_bounded_lines() {
     ] {
         assert!(!code.contains(forbidden), "unbounded read {forbidden}");
     }
-    // Only the three state words and the three keys appear as quoted words describing the view.
+    // Only the four state words and the three keys appear as quoted words describing the view.
     for forbidden in [
         "'recognized'",
         "'unlocked'",
@@ -352,13 +356,18 @@ fn test_lkg5_three_states_four_fields_bounded_lines() {
         );
     }
     let mut quoted_states = BTreeSet::new();
-    for word in ["'idle'", "'scanning'", "'not_recognized'"] {
+    for word in [
+        "'idle'",
+        "'scanning'",
+        "'not_recognized'",
+        "'awaiting_intent'",
+    ] {
         if code.contains(word) {
             quoted_states.insert(word);
         }
     }
-    assert_eq!(quoted_states.len(), 3);
-    for words in ["'Scanning'", "'Not recognized'"] {
+    assert_eq!(quoted_states.len(), 4);
+    for words in ["'Scanning'", "'Not recognized'", "'Blink twice to unlock'"] {
         assert!(code.contains(words), "label {words}");
     }
     // `available: false` renders like Idle.
@@ -530,6 +539,7 @@ fn test_lkg8_palette_tokens_and_star_mirror_their_sources() {
         ".soos-lock-ring.soos-idle",
         ".soos-lock-ring.soos-scanning",
         ".soos-lock-ring.soos-not-recognized",
+        ".soos-lock-ring.soos-awaiting-intent",
         ".soos-lock-star",
         ".soos-lock-label",
         ".soos-lock-card",
@@ -686,6 +696,7 @@ fn test_lkg13_parse_line_behaviour_with_node_when_available() {
 const cases = [
   '{"state":"scanning","available":true,"sequence":3,"remote_view":true}',
   '{"remote_view":false,"state":"idle","available":false,"sequence":0}',
+  '{"state":"awaiting_intent","available":true,"sequence":4,"remote_view":false}',
   '{"state":"idle","available":true,"sequence":3}',
   '{"state":"idle","available":true,"sequence":3,"remote_view":true,"extra":1}',
   '{"state":"idle","available":true,"sequence":3,"remote_view":1}',
@@ -722,6 +733,7 @@ console.log(JSON.stringify(cases.map(parseLine)));
         stdout.trim(),
         "[{\"state\":\"scanning\",\"available\":true,\"sequence\":3,\"remoteView\":true},\
          {\"state\":\"idle\",\"available\":false,\"sequence\":0,\"remoteView\":false},\
+         {\"state\":\"awaiting_intent\",\"available\":true,\"sequence\":4,\"remoteView\":false},\
          null,null,null,null,null,null,null,null,null,null,null]"
     );
 }

@@ -6,8 +6,8 @@
  * The bridge prints one of a closed set of strings: nothing (idle, and every transport error),
  * "Scanning", "Not recognized" or "Blink twice to unlock", optionally followed by two spaces
  * and "Remote camera view" (or that line alone while idle). Anything else, a non-zero exit or
- * a crash reads Idle. Only three states are ever shown: "Blink twice to unlock" is a running
- * scan and is drawn as Scanning.
+ * a crash reads Idle. "Blink twice to unlock" is the dedicated prompt of the opt-in double-blink
+ * gesture (GitHub 680, owner decision 2026-12-19): shown with its own words, never as Scanning.
  */
 
 var MAX_OUTPUT_CHARS = 64;
@@ -20,7 +20,7 @@ var LOCAL_COMMAND = "/usr/local/bin/soos-lockstatus --once --format text";
 var LOCAL_PACKAGE_PREFIX = "file:///usr/local/share/";
 
 /* The only states ever shown. */
-var STATE_NAMES = ["idle", "scanning", "not_recognized"];
+var STATE_NAMES = ["idle", "scanning", "not_recognized", "awaiting_intent"];
 
 function idleView() {
     return {state: "idle", remoteView: false};
@@ -41,7 +41,7 @@ function scanState(words) {
     case "Scanning":
         return "scanning";
     case "Blink twice to unlock":
-        return "scanning";
+        return "awaiting_intent";
     case "Not recognized":
         return "not_recognized";
     default:

@@ -3,8 +3,8 @@
  * Docs/LOCKSCREEN_WIDGET.md section 15).
  *
  * The same scene as soos-lock-widget (crates/lock-widget/src/layout.rs): a ring centred at 78 %
- * of the height, the pink brand star inside, the words "Scanning" or "Not recognized" below
- * (none while Idle) and, while a soos-remote live camera view runs, a motionless amber line
+ * of the height, the pink brand star inside, the words "Scanning", "Not recognized" or, for the
+ * opt-in double-blink gesture, "Blink twice to unlock" below (none while Idle) and, while a soos-remote live camera view runs, a motionless amber line
  * "Remote camera view" below the words. Colours mirror crates/gui/src/theme.rs by value
  * (BLUE 0047BB, PALE EDF1FF, PALE_4 C9D6FA, PINK E59BDC, WARN_BORDER F5B547); motion mirrors
  * Docs/UI_MOTION.md (T_SHORT 180 ms, T_MEDIUM 260 ms, T_PENDING 1200 ms per quarter turn for at
@@ -44,8 +44,10 @@ Item {
     readonly property bool reducedMotion: Kirigami.Units.longDuration <= 1
 
     readonly property string shown: feed.scanState
-    readonly property var words: ({idle: "", scanning: "Scanning", not_recognized: "Not recognized"})
-    readonly property var ringColors: ({idle: pale4, scanning: pale, not_recognized: warnBorder})
+    readonly property var words: ({idle: "", scanning: "Scanning", not_recognized: "Not recognized", awaiting_intent: "Blink twice to unlock"})
+    readonly property var ringColors: ({idle: pale4, scanning: pale, not_recognized: warnBorder, awaiting_intent: pale})
+    /* The intent prompt is a running scan: the star turns exactly like Scanning. */
+    readonly property bool pending: shown === "scanning" || shown === "awaiting_intent"
 
     property int turnsLeft: 0
     property real shakeOffset: 0
@@ -56,7 +58,7 @@ Item {
     }
 
     onShownChanged: {
-        if (shown === "scanning" && !reducedMotion) {
+        if (pending && !reducedMotion) {
             turnsLeft = pendingTurns;
             turnTimer.start();
         }
@@ -70,14 +72,14 @@ Item {
         }
     }
 
-    /* One quarter turn per pendingMs while scanning, then rest on a half turn. */
+    /* One quarter turn per pendingMs while a scan runs, then rest on a half turn. */
     Timer {
         id: turnTimer
         interval: card.pendingMs
         repeat: true
         triggeredOnStart: true
         onTriggered: {
-            if (card.shown === "scanning" && card.turnsLeft > 0 && !card.reducedMotion) {
+            if (card.pending && card.turnsLeft > 0 && !card.reducedMotion) {
                 card.turnsLeft = card.turnsLeft - 1;
                 star.rotation = star.rotation + 90;
             } else if (star.rotation % 180 !== 0) {

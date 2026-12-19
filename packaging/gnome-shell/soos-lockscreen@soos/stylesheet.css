@@ -30,6 +30,10 @@
   border-color: #EDF1FF;
 }
 
+.soos-lock-ring.soos-awaiting-intent {
+  border-color: #EDF1FF;
+}
+
 .soos-lock-ring.soos-not-recognized {
   border-color: #F5B547;
 }
