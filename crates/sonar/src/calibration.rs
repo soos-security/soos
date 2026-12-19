@@ -101,12 +101,63 @@ impl Baseline {
         self.echo_snr_db
     }
 
-    pub(crate) const fn direct_magnitude(&self) -> f32 {
+    /// Mean magnitude of the direct speaker-to-microphone peak (an echo magnitude, not audio).
+    #[must_use]
+    pub const fn direct_magnitude(&self) -> f32 {
         self.direct_magnitude
     }
 
-    pub(crate) fn magnitudes(&self) -> &[f32] {
+    /// Mean echo magnitude of every bin of the echo window (one value per lag, never a sample).
+    #[must_use]
+    pub fn magnitudes(&self) -> &[f32] {
         &self.magnitudes
+    }
+
+    /// Rebuilds a baseline kept between starts of the helper (GitHub #819 PR 4, owner decision
+    /// of 2026-12-19: the echo magnitudes, never audio) and applies again every gate that the
+    /// stored values allow: the window length of `analyzer`, finite non-negative magnitudes,
+    /// the noise floor, the direct-path SNR and the echo SNR. The room-stillness and latency
+    /// gates were applied by the calibration that produced the values.
+    ///
+    /// # Errors
+    ///
+    /// `BadFrame` for a wrong length or a non-finite or negative value, `MicrophoneSilent` for
+    /// a zero noise floor, then `BandNotPassed` and `EchoTooWeak` as in [`Calibrator::finish`].
+    pub fn restore(
+        analyzer: EchoAnalyzer,
+        direct_magnitude: f32,
+        noise_power: f32,
+        magnitudes: &[f32],
+    ) -> Result<Self, CalibrationError> {
+        if magnitudes.len() != analyzer.echo_lags()
+            || !magnitudes.iter().all(|m| m.is_finite() && *m >= 0.0)
+            || !(direct_magnitude.is_finite() && direct_magnitude > 0.0)
+        {
+            return Err(CalibrationError::BadFrame);
+        }
+        if !(noise_power.is_finite() && noise_power > 0.0) {
+            return Err(CalibrationError::MicrophoneSilent);
+        }
+        if decibels(direct_magnitude * direct_magnitude / noise_power) < MIN_DIRECT_SNR_DB {
+            return Err(CalibrationError::BandNotPassed);
+        }
+        let mut energy = 0.0_f32;
+        for mean in magnitudes {
+            energy += mean * mean;
+        }
+        let bins = magnitudes.len().max(1) as f32;
+        let echo_snr_db = decibels(energy / bins / noise_power);
+        if !(energy.is_finite() && energy > 0.0) || echo_snr_db < MIN_ECHO_SNR_DB {
+            return Err(CalibrationError::EchoTooWeak);
+        }
+        Ok(Self {
+            analyzer,
+            direct_magnitude,
+            magnitudes: magnitudes.to_vec(),
+            energy,
+            noise_power,
+            echo_snr_db,
+        })
     }
 
     /// Sum of the squared baseline magnitudes (strictly positive).
@@ -115,7 +166,8 @@ impl Baseline {
     }
 
     /// Matched-filter noise power per lag (strictly positive).
-    pub(crate) const fn noise_power(&self) -> f32 {
+    #[must_use]
+    pub const fn noise_power(&self) -> f32 {
         self.noise_power
     }
 }

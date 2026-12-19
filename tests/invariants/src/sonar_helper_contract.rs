@@ -2,7 +2,8 @@
 //! Presence Sensing", amendment "PR 2", matrix SAH15–SAH19; `AGENTS.md` "Crate Granularity").
 //!
 //! The user-level audio helper of the experimental sonar: registered as a business crate; no
-//! audio on disk or in logs (no file write, no logger, printing only in the command line); tools
+//! audio on disk or in logs (no file write but the baseline of GitHub #819 PR 4, no logger,
+//! printing only in the command line); tools
 //! only from fixed absolute paths with a cleared environment, never `PATH`; no volume, mute, port,
 //! profile or default change; its user unit hardened and shipped disabled, off by default, in
 //! every package; never an unlock or lock call.
@@ -171,8 +172,11 @@ fn test_sah15_registered_business_crate() {
 }
 
 /// SAH16: no audio on disk or in logs. No logging dependency or macro, no file creation or write
-/// API, printing only in the command line (`main.rs` and `cli.rs`, through `writeln!` of classes),
-/// and the audio buffers are `zeroize`d.
+/// API outside `store.rs`, printing only in the command line (`main.rs` and `cli.rs`, through
+/// `writeln!` of classes), and the audio buffers are `zeroize`d. Planned, narrowed migration of
+/// GitHub #819 PR 4 (owner decision of 2026-12-19, keep the calibrated baseline): old "no file
+/// write anywhere in the crate" -> new "the only writer is `store.rs`, and it writes only the
+/// baseline file (echo magnitudes, never audio), checked by `sonar_switch_contract` SSW10".
 #[test]
 fn test_sah16_no_audio_on_disk_or_in_logs() {
     let manifest = read(&format!("{CRATE_DIR}/Cargo.toml"));
@@ -192,6 +196,10 @@ fn test_sah16_no_audio_on_disk_or_in_logs() {
         );
     }
     for (name, text) in production_code() {
+        // GitHub #819 PR 4: the baseline file store is the only writer (SSW10 pins it).
+        if name == "store.rs" {
+            continue;
+        }
         for banned in [
             "File::create",
             "File::options",

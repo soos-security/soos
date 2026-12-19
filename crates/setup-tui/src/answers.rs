@@ -41,6 +41,9 @@ pub struct Answers {
     /// `absence_lock = true`; soos-daemon's default when absent, its range checked by
     /// `soos-admin absence-lock`.
     pub absence_lock_delay_s: Option<u32>,
+    /// Experimental ultrasonic sonar of the absence lock (`--sonar`, GitHub #819 PR 4); off by
+    /// default, asked in the Advanced mode only and only with `absence_lock = true`.
+    pub sonar: Option<bool>,
     /// Physical security key unlock, `[hwkey] mode` (`--key-unlock`, GitHub #817): one of
     /// [`crate::decisions::KEY_UNLOCK_MODES`]; absent keeps the current mode.
     pub key_unlock: Option<String>,

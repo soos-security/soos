@@ -6,9 +6,14 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use soos_sonar::EchoAnalyzer;
+
 use crate::audio::{AudioBackend, Capture, Emission};
-use crate::error::AudioError;
+use crate::baseline::encode_baseline;
+use crate::error::{AudioError, BaselineError};
+use crate::flow::{calibrate_on_route, helper_config, CalibrationPlan};
 use crate::route::{EndpointName, InternalRoute, Route, RouteRefusal};
+use crate::store::BaselineStore;
 use crate::tools::{QueryRunner, Tool};
 
 /// The recorded calls of a [`ScriptedRunner`].
@@ -114,10 +119,17 @@ pub struct MockAudio {
 /// Never: the names are valid constants.
 #[must_use]
 pub fn internal_route() -> Route {
-    match (
-        EndpointName::new("alsa_output.pci-0000_00_1f.3.analog-stereo"),
-        EndpointName::new("alsa_input.pci-0000_00_1f.3.analog-stereo"),
-    ) {
+    internal_route_named(
+        "alsa_output.pci-0000_00_1f.3.analog-stereo",
+        "alsa_input.pci-0000_00_1f.3.analog-stereo",
+    )
+}
+
+/// An internal route with the given names (another built-in output or input, GitHub #819 PR 4);
+/// a refused route when a name is not valid.
+#[must_use]
+pub fn internal_route_named(sink: &str, source: &str) -> Route {
+    match (EndpointName::new(sink), EndpointName::new(source)) {
         (Ok(sink), Ok(source)) => Route::Internal(InternalRoute::new(sink, source)),
         _ => Route::Refused(RouteRefusal::NoDefault),
     }
@@ -293,5 +305,53 @@ impl Capture for MockCapture {
             }
         }
         Ok(())
+    }
+}
+
+/// An in-memory [`BaselineStore`] (GitHub #819 PR 4): what `--calibrate` saved, what `--monitor`
+/// loads, and how many saves happened.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryStore {
+    /// The stored record, `None` before any save.
+    pub bytes: Option<Vec<u8>>,
+    /// Number of successful saves.
+    pub saves: u32,
+    /// When set, every save fails with this error.
+    pub save_error: Option<BaselineError>,
+}
+
+impl BaselineStore for MemoryStore {
+    fn load(&mut self) -> Result<Vec<u8>, BaselineError> {
+        self.bytes.clone().ok_or(BaselineError::Missing)
+    }
+
+    fn save(&mut self, bytes: &[u8]) -> Result<(), BaselineError> {
+        if let Some(error) = self.save_error {
+            return Err(error);
+        }
+        self.bytes = Some(bytes.to_vec());
+        self.saves = self.saves.saturating_add(1);
+        Ok(())
+    }
+}
+
+impl MemoryStore {
+    /// A store holding a baseline calibrated on [`internal_route`] in an empty simulated room,
+    /// as `--calibrate` would save it; empty if that calibration failed (never with the mock).
+    #[must_use]
+    pub fn calibrated() -> Self {
+        let config = helper_config();
+        let guard = EchoAnalyzer::new(&config).guard_lags();
+        let mut mock = MockAudio::new(
+            vec![Ok(internal_route())],
+            vec![vec![(0, MockRoom::empty(guard))]],
+        );
+        let bytes = calibrate_on_route(&mut mock, &config, CalibrationPlan::CALIBRATION)
+            .ok()
+            .and_then(|(route, baseline)| encode_baseline(&baseline, &config, &route).ok());
+        Self {
+            bytes,
+            ..Self::default()
+        }
     }
 }

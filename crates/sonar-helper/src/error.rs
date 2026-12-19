@@ -71,6 +71,53 @@ impl SyncError {
     }
 }
 
+/// Why the calibrated baseline kept between starts (GitHub #819 PR 4) could not be saved or
+/// used. Every refusal means no emission and the camera-only watch until the owner calibrates
+/// again (`soos-sonar-helper --calibrate`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaselineError {
+    /// Neither an absolute `XDG_STATE_HOME` nor an absolute `HOME`: no place for the file.
+    NoStateDir,
+    /// No baseline file: the owner has not calibrated yet.
+    Missing,
+    /// The file or its directory is a link, not a regular file or directory, owned by another
+    /// account, or open to the group or others.
+    Unsafe,
+    /// Larger than [`crate::baseline::MAX_BASELINE_BYTES`].
+    TooLarge,
+    /// Not a baseline record (magic, length, counts).
+    Malformed,
+    /// A record of another format version or DSP revision.
+    Version,
+    /// Recorded with another sonar configuration (band, chirp, fades, amplitude, range).
+    ConfigChanged,
+    /// Recorded on another built-in output or input.
+    RouteChanged,
+    /// The stored values no longer pass the calibration gates.
+    Rejected,
+    /// A read, write, sync or rename failed.
+    Io,
+}
+
+impl BaselineError {
+    /// Stable class name.
+    #[must_use]
+    pub const fn class(self) -> &'static str {
+        match self {
+            Self::NoStateDir => "no-state-dir",
+            Self::Missing => "missing",
+            Self::Unsafe => "unsafe-file",
+            Self::TooLarge => "too-large",
+            Self::Malformed => "malformed",
+            Self::Version => "version",
+            Self::ConfigChanged => "config-changed",
+            Self::RouteChanged => "route-changed",
+            Self::Rejected => "gates-refused",
+            Self::Io => "io",
+        }
+    }
+}
+
 /// Every failure of a helper flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelperError {
@@ -83,6 +130,14 @@ pub enum HelperError {
     Sync(SyncError),
     /// The calibration refused: the mode must stay off.
     Calibration(CalibrationError),
+    /// The baseline kept between starts could not be saved or used (GitHub #819 PR 4).
+    Baseline(BaselineError),
+}
+
+impl From<BaselineError> for HelperError {
+    fn from(error: BaselineError) -> Self {
+        Self::Baseline(error)
+    }
 }
 
 impl From<AudioError> for HelperError {
@@ -128,13 +183,19 @@ impl HelperError {
             Self::Audio(error) => format!("audio {}", error.class()),
             Self::Sync(error) => format!("sync {}", error.class()),
             Self::Calibration(error) => format!("calibration {}", calibration_class(error)),
+            Self::Baseline(error) => format!("baseline {}", error.class()),
         }
     }
 
     /// Whether the failure is a refusal (the hardware or the route does not allow the mode),
-    /// as opposed to a transient audio failure worth a retry.
+    /// as opposed to a transient audio failure worth a retry. A baseline that is missing or
+    /// unusable is a refusal (the owner must calibrate again); a baseline I/O failure is not.
     #[must_use]
     pub const fn is_refusal(self) -> bool {
-        matches!(self, Self::Route(_) | Self::Calibration(_) | Self::Sync(_))
+        match self {
+            Self::Route(_) | Self::Calibration(_) | Self::Sync(_) => true,
+            Self::Baseline(error) => !matches!(error, BaselineError::Io),
+            Self::Audio(_) => false,
+        }
     }
 }

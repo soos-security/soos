@@ -372,10 +372,18 @@ fn test_dcc9_static_rules_and_traceability() {
         1,
         "one check in phase_key_unlock"
     );
+    // GitHub #819 PR 4 (ADR 2026-12-19 "Experimental Ultrasonic Sonar Presence Sensing",
+    // amendment "PR 4"; planned migration 3 -> 4): the sonar step checks the file it changed too.
+    assert_eq!(
+        calls(&function_of(&script, "phase_sonar")),
+        1,
+        "one check in phase_sonar"
+    );
     assert_eq!(
         calls(&script),
-        3,
-        "the check runs only in phase_preview, phase_absence_lock and phase_key_unlock"
+        4,
+        "the check runs only in phase_preview, phase_absence_lock, phase_sonar and \
+         phase_key_unlock"
     );
     // AS-U2 unchanged: an existing file is reported, never written.
     assert!(phase.contains("exists and setup never edits it"));

@@ -36,6 +36,7 @@ pub mod profiles_load;
 pub mod proximity_status;
 pub mod remote_view;
 pub mod reveal;
+pub mod sonar_status;
 pub mod state;
 pub mod store_mode;
 pub mod store_tasks;

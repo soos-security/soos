@@ -61,6 +61,7 @@ mod remote_pending_restart_tests;
 mod remote_view_indicator_tests;
 mod responsiveness_tests;
 mod reveal_tests;
+mod sonar_status_tests;
 mod store_task_tests;
 mod theme_tests;
 mod wire_tag_tests;

@@ -146,3 +146,59 @@ fn test_son8_faulty_frames_and_counts_refuse() {
         Err(CalibrationError::TooManyFrames)
     );
 }
+
+/// SSW1 (GitHub #819 PR 4): a baseline rebuilt from its exported echo magnitudes equals the
+/// calibrated one, and the restore applies the gates again to the stored values.
+#[test]
+fn test_ssw1_baseline_restore_round_trip_and_gates() {
+    let baseline = calibrate(&Scene::empty_room(), &mut Rng::new(5));
+    let analyzer = baseline.analyzer().clone();
+    assert_eq!(baseline.magnitudes().len(), analyzer.echo_lags());
+    assert!(
+        baseline.magnitudes().len() < analyzer.frame_len(),
+        "fewer values than one frame of samples"
+    );
+    let restored = soos_sonar::Baseline::restore(
+        analyzer.clone(),
+        baseline.direct_magnitude(),
+        baseline.noise_power(),
+        baseline.magnitudes(),
+    )
+    .unwrap();
+    assert_eq!(restored, baseline);
+
+    let restore = |direct: f32, noise: f32, magnitudes: &[f32]| {
+        soos_sonar::Baseline::restore(analyzer.clone(), direct, noise, magnitudes).unwrap_err()
+    };
+    let (direct, noise, mags) = (
+        baseline.direct_magnitude(),
+        baseline.noise_power(),
+        baseline.magnitudes().to_vec(),
+    );
+    assert_eq!(
+        restore(direct, noise, &mags[1..]),
+        CalibrationError::BadFrame
+    );
+    let mut bad = mags.clone();
+    bad[3] = f32::NAN;
+    assert_eq!(restore(direct, noise, &bad), CalibrationError::BadFrame);
+    bad[3] = -1.0;
+    assert_eq!(restore(direct, noise, &bad), CalibrationError::BadFrame);
+    assert_eq!(restore(0.0, noise, &mags), CalibrationError::BadFrame);
+    assert_eq!(
+        restore(f32::INFINITY, noise, &mags),
+        CalibrationError::BadFrame
+    );
+    assert_eq!(
+        restore(direct, 0.0, &mags),
+        CalibrationError::MicrophoneSilent
+    );
+    // A noise floor as strong as the direct path: the band does not pass.
+    assert_eq!(
+        restore(direct, direct * direct, &mags),
+        CalibrationError::BandNotPassed
+    );
+    // Echo magnitudes far under the noise floor.
+    let weak = vec![0.0_f32; mags.len()];
+    assert_eq!(restore(direct, noise, &weak), CalibrationError::EchoTooWeak);
+}

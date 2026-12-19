@@ -78,6 +78,10 @@ pub enum AdminCliError {
     #[error("absence lock: {0}")]
     AbsenceLock(String),
 
+    /// `sonar on|off` refusal or failure (GitHub #819 PR 4); names keys, never a raw value.
+    #[error("sonar: {0}")]
+    Sonar(String),
+
     /// `key-unlock <mode>` refusal or failure (GitHub #817 PR 5); names keys, never a raw value.
     #[error("key unlock: {0}")]
     KeyUnlock(String),

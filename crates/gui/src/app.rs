@@ -55,6 +55,7 @@ use crate::profiles_load::{save_needs_confirmation, ProfilesLoadGate};
 use crate::proximity_status::{shown_rows, ProximityPoll, RowTone, PROXIMITY_RUNTIME_DIR};
 use crate::remote_view::{remote_view_notice, RemoteViewMonitor};
 use crate::reveal::{self, RevealDriver, RevealLayout, RevealPhase};
+use crate::sonar_status::{shown_sonar_row, SonarPoll};
 use crate::state::{EnrollmentGuiState, LatestFrameData, ProfilesGuiState};
 use crate::store_mode::GuiStore;
 use crate::store_tasks::{StoreTask, StoreTaskOutcome, StoreTaskRunner};
@@ -185,6 +186,9 @@ pub struct SoosApp {
     /// Security key rows of the telemetry card (GitHub #817): one bounded read of `daemon.toml`
     /// and of the daemon's `hwkey-status` at most every two seconds.
     hwkey: HwkeyPoll,
+    /// Experimental sonar row of the telemetry card (GitHub #819 PR 4): one bounded read of
+    /// `daemon.toml` at most every two seconds; never any audio.
+    sonar: SonarPoll,
 }
 
 /// One step 12 block: a range of shapes of one layer and the rectangle it occupies.
@@ -345,6 +349,9 @@ impl SoosApp {
                 std::path::PathBuf::from(crate::feature_control::DAEMON_CONFIG_PATH),
                 std::path::PathBuf::from(PROXIMITY_RUNTIME_DIR),
             ),
+            sonar: SonarPoll::new(std::path::PathBuf::from(
+                crate::feature_control::DAEMON_CONFIG_PATH,
+            )),
         };
         motion::install_prefs(&cc.egui_ctx, MotionPrefs::REDUCED);
         app.refresh_features();
@@ -1547,6 +1554,12 @@ impl SoosApp {
                     .into_iter()
                     .flatten()
                 {
+                    let (kind, color) = tone_style(row.tone);
+                    widgets::table_row_status(ui, row.label, kind, row.value, color);
+                }
+                // GitHub #819 PR 4: the experimental sonar of the absence lock (enums only),
+                // shown only while it is turned on or unreadable.
+                if let Some(row) = shown_sonar_row(self.sonar.view_at(now)) {
                     let (kind, color) = tone_style(row.tone);
                     widgets::table_row_status(ui, row.label, kind, row.value, color);
                 }

@@ -27,13 +27,15 @@ dependencies: `soos-sonar` and `zeroize` only. Nothing depends on it.
 | `tools` | Fixed absolute tool paths, cleared environment, bounded queries, `StreamChildren` (capture reader thread, playback pump, both reaped on drop) |
 | `audio` | The `AudioBackend` / `Capture` seam, `PingTrain`, `Emission`, the `pw-cat` arguments and `STREAM_PROPERTIES`, `SystemAudio` |
 | `sync` | Alignment of a ping run on the direct path (`find_direct_offset`, `FrameCutter`) |
-| `flow` | `calibrate` (self-test and calibration plans), `monitor`, their bounds |
+| `flow` | `calibrate` / `calibrate_on_route` (self-test and calibration plans), `monitor`, `monitor_stored` (route bound to the stored baseline, #819 PR 4), their bounds |
+| `baseline` | The codec of the baseline kept between starts (#819 PR 4): echo magnitudes bound to the format version, the DSP revision, the configuration and a route fingerprint; `StoredBaseline`, strict decoding |
+| `store` | `BaselineStore`, `FileStore`: the baseline file, the only file the helper writes (#819 PR 4) |
 | `message` | `SonarReport`, `ReportVerdict`, `ReportUnknown`: the verdict message and its strict 8-byte encoding |
 | `link` | `DaemonLink` (sender thread), `Pacer` (send schedule) and `frame`: the one-way link of `--monitor` to the daemon socket (#819 PR 3) |
 | `buffer` | `SampleBuf`, the bounded sample buffer wiped after every frame and on drop |
-| `error` | `AudioError`, `SyncError`, `HelperError`: classes only |
+| `error` | `AudioError`, `SyncError`, `BaselineError`, `HelperError`: classes only |
 | `cli` | The command line |
-| `mock` | `ScriptedRunner`, `MockAudio`, `MockRoom` (feature `mock-audio`, tests only) |
+| `mock` | `ScriptedRunner`, `MockAudio`, `MockRoom`, `MemoryStore` (feature `mock-audio`, tests only) |
 
 ## 3. The internal-speaker rule
 
@@ -98,8 +100,8 @@ whatever volume the owner set.
 ```
 soos-sonar-helper --check-route              # the rule only; plays nothing
 soos-sonar-helper --self-test                # 4 silent and 16 ping frames through the calibrator
-soos-sonar-helper --calibrate                # 8 silent and 32 ping frames (leave the desk)
-soos-sonar-helper --monitor [--seconds N]    # calibrate, then a verdict line on every change
+soos-sonar-helper --calibrate                # 8 silent and 32 ping frames (leave the desk); saves the baseline
+soos-sonar-helper --monitor [--seconds N]    # load the baseline, then a verdict line on every change
 ```
 
 Since #819 PR 3, `--monitor` also hands every verdict to `link::DaemonLink`, which sends it to the daemon socket
@@ -123,12 +125,36 @@ Exit codes: `0` success, `1` an audio failure (retried by the unit), `2` a refus
 `RestartPreventExitStatus=2 78`, so the chirp is not replayed in a loop), `78` a bad argument or environment (root, no
 usable `XDG_RUNTIME_DIR`).
 
-In PR 2 the monitor calibrates at every start, in memory: the owner must be away from the desk when it starts.
-So start the unit by hand after leaving the desk (`systemctl --user start soos-sonar-helper.service`, from a phone
-session or with `sleep 30;` in front), rather than enabling it at login, where the owner sits in front of the screen
-and the calibration would take them for the empty room.
-Whether a calibrated baseline (echo magnitudes, not audio) may be kept between starts, and where, is decided with
-the daemon integration and the setup question (PR 3 and PR 4).
+### 5.1 The baseline kept between starts (#819 PR 4)
+
+Owner decision of 2026-12-19: the empty-room baseline is calibrated once, by `--calibrate` while the owner is away
+from the desk, and kept; `--monitor` loads it and **never calibrates** (in PR 2 and PR 3 it calibrated at every start,
+so the owner had to leave the desk before starting the unit). The record holds **echo magnitudes, never audio**: the
+mean direct-path magnitude, the matched-filter noise power and one mean magnitude per lag of the echo window (336
+values with the default configuration, at most `MAX_ECHO_LAGS` 576; always fewer values than one analysed frame has
+samples, so it cannot hold a frame). Layout, little endian: magic `SOOSSONB`, format version `1`, DSP revision `1`,
+the configuration (rate, band, chirp and fade lengths, amplitude bits, range, number of bins), a 64-bit FNV-1a
+fingerprint of the built-in output and input names (the names themselves are not stored), the two scalars, then the
+magnitudes: 1 404 bytes by default, at most `MAX_BASELINE_BYTES` (2 364). Decoding is strict: exact length, magic,
+version and DSP revision (`version`), the helper's configuration (`config-changed`), then
+`soos_sonar::Baseline::restore` applies the direct-path and echo SNR gates again (`gates-refused`).
+
+The file is `$XDG_STATE_HOME/soos/sonar-baseline` (else `$HOME/.local/state/soos/sonar-baseline`; the `soos` state
+directory of `soos-lights`), the **only file the helper writes** (`store.rs`, contract SAH16 as migrated by PR 4 and
+SSW10): missing directories created one at a time with mode 0700, the directory owned by the owner and not group or
+other writable, a temp `.sonar-baseline.<pid>.<n>.tmp` created with `create_new` mode **0600**, written, synced,
+renamed over the file, the directory synced. Reading refuses a link, a non-regular file, another owner, any group or
+other permission bit (`unsafe-file`), a file over the bound (`too-large`), and a file swapped between the check and the
+open.
+
+Without a usable baseline the monitor plays nothing and exits refused (`monitor refused baseline missing`, `malformed`,
+`version`, `config-changed`, `gates-refused`, `unsafe-file`; exit 2, so the unit does not replay it), and the daemon
+stays camera-only. When the built-in output or input at start is not the calibrated one, it exits with `monitor
+refused baseline route-changed`; when it changes to another built-in device during a run, the run stops at once and
+the monitor reports `verdict unknown route-not-internal` (`RouteRefusal::NotCalibrated`, class
+`route-not-calibrated`) until the calibrated route comes back. A configuration change (a future retune of PR 5) is
+`config-changed`. In every case: calibrate again with `soos-sonar-helper --calibrate`, then `systemctl --user restart
+soos-sonar-helper.service`.
 
 ## 6. The verdict message
 
@@ -142,8 +168,9 @@ change; the daemon link of PR 3 repeats the latest verdict every second so the d
 ## 7. Privacy
 
 No audio is stored, logged or sent. Captured samples live only in `SampleBuf`s (wiped after every frame and on drop,
-`zeroize`) and in the capture chunks (`Zeroizing`, wiped when consumed); the crate writes no file, has no logger, and
-prints only from the command line, through classes (contract `sonar_helper_contract`, SAH16). `Debug` of a buffer or
+`zeroize`) and in the capture chunks (`Zeroizing`, wiped when consumed); the only file the crate writes is the
+baseline of §5.1 (echo magnitudes, 0600), it has no logger, and it prints only from the command line, through classes
+(contracts `sonar_helper_contract` SAH16 and `sonar_switch_contract` SSW10). `Debug` of a buffer or
 an emission shows its length only. The kernel pipe between the capture tool and the helper is the one copy the
 helper cannot wipe.
 
@@ -158,12 +185,14 @@ helper cannot wipe.
 `RestrictSUIDSGID=yes`, `SystemCallArchitectures=native`, `UMask=0077`, `LimitCORE=0`, `MemorySwapMax=0`,
 `SystemCallFilter=@system-service`, `RestrictNamespaces=yes`. `ProtectSystem=strict`, `PrivateNetwork=yes` and the
 other `Protect*` / `Private*` settings are deliberately absent: in a user manager each implies `PrivateUsers=` and
-fails with `226/NAMESPACE` where unprivileged user namespaces are refused; the no-file-write and no-network rules are
-enforced in code and by `RestrictAddressFamilies=AF_UNIX`.
+fails with `226/NAMESPACE` where unprivileged user namespaces are refused; the file-write rule (the baseline only) and
+the no-network rule are enforced in code and by `RestrictAddressFamilies=AF_UNIX`.
 
-Opt in (experimental): `systemctl --user start soos-sonar-helper.service` after leaving the desk (it calibrates at
-start); `enable` makes it start at login, which is only useful once PR 3/4 settle the baseline. Opt out with
-`systemctl --user disable --now soos-sonar-helper.service`. The
+Opt in (experimental; some young people and most pets hear the tones): the administrator turns the daemon side on
+(`sudo soos-admin sonar on`, or `./scripts/setup.sh --sonar on` in the Advanced mode; it needs the absence lock on),
+then the owner, in the session and never as root, leaves the desk and runs `soos-sonar-helper --calibrate`, then
+`systemctl --user enable --now soos-sonar-helper.service`. Setup prints these steps and never runs them. Opt out with
+`systemctl --user disable --now soos-sonar-helper.service` (and `soos-admin sonar off`). The
 uninstaller removes the binary and the unit; a user who enabled it runs `systemctl --user disable
 soos-sonar-helper.service`.
 

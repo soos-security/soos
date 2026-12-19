@@ -26,5 +26,6 @@ mod key_unlock_tests;
 mod phase_retry_tests;
 mod platform_tests;
 mod progress_tests;
+mod sonar_tests;
 mod ui_tests;
 mod wizard_tests;

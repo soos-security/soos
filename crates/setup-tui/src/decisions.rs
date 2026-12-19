@@ -39,6 +39,9 @@ pub enum Decision {
     KeyUnlock,
     /// Plain USB stick with the face (GitHub #817); asked only for `key_and_face`.
     KeyPlainStick,
+    /// Experimental ultrasonic sonar of the absence lock (GitHub #819 PR 4); asked only when
+    /// the absence lock is answered on.
+    Sonar,
     /// Lock-screen face-scan widget.
     LockWidget,
     /// Failed-password alerts.
@@ -57,7 +60,7 @@ pub enum Decision {
 
 impl Decision {
     /// Every decision, in catalogue (and Advanced question) order.
-    pub const ALL: [Decision; 17] = [
+    pub const ALL: [Decision; 18] = [
         Decision::Companion,
         Decision::TailscaleLogin,
         Decision::RpId,
@@ -68,6 +71,7 @@ impl Decision {
         Decision::AbsenceLock,
         Decision::KeyUnlock,
         Decision::KeyPlainStick,
+        Decision::Sonar,
         Decision::LockWidget,
         Decision::PasswordAlerts,
         Decision::Push,
@@ -88,6 +92,7 @@ impl Decision {
             Decision::Enroll => "enroll",
             Decision::Presence => "presence",
             Decision::AbsenceLock => "absence_lock",
+            Decision::Sonar => "sonar",
             Decision::KeyUnlock => "key_unlock",
             Decision::KeyPlainStick => "key_plain_stick",
             Decision::LockWidget => "lock_widget",
@@ -102,14 +107,15 @@ impl Decision {
 
     /// The recommended default: the default of `scripts/setup.sh` (owner decision: every
     /// companion feature on, except remote unlock and the camera view over Funnel; the absence
-    /// lock, the security key unlock and the plain stick are off, their defaults in
-    /// soos-daemon).
+    /// lock, the experimental sonar, the security key unlock and the plain stick are off, their
+    /// defaults in soos-daemon).
     pub fn recommended(self) -> Recommended {
         match self {
             Decision::TailscaleLogin | Decision::RpId => Recommended::Ask,
             Decision::RemoteUnlock
             | Decision::CameraViewFunnel
             | Decision::AbsenceLock
+            | Decision::Sonar
             | Decision::KeyUnlock
             | Decision::KeyPlainStick => Recommended::Off,
             Decision::Companion
@@ -151,6 +157,9 @@ impl Decision {
             }
             Decision::AbsenceLock => {
                 "Maximum security locks this PC when your face has been out of the camera frame for a few seconds; the camera and its LED stay on while you are unlocked (CPU and battery), and it can lock by mistake in poor light."
+            }
+            Decision::Sonar => {
+                "Experimental: the speaker plays near-ultrasonic tones (18-21 kHz) and the microphone hears their echo, so the camera of maximum security can stay off while someone is in front of the screen; some young people and most pets can hear these tones. It never unlocks or locks, the camera still checks you at least every minute, and no audio is stored; then, as you, calibrate with soos-sonar-helper --calibrate (away from the desk) and enable its user unit."
             }
             Decision::KeyUnlock => {
                 "Security key unlock: key_only unlocks with a FIDO2 key (PIN and touch) instead of the face, key_and_face needs both, fallback uses the key only when the camera is unavailable; the password always works, and setup never asks for the PIN: it prints the soos-admin key enroll command to run."
@@ -251,8 +260,9 @@ pub fn check_consistency(a: &Answers) -> Result<(), WizardError> {
             field: "absence_lock_delay_s",
         });
     }
-    let rules: [(Option<bool>, Option<bool>, &'static str, &'static str); 5] = [
+    let rules: [(Option<bool>, Option<bool>, &'static str, &'static str); 6] = [
         (a.absence_lock, a.presence, "absence_lock", "presence"),
+        (a.sonar, a.absence_lock, "sonar", "absence_lock"),
         (a.push, a.password_alerts, "push", "password_alerts"),
         (a.offline_alerts, a.push, "offline_alerts", "push"),
         (

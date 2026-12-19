@@ -1117,7 +1117,26 @@ Source of truth: `crates/presence-core/src/sonar.rs` (`SonarScheduler`, pure),
 - **Clock.** `CLOCK_BOOTTIME`: suspended time counts, so after a resume the report is stale and
   the confirmation bound has passed; the camera samples at once.
 - **Visibility.** The journal carries the UID and enum reasons only: never a level, a
-  score or a time. `soos-admin status`, the setup question and the GUI row come with PR 4.
+  score or a time. `soos-admin status` prints a `Sonar:` line (GitHub #819 PR 4): `off
+  (experimental)` (the default), `ON (experimental; the camera still confirms the owner at least
+  every N s; ...)`, or `unknown (...)` when soos-daemon would refuse the settings (for example
+  `sonar_enabled = true` without the absence lock); it reads `daemon.toml` only, never anything of
+  the owner's session (`systemctl --user status soos-sonar-helper` as the owner shows the helper,
+  whose calibration refusals are printed by `soos-sonar-helper --calibrate` and in the user
+  journal). The GUI telemetry card shows a read-only `Sonar:` row while it is on.
+- **Turning it on (GitHub #819 PR 4).** Experimental, off by default; some young people and most
+  pets can hear the 18-21 kHz tones. `sudo soos-admin sonar on [--max-unconfirmed-s N]` (refused
+  unless `absence_lock = "on"`, the startup rule; the bound is checked against `10..=300`, the
+  default 60 is never written) or `sudo soos-admin sonar off` edit a managed block of
+  `daemon.toml` (`# BEGIN soos-admin presence.sonar`), atomically, every other key unchanged;
+  restart soos-daemon to apply. While the sonar is on, `soos-admin absence-lock` refuses any change
+  (turn the sonar off first). `./scripts/setup.sh --sonar on|off` (Advanced mode of the wizard, asked
+  only with the absence lock on) runs it with `--check-config`, a restart and a byte-for-byte
+  restore on failure; `--absence-lock off` turns a sonar that soos-admin turned on off first. Then
+  the owner, in the session and never as root, leaves the desk, runs `soos-sonar-helper
+  --calibrate` (the baseline, echo magnitudes only, is kept in `~/.local/state/soos/sonar-baseline`,
+  `Docs/SONAR_HELPER_CRATE.md` §5.1) and `systemctl --user enable --now
+  soos-sonar-helper.service`. Neither soos-admin nor setup plays a tone or starts the helper.
 - **Not done yet.** Hardware validation (PR 5).
 
 ## 7. Lock-Screen State Snapshot (GitHub #380)

@@ -75,7 +75,8 @@ fn push_switch(args: &mut Vec<String>, option: &str, value: Option<bool>) {
 /// range is checked by `soos-admin absence-lock`, never copied here.
 pub const MAX_ABSENCE_LOCK_DELAY_DIGITS_VALUE: u32 = 999;
 
-/// `--absence-lock on|off` and `--absence-lock-delay <s>` (GitHub #811), when answered.
+/// `--absence-lock on|off` and `--absence-lock-delay <s>` (GitHub #811), then `--sonar on|off`
+/// (GitHub #819 PR 4), when answered.
 fn push_absence_lock(args: &mut Vec<String>, a: &Answers) -> Result<(), WizardError> {
     push_switch(args, "--absence-lock", a.absence_lock);
     if let Some(delay) = a.absence_lock_delay_s {
@@ -87,6 +88,8 @@ fn push_absence_lock(args: &mut Vec<String>, a: &Answers) -> Result<(), WizardEr
         args.push("--absence-lock-delay".to_string());
         args.push(delay.to_string());
     }
+    // GitHub #819 PR 4: the experimental sonar, after the absence lock it depends on.
+    push_switch(args, "--sonar", a.sonar);
     Ok(())
 }
 

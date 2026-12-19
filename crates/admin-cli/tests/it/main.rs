@@ -55,6 +55,7 @@ mod redact_shapes_tests;
 mod redact_tests;
 mod redact_utf8_offset_tests;
 mod scaffold_tests;
+mod sonar_config_tests;
 mod status_memory_locked_tests;
 mod status_tests;
 mod test_pam_acceptance_tests;

@@ -13,6 +13,7 @@ use soos_sonar_helper::cli::{
     parse_args, run, run_forwarding, Mode, EXIT_FAILED, EXIT_USAGE, USAGE,
 };
 use soos_sonar_helper::link::{DaemonLink, DAEMON_SOCKET};
+use soos_sonar_helper::store::{state_dir, FileStore};
 use soos_sonar_helper::tools::SystemQueryRunner;
 
 /// The process's effective UID, read from `/proc/self` (no `unsafe`, no extra dependency).
@@ -45,7 +46,8 @@ fn main() -> ExitCode {
             SystemQueryRunner::new(PathBuf::from("/")),
             PathBuf::from("/"),
         );
-        return ExitCode::from(run(mode, &mut unused, &mut out));
+        let mut no_store = FileStore::new(None, 0);
+        return ExitCode::from(run(mode, &mut unused, &mut no_store, &mut out));
     }
     let Some(uid) = effective_uid() else {
         let _ = writeln!(out, "error environment uid-unknown");
@@ -60,6 +62,15 @@ fn main() -> ExitCode {
         return ExitCode::from(EXIT_USAGE);
     };
     let mut backend = SystemAudio::new(SystemQueryRunner::new(dir.clone()), dir);
+    // GitHub #819 PR 4: the calibrated baseline (echo magnitudes, never audio), the only file
+    // the helper writes, in the owner's own state directory.
+    let mut store = FileStore::new(
+        state_dir(
+            std::env::var("XDG_STATE_HOME").ok().as_deref(),
+            std::env::var("HOME").ok().as_deref(),
+        ),
+        uid,
+    );
     // GitHub #819 PR 3: `--monitor` also sends every verdict to the daemon (one-way, the
     // verdict class only); self-test and calibration only print.
     if matches!(mode, Mode::Monitor(_)) {
@@ -70,11 +81,11 @@ fn main() -> ExitCode {
                 return ExitCode::from(EXIT_FAILED);
             }
         };
-        let code = run_forwarding(mode, &mut backend, &mut out, &mut |report| {
+        let code = run_forwarding(mode, &mut backend, &mut store, &mut out, &mut |report| {
             link.offer(report.verdict);
         });
         drop(link);
         return ExitCode::from(code);
     }
-    ExitCode::from(run(mode, &mut backend, &mut out))
+    ExitCode::from(run(mode, &mut backend, &mut store, &mut out))
 }

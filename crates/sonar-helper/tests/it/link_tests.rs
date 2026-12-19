@@ -19,7 +19,7 @@ use soos_sonar_helper::link::{
     MIN_GAP_MS, REPORT_TAG, SHUTDOWN_TIMEOUT_MS, WRITE_TIMEOUT_MS,
 };
 use soos_sonar_helper::message::{ReportUnknown, ReportVerdict, SonarReport};
-use soos_sonar_helper::mock::{internal_route, MockAudio, MockRoom};
+use soos_sonar_helper::mock::{internal_route, MemoryStore, MockAudio, MockRoom};
 
 fn all_verdicts() -> Vec<(ReportVerdict, SonarVerdict)> {
     vec![
@@ -204,9 +204,17 @@ fn test_spi10_monitor_forwards_what_it_prints_and_other_modes_forward_nothing() 
     );
     let mut out = Vec::new();
     let mut forwarded = Vec::new();
-    let code = run_forwarding(Mode::Monitor(Some(1)), &mut mock, &mut out, &mut |r| {
-        forwarded.push(r);
-    });
+    // GitHub #819 PR 4: `--monitor` loads the baseline `--calibrate` saved (setup only).
+    let mut store = MemoryStore::calibrated();
+    let code = run_forwarding(
+        Mode::Monitor(Some(1)),
+        &mut mock,
+        &mut store,
+        &mut out,
+        &mut |r| {
+            forwarded.push(r);
+        },
+    );
     let text = String::from_utf8(out).unwrap();
     assert_eq!(code, EXIT_OK, "{text}");
     let printed: Vec<&str> = text.lines().filter(|l| l.starts_with("verdict ")).collect();
@@ -222,7 +230,10 @@ fn test_spi10_monitor_forwards_what_it_prints_and_other_modes_forward_nothing() 
             vec![vec![(0, MockRoom::empty(guard))]],
         );
         let mut count = 0;
-        let _ = run_forwarding(mode, &mut mock, &mut Vec::new(), &mut |_| count += 1);
+        let mut store = MemoryStore::calibrated();
+        let _ = run_forwarding(mode, &mut mock, &mut store, &mut Vec::new(), &mut |_| {
+            count += 1
+        });
         assert_eq!(count, 0, "{mode:?} forwards nothing");
     }
 }
