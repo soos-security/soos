@@ -51,7 +51,6 @@ pub mod camera;
 pub mod camera_ipc;
 pub use soos_preview_jpeg::camera_jpeg;
 pub mod camera_slot;
-pub mod challenge;
 pub mod config;
 pub(crate) mod daemon_request;
 // The owner credentials (passkey store, passkey-set watch, enrolment code file, web sessions)
@@ -59,7 +58,9 @@ pub(crate) mod daemon_request;
 pub use soos_companion_credentials::{credentials, enroll, passkey_watch, websession};
 // The HTTP framing moved to `soos-companion-http` (GitHub #671); the path stays.
 pub use soos_companion_http::http;
-pub mod identity;
+// The request identity checks and the challenge store live in soos-companion-identity (GitHub
+// #671); the paths stay.
+pub use soos_companion_identity::{challenge, identity};
 pub(crate) mod intruder;
 pub mod journal;
 pub mod logging;
@@ -87,10 +88,18 @@ pub use soos_web_crypto::{webauthn, webpush};
 pub const TAILSCALE_MIN_VERIFIED_VERSION: &str = "1.102.4";
 /// Largest configuration file accepted (bytes); larger → `ConfigError::TooLarge`.
 pub const MAX_CONFIG_BYTES: usize = 16_384;
-/// Largest `allowed_logins` list; more → `ConfigError::TooManyLogins`.
-pub const MAX_ALLOWED_LOGINS: usize = 8;
-/// Longest Tailscale login accepted (bytes).
-pub const MAX_LOGIN_LEN: usize = 254;
+// Host, identity and Funnel header bounds and names, the `allowed_logins` bound and the
+// challenge store bounds: defined once in `soos-companion-identity` (GitHub #671), re-exported
+// here.
+pub use soos_companion_identity::{
+    CHALLENGE_TTL_MS, FORWARDED_FOR_HEADER, FORWARDED_HOST_HEADER, FORWARDED_PROTO_HEADER,
+    FORWARDED_PROTO_HTTPS, FUNNEL_HEADER, FUNNEL_HEADER_VALUE, IDENTITY_HEADER, MAX_ALLOWED_LOGINS,
+    MAX_HOST_LEN, MAX_LOGIN_CHALLENGES_PER_HINT, MAX_LOGIN_LEN,
+    MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES, MAX_PENDING_CHALLENGES,
+    MAX_PENDING_FUNNEL_CAMERA_CHALLENGES, MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES,
+    MAX_PENDING_FUNNEL_RING_CHALLENGES, MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES,
+    MAX_PENDING_TAILNET_CHALLENGES, TS_NET_SUFFIX,
+};
 /// Default logind polling interval while a stream is open (ms).
 pub const DEFAULT_POLL_INTERVAL_MS: u64 = 1000;
 /// Smallest `poll_interval_ms` accepted.
@@ -145,16 +154,10 @@ pub const SNAPSHOT_DEADLINE_MS: u64 = 1500;
 pub const LOCK_FLOW_DEADLINE_MS: u64 = 2000;
 /// Largest `allowed_hosts` list.
 pub const MAX_ALLOWED_HOSTS: usize = 4;
-/// Longest host name accepted (bytes).
-pub const MAX_HOST_LEN: usize = 253;
-/// Suffix every implicit allowed host must carry.
-pub const TS_NET_SUFFIX: &str = ".ts.net";
 /// Exit status for configuration and root-refusal errors (`EX_CONFIG`, not restarted).
 pub const EXIT_CONFIG: u8 = 78;
 /// Exit status for runtime failures (restarted by systemd).
 pub const EXIT_RUNTIME: u8 = 1;
-/// Identity header set by Tailscale Serve (lowercased name).
-pub const IDENTITY_HEADER: &str = "tailscale-user-login";
 /// CSRF action header required by `POST /api/lock` (lowercased name).
 pub const ACTION_HEADER: &str = "x-soos-action";
 /// Required value of [`ACTION_HEADER`] on `POST /api/lock`.
@@ -176,15 +179,6 @@ pub const UNLOCK_PERMIT_IO_TIMEOUT_MS: u64 = 500;
 const _: () = assert!(
     UNLOCK_PERMIT_CONNECT_TIMEOUT_MS + UNLOCK_PERMIT_IO_TIMEOUT_MS < UNLOCK_FLOW_DEADLINE_MS / 2
 );
-/// Header through which `tailscale serve` forwards the original `*.ts.net` name (D5a′,
-/// spec §13.2; lowercased name). When present it alone decides the effective host.
-pub const FORWARDED_HOST_HEADER: &str = "x-forwarded-host";
-/// Header through which `tailscale serve` forwards the client-facing scheme (D5a′;
-/// lowercased name). Mandatory with [`FORWARDED_HOST_HEADER`], optional otherwise; when
-/// present it must occur once and equal [`FORWARDED_PROTO_HTTPS`].
-pub const FORWARDED_PROTO_HEADER: &str = "x-forwarded-proto";
-/// The only accepted [`FORWARDED_PROTO_HEADER`] value (compared ASCII-case-insensitively).
-pub const FORWARDED_PROTO_HTTPS: &str = "https";
 
 // ---------------------------------------------------------------------------------------
 // Tailscale Funnel access and in-house passkey authentication (ADR 2026-10-06 "Tailscale
@@ -192,13 +186,6 @@ pub const FORWARDED_PROTO_HTTPS: &str = "https";
 // `AI/architect_spec_remote_passkey_funnel.md` §3.1).
 // ---------------------------------------------------------------------------------------
 
-/// Funnel marker header set by `tailscaled` (lowercased name).
-pub const FUNNEL_HEADER: &str = "tailscale-funnel-request";
-/// The only accepted Funnel marker value.
-pub const FUNNEL_HEADER_VALUE: &str = "?1";
-/// `X-Forwarded-For` (lowercased name); read only by `identity::client_hint` (Funnel rate
-/// buckets) and `self_origin::forwarded_source` (tailnet self-origin refusal, GitHub #601).
-pub const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
 /// Lifetime of the cached list of the host's own addresses (GitHub #601, review caveat
 /// G201-01): an address added to an interface is refused at most this long after it appears.
 pub const SELF_ADDRESS_CACHE_MS: u64 = 1000;
@@ -228,21 +215,13 @@ pub const MAX_ANONYMOUS_BODY_READS_PER_HINT: usize = 1;
 pub const MAX_FUNNEL_SSE_STREAMS: usize = 2;
 /// Anonymous limiter buckets kept in memory.
 pub const MAX_CLIENT_HINTS: usize = 64;
-/// Pending anonymous Funnel login challenges.
-pub const MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES: usize = 16;
-/// Pending login challenges per client hint.
-pub const MAX_LOGIN_CHALLENGES_PER_HINT: usize = 2;
 // WebAuthn bounds: defined once in `soos-web-crypto` (GitHub #671), re-exported here.
 pub use soos_web_crypto::{
     ASSERTION_AUTH_DATA_LEN, CHALLENGE_BYTES, COSE_ALG_ES256, MAX_ATTESTATION_OBJECT_BYTES,
     MAX_CLIENT_DATA_JSON_BYTES, MAX_CREDENTIAL_ID_BYTES, MAX_SIGNATURE_BYTES, USER_HANDLE_BYTES,
 };
-/// Challenge lifetime.
-pub const CHALLENGE_TTL_MS: u64 = 120_000;
 /// `timeout` sent to the client.
 pub const WEBAUTHN_TIMEOUT_MS: u64 = 120_000;
-/// Pending challenges per authenticated pool (the Funnel unlock pool: per web session).
-pub const MAX_PENDING_CHALLENGES: usize = 4;
 // Passkey store, web-session and enrolment-code bounds: defined once in
 // `soos-companion-credentials` (GitHub #671), re-exported here.
 pub use soos_companion_credentials::{
@@ -252,19 +231,10 @@ pub use soos_companion_credentials::{
     SESSION_TOKEN_BYTES, STORE_LOCK_TIMEOUT_MS, WEB_SESSION_ABSOLUTE_MS, WEB_SESSION_EVICT_IDLE_MS,
     WEB_SESSION_IDLE_MS,
 };
-/// Pending challenges of one tailnet unlock or camera-view pool, all callers together: each
-/// allowed login holds at most `MAX_PENDING_CHALLENGES` of them (review PTSN-03, GitHub #584).
-pub const MAX_PENDING_TAILNET_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_ALLOWED_LOGINS;
 /// Default credential store file name (sibling of `remote.toml`).
 pub const CREDENTIALS_FILE_NAME: &str = "remote-passkeys.json";
 /// Explicit `credentials_path` bound.
 pub const MAX_CREDENTIALS_PATH_LEN: usize = 4096;
-/// Pending Funnel unlock challenges in total (each web session holds at most
-/// `MAX_PENDING_CHALLENGES` of them; review RWAN-01).
-pub const MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
-/// Pending Funnel camera-view challenges in total (each web session holds at most
-/// `MAX_PENDING_CHALLENGES` of them; review RWAN-01, GitHub #614).
-pub const MAX_PENDING_FUNNEL_CAMERA_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
 /// Failed verifications per limiter key per window.
 pub const MAX_AUTH_FAILURES: u32 = 5;
 /// Failure window.
@@ -352,7 +322,6 @@ const _: () = assert!(MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT < MAX_ANONYMOUS_
 const _: () =
     assert!(MAX_ANONYMOUS_BODY_READS_PER_HINT <= MAX_ANONYMOUS_FUNNEL_CONNECTIONS_PER_HINT);
 const _: () = assert!(MAX_FUNNEL_SSE_STREAMS < MAX_SSE_STREAMS);
-const _: () = assert!(MAX_LOGIN_CHALLENGES_PER_HINT < MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES);
 const _: () = assert!(FUNNEL_REFUSAL_LINGER_MS < RESPONSE_WRITE_TIMEOUT_MS);
 
 // ---------------------------------------------------------------------------------------
@@ -668,8 +637,6 @@ pub const RING_SESSION_CHECK_MS: u64 = 1_000;
 pub const RING_RESTORE_DEADLINE_MS: u64 = 4_000;
 /// Minimum interval between two `ring refused` audit lines.
 pub const RING_REFUSED_AUDIT_MIN_INTERVAL_MS: u64 = 5_000;
-/// Pending Funnel ring challenges across all web sessions (own pool, same size as unlock).
-pub const MAX_PENDING_FUNNEL_RING_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
 
 // Intruder alarm phone routes (GitHub #743; spec `AI/architect_spec_intruder_alarm.md` §1c.1).
 /// `X-Soos-Action` of `POST /api/intruder-alarm/arm`.
@@ -682,8 +649,6 @@ pub const ACTION_INTRUDER_DISARM: &str = "intruder-disarm";
 pub const ACTION_INTRUDER_THRESHOLD_OPTIONS: &str = "intruder-threshold-options";
 /// `X-Soos-Action` of `POST /api/intruder-alarm/threshold` (GitHub #839).
 pub const ACTION_INTRUDER_THRESHOLD: &str = "intruder-threshold";
-/// Pending Funnel intruder-disarm challenges across all web sessions (own pool).
-pub const MAX_PENDING_FUNNEL_INTRUDER_CHALLENGES: usize = MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS;
 
 // Compile-time relations of the live camera spec §3.2.
 const _: () = assert!(MAX_SSE_STREAMS + MAX_CAMERA_VIEWS < MAX_CONNECTIONS);

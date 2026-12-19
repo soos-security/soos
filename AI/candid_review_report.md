@@ -1,140 +1,87 @@
 # Candid Review Report
 
 - **Date**: 2026-12-19
-- **Target Branch**: `feat/blink-eye-state-wiring`
-- **Base (merge-base)**: `9641d8ce` (rebased after #878 and #879; reviewed commits `27dbbcb7` + `288b5671`)
-- **Reviewed-Diff-Fingerprint**: `910e99d53ae27888adb3e2181f01a0412aa03692c5df825f1df079947017934d`
-- **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/walkthroughs/453_blink_eye_state_wiring.md`, `Docs/DAEMON.md`, `Docs/INFERENCE_ORT_CRATE.md`,
-  `Docs/INTENT_CRATE.md`, `crates/admin-cli/src/lib.rs`, `crates/admin-cli/src/main.rs`,
-  `crates/admin-cli/src/presence_intent.rs`, `crates/admin-cli/tests/it/main.rs`,
-  `crates/admin-cli/tests/it/presence_intent_status_tests.rs`,
-  `crates/daemon/src/eye_state_backend.rs`, `crates/daemon/src/lib.rs`,
-  `crates/daemon/src/main.rs`, `crates/daemon/tests/it/eye_state_backend_tests.rs`,
-  `crates/daemon/tests/it/main.rs`, `tests/invariants/src/intent_crate_contract.rs`
+- **Target Branch**: `chore/remote-extract-identity`
+- **Base (merge-base)**: `fae93ead`
+- **Reviewed-Diff-Fingerprint**: `03836682df59db5740c07a3e73cf09a5bbc5007dde3b5d3cace53fb4edbedd56`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_extract_companion_identity.md`, `AI/architect_spec_split_remote_daemon.md`, `AI/walkthroughs/455_extract_companion_identity.md`, `Cargo.lock`, `Cargo.toml`, `Docs/COMPANION_IDENTITY_CRATE.md`, `Docs/README.md`, `Docs/REMOTE_COMPANION.md`, `crates/companion-identity/Cargo.toml`, `crates/companion-identity/src/{lib,login,identity,challenge}.rs`, `crates/companion-identity/tests/it/{main,identity_tests,challenge_tests}.rs`, `crates/remote/Cargo.toml`, `crates/remote/src/{config,lib}.rs`, `crates/remote/tests/it/main.rs`, `tests/invariants/src/{crate_split_contract,intruder_alarm_contract,lib,remote_battery_contract,remote_companion_contract,remote_passkey_contract}.rs`
 
 ## 1. Executive Summary
 
-The change wires the opt-in MediaPipe eye-state backend (GitHub #680) into `soos-daemon`. A new
-module selects `NotRequested` / `ModelMissing` / `LoadFailed` / `Ready`; only `Ready` hands a
-backend to `PresenceWorker::with_intent`, and the worker's existing guard
-(`crates/daemon/src/presence/worker.rs:1190`) aborts every scan with
-`Aborted(ModelUnavailable)` when a gesture is configured without a backend. No fail-open path was
-found. The loader runs on the blocking pool after the socket is bound, a join error (panic) maps
-to `LoadFailed`, and the separate registry applies the same `verify_pinned` and root-owned store
-checks as `initialize_pipeline`; `from_registry` hashes the very bytes it converts. `soos-admin
-status` gains a bounded, fixed-word `Presence Intent:` line. Targeted tests pass (daemon
-`--test it -- eye_state_backend presence_intent`: 26 passed; admin-cli `--test it --
-presence_intent`: 9 passed; invariants `--lib -- dbi intent`: 11 passed). No CRITICAL or MAJOR
-finding; two MINOR remarks, the first fixed by `58139a2e`.
-
-Re-review after rebase: `git range-diff` shows `38a033fe = c811e42a` (identical content); the
-follow-up `58139a2e` only touches `crates/admin-cli/src/presence_intent.rs`, its integration test,
-the DBI26 row, `Docs/DAEMON.md` §6.5 and walkthrough 453. `soos-admin-cli --test it --
-presence_intent`: 10 passed after the fix.
-
-Second rebase onto `9641d8ce` (#879): the added and removed lines of `9641d8ce..288b5671` are
-byte-identical to those of `f488559d..58139a2e` (1,122 lines, `diff` empty), so the range-diff
-differences are context only. `AI/DECISIONS.md` carries the wiring ADR exactly once and
-`AI/VERIFICATION_MATRIX.md` carries DBI16 and DBI23–DBI27 exactly once each; no duplicate ADR
-title remains.
+Pure code move of the request identity of `soos-remote` (`identity.rs`, `challenge.rs`,
+`TailscaleLogin`, 20 bounds) into the new crate `soos-companion-identity` (GitHub #671). With
+rename detection (`git diff -M`) `identity.rs` differs from `fae93ead:crates/remote/src/identity.rs`
+by one `use` line (`crate::config::TailscaleLogin` -> `crate::login::TailscaleLogin`) and
+`challenge.rs` only by its import block (`CHALLENGE_BYTES`, `USER_HANDLE_BYTES` now imported from
+`soos_web_crypto`, where `soos-remote` already re-exported them from). `TailscaleLogin` (struct,
+`parse`, `as_str`, redacted `Debug`) is byte-identical to the removed definition, and `config.rs`
+re-exports it instead of duplicating it. All 20 constants keep their values and expressions; the
+compile-time relation `MAX_LOGIN_CHALLENGES_PER_HINT < MAX_PENDING_ANONYMOUS_LOGIN_CHALLENGES`
+moved with them. No behaviour change, no visibility widening (all moved items were already `pub`;
+no `pub(crate)` item had to be opened). Only documentation-comment inaccuracies were found.
 
 ## 2. Test Changes
 
-Mechanical listing from `target/candid_diff.patch`:
+Mechanical listing of the frozen patch (no rename detection) shows the full deletion of
+`crates/remote/tests/it/{identity_tests,challenge_tests}.rs`; with `git diff -M` both files are
+renames (98 % / 95 % similarity) whose only hunks are `use` lines (`soos_remote::...` ->
+`soos_companion_identity::...`, `soos_web_crypto::CHALLENGE_BYTES`,
+`soos_companion_credentials::MAX_WEB_SESSIONS`). Test count unchanged: 18 + 2 `#[test]` before
+and after; the new `it` target runs 20 tests, all green. No new `#[ignore]`, `should_panic`,
+tolerance or `cfg(any())`. The `-const _: () = assert!(...)` hit is the compile-time relation,
+re-added verbatim in `crates/companion-identity/src/lib.rs`.
 
-- Test files touched: `crates/admin-cli/tests/it/main.rs` (module added),
-  `crates/admin-cli/tests/it/presence_intent_status_tests.rs` (new),
-  `crates/daemon/tests/it/eye_state_backend_tests.rs` (new), `crates/daemon/tests/it/main.rs`
-  (module added), `tests/invariants/src/intent_crate_contract.rs` (DBI23 migrated, DBI26/DBI27
-  added).
-- Removed/changed assertion lines (`^-...assert`): none on single lines. Multi-line inspection of
-  `intent_crate_contract.rs` shows the DBI23 migration: the two removed predicates
-  (`.with_intent(config.presence_intent.gesture(), None)` and the "no eye-state model is installed
-  yet" warning) were bound to the pre-model state that the ADR 2026-12-19 "Eye-State Model for the
-  Double-Blink Intent Signal" item (6) retires (matrix DBI23 text updated). They are replaced by
-  stronger checks: the `None` call must be **absent**, the call must pass
-  `eye_state.estimator()`, the selection must go through `load_eye_state_backend`, and
-  `eye_state_backend.rs` must keep the `NotRequested` / `ModelMissing` / `LoadFailed` early
-  returns and `verify_pinned`. Justified, not weakened.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
-- Inline test modules: none changed.
-- `58139a2e` adds `test_dbi26_gesture_with_presence_off_reads_presence_off` only (no assertion
-  removed): `enabled = false` reads `double blink (presence off: ...)` with seams that panic if
-  the manifest or file is touched, `enabled = true` still reads attested, and a non-boolean
-  `enabled` reads `unknown (...)`.
-- `test_dbi25_real_bundle_loads_when_attested` returns early (printing a SKIPPED line) when
-  `SOOS_MODELS_DIR` is unset; this follows the existing real-model gating convention and the
-  matrix row says "real bundle run locally".
+Invariant migrations (old -> new), each a path/location migration that keeps the property:
+- RBS-S6 (`remote_battery_contract.rs`): allowed new dependency list + `soos-companion-identity`; required because `soos-remote` gains that dependency; no external dependency added or removed.
+- RMC-S4 (`remote_companion_contract.rs`): allowed `soos-*` deps of `soos-remote` + `soos-companion-identity`; the extracted-manifest forbidden-dependency scan now also covers the new crate (strengthened).
+- RMC family dirs: `REMOTE_FAMILY_SRC_DIRS` 9 -> 10 (scans now include the new crate); `remote_sources()` path `crates/remote/src/identity.rs` -> `crates/companion-identity/src/identity.rs`.
+- RMC-S21 (`remote_passkey_contract.rs`): the single `"x-forwarded-for"` literal and definition are now asserted in `crates/companion-identity/src/lib.rs`; a new branch asserts the companion's `lib.rs` has zero literals and exactly one name use (the re-export). Same property, stricter.
+- Passkey sources / IA1c: `crates/remote/src/challenge.rs` -> `crates/companion-identity/src/challenge.rs` (path only).
+- SPL22: the "only soos-remote depends on soos-companion-credentials" check now also exempts `crates/companion-identity/Cargo.toml`; required because the Funnel pool bounds are `MAX_PENDING_CHALLENGES * MAX_WEB_SESSIONS` and `MAX_WEB_SESSIONS` is single-sourced in `soos-companion-credentials`. Documented as a planned migration in the ADR. Relaxation is scoped to one named manifest.
+- SPL1-4/SPL7: arrays extended (`EXTRACTED` 10 -> 11, `REMOTE_SOOS_DEPS` 13 -> 14, SPL4 fixture plant + expected list, SPL7 `COMPANION_IDENTITY_CONSTANTS`).
+- SPL23 (new): modules moved and re-exported, no re-definition in the family, no logging/fs/socket/spawn/wall clock, tokio used only for `Instant`, exact dependency list, single `tests/it`, only `soos-remote` depends on the crate.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Gesture set, manifest lacks the entry → `ModelMissing` → `estimator()` is `None` → worker guard
-  aborts before the camera wakes. PASS.
-- Gesture set, manifest refused (pin mismatch, non-root-owned store) → `open_registry` error →
-  `LoadFailed`, no backend. PASS.
-- Gesture set, entry attested but file altered or missing → the pipeline's `verify_integrity`
-  already refuses to start the daemon; independently `from_registry` fails → `LoadFailed`. PASS.
-- `presence.enabled = false` → loader never runs (inside the presence branch). PASS.
-- Estimator runtime error during a burst: handled by the pre-existing `run_intent_burst`
-  (`Aborted` / `NotConfirmed`), unchanged by this diff; no path maps an error to `Confirmed`. PASS.
-- The removed start-up warning is replaced by `startup_notice()`, logged once. PASS.
+- Tried: a constant whose value drifted in the move -> compared each of the 20 removed lines with the added ones: identical values and expressions. PASS.
+- Tried: `TailscaleLogin` left in `config.rs` as well (two types, `!=` across crates) -> removed, re-exported; SPL23 asserts no `struct TailscaleLogin` elsewhere in the family. PASS.
+- Tried: cycle -> new crate depends on `soos-companion-credentials` and `soos-web-crypto`, neither depends on `soos-remote` or the new crate; only `soos-remote` depends on it (SPL23 last loop). PASS.
+- `WEBAUTHN_TIMEOUT_MS == CHALLENGE_TTL_MS` relation stays in `soos-remote` reading the re-export. PASS.
+- AGENTS.md figures checked with `wc -l`: `crates/remote/src` 18,431, total 72,469; `crates/companion-identity/src` 954, total 2,034; margin 1,569. Accurate.
+- Duplicate ADR title check prints nothing; matrix IDs unique (SPL23 new). PASS.
+- FINDING (MINOR): two dependency comments say the audit lines moved, which is false (`audit.rs` stays, per spec and Docs).
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` untouched; the PAM path never uses the burst. PASS.
-- Start-up: the blocking load is awaited in `crates/daemon/src/main.rs` inside the presence
-  branch, after `bind_socket` and the spawned accept task, so PAM requests are not delayed. The
-  load is a size-bounded manifest read, one hash of the 3.76 MB bundle, an in-memory conversion
-  and two session builds: no network, no unbounded wait. PASS.
+- No `crates/pam` change. N/A, PASS.
 
 ### Panic Safety & Fail-Closed
-- `spawn_blocking(...).await.unwrap_or(EyeStateBackend::LoadFailed)`: a panic in the loader
-  becomes `LoadFailed` (release profile keeps `panic = "unwind"`). PASS.
-- No `unwrap` / `expect` / indexing in `eye_state_backend.rs` or `presence_intent.rs`. PASS.
-- Registry parity: `open_registry` performs `ModelRegistry::new(registry_config_for(config))`,
-  `verify_pinned`, `verify_store_owner_for_euid(geteuid)`, the same sequence as
-  `crates/daemon/src/pipeline.rs:817-823`. `from_registry` re-checks the compiled pin and calls
-  `take_verified_model_bytes`, which on this fresh registry reads and hashes once
-  (`read_verified_model`) and converts those same zeroized bytes: no verify-then-reopen TOCTOU.
-  PASS.
+- Funnel detection, host checks, tailnet caller, client hint and challenge single-use / `subtle::ConstantTimeEq` comparison are unchanged (only import lines differ). No new `unwrap`/`expect`/indexing in production (`lib.rs`, `login.rs` are constants and the verbatim copy). PASS.
 
 ### Test Integrity & Anti-Weakening
-- DBI24 tests cover every selection arm, including "load is never called without attestation"; a
-  plausible wrong implementation (a backend or "no intent required" on failure) fails them. DBI25
-  covers a missing file, wrong bytes and a missing manifest without panics. PASS.
+- See section 2; moved assertions identical, count identical; the one relaxation (SPL22) is required and narrowly scoped. PASS.
+- Ran (`CARGO_TARGET_DIR=/home/willi363/projet/soos-wf/target`, sources touched): `cargo test --locked -p soos-companion-identity` 20 passed; `cargo test --locked -p soos-remote --all-features --test it -- identity challenge auth` 62 passed; `cargo test --locked -p soos-invariants --lib -- spl rmc rbs ia1c` 113 passed.
 
 ### Memory, Bounds & Secrets
-- Logs: fixed strings plus the `InferenceError` display (ids and paths, no frames, crops or eye
-  values); `Debug` prints the variant name only. PASS.
-- Admin parser on a hostile `daemon.toml` or manifest: both read through `read_daemon_config_text`
-  (O_PATH pin, regular-file check, 1 MiB bound); an invalid `presence_intent` is a fixed
-  `unknown (...)`, never echoed; the manifest `filename` must be a single plain component (no `/`,
-  `.`, `..`, NUL) before it is joined. A hostile `models_dir` only redirects a read-only check of
-  a root-run CLI that prints fixed words. PASS.
+- Redacted `Debug` of `TailscaleLogin` and the challenge types kept; nothing logs (SPL23 forbids `tracing`). Bounds unchanged. PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. N/A.
+- No new external crate; `Cargo.lock` adds only the new workspace member. The new crate uses the workspace `tokio` feature set (unified anyway with `soos-remote`), while its manifest comment says "`time` only"; the code itself only imports `tokio::time::Instant` (pinned by SPL23). No CI/script change. PASS.
 
 ### English-Only Policy
-- Code, comments, docs, walkthrough and ADR in English. PASS.
-- ADR register: no new duplicate title (only the two pre-existing ones). Matrix IDs DBI24–DBI27
-  unique. The ADR states the code thresholds accurately (0.3 / 0.6,
-  `crates/intent/src/lib.rs:39,42`) and marks them "not yet checked on real frames", keeping DBI16
-  open: no overclaim.
+- All new text English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR, RESOLVED in `58139a2e`]** `crates/admin-cli/src/presence_intent.rs` — the line
-  reported `attested` with `[presence] enabled = false`. Now `double blink (presence off: ...)`,
-  without reading the manifest; `enabled` defaults to true (matching
-  `soos-presence-core` `DEFAULT_PRESENCE_ENABLED`) and a non-boolean value reads `unknown`. The
-  values are fixed words, nothing from the file is echoed. Residual (SUGGESTION): the daemon also
-  skips presence when the active-session rule is off; the line does not reflect that, which is
-  harmless (no unlock path either way).
-- **[MINOR]** `crates/daemon/src/eye_state_backend.rs:166-172` — the second registry means the
-  bundle is hashed twice at start-up (documented in ADR item (2), about 10 ms). Acceptable;
-  threading the pipeline's registry through later would remove the duplicate read.
+Re-review after commit `cd7ad4b0` ("correct the companion-identity dependency comments"): the
+commit touches only `#` comment lines of `Cargo.toml` (214-215), `crates/remote/Cargo.toml` (43)
+and `crates/companion-identity/Cargo.toml` (tokio comment); no key, value or code changed. Both
+earlier items are resolved:
+
+- **[RESOLVED, was MINOR]** `Cargo.toml:214`, `crates/remote/Cargo.toml:43` now name the challenge store instead of the audit lines, matching the spec and `Docs/COMPANION_IDENTITY_CRATE.md`.
+- **[RESOLVED, was SUGGESTION]** `crates/companion-identity/Cargo.toml` tokio comment now states that only `tokio::time::Instant` is used (pinned by SPL23) and that the workspace feature set applies (which has no `process`).
+
+No open findings.
 
 ## 5. Final Verdict
 

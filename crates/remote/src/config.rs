@@ -20,10 +20,10 @@ use crate::credentials::device_bound::DeviceBoundPolicy;
 use crate::identity::is_valid_host_name;
 use crate::{
     ALERTS_ACK_FILE_NAME, CREDENTIALS_FILE_NAME, MAX_ALLOWED_HOSTS, MAX_ALLOWED_LOGINS,
-    MAX_CONFIG_BYTES, MAX_CREDENTIALS_PATH_LEN, MAX_LOCK_SCREEN_PROGRAMS, MAX_LOGIN_LEN,
-    MAX_POLL_INTERVAL_MS, MAX_SOCKET_PATH_LEN, MAX_VAPID_SUBJECT_LEN, MIN_POLL_INTERVAL_MS,
-    NETWORK_STORE_FILE_NAME, PASSKEY_BASELINE_FILE_NAME, PUSH_STORE_FILE_NAME, SOCKET_DIR_NAME,
-    SOCKET_FILE_NAME, TS_NET_SUFFIX,
+    MAX_CONFIG_BYTES, MAX_CREDENTIALS_PATH_LEN, MAX_LOCK_SCREEN_PROGRAMS, MAX_POLL_INTERVAL_MS,
+    MAX_SOCKET_PATH_LEN, MAX_VAPID_SUBJECT_LEN, MIN_POLL_INTERVAL_MS, NETWORK_STORE_FILE_NAME,
+    PASSKEY_BASELINE_FILE_NAME, PUSH_STORE_FILE_NAME, SOCKET_DIR_NAME, SOCKET_FILE_NAME,
+    TS_NET_SUFFIX,
 };
 use crate::{
     ANDROID_CERT_FINGERPRINT_LEN, ASSET_LINKS_RELATION, MAX_ANDROID_CERT_FINGERPRINTS,
@@ -36,38 +36,8 @@ use crate::{
 };
 use soos_push_protocol::{PUSH_SOCKET_DIR_NAME, PUSH_SOCKET_FILE_NAME};
 
-/// Validated Tailscale login (`Tailscale-User-Login` value), stored ASCII-lowercased.
-#[derive(Clone, PartialEq, Eq)]
-pub struct TailscaleLogin(String);
-
-impl TailscaleLogin {
-    /// `None` unless 1..=`MAX_LOGIN_LEN` bytes, printable ASCII (0x21..=0x7E), no `,` `;` `"`.
-    /// Idempotent on its own output.
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        if raw.is_empty() || raw.len() > MAX_LOGIN_LEN {
-            return None;
-        }
-        let printable = raw
-            .bytes()
-            .all(|b| (0x21..=0x7e).contains(&b) && b != b',' && b != b';' && b != b'"');
-        printable.then(|| Self(raw.to_ascii_lowercase()))
-    }
-
-    /// The lowercased login.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// The login is an identity: it never reaches a log, an error context or a test
-/// diagnostic through `Debug` (RC-5).
-impl fmt::Debug for TailscaleLogin {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("TailscaleLogin(<redacted>)")
-    }
-}
+// The validated Tailscale login lives in soos-companion-identity (GitHub #671); the path stays.
+pub use soos_companion_identity::login::TailscaleLogin;
 
 /// Validated service configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]

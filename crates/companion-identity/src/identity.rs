@@ -14,7 +14,7 @@
 //! host is not an allowed `*.ts.net` name (or a configured name), or whose proxied transport
 //! is not `https`, so that a misdirected, rebound or plain-HTTP request learns nothing.
 
-use crate::config::TailscaleLogin;
+use crate::login::TailscaleLogin;
 use crate::{
     FORWARDED_FOR_HEADER, FORWARDED_HOST_HEADER, FORWARDED_PROTO_HEADER, FORWARDED_PROTO_HTTPS,
     FUNNEL_HEADER, FUNNEL_HEADER_VALUE, IDENTITY_HEADER, MAX_HOST_LEN, TS_NET_SUFFIX,

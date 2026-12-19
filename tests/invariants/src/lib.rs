@@ -730,6 +730,9 @@ mod tests {
             // GitHub #671: the owner credentials of soos-remote (passkey store, passkey-set
             // watch, enrolment code file, web sessions).
             "companion-credentials",
+            // GitHub #671: the request identity of soos-remote (host, identity and Funnel
+            // checks, Tailscale login, challenge store).
+            "companion-identity",
             // GitHub #743 part 3: the intruder alarm lights through OpenRGB.
             "lights",
             // GitHub #679: locate the PC on request (redacted fix, gate, GeoClue2 adapter).

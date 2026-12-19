@@ -25,7 +25,9 @@
 > `crates/password-alerts/src/lib.rs` (with the lock-screen bounds), and the push store and
 > scheduler bounds and the offline history bounds in `crates/push-core/src/lib.rs`, and the
 > passkey store, web-session, enrolment-code and passkey baseline bounds in
-> `crates/companion-credentials/src/lib.rs`, all re-exported, GitHub #671),
+> `crates/companion-credentials/src/lib.rs`, and the host, identity and Funnel header bounds,
+> the `allowed_logins` bound and the challenge store bounds in
+> `crates/companion-identity/src/lib.rs`, all re-exported, GitHub #671),
 > `crates/web-crypto/src` (WebAuthn verification, Web Push encryption, CSPRNG seam), `crates/preview-jpeg/src`
 > (the JPEG path of the live camera view, its constants and `CameraWidth`, re-exported),
 > `crates/companion-http/src/http.rs` (HTTP/1.1 parsing and response encoding),
@@ -43,7 +45,9 @@
 > dispatcher stay in `crates/remote/src/push.rs`, the bus reads and the offline runtime in
 > `crates/remote/src/offline.rs`), `crates/companion-credentials/src` (the passkey store file,
 > the passkey-set baseline watch, the enrolment code file and the web sessions, re-exported at
-> their former paths), `crates/remote/src/config.rs`
+> their former paths), `crates/companion-identity/src` (the host, identity and Funnel
+> classification checks, `TailscaleLogin` and the WebAuthn challenge store, re-exported at their
+> former paths), `crates/remote/src/config.rs`
 > (configuration keys), `crates/remote/src/server.rs` (request handling). If this document and
 > the code disagree, report the drift: the invariant `remote_companion_contract` pins the parts
 > of this page the acceptance criteria rely on (matrix rows RMC1–RMC44, walkthroughs 185, 186

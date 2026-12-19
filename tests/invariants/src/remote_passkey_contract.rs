@@ -38,7 +38,9 @@ fn passkey_sources() -> Vec<(String, String)> {
     let files = remote_family_rust_files();
     for module in [
         "crates/remote/src/auth.rs",
-        "crates/remote/src/challenge.rs",
+        // GitHub #671: the challenge store moved to `soos-companion-identity` (ADR 2026-12-19;
+        // path migration only).
+        "crates/companion-identity/src/challenge.rs",
         // GitHub #671: the store, the enrolment code and the web sessions moved to
         // `soos-companion-credentials` (ADR 2026-12-17; path migration only).
         "crates/companion-credentials/src/credentials.rs",
@@ -516,7 +518,8 @@ fn fn_body<'a>(code: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// Test 53a (RMC-S21, F-2): `X-Forwarded-For` never grants anything: its constant is defined
-/// once in `lib.rs`, named only inside `identity::client_hint` (Funnel rate-limit hint) and
+/// once in `lib.rs` (of `soos-companion-identity` since GitHub #671; the companion re-exports
+/// it), named only inside `identity::client_hint` (Funnel rate-limit hint) and
 /// `self_origin::forwarded_source` (the tailnet self-origin refusal of GitHub #601, ADR
 /// 2026-12-11, whose only outcome is a refusal), and its literal appears nowhere else;
 /// `classify_request`, `authorize` and `check_host` never name it, and `self_origin.rs` never
@@ -528,11 +531,23 @@ fn test_rmc_s21_forwarded_for_is_read_only_by_client_hint() {
         let lowered = code.to_ascii_lowercase();
         let literal_count = lowered.matches("x-forwarded-for").count();
         let uses = code.matches("FORWARDED_FOR_HEADER").count();
-        // GitHub #671: the family has more than one `lib.rs`; the constant is the companion's.
-        if rel == "crates/remote/src/lib.rs" {
+        // GitHub #671: the family has more than one `lib.rs`; the constant moved with the
+        // identity checks to `soos-companion-identity` (ADR 2026-12-19, planned contract
+        // migration), and the companion's `lib.rs` only re-exports it.
+        if rel == "crates/companion-identity/src/lib.rs" {
             assert_eq!(literal_count, 1, "lib.rs defines the literal once");
             assert!(code.contains("pub const FORWARDED_FOR_HEADER: &str = \"x-forwarded-for\";"));
             assert_eq!(uses, 1, "lib.rs only defines the constant");
+        } else if rel == "crates/remote/src/lib.rs" {
+            assert_eq!(literal_count, 0, "the companion's lib.rs has no literal");
+            assert_eq!(
+                uses, 1,
+                "the companion's lib.rs only re-exports the constant"
+            );
+            assert!(
+                code.contains("pub use soos_companion_identity::{"),
+                "the companion's lib.rs re-exports it from soos-companion-identity"
+            );
         } else if rel.ends_with("/identity.rs") {
             assert_eq!(
                 literal_count, 0,

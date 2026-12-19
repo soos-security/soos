@@ -13,9 +13,9 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
-use soos_remote::config::TailscaleLogin;
-use soos_remote::identity::{authorize, check_host, AuthError, HostError};
-use soos_remote::{
+use soos_companion_identity::identity::{authorize, check_host, AuthError, HostError};
+use soos_companion_identity::login::TailscaleLogin;
+use soos_companion_identity::{
     FORWARDED_HOST_HEADER, FORWARDED_PROTO_HEADER, FORWARDED_PROTO_HTTPS, MAX_HOST_LEN,
     MAX_LOGIN_LEN,
 };
@@ -582,8 +582,10 @@ fn test_rmc_check_host_allowlist_applies_to_the_forwarded_host() {
 
 mod funnel_classification {
     use super::*;
-    use soos_remote::identity::{classify_request, client_hint, Caller, ClientHint, PathClass};
-    use soos_remote::{FORWARDED_FOR_HEADER, FUNNEL_HEADER, FUNNEL_HEADER_VALUE};
+    use soos_companion_identity::identity::{
+        classify_request, client_hint, Caller, ClientHint, PathClass,
+    };
+    use soos_companion_identity::{FORWARDED_FOR_HEADER, FUNNEL_HEADER, FUNNEL_HEADER_VALUE};
 
     const LOGIN_HEADER: &str = "Tailscale-User-Login";
     const MARKER: &str = "Tailscale-Funnel-Request";

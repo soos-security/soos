@@ -520,6 +520,10 @@ fn test_rbs_s6_no_new_dependency() {
         // GitHub #671 (Planned Contract Migration, spec rule 6): `p256` and `sha2` left with
         // the passkey store and the web sessions for `soos-companion-credentials`.
         "soos-companion-credentials",
+        // GitHub #671 (Planned Contract Migration, spec rule 6): the identity checks, the
+        // Tailscale login and the challenge store moved to `soos-companion-identity`; every
+        // external dependency stays (still used by the companion), none left or joined.
+        "soos-companion-identity",
         // GitHub #671 PR 1 (Planned Contract Migration, spec rule 6): `ciborium`, `getrandom`,
         // `hmac` and `aes-gcm` left with the web cryptography for `soos-web-crypto`.
         "base64ct",
