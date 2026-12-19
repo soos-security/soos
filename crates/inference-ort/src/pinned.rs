@@ -23,10 +23,18 @@ pub const PINNED_MANIFEST_SOURCE: &str = include_str!("../../../models/manifest.
 /// Attested `(id, sha256)` pairs of the opt-in models that the repository manifest does not
 /// declare. Each must equal its entry in the repository's opt-in models file under `models/`
 /// (checked by `pinned_manifest_tests::test_rh3_compiled_allow_list_matches_the_repository_manifests`).
-pub const PINNED_OPT_IN_MODELS: [(&str, &str); 1] = [(
-    "minifasnet_v1se_pad",
-    "a25886a85cdcfa2c4ea23edb71de35f250c17827b4cadd253a972b28c80fdf1e",
-)];
+pub const PINNED_OPT_IN_MODELS: [(&str, &str); 2] = [
+    (
+        "minifasnet_v1se_pad",
+        "a25886a85cdcfa2c4ea23edb71de35f250c17827b4cadd253a972b28c80fdf1e",
+    ),
+    // MediaPipe Face Landmarker v2 bundle, eye-state backend of the presence intent gesture
+    // (GitHub #680, ADR 2026-12-19 "Eye-State Model for the Double-Blink Intent Signal").
+    (
+        "mediapipe_face_landmarker_v2",
+        "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+    ),
+];
 
 /// Length of a hexadecimal SHA-256 digest.
 const SHA256_HEX_LEN: usize = 64;

@@ -701,6 +701,8 @@ mod tests {
             "intruder",
             // GitHub #680: the presence intent gesture machine.
             "intent",
+            // GitHub #680: the in-memory TFLite to ONNX converter of the eye-state model.
+            "tflite-onnx",
             // GitHub #671 PR 1: the web cryptography extracted from soos-remote.
             "web-crypto",
             // GitHub #682: the BLE proximity token logic.
@@ -4542,6 +4544,13 @@ mod enroll_thresholds_contract;
 /// rows MDH8-MDH10).
 #[cfg(all(test, unix))]
 mod model_store_contract;
+
+/// Eye-state model of the double-blink intent signal (GitHub #680): the MediaPipe Face
+/// Landmarker bundle is attested only in the opt-in manifest, its converted graphs are pinned
+/// in code and manifest alike, and the converter crate stays dependency-free and silent
+/// (rows EYM10-EYM12).
+#[cfg(all(test, unix))]
+mod eye_state_model_contract;
 
 /// Structural provenance of third-party ONNX models (GitHub #554, review finding INFR-02): the
 /// stdlib-only graph digest tool, the comparison that refuses any structural difference, the

@@ -88,8 +88,9 @@ converted_sha256 = "49f0072a537dae287b8e1306cbd4dd7ad8ec9cf8dc8e68746755ad891ca7
 structural_digest = "c1eff45dec76268f2c4e461a46e0d8a0bd41688a7c0b448e930da77b03866a7e"
 
 # Pending: eye-state model of the presence intent gesture (GitHub #680; ADR 2026-12-12 "Double
-# Blink Wired Behind an Eye-State Trait"). No entry exists on purpose: no candidate has a
-# verified licence (model file and training data), a pinned source revision, a SHA-256 and a size
-# yet, and a placeholder digest is never written here. The entry lands with the model, after the
-# provenance check of GitHub #554 and an RGB and IR check. Until then soos-daemon has no eye-state
-# backend and `[presence] presence_intent = "double_blink"` fails closed.
+# Blink Wired Behind an Eye-State Trait"). The model is chosen and attested in
+# models/optional_models.toml (ADR 2026-12-19 "Eye-State Model for the Double-Blink Intent
+# Signal": licence, source, SHA-256, size and the pinned in-memory ONNX conversion), but
+# soos-daemon does not load it yet, so no section exists here:
+# a placeholder digest is never written here. Until the wiring change lands,
+# `[presence] presence_intent = "double_blink"` fails closed.

@@ -8,9 +8,10 @@
 //! bounded ([`check_eye_state_input`]). Scores go from `0.0` (closed) to `1.0` (open); the caller
 //! (`soos-daemon`) refuses a burst on any value that is not finite or outside that range.
 //!
-//! No production backend exists yet: the eye-state ONNX model (licence, provenance, SHA-256,
-//! size) is pending, so only the hardware-free [`crate::mock::MockEyeStateEstimator`] implements
-//! the trait. A backend never logs a crop or a score.
+//! Backends: [`crate::eye_state_model::OrtEyeStateEstimator`] (MediaPipe Face Landmarker v2,
+//! ADR 2026-12-19 "Eye-State Model for the Double-Blink Intent Signal"; not wired into the daemon
+//! yet) and the hardware-free [`crate::mock::MockEyeStateEstimator`]. A backend never logs a crop
+//! or a score.
 
 use crate::error::InferenceError;
 

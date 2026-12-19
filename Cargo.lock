@@ -4226,6 +4226,7 @@ dependencies = [
  "proptest",
  "serde",
  "sha2 0.10.9",
+ "soos-tflite-onnx",
  "tempfile",
  "thiserror 2.0.20",
  "toml",
@@ -4555,6 +4556,13 @@ name = "soos-test-fixtures"
 version = "0.1.0"
 dependencies = [
  "soos-frame",
+]
+
+[[package]]
+name = "soos-tflite-onnx"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]

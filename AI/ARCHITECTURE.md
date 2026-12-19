@@ -285,9 +285,12 @@ bounded burst (`INTENT_BURST_BUDGET_MS = 3090 ms`: the 3 s gesture window, one i
 poll) in which every frame takes the whole pipeline above plus an eye-state read on the 112×112
 aligned crop, so a confirmed presence unlock takes up to about 3.1 s longer, and the presence reveal
 floor and post-scan hold grow by the same amount. The eye-state model is a fourth model of 1 to
-4 MB (owner decision 2026-12-12) that is **not pinned yet**: until it lands, `models/manifest.toml`
-has no entry for it and the gesture fails closed (ADR 2026-12-12 "Double Blink Wired Behind an
-Eye-State Trait"). The PAM decision budget above is unchanged.
+4 MB (owner decision 2026-12-12): Google's MediaPipe Face Landmarker v2 bundle (3.76 MB, Apache-2.0),
+attested in `models/optional_models.toml` and converted in memory to two pinned ONNX graphs by
+`soos-tflite-onnx` (ADR 2026-12-19 "Eye-State Model for the Double-Blink Intent Signal"). One
+eye-state read (Face Mesh V2 then Blendshape V2) took about 7 ms on the development laptop. It is
+**not wired into the daemon yet**: until the next change, the gesture fails closed (ADR 2026-12-12
+"Double Blink Wired Behind an Eye-State Trait"). The PAM decision budget above is unchanged.
 
 ---
 
@@ -309,6 +312,7 @@ soos/
 │   ├── camera-v4l/               # V4L2 MMAP capture, mock-camera feature
 │   ├── frame/                    # soos-frame pure Frame/PixelFormat/SensorType (portable)
 │   ├── intent/                   # soos-intent pure deliberate-gesture machine of the presence intent signal (std only, ADR 2026-12-12)
+│   ├── tflite-onnx/              # soos-tflite-onnx pure bounded in-memory TFLite to ONNX converter of the MediaPipe eye-state bundle (std only, no dependency, ADR 2026-12-19)
 │   ├── sonar/                    # soos-sonar pure DSP of the experimental opt-in ultrasonic sonar presence sensing (std only, no I/O; only soos-sonar-helper depends on it; its verdicts never unlock; ADR 2026-12-19, GitHub #819)
 │   ├── sonar-helper/             # soos-sonar-helper user-level audio helper of the sonar (user unit, off by default): internal-speaker rule, fixed-path pw-cat streams pinned to the built-in device, self-test and calibration, wiped buffers, no audio on disk or in logs (ADR 2026-12-19, GitHub #819 PR 2)
 │   ├── vision/                   # preprocessing, alignment, cosine similarity
