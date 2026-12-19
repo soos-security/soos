@@ -301,6 +301,11 @@ Done after the push extraction, once `crates/remote/src` passed the threshold ag
 walkthrough 430) moves `credentials.rs`, `passkey_watch.rs`, `enroll.rs` and `websession.rs` whole to
 `soos-companion-credentials` (19,028 lines left).
 
+Done when `crates/remote/src` had grown back to 19,320 lines (owner decision 2026-12-19: extract now): ADR 2026-12-19
+"Extraction of `soos-companion-identity` From `soos-remote`" (spec `AI/architect_spec_extract_companion_identity.md`,
+walkthrough 455) moves `identity.rs` and `challenge.rs` whole, with `TailscaleLogin` of `config.rs`, to
+`soos-companion-identity` (18,431 lines left), and moves their two pure suites into its `tests/it`.
+
 Acceptance per PR (numbered; matrix rows in parentheses):
 
 - **A1** The crate is registered completely (SPL1).

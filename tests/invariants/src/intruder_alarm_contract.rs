@@ -345,7 +345,9 @@ mod ia1c {
     const HANDLERS: &str = "crates/remote/src/server/intruder_handlers.rs";
     const ENGINE: &str = "crates/remote/src/intruder.rs";
     const ROUTES: &str = "crates/remote/src/routes.rs";
-    const CHALLENGE: &str = "crates/remote/src/challenge.rs";
+    // GitHub #671 (ADR 2026-12-19, path migration only): the challenge store moved to
+    // `soos-companion-identity`.
+    const CHALLENGE: &str = "crates/companion-identity/src/challenge.rs";
     const APP_JS: &str = "crates/remote/assets/app.js";
     const INDEX: &str = "crates/remote/assets/index.html";
 

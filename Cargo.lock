@@ -4049,6 +4049,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-companion-identity"
+version = "0.1.0"
+dependencies = [
+ "soos-companion-credentials",
+ "soos-web-crypto",
+ "subtle",
+ "thiserror 2.0.20",
+ "tokio",
+]
+
+[[package]]
 name = "soos-companion-state"
 version = "0.1.0"
 dependencies = [
@@ -4485,6 +4496,7 @@ dependencies = [
  "serde_json",
  "soos-companion-credentials",
  "soos-companion-http",
+ "soos-companion-identity",
  "soos-companion-state",
  "soos-intruder",
  "soos-locate",

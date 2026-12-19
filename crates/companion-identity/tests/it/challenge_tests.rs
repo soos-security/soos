@@ -17,14 +17,16 @@
 
 use tokio::time::Instant;
 
-use soos_remote::challenge::{
+use soos_companion_credentials::MAX_WEB_SESSIONS;
+use soos_companion_identity::challenge::{
     ChallengeBinding, ChallengeError, ChallengePurpose, ChallengeStore, Taken,
 };
-use soos_remote::identity::PathClass;
-use soos_remote::{
-    CHALLENGE_BYTES, MAX_PENDING_CHALLENGES, MAX_PENDING_FUNNEL_RING_CHALLENGES,
-    MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES, MAX_WEB_SESSIONS,
+use soos_companion_identity::identity::PathClass;
+use soos_companion_identity::{
+    MAX_PENDING_CHALLENGES, MAX_PENDING_FUNNEL_RING_CHALLENGES,
+    MAX_PENDING_FUNNEL_UNLOCK_CHALLENGES,
 };
+use soos_web_crypto::CHALLENGE_BYTES;
 
 use ChallengePurpose::{CameraView, Ring, Unlock};
 use PathClass::{Funnel, Tailnet};
