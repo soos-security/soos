@@ -58,6 +58,10 @@ use crate::session_policy::{
     DEFAULT_PROC_ROOT,
 };
 use crate::shutdown::BlockingTasks;
+use crate::sonar_report::{
+    advance_sequence, keep_verdict, SonarBoard, SonarIntake, SonarRefusal,
+    SONAR_SESSION_CHECK_TIMEOUT_MS,
+};
 use crate::subordinate_ids::{
     SubordinateIdRanges, SubordinateIdSource, DEFAULT_SUBUID_PATH, SUBUID_EXAMINE_TIMEOUT_MS,
     SUBUID_RECHECK_INTERVAL_MS,
@@ -73,6 +77,7 @@ use soos_policy::{
 };
 use soos_protocol::codec::{encode, encode_preview, CodecError};
 use soos_protocol::message::{decode_client_message, ClientMessage, FrameFormat};
+use soos_protocol::sonar::{decode_sonar_report, SonarReport, MESSAGE_TAG_SONAR_REPORT};
 use soos_protocol::types::{
     Event, EventKind, LockStateResponse, PreviewResponse, ReasonClass, Request, RequestId,
     RequestKind, Response, StatusResponse, Verdict, CURRENT_VERSION, MAX_MESSAGE_SIZE,
@@ -152,6 +157,15 @@ struct ProcessedOutput {
     key_relay: Option<KeyRelayStart>,
     /// The deferred face success of `key_and_face` (see [`ResponseOutput`]).
     face_success: Option<ScanGuard>,
+}
+
+/// Per-connection state of the request loop.
+#[derive(Debug, Default)]
+struct ConnectionState {
+    /// The preview peer classification of the connection.
+    preview: PreviewPeerState,
+    /// The sequence number of the last admitted sonar report (GitHub #819 PR 3).
+    sonar_seq: Option<u32>,
 }
 
 /// Per-connection preview state (GitHub #345): the peer origin, classified once on the first
@@ -317,6 +331,9 @@ pub struct ConnectionDispatcher {
     camera_trust: Arc<CameraTrust>,
     /// Per-peer-UID `LockState` quota, separate from every other limiter (GitHub #380).
     lock_state_limiter: tokio::sync::Mutex<RateLimiter>,
+    /// Sonar report intake (GitHub #819 PR 3, `[presence] sonar_enabled`): `None` (the default)
+    /// refuses every sonar report.
+    sonar: Option<SonarIntake>,
     /// Account database used to check the account recorded in a template (GitHub #499).
     account_name_fn: AccountNameFn,
     /// `CLOCK_REALTIME` clock of the escalating face back-off (GitHub #507); production
@@ -403,6 +420,7 @@ impl ConnectionDispatcher {
             lock_state: LockStateBoard::new(),
             camera_trust: Arc::new(CameraTrust::new()),
             lock_state_limiter: lock_state_limiter(),
+            sonar: None,
             account_name_fn: system_account_name,
             unix_clock_fn: current_unix_nanos,
             face_backoff: default_face_backoff_store(),
@@ -460,6 +478,7 @@ impl ConnectionDispatcher {
             lock_state: LockStateBoard::new(),
             camera_trust: Arc::new(CameraTrust::new()),
             lock_state_limiter: lock_state_limiter(),
+            sonar: None,
             account_name_fn: system_account_name,
             unix_clock_fn: current_unix_nanos,
             face_backoff: default_face_backoff_store(),
@@ -577,6 +596,14 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_camera_trust(mut self, trust: Arc<CameraTrust>) -> Self {
         self.camera_trust = trust;
+        self
+    }
+
+    /// Admits sonar verdict reports into `board`, shared with the presence worker (GitHub #819
+    /// PR 3). Without it every sonar report is refused and its connection dropped.
+    #[must_use]
+    pub fn with_sonar_board(mut self, board: SonarBoard) -> Self {
+        self.sonar = Some(SonarIntake::new(board));
         self
     }
 
@@ -900,7 +927,7 @@ impl ConnectionDispatcher {
 
         let opened_at = Instant::now();
         let mut requests_processed: usize = 0;
-        let mut preview_state = PreviewPeerState::default();
+        let mut conn_state = ConnectionState::default();
         loop {
             if requests_processed >= self.peer_limits.max_requests_per_connection {
                 self.log_rejection(|suppressed| {
@@ -945,7 +972,7 @@ impl ConnectionDispatcher {
                     account,
                     admission,
                     first_frame_timeout,
-                    &mut preview_state,
+                    &mut conn_state,
                 ),
             )
             .await;
@@ -1049,8 +1076,12 @@ impl ConnectionDispatcher {
         account: PeerAccount,
         admission: AdmissionClass,
         first_frame_timeout: Option<Duration>,
-        preview_state: &mut PreviewPeerState,
+        conn_state: &mut ConnectionState,
     ) -> Result<ProcessedOutput, DaemonError> {
+        let ConnectionState {
+            preview: preview_state,
+            sonar_seq,
+        } = conn_state;
         // Start of the outer `connection_timeout` window for this request: every later budget
         // (camera wake, consensus loop, inference admission) is measured from here (#159).
         let request_started = Instant::now();
@@ -1088,6 +1119,44 @@ impl ConnectionDispatcher {
         } else {
             read_client_frame(stream).await?
         };
+
+        // Step 3b (GitHub #819 PR 3): a sonar report is not a client message
+        // (`decode_client_message` refuses its tag); it is decoded and admitted on its own path,
+        // never on the auth-reserved connection, and is never answered.
+        if body_buffer.last() == Some(&MESSAGE_TAG_SONAR_REPORT) {
+            let decoded = decode_sonar_report(&body_buffer);
+            drop(body_buffer);
+            let report = match decoded {
+                Ok(report) if admission != AdmissionClass::AuthReserve => report,
+                Ok(_) => {
+                    return Err(DaemonError::Protocol(
+                        "Only Auth is admitted on the auth-reserved connection".into(),
+                    ))
+                }
+                Err(err) => {
+                    self.log_rejection(|suppressed| {
+                        warn!(
+                            peer_uid = peer.uid,
+                            error = %err,
+                            suppressed,
+                            "Rejected sonar report; closing connection"
+                        );
+                    });
+                    return Err(DaemonError::Protocol(format!(
+                        "Rejected sonar report: {err}"
+                    )));
+                }
+            };
+            self.handle_sonar_report(peer.uid, account, report, sonar_seq)
+                .await?;
+            return Ok(ProcessedOutput {
+                encoded_response: None,
+                completion_error: None,
+                one_shot: false,
+                key_relay: None,
+                face_success: None,
+            });
+        }
 
         // Step 4: Classify the frame by protocol rule (GitHub #204 / DMN-15): the message tag
         // trailer selects the type; a legacy untagged frame is accepted only when it decodes
@@ -1189,6 +1258,80 @@ impl ConnectionDispatcher {
                 })
             }
         }
+    }
+
+    /// Admits one sonar verdict report (GitHub #819 PR 3, `crate::sonar_report`): the sonar is
+    /// on, the peer is an unprivileged, non-subordinate UID, the clocks read, the per-UID quota
+    /// holds, the peer UID owns a local seat session, and the sequence grows on this connection.
+    /// The verdict is then kept under the peer's `SO_PEERCRED` UID with its `CLOCK_BOOTTIME`
+    /// receive time. Every refusal drops the connection without an answer; nothing else
+    /// happens (no attempt, no camera, no session call).
+    async fn handle_sonar_report(
+        &self,
+        peer_uid: u32,
+        account: PeerAccount,
+        report: SonarReport,
+        last_seq: &mut Option<u32>,
+    ) -> Result<(), DaemonError> {
+        let refusal = self
+            .admit_sonar_report(peer_uid, account, &report, last_seq)
+            .await;
+        if let Err(refusal) = refusal {
+            self.log_rejection(|suppressed| {
+                debug!(
+                    peer_uid,
+                    reason = refusal.as_str(),
+                    suppressed,
+                    "Sonar report refused; closing connection"
+                );
+            });
+            return Err(DaemonError::Protocol(format!(
+                "Sonar report refused: {}",
+                refusal.as_str()
+            )));
+        }
+        Ok(())
+    }
+
+    async fn admit_sonar_report(
+        &self,
+        peer_uid: u32,
+        account: PeerAccount,
+        report: &SonarReport,
+        last_seq: &mut Option<u32>,
+    ) -> Result<(), SonarRefusal> {
+        let Some(intake) = self.sonar.as_ref() else {
+            return Err(SonarRefusal::Disabled);
+        };
+        if peer_uid == 0 || account == PeerAccount::Subordinate {
+            return Err(SonarRefusal::PeerNotAllowed);
+        }
+        let now_ns = self.now_nanos().map_err(|_| SonarRefusal::Clock)?;
+        let boot_ns = (self.boot_clock_fn)().map_err(|_| SonarRefusal::Clock)?;
+        if !intake.within_quota(peer_uid, now_ns).await {
+            return Err(SonarRefusal::RateLimited);
+        }
+        let validator = self.session_validator.clone();
+        let local_seat = tokio::time::timeout(
+            Duration::from_millis(SONAR_SESSION_CHECK_TIMEOUT_MS),
+            tokio::task::spawn_blocking(move || validator.has_local_seat_session(peer_uid)),
+        )
+        .await;
+        if !matches!(local_seat, Ok(Ok(true))) {
+            return Err(SonarRefusal::NoLocalSession);
+        }
+        if !advance_sequence(last_seq, report) {
+            return Err(SonarRefusal::Sequence);
+        }
+        intake
+            .board()
+            .record(peer_uid, keep_verdict(report.verdict), boot_ns);
+        debug!(
+            peer_uid,
+            verdict = report.verdict.class(),
+            "Sonar report admitted"
+        );
+        Ok(())
     }
 
     /// Applies a `PasswordSucceeded` event: forgets the escalating face back-off of the

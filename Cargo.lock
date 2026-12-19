@@ -4543,6 +4543,7 @@ name = "soos-sonar-helper"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "soos-protocol",
  "soos-sonar",
  "soos-sonar-helper",
  "tempfile",

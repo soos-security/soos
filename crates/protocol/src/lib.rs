@@ -33,7 +33,9 @@
 //! ([`codec::CodecError::TrailingBytes`] otherwise). Client-to-daemon frames (`Request`,
 //! `Event`) carry a one-byte message tag trailer (GitHub #204); see [`message`] and
 //! `Docs/IPC_PROTOCOL.md`. The PIN blind relay of a physical security key unlock (GitHub #817)
-//! adds four fixed-size tagged messages on the `Auth` connection; see [`key_relay`].
+//! adds four fixed-size tagged messages on the `Auth` connection; see [`key_relay`]. The
+//! experimental sonar (GitHub #819 PR 3) adds one fixed-size, one-way tagged report; see
+//! [`sonar`].
 
 #![forbid(unsafe_code)]
 #![deny(clippy::all, clippy::pedantic)]
@@ -46,6 +48,7 @@ pub mod codec;
 pub mod key_relay;
 pub mod message;
 pub mod service;
+pub mod sonar;
 pub mod types;
 
 pub use codec::{decode, encode};
@@ -56,6 +59,10 @@ pub use key_relay::{
 pub use message::{
     decode_client_message, encode_event, encode_request, ClientMessage, FrameFormat, MessageError,
     MESSAGE_TAG_EVENT, MESSAGE_TAG_REQUEST,
+};
+pub use sonar::{
+    decode_sonar_report, SonarReport, SonarReportError, SonarUnknownCause, SonarVerdict,
+    MESSAGE_TAG_SONAR_REPORT,
 };
 pub use types::{
     Event, EventKind, LockStateResponse, LockWidgetState, ReasonClass, Request, RequestKind,

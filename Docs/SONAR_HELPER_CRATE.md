@@ -29,6 +29,7 @@ dependencies: `soos-sonar` and `zeroize` only. Nothing depends on it.
 | `sync` | Alignment of a ping run on the direct path (`find_direct_offset`, `FrameCutter`) |
 | `flow` | `calibrate` (self-test and calibration plans), `monitor`, their bounds |
 | `message` | `SonarReport`, `ReportVerdict`, `ReportUnknown`: the verdict message and its strict 8-byte encoding |
+| `link` | `DaemonLink` (sender thread), `Pacer` (send schedule) and `frame`: the one-way link of `--monitor` to the daemon socket (#819 PR 3) |
 | `buffer` | `SampleBuf`, the bounded sample buffer wiped after every frame and on drop |
 | `error` | `AudioError`, `SyncError`, `HelperError`: classes only |
 | `cli` | The command line |
@@ -101,6 +102,13 @@ soos-sonar-helper --calibrate                # 8 silent and 32 ping frames (leav
 soos-sonar-helper --monitor [--seconds N]    # calibrate, then a verdict line on every change
 ```
 
+Since #819 PR 3, `--monitor` also hands every verdict to `link::DaemonLink`, which sends it to the daemon socket
+`/run/soos/daemon.sock` (one-way, `Docs/IPC_PROTOCOL.md` §16): at once on a change (at most every 250 ms) and again
+every second, on one persistent connection, reconnecting on the next due report after any error. The printed lines
+are unchanged; self-test, calibration and `--check-route` send nothing. The daemon admits the reports only with
+`[presence] sonar_enabled = true` and the absence lock on (`Docs/DAEMON.md` §6.7); without a daemon, or with the
+sonar off there, the monitor runs as before and the daemon stays camera-only.
+
 The calibration records the emission-free frames in a run **without any playback process**, then the ping frames in
 an aligned ping run, and hands both to `soos_sonar::Calibrator`. Its refusals (`band-not-passed`, `echo-too-weak`,
 `room-not-still`, `unstable-latency`, `clipped`, `microphone-silent`, ...) come back as `HelperError::Calibration`;
@@ -127,7 +135,7 @@ the daemon integration and the setup question (PR 3 and PR 4).
 `3` non-finite, `4` clipped, `5` silent, `6` output-changed, `7` route-not-internal, `8` audio-unavailable) and the
 sequence number (`u32`, little endian). Decoding is strict (length, header, codes). The message carries no sample,
 level, score, device or time; `ReportVerdict::hint` gives the only action the daemon may take. The monitor reports on
-change only; PR 3 adds what the daemon needs for staleness.
+change; the daemon link of PR 3 repeats the latest verdict every second so the daemon can drop a stale one (3 s).
 
 ## 7. Privacy
 

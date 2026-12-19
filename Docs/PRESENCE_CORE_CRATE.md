@@ -34,6 +34,7 @@ the bounded reads), `zeroize` (the shadow and tally buffers) and `thiserror`. On
 | `session_state` | `SessionId`, `LogindSessionState` | the two types of `crates/daemon/src/presence/logind.rs` |
 | `skip_reason` | `SkipReason` | the enum of `crates/daemon/src/presence/worker.rs` |
 | `clock` | `nanos_from_clock`, the `clock_gettime` reading of the account guard | the body of `soos_daemon::pipeline::current_monotonic_nanos_from_clock` |
+| `sonar` | `SonarConfig` and its bounds, `SonarVerdict`, `SonarObservation`, `SonarInbox`, `CameraPlan`, `CameraReason`, `SonarScheduler`: the pure hybrid camera scheduler of the experimental sonar (#819 PR 3, `Docs/DAEMON.md` §6.7); it only answers whether the camera may stay off on a tick of the absence watch, never a lock or an unlock | new (#819 PR 3) |
 
 Every constant is defined once in the daemon family (SPL7); `crates/daemon/src/presence/mod.rs` defines none.
 
@@ -70,6 +71,7 @@ message (SPL17). Per owner answer Q4, the account guard's injectable realtime cl
 | `tests/it/presence_account_tests.rs` | 62 |
 | `tests/it/presence_display_tests.rs` | 13 |
 | `tests/it/presence_followups_pam_conf_tests.rs` | 11 |
+| `tests/it/sonar_scheduler_tests.rs` (#819 PR 3, SPI3–SPI4) | 10 |
 | unit tests of `src/lost_mode.rs` | 10 |
 
 The suites moved from `soos-daemon` (`presence_account_tests` was a separate test binary of its allow-list; it holds

@@ -263,6 +263,8 @@ larger frames decimated), because `soos-remote` has no image decoder.
 | `presence_intent` | string | `"none"` | Intent gesture of presence unlock (GitHub #680): `"none"` (presence unchanged) or `"double_blink"`, exact lower-case strings. `"long_close"` is not offered (owner decision 2026-12-12) and is refused like any other value; the error names the key, never the value. **No eye-state model ships yet**: with `"double_blink"` presence never unlocks and the daemon warns at start-up. See §6.5. |
 | `absence_lock` | string | `"off"` | Maximum security mode (GitHub #811): `"off"` or `"on"`, exact lower-case strings. With `"on"` the camera samples the owner while the owner's seat session is **unlocked**, and the owner's unlocked seat sessions are locked once the owner has not been seen for `absence_lock_delay_s`. It only ever locks. `"on"` needs `enabled = true` (a startup error otherwise). Any other value, and any other key that looks like these (ASCII case-insensitive: starting with `abs` or containing `absen`, such as `absense_lock` or `Absence_Lock`, in `[presence]`, at the root or in another table), is a startup error naming the key, never the value. It applies only to users who opted in to presence (§6 "Per-user opt-in"). See §6.6 for the costs. |
 | `absence_lock_delay_s` | integer (s) | `8` | Time without the owner in front of the camera before the lock; `3..=120`, validated even when `absence_lock = "off"`. |
+| `sonar_enabled` | boolean | `false` | **Experimental** ultrasonic sonar of the absence watch (GitHub #819 PR 3, §6.7): with `true`, the latest sonar verdict of the owner's user-level helper `soos-sonar-helper` may keep the camera off on a tick of the absence watch. It needs `absence_lock = "on"` (a startup error otherwise). Off by default; the sonar never unlocks and never locks on its own. |
+| `sonar_max_unconfirmed_s` | integer (s) | `60` | Longest time the camera may stay off while the sonar says `present`: the camera matches the owner again at least this often; `10..=300`, validated even when the sonar is off. Any other key containing `sonar` (ASCII case-insensitive, anywhere in the file) is a startup error naming the key, never the value. |
 
 Presence is also a **per-user opt-in** (security review 2026-11-10, DPRS-02 / GitHub #516), stored
 next to the template and not in `daemon.toml`: see §6 "Per-user opt-in". `enabled = true` only
@@ -1073,6 +1075,43 @@ ADR 2026-12-12 "Presence Absence Lock (Maximum Security Mode)".
   to presence (`sudo soos-enroll presence on --username <user>`).
 - **Not done yet.** The false-lock rate and the power cost on a real laptop are measured on
   hardware.
+
+### 6.7 Experimental Sonar of the Absence Watch (GitHub #819 PR 3)
+
+Source of truth: `crates/presence-core/src/sonar.rs` (`SonarScheduler`, pure),
+`crates/daemon/src/presence/worker/sonar.rs` (the glue in the absence watch) and
+`crates/daemon/src/sonar_report.rs` (the report intake of the dispatcher); ADR 2026-12-19
+"Experimental Ultrasonic Sonar Presence Sensing", amendment "PR 3".
+
+- **What it does.** With `[presence] sonar_enabled = true` (and `absence_lock = "on"`), the
+  user-level helper `soos-sonar-helper --monitor` of the owner (`Docs/SONAR_HELPER_CRATE.md`)
+  sends its verdict (`present`, `absent`, `approaching`, `leaving`, `unknown`) to the daemon socket
+  (`Docs/IPC_PROTOCOL.md` §16). On a due tick of the absence watch (§6.6) the camera stays off
+  (skip reason `sonar_camera_off`, nothing recorded in the watch) only when the owner's latest
+  report is a `present` received at most 3 s ago (`SONAR_REPORT_STALE_MS`) **and** the camera
+  matched the owner less than `sonar_max_unconfirmed_s` ago. Every other case samples the camera
+  exactly as without the sonar: no report, a stale or future-dated one, `unknown`, `absent`,
+  `leaving` (the camera confirms before any lock), `approaching` (the camera looks), the first
+  sample of a period, a camera miss (the camera then samples on every due tick until it matches
+  again), or a clock failure.
+- **Restrict-only.** The sonar never unlocks and never locks on its own: its only output is
+  "the camera may stay off this tick". Every lock still follows a camera miss of the #811 watch,
+  and the presence unlock path of a locked session never reads it (the face consensus decides
+  every unlock). A wrong or forged `present` from the owner's own processes can only delay an
+  absence lock by at most `sonar_max_unconfirmed_s` compared with the camera-only watch. After a
+  sonar-covered stretch longer than `absence_lock_delay_s`, the first camera miss locks at once
+  (the delay counts from the last camera match).
+- **Who may report.** A report is admitted only from an unprivileged, non-subordinate peer whose
+  `SO_PEERCRED` UID owns a local seat session, at most `SONAR_MAX_REPORTS_PER_SEC` (8) per second
+  per UID, with a sequence number that grows on its connection; it is kept under that UID, and
+  the absence watch reads only the report of the UID it watches. Any refusal or malformed frame
+  closes the connection; the daemon never answers a report. With the sonar off, every report is
+  refused.
+- **Clock.** `CLOCK_BOOTTIME`: suspended time counts, so after a resume the report is stale and
+  the confirmation bound has passed; the camera samples at once.
+- **Visibility.** The journal carries the UID and enum reasons only (`debug`): never a level, a
+  score or a time. `soos-admin status`, the setup question and the GUI row come with PR 4.
+- **Not done yet.** Hardware validation (PR 5).
 
 ## 7. Lock-Screen State Snapshot (GitHub #380)
 

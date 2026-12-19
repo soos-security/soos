@@ -105,7 +105,8 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         let Some(key) = target.sessions.first() else {
             return self.skip(SkipReason::NoLockedSession);
         };
-        if watch.follow(key, target.uid, now_ns) {
+        let new_period = watch.follow(key, target.uid, now_ns);
+        if new_period {
             debug!(
                 uid = target.uid,
                 "Absence lock: watching the unlocked session"
@@ -114,6 +115,16 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         self.absence_followed = true;
         if !watch.sample_due(now_ns, interval) {
             return self.skip(SkipReason::NotDue);
+        }
+        // GitHub #819 PR 3: the experimental sonar may only let the camera stay off this tick
+        // (nothing is recorded in the watch); it never produces a sample.
+        if let Some(link) = self.sonar.as_mut() {
+            if new_period {
+                link.reset();
+            }
+            if !link.camera_needed(self.boot_clock_fn, target.uid) {
+                return self.skip(SkipReason::SonarCameraOff);
+            }
         }
         let sample = match self.absence_sample(&target).await {
             Ok(sample) => sample,
@@ -126,6 +137,9 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         let Ok(at_ns) = (self.clock_fn)() else {
             return self.skip(SkipReason::ClockUnavailable);
         };
+        if let Some(link) = self.sonar.as_mut() {
+            link.record_camera(self.boot_clock_fn, sample);
+        }
         let Some(watch) = self.absence.as_mut() else {
             return self.skip(SkipReason::NoLockedSession);
         };

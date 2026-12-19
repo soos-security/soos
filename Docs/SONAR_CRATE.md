@@ -25,7 +25,7 @@ SON17); `pam_soos.so` never depends on it.
 |---|---|---|
 | 1 | The ADR and this crate: chirp, matched filter, calibration gate, estimator, hints, synthetic-signal tests | Delivered (walkthrough 447) |
 | 2 | User-level audio helper in the owner's session (PipeWire / PulseAudio tools, internal-speaker rule, self-test, buffer wiping, sandboxed user unit): `soos-sonar-helper`, `Docs/SONAR_HELPER_CRATE.md` | Delivered (walkthrough 448) |
-| 3 | Presence integration: verdict message to the daemon, hybrid scheduler with the #811 watch, bounded camera-off time, mock sonar tests | **Pending** |
+| 3 | Presence integration (#819 PR 3): verdict report on the daemon socket (`Docs/IPC_PROTOCOL.md` §16), pure hybrid scheduler with the #811 watch in `soos-presence-core` (`sonar` module), bounded camera-off time (`sonar_max_unconfirmed_s`), mock sonar tests; the daemon does not depend on this crate | Delivered (walkthrough 449) |
 | 4 | Setup Advanced-mode question, `soos-admin sonar`, status line, GUI row (off by default) | **Pending** |
 | 5 | Hardware validation on real laptops (band response, false detections, power cost) | **Pending** |
 

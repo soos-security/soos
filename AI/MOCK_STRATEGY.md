@@ -237,3 +237,10 @@ records audio:
   deadline, end of stream and the reaping of both children; never an audio tool.
 - Only real laptops can confirm the band response, `pw-cat --properties` (`node.dont-fallback`
   included) and the `pactl` port names of each driver (matrix SAH20, GitHub #819 PR 5).
+- **Mock sonar of the daemon (GitHub #819 PR 3).** The daemon's hybrid tests need no helper:
+  they write verdicts with a chosen receive time straight into the shared `SonarBoard` that the
+  presence worker reads (`crates/daemon/tests/it/presence_sonar_tests.rs`), next to the mock
+  camera and `MockPresenceLogind`; the socket intake tests send real 13-byte frames on a test
+  socket (`sonar_intake_tests.rs`), and the helper's link tests use a `UnixListener` in a
+  temporary directory (`crates/sonar-helper/tests/it/link_tests.rs`). The pure scheduler is
+  tested alone (`crates/presence-core/tests/it/sonar_scheduler_tests.rs`).

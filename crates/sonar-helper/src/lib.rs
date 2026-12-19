@@ -10,7 +10,9 @@
 //!   and the production [`audio::SystemAudio`].
 //! - [`sync`]: alignment of a ping run on the direct path.
 //! - [`flow`]: self-test, calibration and the monitor loop.
-//! - [`message`]: [`message::SonarReport`], the verdict message PR 3 sends to the daemon.
+//! - [`message`]: [`message::SonarReport`], the verdict message sent to the daemon.
+//! - [`link`]: the one-way link to the daemon socket of `--monitor` (GitHub #819 PR 3): frame,
+//!   send schedule and sender thread.
 //! - [`buffer`]: wiped, bounded sample buffers.
 //! - [`cli`]: the command line.
 //!
@@ -25,6 +27,7 @@ pub mod buffer;
 pub mod cli;
 pub mod error;
 pub mod flow;
+pub mod link;
 pub mod message;
 pub mod route;
 pub mod sync;
