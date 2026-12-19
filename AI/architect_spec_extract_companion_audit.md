@@ -36,7 +36,7 @@ adapter, the mock and every constant stay in `soos-locate`, which keeps LOC-S1 (
 | Candidate | `src/` lines | Verdict |
 |---|---:|---|
 | `audit.rs` | 1,017 | **chosen**: after section 2 its outside reads are `PathClass` (`soos-companion-identity`), `PasskeySetChange` (`soos-companion-credentials`), `soos_intruder::{ArmSource, ThresholdSource}` and `LocateOutcome` (`soos-locate-types`); no crate constant, no `pub(crate)` item, no tokio |
-| `config.rs` | 1,392 | rejected for now: besides `LocateMode` it reads about 30 crate constants of `crates/remote/src/lib.rs`, among them `BUILT_IN_ANDROID_CERT_FINGERPRINT` and `ANDROID_APP_PACKAGE` (`AndroidAppConfig::built_in`). The fingerprint is the release-signing pin: `scripts/android_release_fingerprint.sh`, `scripts/setup_android_app.sh`, `Docs/RELEASING.md` section 2.7 and the release-signing and setup contracts read it from `crates/remote/src/lib.rs`. Moving it changes the owner's release procedure, an owner decision; `scripts/setup.sh` (owned by another open branch) also names `config.rs` in a comment |
+| `config.rs` | 1,392 | stays (owner decision 2026-12-19: the Android pin is not moved): besides `LocateMode` it reads about 30 crate constants of `crates/remote/src/lib.rs`, among them `BUILT_IN_ANDROID_CERT_FINGERPRINT` and `ANDROID_APP_PACKAGE` (`AndroidAppConfig::built_in`). The fingerprint is the release-signing pin: `scripts/android_release_fingerprint.sh`, `scripts/setup_android_app.sh`, `Docs/RELEASING.md` section 2.7 and the release-signing and setup contracts read it from `crates/remote/src/lib.rs`. Moving it would change the owner's release procedure; `scripts/setup.sh` (owned by another open branch) also names `config.rs` in a comment |
 | one crate for both | — | rejected: the two are different domains (the `remote.toml` file and its validation; the audit log lines), they share no item, and their dependency sets differ (`nix`, `serde`, `toml` against `tracing`) |
 
 ## 4. Cut
@@ -64,7 +64,7 @@ audit line drives the server harness (spec rule 4 moves pure suites of the moved
 - SPL1–SPL4: the audit crate joins `EXTRACTED`, `REMOTE_SOOS_DEPS`, `REMOTE_FAMILY_SRC_DIRS` and the planted fixture.
 - Planned Contract Migrations (same property, new owner): LOC-S1 (the types crate is a sixth dependency of
   `soos-locate`; the consumer scan matches the exact key `soos-locate`), LOC-S3 (the no-data enums are read from the
-  types crate), LOC-S5 (files naming `soos_locate::` exactly, and the audit file naming `soos_locate_types` checked
+  types crate), LOC-S5 (files naming the identifier `soos_locate`, word-bounded, and the audit file naming `soos_locate_types` checked
   separately; the `locate_request` signature names `soos_locate_types::LocateOutcome`), SPL22 and SPL23 (the audit
   crate is a further dependent of `soos-companion-credentials` and `soos-companion-identity`), IA1b (the audit crate
   is a consumer of `soos-intruder`), RBS-S6 and RMC-S4 (a new allowed soos dependency of the companion, held to the

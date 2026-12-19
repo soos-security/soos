@@ -39,7 +39,7 @@ local). Two adaptations, no behaviour change:
 | Candidate | Lines | Verdict |
 |---|---:|---|
 | `audit.rs` | 1,017 | moved: its only outside reads are `PathClass`, `PasskeySetChange`, the intruder sources and now `soos_locate_types::LocateOutcome`; no crate constant, no `pub(crate)` item, no tokio |
-| `config.rs` | 1,392 | kept: it reads about 30 crate constants, among them `BUILT_IN_ANDROID_CERT_FINGERPRINT`, the release-signing pin that two scripts, `Docs/RELEASING.md` 2.7 and the release-signing contracts read from `crates/remote/src/lib.rs`; moving it changes the owner's release procedure (an owner decision) |
+| `config.rs` | 1,392 | kept: it reads about 30 crate constants, among them `BUILT_IN_ANDROID_CERT_FINGERPRINT`, the release-signing pin that two scripts, `Docs/RELEASING.md` 2.7 and the release-signing contracts read from `crates/remote/src/lib.rs`; the owner decided on 2026-12-19 to keep it in `soos-remote` and not to move the pin (section 10) |
 
 The two files are different domains (the `remote.toml` file against the audit log lines), share no item and have
 different dependency sets, so they would get one crate each; only the audit crate is created now.
@@ -87,7 +87,7 @@ The margin below the threshold is 2,585 lines.
   - LOC-S1: `soos-locate-types` joins the dependency set of `soos-locate`; the consumer scan matches the exact key
     `soos-locate` (a prefix match would count `soos-locate-types`); only `soos-remote` depends on `soos-locate`.
   - LOC-S3: the "no variant carries data" check reads `crates/locate-types/src/lib.rs`.
-  - LOC-S5: the companion files that name `soos_locate::` are `config.rs`, `main.rs`, `server.rs` and
+  - LOC-S5: the companion files that name the identifier `soos_locate` (word-bounded, section 11) are `config.rs`, `main.rs`, `server.rs` and
     `server/locate_handlers.rs` (the audit file left); the audit file is the only one naming `soos_locate_types`;
     `locate_request` takes `soos_locate_types::LocateOutcome`.
   - SPL22, SPL23: `soos-companion-audit` is admitted as a further dependent of `soos-companion-credentials` and
@@ -140,9 +140,15 @@ a smaller unit to recompile on a companion change, and an audit change that reco
 forbid-unsafe list), `project-facts.md` (crate map, forbid count), the parent spec section 6, the new spec, the ADR,
 matrix SPL1–SPL4, SPL7 (no constant moved), SPL22, SPL23, SPL24, LOC-S1, LOC-S3, LOC-S5 and LOC-S11.
 
-## 10. Open owner question
+## 10. Owner decision on `config.rs`
 
-`config.rs` (1,392 lines) can move next only once the owner decides where the Android release pin
-`BUILT_IN_ANDROID_CERT_FINGERPRINT` (and `ANDROID_APP_PACKAGE`) lives: either it moves with `config.rs` into a new
-config crate (two scripts, `Docs/RELEASING.md` 2.7 and the release-signing and setup contracts then read the new
-file), or `config.rs` stays in the companion.
+The owner decided on 2026-12-19 that `config.rs` (1,392 lines) stays in `soos-remote`: the Android release pin
+`BUILT_IN_ANDROID_CERT_FINGERPRINT` (and `ANDROID_APP_PACKAGE`) stays in `crates/remote/src/lib.rs`, where the
+release scripts, `Docs/RELEASING.md` 2.7 and the release-signing and setup contracts read it. The next cut, when the
+companion grows again, is the server core's route modules.
+
+## 11. Review follow-up
+
+LOC-S5 matches the identifier `soos_locate` with word boundaries (`names_soos_locate`), so `use soos_locate;` and
+`use soos_locate as x;` still count while `soos_locate_types` does not; the planted cases are pinned by
+`test_loc_s5_identifier_match_is_word_bounded`.

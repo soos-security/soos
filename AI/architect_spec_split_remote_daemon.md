@@ -309,8 +309,8 @@ walkthrough 455) moves `identity.rs` and `challenge.rs` whole, with `TailscaleLo
 Next, under the owner decision of 2026-12-19 on LOC-S1: ADR 2026-12-19 "Pure Locate Types in `soos-locate-types` and
 Extraction of `soos-companion-audit` From `soos-remote`" (spec `AI/architect_spec_extract_companion_audit.md`,
 walkthrough 457) moves `LocateMode`, `LocateError` and `LocateOutcome` to the I/O-free `soos-locate-types` and
-`audit.rs` whole to `soos-companion-audit` (17,415 lines left); `config.rs` stays (it reads the pinned Android release
-fingerprint and about 30 crate constants, an owner decision).
+`audit.rs` whole to `soos-companion-audit` (17,415 lines left); `config.rs` stays (owner decision of 2026-12-19: the pinned Android
+release fingerprint it reads is not moved).
 
 Acceptance per PR (numbered; matrix rows in parentheses):
 

@@ -309,6 +309,41 @@ fn test_loc_s4_pinned_system_bus_only() {
     );
 }
 
+/// Whether `code` names the identifier `soos_locate` (word boundaries on both sides), so
+/// `soos_locate::Fix`, `use soos_locate;` and `use soos_locate as x;` count and
+/// `soos_locate_types` does not (LOC-S5, GitHub #671).
+fn names_soos_locate(code: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    code.match_indices("soos_locate").any(|(at, word)| {
+        let before = code[..at].chars().next_back();
+        let after = code[at + word.len()..].chars().next();
+        !before.is_some_and(ident) && !after.is_some_and(ident)
+    })
+}
+
+/// LOC-S5 planted fixtures: every way of naming `soos-locate` counts, the types crate does not.
+#[test]
+fn test_loc_s5_identifier_match_is_word_bounded() {
+    for planted in [
+        "use soos_locate::LocateMode;",
+        "use soos_locate;",
+        "use soos_locate as geo;",
+        "use soos_locate::{Fix, LocateGate};",
+        "let m = soos_locate::LocateMode::Off;",
+        "extern crate soos_locate;",
+    ] {
+        assert!(names_soos_locate(planted), "must count: {planted}");
+    }
+    for clean in [
+        "use soos_locate_types::LocateOutcome;",
+        "fn f(o: soos_locate_types::LocateOutcome) {}",
+        "let my_soos_locate = 1;",
+        "",
+    ] {
+        assert!(!names_soos_locate(clean), "must not count: {clean}");
+    }
+}
+
 /// LOC-S5: in the companion, only the locate handlers render a fix; they never name the push
 /// path; none of their log lines takes a value; the audit line takes the outcome only.
 #[test]
@@ -317,9 +352,10 @@ fn test_loc_s5_fix_reaches_only_the_answer() {
     let mut naming_types = Vec::new();
     for (rel, content) in remote_family_rust_files() {
         let code = strip_comments(production_part(&content));
-        // `soos_locate::` exactly: the audit crate names the I/O-free `soos_locate_types`
-        // (LOC-S11), checked below (GitHub #671, planned contract migration).
-        if code.contains("soos_locate::") {
+        // The identifier `soos_locate` itself (any use: a path, `use soos_locate;`, a rename):
+        // the audit crate names the I/O-free `soos_locate_types` (LOC-S11), a different
+        // identifier, checked below (GitHub #671, planned contract migration).
+        if names_soos_locate(&code) {
             naming.push(rel.clone());
         }
         if code.contains("soos_locate_types") {
