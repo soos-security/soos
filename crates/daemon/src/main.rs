@@ -38,6 +38,7 @@ use soos_daemon::shutdown::{
     shutdown_runtime, ConnectionTasks, PanicMessagePolicy,
 };
 use soos_daemon::socket::bind_socket;
+use soos_daemon::sonar_report::SonarBoard;
 
 /// Poll interval of the camera health transition logger.
 const CAMERA_HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -231,6 +232,12 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     } else {
         (None, None)
     };
+    // GitHub #819 PR 3: the experimental sonar board exists only when the sonar is on and the
+    // presence worker (where the absence watch runs) starts; otherwise every sonar report is
+    // refused.
+    let sonar_board =
+        (config.presence_sonar.enabled && config.presence.enabled && enforce_active_session)
+            .then(SonarBoard::new);
     let mut dispatcher_builder =
         ConnectionDispatcher::with_pipeline(config.dispatcher, health.clone(), components)
             .with_inference_gate(inference_gate)
@@ -242,6 +249,9 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             .with_face_backoff_store(Arc::clone(&face_backoff))
             .with_lost_mode(lost_mode.clone())
             .with_auth_config(config.auth);
+    if let Some(ref board) = sonar_board {
+        dispatcher_builder = dispatcher_builder.with_sonar_board(board.clone());
+    }
     if let Some(ref rule) = dead_man {
         dispatcher_builder = dispatcher_builder.with_dead_man_rule(Arc::clone(rule));
     }
@@ -465,6 +475,20 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             config.hwkey.mode.allows_presence_unlock(),
             config.hwkey.mode.as_str(),
         );
+        // GitHub #819 PR 3: experimental sonar (`[presence] sonar_enabled = true`), only with
+        // the absence lock on (checked at startup); it can only keep the camera off.
+        let worker = match sonar_board {
+            Some(board) => {
+                info!(
+                    max_unconfirmed_s = config.presence_sonar.max_unconfirmed_s,
+                    "Experimental sonar on: a fresh sonar `present` may keep the camera off \
+                     during the absence watch; the camera still confirms the owner at least \
+                     every max_unconfirmed_s and before any lock; the sonar never unlocks"
+                );
+                worker.with_sonar(config.presence_sonar, board)
+            }
+            None => worker,
+        };
         if config.presence_absence_lock.mode == AbsenceLockMode::On {
             info!(
                 delay_s = config.presence_absence_lock.delay_s,

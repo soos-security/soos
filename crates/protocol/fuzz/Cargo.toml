@@ -53,3 +53,9 @@ name = "decode_lock_state"
 path = "fuzz_targets/decode_lock_state.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "decode_sonar_report"
+path = "fuzz_targets/decode_sonar_report.rs"
+test = false
+doc = false

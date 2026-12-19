@@ -105,7 +105,8 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         let Some(key) = target.sessions.first() else {
             return self.skip(SkipReason::NoLockedSession);
         };
-        if watch.follow(key, target.uid, now_ns) {
+        let new_period = watch.follow(key, target.uid, now_ns);
+        if new_period {
             debug!(
                 uid = target.uid,
                 "Absence lock: watching the unlocked session"
@@ -114,6 +115,13 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         self.absence_followed = true;
         if !watch.sample_due(now_ns, interval) {
             return self.skip(SkipReason::NotDue);
+        }
+        // GitHub #819 PR 3: a new period clears the sonar confirmation; the sonar itself is
+        // consulted inside `absence_sample`, after every non-camera check.
+        if new_period {
+            if let Some(link) = self.sonar.as_mut() {
+                link.reset();
+            }
         }
         let sample = match self.absence_sample(&target).await {
             Ok(sample) => sample,
@@ -126,6 +134,9 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         let Ok(at_ns) = (self.clock_fn)() else {
             return self.skip(SkipReason::ClockUnavailable);
         };
+        if let Some(link) = self.sonar.as_mut() {
+            link.record_camera(self.boot_clock_fn, sample);
+        }
         let Some(watch) = self.absence.as_mut() else {
             return self.skip(SkipReason::NoLockedSession);
         };
@@ -200,6 +211,14 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         }
         if !self.camera_trust.face_allowed(uid, camera_epoch) {
             return Ok(WatchSample::Missed(MissCause::CameraUntrusted));
+        }
+        // GitHub #819 PR 3: the experimental sonar may only replace the camera capture itself,
+        // after every check above (opt-in, template, account, closed lid, PAM priority, camera
+        // trust) ran as without it. Nothing is recorded in the watch; the period is kept.
+        if let Some(link) = self.sonar.as_mut() {
+            if !link.camera_needed(self.boot_clock_fn, uid) {
+                return Err((SkipReason::SonarCameraOff, true));
+            }
         }
         let woke = !self.pipeline.camera.is_ready();
         self.pipeline.camera.notify_activity();

@@ -8,9 +8,11 @@
 //! `cargo test -p soos-presence-core --test it presence_account_tests::` selects one suite.
 //! The crate has no shared test helpers, so no `common` module.
 //!
-//! `absence_lock_tests` (GitHub #811, matrix ABL1) is the first suite written here directly.
+//! `absence_lock_tests` (GitHub #811, matrix ABL1) is the first suite written here directly;
+//! `sonar_scheduler_tests` (GitHub #819 PR 3, matrix SPI3–SPI4) the second.
 
 mod absence_lock_tests;
 mod presence_account_tests;
 mod presence_display_tests;
 mod presence_followups_pam_conf_tests;
+mod sonar_scheduler_tests;

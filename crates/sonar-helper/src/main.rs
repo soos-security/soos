@@ -9,7 +9,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use soos_sonar_helper::audio::SystemAudio;
-use soos_sonar_helper::cli::{parse_args, run, Mode, EXIT_USAGE, USAGE};
+use soos_sonar_helper::cli::{
+    parse_args, run, run_forwarding, Mode, EXIT_FAILED, EXIT_USAGE, USAGE,
+};
+use soos_sonar_helper::link::{DaemonLink, DAEMON_SOCKET};
 use soos_sonar_helper::tools::SystemQueryRunner;
 
 /// The process's effective UID, read from `/proc/self` (no `unsafe`, no extra dependency).
@@ -57,5 +60,21 @@ fn main() -> ExitCode {
         return ExitCode::from(EXIT_USAGE);
     };
     let mut backend = SystemAudio::new(SystemQueryRunner::new(dir.clone()), dir);
+    // GitHub #819 PR 3: `--monitor` also sends every verdict to the daemon (one-way, the
+    // verdict class only); self-test and calibration only print.
+    if matches!(mode, Mode::Monitor(_)) {
+        let link = match DaemonLink::spawn(PathBuf::from(DAEMON_SOCKET)) {
+            Ok(link) => link,
+            Err(_) => {
+                let _ = writeln!(out, "monitor failed link-thread");
+                return ExitCode::from(EXIT_FAILED);
+            }
+        };
+        let code = run_forwarding(mode, &mut backend, &mut out, &mut |report| {
+            link.offer(report.verdict);
+        });
+        drop(link);
+        return ExitCode::from(code);
+    }
     ExitCode::from(run(mode, &mut backend, &mut out))
 }

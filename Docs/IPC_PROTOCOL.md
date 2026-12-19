@@ -490,3 +490,53 @@ enrolled key plugged, malformed or foreign relay message) is a final `Response` 
 answer is byte-identical. A PAM module older than #817 PR 3 cannot decode a `KeyPinChallenge`
 and falls back to `PAM_IGNORE`, never to success. The relay is only started by a daemon frame
 ending with `0xB0`; any other tagged frame is decoded as before and refused.
+
+## 16. Sonar Verdict Report (GitHub #819 PR 3)
+
+ADR 2026-12-19 "Experimental Ultrasonic Sonar Presence Sensing", amendment "PR 3"; types in
+`crates/protocol/src/sonar.rs`. The experimental, opt-in sonar helper `soos-sonar-helper` of the
+session owner sends one-way verdict reports on the daemon socket while `[presence]
+sonar_enabled = true` (`Docs/DAEMON.md` §6.7). The daemon never answers a report.
+
+**Frame.** 13 bytes: the codec v1 length prefix (`9`), the fixed 8-byte body of PR 2 and the
+tag `MESSAGE_TAG_SONAR_REPORT` (`0xA4`):
+
+| Offset | Field | Value |
+|---|---|---|
+| 0 | magic | `0x53` |
+| 1 | version | `1` |
+| 2 | verdict | `1` present, `2` absent, `3` approaching, `4` leaving, `5` unknown |
+| 3 | cause | `0` on a definite verdict; `1..=8` on unknown (settling, wrong-length, non-finite, clipped, silent, output-changed, route-not-internal, audio-unavailable) |
+| 4–7 | `seq` | `u32` little endian |
+
+No sample, level, score, device, time or UID crosses: the daemon takes the UID from
+`SO_PEERCRED`. Like the PIN relay messages (§15), a report is not a `ClientMessage`:
+`decode_client_message` refuses its tag (`UnknownTag(0xA4)`), and the dispatcher decodes a
+payload ending with `0xA4` with `decode_sonar_report` only, strictly (exact body length, header
+and codes; a cause on a definite verdict, an unknown without a cause, or any other code is
+`Malformed`). On the auth-reserved connection it is refused like every non-`Auth` message.
+
+**Admission** (`crates/daemon/src/sonar_report.rs`, in this order; any refusal closes the
+connection without an answer and records nothing): the sonar is on; the peer is neither root
+nor a subordinate account; the monotonic and boot clocks read; the per-UID quota
+`SONAR_MAX_REPORTS_PER_SEC` (8) per `SONAR_RATE_WINDOW_NS` (1 s), `SONAR_MAX_TRACKED_UIDS` (16);
+the peer UID owns a local seat session (blocking pool, `SONAR_SESSION_CHECK_TIMEOUT_MS` = 250 ms);
+`seq` is strictly greater than the previous admitted report of the connection (the first one of
+a connection is any; the helper opens one connection per report, so the sequence is only a
+sanity check on a connection, never a replay guard: every reporter is the owner's own UID). The verdict class is then kept under the peer UID with its
+`CLOCK_BOOTTIME` receive time (`SonarBoard`, at most 8 UIDs).
+
+**Client** (`crates/sonar-helper/src/link.rs`). **One connection per report**: connect to
+`/run/soos/daemon.sock`, write the 13-byte frame, close. The helper never holds a connection
+between two reports, so it never keeps one of the owner's `max_connections_per_uid` (2) slots of
+§11 that the GUI preview and the lock-screen pollers share. A frame goes out at once on a verdict
+change (at most every 250 ms) and the latest verdict again every second (the daemon treats a
+report older than 3 s as stale). The connect is bounded by `CONNECT_TIMEOUT_MS` (250 ms; it runs
+on a short-lived thread, at most one at a time, because std has no connect timeout for Unix
+sockets), the write by `WRITE_TIMEOUT_MS` (250 ms), and stopping the sender waits at most
+`SHUTDOWN_TIMEOUT_MS` (1 s). Any error drops that report; the next due report tries again.
+
+**Verification.** `crates/protocol/tests/sonar_report_tests.rs`, the fuzz target
+`decode_sonar_report`, `crates/daemon/tests/it/sonar_intake_tests.rs`,
+`crates/sonar-helper/tests/it/link_tests.rs` and `tests/invariants/src/sonar_presence_contract.rs`
+(matrix SPI1, SPI9–SPI12).

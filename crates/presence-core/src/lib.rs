@@ -16,6 +16,8 @@
 //! - [`skip_reason`]: why a worker tick ended without a scan;
 //! - [`clock`]: the POSIX clock reading of the account guard;
 //! - [`absence_lock`]: the absence lock of the maximum security mode (GitHub #811);
+//! - [`sonar`]: the hybrid camera scheduler of the experimental ultrasonic sonar (GitHub #819
+//!   PR 3): it may only let the camera stay off on a tick of the absence watch;
 //! - the presence constants, [`presence_settle_window`] and [`reconnect_backoff`].
 //!
 //! No Tokio, no D-Bus, no camera, no model and no store: the logind adapter (`zbus`) and the
@@ -37,6 +39,7 @@ pub mod lost_mode;
 pub mod period;
 pub mod session_state;
 pub mod skip_reason;
+pub mod sonar;
 pub mod switch;
 pub mod tracker;
 

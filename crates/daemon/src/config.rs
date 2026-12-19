@@ -452,6 +452,9 @@ pub struct DaemonConfig {
     /// Absence lock of the maximum security mode (`[presence] absence_lock*`, GitHub #811); off
     /// by default.
     pub presence_absence_lock: crate::presence::absence_lock::AbsenceLockConfig,
+    /// Experimental ultrasonic sonar of the absence watch (`[presence] sonar_*`, GitHub #819
+    /// PR 3); off by default.
+    pub presence_sonar: soos_presence_core::sonar::SonarConfig,
     /// Face policy for privilege-granting PAM services (`[auth]`, GitHub #486/#512).
     pub auth: AuthConfig,
     /// Opt-in dead-man rule of lost mode (`[lost_mode]`, GitHub #570; off by default).
@@ -482,6 +485,7 @@ impl Default for DaemonConfig {
             presence_attention: PresenceAttentionConfig::default(),
             presence_intent: soos_intent::PresenceIntent::None,
             presence_absence_lock: crate::presence::absence_lock::AbsenceLockConfig::default(),
+            presence_sonar: soos_presence_core::sonar::SonarConfig::default(),
             auth: AuthConfig::default(),
             lost_mode: LostModeConfig::default(),
             proximity: ProximitySettings::default(),
@@ -543,6 +547,8 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
             "presence_intent",
             "absence_lock",
             "absence_lock_delay_s",
+            "sonar_enabled",
+            "sonar_max_unconfirmed_s",
         ],
     ),
     (
@@ -835,6 +841,72 @@ struct PresenceConfigFile {
     absence_lock: Option<toml::Value>,
     /// Seconds, `3..=120` (default 8); read raw for the same reason.
     absence_lock_delay_s: Option<toml::Value>,
+    /// `false` (default) or `true` (GitHub #819 PR 3); read raw so every invalid shape is
+    /// reported with the key name, by [`presence_sonar_from_file`].
+    sonar_enabled: Option<toml::Value>,
+    /// Seconds, `10..=300` (default 60); read raw for the same reason.
+    sonar_max_unconfirmed_s: Option<toml::Value>,
+}
+
+/// Stem of the `[presence]` keys of the experimental sonar (GitHub #819 PR 3), compared ASCII
+/// case-insensitively: an unknown key containing it is a hard error, like a misspelt absence
+/// lock key, so a typo never leaves the owner believing the sonar is on or bounded.
+const SONAR_KEY_STEM: &str = "sonar";
+
+/// Refuses, naming the key path (sanitized) and never its value, every key containing
+/// [`SONAR_KEY_STEM`] except exactly `presence.sonar_enabled` and
+/// `presence.sonar_max_unconfirmed_s`.
+fn refuse_sonar_keys_in(prefix: &str, table: &toml::Table) -> Result<(), DaemonError> {
+    for (key, value) in table {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        let allowed =
+            path == "presence.sonar_enabled" || path == "presence.sonar_max_unconfirmed_s";
+        if !allowed && key.to_ascii_lowercase().contains(SONAR_KEY_STEM) {
+            let shown = soos_camera_v4l::diagnostics::sanitize_display_text(&path);
+            return Err(DaemonError::Config(format!(
+                "daemon.toml key '{shown}' is not a known key; the sonar keys are \
+                 [presence] sonar_enabled and sonar_max_unconfirmed_s"
+            )));
+        }
+        if let toml::Value::Table(child) = value {
+            refuse_sonar_keys_in(&path, child)?;
+        }
+    }
+    Ok(())
+}
+
+/// Builds the validated `[presence] sonar_*` configuration (GitHub #819 PR 3):
+/// `sonar_enabled` is a boolean, `sonar_max_unconfirmed_s` an integer within `10..=300`. Every
+/// error names the key, never the value.
+fn presence_sonar_from_file(
+    file: &PresenceConfigFile,
+) -> Result<soos_presence_core::sonar::SonarConfig, DaemonError> {
+    use soos_presence_core::sonar::{
+        SonarConfig, MAX_SONAR_MAX_UNCONFIRMED_S, MIN_SONAR_MAX_UNCONFIRMED_S,
+    };
+    let mut config = SonarConfig::default();
+    if let Some(raw) = &file.sonar_enabled {
+        config.enabled = raw.as_bool().ok_or_else(|| {
+            DaemonError::Config("[presence] sonar_enabled must be true or false".into())
+        })?;
+    }
+    if let Some(raw) = &file.sonar_max_unconfirmed_s {
+        config.max_unconfirmed_s = raw
+            .as_integer()
+            .and_then(|v| u64::try_from(v).ok())
+            .filter(|v| (MIN_SONAR_MAX_UNCONFIRMED_S..=MAX_SONAR_MAX_UNCONFIRMED_S).contains(v))
+            .ok_or_else(|| {
+                DaemonError::Config(format!(
+                    "[presence] sonar_max_unconfirmed_s must be an integer from \
+                     {MIN_SONAR_MAX_UNCONFIRMED_S} to {MAX_SONAR_MAX_UNCONFIRMED_S}"
+                ))
+            })?;
+    }
+    Ok(config)
 }
 
 /// Prefix of the `[presence]` keys of the absence lock (GitHub #811), compared ASCII
@@ -859,7 +931,9 @@ fn refuse_unknown_absence_lock_keys(content: &str) -> Result<(), DaemonError> {
     let Ok(root) = toml::from_str::<toml::Table>(content) else {
         return Ok(());
     };
-    refuse_absence_lock_keys_in("", &root)
+    refuse_absence_lock_keys_in("", &root)?;
+    // GitHub #819 PR 3: the same rule for the sonar keys.
+    refuse_sonar_keys_in("", &root)
 }
 
 fn refuse_absence_lock_keys_in(prefix: &str, table: &toml::Table) -> Result<(), DaemonError> {
@@ -1227,6 +1301,16 @@ impl DaemonConfig {
                 "[presence] absence_lock = \"on\" needs [presence] enabled = true".into(),
             ));
         }
+        // GitHub #819 PR 3: the sonar only acts inside the absence watch; on without it, it
+        // could never do anything, and the owner must not believe it is on.
+        self.presence_sonar.validate()?;
+        if self.presence_sonar.enabled
+            && self.presence_absence_lock.mode != crate::presence::absence_lock::AbsenceLockMode::On
+        {
+            return Err(DaemonError::Config(
+                "[presence] sonar_enabled = true needs [presence] absence_lock = \"on\"".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -1553,6 +1637,7 @@ impl DaemonConfig {
             config.presence_attention = presence_attention_from_file(&presence)?;
             config.presence_intent = presence_intent_from_file(&presence)?;
             config.presence_absence_lock = presence_absence_lock_from_file(&presence)?;
+            config.presence_sonar = presence_sonar_from_file(&presence)?;
             if let Some(enabled) = presence.enabled {
                 config.presence.enabled = enabled;
             }

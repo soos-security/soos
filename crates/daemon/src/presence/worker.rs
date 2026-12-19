@@ -57,6 +57,7 @@ use soos_proximity::GatePath;
 pub use soos_presence_core::skip_reason::SkipReason;
 
 mod absence_lock;
+mod sonar;
 
 pub use absence_lock::AbsenceOutcome;
 
@@ -257,6 +258,9 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     /// Absence watch of the maximum security mode (GitHub #811, `[presence] absence_lock`):
     /// `None` (the default) never samples an unlocked session.
     absence: Option<soos_presence_core::absence_lock::AbsenceWatch>,
+    /// Experimental sonar of the absence watch (GitHub #819 PR 3, `[presence] sonar_enabled`):
+    /// `None` (the default) leaves the absence watch camera-only.
+    sonar: Option<sonar::SonarLink>,
     /// Whether the security key mode lets presence unlock (GitHub #817; decided in `main.rs` by
     /// the key crate's `KeyMode::allows_presence_unlock`): `true` (the default, mode `off`)
     /// changes nothing.
@@ -335,6 +339,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             last_intent_notice: None,
             proximity: None,
             absence: None,
+            sonar: None,
             key_mode_allows_presence: true,
             key_mode_name: "off",
             key_mode_noticed: false,
@@ -504,6 +509,23 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         self
     }
 
+    /// Lets the experimental sonar keep the camera off on ticks of the absence watch when
+    /// `config` says so (GitHub #819 PR 3): the absence watch reads the owner's latest report
+    /// from `board` and the camera stays off only on a fresh `Present` within
+    /// `sonar_max_unconfirmed_s` of a camera match. Off (the default) leaves every tick
+    /// unchanged; it never touches the presence unlock path.
+    #[must_use]
+    pub fn with_sonar(
+        mut self,
+        config: soos_presence_core::sonar::SonarConfig,
+        board: crate::sonar_report::SonarBoard,
+    ) -> Self {
+        self.sonar = config
+            .scheduler()
+            .map(|scheduler| sonar::SonarLink::new(scheduler, board));
+        self
+    }
+
     /// Wires the security key mode (GitHub #817, review of PR #864): `allows_presence_unlock`
     /// is `KeyMode::allows_presence_unlock` of the configured mode and `mode_name` its
     /// configuration name. When it is `false` (`key_only`, `key_and_face`) a tick with a locked
@@ -619,6 +641,9 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         if !self.absence_followed {
             if let Some(watch) = self.absence.as_mut() {
                 watch.reset();
+            }
+            if let Some(link) = self.sonar.as_mut() {
+                link.reset();
             }
         }
     }

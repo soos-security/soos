@@ -50,6 +50,7 @@ pub use soos_admission::session;
 pub use soos_admission::session_policy;
 pub mod shutdown;
 pub mod socket;
+pub mod sonar_report;
 pub use soos_admission::subordinate_ids;
 
 pub use config::{DaemonConfig, DispatcherConfig, PipelineConfig, SocketConfig};

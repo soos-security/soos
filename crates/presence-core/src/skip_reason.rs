@@ -65,6 +65,10 @@ pub enum SkipReason {
     /// verifies the face only, never unlocks (GitHub #817, review of PR #864), checked before the
     /// template read, the attempt and any camera wake.
     KeyModeRequiresKey,
+    /// Absence watch (GitHub #819 PR 3): a fresh sonar `Present` and a camera match of the
+    /// owner within `[presence] sonar_max_unconfirmed_s` let the camera stay off this tick;
+    /// nothing is recorded in the absence watch.
+    SonarCameraOff,
 }
 
 impl SkipReason {
@@ -98,6 +102,7 @@ impl SkipReason {
             Self::PeriodVetoCap => "period_veto_cap",
             Self::ProximityGate => "proximity_gate",
             Self::KeyModeRequiresKey => "key_mode_requires_key",
+            Self::SonarCameraOff => "sonar_camera_off",
         }
     }
 }

@@ -33,6 +33,8 @@ zeroize = { workspace = true }
 soos-sonar-helper = { path = ".", features = ["mock-audio"] }
 proptest = "1"
 tempfile = { workspace = true }
+# Parity of the report frame with the daemon decoder (GitHub #819 PR 3); test-only.
+soos-protocol = { workspace = true }
 
 [lints]
 workspace = true

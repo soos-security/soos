@@ -18,6 +18,7 @@
 
 mod cli_tests;
 mod flow_tests;
+mod link_tests;
 mod message_tests;
 mod route_tests;
 mod sync_tests;

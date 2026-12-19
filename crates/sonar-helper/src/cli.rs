@@ -113,6 +113,17 @@ fn verb(error: HelperError) -> &'static str {
 
 /// Runs `mode` on `backend`, writing result lines to `out`. Returns the exit code.
 pub fn run(mode: Mode, backend: &mut dyn AudioBackend, out: &mut dyn Write) -> u8 {
+    run_forwarding(mode, backend, out, &mut |_| {})
+}
+
+/// [`run`], also handing every `--monitor` report to `forward` (the daemon link of GitHub #819
+/// PR 3) after printing it. The other modes never call `forward`.
+pub fn run_forwarding(
+    mode: Mode,
+    backend: &mut dyn AudioBackend,
+    out: &mut dyn Write,
+    forward: &mut dyn FnMut(crate::message::SonarReport),
+) -> u8 {
     let config = helper_config();
     let result = match mode {
         Mode::Help => writeln!(out, "{USAGE}").map(|()| EXIT_OK),
@@ -159,6 +170,7 @@ pub fn run(mode: Mode, backend: &mut dyn AudioBackend, out: &mut dyn Write) -> u
                     let limits = seconds.map_or(MonitorLimits::SERVICE, MonitorLimits::seconds);
                     let mut print = |report: crate::message::SonarReport| {
                         let _ = writeln!(out, "{}", report.line());
+                        forward(report);
                     };
                     let outcome = monitor(
                         backend,

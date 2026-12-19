@@ -4509,6 +4509,11 @@ mod sonar_crate_contract;
 #[cfg(test)]
 mod sonar_helper_contract;
 
+/// Sonar presence integration (GitHub #819 PR 3, ADR 2026-12-19 amendment "PR 3", matrix
+/// SPI11-SPI12): no unlock or lock path from the sonar input, off by default, wire and docs.
+#[cfg(test)]
+mod sonar_presence_contract;
+
 /// Intruder alarm (GitHub #743, spec AI/architect_spec_intruder_alarm.md): part 1a `ia1a`, the
 /// NixOS stable lock-screen path option (matrix ITA3).
 #[cfg(all(test, unix))]
