@@ -72,7 +72,7 @@ fn expected_settings(request: AbsenceLockRequest) -> Option<AbsenceLockSettings>
 }
 
 /// Whether `line` is a plain `[presence]` table header, optionally followed by a comment.
-fn is_presence_header(line: &str) -> bool {
+pub(crate) fn is_presence_header(line: &str) -> bool {
     line.trim()
         .strip_prefix("[presence]")
         .is_some_and(|rest| rest.trim().is_empty() || rest.trim_start().starts_with('#'))
@@ -98,8 +98,9 @@ fn without_absence_keys(mut root: toml::Table) -> toml::Table {
 /// [`AdminCliError::AbsenceLock`] when the delay is outside the daemon's range, the markers are
 /// unbalanced or repeated, the text is not TOML, the keys are set by hand outside the block with
 /// other values, `[presence]` is defined other than by a plain header line, `on` meets
-/// `[presence] enabled = false`, or the result would not read back as the request with every
-/// other key unchanged.
+/// `[presence] enabled = false`, the experimental sonar is on and the request changes the file
+/// (GitHub #819 PR 4), or the result would not read back as the request with every other key
+/// unchanged.
 pub fn render_absence_lock(
     original: &str,
     request: AbsenceLockRequest,
@@ -114,6 +115,19 @@ pub fn render_absence_lock(
     }
     let expected = expected_settings(request)
         .ok_or_else(|| absence_error("the daemon defaults do not parse"))?;
+    // GitHub #819 PR 4: the sonar needs the watch (soos-daemon refuses `sonar_enabled = true`
+    // without it), and its block may sit after the `[presence]` header of this block; while it
+    // is on, the file is left as it is when it already says what is requested, and any change
+    // waits until the sonar is off.
+    if crate::sonar_config::sonar_is_on(original) {
+        if parse_absence_lock(original) == Some(expected) {
+            return Ok(None);
+        }
+        return Err(absence_error(
+            "the experimental sonar is on ([presence] sonar_enabled); turn it off first with \
+             soos-admin sonar off",
+        ));
+    }
     let stripped = strip_managed_block(original, ABSENCE_LOCK_BLOCK_BEGIN, ABSENCE_LOCK_BLOCK_END)
         .ok_or_else(|| {
             absence_error(

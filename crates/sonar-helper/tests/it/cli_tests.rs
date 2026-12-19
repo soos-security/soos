@@ -4,7 +4,7 @@ use soos_sonar::EchoAnalyzer;
 use soos_sonar_helper::cli::{parse_args, run, Mode, EXIT_FAILED, EXIT_OK, EXIT_REFUSED, USAGE};
 use soos_sonar_helper::error::AudioError;
 use soos_sonar_helper::flow::helper_config;
-use soos_sonar_helper::mock::{internal_route, MockAudio, MockRoom};
+use soos_sonar_helper::mock::{internal_route, MemoryStore, MockAudio, MockRoom};
 use soos_sonar_helper::route::{Route, RouteRefusal};
 
 fn args(words: &[&str]) -> Vec<String> {
@@ -18,7 +18,9 @@ fn empty_room_mock(route: Result<Route, AudioError>) -> MockAudio {
 
 fn run_text(mode: Mode, mock: &mut MockAudio) -> (u8, String) {
     let mut out = Vec::new();
-    let code = run(mode, mock, &mut out);
+    // GitHub #819 PR 4: `--monitor` loads the baseline `--calibrate` saved (setup only).
+    let mut store = MemoryStore::calibrated();
+    let code = run(mode, mock, &mut store, &mut out);
     (code, String::from_utf8(out).unwrap())
 }
 

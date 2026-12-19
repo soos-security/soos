@@ -4516,6 +4516,12 @@ mod sonar_helper_contract;
 #[cfg(test)]
 mod sonar_presence_contract;
 
+/// Experimental sonar switch (GitHub #819 PR 4, ADR 2026-12-19 amendment "PR 4", matrix
+/// SSW10-SSW15): the baseline file is the helper's only write, the admin mirror, off by default
+/// and Advanced only, the consent text, setup never runs the user helper, docs.
+#[cfg(test)]
+mod sonar_switch_contract;
+
 /// Intruder alarm (GitHub #743, spec AI/architect_spec_intruder_alarm.md): part 1a `ia1a`, the
 /// NixOS stable lock-screen path option (matrix ITA3).
 #[cfg(all(test, unix))]

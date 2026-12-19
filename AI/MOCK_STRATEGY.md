@@ -232,6 +232,11 @@ records audio:
   ping period the helper would play. They record every run (with or without emission), the
   samples read against the run budget, and the pauses, so the tests show that a refused route
   plays nothing, that an output change stops the run at once, and that every run is bounded.
+- **`MemoryStore`** (GitHub #819 PR 4, feature `mock-audio`) implements the `BaselineStore` seam
+  in memory: what `--calibrate` saved, how many saves, an optional save error;
+  `MemoryStore::calibrated()` holds a baseline calibrated on the mock route in an empty
+  simulated room. The real `FileStore` is tested on temporary directories (0600 file, 0700
+  directory, links, group bits, another owner, the size bound).
 - **The process layer** (`tools.rs`) is tested with harmless coreutils programs (`env`,
   `printf`, `false`, `sleep`, `head`, `true`): the cleared environment, the output bound, the
   deadline, end of stream and the reaping of both children; never an audio tool.

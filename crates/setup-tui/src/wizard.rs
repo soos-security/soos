@@ -116,6 +116,7 @@ fn is_companion_option(d: Decision) -> bool {
             | Decision::Enroll
             | Decision::Presence
             | Decision::AbsenceLock
+            | Decision::Sonar
             | Decision::KeyUnlock
             | Decision::KeyPlainStick
             | Decision::LockWidget
@@ -125,7 +126,8 @@ fn is_companion_option(d: Decision) -> bool {
 /// True when the decision is asked given the answers so far: the companion options only when
 /// the companion is not turned off, push only when password alerts are not off, offline alerts
 /// only when push is asked and not off, the camera view over Funnel only when the camera view
-/// and Funnel are not off, the absence lock only when presence is not off, the plain stick only
+/// and Funnel are not off, the absence lock only when presence is not off, the experimental
+/// sonar only when the absence lock is answered on (GitHub #819 PR 4), the plain stick only
 /// when the security key unlock is answered `key_and_face`.
 pub fn applies(d: Decision, a: &Answers) -> bool {
     if is_companion_option(d) && a.companion == Some(false) {
@@ -136,6 +138,7 @@ pub fn applies(d: Decision, a: &Answers) -> bool {
         Decision::OfflineAlerts => applies(Decision::Push, a) && a.push != Some(false),
         Decision::CameraViewFunnel => a.camera_view != Some(false) && a.funnel != Some(false),
         Decision::AbsenceLock => a.presence != Some(false),
+        Decision::Sonar => applies(Decision::AbsenceLock, a) && a.absence_lock == Some(true),
         Decision::KeyPlainStick => a.key_unlock.as_deref() == Some(KEY_UNLOCK_WITH_FACE),
         _ => true,
     }
@@ -149,6 +152,7 @@ fn bool_slot(a: &mut Answers, d: Decision) -> Option<&mut Option<bool>> {
         Decision::Enroll => &mut a.enroll,
         Decision::Presence => &mut a.presence,
         Decision::AbsenceLock => &mut a.absence_lock,
+        Decision::Sonar => &mut a.sonar,
         Decision::KeyPlainStick => &mut a.key_plain_stick,
         Decision::LockWidget => &mut a.lock_widget,
         Decision::PasswordAlerts => &mut a.password_alerts,
@@ -627,6 +631,7 @@ impl Wizard {
                 self.answers.presence = None;
                 self.answers.absence_lock = None;
                 self.answers.absence_lock_delay_s = None;
+                self.answers.sonar = None;
                 self.answers.key_unlock = None;
                 self.answers.key_plain_stick = None;
             }

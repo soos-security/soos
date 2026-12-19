@@ -102,8 +102,16 @@ first bins still hold a static tail of the direct path (about -25 dB in the simu
   level moved by more than `DIRECT_TOLERANCE_DB` (6 dB) from the baseline (volume changed, output muted, headphones
   or another sink). Every `Unknown` clears the evidence.
 
-`change_permille` is the only scalar that leaves the crate (`0..=10_000`). `Debug` of `Chirp`, `EchoProfile` and
-`Baseline` shows sizes only.
+`change_permille` is the only scalar of a frame that leaves the crate (`0..=10_000`). `Debug` of `Chirp`,
+`EchoProfile` and `Baseline` shows sizes only.
+
+GitHub #819 PR 4 (owner decision of 2026-12-19: the calibrated baseline is kept between starts of the helper):
+`Baseline::direct_magnitude`, `noise_power` and `magnitudes` are public, and `Baseline::restore(analyzer, direct,
+noise, magnitudes)` rebuilds a baseline from them, applying again the gates the stored values allow (window length,
+finite non-negative values, noise floor, direct-path SNR, echo SNR); the room-stillness and latency gates belong to the
+calibration that produced them. These are echo magnitudes, one per lag of the echo window, never audio samples; the
+crate still does no I/O (the record codec and the file live in `soos-sonar-helper`, `Docs/SONAR_HELPER_CRATE.md`
+§5.1).
 
 ## 6. Restrict-only hints
 

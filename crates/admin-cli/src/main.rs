@@ -74,6 +74,14 @@ fn run() -> Result<(), AdminCliError> {
                             soos_admin_cli::daemon_config::DEFAULT_DAEMON_CONFIG_PATH
                         ))
                     );
+                    // GitHub #819 PR 4: the experimental sonar, from the daemon configuration
+                    // (enums and the bound only; the helper runs in the owner's session).
+                    println!(
+                        "Sonar:               {}",
+                        soos_admin_cli::sonar_config::sonar_summary(Path::new(
+                            soos_admin_cli::daemon_config::DEFAULT_DAEMON_CONFIG_PATH
+                        ))
+                    );
                     // GitHub #817: the security key unlock mode, flagged when the daemon's
                     // connection timeout is too short for the key touch.
                     println!(
@@ -197,6 +205,7 @@ fn run() -> Result<(), AdminCliError> {
         Commands::Key(args) => run_key(&args.action, cli.format)?,
 
         Commands::AbsenceLock(args) => run_absence_lock(args.action, &args.config)?,
+        Commands::Sonar(args) => run_sonar(args.action, &args.config)?,
 
         Commands::KeyUnlock(args) => run_key_unlock(args)?,
 
@@ -770,6 +779,37 @@ fn run_absence_lock(
         }
         AbsenceLockOutcome::Created => {
             println!("absence lock: {mode} ({shown} created; restart soos-daemon to apply)")
+        }
+    }
+    Ok(())
+}
+
+/// `soos-admin sonar on|off` (GitHub #819 PR 4): one line with the mode and the outcome, and
+/// with `on` the user-side steps (never run from here: the helper lives in the owner's
+/// session).
+fn run_sonar(
+    action: soos_admin_cli::args::SonarAction,
+    config: &Path,
+) -> Result<(), AdminCliError> {
+    use soos_admin_cli::args::SonarAction;
+    use soos_admin_cli::sonar_config::{write_sonar, SonarOutcome, SonarRequest};
+    let (request, mode) = match action {
+        SonarAction::On { max_unconfirmed_s } => (SonarRequest::On { max_unconfirmed_s }, "on"),
+        SonarAction::Off => (SonarRequest::Off, "off"),
+    };
+    let shown = soos_camera_v4l::diagnostics::sanitize_display_text(&config.to_string_lossy());
+    match write_sonar(config, request)? {
+        SonarOutcome::Unchanged => println!("sonar: {mode} ({shown} unchanged)"),
+        SonarOutcome::Updated => {
+            println!("sonar: {mode} ({shown} updated; restart soos-daemon to apply)")
+        }
+    }
+    match request {
+        SonarRequest::On { .. } => {
+            println!("{}", soos_admin_cli::sonar_config::SONAR_USER_STEPS);
+        }
+        SonarRequest::Off => {
+            println!("{}", soos_admin_cli::sonar_config::SONAR_USER_STOP);
         }
     }
     Ok(())

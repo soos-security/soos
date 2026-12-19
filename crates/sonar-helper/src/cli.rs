@@ -7,11 +7,14 @@ use std::io::Write;
 use soos_sonar::EstimatorConfig;
 
 use crate::audio::AudioBackend;
-use crate::error::HelperError;
+use crate::baseline::{decode_baseline, encode_baseline, StoredBaseline};
+use crate::error::{BaselineError, HelperError};
 use crate::flow::{
-    calibrate, helper_config, internal_route, monitor, stream_rate_hz, CalibrationPlan,
-    MonitorLimits, MAX_MONITOR_SECONDS,
+    calibrate, calibrate_on_route, helper_config, internal_route, monitor_stored, stream_rate_hz,
+    CalibrationPlan, MonitorLimits, MAX_MONITOR_SECONDS,
 };
+use crate::route::Route;
+use crate::store::BaselineStore;
 
 /// Success.
 pub const EXIT_OK: u8 = 0;
@@ -30,8 +33,10 @@ Experimental ultrasonic sonar helper of soos (GitHub #819). Plays a near-ultraso
 (18.75-20.75 kHz) only on the built-in speaker; some young people and most pets hear it.
   --check-route  read the default output and input; plays nothing
   --self-test    check that the speaker and microphone pass the band (about 2 s of pings)
-  --calibrate    calibrate the empty room (leave the desk; about 2 s of pings)
-  --monitor      calibrate, then print a verdict line on every change (--seconds bounds it)";
+  --calibrate    calibrate the empty room and keep the baseline (echo magnitudes, never
+                 audio) in ~/.local/state/soos/sonar-baseline; leave the desk first
+  --monitor      load the baseline, then print a verdict line on every change (--seconds
+                 bounds it); without a usable baseline it plays nothing and exits";
 
 /// What the command line asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,16 +116,41 @@ fn verb(error: HelperError) -> &'static str {
     }
 }
 
-/// Runs `mode` on `backend`, writing result lines to `out`. Returns the exit code.
-pub fn run(mode: Mode, backend: &mut dyn AudioBackend, out: &mut dyn Write) -> u8 {
-    run_forwarding(mode, backend, out, &mut |_| {})
+/// The absolute path of a file store (`baseline path <path>`), so the owner sees where
+/// `--calibrate` saved and where `--monitor` looked: a shell with another `XDG_STATE_HOME` than
+/// the systemd user manager uses another file (GitHub #819 PR 4 review). Nothing for a store
+/// without a path. The path is the owner's own state directory, never a secret.
+fn write_location(out: &mut dyn Write, store: &dyn BaselineStore) -> std::io::Result<()> {
+    match store.location() {
+        Some(path) => writeln!(out, "baseline path {}", path.display()),
+        None => Ok(()),
+    }
+}
+
+/// Runs `mode` on `backend` with the baseline `store`, writing result lines to `out`. Returns
+/// the exit code.
+pub fn run(
+    mode: Mode,
+    backend: &mut dyn AudioBackend,
+    store: &mut dyn BaselineStore,
+    out: &mut dyn Write,
+) -> u8 {
+    run_forwarding(mode, backend, store, out, &mut |_| {})
+}
+
+/// The stored baseline, decoded for the helper's configuration.
+fn load_baseline(store: &mut dyn BaselineStore) -> Result<StoredBaseline, BaselineError> {
+    let bytes = store.load()?;
+    decode_baseline(&bytes, &helper_config())
 }
 
 /// [`run`], also handing every `--monitor` report to `forward` (the daemon link of GitHub #819
-/// PR 3) after printing it. The other modes never call `forward`.
+/// PR 3) after printing it. The other modes never call `forward`. `--calibrate` saves the
+/// baseline in `store` (GitHub #819 PR 4); `--monitor` loads it and never calibrates.
 pub fn run_forwarding(
     mode: Mode,
     backend: &mut dyn AudioBackend,
+    store: &mut dyn BaselineStore,
     out: &mut dyn Write,
     forward: &mut dyn FnMut(crate::message::SonarReport),
 ) -> u8 {
@@ -135,58 +165,84 @@ pub fn run_forwarding(
             Err(error) => writeln!(out, "route {} {}", verb(error), error.describe())
                 .map(|()| exit_for(error)),
         },
-        Mode::SelfTest | Mode::Calibrate => {
-            let (label, plan) = if mode == Mode::SelfTest {
-                ("self-test", CalibrationPlan::SELF_TEST)
-            } else {
-                ("calibration", CalibrationPlan::CALIBRATION)
-            };
+        Mode::SelfTest => {
+            let plan = CalibrationPlan::SELF_TEST;
             match calibrate(backend, &config, plan) {
                 Ok(_) => writeln!(
                     out,
-                    "{label} ok pings {} silences {} rate {}",
+                    "self-test ok pings {} silences {} rate {}",
                     plan.pings(),
                     plan.silences(),
                     stream_rate_hz()
                 )
                 .map(|()| EXIT_OK),
-                Err(error) => writeln!(out, "{label} {} {}", verb(error), error.describe())
+                Err(error) => writeln!(out, "self-test {} {}", verb(error), error.describe())
                     .map(|()| exit_for(error)),
             }
         }
-        Mode::Monitor(seconds) => {
+        Mode::Calibrate => {
             let plan = CalibrationPlan::CALIBRATION;
-            match calibrate(backend, &config, plan) {
+            let saved = calibrate_on_route(backend, &config, plan).and_then(|(route, baseline)| {
+                let bytes = encode_baseline(&baseline, &config, &route)?;
+                store.save(&bytes)?;
+                Ok(())
+            });
+            match saved {
+                Ok(()) => writeln!(
+                    out,
+                    "calibration ok pings {} silences {} rate {} saved",
+                    plan.pings(),
+                    plan.silences(),
+                    stream_rate_hz()
+                )
+                .and_then(|()| write_location(out, store))
+                .map(|()| EXIT_OK),
                 Err(error) => writeln!(out, "calibration {} {}", verb(error), error.describe())
                     .map(|()| exit_for(error)),
-                Ok(baseline) => {
-                    let _ = writeln!(
-                        out,
-                        "calibration ok pings {} silences {} rate {}",
-                        plan.pings(),
-                        plan.silences(),
-                        stream_rate_hz()
-                    );
-                    let limits = seconds.map_or(MonitorLimits::SERVICE, MonitorLimits::seconds);
-                    let mut print = |report: crate::message::SonarReport| {
-                        let _ = writeln!(out, "{}", report.line());
-                        forward(report);
-                    };
-                    let outcome = monitor(
-                        backend,
-                        baseline,
-                        EstimatorConfig::default(),
-                        limits,
-                        &mut print,
-                    );
-                    match outcome {
-                        Ok(()) => writeln!(out, "monitor done").map(|()| EXIT_OK),
-                        Err(error) => writeln!(out, "monitor {} {}", verb(error), error.describe())
-                            .map(|()| exit_for(error)),
-                    }
-                }
             }
         }
+        Mode::Monitor(seconds) => match load_baseline(store) {
+            Err(error) => {
+                let missing = error == BaselineError::Missing;
+                let error = HelperError::Baseline(error);
+                writeln!(out, "monitor {} {}", verb(error), error.describe())
+                    .and_then(|()| {
+                        if missing {
+                            write_location(out, store)
+                        } else {
+                            Ok(())
+                        }
+                    })
+                    .map(|()| exit_for(error))
+            }
+            // A different built-in output or input at start: the baseline is not for it.
+            Ok(stored) if matches!(backend.route(), Ok(Route::Internal(ref now)) if !stored.matches(now)) =>
+            {
+                let error = HelperError::Baseline(BaselineError::RouteChanged);
+                writeln!(out, "monitor {} {}", verb(error), error.describe())
+                    .map(|()| exit_for(error))
+            }
+            Ok(stored) => {
+                let _ = writeln!(out, "baseline loaded rate {}", stream_rate_hz());
+                let limits = seconds.map_or(MonitorLimits::SERVICE, MonitorLimits::seconds);
+                let mut print = |report: crate::message::SonarReport| {
+                    let _ = writeln!(out, "{}", report.line());
+                    forward(report);
+                };
+                let outcome = monitor_stored(
+                    backend,
+                    stored,
+                    EstimatorConfig::default(),
+                    limits,
+                    &mut print,
+                );
+                match outcome {
+                    Ok(()) => writeln!(out, "monitor done").map(|()| EXIT_OK),
+                    Err(error) => writeln!(out, "monitor {} {}", verb(error), error.describe())
+                        .map(|()| exit_for(error)),
+                }
+            }
+        },
     };
     result.unwrap_or(EXIT_FAILED)
 }

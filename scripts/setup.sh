@@ -239,6 +239,12 @@ PRESENCE=""
 # copied here.
 ABSENCE_LOCK=""
 ABSENCE_LOCK_DELAY=""
+# --sonar on|off (GitHub #819 PR 4, ADR 2026-12-19 "Experimental Ultrasonic Sonar Presence
+# Sensing", amendment "PR 4"): the experimental sonar of the absence lock, off by default; empty
+# means "not given", the mode is then neither read nor changed (except that --absence-lock off
+# also turns off a sonar that soos-admin turned on, since the sonar needs the watch). Setup only
+# writes the daemon side through soos-admin sonar; the user helper is never started by setup.
+SONAR=""
 # --key-unlock <mode> and --key-plain-stick on|off (GitHub #817 PR 5, ADR 2026-12-18 "Physical
 # Security Key Sandbox Drop-ins and Review Follow-ups"): empty means "not given", the settings
 # are then neither read nor changed. The mode names and the plain-stick rule are soos-admin's
@@ -326,6 +332,18 @@ Options:
   --absence-lock-delay <s> Delay of --absence-lock on in seconds (1 to 3 digits;
                            soos-admin checks the daemon's range); without it the
                            daemon default applies
+  --sonar <on|off>         Experimental ultrasonic sonar of the absence lock, off
+                           by default (on needs the absence lock on): the speaker
+                           plays near-ultrasonic tones (18-21 kHz) that some young
+                           people and most pets can hear, so the camera may stay
+                           off while someone is in front of the screen; it never
+                           unlocks or locks and the camera still confirms the
+                           owner at least every minute. Written through soos-admin
+                           sonar into daemon.toml, checked with soos-daemon
+                           --check-config, then soos-daemon restarts; setup never
+                           plays a tone and never starts the user helper: it prints
+                           the calibration and user unit steps to run in your
+                           session; applied only when <sysconfdir> is /etc
   --key-unlock <mode>      Physical security key unlock ([hwkey] mode), off by
                            default: off, key_only, key_and_face or fallback
                            (soos-admin checks the name against soos-daemon's own
@@ -389,8 +407,8 @@ Options:
                            access, presence, lock-widget, pam: that root step
                            only (one escalation), on an installed and verified
                            system; a failure rolls back that step only.
-                           presence also takes --presence, --absence-lock and
-                           --key-unlock, lock-widget also
+                           presence also takes --presence, --absence-lock,
+                           --sonar and --key-unlock, lock-widget also
                            takes --lock-widget, pam also takes --pam. Each also takes --yes,
                            --dry-run, --user, --distro and the directory
                            options, nothing else
@@ -633,6 +651,14 @@ while [[ $# -gt 0 ]]; do
             esac
             shift 2
             ;;
+        --sonar)
+            require_value "$@"
+            case "$2" in
+                on|off) SONAR="$2" ;;
+                *) usage_error "--sonar takes on or off: '$2'" ;;
+            esac
+            shift 2
+            ;;
         --key-unlock)
             require_value "$@"
             [[ "$2" =~ ^[a-z_]{1,32}$ ]] \
@@ -798,6 +824,9 @@ done
 
 if [[ -n "${ABSENCE_LOCK_DELAY}" && "${ABSENCE_LOCK}" != on ]]; then
     usage_error "--absence-lock-delay needs --absence-lock on"
+fi
+if [[ "${SONAR}" == on && "${ABSENCE_LOCK}" == off ]]; then
+    usage_error "--sonar on needs the absence lock on (--absence-lock on, or already on)"
 fi
 if [[ -n "${KEY_PLAIN_STICK}" && -z "${KEY_UNLOCK}" ]]; then
     usage_error "--key-plain-stick needs --key-unlock"
@@ -968,7 +997,7 @@ ask_features() {
 # phase.
 if [[ -n "${ONLY_PHASE}" ]]; then
     if [[ "${ENROLL}" != true || "${REINSTALL}" == true || "${SKIP_PACKAGES}" == true \
-            || ( "${ONLY_PHASE}" != presence && -n "${PRESENCE}${ABSENCE_LOCK}${KEY_UNLOCK}${KEY_PLAIN_STICK}" ) \
+            || ( "${ONLY_PHASE}" != presence && -n "${PRESENCE}${ABSENCE_LOCK}${SONAR}${KEY_UNLOCK}${KEY_PLAIN_STICK}" ) \
             || ( "${ONLY_PHASE}" != lock-widget && -n "${LOCK_WIDGET}" ) \
             || ( "${ONLY_PHASE}" != pam && -n "${PAM_OPT}" ) \
             || "${NO_REMOTE}" == true \
@@ -978,7 +1007,7 @@ if [[ -n "${ONLY_PHASE}" ]]; then
         case "${ONLY_PHASE}" in
             enrollment) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --enroll-other-user, --distro and the directory options" ;;
             companion) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --distro, the directory options and the phone companion options" ;;
-            presence) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --presence, --absence-lock, --absence-lock-delay, --key-unlock, --key-plain-stick, --distro and the directory options" ;;
+            presence) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --presence, --absence-lock, --absence-lock-delay, --sonar, --key-unlock, --key-plain-stick, --distro and the directory options" ;;
             lock-widget) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --lock-widget, --distro and the directory options" ;;
             pam) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --pam, --distro and the directory options" ;;
             *) usage_error "--only-phase ${ONLY_PHASE} only takes --yes, --dry-run, --user, --distro and the directory options" ;;
@@ -3768,6 +3797,10 @@ rollback_journal() {
                 absence_lock_restore
                 run_bounded "${UNIT_START_TIMEOUT_S}" systemctl try-restart "${UNIT}" >/dev/null 2>&1
                 ;;
+            sonar_written)
+                sonar_restore
+                run_bounded "${UNIT_START_TIMEOUT_S}" systemctl try-restart "${UNIT}" >/dev/null 2>&1
+                ;;
             key_unlock_written)
                 key_unlock_restore
                 run_bounded "${UNIT_START_TIMEOUT_S}" systemctl daemon-reload >/dev/null 2>&1
@@ -3817,6 +3850,9 @@ on_exit_system() {
     local rc=$?
     if [[ -n "${ABSENCE_LOCK_BACKUP}" ]]; then
         rm -f -- "${ABSENCE_LOCK_BACKUP}"
+    fi
+    if [[ -n "${SONAR_BACKUP}" ]]; then
+        rm -f -- "${SONAR_BACKUP}"
     fi
     key_unlock_drop_backups
     if [[ "${DAEMON_STOPPED}" == true ]]; then
@@ -4251,6 +4287,135 @@ phase_absence_lock() {
     printf '[DONE] absence lock: %s (%s written by soos-admin absence-lock; %s restarted)\n' \
         "${ABSENCE_LOCK}" "${DAEMON_TOML}" "${UNIT}"
     absence_lock_notes
+}
+
+# --- Experimental sonar (GitHub #819 PR 4, ADR 2026-12-19 "Experimental Ultrasonic Sonar
+# Presence Sensing", amendment "PR 4") ---
+# Only with --sonar (or --absence-lock off while soos-admin turned the sonar on): soos-admin
+# writes its managed block of daemon.toml (setup never writes the keys itself), soos-daemon
+# --check-config checks the result, soos-daemon restarts; the backup, journal and restore rules
+# are those of the absence lock. Off runs before the absence lock step (the sonar needs the
+# watch), on after it. Setup never plays a tone and never starts the user helper: the owner
+# calibrates it away from the desk and enables its user unit in the session.
+SONAR_BACKUP=""
+SONAR_EXISTED=false
+SONAR_BLOCK_BEGIN="# BEGIN soos-admin presence.sonar"
+SONAR_USER_UNIT="soos-sonar-helper.service"
+
+# The requested mode: --sonar, or off when --absence-lock off meets a sonar block of soos-admin.
+sonar_request() {
+    if [[ -n "${SONAR}" ]]; then
+        printf '%s' "${SONAR}"
+    elif [[ "${ABSENCE_LOCK}" == off && ! -L "${DAEMON_TOML}" ]] \
+            && grep -qsxF -- "${SONAR_BLOCK_BEGIN}" "${DAEMON_TOML}"; then
+        printf 'off'
+    fi
+}
+
+# The exact administrator command of the requested mode.
+sonar_hint() {
+    printf 'sudo soos-admin sonar %s --config %s && sudo systemctl restart soos-daemon' \
+        "$(sonar_request)" "${DAEMON_READ_CONFIG}"
+}
+
+# Puts daemon.toml back as it was before this step, atomically, never through a link.
+sonar_restore() {
+    local tmp
+    if [[ "${SONAR_EXISTED}" == true ]]; then
+        [[ -n "${SONAR_BACKUP}" && -f "${SONAR_BACKUP}" ]] || return 1
+        if [[ ! -L "${DAEMON_TOML}" ]] && cmp -s -- "${SONAR_BACKUP}" "${DAEMON_TOML}"; then
+            return 0
+        fi
+        tmp="$(mktemp "${SYSCONFDIR}/soos/.daemon.toml.restore.XXXXXX")" || return 1
+        if ! { cp -p -- "${SONAR_BACKUP}" "${tmp}" && mv -f -- "${tmp}" "${DAEMON_TOML}"; }; then
+            rm -f -- "${tmp}"
+            return 1
+        fi
+    else
+        rm -f -- "${DAEMON_TOML}"
+    fi
+}
+
+# Undoes the step after a failure, as absence_lock_abort does.
+SONAR_UNDONE=""
+sonar_abort() {
+    if sonar_restore; then
+        unset 'JOURNAL[${#JOURNAL[@]}-1]'
+        SONAR_UNDONE="restored"
+        return 0
+    fi
+    SONAR_UNDONE="NOT restored: the rollback retries it; check ${DAEMON_TOML}"
+    return 1
+}
+
+# The consent warning and the owner's steps (printed with on, never run by setup).
+sonar_notes() {
+    if [[ "$1" == on ]]; then
+        info "Sonar (experimental): the speaker plays near-ultrasonic tones (18-21 kHz) while it runs; some young people and most pets can hear them; it never unlocks or locks, and no audio is stored"
+        info "Sonar: as ${TARGET_USER}, in your session (never as root): leave the desk and run soos-sonar-helper --calibrate (about 2 s of tones), then start its user unit:"
+        info "  systemctl --user enable --now ${SONAR_USER_UNIT}"
+        info "Turn it off with ./scripts/setup.sh --sonar off"
+    else
+        info "Sonar: as ${TARGET_USER}, stop the user helper too if it runs:"
+        info "  systemctl --user disable --now ${SONAR_USER_UNIT}"
+    fi
+}
+
+# Runs only when the requested mode is "$1": off before the absence lock step, on after it.
+phase_sonar() {
+    local want out="" rc=0
+    want="$(sonar_request)"
+    [[ -n "${want}" && "${want}" == "$1" ]] || return 0
+    if [[ "${DAEMON_TOML}" != "${DAEMON_READ_CONFIG}" ]]; then
+        printf '[SKIP] sonar: not applied: soos-daemon reads %s, not %s; as an administrator run: %s\n' \
+            "${DAEMON_READ_CONFIG}" "${DAEMON_TOML}" "$(sonar_hint)"
+        return 0
+    fi
+    if [[ -L "${DAEMON_TOML}" ]]; then
+        printf '[SKIP] sonar: %s is a symbolic link; setup never follows it: %s\n' \
+            "${DAEMON_TOML}" "$(sonar_hint)"
+        return 0
+    fi
+    ensure_soos_conf_dir || return 1
+    SONAR_EXISTED=false
+    if [[ -e "${DAEMON_TOML}" ]]; then
+        SONAR_EXISTED=true
+        SONAR_BACKUP="$(umask 077 && mktemp "${SYSCONFDIR}/soos/.daemon.toml.sonar.XXXXXX")" || return 1
+        cp -p -- "${DAEMON_TOML}" "${SONAR_BACKUP}" || return 1
+    fi
+    # Journaled before soos-admin runs, so a signal in any later window restores the file.
+    JOURNAL+=(sonar_written)
+    out="$(run_bounded "${QUERY_TIMEOUT_S}" "${ADMIN_BIN}" sonar "${want}" \
+        --config "${DAEMON_TOML}" 2>&1)" || rc=$?
+    if [[ "${rc}" -ne 0 ]]; then
+        local undone="nothing changed"
+        sonar_abort || undone="${SONAR_UNDONE}"
+        printf '[FAIL] sonar: soos-admin sonar refused %s (exit %s; %s): %s\n' \
+            "${DAEMON_TOML}" "${rc}" "${undone}" "${out%%$'\n'*}"
+        return 1
+    fi
+    if { [[ "${SONAR_EXISTED}" == true ]] && cmp -s -- "${SONAR_BACKUP}" "${DAEMON_TOML}"; } \
+            || { [[ "${SONAR_EXISTED}" != true ]] && [[ ! -e "${DAEMON_TOML}" ]]; }; then
+        unset 'JOURNAL[${#JOURNAL[@]}-1]'
+        printf '[DONE] sonar: already done (%s)\n' "${want}"
+        sonar_notes "${want}"
+        return 0
+    fi
+    if ! run_bounded "${QUERY_TIMEOUT_S}" "${DAEMON_BIN}" --check-config --config "${DAEMON_TOML}"; then
+        sonar_abort
+        printf '[FAIL] sonar: soos-daemon --check-config refused %s (%s; %s not restarted)\n' "${DAEMON_TOML}" "${SONAR_UNDONE}" "${UNIT}"
+        return 1
+    fi
+    info "Restarting ${UNIT} to load the sonar setting of ${DAEMON_TOML}"
+    if ! run_bounded "${UNIT_START_TIMEOUT_S}" systemctl restart "${UNIT}" || ! daemon_ready; then
+        sonar_abort
+        run_bounded "${UNIT_START_TIMEOUT_S}" systemctl restart "${UNIT}" >/dev/null 2>&1 || true
+        printf '[FAIL] sonar: %s did not become ready with %s (%s)\n' "${UNIT}" "${DAEMON_TOML}" "${SONAR_UNDONE}"
+        return 1
+    fi
+    printf '[DONE] sonar: %s (%s written by soos-admin sonar; %s restarted)\n' \
+        "${want}" "${DAEMON_TOML}" "${UNIT}"
+    sonar_notes "${want}"
 }
 
 # --- Security key unlock (GitHub #817 PR 5, ADR 2026-12-18 "Physical Security Key Sandbox
@@ -4879,7 +5044,9 @@ run_root_phase_only() {
         access) phase_access || fail_and_rollback "access" ;;
         presence)
             phase_presence || fail_and_rollback "presence"
+            phase_sonar off || fail_and_rollback "sonar"
             phase_absence_lock || fail_and_rollback "absence lock"
+            phase_sonar on || fail_and_rollback "sonar"
             phase_key_unlock || fail_and_rollback "key unlock"
             ;;
         lock-widget) phase_lock_widget || fail_and_rollback "lock widget" ;;
@@ -4927,7 +5094,9 @@ run_system_phase() {
         fail_and_rollback "camera view (daemon)"
     fi
     # After the camera view: a daemon.toml it creates is never taken for an administrator file.
+    phase_sonar off || fail_and_rollback "sonar"
     phase_absence_lock || fail_and_rollback "absence lock"
+    phase_sonar on || fail_and_rollback "sonar"
     phase_key_unlock || fail_and_rollback "key unlock"
     if ! phase_verify; then
         finish_with_state "${EXIT_NOT_READY}"
@@ -5147,6 +5316,26 @@ plan_absence_lock() {
     fi
 }
 
+# The plan line of the experimental sonar (GitHub #819 PR 4): only when a mode is requested.
+plan_sonar() {
+    local want
+    want="$(sonar_request)"
+    # soos-admin absence-lock refuses any change (the delay included) while the sonar is on:
+    # warn before the run when the sonar is (or will be) on and an absence lock option is given.
+    if [[ "${want}" != off && -n "${ABSENCE_LOCK}" ]] \
+        && { [[ "${want}" == on ]] || grep -qsxF -- "${SONAR_BLOCK_BEGIN}" "${DAEMON_TOML}"; }; then
+        plan "sonar" "warning" "the absence lock and its delay cannot change while the sonar is on: soos-admin absence-lock refuses it; to change them, run setup with --sonar off first, then turn the sonar on again"
+    fi
+    [[ -n "${want}" ]] || return 0
+    if [[ "${DAEMON_TOML}" != "${DAEMON_READ_CONFIG}" ]]; then
+        plan "sonar" "manual (not applied)" "soos-daemon reads ${DAEMON_READ_CONFIG}, not ${DAEMON_TOML} (--sysconfdir): $(sonar_hint)"
+    elif [[ "${want}" == on ]]; then
+        plan "sonar" "will run" "experimental: soos-admin sonar on in ${DAEMON_TOML} (needs the absence lock on), soos-daemon --check-config, restart soos-daemon; already done when unchanged; setup plays no tone: you calibrate and start the user helper in your session (near-ultrasonic tones that some young people and most pets can hear)"
+    else
+        plan "sonar" "will run" "soos-admin sonar off in ${DAEMON_TOML}, soos-daemon --check-config, restart soos-daemon; already done when unchanged"
+    fi
+}
+
 # The plan line of the security key unlock (GitHub #817 PR 5): only with --key-unlock.
 plan_key_unlock() {
     [[ -n "${KEY_UNLOCK}" ]] || return 0
@@ -5258,6 +5447,7 @@ else
     plan_access
     plan_presence
     plan_absence_lock
+    plan_sonar
     plan_key_unlock
     plan_lock_widget
 fi
@@ -5272,6 +5462,7 @@ elif phase_root_flag; then
         presence)
             plan_presence
             plan_absence_lock
+            plan_sonar
             plan_key_unlock
             ;;
         lock-widget) plan_lock_widget ;;
@@ -5846,6 +6037,7 @@ if phase_root_only; then
     [[ -n "${PRESENCE}" ]] && SYSTEM_ARGS+=(--presence "${PRESENCE}")
     [[ -n "${ABSENCE_LOCK}" ]] && SYSTEM_ARGS+=(--absence-lock "${ABSENCE_LOCK}")
     [[ -n "${ABSENCE_LOCK_DELAY}" ]] && SYSTEM_ARGS+=(--absence-lock-delay "${ABSENCE_LOCK_DELAY}")
+    [[ -n "${SONAR}" ]] && SYSTEM_ARGS+=(--sonar "${SONAR}")
     [[ -n "${KEY_UNLOCK}" ]] && SYSTEM_ARGS+=(--key-unlock "${KEY_UNLOCK}")
     [[ -n "${KEY_PLAIN_STICK}" ]] && SYSTEM_ARGS+=(--key-plain-stick "${KEY_PLAIN_STICK}")
     [[ -n "${LOCK_WIDGET}" ]] && SYSTEM_ARGS+=(--lock-widget "${LOCK_WIDGET}")
@@ -5937,6 +6129,7 @@ SYSTEM_ARGS=(--system-phase --yes --user "${TARGET_USER}" --artifact-dir "${ARTI
 [[ -n "${PRESENCE}" ]] && SYSTEM_ARGS+=(--presence "${PRESENCE}")
 [[ -n "${ABSENCE_LOCK}" ]] && SYSTEM_ARGS+=(--absence-lock "${ABSENCE_LOCK}")
 [[ -n "${ABSENCE_LOCK_DELAY}" ]] && SYSTEM_ARGS+=(--absence-lock-delay "${ABSENCE_LOCK_DELAY}")
+[[ -n "${SONAR}" ]] && SYSTEM_ARGS+=(--sonar "${SONAR}")
 [[ -n "${KEY_UNLOCK}" ]] && SYSTEM_ARGS+=(--key-unlock "${KEY_UNLOCK}")
 [[ -n "${KEY_PLAIN_STICK}" ]] && SYSTEM_ARGS+=(--key-plain-stick "${KEY_PLAIN_STICK}")
 [[ -n "${LOCK_WIDGET}" ]] && SYSTEM_ARGS+=(--lock-widget "${LOCK_WIDGET}")

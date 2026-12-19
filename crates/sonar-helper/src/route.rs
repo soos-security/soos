@@ -111,6 +111,10 @@ pub enum RouteRefusal {
     /// The route is still internal but names another output or input than the one the run
     /// started with (re-check before the ping run of a calibration).
     Changed,
+    /// The route is internal but is not the output and input the stored baseline was
+    /// calibrated on (GitHub #819 PR 4): no emission until it comes back or the owner
+    /// calibrates again.
+    NotCalibrated,
 }
 
 impl RouteRefusal {
@@ -124,6 +128,7 @@ impl RouteRefusal {
             Self::SourceExternal => "input-external",
             Self::SourceUnknown => "input-not-internal-microphone",
             Self::Changed => "route-changed",
+            Self::NotCalibrated => "route-not-calibrated",
         }
     }
 }

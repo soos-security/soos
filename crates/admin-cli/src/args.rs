@@ -101,6 +101,11 @@ pub enum Commands {
     /// managed block of daemon.toml; restart soos-daemon to apply (GitHub #811).
     AbsenceLock(AbsenceLockArgs),
 
+    /// Experimental ultrasonic sonar of the absence lock: writes `[presence] sonar_enabled` in
+    /// the managed block of daemon.toml (needs the absence lock on); restart soos-daemon to
+    /// apply, then calibrate and start the user helper in the owner's session (GitHub #819).
+    Sonar(SonarArgs),
+
     /// Physical security key unlock: writes `[hwkey] mode` and `plain_stick` in the managed
     /// block of daemon.toml; restart soos-daemon to apply (GitHub #817). Enrol the keys with
     /// `soos-admin key enroll` / `enroll-stick`.
@@ -157,6 +162,35 @@ pub enum AbsenceLockAction {
         delay_s: Option<u64>,
     },
     /// Turn the mode off (removes the managed block).
+    Off,
+}
+
+/// Arguments for the `sonar` command (GitHub #819 PR 4).
+#[derive(Parser, Debug, Clone)]
+pub struct SonarArgs {
+    /// Mode to write.
+    #[command(subcommand)]
+    pub action: SonarAction,
+
+    /// Daemon configuration file to edit.
+    #[arg(long, global = true, default_value = crate::sonar_config::DEFAULT_DAEMON_CONFIG)]
+    pub config: PathBuf,
+}
+
+/// `sonar` actions.
+#[derive(Subcommand, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SonarAction {
+    /// Experimental: let the ultrasonic sonar of the soos-sonar-helper user unit keep the camera
+    /// of the absence lock off while someone is sensed in front of the screen. It never
+    /// unlocks or locks; the camera still confirms the owner at least every bound. Some young
+    /// people and most pets can hear the 18-21 kHz tones.
+    On {
+        /// Longest time the camera may stay off, in seconds (soos-daemon's default when
+        /// omitted; its range is checked).
+        #[arg(long = "max-unconfirmed-s")]
+        max_unconfirmed_s: Option<u64>,
+    },
+    /// Turn the sonar off (removes the managed block): the camera-only absence lock.
     Off,
 }
 

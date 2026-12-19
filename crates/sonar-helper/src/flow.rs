@@ -15,6 +15,7 @@ use soos_sonar::{
 };
 
 use crate::audio::{AudioBackend, Capture, Emission, PingTrain, PINGS_PER_SECOND, STREAM_RATE_HZ};
+use crate::baseline::{route_fingerprint, StoredBaseline};
 use crate::buffer::SampleBuf;
 use crate::error::{AudioError, HelperError};
 use crate::message::{ReportUnknown, ReportVerdict, SonarReport};
@@ -135,6 +136,20 @@ pub fn calibrate(
     config: &SonarConfig,
     plan: CalibrationPlan,
 ) -> Result<Baseline, HelperError> {
+    calibrate_on_route(backend, config, plan).map(|(_, baseline)| baseline)
+}
+
+/// [`calibrate`], also returning the built-in route the baseline was recorded on (the route a
+/// stored baseline is bound to, GitHub #819 PR 4).
+///
+/// # Errors
+///
+/// As [`calibrate`].
+pub fn calibrate_on_route(
+    backend: &mut dyn AudioBackend,
+    config: &SonarConfig,
+    plan: CalibrationPlan,
+) -> Result<(InternalRoute, Baseline), HelperError> {
     let route = internal_route(backend)?;
     let analyzer = EchoAnalyzer::new(config);
     let frame_len = analyzer.frame_len();
@@ -185,7 +200,7 @@ pub fn calibrate(
         }
     }
     drop(capture);
-    Ok(calibrator.finish()?)
+    Ok((route, calibrator.finish()?))
 }
 
 /// Bounds of a monitor.
@@ -266,6 +281,57 @@ pub fn monitor(
     limits: MonitorLimits,
     report: &mut dyn FnMut(SonarReport),
 ) -> Result<(), HelperError> {
+    monitor_guarded(backend, baseline, None, estimator, limits, report)
+}
+
+/// [`monitor`] with a stored baseline (GitHub #819 PR 4): every run also requires the route the
+/// baseline was calibrated on; another built-in output or input is refused like an external
+/// one ([`RouteRefusal::NotCalibrated`], `Unknown`, nothing played, checked again after the
+/// pause).
+///
+/// # Errors
+///
+/// As [`monitor`].
+pub fn monitor_stored(
+    backend: &mut dyn AudioBackend,
+    stored: StoredBaseline,
+    estimator: EstimatorConfig,
+    limits: MonitorLimits,
+    report: &mut dyn FnMut(SonarReport),
+) -> Result<(), HelperError> {
+    let fingerprint = stored.fingerprint();
+    monitor_guarded(
+        backend,
+        stored.into_baseline(),
+        Some(fingerprint),
+        estimator,
+        limits,
+        report,
+    )
+}
+
+/// The built-in route, refused when it is not the calibrated one.
+fn guarded_route(
+    backend: &mut dyn AudioBackend,
+    guard: Option<u64>,
+) -> Result<InternalRoute, HelperError> {
+    let route = internal_route(backend)?;
+    match guard {
+        Some(fingerprint) if route_fingerprint(&route) != fingerprint => {
+            Err(HelperError::Route(RouteRefusal::NotCalibrated))
+        }
+        _ => Ok(route),
+    }
+}
+
+fn monitor_guarded(
+    backend: &mut dyn AudioBackend,
+    baseline: Baseline,
+    guard: Option<u64>,
+    estimator: EstimatorConfig,
+    limits: MonitorLimits,
+    report: &mut dyn FnMut(SonarReport),
+) -> Result<(), HelperError> {
     let analyzer = baseline.analyzer().clone();
     let train = PingTrain::new(&analyzer)?;
     let mut estimator = PresenceEstimator::new(baseline, estimator);
@@ -292,7 +358,7 @@ pub fn monitor(
         if left == Some(0) {
             return Ok(());
         }
-        let outcome = internal_route(backend).and_then(|route| {
+        let outcome = guarded_route(backend, guard).and_then(|route| {
             run_once(
                 backend,
                 &route,

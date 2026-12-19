@@ -382,5 +382,6 @@ pub fn capture_app(
         proximity: crate::proximity_status::ProximityPoll::disabled(),
         // Nor the security key settings or status (GitHub #817).
         hwkey: crate::hwkey_status::HwkeyPoll::disabled(),
+        sonar: crate::sonar_status::SonarPoll::disabled(),
     })
 }

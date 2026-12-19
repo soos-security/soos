@@ -519,6 +519,31 @@ case "${1:-}" in
         fi
         if [[ -e "${cfg}" ]] && cmp -s "${tmp}" "${cfg}"; then rm -f "${tmp}"; else chmod 0644 "${tmp}"; mv -f "${tmp}" "${cfg}"; fi
         echo "absence lock: ${action}" ;;
+    sonar)
+        # GitHub #819 PR 4: emulates the managed block of `soos-admin sonar on|off`; on needs
+        # the absence lock on, like the real command.
+        [[ "${STUB_SONAR_RC:-0}" == 0 ]] || exit "${STUB_SONAR_RC}"
+        action="${2:-}"
+        shift 2
+        cfg=""
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --config) cfg="$2"; shift 2 ;;
+                *) exit 64 ;;
+            esac
+        done
+        [[ -n "${cfg}" && ( "${action}" == on || "${action}" == off ) ]] || exit 64
+        [[ "${action}" == off && ! -e "${cfg}" ]] && exit 0
+        if [[ "${action}" == on ]] && ! grep -qx 'absence_lock = "on"' "${cfg}" 2>/dev/null; then
+            echo "sonar: the sonar acts only inside the absence lock"; exit 1
+        fi
+        tmp="${cfg}.fake"
+        sed '/^# BEGIN soos-admin presence.sonar$/,/^# END soos-admin presence.sonar$/d' "${cfg}" > "${tmp}"
+        if [[ "${action}" == on ]]; then
+            printf '# BEGIN soos-admin presence.sonar\nsonar_enabled = true\n# END soos-admin presence.sonar\n' >> "${tmp}"
+        fi
+        if cmp -s "${tmp}" "${cfg}"; then rm -f "${tmp}"; else chmod 0644 "${tmp}"; mv -f "${tmp}" "${cfg}"; fi
+        echo "sonar: ${action}" ;;
     key-unlock)
         # GitHub #817 PR 5: emulates the managed [hwkey] block of `soos-admin key-unlock`.
         mode="${2:-}"
@@ -5480,6 +5505,163 @@ fn test_abl12_options_only_phase_and_not_applied() {
         "{t}"
     );
     assert_eq!(fs::read_to_string(&target).unwrap(), "");
+}
+
+// =============================================================================
+// GitHub #819 PR 4: the experimental sonar in setup (ADR 2026-12-19 "Experimental Ultrasonic
+// Sonar Presence Sensing", amendment "PR 4"; matrix SSW9)
+// =============================================================================
+
+/// SSW9: `--sonar on|off` writes the mode through `soos-admin sonar` after the absence lock
+/// (never by setup itself), checks the file with `soos-daemon --check-config`, restarts the
+/// daemon, is idempotent, prints the consent warning and the owner's steps, and never starts the
+/// user helper nor plays anything; `--absence-lock off` turns a sonar that soos-admin turned on
+/// off first.
+#[test]
+fn test_ssw9_setup_applies_the_sonar_through_soos_admin() {
+    let h = Harness::new("sonar_on");
+    let toml = read_daemon_toml_in_fake_root(&h);
+
+    let plain = h.run(&["--yes"]);
+    assert_eq!(code(&plain), 0, "{}", text(&plain));
+    assert!(!has_line(&h.log_lines(), &["soos-admin sonar"]));
+    assert!(!text(&plain).contains("] sonar: "), "{}", text(&plain));
+
+    let out = h.run(&["--yes", "--absence-lock", "on", "--sonar", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    let lines = h.log_lines();
+    let absence = find_line(&lines, &["uid=0 soos-admin absence-lock on --config"]);
+    let sonar = find_line(
+        &lines,
+        &[
+            "uid=0 soos-admin sonar on --config",
+            &toml.display().to_string(),
+        ],
+    );
+    assert!(absence < sonar, "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .skip(sonar)
+            .any(|l| l.contains("--check-config"))
+            && lines
+                .iter()
+                .skip(sonar)
+                .any(|l| l.contains("uid=0 systemctl restart soos-daemon")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("soos-sonar-helper")),
+        "setup never runs the helper nor its unit: {lines:?}"
+    );
+    assert!(fs::read_to_string(&toml)
+        .unwrap()
+        .contains("sonar_enabled = true"));
+    for needle in [
+        "[PLAN] sonar: will run",
+        "cannot change while the sonar is on",
+        "[DONE] sonar: on",
+        "pets",
+        "young people",
+        "soos-sonar-helper --calibrate",
+        "systemctl --user enable --now soos-sonar-helper.service",
+        "never as root",
+    ] {
+        assert!(t.contains(needle), "{needle}: {t}");
+    }
+    assert!(
+        daemon_toml_backups(&h).is_empty(),
+        "{:?}",
+        daemon_toml_backups(&h)
+    );
+
+    let again = h.run(&["--yes", "--sonar", "on"]);
+    let t = text(&again);
+    assert_eq!(code(&again), 0, "{t}");
+    assert!(t.contains("[DONE] sonar: already done (on)"), "{t}");
+    assert!(!has_line(&h.log_lines(), &["--check-config"]));
+
+    // The absence lock off turns the sonar off first (soos-daemon refuses the sonar alone).
+    let off = h.run(&["--yes", "--absence-lock", "off"]);
+    let t = text(&off);
+    assert_eq!(code(&off), 0, "{t}");
+    let lines = h.log_lines();
+    let sonar_off = find_line(&lines, &["uid=0 soos-admin sonar off --config"]);
+    let absence_off = find_line(&lines, &["uid=0 soos-admin absence-lock off --config"]);
+    assert!(sonar_off < absence_off, "{lines:?}");
+    assert!(t.contains("[DONE] sonar: off"), "{t}");
+    assert!(
+        t.contains("systemctl --user disable --now soos-sonar-helper.service"),
+        "{t}"
+    );
+    let written = fs::read_to_string(&toml).unwrap();
+    assert!(
+        !written.contains("sonar") && !written.contains("absence_lock"),
+        "{written}"
+    );
+    assert!(daemon_toml_backups(&h).is_empty());
+}
+
+/// SSW9: a refusal of `soos-admin sonar` (no absence lock) or of `soos-daemon --check-config`
+/// restores the file byte for byte and rolls the run back; bad options are refused before any
+/// change; a non-`/etc` `--sysconfdir` is reported "not applied" with the exact command.
+#[test]
+fn test_ssw9_setup_sonar_failures_and_options() {
+    let mut h = Harness::new("sonar_fail");
+    let toml = read_daemon_toml_in_fake_root(&h);
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    fs::create_dir_all(toml.parent().unwrap()).unwrap();
+    let mine = "# administrator file\n[pipeline]\ncamera_device = \"/dev/video2\"\n";
+    fs::write(&toml, mine).unwrap();
+
+    let out = h.run(&["--yes", "--only-phase", "presence", "--sonar", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(t.contains("[FAIL] sonar: soos-admin sonar refused"), "{t}");
+    assert_eq!(fs::read_to_string(&toml).unwrap(), mine);
+    assert!(daemon_toml_backups(&h).is_empty());
+
+    let ok = h.run(&["--yes", "--absence-lock", "on"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    let with_lock = fs::read_to_string(&toml).unwrap();
+    h.set_env("STUB_CHECK_CONFIG_RC", "1");
+    let out = h.run(&["--yes", "--only-phase", "presence", "--sonar", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(
+        t.contains("[FAIL] sonar: soos-daemon --check-config refused"),
+        "{t}"
+    );
+    assert_eq!(fs::read_to_string(&toml).unwrap(), with_lock);
+    assert!(daemon_toml_backups(&h).is_empty());
+    h.set_env("STUB_CHECK_CONFIG_RC", "0");
+
+    let h = Harness::new("sonar_opts");
+    let before = h.snapshot();
+    for args in [
+        vec!["--sonar", "maybe"],
+        vec!["--sonar"],
+        vec!["--sonar", "on", "--absence-lock", "off"],
+        vec!["--only-phase", "access", "--sonar", "on"],
+        vec!["--only-phase", "lock-widget", "--sonar", "off"],
+    ] {
+        let mut full = args.clone();
+        full.push("--yes");
+        let out = h.run(&full);
+        assert_eq!(code(&out), 2, "{args:?} must exit 2: {}", text(&out));
+        assert!(h.log_lines().iter().all(|l| is_read_only_call(l)));
+    }
+    assert_eq!(before, h.snapshot(), "refused options write nothing");
+    let out = h.run(&["--yes", "--sonar", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(
+        t.contains("[SKIP] sonar: not applied") && t.contains("sudo soos-admin sonar on"),
+        "{t}"
+    );
+    assert!(!has_line(&h.log_lines(), &["soos-admin sonar"]));
 }
 
 // =============================================================================
