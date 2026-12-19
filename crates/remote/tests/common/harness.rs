@@ -731,6 +731,9 @@ pub struct Options {
     pub kill_switch: Option<PathBuf>,
     /// Lost-mode sink applied with `ServerState::with_lost_mode` (`None`: not wired).
     pub lost_mode: Option<Arc<dyn soos_remote::lost_mode::LostModeSink>>,
+    /// Remote unlock permit source applied with `ServerState::with_unlock_permit` (`None`: not
+    /// wired, no permit asked; GitHub #817).
+    pub unlock_permit: Option<Arc<dyn soos_remote::unlock_permit::UnlockPermitSource>>,
     /// The `locate` mode and position source applied with `ServerState::with_locate` (`None`:
     /// not wired, the `off` default; GitHub #679).
     pub locate: Option<(
@@ -852,6 +855,9 @@ impl Harness {
         }
         if let Some(sink) = options.lost_mode.clone() {
             state = state.with_lost_mode(sink);
+        }
+        if let Some(permit) = options.unlock_permit.clone() {
+            state = state.with_unlock_permit(permit);
         }
         if let Some((mode, source)) = options.locate.clone() {
             state = state.with_locate(mode, source);

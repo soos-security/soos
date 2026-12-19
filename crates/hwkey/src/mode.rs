@@ -69,6 +69,20 @@ impl KeyMode {
             Self::KeyOnly | Self::KeyAndFace => false,
         }
     }
+
+    /// Whether the companion's opt-in, passkey-authenticated remote unlock (`soos-remote`) may
+    /// unlock a session in this mode (GitHub #817, owner decision of 2026-12-19: "key required"
+    /// means required everywhere). The phone never touches the key, so the modes that require
+    /// it (`key_only`, `key_and_face`) refuse it; `off` and `fallback` (the key is optional)
+    /// allow it, the same rule as [`Self::allows_presence_unlock`]. The daemon answers the
+    /// companion's `RemoteUnlockPermit` request from this decision.
+    #[must_use]
+    pub fn allows_remote_unlock(self) -> bool {
+        match self {
+            Self::Off | Self::Fallback => true,
+            Self::KeyOnly | Self::KeyAndFace => false,
+        }
+    }
 }
 
 /// A policy refused.

@@ -1192,6 +1192,7 @@ function unlockFailed(status, result) {
     unavailable: "logind is unavailable",
     unlock_disabled:
       "Remote unlock is off on the PC (allow_unlock in remote.toml, or the soos kill switch)",
+    key_required: "Remote unlock is disabled while a security key is required on the PC",
     forbidden: "Request refused",
   };
   setText(feedbackNode, reasonFor(result, reasons, "Unlock refused (" + status + ")"));
@@ -3298,7 +3299,7 @@ const TOUR_STEPS = [
   },
   {
     title: "Remote lock and unlock",
-    text: "Locking from the phone is always available while the companion runs. Unlocking from the phone additionally needs a passkey check (Face ID, fingerprint or screen lock) every time.",
+    text: "Locking from the phone is always available while the companion runs. Unlocking from the phone additionally needs a passkey check (Face ID, fingerprint or screen lock) every time, and is refused while a security key mode requires the key.",
     off: "Off: the phone can still lock this PC, never unlock it.",
     where:
       "Unlock, on the PC: Features in the soos desktop app, or set allow_unlock = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service. Locking stays available while the companion runs.",

@@ -53,6 +53,7 @@ pub use soos_preview_jpeg::camera_jpeg;
 pub mod camera_slot;
 pub mod challenge;
 pub mod config;
+pub(crate) mod daemon_request;
 // The owner credentials (passkey store, passkey-set watch, enrolment code file, web sessions)
 // moved to `soos-companion-credentials` (GitHub #671); the paths stay.
 pub use soos_companion_credentials::{credentials, enroll, passkey_watch, websession};
@@ -76,6 +77,7 @@ pub mod session;
 pub mod sessions_revoke;
 pub mod socket;
 pub mod status;
+pub mod unlock_permit;
 // The web cryptography moved to `soos-web-crypto` (GitHub #671); the paths stay.
 pub use soos_web_crypto::{webauthn, webpush};
 
@@ -164,6 +166,16 @@ pub const ACTION_UNLOCK: &str = "unlock";
 pub const MIN_UNLOCK_INTERVAL_MS: u64 = 2000;
 /// Bound of one whole unlock flow (snapshot plus `UnlockSession`).
 pub const UNLOCK_FLOW_DEADLINE_MS: u64 = 2000;
+/// Bound of the daemon connect plus the peer-credential check of the remote unlock permit
+/// (GitHub #817, `RequestKind::RemoteUnlockPermit`).
+pub const UNLOCK_PERMIT_CONNECT_TIMEOUT_MS: u64 = 250;
+/// Bound of the permit exchange (write plus read).
+pub const UNLOCK_PERMIT_IO_TIMEOUT_MS: u64 = 500;
+// The permit fits well inside the unlock flow, leaving most of it to the snapshot and
+// `UnlockSession`.
+const _: () = assert!(
+    UNLOCK_PERMIT_CONNECT_TIMEOUT_MS + UNLOCK_PERMIT_IO_TIMEOUT_MS < UNLOCK_FLOW_DEADLINE_MS / 2
+);
 /// Header through which `tailscale serve` forwards the original `*.ts.net` name (D5a′,
 /// spec §13.2; lowercased name). When present it alone decides the effective host.
 pub const FORWARDED_HOST_HEADER: &str = "x-forwarded-host";

@@ -467,6 +467,7 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
 | `RequestKind::PreviewFrame` | root peer, or an allow-listed UID with `[preview] enabled = true` and an active local seat session (`soos`, or `soos-remote` when `[preview] remote_view = true`) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, `authorize_preview`, peer cgroup origin (once per connection, §1.5), `remote_view` for a `soos-remote.service` peer, local seat session check, per-UID rate limit | standard `Response` with `ProtocolError`/`UidMismatch`, zero pixel bytes |
 | `RequestKind::LockState` | root peer for any UID (diagnostics), or an unprivileged peer for its own UID (GitHub #380) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, clock, per-peer-UID quota (`LOCK_STATE_MAX_REQUESTS_PER_SEC` = 8 per second, own limiter), local seat session of `uid_hint`, then the lock-state snapshot (`crates/daemon/src/lock_state.rs`, `Docs/IPC_PROTOCOL.md` §14). Never an attempt, a camera wake, an inference or an unlock | `ProtocolError`/`UidMismatch` or `RateLimited`; no session or clock error: `LockStateResponse { Idle, 0 }` |
 | `RequestKind::LostMode` (security review 2026-11-10, PPHY-02 / GitHub #570) | root peer for any UID, or an unprivileged peer declaring its own UID (same `SO_PEERCRED` rule as `Auth`; no local-seat session required — the owner must be able to arm it from a session they no longer physically hold) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, then idempotently creates `<runtime_dir>/lost-mode` (mode `0640`, `root:soos`). Never an attempt, a camera wake or an inference | `ProtocolError`/`UidMismatch`; on success `Allow`/`PolicyRefused` (meaning "the latch is now armed", never a biometric match); `Unavailable`/`InternalError` if no latch is configured or the create fails |
+| `RequestKind::RemoteUnlockPermit` (GitHub #817, owner decision of 2026-12-19) | root peer for any UID, or an unprivileged peer declaring its own UID (same `SO_PEERCRED` rule as `Auth`; sent by `soos-remote` right before its `UnlockSession`) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, then `[hwkey] mode` (`KeyMode::allows_remote_unlock`). Read-only: never an attempt, a camera wake, an inference or an unlock; logged at `debug` only | `ProtocolError`/`UidMismatch`; `Allow`/`PolicyRefused` when the mode permits a remote unlock (`off`, `fallback`; never a biometric match), `Deny`/`PolicyRefused` when it requires the key (`key_only`, `key_and_face`) |
 | `Event` (`PasswordFailed`) | root peer for any UID, any other peer for itself from a local seat session | camera capture present (evidence enabled), remote-login service, target UID versus peer UID, event quota (per account; per service and target for root), local seat session of an unprivileged peer (GitHub #511, #514, #529) | dropped with a throttled `warn` (remote services: `debug`); events never get a response |
 | Presence auto-unlock (no message; daemon-internal, GitHub #323) | nobody: the daemon itself, for the owner of one locked local session | kill switch, logind snapshot (bound + `LockedHint`), lock grace and scan interval, per-user presence opt-in (GitHub #516), template binding (model, and recorded account equal to the logind owner name, GitHub #499), account guard, lid/screen gates, PAM priority, rate-limit reserve, camera wake + PAD consensus + match, the "absence seen" arm of the lock period (GitHub #516), fresh logind re-check, fresh account check, kill-switch re-check, then `UnlockSession` (§6) | no unlock; the locker and its password path are untouched |
 
@@ -1214,6 +1215,16 @@ once, with the mode name only. The lock side is unchanged: the absence lock of a
 session and the walk-away lock keep locking. `off` and `fallback` unlock as before. This closes a
 gap that predates the GUI row branch: since #817 PR 3, a key mode gated only the PAM path.
 
+**Companion remote unlock in a key mode** (owner decision of 2026-12-19 on #817: "key required"
+means required everywhere): the phone never touches the key, so `key_only` and `key_and_face`
+refuse the companion's opt-in remote unlock too. `soos-remote` cannot read `daemon.toml`; right
+before its `UnlockSession` it sends `RequestKind::RemoteUnlockPermit` (§3), and the dispatcher
+answers from `[hwkey] mode` alone (`soos_hwkey::KeyMode::allows_remote_unlock`, the same rule as
+presence: `off` and `fallback` permit). `main.rs` wires the mode with `with_key_mode` for every
+mode, independently of the key unlock of the PAM path. The companion answers `403 key_required`
+on a refusal and `503 unavailable` when the daemon gives no answer (`Docs/REMOTE_COMPANION.md`
+section 2a). Remote lock is unchanged. The daemon decides, the companion obeys: the check is cooperative: it covers the phone path through the companion, not the owner's account; code running as the owner (a compromised `soos-remote` included) can still call logind `UnlockSession` directly, as it always could.
+
 ## 8c. Setting the Security Key Unlock Up (GitHub #817 PR 5)
 
 `sudo soos-admin key-unlock <mode> [--plain-stick on|off] [--config <daemon.toml>]` is the only
@@ -1233,7 +1244,8 @@ drop-in of either name without the packaged marker line `# soos-daemon drop-in: 
 administrator's own file: setup never overwrites or removes it and reports the step `not
 applied`. With `key_only` or `key_and_face` the face alone no longer unlocks (`KeyMissing`) and
 presence auto-unlock is off (section 8b); until a key is enrolled for the account only the
-password unlocks, and setup says so. Setup never asks for a PIN and never writes a pad: enrol the keys yourself with
+password unlocks, and setup says so. Both modes also refuse the companion's remote unlock
+(section 8b, `403 key_required` on the phone); remote lock still works. Setup never asks for a PIN and never writes a pad: enrol the keys yourself with
 `sudo soos-admin key enroll --user <user> --label <name>` (PIN, then touch) and, with the plain
 stick, `sudo soos-admin key enroll-stick --user <user> --label usb --uuid <filesystem UUID>
 --accept-copy-risk`. A key mode needs `[dispatcher] connection_timeout_ms` of at least 5000 and the

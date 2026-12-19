@@ -240,3 +240,20 @@ fn test_hwk38_key_modes_forbid_presence_unlock() {
     }
     assert_eq!(KeyMode::ALL.len(), 4, "every mode is covered above");
 }
+
+/// HWK41 (owner decision of 2026-12-19 on #817): the companion's remote unlock, which never
+/// sees the key, is allowed in `off` and `fallback` and never in the modes that require the key
+/// ("key required" means required everywhere).
+#[test]
+fn test_hwk41_key_modes_forbid_remote_unlock() {
+    use soos_hwkey::KeyMode;
+    for (mode, allowed) in [
+        (KeyMode::Off, true),
+        (KeyMode::Fallback, true),
+        (KeyMode::KeyOnly, false),
+        (KeyMode::KeyAndFace, false),
+    ] {
+        assert_eq!(mode.allows_remote_unlock(), allowed, "{mode:?}");
+    }
+    assert_eq!(KeyMode::ALL.len(), 4, "every mode is covered above");
+}

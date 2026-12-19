@@ -138,6 +138,7 @@ use crate::self_origin::{
 use crate::session::{select_session, SessionProps};
 use crate::sessions_revoke::{take_revoke_request, RevokeRequest};
 use crate::status::{status_from, view_changed, Reading, StatusView};
+use crate::unlock_permit::{UnlockPermit, UnlockPermitSource};
 use crate::webauthn::{
     b64url_encode, parse_client_data, verify_registration, CeremonyType, RelyingParty,
 };
@@ -245,6 +246,9 @@ pub struct ServerState<S: SessionSource> {
     kill_switch: Option<PathBuf>,
     /// Arms the daemon's lost-mode latch (GitHub #570); `None` answers the route `503`.
     lost_mode: Option<Arc<dyn LostModeSink>>,
+    /// Asks the daemon whether `[hwkey] mode` permits a remote unlock (GitHub #817); `None`
+    /// asks nothing (test harnesses only: the service binary always wires the daemon client).
+    unlock_permit: Option<Arc<dyn UnlockPermitSource>>,
     /// The position source of `locate = "on_request"` (GitHub #679); `None` (the `off`
     /// default) hides both locate routes behind `404`.
     locate: Option<Arc<dyn soos_locate::PositionSource>>,
@@ -294,6 +298,7 @@ impl<S: SessionSource> ServerState<S> {
             gates: RemoteGates::permissive(),
             kill_switch: None,
             lost_mode: None,
+            unlock_permit: None,
             locate: None,
             locate_funnel: false,
             device_bound: DeviceBoundPolicy::default(),
@@ -326,6 +331,16 @@ impl<S: SessionSource> ServerState<S> {
     #[must_use]
     pub fn with_lost_mode(mut self, sink: Arc<dyn LostModeSink>) -> Self {
         self.lost_mode = Some(sink);
+        self
+    }
+
+    /// Wires the remote unlock permit (GitHub #817, owner decision of 2026-12-19): the client
+    /// that asks the daemon, right before `UnlockSession`, whether `[hwkey] mode` permits a
+    /// remote unlock. The service binary always wires the daemon client; a mode that requires
+    /// the security key answers `403 key_required`, no answer `503 unavailable`.
+    #[must_use]
+    pub fn with_unlock_permit(mut self, permit: Arc<dyn UnlockPermitSource>) -> Self {
+        self.unlock_permit = Some(permit);
         self
     }
 
@@ -3106,6 +3121,23 @@ async fn unlock_flow<S: SessionSource>(
         if shared.kill_switch_engaged() {
             debug!("unlock refused: kill switch engaged before UnlockSession");
             return Response::json(403, "unlock_disabled");
+        }
+        // GitHub #817 (owner decision of 2026-12-19): the daemon owns `[hwkey] mode`; a mode
+        // that requires the security key refuses the remote unlock too. Asked last, so only an
+        // authenticated request that would otherwise unlock reaches the daemon; no answer is a
+        // refusal (fail closed).
+        if let Some(permit) = shared.state.unlock_permit.as_ref() {
+            match permit.check().await {
+                Ok(UnlockPermit::Permitted) => {}
+                Ok(UnlockPermit::KeyRequired) => {
+                    debug!("unlock refused: the security key mode requires the key");
+                    return Response::json(403, "key_required");
+                }
+                Err(err) => {
+                    debug!(%err, "unlock refused: no remote unlock permit from the daemon");
+                    return Response::json(503, "unavailable");
+                }
+            }
         }
         *gate = Some(Instant::now());
         audit::unlock_requested(class, credential_hash);

@@ -64,6 +64,7 @@ Requests and events share the socket and the framing. Since GitHub #204, every c
 | `RequestKind::PreviewFrame` | 2 |
 | `RequestKind::LockState` | 3 |
 | `RequestKind::LostMode` | 4 |
+| `RequestKind::RemoteUnlockPermit` | 5 |
 | `EventKind::PasswordFailed` | 0 |
 | `EventKind::PasswordSucceeded` | 1 |
 | `Verdict::Allow` | 0 |
@@ -540,3 +541,18 @@ sockets), the write by `WRITE_TIMEOUT_MS` (250 ms), and stopping the sender wait
 `decode_sonar_report`, `crates/daemon/tests/it/sonar_intake_tests.rs`,
 `crates/sonar-helper/tests/it/link_tests.rs` and `tests/invariants/src/sonar_presence_contract.rs`
 (matrix SPI1, SPI9–SPI12).
+
+## 17. Remote Unlock Permit (`RequestKind::RemoteUnlockPermit`, GitHub #817)
+
+Owner decision of 2026-12-19 on #817: with `[hwkey] mode` `key_only` or `key_and_face` the
+companion's remote unlock is refused too. `soos-remote` sends one `Request` with
+`kind = RemoteUnlockPermit` (wire index 5), its own UID in `uid_hint` and `service =
+"soos-remote"`, on a short-lived connection, right before its `UnlockSession`. The daemon applies
+wire validation and the `SO_PEERCRED` rule of `Auth`, then answers one standard `Response` from
+`KeyMode::allows_remote_unlock`: `Allow`/`PolicyRefused` (permitted; not a biometric match) or
+`Deny`/`PolicyRefused` (the mode requires the key). Nothing else happens: no attempt, no camera
+wake, no inference, no unlock. The companion checks that the daemon peer is root and that the
+reply is bound to the request and fresh; any other answer is an error and the unlock is refused
+(`503 unavailable`). **Compatibility**: a daemon older than this change cannot decode index 5
+and rejects the request as malformed, so with an older daemon every remote unlock is refused
+until both are updated (fail closed); the PAM module never sends this kind.

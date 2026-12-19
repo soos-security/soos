@@ -252,6 +252,9 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     if let Some(ref board) = sonar_board {
         dispatcher_builder = dispatcher_builder.with_sonar_board(board.clone());
     }
+    // The companion's remote unlock permit follows `[hwkey] mode` in every mode (GitHub #817,
+    // owner decision of 2026-12-19), even if the key unlock below cannot be built.
+    dispatcher_builder = dispatcher_builder.with_key_mode(config.hwkey.mode);
     if let Some(ref rule) = dead_man {
         dispatcher_builder = dispatcher_builder.with_dead_man_rule(Arc::clone(rule));
     }

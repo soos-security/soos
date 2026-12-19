@@ -265,6 +265,21 @@ cannot read them (section 8). The page shows an *Unlock now* button (enabled onl
 session is `Locked`) that asks for a confirmation tap, then for the passkey check, before sending the
 request.
 
+**Security key modes** (GitHub #817, owner decision of 2026-12-19: "key required" means required
+everywhere). With `[hwkey] mode = "key_only"` or `"key_and_face"` in the daemon's
+`daemon.toml`, remote unlock is refused: the phone never touches the key. The service cannot
+read `/etc/soos`, so right before `UnlockSession` (after the passkey assertion, the session
+checks and the kill switch) it asks the daemon with one `RequestKind::RemoteUnlockPermit` request
+on `/run/soos/daemon.sock` (the daemon peer must be root, the reply bound to the request and
+fresh; connect bounded by 250 ms, the exchange by 500 ms). The daemon answers from the mode
+alone (`soos_hwkey::KeyMode::allows_remote_unlock`: `off` and `fallback` permit, `key_only` and
+`key_and_face` refuse). A refusal answers `403 {"result":"key_required"}` and the page shows
+"Remote unlock is disabled while a security key is required on the PC"; no answer (the daemon
+stopped, an older daemon, a timeout) answers `503 unavailable` (fail closed). Neither reaches
+logind nor uses up the 2 s unlock interval. The daemon is asked only for an authenticated request,
+so an anonymous caller never learns the mode. Lock, status and every other route are
+unchanged. The daemon decides; the check is cooperative: it covers the phone path through the companion, not the owner's account; code running as the owner (a compromised `soos-remote` included) can still call logind `UnlockSession` directly, as it always could.
+
 **Accepted risk** (owner decisions, ADR 2026-10-06 "Remote Unlock" as amended by the Funnel and
 passkey ADR): an unlock needs the owner's passkey and its user verification (Face ID, fingerprint or screen lock)
 on every request; the Tailscale identity alone (tailnet) or a web session alone (Funnel) is no
@@ -2645,7 +2660,7 @@ nothing is written.
 | `GET /api/status` | `200 application/json` `{state, active, idle, idle_since_unix_s, checked_unix_ms}`; one fresh logind read |
 | `GET /api/events` | `200 text/event-stream`; first event = the stream's own fresh read; then an event on every change and a keep-alive at least every 15 s; `503` beyond 4 tailnet streams or 2 Funnel streams, `403 forbidden` for a cross-site request (section 2); closed after 30 min (the browser reconnects). With the battery level on, an `event: battery` follows the first status (and alerts) event, then one on every change of the battery view (section 2g) |
 | `POST /api/lock` | `202 {"result":"lock_requested"}`, `403 login_required` (no web session: Funnel, or the tailnet with `rp_id` configured; GitHub #751, as for `/api/alerts/ack`, `/api/push/subscribe`, `/api/push/unsubscribe`, `/api/push/test`, `/api/camera/stop`, `/api/ring/stop` and `/api/intruder-alarm/arm`), `403 lock_disabled` (`allow_lock = false`) / `lock_tailnet_only` (`allow_lock_funnel = false`, Funnel), `409 no_session` / `already_locked`, `429 rate_limited` (one lock per 2 s and per caller: the tailnet, or one Funnel web session), `503 unavailable`; every accepted lock logs `remote lock requested` |
-| `POST /api/unlock` | JSON assertion body (section 2a). `403 unlock_disabled` (default, or the kill switch), `403 passkeys_not_configured`, `403 passkey_required` (no body), `403 passkey_rejected`, `400 bad_request`, `413 body_too_large`, `202 {"result":"unlock_requested"}`, `202 {"result":"unlock_unconfirmed"}` (`UnlockSession` was sent but its reply timed out or the flow deadline passed after it: logind may have unlocked the session, so the page keeps waiting for the status stream instead of reporting a failure; GitHub #612), `409 no_session` / `already_unlocked`, `429 rate_limited` (one unlock per 2 s, independent of the lock; or the failure lockout), `503 unavailable` / `store_unavailable` |
+| `POST /api/unlock` | JSON assertion body (section 2a). `403 unlock_disabled` (default, or the kill switch), `403 key_required` (`[hwkey] mode` requires the security key, section 2a; GitHub #817), `403 passkeys_not_configured`, `403 passkey_required` (no body), `403 passkey_rejected`, `400 bad_request`, `413 body_too_large`, `202 {"result":"unlock_requested"}`, `202 {"result":"unlock_unconfirmed"}` (`UnlockSession` was sent but its reply timed out or the flow deadline passed after it: logind may have unlocked the session, so the page keeps waiting for the status stream instead of reporting a failure; GitHub #612), `409 no_session` / `already_unlocked`, `429 rate_limited` (one unlock per 2 s, independent of the lock; or the failure lockout), `503 unavailable` / `store_unavailable` |
 | `GET /api/auth/state` | `{"mode":"tailnet"\|"funnel","authenticated",…}`; an anonymous Funnel caller gets only `{"mode":"funnel","authenticated":false}`; on the tailnet also `session_required` (`rp_id` configured) and `session` (a valid web session was presented; GitHub #751) |
 | `POST /api/auth/login/options`, `POST /api/auth/login/verify` | Funnel, or the tailnet (GitHub #751; the caller's own limiter key and challenge pool): passkey login (`200 logged_in` + `Set-Cookie`), `403 passkey_rejected`, `409 no_passkey`, `429 rate_limited` / `too_many_sessions`, `503 busy` (Funnel) |
 | `POST /api/auth/logout` | Funnel or tailnet: `200 logged_out`, ends the presented session and clears the cookie |
@@ -2721,6 +2736,8 @@ reason classes.
 | `POST /api/lock` answers `409` | `no_session` (see above) or `already_locked` | Nothing to do if the screen is really locked. If it is not, the desktop reports a stale or forged `LockedHint` (section 8): check the wrapper of section 3 (`pkill -x`, single instance), then lock at the PC |
 | `POST /api/lock` answers `403 lock_disabled` / `lock_tailnet_only` | `allow_lock = false`, or `allow_lock_funnel = false` on a Funnel request | Section 5 |
 | `POST /api/unlock` answers `403 unlock_disabled` | `allow_unlock` is absent or `false` | Section 2a, if you accept its risk |
+| `POST /api/unlock` answers `403 key_required` | The daemon's `[hwkey] mode` is `key_only` or `key_and_face`: the security key is required everywhere | Unlock at the PC with the key, or set the mode to `off` or `fallback` (`sudo soos-admin key-unlock <mode>`, Docs/DAEMON.md section 8c) |
+| `POST /api/unlock` answers `503 unavailable` right after the passkey check, with the session locked | The daemon gave no remote unlock permit (stopped, or older than the companion) | `systemctl status soos-daemon`; update both together |
 | "Unlock requested…" then "The desktop did not confirm the unlock (LockedHint unchanged)" | logind emitted `Unlock` but the locker ignored it (no `swayidle` `unlock` hook), or the wrapper did not clear `LockedHint` (an unanchored `pkill` also killed the wrapper) | Section 3; check `swayidle` runs with `unlock 'pkill -x -USR1 swaylock'` and the wrapper of `Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5 |
 | `GET /api/events` answers `503` | Four tailnet streams (or two Funnel streams) are already open (old suspended tabs) | Close other tabs; a stream ends by itself after 30 min. The page keeps polling the status every 15 s meanwhile, so Lock now stays usable |
 | Sign-in answers `429 too_many_sessions` | Four sessions are signed in and none of the same passkey has been idle for a minute | Wait a minute and retry |

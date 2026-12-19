@@ -114,7 +114,8 @@ impl Feature {
             Self::RemoteUnlock => {
                 "Locking from the phone is always available while the companion runs. \
                  Unlocking from the phone additionally needs a passkey check (Face ID, \
-                 fingerprint or screen lock) every time."
+                 fingerprint or screen lock) every time, and is refused while a security key \
+                 mode requires the key."
             }
             Self::InternetAccess => {
                 "Tailscale Funnel makes the phone page reachable from the Internet without the \
