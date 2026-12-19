@@ -4777,8 +4777,8 @@ Contract migrations of this component: M3 (harness copies the helper), M6 and M7
 | DBA-S3 | ADR (owner decisions, rejected options, self-asserted BE, Part 2 pending after the TWA shell), `Docs/REMOTE_COMPANION.md` §2r, §2a, §2h, §5, §8, §9, crate page, matrix rows and walkthrough 437 | `remote_device_bound_contract::test_dba_s3_documentation` | ✅ Verified |
 | DBA-H1 | Owner hardware check (a): unlock with a FIDO2 security key over NFC and USB-C on Android and iPhone with `device_bound_actions = ["unlock", "camera"]` | owner device check | ⏳ Pending (owner) |
 | DBA-H2 | Owner hardware check (d): a Google Password Manager (or iCloud Keychain, Proton Pass) passkey is refused for unlock and the camera view and accepted for sign-in | owner device check | ⏳ Pending (owner) |
-| DBA-H3 | Owner hardware check (b): unlock with an APK device key after a fingerprint (Part 2, not implemented: needs a new owner decision after the TWA shell, #735) | owner device check | ⏳ Pending (owner) |
-| DBA-H4 | Owner hardware check (c): adding a fingerprint invalidates the APK device key (Part 2, not implemented) | owner device check | ⏳ Pending (owner) |
+| DBA-H3 | Owner hardware check (b): unlock with an APK device key after a fingerprint (Part 2, not implemented: needs a new owner decision after the TWA shell, #735) | owner device check | ⛔ Retired *(owner decision 2026-12-19, GitHub #354: Part 2 dropped; amendment of 2026-12-19 to ADR 2026-12-18 "Device-Bound Phone Authentication")* |
+| DBA-H4 | Owner hardware check (c): adding a fingerprint invalidates the APK device key (Part 2, not implemented) | owner device check | ⛔ Retired *(owner decision 2026-12-19, GitHub #354: Part 2 dropped; amendment of 2026-12-19 to ADR 2026-12-18 "Device-Bound Phone Authentication")* |
 
 ## Component: `app-entry-point` (GitHub #832 PR 1, the GUI becomes `soos`; branch `feat/soos-app-entry-point`, walkthrough 443; ADR 2026-12-18 "Two User-Facing Entry Points: `soos` and `soos-cli`")
 
