@@ -27,7 +27,8 @@ use crate::remote_companion_contract::{
 const RING_SRC: &str = "crates/ring/src";
 const RING_RS: &str = "crates/remote/src/ring.rs";
 const SERVER_RS: &str = "crates/remote/src/server.rs";
-const AUDIT_RS: &str = "crates/remote/src/audit.rs";
+// GitHub #671 (planned contract migration): the audit lines moved to `soos-companion-audit`.
+const AUDIT_RS: &str = "crates/companion-audit/src/audit.rs";
 const SW_JS: &str = "crates/remote/assets/sw.js";
 const APP_JS: &str = "crates/remote/assets/app.js";
 const INDEX: &str = "crates/remote/assets/index.html";

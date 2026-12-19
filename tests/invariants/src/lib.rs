@@ -733,10 +733,14 @@ mod tests {
             // GitHub #671: the request identity of soos-remote (host, identity and Funnel
             // checks, Tailscale login, challenge store).
             "companion-identity",
+            // GitHub #671: the fixed-text audit lines of soos-remote.
+            "companion-audit",
             // GitHub #743 part 3: the intruder alarm lights through OpenRGB.
             "lights",
             // GitHub #679: locate the PC on request (redacted fix, gate, GeoClue2 adapter).
             "locate",
+            // GitHub #671 (owner decision of 2026-12-19 on LOC-S1): the I/O-free locate types.
+            "locate-types",
             // GitHub #817: the physical security key logic and its adapter (32 -> 34).
             "hwkey",
             "hwkey-adapter",

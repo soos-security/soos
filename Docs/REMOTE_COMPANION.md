@@ -47,7 +47,8 @@
 > the passkey-set baseline watch, the enrolment code file and the web sessions, re-exported at
 > their former paths), `crates/companion-identity/src` (the host, identity and Funnel
 > classification checks, `TailscaleLogin` and the WebAuthn challenge store, re-exported at their
-> former paths), `crates/remote/src/config.rs`
+> former paths), `crates/companion-audit/src` (the fixed-text audit lines, target
+> `soos_remote::audit`, re-exported at their former path), `crates/remote/src/config.rs`
 > (configuration keys), `crates/remote/src/server.rs` (request handling). If this document and
 > the code disagree, report the drift: the invariant `remote_companion_contract` pins the parts
 > of this page the acceptance criteria rely on (matrix rows RMC1–RMC44, walkthroughs 185, 186

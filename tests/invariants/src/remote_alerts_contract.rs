@@ -201,7 +201,8 @@ fn test_rmc_s25_alert_modules_never_log() {
             );
         }
     }
-    let audit = code_of("crates/remote/src/audit.rs");
+    // GitHub #671 (planned contract migration): the audit lines moved to `soos-companion-audit`.
+    let audit = code_of("crates/companion-audit/src/audit.rs");
     for message in [
         "\"password alerts active\"",
         "\"password alerts unavailable\"",

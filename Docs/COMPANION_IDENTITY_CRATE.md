@@ -13,7 +13,8 @@ brought `crates/remote/src` from 19,320 to 18,431 lines.
 
 It is a leaf business crate: `#![forbid(unsafe_code)]`, no logging, no task or process spawn, no file, no socket, no
 `zbus`; tokio is used for its monotonic `Instant` only (the challenge lifetimes, so the paused-time tests stay valid).
-Only `soos-remote` depends on it (SPL2, SPL23).
+`soos-remote` depends on it, and `soos-companion-audit` (`PathClass`, the `path` field of an attributed audit line)
+since the audit extraction of 2026-12-19 (SPL2, SPL23, SPL24).
 
 ## 2. Modules and public API
 
@@ -33,9 +34,10 @@ message or behaviour changed.
 
 The passkey ceremonies and the authorization core (`auth.rs`, which holds the limiter and the semaphores), `remote.toml`
 parsing (`config.rs`, which reads `soos_locate::LocateMode`, LOC-S1), the self-origin refusal (`self_origin.rs`, which
-reads `FORWARDED_FOR_HEADER` through the re-export), the fixed-text audit lines (`audit.rs`, which names
-`soos_locate::LocateOutcome`, LOC-S1), the server and its routes, and every relation that mixes kept and moved bounds
-(`WEBAUTHN_TIMEOUT_MS == CHALLENGE_TTL_MS`).
+reads `FORWARDED_FOR_HEADER` through the re-export), the server and its routes, and every relation that mixes kept and moved bounds
+(`WEBAUTHN_TIMEOUT_MS == CHALLENGE_TTL_MS`). The fixed-text audit lines (`audit.rs`) stayed too, then moved to
+`soos-companion-audit` once `LocateOutcome` had a home in `soos-locate-types` (ADR 2026-12-19 "Pure Locate Types in
+`soos-locate-types` and Extraction of `soos-companion-audit` From `soos-remote`").
 
 ## 4. Compatibility with `soos-remote`
 

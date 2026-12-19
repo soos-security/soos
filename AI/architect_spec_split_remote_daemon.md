@@ -306,6 +306,12 @@ Done when `crates/remote/src` had grown back to 19,320 lines (owner decision 202
 walkthrough 455) moves `identity.rs` and `challenge.rs` whole, with `TailscaleLogin` of `config.rs`, to
 `soos-companion-identity` (18,431 lines left), and moves their two pure suites into its `tests/it`.
 
+Next, under the owner decision of 2026-12-19 on LOC-S1: ADR 2026-12-19 "Pure Locate Types in `soos-locate-types` and
+Extraction of `soos-companion-audit` From `soos-remote`" (spec `AI/architect_spec_extract_companion_audit.md`,
+walkthrough 457) moves `LocateMode`, `LocateError` and `LocateOutcome` to the I/O-free `soos-locate-types` and
+`audit.rs` whole to `soos-companion-audit` (17,415 lines left); `config.rs` stays (owner decision of 2026-12-19: the pinned Android
+release fingerprint it reads is not moved).
+
 Acceptance per PR (numbered; matrix rows in parentheses):
 
 - **A1** The crate is registered completely (SPL1).

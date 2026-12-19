@@ -208,7 +208,7 @@ struct Extracted {
 }
 
 /// Every crate extracted so far, in the order of spec section 6.
-const EXTRACTED: [Extracted; 11] = [
+const EXTRACTED: [Extracted; 12] = [
     Extracted {
         dir: "crates/web-crypto",
         package: "soos-web-crypto",
@@ -300,6 +300,21 @@ const EXTRACTED: [Extracted; 11] = [
         soos_deps: &["soos-companion-credentials", "soos-web-crypto"],
         family: &REMOTE_FAMILY_SRC_DIRS,
     },
+    // The audit lines (ADR 2026-12-19 "Pure Locate Types in `soos-locate-types` and Extraction
+    // of `soos-companion-audit` From `soos-remote`"): the outcome of the locate line comes from
+    // the I/O-free `soos-locate-types`, never from `soos-locate` (LOC-S1).
+    Extracted {
+        dir: "crates/companion-audit",
+        package: "soos-companion-audit",
+        doc: "Docs/COMPANION_AUDIT_CRATE.md",
+        soos_deps: &[
+            "soos-companion-credentials",
+            "soos-companion-identity",
+            "soos-intruder",
+            "soos-locate-types",
+        ],
+        family: &REMOTE_FAMILY_SRC_DIRS,
+    },
 ];
 
 /// The presence modules moved from `crates/daemon/src/presence` to `crates/presence-core/src` by
@@ -333,7 +348,7 @@ const ADMISSION_MODULES: [&str; 8] = [
 
 /// The `soos-*` crates `soos-remote` may depend on in `[dependencies]`: the pre-split set plus
 /// every crate extracted from it (spec section 4 graph).
-const REMOTE_SOOS_DEPS: [&str; 14] = [
+const REMOTE_SOOS_DEPS: [&str; 15] = [
     "soos-protocol",
     "soos-push-protocol",
     "soos-ring",
@@ -347,6 +362,7 @@ const REMOTE_SOOS_DEPS: [&str; 14] = [
     "soos-push-core",
     "soos-companion-credentials",
     "soos-companion-identity",
+    "soos-companion-audit",
     // GitHub #679: locate the PC on request (ADR 2026-12-12 "Locate the PC on Request From the
     // Phone: a Narrow Exception to the No-Location Rule").
     "soos-locate",
@@ -804,6 +820,7 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/push-core/src/offline.rs",
         "crates/companion-credentials/src/credentials.rs",
         "crates/companion-identity/src/challenge.rs",
+        "crates/companion-audit/src/audit.rs",
     ] {
         assert!(
             family.iter().any(|(rel, _)| rel == moved),
@@ -931,6 +948,10 @@ fn test_spl4_family_scans_cover_extracted_crates() {
         "crates/companion-identity/src/planted.rs",
         "pub fn planted() { let _ = rand::thread_rng(); }\n",
     );
+    write(
+        "crates/companion-audit/src/planted.rs",
+        "pub fn planted() { let _ = rand::thread_rng(); }\n",
+    );
     let files = family_rust_files_under(&fixture, &REMOTE_FAMILY_SRC_DIRS);
     let _ = std::fs::remove_dir_all(&fixture);
     let caught: Vec<&str> = files
@@ -941,6 +962,7 @@ fn test_spl4_family_scans_cover_extracted_crates() {
     assert_eq!(
         caught,
         vec![
+            "crates/companion-audit/src/planted.rs",
             "crates/companion-credentials/src/planted.rs",
             "crates/companion-identity/src/planted.rs",
             "crates/companion-state/src/planted.rs",
@@ -2443,11 +2465,14 @@ fn test_spl22_companion_credentials_owns_the_owner_credentials() {
 
     // Only the companion depends on it (spec section 4 graph), and `soos-companion-identity`,
     // extracted from the companion after it, for `MAX_WEB_SESSIONS` (ADR 2026-12-19, planned
-    // contract migration).
+    // contract migration), and `soos-companion-audit`, extracted after both, for
+    // `PasskeySetChange` (ADR 2026-12-19 "Pure Locate Types in `soos-locate-types` and
+    // Extraction of `soos-companion-audit` From `soos-remote`", planned contract migration).
     for (rel, manifest) in member_manifests() {
         if rel == "crates/remote/Cargo.toml"
             || rel == "crates/companion-credentials/Cargo.toml"
             || rel == "crates/companion-identity/Cargo.toml"
+            || rel == "crates/companion-audit/Cargo.toml"
         {
             continue;
         }
@@ -2455,8 +2480,8 @@ fn test_spl22_companion_credentials_owns_the_owner_credentials() {
             assert!(
                 !dependency_keys(&manifest, table)
                     .contains(&"soos-companion-credentials".to_string()),
-                "{rel} [{table}] must not depend on soos-companion-credentials (only soos-remote \
-                 and soos-companion-identity do)"
+                "{rel} [{table}] must not depend on soos-companion-credentials (only soos-remote, \
+                 soos-companion-identity and soos-companion-audit do)"
             );
         }
     }
@@ -2640,16 +2665,171 @@ fn test_spl23_companion_identity_owns_the_request_identity() {
         "soos-companion-identity has one integration test target, tests/it"
     );
 
-    // Only the companion depends on it (spec section 4 graph).
+    // Only the companion depends on it (spec section 4 graph), and `soos-companion-audit`,
+    // extracted from the companion after it, for `PathClass` (ADR 2026-12-19 "Pure Locate Types
+    // in `soos-locate-types` and Extraction of `soos-companion-audit` From `soos-remote`",
+    // planned contract migration).
     for (rel, manifest) in member_manifests() {
-        if rel == "crates/remote/Cargo.toml" || rel == "crates/companion-identity/Cargo.toml" {
+        if rel == "crates/remote/Cargo.toml"
+            || rel == "crates/companion-identity/Cargo.toml"
+            || rel == "crates/companion-audit/Cargo.toml"
+        {
             continue;
         }
         for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
             assert!(
                 !dependency_keys(&manifest, table).contains(&"soos-companion-identity".to_string()),
                 "{rel} [{table}] must not depend on soos-companion-identity (only soos-remote \
-                 does)"
+                 and soos-companion-audit do)"
+            );
+        }
+    }
+}
+
+/// The suites of the companion's audit lines that stay in `crates/remote`: each drives the
+/// companion's service filter or its server harness, so none is a pure suite of the moved
+/// module (spec rule 4); no suite moves with `audit`.
+const COMPANION_AUDIT_KEPT_SUITE: &str = "crates/remote/tests/log_filter_tests.rs";
+
+#[test]
+fn test_spl24_companion_audit_owns_the_audit_lines() {
+    // The module moved whole; the companion keeps its path through one re-export.
+    assert!(
+        exists("crates/companion-audit/src/audit.rs"),
+        "crates/companion-audit/src/audit.rs must exist"
+    );
+    assert!(
+        !exists("crates/remote/src/audit.rs"),
+        "crates/remote/src/audit.rs moved to soos-companion-audit"
+    );
+    let remote_lib = strip_comments(&read("crates/remote/src/lib.rs"));
+    assert!(
+        remote_lib.contains("pub use soos_companion_audit::audit;"),
+        "crates/remote/src/lib.rs keeps the former module path (spec rule 2)"
+    );
+    assert!(
+        !remote_lib.contains("mod audit;"),
+        "crates/remote/src/lib.rs no longer declares the module audit"
+    );
+    let lib = strip_comments(&read("crates/companion-audit/src/lib.rs"));
+    let modules: Vec<&str> = lib
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("pub mod "))
+        .collect();
+    assert_eq!(
+        modules,
+        vec!["audit;"],
+        "soos-companion-audit exposes exactly its one module"
+    );
+    assert!(
+        !lib.contains("pub const") && !lib.contains("pub use"),
+        "soos-companion-audit holds no constant and re-exports nothing"
+    );
+
+    // Single source: no other file of the family builds an audit callsite again.
+    for (rel, content) in remote_family_rust_files() {
+        if rel.starts_with("crates/companion-audit/") {
+            continue;
+        }
+        let code = strip_comments(&content);
+        for definition in [
+            "struct AuditCallsite",
+            "\"soos_remote::audit\"",
+            "Metadata::new(",
+        ] {
+            assert!(
+                !code.contains(definition),
+                "{rel} must not define `{definition}` again (single source: soos-companion-audit)"
+            );
+        }
+    }
+
+    // The log target is unchanged: every audit line keeps `soos_remote::audit`, the target the
+    // service filter and the journal show; no line takes this crate's name as its target.
+    let audit = strip_comments(&read("crates/companion-audit/src/audit.rs"));
+    let metadata = audit.matches("Metadata::new(").count();
+    assert!(metadata >= 30, "audit callsites: {metadata}");
+    assert_eq!(
+        audit.matches("\"soos_remote::audit\",").count(),
+        metadata,
+        "every audit callsite keeps the target soos_remote::audit"
+    );
+    assert!(
+        !audit.contains("\"soos_companion_audit"),
+        "no audit line takes the new crate name as its target"
+    );
+
+    // The crate never reads a file, opens a socket, talks to a bus, spawns, runs a runtime or
+    // names the GeoClue crate (LOC-S1): the outcome comes from the I/O-free soos-locate-types.
+    for (rel, content) in crate::remote_companion_contract::rust_files("crates/companion-audit/src")
+    {
+        let code = strip_comments(production_part(&content));
+        // The log target literal is the one allowed mention of the companion's name.
+        let code = code.replace("\"soos_remote::audit\"", "");
+        for forbidden in [
+            "tokio",
+            "std::process",
+            "Command::new(",
+            "zbus",
+            "soos_remote::",
+            "soos_locate::",
+            "std::fs",
+            "File::",
+            "OpenOptions",
+            "UnixStream",
+            "UnixListener",
+            "TcpStream",
+            "spawn",
+            "std::env",
+            "SystemTime",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "{rel} must not use {forbidden} (no file, socket, bus, spawn, runtime or \
+                 soos-locate)"
+            );
+        }
+    }
+
+    // Its dependencies: the moved code's own, without a feature, dev or build table.
+    let manifest = read("crates/companion-audit/Cargo.toml");
+    let mut deps = dependency_keys(&manifest, "dependencies");
+    deps.sort();
+    assert_eq!(
+        deps,
+        vec![
+            "soos-companion-credentials",
+            "soos-companion-identity",
+            "soos-intruder",
+            "soos-locate-types",
+            "tracing",
+        ],
+        "soos-companion-audit [dependencies]"
+    );
+    for table in ["features", "dev-dependencies", "build-dependencies"] {
+        assert!(
+            toml_table(&manifest, table).is_empty(),
+            "soos-companion-audit has no [{table}]"
+        );
+    }
+    assert!(
+        !exists("crates/companion-audit/tests"),
+        "no pure suite moved with audit, so the crate has no integration test target"
+    );
+    assert!(
+        exists(COMPANION_AUDIT_KEPT_SUITE),
+        "the audit filter suite stays with the companion's service filter"
+    );
+
+    // Only the companion depends on it (spec section 4 graph).
+    for (rel, manifest) in member_manifests() {
+        if rel == "crates/remote/Cargo.toml" || rel == "crates/companion-audit/Cargo.toml" {
+            continue;
+        }
+        for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            assert!(
+                !dependency_keys(&manifest, table).contains(&"soos-companion-audit".to_string()),
+                "{rel} [{table}] must not depend on soos-companion-audit (only soos-remote does)"
             );
         }
     }

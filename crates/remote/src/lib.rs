@@ -43,7 +43,8 @@
 
 pub mod alerts;
 pub mod assets;
-pub mod audit;
+// The fixed-text audit lines moved to `soos-companion-audit` (GitHub #671); the path stays.
+pub use soos_companion_audit::audit;
 pub mod auth;
 // The power-supply reader moved to `soos-power-supply` (GitHub #671); the path stays.
 pub use soos_power_supply::battery;

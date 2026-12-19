@@ -21,6 +21,10 @@
 //! - LOC-S10 on iPhone and iPad (the `homeScreen` feature probe, no User-Agent) the tap opens the
 //!   Apple Maps universal link `https://maps.apple.com/?ll=<lat>,<lon>&q=<lat>,<lon>` instead
 //!   of `geo:`, which iOS cannot open; one navigation either way, nothing fetched.
+//! - LOC-S11 the pure mode, error and outcome enums live in the I/O-free `soos-locate-types`
+//!   (owner decision of 2026-12-19 on LOC-S1, GitHub #671): `thiserror` only, no bus, runtime,
+//!   file, environment or log; `soos-locate` re-exports them and its GeoClue adapter stays
+//!   reachable from `soos-remote` only.
 
 #![allow(
     clippy::unwrap_used,
@@ -39,6 +43,9 @@ use crate::remote_offline_contract::split_locate_block;
 
 const MANIFEST: &str = "crates/locate/Cargo.toml";
 const LIB_RS: &str = "crates/locate/src/lib.rs";
+/// The I/O-free types of the locate domain (LOC-S11, owner decision of 2026-12-19 on LOC-S1).
+const TYPES_MANIFEST: &str = "crates/locate-types/Cargo.toml";
+const TYPES_LIB_RS: &str = "crates/locate-types/src/lib.rs";
 const FIX_RS: &str = "crates/locate/src/fix.rs";
 const GEOCLUE_RS: &str = "crates/locate/src/geoclue.rs";
 const HANDLERS_RS: &str = "crates/remote/src/server/locate_handlers.rs";
@@ -100,8 +107,16 @@ fn test_loc_s1_leaf_crate_and_consumers() {
     assert!(manifest.contains("name = \"soos-locate\""));
     assert_eq!(
         keys(&manifest, "dependencies"),
-        ["serde", "thiserror", "tokio", "zbus", "zeroize"],
-        "soos-locate depends on serde, thiserror, tokio, zbus and zeroize only"
+        [
+            "serde",
+            "soos-locate-types",
+            "thiserror",
+            "tokio",
+            "zbus",
+            "zeroize"
+        ],
+        "soos-locate depends on serde, soos-locate-types, thiserror, tokio, zbus and zeroize \
+         only (soos-locate-types: owner decision of 2026-12-19 on LOC-S1, LOC-S11)"
     );
     let features = toml_table(&manifest, "features");
     assert!(features.contains(&"default = []"), "no default feature");
@@ -124,13 +139,18 @@ fn test_loc_s1_leaf_crate_and_consumers() {
         if name == "locate" {
             continue;
         }
-        let normal = toml_table(&text, "dependencies");
-        if normal.iter().any(|l| l.starts_with("soos-locate")) {
+        // The exact key `soos-locate`: `soos-locate-types` is the I/O-free types crate
+        // (LOC-S11), a separate key (GitHub #671, planned contract migration).
+        if keys(&text, "dependencies")
+            .iter()
+            .any(|k| k == "soos-locate")
+        {
             consumers.push(name.clone());
         }
-        let dev = toml_table(&text, "dev-dependencies");
         assert!(
-            !dev.iter().any(|l| l.starts_with("soos-locate")),
+            !keys(&text, "dev-dependencies")
+                .iter()
+                .any(|k| k == "soos-locate"),
             "{name} must not take soos-locate (or its mock) as a dev-dependency"
         );
     }
@@ -235,8 +255,9 @@ fn test_loc_s3_fix_is_redacted_and_closed() {
             assert!(!other.contains(forbidden), "{rel}: {forbidden}");
         }
     }
-    // The error and outcome enums carry no data.
-    let lib = code_of(LIB_RS);
+    // The error and outcome enums carry no data (defined in `soos-locate-types` since GitHub
+    // #671, planned contract migration; LOC-S11 pins the re-export).
+    let lib = code_of(TYPES_LIB_RS);
     for name in ["LocateError", "LocateOutcome"] {
         let body = block_after(&lib, &format!("pub enum {name} {{"));
         let data = body
@@ -288,15 +309,57 @@ fn test_loc_s4_pinned_system_bus_only() {
     );
 }
 
+/// Whether `code` names the identifier `soos_locate` (word boundaries on both sides), so
+/// `soos_locate::Fix`, `use soos_locate;` and `use soos_locate as x;` count and
+/// `soos_locate_types` does not (LOC-S5, GitHub #671).
+fn names_soos_locate(code: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    code.match_indices("soos_locate").any(|(at, word)| {
+        let before = code[..at].chars().next_back();
+        let after = code[at + word.len()..].chars().next();
+        !before.is_some_and(ident) && !after.is_some_and(ident)
+    })
+}
+
+/// LOC-S5 planted fixtures: every way of naming `soos-locate` counts, the types crate does not.
+#[test]
+fn test_loc_s5_identifier_match_is_word_bounded() {
+    for planted in [
+        "use soos_locate::LocateMode;",
+        "use soos_locate;",
+        "use soos_locate as geo;",
+        "use soos_locate::{Fix, LocateGate};",
+        "let m = soos_locate::LocateMode::Off;",
+        "extern crate soos_locate;",
+    ] {
+        assert!(names_soos_locate(planted), "must count: {planted}");
+    }
+    for clean in [
+        "use soos_locate_types::LocateOutcome;",
+        "fn f(o: soos_locate_types::LocateOutcome) {}",
+        "let my_soos_locate = 1;",
+        "",
+    ] {
+        assert!(!names_soos_locate(clean), "must not count: {clean}");
+    }
+}
+
 /// LOC-S5: in the companion, only the locate handlers render a fix; they never name the push
 /// path; none of their log lines takes a value; the audit line takes the outcome only.
 #[test]
 fn test_loc_s5_fix_reaches_only_the_answer() {
     let mut naming = Vec::new();
+    let mut naming_types = Vec::new();
     for (rel, content) in remote_family_rust_files() {
         let code = strip_comments(production_part(&content));
-        if code.contains("soos_locate") {
+        // The identifier `soos_locate` itself (any use: a path, `use soos_locate;`, a rename):
+        // the audit crate names the I/O-free `soos_locate_types` (LOC-S11), a different
+        // identifier, checked below (GitHub #671, planned contract migration).
+        if names_soos_locate(&code) {
             naming.push(rel.clone());
+        }
+        if code.contains("soos_locate_types") {
+            naming_types.push(rel.clone());
         }
         if rel != HANDLERS_RS {
             assert!(!code.contains("response_body()"), "{rel} renders a fix");
@@ -310,13 +373,17 @@ fn test_loc_s5_fix_reaches_only_the_answer() {
     assert_eq!(
         naming,
         [
-            "crates/remote/src/audit.rs",
             "crates/remote/src/config.rs",
             "crates/remote/src/main.rs",
             "crates/remote/src/server.rs",
             "crates/remote/src/server/locate_handlers.rs",
         ],
         "the companion files that name soos-locate"
+    );
+    assert_eq!(
+        naming_types,
+        ["crates/companion-audit/src/audit.rs"],
+        "the companion files that name soos-locate-types (the audit line's outcome)"
     );
     let handlers = code_of(HANDLERS_RS);
     for forbidden in [
@@ -340,9 +407,11 @@ fn test_loc_s5_fix_reaches_only_the_answer() {
             );
         }
     }
-    let audit = code_of("crates/remote/src/audit.rs");
+    // GitHub #671 (planned contract migration): the audit lines moved to
+    // `soos-companion-audit`, which reads the outcome from `soos-locate-types`.
+    let audit = code_of("crates/companion-audit/src/audit.rs");
     let function = block_after(&audit, "pub fn locate_request(");
-    assert!(audit.contains("pub fn locate_request(outcome: soos_locate::LocateOutcome)"));
+    assert!(audit.contains("pub fn locate_request(outcome: soos_locate_types::LocateOutcome)"));
     assert!(function.contains("outcome.as_str()"), "{function}");
     assert!(audit.contains("const OUTCOME: &[&str] = &[\"message\", \"outcome\"];"));
     assert!(audit.contains("\"remote location request\""));
@@ -594,4 +663,108 @@ fn test_loc_s10_apple_maps_universal_link_on_ios() {
     let matrix = read("AI/VERIFICATION_MATRIX.md");
     assert!(matrix.contains("| LOC-S10 |"), "matrix row LOC-S10");
     assert!(exists("AI/walkthroughs/415_locate_maps_link_ios.md"));
+}
+
+/// LOC-S11 (owner decision of 2026-12-19 on LOC-S1, GitHub #671): the pure mode, error and
+/// outcome enums live in the I/O-free `soos-locate-types`, so a crate extracted from the
+/// companion can name them without reaching the GeoClue adapter. The types crate depends on
+/// `thiserror` only (no bus, no runtime, no serde, no zeroize), has no feature, dev or build
+/// table, never touches a file, the environment or a logger, defines exactly the three enums and
+/// no coordinate type; `soos-locate` re-exports the three at their former paths and defines
+/// none of them again.
+#[test]
+fn test_loc_s11_types_crate_has_no_io_dependency() {
+    let manifest = read(TYPES_MANIFEST);
+    assert!(manifest.contains("name = \"soos-locate-types\""));
+    assert_eq!(
+        keys(&manifest, "dependencies"),
+        ["thiserror"],
+        "soos-locate-types depends on thiserror only (no I/O dependency)"
+    );
+    for table in ["features", "dev-dependencies", "build-dependencies"] {
+        assert!(
+            toml_table(&manifest, table).is_empty(),
+            "soos-locate-types has no [{table}]"
+        );
+    }
+    for io in [
+        "tokio", "zbus", "nix", "libc", "serde", "zeroize", "tracing", "mio", "reqwest",
+    ] {
+        assert!(
+            !manifest.lines().map(str::trim).any(|l| l.starts_with(io)),
+            "soos-locate-types must not depend on {io}"
+        );
+    }
+    assert!(
+        read("Cargo.toml").contains("\"crates/locate-types\","),
+        "workspace member"
+    );
+    assert!(read(TYPES_LIB_RS).contains("#![forbid(unsafe_code)]"));
+    let files = rust_files("crates/locate-types/src");
+    assert_eq!(files.len(), 1, "one source file: {files:?}");
+    for (rel, content) in files {
+        let code = strip_comments(production_part(&content));
+        assert_eq!(
+            macro_invocations(&code, &TRACING_MACROS),
+            Vec::<String>::new(),
+            "{rel}: no tracing macro"
+        );
+        for forbidden in [
+            "tracing",
+            "println!",
+            "eprintln!",
+            "print!",
+            "eprint!",
+            "dbg!",
+            "log::",
+            "std::fs",
+            "fs::",
+            "File::",
+            "OpenOptions",
+            "std::env",
+            "env::var",
+            "std::net",
+            "std::os",
+            "std::process",
+            "tokio",
+            "zbus",
+            "struct Fix",
+            "latitude",
+            "longitude",
+        ] {
+            assert!(!code.contains(forbidden), "{rel}: {forbidden}");
+        }
+        let mut enums: Vec<&str> = code
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("pub enum "))
+            .collect();
+        enums.sort_unstable();
+        assert_eq!(
+            enums,
+            ["LocateError {", "LocateMode {", "LocateOutcome {"],
+            "{rel} defines exactly the three enums"
+        );
+        assert!(!code.contains("pub struct"), "{rel} defines no struct");
+    }
+    let lib = code_of(LIB_RS);
+    assert!(
+        lib.contains("pub use soos_locate_types::{LocateError, LocateMode, LocateOutcome};"),
+        "soos-locate re-exports the three enums at their former paths"
+    );
+    for name in ["LocateError", "LocateMode", "LocateOutcome"] {
+        for (rel, content) in rust_files("crates/locate/src") {
+            let code = strip_comments(production_part(&content));
+            assert!(
+                !code.contains(&format!("pub enum {name}")),
+                "{rel} must not define {name} again (single source: soos-locate-types)"
+            );
+        }
+    }
+    // The documentation of the decision.
+    assert!(read("Docs/LOCATE_TYPES_CRATE.md").contains("soos-locate-types"));
+    assert!(read("Docs/README.md").contains("LOCATE_TYPES_CRATE.md"));
+    assert!(
+        read("AI/VERIFICATION_MATRIX.md").contains("| LOC-S11 |"),
+        "matrix row LOC-S11"
+    );
 }

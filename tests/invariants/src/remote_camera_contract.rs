@@ -633,7 +633,8 @@ fn test_rlc_s3_camera_modules_never_log() {
             assert_camera_log_hygiene(&rel, &name, &body);
         }
     }
-    let audit = strip_comments(&read("crates/remote/src/audit.rs"));
+    // GitHub #671 (planned contract migration): the audit lines moved to `soos-companion-audit`.
+    let audit = strip_comments(&read("crates/companion-audit/src/audit.rs"));
     for message in [
         "\"camera view started\"",
         "\"camera view ended\"",
@@ -641,7 +642,7 @@ fn test_rlc_s3_camera_modules_never_log() {
     ] {
         assert!(
             audit.contains(message),
-            "crates/remote/src/audit.rs declares the fixed message {message} (spec §10.2)"
+            "crates/companion-audit/src/audit.rs declares the fixed message {message} (spec §10.2)"
         );
     }
     for function in [
@@ -651,7 +652,7 @@ fn test_rlc_s3_camera_modules_never_log() {
     ] {
         assert!(
             audit.contains(function),
-            "crates/remote/src/audit.rs defines {function} (spec §10.2)"
+            "crates/companion-audit/src/audit.rs defines {function} (spec §10.2)"
         );
     }
 }

@@ -4021,6 +4021,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-companion-audit"
+version = "0.1.0"
+dependencies = [
+ "soos-companion-credentials",
+ "soos-companion-identity",
+ "soos-intruder",
+ "soos-locate-types",
+ "tracing",
+]
+
+[[package]]
 name = "soos-companion-credentials"
 version = "0.1.0"
 dependencies = [
@@ -4305,10 +4316,18 @@ dependencies = [
  "serde",
  "serde_json",
  "soos-locate",
+ "soos-locate-types",
  "thiserror 2.0.20",
  "tokio",
  "zbus",
  "zeroize",
+]
+
+[[package]]
+name = "soos-locate-types"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -4494,6 +4513,7 @@ dependencies = [
  "qrcodegen",
  "serde",
  "serde_json",
+ "soos-companion-audit",
  "soos-companion-credentials",
  "soos-companion-http",
  "soos-companion-identity",

@@ -473,7 +473,8 @@ fn test_roa_s3_no_network_identifiers_and_notice_fields() {
     assert!(core_lib.contains("pub const MAX_NETWORK_STORE_BYTES: usize = 8192;"));
     assert!(core_lib.contains("pub const MAX_OFFLINE_INTERVALS: usize = 32;"));
     // The fixed audit lines.
-    let audit = code_of("crates/remote/src/audit.rs");
+    // GitHub #671 (planned contract migration): the audit lines moved to `soos-companion-audit`.
+    let audit = code_of("crates/companion-audit/src/audit.rs");
     for message in [
         "\"offline alerts active\"",
         "\"offline alerts unavailable\"",

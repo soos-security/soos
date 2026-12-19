@@ -23,6 +23,8 @@ tokio = { workspace = true }
 zbus = { workspace = true }
 # The coordinates are wiped when a fix is dropped.
 zeroize = { workspace = true }
+# The pure mode, error and outcome enums, re-exported at their former paths (GitHub #671).
+soos-locate-types = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

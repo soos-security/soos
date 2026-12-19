@@ -34,8 +34,8 @@ use tracing::metadata::Kind;
 use tracing::subscriber::Interest;
 use tracing::{Event, Level, Metadata};
 
-use crate::identity::PathClass;
-use crate::passkey_watch::PasskeySetChange;
+use soos_companion_credentials::passkey_watch::PasskeySetChange;
+use soos_companion_identity::identity::PathClass;
 
 /// Static callsite of one audit line.
 struct AuditCallsite(&'static Metadata<'static>);
@@ -672,7 +672,7 @@ pub fn ring_requested(path: PathClass, credential_hash: &[u8; 32]) {
 /// `INFO remote location request outcome=…` (GitHub #679): one line per locate request that
 /// reached the passkey or the location service, with the fixed outcome word only (the journal
 /// adds the time). Never a position, an accuracy, a path class or a credential.
-pub fn locate_request(outcome: soos_locate::LocateOutcome) {
+pub fn locate_request(outcome: soos_locate_types::LocateOutcome) {
     let word: &str = outcome.as_str();
     emit_with(&LOCATE_META, &[("outcome", &word as &dyn Value)]);
 }
