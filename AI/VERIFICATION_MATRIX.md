@@ -3588,6 +3588,7 @@ Owner decision of 2026-12-02: document the fast build and test loop for agents a
 | BL4 | `Docs/DEVELOPMENT_WORKFLOW.md` section 11 documents the loop for humans; `project-facts.md` states the per-crate commands | `soos-invariants::build_loop_contract::test_bl4_developer_guide_and_shared_facts_document_the_loop` | ✅ Verified |
 | BL5 | The architect checklist applies the crate-granularity rule | `soos-invariants::build_loop_contract::test_bl5_architect_checklist_applies_crate_granularity` | ✅ Verified |
 | BL6 | The ADR records the decision and what it leaves to #669 and the #671 splits | `soos-invariants::build_loop_contract::test_bl6_adr_records_the_loop_and_the_granularity_rule` | ✅ Verified |
+| BL7 | No crate under `crates/` passes the 20,000-line split threshold in its `src/` (`wc -l` of every `*.rs`, symbolic links not followed); the scan must see at least 30 crates and count `crates/remote/src`; the counter is checked on a planted tree; the threshold matches `AGENTS.md` | `soos-invariants::build_loop_contract::test_bl7_every_crate_src_stays_under_the_split_threshold`, `test_bl7_line_counter_counts_rust_files_recursively_and_skips_links`, `test_bl7_threshold_matches_agents_md` | ✅ Verified |
 
 ## Component: `face-service-scope` (security review 2026-11-10 batch 9, GitHub #486; findings #512, #516, #518, #559, #560, #570, #579; tracking #477; spec `AI/architect_spec_face_service_scope.md`)
 

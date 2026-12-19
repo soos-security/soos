@@ -4449,7 +4449,7 @@ mod repo_hygiene_contract;
 /// Fast build and test loop for agents and contributors, and the crate-granularity rule:
 /// `CLAUDE.md` imports `AGENTS.md`, the mandatory loop and granularity sections, the developer
 /// guide, the shared facts, the architect checklist and the ADR (GitHub #670, #671; spec
-/// AI/architect_spec_agent_build_guide.md; rows BL1-BL6).
+/// AI/architect_spec_agent_build_guide.md; rows BL1-BL7).
 #[cfg(all(test, unix))]
 mod build_loop_contract;
 
