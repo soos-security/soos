@@ -6369,7 +6369,7 @@ fn test_emd2_setup_downloads_and_attests_the_eye_model() {
         &lines,
         &[
             "uid=0 download_models.sh --optional-only mediapipe_face_landmarker_v2 --optional-manifest",
-            "models/optional_models.toml --target-dir",
+            "models/optional_models.toml --require-url-prefix https://storage.googleapis.com/mediapipe-models/ --target-dir",
         ],
     );
     assert!(!lines[fetch].contains("--check-only"), "{lines:?}");
@@ -6658,4 +6658,78 @@ fn test_emd6_setup_eye_model_options() {
         &h.log_lines(),
         &["uid=1000 sudo", "--only-phase presence", "--eye-model off"]
     ));
+}
+
+/// EMD11 (review of GitHub #881): a setup BEGIN line without its END line is refused by on and
+/// off with nothing changed (no content dropped); a candidate manifest over 64 KiB is refused
+/// before any download; an existing file of the same name gets its bytes back when the step is
+/// undone; a literal TOML string for the double blink is recognised like a basic one.
+#[test]
+fn test_emd11_setup_eye_model_review_follow_ups() {
+    let mut h = Harness::new("eye_review");
+    let toml = read_daemon_toml_in_fake_root(&h);
+    let ok = h.run(&["--yes"]);
+    assert_eq!(code(&ok), 0, "{}", text(&ok));
+    let manifest = eye_models_dir(&h).join("manifest.toml");
+    let bundle = eye_models_dir(&h).join("face_landmarker.task");
+    let repo_manifest = read_repo("models/manifest.toml");
+
+    // 1. An unterminated block: refused, the administrator's lines after it are kept.
+    let broken = format!("{repo_manifest}{EYE_BEGIN}\n[models.mine]\nid = \"mine\"\n");
+    fs::write(&manifest, &broken).unwrap();
+    for mode in ["on", "off"] {
+        let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", mode]);
+        let t = text(&out);
+        assert_eq!(code(&out), 1, "{mode}: {t}");
+        assert!(t.contains("without its END line"), "{mode}: {t}");
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), broken, "{mode}");
+        assert!(!has_line(&h.log_lines(), &["--optional-only"]));
+        assert!(eye_model_leftovers(&h).is_empty());
+    }
+
+    // 2. The candidate would pass the 64 KiB bound of soos-daemon: refused before any change.
+    let padded = format!(
+        "{repo_manifest}#{}\n",
+        "x".repeat(65_536 - repo_manifest.len() - 2 - 100)
+    );
+    assert!(padded.len() <= 65_536);
+    fs::write(&manifest, &padded).unwrap();
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 1, "{t}");
+    assert!(t.contains("would be larger than 65536 bytes"), "{t}");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), padded);
+    assert!(!has_line(&h.log_lines(), &["--optional-only"]));
+    assert!(!bundle.exists());
+
+    // 3. A file of the same name with other bytes: an undo puts them back.
+    fs::write(&manifest, &repo_manifest).unwrap();
+    fs::write(&bundle, "older bytes\n").unwrap();
+    h.set_env("STUB_READY_RC", "1");
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert_eq!(fs::read_to_string(&bundle).unwrap(), "older bytes\n");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), repo_manifest);
+    assert!(
+        eye_model_leftovers(&h).is_empty(),
+        "{:?}",
+        eye_model_leftovers(&h)
+    );
+    h.set_env("STUB_READY_RC", "0");
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert_eq!(fs::read_to_string(&bundle).unwrap(), "fake bundle\n");
+    assert!(
+        eye_model_leftovers(&h).is_empty(),
+        "{:?}",
+        eye_model_leftovers(&h)
+    );
+
+    // 4. A literal string asks for the double blink too.
+    fs::create_dir_all(toml.parent().unwrap()).unwrap();
+    fs::write(&toml, "[presence]\npresence_intent = 'double_blink'\n").unwrap();
+    let out = h.run(&["--yes", "--only-phase", "presence", "--eye-model", "on"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    assert!(t.contains("the double blink of"), "{t}");
 }

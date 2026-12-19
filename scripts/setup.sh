@@ -4547,8 +4547,10 @@ eye_model_state() {
 }
 
 # Prints the manifest at "$1" without the managed block (exact marker lines, block included).
+# A BEGIN line without its END line is refused (status 1, nothing printed): the rest of the
+# file is never dropped with it.
 eye_model_strip() {
-    local line skip=false
+    local line skip=false kept=""
     while IFS= read -r line || [[ -n "${line}" ]]; do
         if [[ "${skip}" == false && "${line}" == "${EYE_MODEL_BEGIN}" ]]; then
             skip=true
@@ -4558,13 +4560,18 @@ eye_model_strip() {
             [[ "${line}" == "${EYE_MODEL_END}" ]] && skip=false
             continue
         fi
-        printf '%s\n' "${line}"
+        kept+="${line}"$'\n'
     done < "$1"
+    [[ "${skip}" == false ]] || return 1
+    printf '%s' "${kept}"
 }
 
-# Prints the manifest at "$1" with the managed block (any older block replaced).
+# Prints the manifest at "$1" with the managed block (any older block replaced); fails, and
+# prints nothing, on an unterminated block.
 eye_model_with_block() {
-    eye_model_strip "$1"
+    local stripped
+    stripped="$(eye_model_strip "$1" && printf x)" || return 1
+    printf '%s' "${stripped%x}"
     eye_model_block
 }
 
@@ -4580,7 +4587,9 @@ eye_model_manifest_current() {
 eye_model_intent_configured() {
     local line table="" count=0
     local re_header='^[[:space:]]*\[([A-Za-z0-9_.-]+)\][[:space:]]*(#.*)?$'
-    local re_intent='^[[:space:]]*presence_intent[[:space:]]*=[[:space:]]*"double_blink"[[:space:]]*(#.*)?$'
+    # A basic or a literal TOML string, like soos-daemon and the wizard
+    # (soos_setup_tui::platform::double_blink_configured).
+    local re_intent="^[[:space:]]*presence_intent[[:space:]]*=[[:space:]]*(\"double_blink\"|'double_blink')[[:space:]]*(#.*)?\$"
     [[ -f "${DAEMON_TOML}" && ! -L "${DAEMON_TOML}" ]] || return 1
     while IFS= read -r line || [[ -n "${line}" ]]; do
         count=$((count + 1))
@@ -4681,6 +4690,17 @@ phase_eye_model() {
         return 1
     fi
     state="$(eye_model_state "${manifest}")"
+    if [[ "${state}" == managed ]] && ! eye_model_strip "${manifest}" >/dev/null; then
+        printf '[FAIL] eye model: %s has "%s" without its END line; setup never guesses where its block ends; nothing changed, the double blink stays refused (fix the file by hand)\n' \
+            "${manifest}" "${EYE_MODEL_BEGIN}"
+        return 1
+    fi
+    if [[ "${want}" != off ]] \
+            && [[ "$(eye_model_with_block "${manifest}" | wc -c)" -gt "${EYE_MODEL_MAX_MANIFEST_BYTES}" ]]; then
+        printf '[FAIL] eye model: %s with the opt-in table would be larger than %s bytes (soos-daemon refuses it); nothing changed, the double blink stays refused\n' \
+            "${manifest}" "${EYE_MODEL_MAX_MANIFEST_BYTES}"
+        return 1
+    fi
     if [[ "${state}" == foreign ]]; then
         printf '[SKIP] eye model: %s attests %s without the setup block (an administrator appended it); setup never changes it\n' "${manifest}" "${EYE_MODEL_ID}"
         return 0
@@ -4710,7 +4730,14 @@ phase_eye_model() {
             mv -f -- "${MODELS_DIR}/${EYE_MODEL_FILE}" "${EYE_MODEL_FILE_BACKUP}" || { eye_model_abort; return 1; }
         fi
     else
-        local -a fetch=(--optional-only "${EYE_MODEL_ID}" --optional-manifest "${OPTIONAL_MODELS}" --target-dir "${MODELS_DIR}")
+        # on: a file of the same name (another hash, or not attested) is kept aside first, so an
+        # undo puts its bytes back, as off does.
+        if [[ "${want}" == on && "${EYE_MODEL_FILE_ADDED}" == false ]]; then
+            EYE_MODEL_FILE_BACKUP="$(umask 077 && mktemp "${MODELS_DIR}/.${EYE_MODEL_FILE}.eye.XXXXXX")" || { eye_model_abort; return 1; }
+            cp -p -- "${MODELS_DIR}/${EYE_MODEL_FILE}" "${EYE_MODEL_FILE_BACKUP}" || { eye_model_abort; return 1; }
+        fi
+        local -a fetch=(--optional-only "${EYE_MODEL_ID}" --optional-manifest "${OPTIONAL_MODELS}"
+            --require-url-prefix "${EYE_MODEL_URL_PREFIX}" --target-dir "${MODELS_DIR}")
         # keep: never a download, only the file already there (verified by its pinned hash).
         [[ "${want}" == keep ]] && fetch=(--check-only "${fetch[@]}")
         [[ "${want}" == on ]] && info "Eye model: downloading ${EYE_MODEL_FILE} ($(eye_model_size_mb)) from ${EYE_MODEL_URL} (pinned SHA-256 and size)"

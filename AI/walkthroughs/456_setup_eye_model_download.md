@@ -5,7 +5,7 @@
   `feat/setup-eye-model-download`
 - **ADR**: 2026-12-19 "Eye-State Model for the Double-Blink Intent Signal", amendment "Setup
   download"
-- **Matrix criteria**: EMD1–EMD10 verified
+- **Matrix criteria**: EMD1–EMD11 verified
 - **Behaviour**: unchanged for every installed system. Nothing is downloaded or removed unless
   the owner passes `./scripts/setup.sh --eye-model on|off`, or answers the new question of the
   `soos-setup` Advanced mode, which is asked only when `daemon.toml` already sets
@@ -86,6 +86,17 @@ attested.
 same script and the same curl. Setup itself calls no network tool (EMD10 bans `curl` and `wget`
 in the step). Downloading as the session user and copying as root was rejected: a user-owned
 staging file would add a window to swap it.
+
+**Review follow-ups (EMD11).**
+
+- A BEGIN line without its END line is refused by `on` and `off`, with nothing changed: setup
+  never guesses where its block ends.
+- The candidate manifest is checked against soos-daemon's 64 KiB bound before any change.
+- `on` keeps an existing file of the same name aside, so an undo restores its bytes.
+- Setup and the wizard both accept `presence_intent = "double_blink"` and the literal
+  `'double_blink'`.
+- Setup passes `--require-url-prefix https://storage.googleapis.com/mediapipe-models/`, so
+  `download_models.sh` itself also refuses a source outside the official prefix.
 
 ## 4. Wizard (`soos-setup`)
 

@@ -19,6 +19,9 @@
 #                             file: no attested model is touched and the deployed manifest.toml
 #                             is neither copied nor changed (scripts/setup.sh --eye-model attests
 #                             it itself; GitHub #881)
+#   --require-url-prefix <P>  With --optional-only: refuse that model unless its source_url starts
+#                             with <P>, an https:// prefix (scripts/setup.sh passes the official
+#                             MediaPipe prefix; GitHub #881)
 #   -h, --help                Display this help message
 #
 # Requirements: bash >= 4, coreutils (sha256sum), and curl + ca-certificates for
@@ -87,6 +90,7 @@ PREFLIGHT=false
 WITH_OPTIONAL=false
 OPTIONAL_MANIFEST_PATH="${DEFAULT_OPTIONAL_MANIFEST}"
 OPTIONAL_ONLY=""
+REQUIRE_URL_PREFIX=""
 
 # Upper bound for one model file (GitHub #208). The largest attested model
 # (sface_2021dec.onnx) is 38,696,353 bytes; 256 MiB leaves ample headroom while
@@ -109,6 +113,7 @@ Options:
   --with-optional          Also fetch/verify the disabled optional models (they stay disabled)
   --optional-manifest <P>  Optional models file (default: ${DEFAULT_OPTIONAL_MANIFEST})
   --optional-only <ID>     Fetch/verify only that optional model; manifest.toml is untouched
+  --require-url-prefix <P> With --optional-only: its source must start with this https:// prefix
   -h, --help               Show this help message and exit
 
 Environment Variables:
@@ -159,6 +164,14 @@ while [[ $# -gt 0 ]]; do
             WITH_OPTIONAL=true
             shift 2
             ;;
+        --require-url-prefix)
+            [[ $# -ge 2 && "$2" =~ ^https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]*$ && "$2" != *..* ]] || {
+                error "--require-url-prefix takes an https:// URL prefix"
+                exit 1
+            }
+            REQUIRE_URL_PREFIX="$2"
+            shift 2
+            ;;
         -h|--help)
             usage
             exit 0
@@ -178,6 +191,11 @@ fi
 
 if [[ "${WITH_OPTIONAL}" = true && ! -f "${OPTIONAL_MANIFEST_PATH}" ]]; then
     error "Optional models file not found at: ${OPTIONAL_MANIFEST_PATH}"
+    exit 1
+fi
+
+if [[ -n "${REQUIRE_URL_PREFIX}" && -z "${OPTIONAL_ONLY}" ]]; then
+    error "--require-url-prefix needs --optional-only"
     exit 1
 fi
 
@@ -364,6 +382,11 @@ if [[ -n "${OPTIONAL_ONLY}" ]]; then
     M_LICENSES=("${M_LICENSES[keep]}")
     M_SIZES=("${M_SIZES[keep]}")
     M_OPTIONAL=(true)
+    if [[ -n "${REQUIRE_URL_PREFIX}" ]] \
+            && [[ "${M_URLS[0]}" != "${REQUIRE_URL_PREFIX}"* || "${M_URLS[0]}" == *..* ]]; then
+        error "Optional model '${OPTIONAL_ONLY}': source_url is not under the required prefix ${REQUIRE_URL_PREFIX}: ${M_URLS[0]}"
+        exit 1
+    fi
     info "Optional model only: ${OPTIONAL_ONLY} (manifest.toml is neither copied nor changed)"
 fi
 TOTAL_MODELS=${#M_IDS[@]}

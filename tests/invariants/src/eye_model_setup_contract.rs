@@ -260,6 +260,41 @@ fn test_emd1_optional_only_refuses_any_other_file() {
     assert!(!out.status.success());
 }
 
+/// EMD1 (review of GitHub #881): `--require-url-prefix` refuses a source outside the prefix
+/// before anything is fetched, takes only an https:// prefix, and needs `--optional-only`.
+#[test]
+fn test_emd1_required_url_prefix_is_enforced() {
+    let f = fixture("prefix", BUNDLE, BUNDLE.len());
+    for extra in [
+        vec!["--optional-only", "eye", "--require-url-prefix", URL_PREFIX],
+        vec![
+            "--optional-only",
+            "eye",
+            "--require-url-prefix",
+            "http://example.invalid/",
+        ],
+        vec![
+            "--optional-only",
+            "eye",
+            "--require-url-prefix",
+            "https://a/../b/",
+        ],
+        vec!["--require-url-prefix", URL_PREFIX],
+    ] {
+        let out = f.run(&extra);
+        assert!(!out.status.success(), "{extra:?}: {}", combined(&out));
+        assert_eq!(f.names(), ["manifest.toml"], "{extra:?}");
+        assert!(f.sentinel_kept());
+    }
+    let local = format!("file://{}/", f.work.display());
+    let out = f.run(&["--optional-only", "eye", "--require-url-prefix", &local]);
+    assert!(
+        !out.status.success(),
+        "only an https:// prefix: {}",
+        combined(&out)
+    );
+}
+
 /// EMD10: one model id (the compiled `FACE_LANDMARKER_MODEL_ID`, mirrored by `soos-admin`), the
 /// official HTTPS prefix of the provenance rule, a pinned table under that prefix.
 #[test]
@@ -341,6 +376,7 @@ fn test_emd10_setup_step_rules() {
     }
     assert!(code.contains("\"${SCRIPT_DIR}/download_models.sh\" \"${fetch[@]}\""));
     assert!(code.contains("--optional-only \"${EYE_MODEL_ID}\""));
+    assert!(code.contains("--require-url-prefix \"${EYE_MODEL_URL_PREFIX}\""));
     assert!(code.contains("run_bounded \"${EYE_MODEL_DOWNLOAD_TIMEOUT_S}\""));
     let journal = code
         .find("JOURNAL+=(eye_model_changed)")
@@ -413,7 +449,7 @@ fn test_emd10_documentation_and_traceability() {
         "the ADR carries the amendment"
     );
     let matrix = read("AI/VERIFICATION_MATRIX.md");
-    for n in 1..=10 {
+    for n in 1..=11 {
         assert!(matrix.contains(&format!("| EMD{n} |")), "matrix row EMD{n}");
     }
     assert!(root()
