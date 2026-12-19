@@ -81,6 +81,7 @@ use soos_remote::ring::RingSettings;
 use soos_remote::server::{serve, ServerState};
 use soos_remote::sessions_revoke::request_revoke_all;
 use soos_remote::socket::{bind_listener, prepare_socket_dir, SocketError};
+use soos_remote::unlock_permit::DaemonUnlockPermitClient;
 use soos_remote::{
     CAMERA_DAEMON_SOCKET_PATH, EXIT_CONFIG, EXIT_RUNTIME, KILL_SWITCH_PATH, MAX_PASSKEYS,
     MAX_PUSH_SUBSCRIPTIONS, RUNTIME_SHUTDOWN_TIMEOUT_MS, STORE_LOCK_TIMEOUT_MS,
@@ -794,6 +795,10 @@ async fn run(
         // GitHub #570: arming lost mode from the phone, always wired; the route needs a fresh
         // passkey assertion and can only arm, never clear.
         .with_lost_mode(Arc::new(DaemonLostModeClient::new(
+            PathBuf::from(CAMERA_DAEMON_SOCKET_PATH),
+            uid,
+        )))
+        .with_unlock_permit(Arc::new(DaemonUnlockPermitClient::new(
             PathBuf::from(CAMERA_DAEMON_SOCKET_PATH),
             uid,
         )));

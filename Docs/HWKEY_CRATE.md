@@ -36,6 +36,9 @@ a FIDO2 security key in, enter its PIN and touch it to unlock; unplug it to lock
 `KeyMode::allows_presence_unlock` is `true` for `off` and `fallback` and `false` for `key_only`
 and `key_and_face`: presence auto-unlock verifies the face only and cannot ask for the key, so the
 daemon's presence worker never unlocks in those modes (review of PR #864, matrix HWK38–HWK40).
+`KeyMode::allows_remote_unlock` follows the same rule for the companion's remote unlock (owner
+decision of 2026-12-19, "key required" means required everywhere): the daemon answers the
+companion's `RemoteUnlockPermit` request from it (matrix HWK41–HWK45).
 
 A key factor can only be built from a verified proof whose counter is committed
 (`CommittedUnlock::factor`, returned only by `CredentialStore::commit_unlock`), from

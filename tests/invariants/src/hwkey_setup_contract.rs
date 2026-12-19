@@ -280,3 +280,106 @@ fn test_hwk40_presence_unlock_path_reads_the_key_mode() {
         );
     }
 }
+
+/// HWK45 (owner decision of 2026-12-19 on #817: "key required" means required everywhere): the
+/// companion's remote unlock asks the daemon before its one `UnlockSession`, and the daemon
+/// answers from `[hwkey] mode`. The single `unlock_session(` call of `soos-remote` is preceded,
+/// in `unlock_flow`, by the permit check whose `KeyRequired` arm returns `403 key_required`; the
+/// service binary wires the daemon client; the dispatcher answers `RemoteUnlockPermit` before
+/// any pipeline step from `KeyMode::allows_remote_unlock`, wired by `main.rs` for every mode; the
+/// decision is exhaustive and false exactly for the modes that require the key; setup, the web
+/// app and the docs say so.
+#[test]
+fn test_hwk45_remote_unlock_path_reads_the_key_mode() {
+    // soos-remote: the permit precedes the one UnlockSession of the unlock flow.
+    let server = code("crates/remote/src/server.rs");
+    let calls: Vec<usize> = server
+        .match_indices(".unlock_session(")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(calls.len(), 1, "one UnlockSession call in the companion");
+    let call = calls[0];
+    let flow = server[..call]
+        .rfind("\nasync fn unlock_flow<")
+        .expect("the call is in unlock_flow");
+    assert!(
+        !server[flow + 1..call].contains("\nasync fn ")
+            && !server[flow + 1..call].contains("\nfn "),
+        "the UnlockSession call is inside unlock_flow"
+    );
+    let check = server[flow..call]
+        .find("match permit.check().await {")
+        .expect("the permit check precedes UnlockSession in unlock_flow");
+    let refusal = &server[flow + check..call];
+    assert!(
+        refusal.contains("Ok(UnlockPermit::KeyRequired) => {")
+            && refusal.contains("return Response::json(403, \"key_required\");"),
+        "a key mode refuses the unlock"
+    );
+    assert!(
+        refusal.contains("Err(err) => {")
+            && refusal.contains("return Response::json(503, \"unavailable\");"),
+        "no answer refuses the unlock"
+    );
+    let remote_main = code("crates/remote/src/main.rs");
+    assert!(
+        remote_main.contains(".with_unlock_permit(Arc::new(DaemonUnlockPermitClient::new("),
+        "the companion binary wires the daemon permit client"
+    );
+    let permit = code("crates/remote/src/unlock_permit.rs");
+    assert!(permit.contains(".send(RequestKind::RemoteUnlockPermit)"));
+    assert!(permit
+        .contains("(Verdict::Allow, ReasonClass::PolicyRefused) => Ok(UnlockPermit::Permitted)"));
+
+    // soos-daemon: answered before the pipeline, from the configured mode.
+    let dispatcher = code("crates/daemon/src/dispatcher.rs");
+    let step = dispatcher
+        .find("if req.kind == RequestKind::RemoteUnlockPermit {")
+        .expect("the dispatcher answers the permit");
+    let auth_only = dispatcher
+        .find("if req.kind == RequestKind::PreviewFrame {")
+        .expect("preview step");
+    assert!(step < auth_only, "before the preview and Auth steps");
+    let handler = dispatcher
+        .split("fn handle_remote_unlock_permit(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }\n").next())
+        .expect("handler");
+    assert!(
+        handler.contains("if self.key_mode.allows_remote_unlock() {"),
+        "{handler}"
+    );
+    assert!(handler.contains("Verdict::Deny"), "{handler}");
+    let daemon_main = code("crates/daemon/src/main.rs");
+    assert!(
+        daemon_main
+            .contains("dispatcher_builder = dispatcher_builder.with_key_mode(config.hwkey.mode);"),
+        "the daemon wires [hwkey] mode into the dispatcher for every mode"
+    );
+
+    let mode = code("crates/hwkey/src/mode.rs");
+    let body = mode
+        .split("pub fn allows_remote_unlock(self) -> bool {")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }\n").next())
+        .expect("allows_remote_unlock");
+    assert!(
+        body.contains("Self::Off | Self::Fallback => true"),
+        "{body}"
+    );
+    assert!(
+        body.contains("Self::KeyOnly | Self::KeyAndFace => false"),
+        "{body}"
+    );
+    assert!(!body.contains("_ =>"), "exhaustive: a new mode must decide");
+
+    assert!(read("scripts/setup.sh").contains("the phone's remote unlock is refused too"));
+    assert!(read("crates/remote/assets/app.js").contains(
+        "key_required: \"Remote unlock is disabled while a security key is required on the PC\""
+    ));
+    assert!(read("Docs/IPC_PROTOCOL.md").contains("| `RequestKind::RemoteUnlockPermit` | 5 |"));
+    assert!(read("Docs/DAEMON.md").contains("| `RequestKind::RemoteUnlockPermit` (GitHub #817"));
+    assert!(read("Docs/REMOTE_COMPANION.md").contains("`403 key_required`"));
+    assert!(read("AI/DECISIONS.md")
+        .contains("Remote unlock in a key mode (owner decision of 2026-12-19)"));
+}

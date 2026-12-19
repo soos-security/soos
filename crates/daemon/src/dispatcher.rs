@@ -357,6 +357,10 @@ pub struct ConnectionDispatcher {
     /// Security key unlock (GitHub #817, `[hwkey] mode`): `None` (the default and `mode =
     /// off`) leaves every `Auth` answer byte-identical.
     hwkey_unlock: Option<Arc<KeyUnlock>>,
+    /// `[hwkey] mode` (GitHub #817): answers `RequestKind::RemoteUnlockPermit` through
+    /// `KeyMode::allows_remote_unlock`. `off` by default; set by [`Self::with_key_mode`] and by
+    /// [`Self::with_hwkey_unlock`].
+    key_mode: KeyMode,
 }
 
 /// The default escalating face back-off store: zero-configuration, never touches disk
@@ -430,6 +434,7 @@ impl ConnectionDispatcher {
             dead_man: None,
             auth: AuthConfig::default(),
             hwkey_unlock: None,
+            key_mode: KeyMode::Off,
         }
     }
 
@@ -488,6 +493,7 @@ impl ConnectionDispatcher {
             dead_man: None,
             auth: AuthConfig::default(),
             hwkey_unlock: None,
+            key_mode: KeyMode::Off,
         }
     }
 
@@ -564,7 +570,18 @@ impl ConnectionDispatcher {
     /// whose mode is `off` leaves the dispatcher unchanged.
     #[must_use]
     pub fn with_hwkey_unlock(mut self, unlock: Arc<KeyUnlock>) -> Self {
+        self.key_mode = unlock.mode();
         self.hwkey_unlock = (unlock.mode() != KeyMode::Off).then_some(unlock);
+        self
+    }
+
+    /// Sets `[hwkey] mode` for the companion's remote unlock permit (GitHub #817, owner
+    /// decision of 2026-12-19). `soos-daemon` wires it for every mode, before and independently
+    /// of [`Self::with_hwkey_unlock`], so a key unlock that could not be built still refuses
+    /// the remote unlock in a mode that requires the key.
+    #[must_use]
+    pub fn with_key_mode(mut self, mode: KeyMode) -> Self {
+        self.key_mode = mode;
         self
     }
 
@@ -1693,6 +1710,13 @@ impl ConnectionDispatcher {
             return self.handle_lost_mode_request(peer_uid, req.uid_hint, req.request_id);
         }
 
+        // Step 6d'': Remote unlock permit (GitHub #817, owner decision of 2026-12-19): the
+        // companion asks right before `UnlockSession`; answered from `[hwkey] mode` alone, after
+        // wire validation and the SO_PEERCRED check, before any pipeline step.
+        if req.kind == RequestKind::RemoteUnlockPermit {
+            return self.handle_remote_unlock_permit(peer_uid, req.uid_hint, req.request_id);
+        }
+
         // Step 6b: Local-session policy (GitHub #160): a root peer must be tied to its own
         // active, local, seat-attached session of the target UID; fails closed.
         let session_check = if req.kind == RequestKind::Auth {
@@ -2545,6 +2569,41 @@ impl ConnectionDispatcher {
             Verdict::Allow,
             ReasonClass::PolicyRefused,
         )?;
+        Ok(ResponseOutput {
+            encoded_response: encoded,
+            completion_error: None,
+            face_success: None,
+        })
+    }
+
+    /// Answers one `RequestKind::RemoteUnlockPermit` request (GitHub #817, owner decision of
+    /// 2026-12-19: "key required" means required everywhere).
+    ///
+    /// Runs after wire validation and the `SO_PEERCRED` check (step 6 proved `peer_uid` is root
+    /// or equals `uid_hint`). Read-only: no attempt, no camera wake, no inference, no unlock.
+    /// `Allow`/`PolicyRefused` means "the mode permits a remote unlock" (never a biometric
+    /// match; `Response::is_allow` is consulted only by the PAM `Auth` client, which never sends
+    /// this kind); `Deny`/`PolicyRefused` means the mode requires the security key. Logged at
+    /// `debug` only, so a local request loop cannot flood the journal.
+    fn handle_remote_unlock_permit(
+        &self,
+        peer_uid: u32,
+        uid_hint: u32,
+        request_id: RequestId,
+    ) -> Result<ResponseOutput, DaemonError> {
+        let verdict = if self.key_mode.allows_remote_unlock() {
+            Verdict::Allow
+        } else {
+            debug!(
+                peer_uid = peer_uid,
+                target_uid = uid_hint,
+                mode = self.key_mode.as_str(),
+                "Remote unlock refused: the security key mode requires the key"
+            );
+            Verdict::Deny
+        };
+        let encoded =
+            self.build_response(peer_uid, request_id, verdict, ReasonClass::PolicyRefused)?;
         Ok(ResponseOutput {
             encoded_response: encoded,
             completion_error: None,

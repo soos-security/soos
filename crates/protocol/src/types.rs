@@ -72,6 +72,13 @@ pub enum RequestKind {
     /// daemon only accepts it from root or from a peer declaring its own UID. A daemon
     /// older than this change rejects it as a malformed request (fail closed).
     LostMode = 4,
+    /// May the companion (`soos-remote`) unlock the session of `uid_hint` remotely (GitHub
+    /// #817, owner decision of 2026-12-19)? Read-only: the daemon answers from `[hwkey] mode`,
+    /// `Allow`/`PolicyRefused` when the mode permits it and `Deny`/`PolicyRefused` when the
+    /// mode requires the security key. Same `SO_PEERCRED` rule as `Auth`. A daemon older than
+    /// this change rejects it as a malformed request, which the companion treats as a refusal
+    /// (fail closed).
+    RemoteUnlockPermit = 5,
 }
 
 /// Telemetry event notified by the PAM module to the daemon (best-effort).

@@ -16,20 +16,12 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::time::Duration;
 
-use soos_protocol::codec::decode;
-use soos_protocol::message::encode_request;
-use soos_protocol::types::{
-    Request, RequestId, RequestKind, Response, Verdict, CURRENT_VERSION, MAX_MESSAGE_SIZE,
-    MAX_RESPONSE_FUTURE_SKEW_NS, REQUEST_ID_LEN,
-};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
-use tokio::time::timeout;
+use soos_protocol::types::{RequestKind, Verdict};
 
 use crate::auth::{system_random, RandomSource};
-use crate::{CAMERA_DAEMON_CONNECT_TIMEOUT_MS, CAMERA_DAEMON_IO_TIMEOUT_MS, CAMERA_DAEMON_SERVICE};
+use crate::daemon_request::{DaemonRequest, ExchangeError};
+use crate::{CAMERA_DAEMON_CONNECT_TIMEOUT_MS, CAMERA_DAEMON_IO_TIMEOUT_MS};
 
 /// Why lost mode could not be armed. Fixed texts, no detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -81,106 +73,33 @@ impl DaemonLostModeClient {
     }
 
     async fn exchange(&self) -> Result<(), LostModeError> {
-        let mut request_id: RequestId = [0u8; REQUEST_ID_LEN];
-        (self.random)(&mut request_id).map_err(|_| LostModeError::Io)?;
-        let request = Request {
-            version: CURRENT_VERSION,
-            kind: RequestKind::LostMode,
-            request_id,
-            uid_hint: self.uid,
-            service: CAMERA_DAEMON_SERVICE.to_string(),
-            deadline_monotonic_ns: u64::MAX,
-        };
-        let encoded = encode_request(&request).map_err(|_| LostModeError::Protocol)?;
-
-        let connect = async {
-            let stream = UnixStream::connect(&self.socket_path)
-                .await
-                .map_err(|_| LostModeError::Io)?;
-            let cred = stream.peer_cred().map_err(|_| LostModeError::Io)?;
-            if cred.uid() != self.expected_daemon_uid {
-                return Err(LostModeError::Io);
-            }
-            Ok(stream)
-        };
-        let mut stream = timeout(
-            Duration::from_millis(CAMERA_DAEMON_CONNECT_TIMEOUT_MS),
-            connect,
-        )
+        let response = DaemonRequest {
+            socket_path: &self.socket_path,
+            uid: self.uid,
+            expected_daemon_uid: self.expected_daemon_uid,
+            random: &self.random,
+            connect_timeout_ms: CAMERA_DAEMON_CONNECT_TIMEOUT_MS,
+            io_timeout_ms: CAMERA_DAEMON_IO_TIMEOUT_MS,
+        }
+        .send(RequestKind::LostMode)
         .await
-        .map_err(|_| LostModeError::Io)??;
-
-        let io = async {
-            stream
-                .write_all(&encoded)
-                .await
-                .map_err(|_| LostModeError::Io)?;
-            stream.flush().await.map_err(|_| LostModeError::Io)?;
-            let mut len_bytes = [0u8; 4];
-            stream
-                .read_exact(&mut len_bytes)
-                .await
-                .map_err(|_| LostModeError::Io)?;
-            let declared = usize::try_from(u32::from_be_bytes(len_bytes))
-                .map_err(|_| LostModeError::Protocol)?;
-            if declared == 0 || declared > MAX_MESSAGE_SIZE {
-                return Err(LostModeError::Protocol);
+        .map_err(|err| match err {
+            ExchangeError::Io => LostModeError::Io,
+            ExchangeError::Protocol => LostModeError::Protocol,
+        })?;
+        // A fresh, request-bound `Allow` (the daemon's "the latch is armed" answer) is
+        // success; every other verdict is a refusal.
+        match response.verdict {
+            Verdict::Allow => Ok(()),
+            Verdict::Deny | Verdict::ProtocolError | Verdict::Unavailable => {
+                Err(LostModeError::Refused)
             }
-            let mut buf = vec![0u8; declared.saturating_add(len_bytes.len())];
-            if let Some(prefix) = buf.get_mut(..len_bytes.len()) {
-                prefix.copy_from_slice(&len_bytes);
-            }
-            let payload = buf
-                .get_mut(len_bytes.len()..)
-                .ok_or(LostModeError::Protocol)?;
-            stream
-                .read_exact(payload)
-                .await
-                .map_err(|_| LostModeError::Io)?;
-            Ok(buf)
-        };
-        let buf = timeout(Duration::from_millis(CAMERA_DAEMON_IO_TIMEOUT_MS), io)
-            .await
-            .map_err(|_| LostModeError::Io)??;
-        interpret_reply(&buf, &request_id)
+        }
     }
 }
 
 impl LostModeSink for DaemonLostModeClient {
     fn arm(&self) -> Pin<Box<dyn Future<Output = Result<(), LostModeError>> + Send + '_>> {
         Box::pin(self.exchange())
-    }
-}
-
-/// `CLOCK_MONOTONIC` in nanoseconds; 0 (rejected by `check_freshness`) on failure.
-fn monotonic_now_ns() -> u64 {
-    nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC)
-        .ok()
-        .and_then(|ts| {
-            let secs = u64::try_from(ts.tv_sec()).ok()?;
-            let nanos = u64::try_from(ts.tv_nsec()).ok()?;
-            Some(secs.saturating_mul(1_000_000_000).saturating_add(nanos))
-        })
-        .unwrap_or(0)
-}
-
-/// Decodes a framed reply and maps it: bound to the request, fresh, and `Allow` (the daemon's
-/// "the latch is armed" answer) is success; every other verdict is a refusal.
-fn interpret_reply(buf: &[u8], request_id: &RequestId) -> Result<(), LostModeError> {
-    let response = decode::<Response>(buf).map_err(|_| LostModeError::Protocol)?;
-    if !response.matches_request(request_id) {
-        return Err(LostModeError::Protocol);
-    }
-    if response
-        .check_freshness(monotonic_now_ns(), MAX_RESPONSE_FUTURE_SKEW_NS)
-        .is_err()
-    {
-        return Err(LostModeError::Protocol);
-    }
-    match response.verdict {
-        Verdict::Allow => Ok(()),
-        Verdict::Deny | Verdict::ProtocolError | Verdict::Unavailable => {
-            Err(LostModeError::Refused)
-        }
     }
 }

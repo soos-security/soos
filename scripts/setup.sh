@@ -4405,10 +4405,11 @@ key_unlock_notes() {
     info "Security key unlock: enrol each key yourself (setup never asks for a PIN): sudo soos-admin key enroll --user ${TARGET_USER} --label <name> (enter the key's PIN, then touch it); a second key as a backup is recommended"
     info "Security key unlock: the key search and the touch need [dispatcher] connection_timeout_ms of at least 5000 and the PAM timeout_ms raised to match; soos-admin status flags a short one (key unlocks then fail closed; the password always works)"
     # Every mode but fallback (off returned above) needs the key: the face alone is refused
-    # (KeyMissing of soos-hwkey) and presence auto-unlock never unlocks (it cannot ask for the
-    # key; KeyMode::allows_presence_unlock).
+    # (KeyMissing of soos-hwkey), presence auto-unlock never unlocks (it cannot ask for the
+    # key; KeyMode::allows_presence_unlock) and the daemon refuses the companion's remote
+    # unlock (KeyMode::allows_remote_unlock, GitHub #817).
     if [[ "${mode}" != fallback ]]; then
-        warn "Security key unlock (${mode}): the face alone no longer unlocks and presence auto-unlock is off in this mode (the absence lock still locks); until a key is enrolled for ${TARGET_USER} only the password unlocks; the password keeps working"
+        warn "Security key unlock (${mode}): the face alone no longer unlocks and presence auto-unlock is off in this mode (the absence lock still locks); the phone's remote unlock is refused too (remote lock still works); until a key is enrolled for ${TARGET_USER} only the password unlocks; the password keeps working"
     fi
     if [[ "${stick}" == on ]]; then
         info "Plain stick: sudo soos-admin key enroll-stick --user ${TARGET_USER} --label usb --uuid <filesystem UUID from lsblk -o NAME,UUID,MOUNTPOINT> --accept-copy-risk (setup never writes the pad)"
