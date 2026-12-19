@@ -3,7 +3,7 @@
 - **Date**: 2026-12-19
 - **Target Branch**: `chore/remote-extract-identity`
 - **Base (merge-base)**: `fae93ead`
-- **Reviewed-Diff-Fingerprint**: `bf0e122de95098fefe19a95514d2296d74182454e0905994fc62db2292eb0a6e`
+- **Reviewed-Diff-Fingerprint**: `03836682df59db5740c07a3e73cf09a5bbc5007dde3b5d3cace53fb4edbedd56`
 - **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_extract_companion_identity.md`, `AI/architect_spec_split_remote_daemon.md`, `AI/walkthroughs/455_extract_companion_identity.md`, `Cargo.lock`, `Cargo.toml`, `Docs/COMPANION_IDENTITY_CRATE.md`, `Docs/README.md`, `Docs/REMOTE_COMPANION.md`, `crates/companion-identity/Cargo.toml`, `crates/companion-identity/src/{lib,login,identity,challenge}.rs`, `crates/companion-identity/tests/it/{main,identity_tests,challenge_tests}.rs`, `crates/remote/Cargo.toml`, `crates/remote/src/{config,lib}.rs`, `crates/remote/tests/it/main.rs`, `tests/invariants/src/{crate_split_contract,intruder_alarm_contract,lib,remote_battery_contract,remote_companion_contract,remote_passkey_contract}.rs`
 
 ## 1. Executive Summary
@@ -73,8 +73,15 @@ Invariant migrations (old -> new), each a path/location migration that keeps the
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `Cargo.toml:214` and `crates/remote/Cargo.toml:43` — the comments say the "fixed-text audit lines" live in `soos-companion-identity`; `audit.rs` stays in `soos-remote` (spec `AI/architect_spec_extract_companion_identity.md` line 19/39, `Docs/COMPANION_IDENTITY_CRATE.md` section 3, crate doc). Reword to "the request identity checks, the Tailscale login and the challenge store".
-- **[SUGGESTION]** `crates/companion-identity/Cargo.toml` — the comment "`time` only" describes usage, not the feature set (workspace `tokio` carries `rt-multi-thread`, `net`, `signal`, ...). Either say "used for `time::Instant` only" or give the crate `default-features = false, features = ["time"]` if the workspace entry allows it.
+Re-review after commit `cd7ad4b0` ("correct the companion-identity dependency comments"): the
+commit touches only `#` comment lines of `Cargo.toml` (214-215), `crates/remote/Cargo.toml` (43)
+and `crates/companion-identity/Cargo.toml` (tokio comment); no key, value or code changed. Both
+earlier items are resolved:
+
+- **[RESOLVED, was MINOR]** `Cargo.toml:214`, `crates/remote/Cargo.toml:43` now name the challenge store instead of the audit lines, matching the spec and `Docs/COMPANION_IDENTITY_CRATE.md`.
+- **[RESOLVED, was SUGGESTION]** `crates/companion-identity/Cargo.toml` tokio comment now states that only `tokio::time::Instant` is used (pinned by SPL23) and that the workspace feature set applies (which has no `process`).
+
+No open findings.
 
 ## 5. Final Verdict
 
