@@ -31,8 +31,9 @@ use crate::pipeline::registry_config_for;
 pub const MODEL_MISSING_WARNING: &str = "[presence] presence_intent = \"double_blink\" but the \
      deployed models manifest does not attest the eye-state model mediapipe_face_landmarker_v2 \
      (double blink: model missing): presence auto-unlock never unlocks until it is installed \
-     (scripts/download_models.sh --with-optional, then append its opt-in table to the deployed \
-     manifest.toml and restart soos-daemon; Docs/DAEMON.md section 6.5); the password and face unlock without presence are unchanged";
+     (./scripts/setup.sh --eye-model on, or by hand scripts/download_models.sh --with-optional, \
+     then append its opt-in table to the deployed manifest.toml and restart soos-daemon; \
+     Docs/DAEMON.md section 6.5); the password and face unlock without presence are unchanged";
 
 /// Start-up warning when the attested model could not be loaded.
 pub const MODEL_LOAD_FAILED_WARNING: &str = "[presence] presence_intent = \"double_blink\" but \

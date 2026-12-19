@@ -275,10 +275,11 @@ fn drive(
 }
 
 /// The interactive wizard: returns its exit code after the full screen is left and the final
-/// summary printed.
-pub fn run_wizard(script: &Path, signals: &Signals) -> u8 {
+/// summary printed. `double_blink` tells whether `daemon.toml` already asks for the double blink
+/// (the eye-state model question, GitHub #881).
+pub fn run_wizard(script: &Path, signals: &Signals, double_blink: bool) -> u8 {
     install_panic_hook();
-    let mut wizard = Wizard::new(&script.display().to_string());
+    let mut wizard = Wizard::new(&script.display().to_string()).with_double_blink(double_blink);
     let mut keys = match KeyReader::spawn(io::stdin()) {
         Ok(keys) => keys,
         Err(_) => {

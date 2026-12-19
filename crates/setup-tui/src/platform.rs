@@ -39,6 +39,31 @@ pub fn platform_from_os_release(text: &str) -> Platform {
     Platform::Other
 }
 
+/// True when a `daemon.toml` text sets `[presence] presence_intent = "double_blink"` (basic or
+/// literal string; comments and blank lines ignored; the key in any other table does not count).
+/// The interactive wizard asks the eye-state model question only then (GitHub #881); the text is
+/// only read, never echoed.
+pub fn double_blink_configured(text: &str) -> bool {
+    let mut in_presence = false;
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            in_presence = line == "[presence]";
+            continue;
+        }
+        if !in_presence {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            if key.trim() == "presence_intent" {
+                let value = value.trim();
+                return value == "\"double_blink\"" || value == "'double_blink'";
+            }
+        }
+    }
+    false
+}
+
 /// The effective uid: the second field of the `Uid:` line of `/proc/self/status`.
 pub fn effective_uid_from_status(text: &str) -> Option<u32> {
     let line = text.lines().find_map(|l| l.strip_prefix("Uid:"))?;

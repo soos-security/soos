@@ -20,6 +20,7 @@ mod answers_tests;
 mod cli_tests;
 mod command_tests;
 mod decisions_tests;
+mod eye_model_tests;
 mod flow_tests;
 mod input_tests;
 mod key_unlock_tests;

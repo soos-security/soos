@@ -44,6 +44,10 @@ pub struct Answers {
     /// Experimental ultrasonic sonar of the absence lock (`--sonar`, GitHub #819 PR 4); off by
     /// default, asked in the Advanced mode only and only with `absence_lock = true`.
     pub sonar: Option<bool>,
+    /// Opt-in eye-state model of the double blink (`--eye-model`, GitHub #881): downloaded,
+    /// verified and attested by `setup.sh`; asked in the Advanced mode only, and only when
+    /// `daemon.toml` already asks for the double blink.
+    pub eye_model: Option<bool>,
     /// Physical security key unlock, `[hwkey] mode` (`--key-unlock`, GitHub #817): one of
     /// [`crate::decisions::KEY_UNLOCK_MODES`]; absent keeps the current mode.
     pub key_unlock: Option<String>,

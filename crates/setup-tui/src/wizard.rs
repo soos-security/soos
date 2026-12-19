@@ -117,6 +117,7 @@ fn is_companion_option(d: Decision) -> bool {
             | Decision::Presence
             | Decision::AbsenceLock
             | Decision::Sonar
+            | Decision::EyeModel
             | Decision::KeyUnlock
             | Decision::KeyPlainStick
             | Decision::LockWidget
@@ -127,8 +128,10 @@ fn is_companion_option(d: Decision) -> bool {
 /// the companion is not turned off, push only when password alerts are not off, offline alerts
 /// only when push is asked and not off, the camera view over Funnel only when the camera view
 /// and Funnel are not off, the absence lock only when presence is not off, the experimental
-/// sonar only when the absence lock is answered on (GitHub #819 PR 4), the plain stick only
-/// when the security key unlock is answered `key_and_face`.
+/// sonar only when the absence lock is answered on (GitHub #819 PR 4), the eye-state model only
+/// when presence is not off (and, in the interactive wizard, only when `daemon.toml` asks for
+/// the double blink, GitHub #881), the plain stick only when the security key unlock is answered
+/// `key_and_face`.
 pub fn applies(d: Decision, a: &Answers) -> bool {
     if is_companion_option(d) && a.companion == Some(false) {
         return false;
@@ -139,6 +142,7 @@ pub fn applies(d: Decision, a: &Answers) -> bool {
         Decision::CameraViewFunnel => a.camera_view != Some(false) && a.funnel != Some(false),
         Decision::AbsenceLock => a.presence != Some(false),
         Decision::Sonar => applies(Decision::AbsenceLock, a) && a.absence_lock == Some(true),
+        Decision::EyeModel => a.presence != Some(false),
         Decision::KeyPlainStick => a.key_unlock.as_deref() == Some(KEY_UNLOCK_WITH_FACE),
         _ => true,
     }
@@ -153,6 +157,7 @@ fn bool_slot(a: &mut Answers, d: Decision) -> Option<&mut Option<bool>> {
         Decision::Presence => &mut a.presence,
         Decision::AbsenceLock => &mut a.absence_lock,
         Decision::Sonar => &mut a.sonar,
+        Decision::EyeModel => &mut a.eye_model,
         Decision::KeyPlainStick => &mut a.key_plain_stick,
         Decision::LockWidget => &mut a.lock_widget,
         Decision::PasswordAlerts => &mut a.password_alerts,
@@ -231,6 +236,7 @@ pub struct Wizard {
     last_failed_marker: Option<Step>,
     running_scope: Option<RetryScope>,
     continuation: Option<Vec<String>>,
+    double_blink: bool,
 }
 
 impl Wizard {
@@ -256,7 +262,23 @@ impl Wizard {
             last_failed_marker: None,
             running_scope: None,
             continuation: None,
+            double_blink: false,
         }
+    }
+
+    /// The same wizard told whether `daemon.toml` already asks for the double blink (GitHub
+    /// #881): only then is the eye-state model question asked (Advanced mode).
+    #[must_use]
+    pub fn with_double_blink(mut self, configured: bool) -> Self {
+        self.double_blink = configured;
+        self
+    }
+
+    /// True when `d` is asked in this mode with the answers so far.
+    fn is_asked(&self, d: Decision) -> bool {
+        questions(self.mode).contains(&d)
+            && applies(d, &self.answers)
+            && (d != Decision::EyeModel || self.double_blink)
     }
 
     /// The screen shown.
@@ -376,9 +398,9 @@ impl Wizard {
 
     /// The questions asked with the answers so far.
     pub fn asked(&self) -> Vec<Decision> {
-        questions(self.mode)
+        Decision::ALL
             .into_iter()
-            .filter(|d| applies(*d, &self.answers))
+            .filter(|d| self.is_asked(*d))
             .collect()
     }
 
@@ -632,6 +654,7 @@ impl Wizard {
                 self.answers.absence_lock = None;
                 self.answers.absence_lock_delay_s = None;
                 self.answers.sonar = None;
+                self.answers.eye_model = None;
                 self.answers.key_unlock = None;
                 self.answers.key_plain_stick = None;
             }
@@ -775,7 +798,7 @@ impl Wizard {
             Some(d) => self.enter_question(d),
             None => {
                 for d in Decision::ALL {
-                    if !applies(d, &self.answers) || !questions(self.mode).contains(&d) {
+                    if !self.is_asked(d) {
                         clear(&mut self.answers, d);
                     }
                 }

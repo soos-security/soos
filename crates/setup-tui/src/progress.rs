@@ -53,7 +53,7 @@ fn step_of_label(label: &str) -> Option<Step> {
         "build" => Step::Build,
         "system" => Step::System,
         "access" => Step::Access,
-        "presence" | "absence lock" | "sonar" | "key unlock" => Step::Presence,
+        "presence" | "absence lock" | "sonar" | "key unlock" | "eye model" => Step::Presence,
         "lock widget" | "lock screen (GNOME)" => Step::LockScreen,
         "verify" => Step::DaemonCheck,
         "enrollment" => Step::Enrollment,
