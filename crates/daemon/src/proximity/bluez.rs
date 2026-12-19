@@ -337,6 +337,101 @@ impl BluezAdapter for ZbusBluez {
     }
 }
 
+/// GATT characteristic interface of BlueZ (tap unlock, GitHub #684).
+const GATT_CHARACTERISTIC_IFACE: &str = "org.bluez.GattCharacteristic1";
+/// BlueZ errors of `Device1.Connect` meaning "already connected".
+const ALREADY_CONNECTED: &str = "org.bluez.Error.AlreadyConnected";
+
+/// The one characteristic with `uuid` under `device` (`<device>/serviceXXXX/charYYYY`); none or
+/// several is `None`.
+fn find_characteristic(objects: &Objects, device: &str, uuid: &str) -> Option<String> {
+    let prefix = format!("{device}/");
+    let mut found = objects
+        .iter()
+        .take(MAX_DEVICE_OBJECTS)
+        .filter(|(path, _)| path.as_str().starts_with(&prefix))
+        .filter(|(_, interfaces)| {
+            interfaces
+                .get(GATT_CHARACTERISTIC_IFACE)
+                .and_then(|props| props.get("UUID"))
+                .is_some_and(
+                    |v| matches!(&**v, Variant::Str(s) if s.as_str().eq_ignore_ascii_case(uuid)),
+                )
+        })
+        .map(|(path, _)| path.as_str().to_string());
+    match (found.next(), found.next()) {
+        (Some(only), None) => Some(only),
+        _ => None,
+    }
+}
+
+impl ZbusBluez {
+    /// Connects the bonded phone (BlueZ keeps the encrypted link) and resolves the tap
+    /// characteristic `uuid` under it. Every call is bounded by [`BLUEZ_CALL_TIMEOUT_MS`].
+    async fn tap_characteristic(
+        &self,
+        address: &IdentityAddress,
+        uuid: &str,
+    ) -> Result<String, BluezError> {
+        BluezAdapter::connect(self).await?;
+        let Some(device) = self.device_object(address).await? else {
+            return Err(BluezError::Call);
+        };
+        match self.call(&device, DEVICE_IFACE, "Connect", &()).await {
+            Ok(_) => {}
+            Err(CallFailure::Method(name)) if name == ALREADY_CONNECTED => {}
+            Err(failure) => return Err(Self::adapter_failure(failure)),
+        }
+        let reply = self
+            .call("/", OBJECT_MANAGER_IFACE, "GetManagedObjects", &())
+            .await
+            .map_err(Self::adapter_failure)?;
+        let Ok(objects) = reply.body().deserialize::<Objects>() else {
+            self.reset().await;
+            return Err(BluezError::Malformed);
+        };
+        find_characteristic(&objects, &device, uuid).ok_or(BluezError::Call)
+    }
+}
+
+impl super::tap_unlock::TapTransport for ZbusBluez {
+    async fn write_challenge(
+        &self,
+        address: &IdentityAddress,
+        challenge: &[u8; soos_proximity::CHALLENGE_LEN],
+    ) -> Result<(), BluezError> {
+        let path = self
+            .tap_characteristic(address, soos_proximity::TAP_CHALLENGE_CHARACTERISTIC_UUID)
+            .await?;
+        let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
+        options.insert("type", Variant::from("request"));
+        self.call(
+            &path,
+            GATT_CHARACTERISTIC_IFACE,
+            "WriteValue",
+            &(challenge.to_vec(), options),
+        )
+        .await
+        .map(|_| ())
+        .map_err(Self::adapter_failure)
+    }
+
+    async fn read_answer(&self, address: &IdentityAddress) -> Result<Vec<u8>, BluezError> {
+        let path = self
+            .tap_characteristic(address, soos_proximity::TAP_RESPONSE_CHARACTERISTIC_UUID)
+            .await?;
+        let options: HashMap<&str, Variant<'_>> = HashMap::new();
+        let reply = self
+            .call(&path, GATT_CHARACTERISTIC_IFACE, "ReadValue", &(options,))
+            .await
+            .map_err(Self::adapter_failure)?;
+        match reply.body().deserialize::<Vec<u8>>() {
+            Ok(value) if value.len() <= super::tap_unlock::MAX_TAP_ANSWER_LEN => Ok(value),
+            Ok(_) | Err(_) => Err(BluezError::Malformed),
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit test")]
 mod tests {

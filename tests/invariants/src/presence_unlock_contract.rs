@@ -428,10 +428,15 @@ fn test_pau_unlock_session_has_exactly_one_production_call_site() {
             }
         }
     }
+    // GitHub #684 (ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired
+    // Phone"): the tap unlock is the second, and only other, daemon unlock path (PTU22 pins it).
     assert_eq!(
         sites,
-        vec!["crates/daemon/src/presence/worker.rs".to_string()],
-        "exactly one production `.unlock_session(` call, in presence/worker.rs"
+        vec![
+            "crates/daemon/src/presence/worker.rs".to_string(),
+            "crates/daemon/src/proximity/tap_unlock.rs".to_string(),
+        ],
+        "exactly two production `.unlock_session(` calls: presence/worker.rs and the tap unlock"
     );
     let logind = read("crates/daemon/src/presence/logind.rs");
     assert!(
@@ -483,11 +488,15 @@ fn test_pau_unlock_session_has_exactly_one_production_call_site() {
             );
         }
     }
+    // GitHub #684: the tap unlock is the only other call site (see above).
     assert_eq!(
         any_form,
-        vec!["crates/daemon/src/presence/worker.rs".to_string()],
-        "exactly one production `unlock_session(` call in any syntax (method, UFCS, \
-         fully qualified), in presence/worker.rs"
+        vec![
+            "crates/daemon/src/presence/worker.rs".to_string(),
+            "crates/daemon/src/proximity/tap_unlock.rs".to_string(),
+        ],
+        "exactly two production `unlock_session(` calls in any syntax (method, UFCS, \
+         fully qualified): presence/worker.rs and the tap unlock"
     );
     assert_eq!(
         literals,

@@ -11,7 +11,9 @@
 //! - [`gate`]: [`ProximityGate`], the shared handle the dispatcher and the presence worker ask;
 //! - [`locker`]: [`SessionLocker`], the walk-away lock action (logind `LockSession`);
 //! - [`runner`]: [`ProximityRunner`], the polling task that feeds the gate and the walk-away lock;
-//! - [`status_file`]: the runtime status file read by `soos-admin`.
+//! - [`status_file`]: the runtime status file read by `soos-admin`;
+//! - [`tap_unlock`]: [`TapUnlockDriver`], tap to unlock with the paired phone (GitHub #684, off
+//!   by default: built only with `[proximity] tap_unlock = true`).
 //!
 //! Off by default (`[proximity] gate = "off"`, `walk_away_lock = false`): the runner is started
 //! only when one of them is enabled and a phone is paired. The gate only ever refuses; proximity
@@ -27,6 +29,7 @@ pub mod monitor;
 pub mod runner;
 pub mod status_file;
 pub mod store;
+pub mod tap_unlock;
 
 pub use adapter::{BluezAdapter, BluezError};
 pub use bluez::ZbusBluez;
@@ -40,6 +43,11 @@ pub use runner::{
 pub use status_file::{remove_status, write_status, STATUS_FILE, STATUS_FILE_MODE};
 pub use store::{
     PairingStore, StoreError, PAIRING_FILE, PAIRING_FILE_MODE, PROXIMITY_DIR, PROXIMITY_DIR_MODE,
+};
+pub use tap_unlock::{
+    random_nonce, random_pc_id, select_tap_session, P256Verifier, SeatLock, TapSessions, TapStep,
+    TapTransport, TapUnlockDriver, MAX_TAP_ANSWER_LEN, TAP_CALL_TIMEOUT_MS, TAP_ISSUE_INTERVAL_MS,
+    TAP_LOGIND_TIMEOUT_MS, TAP_POLL_INTERVAL_MS,
 };
 
 /// Upper bound of one BlueZ call (connect, discovery start or RSSI read). A caller-supplied

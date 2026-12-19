@@ -1,5 +1,5 @@
 //! Integration tests of `soos-proximity` (GitHub #682, ADR 2026-12-12 "BLE Proximity Token
-//! Foundation", matrix PXY1–PXY12, PXY16, PXY22–PXY24, PXY32, PXY33). One test binary per crate (`AGENTS.md` "Crate Granularity").
+//! Foundation", matrix PXY1–PXY12, PXY16, PXY22–PXY24, PXY32, PXY33; tap to unlock of #684: PTU1–PTU13). One test binary per crate (`AGENTS.md` "Crate Granularity").
 
 #![allow(
     clippy::unwrap_used,
@@ -22,4 +22,5 @@ mod gate_tests;
 mod machine_tests;
 mod record_tests;
 mod status_tests;
+mod tap_tests;
 mod walk_away_tests;

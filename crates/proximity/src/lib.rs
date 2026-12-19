@@ -15,11 +15,15 @@
 //! - [`gate`]: the proximity gate decision of #683 ([`decide`]); Bluetooth off, missing or broken
 //!   ignores the gate (owner decision of 2026-12-12).
 //! - [`walk_away`]: [`WalkAwayTimer`], the one-shot walk-away lock timer of #683.
+//! - [`tap`]: tap to unlock of #684 ([`TapUnlock`]): challenge issue, bounded replay cache,
+//!   rate limit and lockout, and the typed refusals of the phone's signed answer. Off by default
+//!   in the daemon; the signature check is the [`SignatureVerifier`] seam.
 //! - [`status`]: the canonical text form of the daemon's runtime status record, and the display
 //!   labels `soos-admin` and `soos-gui` show for it.
 //!
 //! `std` only: no I/O, no clock (callers pass monotonic milliseconds), no thread, no logging.
-//! Proximity alone never unlocks anything: the state only ever removes rights (ADR).
+//! Proximity alone never unlocks anything: the state only ever removes rights (ADR); the tap
+//! unlock of [`tap`] adds a right only with an explicit tap and a signature of the paired key.
 
 #![forbid(unsafe_code)]
 
@@ -33,6 +37,7 @@ pub mod gatt;
 pub mod machine;
 pub mod record;
 pub mod status;
+pub mod tap;
 pub mod walk_away;
 
 pub use calibration::{
@@ -58,7 +63,10 @@ pub use gate::{
     decide, AdapterHealth, GateDecision, GateInputs, GateMode, GatePath, IgnoreReason,
     PairingState, RefuseReason,
 };
-pub use gatt::{PROXIMITY_KEY_CHARACTERISTIC_UUID, PROXIMITY_SERVICE_UUID};
+pub use gatt::{
+    PROXIMITY_KEY_CHARACTERISTIC_UUID, PROXIMITY_SERVICE_UUID, TAP_CHALLENGE_CHARACTERISTIC_UUID,
+    TAP_RESPONSE_CHARACTERISTIC_UUID,
+};
 pub use machine::{ProximityMachine, ProximityState, Transition, TransitionCause};
 pub use record::{
     decode_pairing_record, decode_record, encode_pairing_record, encode_record, PairingRecord,
@@ -67,6 +75,12 @@ pub use record::{
 pub use status::{
     bluetooth_label, decode_status, encode_status, gate_effect, gate_view, pairing_label,
     phone_label, GateView, RuntimeStatus, StatusError, MAX_STATUS_LEN, STATUS_HEADER,
+};
+pub use tap::{
+    SignatureVerifier, TapContext, TapGrant, TapRefusal, TapResponse, TapUnlock,
+    MAX_CONSUMED_NONCES, MAX_OUTSTANDING_CHALLENGES, MIN_TAP_ATTEMPT_INTERVAL_MS, RESPONSE_LEN,
+    RESPONSE_MAGIC, RESPONSE_VERSION, TAP_CHALLENGE_LIFETIME_MS, TAP_LOCKOUT_AFTER_FAILURES,
+    TAP_LOCKOUT_MS,
 };
 pub use walk_away::{
     WalkAwayTimer, DEFAULT_WALK_AWAY_DELAY_S, MAX_WALK_AWAY_DELAY_S, MIN_WALK_AWAY_DELAY_S,

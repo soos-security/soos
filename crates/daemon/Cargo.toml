@@ -46,6 +46,11 @@ soos-proximity = { workspace = true }
 # default): the pure removal decisions and the bounded sysfs/hidraw monitor.
 soos-hwkey = { workspace = true }
 soos-hwkey-adapter = { workspace = true }
+# Tap to unlock (GitHub #684, `[proximity] tap_unlock`, off by default): ECDSA P-256 check of the
+# phone's signed challenge and the challenge nonce from the OS CSPRNG. Both already in the graph
+# through soos-hwkey / soos-hwkey-adapter.
+p256 = { workspace = true }
+getrandom = { workspace = true }
 postcard = { workspace = true }
 libc = { workspace = true }
 zeroize = { workspace = true }

@@ -269,6 +269,13 @@ fn test_hwk40_presence_unlock_path_reads_the_key_mode() {
         if rel.ends_with("presence/worker.rs") || rel.ends_with("presence/logind.rs") {
             continue;
         }
+        // GitHub #684: the tap unlock unlocks too, and reads the key mode first (the remote
+        // unlock rule of HWK45: `key_only` and `key_and_face` refuse it).
+        if rel.ends_with("proximity/tap_unlock.rs") {
+            assert!(content.contains("remote_unlock_allowed: self.remote_unlock_allowed"));
+            assert!(main.contains("config.hwkey.mode.allows_remote_unlock(),"));
+            continue;
+        }
         let code_only = content
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))

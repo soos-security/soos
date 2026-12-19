@@ -1,0 +1,141 @@
+# Proximity Tap Unlock (GitHub #684)
+
+Unlock the locked PC with a tap on the paired phone. PC side only: the phone app is not built yet
+(see section 6). Decision record in `AI/DECISIONS.md`:
+ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone". Proximity alone never unlocks: a grant needs three things at
+once, the owner's explicit tap on the phone (intent), a signature of the paired phone's key over
+a fresh challenge of this PC (possession), and the phone `Near` when the answer is checked
+(proximity).
+
+## 1. Turning it on
+
+The feature is **off by default**. In `/etc/soos/daemon.toml`:
+
+```toml
+[proximity]
+tap_unlock = true   # default false
+```
+
+then restart `soos-daemon`. It also needs a paired phone (`sudo soos-admin proximity pair`,
+`Docs/PROXIMITY_PAIRING.md`). With `tap_unlock = false` the daemon builds no tap driver: it never
+writes a challenge to the phone, never reads an answer, and no tap unlock code path can run
+(matrix PTU15). `tap_unlock = true` alone starts the proximity runner too (the `Near` state is
+needed); the gate stays `off` unless set.
+
+## 2. What the PC does
+
+One task of `soos-daemon` steps every second:
+
+1. **Context, without I/O.** Refused (and every open challenge forgotten) when the phone is not
+   `Near` (`Away`, or `Uncertain`, which includes Bluetooth off), when **lost mode** is armed
+   (#570), or when `[hwkey] mode` is `key_only` or `key_and_face` (the security key is required,
+   as for the remote unlock of `soos-remote`, #876). No Bluetooth or logind call is made then.
+2. **Session.** logind lists the seat sessions (bounded). The candidate is the one local seat
+   session of class `user`; none or several (fast user switching, a remote session) is ambiguous
+   and refused, as is a candidate that is not locked.
+3. **Answer.** The PC reads the phone's response characteristic (bounded). An empty value means
+   no tap. A value is checked by `soos_proximity::TapUnlock::verify`.
+4. **Challenge.** Without an answer, the PC writes a fresh challenge every 2 s: a 32-byte nonce
+   from the OS CSPRNG (`getrandom`, never all-zero), this PC's id (random per daemon start), the
+   issue time and an expiry 5 s later on the PC clock. At most four challenges are open.
+5. **Unlock.** A grant leads to one logind `UnlockSession` on the candidate session through the
+   daemon's existing logind client (the call presence unlock makes, and the call `soos-remote`
+   makes for `POST /api/unlock`). Never `SetLockedHint`, never another session.
+
+### Refusals (`TapRefusal`)
+
+| Refusal | When |
+|---|---|
+| `feature_off` | `tap_unlock` is off (pure crate check; the daemon builds nothing then) |
+| `lost_mode` | lost mode is armed |
+| `key_required` | `[hwkey] mode` is `key_only` or `key_and_face` |
+| `session_not_locked` | no single local `user` seat session, or it is not locked |
+| `away` / `not_near` | the phone is `Away` / `Uncertain` at verification time |
+| `rate_limited` | less than 2 s since the last verified attempt |
+| `locked_out` | 5 suspicious refusals since the last grant: 5 minutes without tap unlock |
+| `zero_nonce` | the CSPRNG gave an all-zero nonce (nothing issued) |
+| `malformed` | not a 207-byte v1 answer, or an invalid echoed challenge or key |
+| `wrong_pc_id` | the echoed challenge names another PC |
+| `unknown_challenge` | never issued here, forgotten, or altered |
+| `replay` | the nonce was already answered once (64 nonces remembered) |
+| `expired` | past the 5 s lifetime on the PC clock or on the monotonic clock |
+| `unpaired_key` | the answer carries another public key than the paired one |
+| `bad_signature` | the ECDSA P-256 signature does not verify against the paired key |
+| `duplicate` | the same answer as the last one processed: ignored, never an attempt |
+
+Suspicious refusals (malformed, wrong PC id, unknown, replay, unpaired key, bad signature) count
+towards the lockout; an honest late tap (`expired`) does not. A known nonce is consumed by its
+first attempt, whatever the outcome.
+
+### Rate limit
+
+The tap path keeps its own limiter in the daemon with the interval of the remote unlock of
+`soos-remote` (`MIN_TAP_ATTEMPT_INTERVAL_MS` = `MIN_UNLOCK_INTERVAL_MS` = 2000 ms, pinned by
+PTU21), plus the lockout above. The two limiters live in two processes: a combined budget across
+the tap path and the remote unlock is an open point of the ADR.
+
+### Logs and audit
+
+Every accepted tap leaves one `info` line naming an 8-hex-digit fingerprint of the paired phone's
+random device id (`phone_id`); every refused answer one line naming the refusal. No nonce, key,
+signature, Bluetooth address or session id is logged. The activity notice to the other paired
+devices (like the Funnel unlock notice of `soos-remote`) is **not delivered yet**: it needs a
+channel from the daemon to `soos-remote` (open point of the ADR).
+
+## 3. The phone contract
+
+The phone is the GATT server (the PC is the central, as for the proximity token of #682). The soos
+proximity service `d9c06436-ec18-47d9-af3f-f640b35b969d` gains two characteristics, both on the
+encrypted (bonded, MITM) link:
+
+| Characteristic | UUID | Access | Value |
+|---|---|---|---|
+| Challenge | `56db3068-b0d3-4b45-96b9-1d28c70d815e` | write with response, encrypted MITM | one 71-byte challenge (`SOOSPX`, format of ADR 2026-12-12 "BLE Proximity Token Foundation" item (6)) |
+| Response | `abb16876-2c5a-4de4-a08e-e292901e3b3e` | read, encrypted MITM | empty, or one 207-byte answer |
+
+The answer (`soos_proximity::TapResponse`, 207 bytes):
+
+| Offset | Length | Field |
+|---|---|---|
+| 0 | 6 | magic `SOOSPR` |
+| 6 | 1 | version `1` |
+| 7 | 71 | the challenge, byte for byte as the PC wrote it |
+| 78 | 65 | the phone's public key (uncompressed SEC1 P-256, the key read at pairing) |
+| 143 | 64 | raw ECDSA P-256 / SHA-256 signature (`r` then `s`, 32 bytes each) over `soos-proximity-challenge-v1\0` followed by the challenge |
+
+The app must:
+
+- show "Unlock <PC name>?" only while it holds a live challenge (it counts the lifetime from its
+  own receipt time: `expires - issued`, at most 5 s); a new challenge replaces the old one;
+- sign only after an explicit tap, with a Keystore key whose policy requires user presence or
+  confirmation (StrongBox when present), so the PC can never obtain a signature silently;
+- serve an answer for at most one read, then read empty;
+- never sign a value that is not a well-formed `SOOSPX` challenge.
+
+## 4. Relay residual (stated plainly)
+
+Bluetooth Low Energy has no secure distance bounding. Someone next to the locked PC with a radio
+relay, and an accomplice next to the owner, can forward the PC's challenge to the owner's phone
+and the answer back. If the owner then taps "Unlock" on a prompt they did not expect, the PC
+unlocks while the owner is far away. The explicit tap stops a silent relay; it does not stop an
+owner who taps by habit. The 5 s lifetime, the `Near` check (which a relay can also fake by
+amplifying the signal) and the lockout limit the window, not the attack. Secure ranging
+(Bluetooth 6.0 channel sounding) would close it and needs new hardware on both sides. Because the
+owner has not yet decided whether this residual is acceptable (question 3 of #684), the feature
+ships off by default.
+
+## 5. What it never does
+
+- It never unlocks `sudo`, `su`, polkit or a login: only the locked seat session.
+- It never runs in lost mode or with a key mode that requires the security key.
+- It never makes a call while the phone is away, uncertain or Bluetooth is off.
+- It never runs at all with `tap_unlock = false`.
+
+## 6. Not built yet
+
+- **The phone app.** The Android app is being rebuilt as a Trusted Web Activity shell (#735);
+  the tap needs a Keystore key and BLE GATT, which may need native code in the app. Owner
+  questions 2 (Wear OS on-body detection) and 3 (ship with the relay residual) of #684 are open.
+- **The activity notice** to the other paired devices (section 2).
+- **Hardware validation**: BlueZ `Device1.Connect`, `WriteValue` and `ReadValue` against a real
+  phone, within the 2 s call bound.

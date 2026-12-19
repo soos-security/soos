@@ -4654,6 +4654,13 @@ mod proximity_adapter_contract;
 #[cfg(test)]
 mod proximity_pairing_contract;
 
+/// Tap to unlock with the paired phone (GitHub #684, ADR 2026-12-19 "Proximity Tap Unlock: Signed
+/// Challenge From the Paired Phone", rows PTU21-PTU23): rate limit equal to the remote unlock,
+/// bounded calls, one `UnlockSession` site, off by default, phone contract and relay residual
+/// documented.
+#[cfg(test)]
+mod proximity_tap_unlock_contract;
+
 /// `soos-admin remote serve-check` wiring (security review 2026-11-10, PWEB-01, GitHub #586,
 /// row TSV10): printed by setup after the Serve/Funnel command, documented, NixOS path rewrite.
 #[cfg(test)]
