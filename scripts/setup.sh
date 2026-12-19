@@ -4480,6 +4480,7 @@ EYE_MODEL_URL=""
 EYE_MODEL_WAS_MANAGED=false
 EYE_MODEL_MANIFEST_BACKUP=""
 EYE_MODEL_FILE_BACKUP=""
+EYE_MODEL_FILE_BACKUP_MOVED=false
 EYE_MODEL_FILE_ADDED=false
 
 # Reads the opt-in table of the eye-state model from models/optional_models.toml (from its
@@ -4632,8 +4633,15 @@ eye_model_restore() {
         rm -f -- "${file}" || rc=1
     fi
     if [[ -n "${file}" && -n "${EYE_MODEL_FILE_BACKUP}" && -f "${EYE_MODEL_FILE_BACKUP}" ]]; then
-        mv -f -- "${EYE_MODEL_FILE_BACKUP}" "${file}" || rc=1
+        if [[ "${EYE_MODEL_FILE_BACKUP_MOVED}" == true && -e "${file}" ]]; then
+            # The rename never happened (signal before it): the original is intact and the backup
+            # is only the empty mktemp placeholder.
+            rm -f -- "${EYE_MODEL_FILE_BACKUP}" || rc=1
+        else
+            mv -f -- "${EYE_MODEL_FILE_BACKUP}" "${file}" || rc=1
+        fi
         EYE_MODEL_FILE_BACKUP=""
+        EYE_MODEL_FILE_BACKUP_MOVED=false
     fi
     return "${rc}"
 }
@@ -4655,6 +4663,7 @@ eye_model_drop_backups() {
     [[ -n "${EYE_MODEL_FILE_BACKUP}" ]] && rm -f -- "${EYE_MODEL_FILE_BACKUP}"
     EYE_MODEL_MANIFEST_BACKUP=""
     EYE_MODEL_FILE_BACKUP=""
+    EYE_MODEL_FILE_BACKUP_MOVED=false
 }
 
 # What the model changes for the double blink, after the step.
@@ -4677,6 +4686,10 @@ eye_model_set_aside() {
     local file="${MODELS_DIR}/${EYE_MODEL_FILE}" backup="" ok=false
     if backup="$(umask 077 && mktemp "${MODELS_DIR}/.${EYE_MODEL_FILE}.eye.XXXXXX")"; then
         if [[ "$1" == mv ]]; then
+            # Named before the rename, so a signal right after it still restores the file; the
+            # restore tells a rename that never happened by the original still being in place.
+            EYE_MODEL_FILE_BACKUP="${backup}"
+            EYE_MODEL_FILE_BACKUP_MOVED=true
             mv -f -- "${file}" "${backup}" && ok=true
         else
             cp -p -- "${file}" "${backup}" && ok=true
@@ -4684,6 +4697,8 @@ eye_model_set_aside() {
     fi
     if [[ "${ok}" != true ]]; then
         [[ -n "${backup}" ]] && rm -f -- "${backup}"
+        EYE_MODEL_FILE_BACKUP=""
+        EYE_MODEL_FILE_BACKUP_MOVED=false
         eye_model_abort || true
         printf '[FAIL] eye model: %s could not be kept aside (%s; the double blink stays refused)\n' "${file}" "${EYE_MODEL_UNDONE}"
         return 1
