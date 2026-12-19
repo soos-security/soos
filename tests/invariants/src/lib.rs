@@ -744,6 +744,8 @@ mod tests {
             "lock-eyes",
             // GitHub #819: the pure DSP of the experimental ultrasonic sonar (40 -> 41).
             "sonar",
+            // GitHub #819 PR 2: the user-level audio helper of the sonar (41 -> 42).
+            "sonar-helper",
         ];
 
         for crate_name in business_crates {
@@ -4500,6 +4502,12 @@ mod intent_crate_contract;
 /// `std` only, no audio, file or network I/O, no dependent yet, the restrict-only rule, docs.
 #[cfg(test)]
 mod sonar_crate_contract;
+
+/// `soos-sonar-helper` rules (GitHub #819 PR 2, ADR 2026-12-19, matrix SAH15-SAH19): crate
+/// registration, no audio on disk or in logs, fixed tool paths, no volume or port change, the
+/// user unit hardened and off by default in every package, docs and ADR amendment.
+#[cfg(test)]
+mod sonar_helper_contract;
 
 /// Intruder alarm (GitHub #743, spec AI/architect_spec_intruder_alarm.md): part 1a `ia1a`, the
 /// NixOS stable lock-screen path option (matrix ITA3).

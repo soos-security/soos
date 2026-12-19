@@ -78,6 +78,10 @@
 #   - Intruder alarm lights (GitHub #743 part 3): soos-lights 0755 in <prefix>/bin and its
 #     user unit 0644 in <prefix>/lib/systemd/user when built, ExecStart= rewritten to the
 #     installed binary; installed disabled, never turned on by any script (QL2)
+#   - Experimental ultrasonic sonar helper (GitHub #819 PR 2): soos-sonar-helper 0755 in
+#     <prefix>/bin and its user unit 0644 in <prefix>/lib/systemd/user when built, the
+#     ExecStart= program rewritten to the installed binary; installed disabled, off by default,
+#     never turned on by any script (the owner opts in)
 #   - soos-gui desktop entry, AppStream metainfo and scalable icon (GitHub #361) 0644
 #     under <prefix>/share/{applications,metainfo,icons/hicolor/scalable/apps}; journaled
 #   - Pre-existing system directories (bin, PAM module dir, ...) are never re-moded
@@ -177,6 +181,12 @@ LIGHTS_ARTIFACT="soos-lights"
 # still installs; every workspace build produces it.
 CLI_ARTIFACT="soos-cli"
 LIGHTS_UNIT="soos-lights.service"
+# Experimental ultrasonic sonar helper (GitHub #819 PR 2, Docs/SONAR_HELPER_CRATE.md): a user
+# helper and its user unit, installed disabled and off by default like the lights (ADR
+# 2026-12-19 "Experimental Ultrasonic Sonar Presence Sensing", item (3)): no script turns it on.
+# Its ExecStart= program is rewritten to <prefix>/bin/soos-sonar-helper (the lights prefix rule).
+SONAR_ARTIFACT="soos-sonar-helper"
+SONAR_UNIT="soos-sonar-helper.service"
 lights_prefix_ok() {
     local prefix="$1" component
     local -a parts=()
@@ -513,6 +523,7 @@ info "Daemon libexec:     ${TARGET_LIBEXEC_DIR}"
 info "PAM Module:         ${TARGET_PAM_DIR}/pam_soos.so"
 info "Systemd Unit:       ${TARGET_SYSTEMD_DIR}/soos-daemon.service"
 info "Lights user unit:   ${TARGET_USER_UNIT_DIR}/soos-lights.service (when built; installed disabled)"
+info "Sonar user unit:    ${TARGET_USER_UNIT_DIR}/soos-sonar-helper.service (when built; experimental, installed disabled)"
 info "State Directory:    ${TARGET_STATE_DIR}"
 if [[ "${LIVE_INSTALL}" = true ]]; then
     info "Runtime Directory:  ${TARGET_RUN_DIR}"
@@ -801,6 +812,16 @@ if [[ -n "${RESOLVED_ARTIFACT_DIR:-}" ]]; then
             || preflight_fail "--prefix ${PREFIX}: the lights user unit needs an absolute, normalised prefix of letters, digits and . _ + - for its ExecStart= line."
     else
         info "Optional intruder alarm lights not built, skipped: ${LIGHTS_ARTIFACT} (cargo build --release --locked --workspace builds it)"
+    fi
+    candidate="${RESOLVED_ARTIFACT_DIR}/${SONAR_ARTIFACT}"
+    if [[ -f "${candidate}" && -s "${candidate}" ]]; then
+        ARTIFACT_PATHS[${SONAR_ARTIFACT}]="${candidate}"
+        [[ -f "${WORKSPACE_ROOT}/packaging/${SONAR_UNIT}" ]] \
+            || preflight_fail "Sonar unit missing from the checkout: packaging/${SONAR_UNIT}"
+        lights_prefix_ok "${PREFIX}" \
+            || preflight_fail "--prefix ${PREFIX}: the sonar user unit needs an absolute, normalised prefix of letters, digits and . _ + - for its ExecStart= line."
+    else
+        info "Optional sonar helper not built, skipped: ${SONAR_ARTIFACT} (cargo build --release --locked --workspace builds it)"
     fi
     candidate="${RESOLVED_ARTIFACT_DIR}/${CLI_ARTIFACT}"
     if [[ -f "${candidate}" && -s "${candidate}" ]]; then
@@ -1335,6 +1356,27 @@ if [[ -n "${ARTIFACT_PATHS[${LIGHTS_ARTIFACT}]:-}" ]]; then
     success "Installed ${TARGET_USER_UNIT_DIR}/${LIGHTS_UNIT} (disabled; opt in with systemctl --user)"
     if [[ "${PREFIX}" != "/usr" && "${PREFIX}" != "/usr/local" ]]; then
         warn "--prefix ${PREFIX}: the user manager does not search ${PREFIX}/lib/systemd/user; link the lights unit into ~/.config/systemd/user to use it."
+    fi
+fi
+
+# 5d. Experimental ultrasonic sonar helper (GitHub #819 PR 2): the binary and the user unit,
+#     installed disabled and off by default; no script turns it on. ExecStart= names the
+#     installed binary and keeps its arguments.
+if [[ -n "${ARTIFACT_PATHS[${SONAR_ARTIFACT}]:-}" ]]; then
+    tracked_install 0755 "${ARTIFACT_PATHS[${SONAR_ARTIFACT}]}" "${TARGET_BIN_DIR}/${SONAR_ARTIFACT}"
+    success "Installed ${TARGET_BIN_DIR}/${SONAR_ARTIFACT}"
+    if [[ -L "${TARGET_USER_UNIT_DIR}" || -L "${TARGET_USER_UNIT_DIR}/${SONAR_UNIT}" ]]; then
+        error "Refusing to install the sonar unit through the symbolic link ${TARGET_USER_UNIT_DIR}"
+        exit 1
+    fi
+    ensure_dir "${TARGET_USER_UNIT_DIR}" 0755
+    SONAR_UNIT_SRC="${BACKUP_DIR}/${SONAR_UNIT}"
+    sed -e "s|^ExecStart=/usr/bin/${SONAR_ARTIFACT} |ExecStart=${PREFIX}/bin/${SONAR_ARTIFACT} |" \
+        "${WORKSPACE_ROOT}/packaging/${SONAR_UNIT}" > "${SONAR_UNIT_SRC}"
+    tracked_install 0644 "${SONAR_UNIT_SRC}" "${TARGET_USER_UNIT_DIR}/${SONAR_UNIT}"
+    success "Installed ${TARGET_USER_UNIT_DIR}/${SONAR_UNIT} (experimental, disabled; opt in with systemctl --user)"
+    if [[ "${PREFIX}" != "/usr" && "${PREFIX}" != "/usr/local" ]]; then
+        warn "--prefix ${PREFIX}: the user manager does not search ${PREFIX}/lib/systemd/user; link the sonar unit into ~/.config/systemd/user to use it."
     fi
 fi
 

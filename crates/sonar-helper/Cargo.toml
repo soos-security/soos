@@ -1,0 +1,38 @@
+[package]
+name = "soos-sonar-helper"
+description = "User-level audio helper of the experimental opt-in ultrasonic sonar presence sensing of soos (GitHub #819 PR 2): internal-speaker route check, chirp playback and microphone capture through fixed-path PipeWire or PulseAudio tools, self-test and calibration, wiped in-memory buffers, verdict messages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "soos_sonar_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "soos-sonar-helper"
+path = "src/main.rs"
+
+[features]
+default = []
+# Scripted route queries and a simulated room behind the audio seam, for tests; never enabled in
+# a production build.
+mock-audio = []
+
+[dependencies]
+soos-sonar = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+# The scripted runner and the simulated room are in the crate behind `mock-audio`; the
+# integration tests need them on a plain `cargo test -p soos-sonar-helper` (never a normal
+# dependency).
+soos-sonar-helper = { path = ".", features = ["mock-audio"] }
+proptest = "1"
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

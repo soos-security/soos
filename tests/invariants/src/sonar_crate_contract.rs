@@ -165,11 +165,11 @@ fn test_son16_std_only_no_io_no_logging() {
     }
 }
 
-/// SON17: no crate depends on `soos-sonar` in PR 1 (the audio adapter and the presence
-/// integration come in later PRs, each amending this list), and it is not a workspace
-/// dependency yet.
+/// SON17: the only dependent of `soos-sonar` is the user-level audio helper of PR 2 (through the
+/// workspace dependency table); the presence integration of PR 3 amends this list, and the PAM
+/// module never depends on it.
 #[test]
-fn test_son17_no_dependent_yet() {
+fn test_son17_only_the_helper_depends_on_it() {
     let root = workspace_root();
     let mut manifests = vec![root.join("Cargo.toml")];
     for dir in ["crates", "tests"] {
@@ -187,7 +187,12 @@ fn test_son17_no_dependent_yet() {
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        if rel == format!("{CRATE_DIR}/Cargo.toml") {
+        // The crate itself, the workspace dependency table and the audio helper (GitHub #819
+        // PR 2) are the allowed places.
+        if rel == format!("{CRATE_DIR}/Cargo.toml")
+            || rel == "Cargo.toml"
+            || rel == "crates/sonar-helper/Cargo.toml"
+        {
             continue;
         }
         let text = fs::read_to_string(&manifest).unwrap();
@@ -197,7 +202,7 @@ fn test_son17_no_dependent_yet() {
             .any(|l| l.starts_with("soos-sonar ") || l.starts_with("soos-sonar="));
         assert!(
             !names_it,
-            "{rel}: no crate may depend on soos-sonar yet (SON17)"
+            "{rel}: only soos-sonar-helper may depend on soos-sonar (SON17)"
         );
     }
 }

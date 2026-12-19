@@ -106,6 +106,7 @@ soos/
 │   ├── vision/             # preprocessing, alignment
 │   ├── intent/             # soos-intent pure deliberate-gesture machine of the presence intent signal (std only)
 │   ├── sonar/              # soos-sonar pure DSP of the experimental opt-in ultrasonic sonar presence sensing: chirp, echo profile, calibration SNR gate, verdict; never unlocks (std only; GitHub #819)
+│   ├── sonar-helper/       # soos-sonar-helper user-level audio helper of the sonar: internal-speaker rule, fixed-path pw-cat streams pinned to the built-in device, self-test and calibration, wiped buffers, verdict message; off by default (GitHub #819 PR 2)
 │   ├── inference-ort/      # isolated ONNX Runtime CPU
 │   ├── biometric-store/    # encrypted embeddings at rest
 │   ├── evidence-store/     # opt-in intrusion snapshots

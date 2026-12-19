@@ -212,3 +212,28 @@ The physical key is tested without a security key, a USB port or `/sys`:
 - Only real hardware can confirm a YubiKey and a Pico 2 with pico-fido end to end (HWK17): INIT,
   keepalive and cancel timing, PIN protocols against real firmware, `credProtect`, the sysfs
   identity on hotplug, the hidraw sandbox drop-in and the logind lock.
+
+## Sonar Audio Helper Doubles (GitHub #819 PR 2, ADR 2026-12-19 "Experimental Ultrasonic Sonar Presence Sensing")
+
+The sonar helper is tested without a speaker, a microphone or a sound server; no test plays or
+records audio:
+
+- **`soos-sonar` needs no double.** The DSP is pure; its own tests render synthetic echoes
+  (`crates/sonar/tests/it/sim.rs`).
+- **`ScriptedRunner`** (`soos-sonar-helper`, feature `mock-audio`, enabled only from
+  `[dev-dependencies]`) implements the `QueryRunner` seam: it answers the four read-only `pactl`
+  queries of the internal-speaker rule from recorded C-locale texts (built-in speaker and
+  microphone, UCM `[Out] Speaker` / `[In] Mic1`, headphones, HDMI, Bluetooth, USB, a monitor
+  source, a headset microphone) and records every call, so the tests prove that nothing but
+  those queries runs.
+- **`MockAudio` and `MockRoom`** implement the `AudioBackend` seam: a scripted route sequence
+  and a simulated room per run (a playback-to-capture latency, the direct path, reflectors, a
+  person, uniform noise, changes at a given sample such as a muted output) built from the very
+  ping period the helper would play. They record every run (with or without emission), the
+  samples read against the run budget, and the pauses, so the tests show that a refused route
+  plays nothing, that an output change stops the run at once, and that every run is bounded.
+- **The process layer** (`tools.rs`) is tested with harmless coreutils programs (`env`,
+  `printf`, `false`, `sleep`, `head`, `true`): the cleared environment, the output bound, the
+  deadline, end of stream and the reaping of both children; never an audio tool.
+- Only real laptops can confirm the band response, `pw-cat --properties` (`node.dont-fallback`
+  included) and the `pactl` port names of each driver (matrix SAH20, GitHub #819 PR 5).

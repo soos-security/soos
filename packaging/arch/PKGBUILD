@@ -96,6 +96,10 @@ package() {
     # package never turns on (QL2); each user opts in with systemctl --user.
     install -Dm755 "target/release/soos-lights" "${pkgdir}/usr/bin/soos-lights"
     install -Dm644 "packaging/soos-lights.service" "${pkgdir}/usr/lib/systemd/user/soos-lights.service"
+    # Experimental ultrasonic sonar helper (GitHub #819 PR 2; Docs/SONAR_HELPER_CRATE.md): a user
+    # unit that the package never turns on (off by default); the owner opts in.
+    install -Dm755 "target/release/soos-sonar-helper" "${pkgdir}/usr/bin/soos-sonar-helper"
+    install -Dm644 "packaging/soos-sonar-helper.service" "${pkgdir}/usr/lib/systemd/user/soos-sonar-helper.service"
 
     # 4. Install PAM configuration snippet
     # Reference snippet only: a file in /etc/pam.d would be a PAM service (GitHub #209).

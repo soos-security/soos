@@ -431,6 +431,33 @@ services.soos.lights.enable = true;        # the soos-lights user unit (default 
   OpenRGB enabled and its stock `ExecStart`, `config.warnings` holds the listener warning; with
   the override above it is empty; with OpenRGB disabled it holds the server warning.
 
+## 5c. The experimental ultrasonic sonar helper (`services.soos.sonar`), section soos-sonar-helper
+
+> **Audibility warning.** The sonar plays a near-ultrasonic chirp (18.75–20.75 kHz, at most
+> -20 dBFS) 25 times a second. Some young people and most pets hear 18–20 kHz tones. Enable it
+> only with the consent of everyone in the room.
+
+```nix
+services.soos.sonar.enable = true;   # the soos-sonar-helper user unit (default false)
+```
+
+- **Experimental and off by default** (GitHub #819, ADR 2026-12-19 "Experimental Ultrasonic Sonar
+  Presence Sensing"). The option adds `systemd.user.services.soos-sonar-helper`, a port of
+  `packaging/soos-sonar-helper.service` with `ExecStart=<package>/bin/soos-sonar-helper --monitor`
+  and the same namespace-free sandbox (`RestrictAddressFamilies=AF_UNIX`, `IPAddressDeny=any`,
+  `MemoryDenyWriteExecute=yes`, `NoNewPrivileges=yes`, `LimitCORE=0`, `MemorySwapMax=0`).
+- It plays only on the built-in speaker and records only the built-in microphone, read with
+  `pactl` (so `services.pipewire.pulse.enable = true` or PulseAudio is needed); any other
+  output means no emission. It never changes a volume, a mute or a port.
+- Until the presence integration (GitHub #819 PR 3) it only prints verdict classes to the
+  journal; the sonar never unlocks and never locks. `soos-sonar-helper --check-route` and
+  `--self-test` check a machine by hand (`Docs/SONAR_HELPER_CRATE.md`).
+- Streams use `pw-cat` only (pinned with `node.dont-reconnect` and `node.dont-fallback`), so
+  `services.pipewire.enable = true` is needed; PulseAudio alone plays nothing.
+- `--monitor` calibrates the empty room when it starts: `wantedBy` starts it at login, while
+  you sit in front of the screen. Until PR 3/4 settle the baseline, restart it by hand after
+  leaving the desk (`systemctl --user restart soos-sonar-helper.service`).
+
 ---
 
 ## 6. Tailscale and the NixOS firewall

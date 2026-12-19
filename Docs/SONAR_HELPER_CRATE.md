@@ -1,0 +1,173 @@
+# `soos-sonar-helper` Crate — User-Level Audio Helper of the Experimental Sonar
+
+## 1. Purpose
+
+`soos-sonar-helper` (`crates/sonar-helper`, binary `soos-sonar-helper`) is the user-level audio adapter of the
+**experimental**, opt-in ultrasonic sonar presence sensing (GitHub #819 PR 2, ADR 2026-12-19 "Experimental
+Ultrasonic Sonar Presence Sensing", amendment "PR 2", matrix SAH1 to SAH20). It plays the chirp of
+[`soos-sonar`](SONAR_CRATE.md) on the built-in speaker, records the built-in microphone, aligns the capture on the
+direct path and hands the frames to the pure DSP. It is a thin adapter: the signal processing stays in `soos-sonar`.
+
+The sonar **never unlocks** and never locks: its verdicts only map to the four camera decisions of
+`soos_sonar::SonarHint`, and every `Unknown` (the helper's own causes included) is camera-only. In PR 2 the helper
+only prints verdict classes; the presence integration of PR 3 sends its 8-byte message to the daemon.
+
+It runs in the owner's **user session**, never as root (it refuses uid 0), under a sandboxed systemd user unit that
+is shipped **disabled and off by default**: no package, script or NixOS option turns it on. Some young people and
+most pets hear 18 to 20 kHz tones; the owner enables the mode only with the consent of everyone in the room.
+
+Business crate: `#![forbid(unsafe_code)]`, workspace lints, in `test_business_crates_forbid_unsafe_code`. Normal
+dependencies: `soos-sonar` and `zeroize` only. Nothing depends on it.
+
+## 2. Modules
+
+| Module | Content |
+|---|---|
+| `route` | The internal-speaker rule: four read-only `pactl` queries, bounded parsers, `Route` / `RouteRefusal`, `InternalRoute` (only the rule builds one) |
+| `tools` | Fixed absolute tool paths, cleared environment, bounded queries, `StreamChildren` (capture reader thread, playback pump, both reaped on drop) |
+| `audio` | The `AudioBackend` / `Capture` seam, `PingTrain`, `Emission`, the `pw-cat` arguments and `STREAM_PROPERTIES`, `SystemAudio` |
+| `sync` | Alignment of a ping run on the direct path (`find_direct_offset`, `FrameCutter`) |
+| `flow` | `calibrate` (self-test and calibration plans), `monitor`, their bounds |
+| `message` | `SonarReport`, `ReportVerdict`, `ReportUnknown`: the verdict message and its strict 8-byte encoding |
+| `buffer` | `SampleBuf`, the bounded sample buffer wiped after every frame and on drop |
+| `error` | `AudioError`, `SyncError`, `HelperError`: classes only |
+| `cli` | The command line |
+| `mock` | `ScriptedRunner`, `MockAudio`, `MockRoom` (feature `mock-audio`, tests only) |
+
+## 3. The internal-speaker rule
+
+The helper emits only when the default output is the built-in speaker **and** the default input the built-in
+microphone. It reads them with `pactl get-default-sink`, `pactl get-default-source`, `pactl list sinks` and
+`pactl list sources` (PulseAudio, or PipeWire through `pipewire-pulse`), in the C locale (the tool environment is
+cleared). An endpoint is internal only when:
+
+- its card is on the PCI bus (`device.bus = "pci"`) or has the `internal` form factor, and no other form factor;
+- nothing names an external device: `bluetooth` or `usb` bus, a monitor (`device.class = "monitor"` or a `.monitor`
+  name), or `hdmi`, `displayport`, `iec958`, `spdif`, `bluez`, `bluetooth`, `usb`, `headphone`, `headset`, `line` in
+  the name, the profile, the active port, its type or its description;
+- for the output, the active port is a speaker (`type: Speaker`, or a port name containing `speaker` when the type is
+  not printed: `analog-output-speaker`, UCM `[Out] Speaker`);
+- for the input, the active port is the internal microphone (`analog-input-internal-mic`, or the description
+  `Internal Microphone` or `Digital Microphone`, UCM `[In] Mic1`), typed `Mic` when the type is printed.
+
+Anything else is `output-external`, `output-not-internal-speaker`, `input-external`, `input-not-internal-microphone`
+or `no-default` (missing or ambiguous default), and **nothing is played**. A failing query (no `pactl`, no server) is
+an audio error, also without emission. Plugging headphones into the jack of the built-in card switches the active
+port, so the rule refuses; during a run the direct path vanishes at once, the estimator answers
+`Unknown(OutputChanged)` and the run stops within one frame (40 ms), before the next route check (every 2 s).
+
+The helper **never changes a volume, a mute, a port, a profile or a default**: the only `pactl` arguments are the four
+queries above, and the stream arguments set no volume. The chirp's level is bounded by the DSP cap (-20 dBFS) at
+whatever volume the owner set.
+
+## 4. Streams and bounds
+
+- **Tools**: `pw-cat` (PipeWire) for both streams and `pactl` for the route, each resolved from a fixed list
+  (`/usr/bin`, `/run/current-system/sw/bin`, `/usr/local/bin`), root-owned, not group or world writable, executable;
+  never through `PATH`. Every child runs with only `XDG_RUNTIME_DIR` in its environment, in `/`, stderr discarded.
+- **Format**: raw mono 32-bit float at 48 kHz on the named device (`--target <sink>`, `--target <source>`). Every
+  stream sets `node.dont-reconnect` (never moved to another device when its target goes away) and
+  `node.dont-fallback` (never linked to the default device when its target is missing at link time): the stream
+  fails, and the run with it, instead of playing on an unverified device.
+- **No `pacat`**: `pacat` cannot forbid PulseAudio's fallback to the default device (no "don't move" or "don't
+  fall back" option), so a PulseAudio-only system plays nothing (`audio tool-not-found`). `pactl` is still needed for
+  the route (PulseAudio or `pipewire-pulse`).
+- **Ping train**: one period is the chirp then zeros, `max(frame, 48 000 / 25)` samples (1 920 by default), played
+  over and over by a pump thread; 25 pings per second.
+- **Alignment**: playback and capture are separate processes, so the helper reads one period plus one frame, scans it
+  with the `soos-sonar` analyser in windows 256 samples apart, and cuts every later period so that the direct path
+  sits 128 samples into the frame (`DIRECT_LEAD_LAGS`). A drift smaller than the 512-lag search is absorbed by the
+  analyser; a larger one is an output change and restarts the run.
+- **Route re-checks**: the rule runs before every run, again right before the ping run of a calibration (the
+  silent run takes about 0.7 s, long enough to plug in headphones; a refused or different route is
+  `route route-changed` or the refusal itself, and nothing is played), and every 2 s inside ping runs. Both must
+  name the same output and input as at the start of the run.
+- **Parser hardening**: a key the rule reads (`Name:`, `Active Port:`, `device.bus`, `device.form_factor`,
+  `device.profile.name`, `device.class`) that appears twice in a block, for example through a newline inside another
+  value, an active port listed twice, or an active port missing from the `Ports:` list makes the endpoint unknown: no
+  emission.
+- **Bounds**: every run has a sample budget (warm-up of 0.5 s, the alignment, its frames) and every chunk a 2 s read
+  deadline; queries a 1.5 s deadline and a 16 KiB (one line) or 1 MiB (enumeration) output bound; the capture channel
+  holds at most 8 chunks of 4 KiB. A monitor run lasts at most 60 s (1 500 frames): its children are then killed and
+  reaped, the route is checked again and the run realigned. Five failed runs in a row end the monitor (the unit
+  restarts it 30 s later); a refused route waits 5 s before the next check.
+
+## 5. Self-test, calibration and monitor
+
+```
+soos-sonar-helper --check-route              # the rule only; plays nothing
+soos-sonar-helper --self-test                # 4 silent and 16 ping frames through the calibrator
+soos-sonar-helper --calibrate                # 8 silent and 32 ping frames (leave the desk)
+soos-sonar-helper --monitor [--seconds N]    # calibrate, then a verdict line on every change
+```
+
+The calibration records the emission-free frames in a run **without any playback process**, then the ping frames in
+an aligned ping run, and hands both to `soos_sonar::Calibrator`. Its refusals (`band-not-passed`, `echo-too-weak`,
+`room-not-still`, `unstable-latency`, `clipped`, `microphone-silent`, ...) come back as `HelperError::Calibration`;
+an alignment failure as `HelperError::Sync`, a route refusal as `HelperError::Route`, a tool failure as
+`HelperError::Audio`. Output lines are classes with integer counts only, for example `self-test ok pings 16
+silences 4 rate 48000`, `calibration refused calibration band-not-passed` or `verdict present`; never a sample, a
+level, an SNR or a device name.
+
+Exit codes: `0` success, `1` an audio failure (retried by the unit), `2` a refusal (route, alignment or calibration;
+`RestartPreventExitStatus=2 78`, so the chirp is not replayed in a loop), `78` a bad argument or environment (root, no
+usable `XDG_RUNTIME_DIR`).
+
+In PR 2 the monitor calibrates at every start, in memory: the owner must be away from the desk when it starts.
+So start the unit by hand after leaving the desk (`systemctl --user start soos-sonar-helper.service`, from a phone
+session or with `sleep 30;` in front), rather than enabling it at login, where the owner sits in front of the screen
+and the calibration would take them for the empty room.
+Whether a calibrated baseline (echo magnitudes, not audio) may be kept between starts, and where, is decided with
+the daemon integration and the setup question (PR 3 and PR 4).
+
+## 6. The verdict message
+
+`SonarReport { seq, verdict }` is encoded in 8 bytes: `'S'`, version `1`, a verdict code (`1` present, `2` absent,
+`3` approaching, `4` leaving, `5` unknown), a cause code (`0` for a definite verdict; `1` settling, `2` wrong-length,
+`3` non-finite, `4` clipped, `5` silent, `6` output-changed, `7` route-not-internal, `8` audio-unavailable) and the
+sequence number (`u32`, little endian). Decoding is strict (length, header, codes). The message carries no sample,
+level, score, device or time; `ReportVerdict::hint` gives the only action the daemon may take. The monitor reports on
+change only; PR 3 adds what the daemon needs for staleness.
+
+## 7. Privacy
+
+No audio is stored, logged or sent. Captured samples live only in `SampleBuf`s (wiped after every frame and on drop,
+`zeroize`) and in the capture chunks (`Zeroizing`, wiped when consumed); the crate writes no file, has no logger, and
+prints only from the command line, through classes (contract `sonar_helper_contract`, SAH16). `Debug` of a buffer or
+an emission shows its length only. The kernel pipe between the capture tool and the helper is the one copy the
+helper cannot wipe.
+
+## 8. The user unit
+
+`packaging/soos-sonar-helper.service` runs `soos-sonar-helper --monitor`. It is installed by `scripts/install.sh`
+(ExecStart rewritten to `<prefix>/bin/soos-sonar-helper`), the Arch, RPM and Debian packages
+(`dh_installsystemduser --no-enable`), and the NixOS option `services.soos.sonar.enable` (default `false`), always
+**disabled**. Hardening (namespace-free, ADR 2026-11-20 "Unit Sandboxing and Core-Dump Protection"):
+`NoNewPrivileges=yes`, `RestrictAddressFamilies=AF_UNIX` (PipeWire and PulseAudio sockets only, no network family),
+`IPAddressDeny=any`, `MemoryDenyWriteExecute=yes`, `LockPersonality=yes`, `RestrictRealtime=yes`,
+`RestrictSUIDSGID=yes`, `SystemCallArchitectures=native`, `UMask=0077`, `LimitCORE=0`, `MemorySwapMax=0`,
+`SystemCallFilter=@system-service`, `RestrictNamespaces=yes`. `ProtectSystem=strict`, `PrivateNetwork=yes` and the
+other `Protect*` / `Private*` settings are deliberately absent: in a user manager each implies `PrivateUsers=` and
+fails with `226/NAMESPACE` where unprivileged user namespaces are refused; the no-file-write and no-network rules are
+enforced in code and by `RestrictAddressFamilies=AF_UNIX`.
+
+Opt in (experimental): `systemctl --user start soos-sonar-helper.service` after leaving the desk (it calibrates at
+start); `enable` makes it start at login, which is only useful once PR 3/4 settle the baseline. Opt out with
+`systemctl --user disable --now soos-sonar-helper.service`. The
+uninstaller removes the binary and the unit; a user who enabled it runs `systemctl --user disable
+soos-sonar-helper.service`.
+
+## 9. Limits
+
+- Unverified on hardware (PR 5): the band response of each laptop, the `pactl` port names of each driver (the rule
+  fails closed on names it does not know), `pw-cat --properties` and `node.dont-fallback` on older PipeWire releases
+  (a refused option is an audio error, never an emission; a release that ignores `node.dont-fallback` would leave the
+  link-time fallback the direct-path check stops within one frame), the playback-to-capture latency stability, mixing with music and calls.
+- The internal-speaker rule needs `pactl` (PulseAudio or `pipewire-pulse`); without it nothing is emitted.
+- PulseAudio without PipeWire plays nothing: `pacat` cannot be pinned to the built-in device.
+- Pets, fans and passers-by change the echo; the sonar only restricts when the camera runs (ADR item (1)).
+
+## 10. Build cost
+
+A leaf crate (`soos-sonar`, `zeroize`) that nothing depends on: the `cargo build --timings` critical path of the
+workspace is unchanged.
