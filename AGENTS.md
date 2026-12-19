@@ -105,6 +105,7 @@ soos/
 │   ├── frame/              # soos-frame pure frame types (portable, shared with the macOS crates)
 │   ├── vision/             # preprocessing, alignment
 │   ├── intent/             # soos-intent pure deliberate-gesture machine of the presence intent signal (std only)
+│   ├── tflite-onnx/        # soos-tflite-onnx pure bounded in-memory TFLite to ONNX converter of the MediaPipe eye-state bundle (std only, no dependency; GitHub #680)
 │   ├── sonar/              # soos-sonar pure DSP of the experimental opt-in ultrasonic sonar presence sensing: chirp, echo profile, calibration SNR gate, verdict; never unlocks (std only; GitHub #819)
 │   ├── sonar-helper/       # soos-sonar-helper user-level audio helper of the sonar: internal-speaker rule, fixed-path pw-cat streams pinned to the built-in device, self-test and calibration, wiped buffers, verdict message; off by default (GitHub #819 PR 2)
 │   ├── inference-ort/      # isolated ONNX Runtime CPU

@@ -25,15 +25,15 @@ runs the burst (`crates/daemon/src/intent_burst.rs`; `intent_crate_contract` inv
 |---|---|---|
 | 1 | This crate: the gesture machine, the `presence_intent` value parser, the bounds, the tests | Delivered (walkthrough 355) |
 | 2a | `soos-inference-ort` eye-state seam: `EyeStateEstimator` trait on the 112x112 aligned face crop, redacted `EyeOpenness`, `MockEyeStateEstimator` | Delivered (walkthrough 402) |
-| 2b | Eye-state model: licence and provenance check, ONNX conversion, `models/manifest.toml` pin with SHA-256 and size, `Ort` backend, RGB and IR check | **Pending** (no candidate with a verified licence, URL and SHA-256 yet) |
+| 2b | Eye-state model: licence and provenance check, ONNX conversion, pin with SHA-256 and size, `Ort` backend, RGB and IR check | Model and backend delivered (walkthrough 450): MediaPipe Face Landmarker v2 (Apache-2.0, Google-captured training data), attested in `models/optional_models.toml`, converted in memory by `soos-tflite-onnx`, `OrtEyeStateEstimator`. The daemon wiring (loading the opt-in entry, a backend for the presence worker, the closed/open thresholds on real frames) and the RGB and IR check are **Pending** (next change, ADR 2026-12-19 item (6)) |
 | 3 | Daemon presence worker: `[presence] presence_intent = "none" \| "double_blink"` (unknown values and `long_close` refused), bounded burst after the consensus `Allow`, PAD and the same owner on every frame, unlock only on `Confirmed`, regression test for `none` | Delivered (walkthrough 402) |
 | 4 | Lock-screen feedback: `LockWidgetState::AwaitingIntent` ("Blink twice to unlock"), `Docs/IPC_PROTOCOL.md`, `soos-lockstatus`, `soos-lock-widget` | Delivered (walkthrough 402); the GNOME Shell extension does not show the prompt yet (it drops the line, pending a separate change) |
 | 5 | Measured false-confirm rate on natural viewing and success rate on deliberate gestures, RGB and IR | **Pending** (needs the model and hardware) |
 
 Owner decisions of 2026-12-12 on #680: the gesture is a **double blink** (`long_close` stays in this
 crate's parser and machine but the daemon refuses it), the default is `presence_intent = "none"`
-(opt-in), and a 1 to 4 MB eye-state model is acceptable. Until slice 2b lands, the daemon has no
-eye-state backend: with `"double_blink"` presence never unlocks (fail closed) and the daemon warns at
+(opt-in), and a 1 to 4 MB eye-state model is acceptable (the chosen bundle is 3.76 MB). Until the
+wiring of slice 2b lands, the daemon has no eye-state backend: with `"double_blink"` presence never unlocks (fail closed) and the daemon warns at
 start-up (`Docs/DAEMON.md` §6.5).
 
 ## 3. Gestures

@@ -31,8 +31,15 @@ const DIGEST_SCRIPT: &str = "scripts/onnx_graph_digest.py";
 const COMPARE_SCRIPT: &str = "scripts/compare_pad_models.py";
 const CONVERSION_SCRIPT: &str = "scripts/convert_pad_models.py";
 const MANIFESTS: [&str; 2] = ["models/manifest.toml", "models/optional_models.toml"];
-/// Official publishers whose commit-pinned files need no structural attestation.
-const OFFICIAL_SOURCE_PREFIXES: [&str; 1] = ["https://huggingface.co/opencv/"];
+/// Official publishers whose commit-pinned files need no structural attestation. The second
+/// entry is Google's MediaPipe model bucket, the source the MediaPipe documentation names, added
+/// for the Face Landmarker bundle of the eye-state backend (GitHub #680, ADR 2026-12-19
+/// "Eye-State Model for the Double-Blink Intent Signal"): it is a TFLite bundle converted in
+/// memory, whose converted graphs are pinned too (`eye_state_model_contract`, EYM10).
+const OFFICIAL_SOURCE_PREFIXES: [&str; 2] = [
+    "https://huggingface.co/opencv/",
+    "https://storage.googleapis.com/mediapipe-models/",
+];
 /// The only attested models allowed to stay unverified third-party files (owner decision
 /// 2026-12-10, #554 Q2): adding one needs a new ADR and a change here.
 const UNVERIFIED_THIRD_PARTY: [&str; 1] = ["scrfd_500m_kps"];

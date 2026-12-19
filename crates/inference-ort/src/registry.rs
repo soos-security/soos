@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use ort::session::builder::SessionBuilder;
 use ort::session::Session;
 
 use crate::error::InferenceError;
@@ -232,18 +233,8 @@ impl ModelRegistry {
             }
         };
 
-        let session = Session::builder()
-            .map_err(|e| InferenceError::Ort(e.to_string()))?
-            .with_log_level(ort_session_log_level(id))
-            .map_err(|e| InferenceError::Ort(e.to_string()))?
-            .with_intra_threads(self.config.intra_threads)
-            .map_err(|e| InferenceError::Ort(e.to_string()))?
-            .with_inter_threads(self.config.inter_threads)
-            .map_err(|e| InferenceError::Ort(e.to_string()))?
-            .with_intra_op_spinning(self.config.allow_spinning)
-            .map_err(|e| InferenceError::Ort(e.to_string()))?
-            .with_inter_op_spinning(self.config.allow_spinning)
-            .map_err(|e| InferenceError::Ort(e.to_string()))?
+        let session = self
+            .session_builder(id)?
             .commit_from_memory(&bytes)
             .map_err(|e| InferenceError::Ort(format!("Failed loading session {}: {}", id, e)))?;
         // ORT keeps its own copy of the graph; release the attested buffer immediately.
@@ -257,6 +248,50 @@ impl ModelRegistry {
         self.sessions
             .insert(id.to_string(), Arc::clone(&arc_session));
         Ok(arc_session)
+    }
+
+    /// Builds an ONNX Runtime session from ONNX bytes with this registry's thread and logging
+    /// settings. The bytes must come from an attested model: [`Self::get_or_load_session`]
+    /// passes the hashed file, the eye-state backend passes the in-memory conversion of an
+    /// attested bundle whose own SHA-256 it pins (GitHub #680). No shape is validated here.
+    ///
+    /// # Errors
+    /// [`InferenceError::Ort`] when ONNX Runtime refuses the options or the graph.
+    pub fn build_session(&self, id: &str, onnx: &[u8]) -> Result<Session, InferenceError> {
+        self.session_builder(id)?
+            .commit_from_memory(onnx)
+            .map_err(|e| InferenceError::Ort(format!("Failed loading session {}: {}", id, e)))
+    }
+
+    /// Session builder with this registry's logging, thread and spinning settings.
+    fn session_builder(&self, id: &str) -> Result<SessionBuilder, InferenceError> {
+        Session::builder()
+            .map_err(|e| InferenceError::Ort(e.to_string()))?
+            .with_log_level(ort_session_log_level(id))
+            .map_err(|e| InferenceError::Ort(e.to_string()))?
+            .with_intra_threads(self.config.intra_threads)
+            .map_err(|e| InferenceError::Ort(e.to_string()))?
+            .with_inter_threads(self.config.inter_threads)
+            .map_err(|e| InferenceError::Ort(e.to_string()))?
+            .with_intra_op_spinning(self.config.allow_spinning)
+            .map_err(|e| InferenceError::Ort(e.to_string()))?
+            .with_inter_op_spinning(self.config.allow_spinning)
+            .map_err(|e| InferenceError::Ort(e.to_string()))
+    }
+
+    /// Returns the attested bytes of model `id` without building a session: those retained by
+    /// a prior [`Self::verify_integrity`] (consumed), otherwise one bounded, hashed read of the
+    /// file. Used for an attested file that is not itself an ONNX graph, such as the MediaPipe
+    /// `.task` bundle of the eye-state backend (GitHub #680).
+    ///
+    /// # Errors
+    /// The errors of [`ModelManifest::read_verified_model`]; nothing is returned on a mismatch.
+    pub fn take_verified_model_bytes(&self, id: &str) -> Result<Vec<u8>, InferenceError> {
+        if let Some(bytes) = self.lock_verified_bytes().remove(id) {
+            return Ok(bytes);
+        }
+        let path = self.model_path(id)?;
+        self.manifest.read_verified_model(id, &path)
     }
 
     /// Compares the session's input/output tensor shapes with the manifest entry for `id`.

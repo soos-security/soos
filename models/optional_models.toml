@@ -49,3 +49,31 @@ upstream_weights_sha256 = "84ee1d37d96894d5e82de5a57df044ef80a58be2b218b5ed7cdfd
 conversion_script = "scripts/convert_pad_models.py"
 converted_sha256 = "335ddec8e675e2c0949b7c57fdfed8e452fbe345dfaff9ab22b857ebcdcbc072"
 structural_digest = "856f90b5c00d94194aa294f5f8b814859ca8c30b72ebd2c6125abfb9160c5ded"
+
+[models.mediapipe_face_landmarker_v2]
+id = "mediapipe_face_landmarker_v2"
+filename = "face_landmarker.task"
+sha256 = "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"
+size_bytes = 3758596
+# Google's official MediaPipe Face Landmarker v2 bundle (float16, version 1), the URL of the
+# MediaPipe developer documentation; x-goog-generation 1683136941916318, last modified
+# 2023-05-03. Byte-identical to litert-community/MediaPipe-FaceLandmarker revision
+# cfb66f449dc5cb9f8dada3d52174d4cdae1c9ef1 on Hugging Face. Licence: Apache-2.0 (model cards
+# "MediaPipe Face Mesh V2" and "Blendshape V2", "LICENSED UNDER Apache License, Version 2.0").
+# Training data: Google's own captures (smartphone photos for Face Mesh V2, lab multi-view
+# captures for Blendshape V2, model cards "Training data"), no third-party dataset licence.
+license = "Apache-2.0"
+source_url = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
+description = "MediaPipe Face Landmarker v2 bundle (TFLite); eye-state backend of the presence intent gesture (GitHub #680): face_landmarks_detector.tflite and face_blendshapes.tflite converted to ONNX in memory by soos-tflite-onnx, eyeBlinkLeft/Right blendshapes; disabled until the daemon wiring lands"
+# Logical shape of the Face Mesh V2 member (NHWC [1, 256, 256, 3], RGB in [0, 1]) and its outputs
+# (478 x 3 landmarks, face-presence logit, tongue-out score). The Blendshape V2 member
+# ([1, 146, 2] -> [52]) is checked by fixed constants in soos-inference-ort.
+input_shape = [1, 3, 256, 256]
+input_layout = "NHWC"
+output_shapes = [[1, 1, 1, 1434], [1, 1, 1, 1], [1, 1]]
+# Provenance (informational keys, ignored by the Rust and bash manifest parsers; GitHub #554).
+# No ONNX file is downloaded: the attested official bundle is converted in memory, and each
+# conversion must equal its pinned SHA-256 (crates/inference-ort/src/eye_state_model.rs).
+conversion = "in-memory soos-tflite-onnx"
+landmarks_converted_sha256 = "792abe1a9aeb8c54037527e8cb6b9f9bcff1a311952412c54561e5e7d57f77cf"
+blendshapes_converted_sha256 = "6ef8d0196ba78ea673a0bede8fa240693bceefc6407566add64558e695adc919"

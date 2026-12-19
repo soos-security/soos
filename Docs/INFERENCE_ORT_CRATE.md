@@ -27,7 +27,8 @@ crates/inference-ort/src/
 ├── landmarks.rs    # FaceLandmarks, Point2f, LandmarkDetector
 ├── embedding.rs    # EmbeddingModelSpec (SFACE_2021DEC), model-aware extractor (NCHW RGB raw), L2 normalization
 ├── pad.rs          # MiniFASNetV2 OrtPadDetector, DEFAULT_MINIFASNET_LIVE_CLASS_INDEX = 1
-├── eye_state.rs    # EyeStateEstimator seam of the presence intent gesture (GitHub #680; model pending)
+├── eye_state.rs    # EyeStateEstimator seam of the presence intent gesture (GitHub #680)
+├── eye_state_model.rs # OrtEyeStateEstimator: MediaPipe Face Landmarker v2 converted in memory (GitHub #680)
 ├── outputs.rs      # ZeroizingOutputs: in-place wipe of ORT-owned output tensors, GitHub #255
 ├── runtime.rs      # fail-closed CPU execution provider start-up check, GitHub #375
 └── mock.rs         # Deterministic hardware-free mocks
@@ -240,9 +241,36 @@ first call, failure injection, call counter; `tests/eye_state_tests.rs`, matrix 
 `new_timeline` follows wall time, for callers that time the gesture on camera capture timestamps (the
 daemon intent burst tests); a `new_manual_timeline` follows a manual clock that only `advance` moves,
 for tests that check a phase boundary without depending on the scheduler of the runner (walkthrough
-406). **No ONNX backend exists**: the eye-state model (1 to 4 MB, owner decision 2026-12-12) is
-pending its licence and provenance check, pinned URL, SHA-256 and size, and has no
-`models/manifest.toml` entry until then.
+406).
+
+### `OrtEyeStateEstimator` (GitHub #680, walkthrough 450)
+
+`eye_state_model.rs` implements the trait on Google's MediaPipe Face Landmarker v2 bundle
+(`face_landmarker.task`, 3,758,596 bytes, Apache-2.0; ADR 2026-12-19 "Eye-State Model for the
+Double-Blink Intent Signal"), attested as `mediapipe_face_landmarker_v2` in
+`models/optional_models.toml` and in the compiled allow-list (`pinned.rs`):
+
+- **Loading** (`OrtEyeStateEstimator::from_registry`): the registry hands over the hashed bundle
+  bytes (`ModelRegistry::take_verified_model_bytes`); `convert_face_landmarker` extracts
+  `face_landmarks_detector.tflite` (Face Mesh V2) and `face_blendshapes.tflite` (Blendshape V2) and
+  converts both with `soos-tflite-onnx` (`Docs/TFLITE_ONNX_CRATE.md`); each conversion must equal its
+  pinned SHA-256 (`LANDMARKS_ONNX_SHA256`, `BLENDSHAPES_ONNX_SHA256`) or loading fails with
+  `ModelCorrupted`. Sessions are built with the registry options (`ModelRegistry::build_session`);
+  the mesh session is checked against the manifest entry, both against fixed I/O shapes
+  (`from_sessions`).
+- **Inference**: the 112×112 crop is resized bilinearly (half-pixel centres) to the 256×256 RGB mesh
+  input in `[0, 1]`; the mesh gives 478 landmarks and a face-presence logit; below
+  `MIN_FACE_PRESENCE` (0.5, the MediaPipe default) the call fails with `EyeStateFailed`. The 146
+  landmarks of `BLENDSHAPE_LANDMARK_SUBSET` (MediaPipe `kLandmarksSubsetIdxs`) as `(x, y)` pixels feed
+  Blendshape V2; openness is `1 - eyeBlinkLeft` and `1 - eyeBlinkRight` (blendshapes 9 and 10, the
+  subject's eyes); a non-finite or out-of-range value fails closed. The input tensor, the landmark
+  copy and every ORT output are wiped; nothing is logged.
+- **Status**: not wired into `soos-daemon` yet (next change); about 7 ms per frame on the
+  development laptop (one sample, test profile).
+- **Tests**: `tests/eye_state_model_tests.rs` (EYM6-EYM9): per-operator equivalence of converted
+  synthetic graphs against reference arithmetic, backend plumbing on synthetic mesh and blendshape
+  graphs, the digest pin, and (with the real bundle in `SOOS_MODELS_DIR`) the pinned conversion and
+  golden outputs of the TFLite reference interpreter.
 
 ### ORT output wiping, SCRFD hot path and thread configuration (GitHub #252, #254, #255)
 

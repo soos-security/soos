@@ -21,6 +21,7 @@ toml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 zeroize = { workspace = true }
+soos-tflite-onnx = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

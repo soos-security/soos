@@ -86,6 +86,25 @@ minifasnet_v1se_pad: a25886a85cdcfa2c4ea23edb71de35f250c17827b4cadd253a972b28c80
   header) to `/var/lib/soos/models/manifest.toml` and restart `soos-daemon`, which then fuses it at
   the 4.0x scale (`attach_optional_pad_members`) or refuses to start if the file does not match.
 
+It also attests the eye-state model of the presence intent gesture (GitHub #680, ADR 2026-12-19
+"Eye-State Model for the Double-Blink Intent Signal"), Google's MediaPipe Face Landmarker v2 bundle:
+
+```text
+mediapipe_face_landmarker_v2: 64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff  (3,758,596 bytes, face_landmarker.task)
+```
+
+- Source: `https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task`
+  (the URL of the MediaPipe documentation; byte-identical to the Hugging Face copy
+  `litert-community/MediaPipe-FaceLandmarker` at revision `cfb66f44`). Licence Apache-2.0 (model
+  cards "MediaPipe Face Mesh V2" and "Blendshape V2"); training data captured by Google (model cards),
+  no third-party dataset licence.
+- It is a TFLite bundle, not an ONNX file: `soos-inference-ort` converts its two graphs in memory
+  with `soos-tflite-onnx` and refuses any conversion whose SHA-256 differs from the pinned
+  `landmarks_converted_sha256` / `blendshapes_converted_sha256`. No third-party ONNX file and no
+  conversion tool is trusted at install time.
+- `--with-optional` fetches it; **no daemon uses it yet** (the wiring is the next change): appending
+  its table to the deployed manifest today changes no authentication decision.
+
 ---
 
 ## 3. Automated Model Acquisition & Deployment
