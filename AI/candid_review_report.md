@@ -3,7 +3,7 @@
 - **Date**: 2026-12-19
 - **Target Branch**: `feat/sonar-presence-integration`
 - **Base (merge-base)**: `e0a52290`
-- **Reviewed-Diff-Fingerprint**: `fcfc236c39b638dcfc35c5090e58cf1bf49261175eca7eb4eaa8697232ac325f`
+- **Reviewed-Diff-Fingerprint**: `1219c92ffc88b3ea21fe156754b37804833163135857d5e5b1125e25a5443121`
 - **Audited Files**: `.github/workflows/fuzz.yml`, `AI/DECISIONS.md`, `AI/MOCK_STRATEGY.md`,
   `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/449_sonar_presence_integration.md`, `Cargo.lock`,
   `Docs/DAEMON.md`, `Docs/IPC_PROTOCOL.md`, `Docs/PRESENCE_CORE_CRATE.md`, `Docs/SONAR_CRATE.md`,
@@ -18,6 +18,48 @@
   `tests/invariants/src/{lib,sonar_presence_contract}.rs`
 
 ## 1. Executive Summary
+
+**Re-review (round 2).** This round covers the full diff at `0be7fd17`. That is the first review's
+diff (`6220d9bc`) plus the fix commit "fix(sonar): ask the sonar after every non-camera check",
+which addresses all four earlier findings.
+
+1. `link.camera_needed` now runs inside `absence_sample` and returns
+   `Err((SonarCameraOff, keep = true))`. It runs only after the opt-in, template, account,
+   lid-closed, PAM-priority and camera-trust checks, and just before `wake_camera`. With the sonar
+   off, `self.sonar` is `None`. Both the moved call and the `new_period` reset sit behind
+   `if let Some`, so the camera-only watch is unchanged: same calls, same order, same skips. The
+   "sonar off = bit-for-bit" claim holds, and the new
+   `test_spi8_closed_lid_with_present_is_the_camera_only_watch` compares an on and an off watcher
+   tick for tick.
+2. The helper now opens one connection per report (connect, write 13 bytes, close). It no longer
+   holds one of the two per-UID permits between reports. The per-connection `seq` is now
+   documented as an order check only, not a replay guard. That is acceptable, because storage is
+   keyed by the `SO_PEERCRED` UID.
+3. The connect runs on a short-lived thread, bounded at 250 ms.
+   - **Threads:** an `AtomicBool` swap allows at most one connect thread at a time. A connect that
+     never returns blocks only further sends, which fails safe to the camera-only watch. Threads
+     cannot accumulate.
+   - **File descriptors:** a connection made after the sender stopped waiting has a dropped
+     receiver, so `try_send` fails and the stream is closed at once. A connection that finishes
+     just before the receiver drops is buffered in the channel and closed when the channel drops.
+     At most one pending fd exists, and none leak.
+   - **Bounds:** the write is bounded at 250 ms. `Drop` waits at most 1 s, using a `DoneSignal`
+     that also fires on unwind, and joins only a finished thread.
+4. The `Disabled` and `PeerNotAllowed` refusals are logged as `warn` again, through
+   `log_rejection` and with the UID and reason only.
+
+The SPI11 order contract was rewritten in this unmerged PR and is stricter: it asserts
+due < sample < lid < trust < consult < wake, and exactly one consult. No merged test was touched.
+Targeted suites pass after touching the sources:
+- protocol: 7;
+- presence-core: 10 + 106;
+- daemon `it -- sonar`: 18;
+- sonar-helper: 44;
+- invariants `sonar`: 14.
+
+No new findings. The round-1 analysis below still applies, apart from the resolved items marked in
+§4.
+
 
 GitHub #819 PR 3 wires the user-level sonar helper's verdicts into the root daemon. It adds a one-way
 13-byte frame (tag `0xA4`) on the existing socket, an admission path in the dispatcher, a per-UID
@@ -127,6 +169,8 @@ Mechanical listing of `target/candid_diff.patch`:
   English. Matrix IDs SPI1–SPI12 are unique, and walkthrough 449 is unique. **PASS**.
 
 ## 4. Detailed Findings & Action Items
+
+All four round-1 items below are **RESOLVED** in `0be7fd17`; no open findings.
 
 - **[MINOR]** `crates/daemon/src/presence/worker/absence_lock.rs:125`. The sonar gate runs before
   `absence_sample`, so on a `StayOff` tick these checks are skipped for up to `max_unconfirmed_s`:
