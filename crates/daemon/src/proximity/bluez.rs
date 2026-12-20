@@ -102,9 +102,59 @@ pub struct ZbusBluez {
     device: tokio::sync::Mutex<Option<String>>,
     /// When the last lookup found nothing, the earliest time of the next one.
     lookup: tokio::sync::Mutex<LookupThrottle>,
-    /// Tap unlock characteristic object paths by UUID (GitHub #684), resolved once per
-    /// connection; cleared by [`Self::reset`] and after any failed call on one of them.
-    tap_paths: tokio::sync::Mutex<HashMap<&'static str, String>>,
+    /// Tap unlock characteristic object paths by (device object, UUID) (GitHub #684); every hit
+    /// is re-checked with one bounded `UUID` read before use; cleared by [`Self::reset`] and
+    /// after any failed call on one of them.
+    tap_paths: tokio::sync::Mutex<TapPathCache>,
+}
+
+/// Resolved tap characteristic paths, keyed by (device object path, UUID). Only the current
+/// device's entries are kept, so it holds at most one entry per tap UUID.
+#[derive(Debug, Default)]
+struct TapPathCache {
+    paths: HashMap<(String, &'static str), String>,
+}
+
+impl TapPathCache {
+    /// The cached path of `uuid` under `device`, if any (not yet verified).
+    fn get(&self, device: &str, uuid: &'static str) -> Option<String> {
+        self.paths.get(&(device.to_string(), uuid)).cloned()
+    }
+
+    /// Stores `path` for (`device`, `uuid`), dropping every entry of another device.
+    fn insert(&mut self, device: &str, uuid: &'static str, path: String) {
+        self.paths.retain(|(cached, _), _| cached == device);
+        self.paths.insert((device.to_string(), uuid), path);
+    }
+
+    /// Drops every entry of `uuid`.
+    fn forget(&mut self, uuid: &'static str) {
+        self.paths.retain(|(_, cached), _| *cached != uuid);
+    }
+
+    /// Drops everything (connection reset).
+    fn clear(&mut self) {
+        self.paths.clear();
+    }
+
+    /// Number of entries.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.paths.len()
+    }
+}
+
+/// `true` when a cached tap characteristic `path` may be used: a strict child of the current
+/// `device` object, and BlueZ `reported` the requested `uuid` as its `GattCharacteristic1.UUID`
+/// (ASCII case-insensitive, as [`find_characteristic`]). Anything else is refused.
+fn cached_tap_path_verified(device: &str, path: &str, uuid: &str, reported: &OwnedVariant) -> bool {
+    let under_device = path
+        .strip_prefix(device)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|child| !child.is_empty());
+    under_device
+        && !uuid.is_empty()
+        && matches!(&**reported, Variant::Str(s) if s.as_str().eq_ignore_ascii_case(uuid))
 }
 
 impl ZbusBluez {
@@ -378,7 +428,6 @@ impl ZbusBluez {
         uuid: &'static str,
     ) -> Result<String, BluezError> {
         BluezAdapter::connect(self).await?;
-        let cached = self.tap_paths.lock().await.get(uuid).cloned();
         let Some(device) = self.device_object(address).await? else {
             return Err(BluezError::Call);
         };
@@ -387,8 +436,30 @@ impl ZbusBluez {
             Err(CallFailure::Method(name)) if name == ALREADY_CONNECTED => {}
             Err(failure) => return Err(Self::adapter_failure(failure)),
         }
+        let cached = self.tap_paths.lock().await.get(&device, uuid);
         if let Some(path) = cached {
-            return Ok(path);
+            // A re-pair, another device or a re-enumerated GATT database may leave the cached
+            // object stale or pointing elsewhere: one bounded read of its UUID before any use.
+            let verified = match self
+                .call(
+                    &path,
+                    PROPERTIES_IFACE,
+                    "Get",
+                    &(GATT_CHARACTERISTIC_IFACE, "UUID"),
+                )
+                .await
+            {
+                Ok(reply) => reply
+                    .body()
+                    .deserialize::<OwnedVariant>()
+                    .is_ok_and(|value| cached_tap_path_verified(&device, &path, uuid, &value)),
+                Err(CallFailure::Method(_)) => false,
+                Err(CallFailure::Transport(error)) => return Err(error),
+            };
+            if verified {
+                return Ok(path);
+            }
+            self.tap_paths.lock().await.forget(uuid);
         }
         let reply = self
             .call("/", OBJECT_MANAGER_IFACE, "GetManagedObjects", &())
@@ -399,13 +470,16 @@ impl ZbusBluez {
             return Err(BluezError::Malformed);
         };
         let path = find_characteristic(&objects, &device, uuid).ok_or(BluezError::Call)?;
-        self.tap_paths.lock().await.insert(uuid, path.clone());
+        self.tap_paths
+            .lock()
+            .await
+            .insert(&device, uuid, path.clone());
         Ok(path)
     }
 
     /// Forgets the cached path of `uuid` after a failed call on it.
     async fn forget_tap_path(&self, uuid: &'static str) {
-        self.tap_paths.lock().await.remove(uuid);
+        self.tap_paths.lock().await.forget(uuid);
     }
 }
 
@@ -614,5 +688,160 @@ mod tests {
     #[test]
     fn client_targets_the_pinned_system_bus() {
         assert_eq!(ZbusBluez::new().address(), SYSTEM_BUS_ADDRESS);
+    }
+}
+
+/// Cached tap characteristic paths are re-checked before use (review follow-up of GitHub #684).
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, reason = "unit test")]
+mod tap_path_cache_tests {
+    use super::*;
+    use soos_proximity::{TAP_CHALLENGE_CHARACTERISTIC_UUID, TAP_RESPONSE_CHARACTERISTIC_UUID};
+
+    const DEV_A: &str = "/org/bluez/hci0/dev_5A_11_22_33_44_55";
+    const DEV_B: &str = "/org/bluez/hci0/dev_6B_11_22_33_44_55";
+
+    fn uuid_variant(text: &str) -> OwnedVariant {
+        OwnedVariant::try_from(Variant::from(text)).unwrap()
+    }
+
+    /// PTU29: the cache is keyed by (device object, UUID); a path resolved under one device is
+    /// never returned for another; storing a path for a new device drops every entry of the old
+    /// one (at most one entry per UUID); forgetting a UUID and a reset empty it.
+    #[test]
+    fn test_ptu29_cache_is_keyed_by_device_and_uuid() {
+        let challenge = TAP_CHALLENGE_CHARACTERISTIC_UUID;
+        let response = TAP_RESPONSE_CHARACTERISTIC_UUID;
+        let mut cache = TapPathCache::default();
+        assert_eq!(cache.get(DEV_A, challenge), None);
+        cache.insert(DEV_A, challenge, format!("{DEV_A}/service0010/char0011"));
+        cache.insert(DEV_A, response, format!("{DEV_A}/service0010/char0013"));
+        assert_eq!(
+            cache.get(DEV_A, challenge).as_deref(),
+            Some("/org/bluez/hci0/dev_5A_11_22_33_44_55/service0010/char0011")
+        );
+        assert_eq!(cache.get(DEV_B, challenge), None, "another device misses");
+        assert_eq!(cache.get(DEV_B, response), None, "another device misses");
+        assert_eq!(cache.len(), 2);
+        // Another paired device (re-pair, new object): the old device's entries go.
+        cache.insert(DEV_B, challenge, format!("{DEV_B}/service0020/char0021"));
+        assert_eq!(cache.get(DEV_A, challenge), None);
+        assert_eq!(cache.get(DEV_A, response), None);
+        assert_eq!(cache.len(), 1, "bounded: one device at a time");
+        cache.insert(DEV_B, challenge, format!("{DEV_B}/service0030/char0031"));
+        assert_eq!(cache.len(), 1, "one entry per (device, UUID)");
+        assert_eq!(
+            cache.get(DEV_B, challenge).as_deref(),
+            Some("/org/bluez/hci0/dev_6B_11_22_33_44_55/service0030/char0031")
+        );
+        cache.insert(DEV_B, response, format!("{DEV_B}/service0030/char0033"));
+        cache.forget(challenge);
+        assert_eq!(cache.get(DEV_B, challenge), None);
+        assert!(cache.get(DEV_B, response).is_some());
+        cache.clear();
+        assert_eq!(cache.len(), 0);
+    }
+
+    /// PTU30: a cached path is used only when it sits under the current device object and BlueZ
+    /// reports the requested UUID for it (ASCII case-insensitive, as `find_characteristic`);
+    /// another device, a prefix look-alike, the device object itself, another UUID or a
+    /// non-string `UUID` value is refused.
+    #[test]
+    fn test_ptu30_cached_path_verification() {
+        let uuid = TAP_CHALLENGE_CHARACTERISTIC_UUID;
+        let path = format!("{DEV_A}/service0010/char0011");
+        let upper = uuid.to_ascii_uppercase();
+        assert!(cached_tap_path_verified(
+            DEV_A,
+            &path,
+            uuid,
+            &uuid_variant(uuid)
+        ));
+        assert!(cached_tap_path_verified(
+            DEV_A,
+            &path,
+            uuid,
+            &uuid_variant(&upper)
+        ));
+        // Under another device object.
+        assert!(!cached_tap_path_verified(
+            DEV_B,
+            &path,
+            uuid,
+            &uuid_variant(uuid)
+        ));
+        // A prefix look-alike: `dev_..._55` is not the parent of `dev_..._551/...`.
+        let lookalike = format!("{DEV_A}1/service0010/char0011");
+        assert!(!cached_tap_path_verified(
+            DEV_A,
+            &lookalike,
+            uuid,
+            &uuid_variant(uuid)
+        ));
+        // The device object itself, or an empty child.
+        assert!(!cached_tap_path_verified(
+            DEV_A,
+            DEV_A,
+            uuid,
+            &uuid_variant(uuid)
+        ));
+        let empty_child = format!("{DEV_A}/");
+        assert!(!cached_tap_path_verified(
+            DEV_A,
+            &empty_child,
+            uuid,
+            &uuid_variant(uuid)
+        ));
+        // BlueZ reports another characteristic (re-enumerated GATT database).
+        let other = uuid_variant(TAP_RESPONSE_CHARACTERISTIC_UUID);
+        assert!(!cached_tap_path_verified(DEV_A, &path, uuid, &other));
+        assert!(!cached_tap_path_verified(
+            DEV_A,
+            &path,
+            uuid,
+            &uuid_variant("")
+        ));
+        // A value that is not a string.
+        let number = OwnedVariant::try_from(Variant::from(7_u32)).unwrap();
+        assert!(!cached_tap_path_verified(DEV_A, &path, uuid, &number));
+    }
+
+    /// PTU31: the resolution path. On a cache hit, one bounded `Properties.Get` of the
+    /// characteristic `UUID` runs and its answer goes through `cached_tap_path_verified` before
+    /// the path is returned; a refused check forgets the entry and falls back to
+    /// `GetManagedObjects`; a fresh resolution is stored under the current device object.
+    #[test]
+    fn test_ptu31_cache_hit_is_verified_before_use() {
+        let source = include_str!("bluez.rs");
+        let body = source
+            .split("async fn tap_characteristic(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n    }\n").next())
+            .unwrap();
+        let hit = body.find("tap_paths.lock().await.get(").unwrap();
+        let get = body
+            .find("(GATT_CHARACTERISTIC_IFACE, \"UUID\")")
+            .expect("one Get of the characteristic UUID");
+        let verified = body.find("cached_tap_path_verified(").unwrap();
+        let fallback = body.find("\"GetManagedObjects\"").unwrap();
+        assert!(hit < get && get < verified && verified < fallback);
+        assert!(body.contains("PROPERTIES_IFACE"));
+        assert!(
+            body.contains("self.call("),
+            "through the bounded call helper"
+        );
+        assert!(
+            body.contains(".forget(uuid)"),
+            "a refused entry is forgotten"
+        );
+        assert!(
+            body.contains(".insert(&device, uuid,"),
+            "keyed by the device object"
+        );
+        assert_eq!(
+            body.matches("return Ok(path)").count(),
+            1,
+            "one early return"
+        );
     }
 }
