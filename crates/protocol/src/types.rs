@@ -79,6 +79,12 @@ pub enum RequestKind {
     /// this change rejects it as a malformed request, which the companion treats as a refusal
     /// (fail closed).
     RemoteUnlockPermit = 5,
+    /// [`RequestKind::LockState`] with the face-in-view bit of the opt-in lock-screen eyes
+    /// (GitHub #840, owner decisions of 2026-12-20): served by the same read path, readers and
+    /// quota, answered with a [`LockStateFaceResponse`]. A daemon older than this change fails
+    /// to decode it and closes the connection; the bridge then asks with `LockState` (no
+    /// signal).
+    LockStateFace = 6,
 }
 
 /// Telemetry event notified by the PAM module to the daemon (best-effort).
@@ -457,6 +463,42 @@ pub struct LockStateResponse {
 }
 
 impl LockStateResponse {
+    /// Whether the response carries [`CURRENT_VERSION`].
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.version == CURRENT_VERSION
+    }
+}
+
+/// Largest encoded [`LockStateFaceResponse`] payload: the [`LOCK_STATE_RESPONSE_MAX_PAYLOAD`]
+/// fields plus `face_in_view` (1, GitHub #840).
+pub const LOCK_STATE_FACE_RESPONSE_MAX_PAYLOAD: usize = 14;
+
+/// Answer to `RequestKind::LockStateFace` (bounded by [`LOCK_STATE_FACE_RESPONSE_MAX_PAYLOAD`];
+/// GitHub #840, owner decisions of 2026-12-20).
+///
+/// The fields of [`LockStateResponse`] followed by one coarse bit for the opt-in lock-screen
+/// eyes. Never decodes as a [`LockStateResponse`] or a [`Response`] and the other way round
+/// (strict codec), so a client tells the answer of an older daemon from this one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockStateFaceResponse {
+    /// Protocol version.
+    pub version: u8,
+    /// Collapsed scan state (as in [`LockStateResponse`]).
+    pub state: LockWidgetState,
+    /// Per-UID visible transition counter (as in [`LockStateResponse`]).
+    pub sequence: u64,
+    /// Remote camera view flag (as in [`LockStateResponse`]).
+    pub remote_view: bool,
+    /// The face detector saw a face during the current scan of the UID: latched per scan,
+    /// revealed a fixed delay after the inference that saw it and cleared when the scan's end
+    /// is revealed. It never depends on the presentation-attack result, the match or an
+    /// identity. One raw byte, `0` or `1`; any other value is a decode error. `false` in every
+    /// neutral answer.
+    pub face_in_view: bool,
+}
+
+impl LockStateFaceResponse {
     /// Whether the response carries [`CURRENT_VERSION`].
     #[must_use]
     pub fn is_current(&self) -> bool {

@@ -17,8 +17,8 @@ use crate::backoff_store::FaceBackoffStore;
 use crate::camera_trust::CameraTrust;
 use crate::config::{AuthConfig, DispatcherConfig, ElevationPolicy};
 use crate::consensus::{
-    run_face_consensus, wake_camera, ConsensusContext, ConsensusRun, DEFAULT_CAMERA_WAKE_WAIT_MS,
-    MAX_CAMERA_WAKE_WAIT_MS,
+    observe_faces, run_face_consensus, wake_camera, ConsensusContext, ConsensusRun,
+    DEFAULT_CAMERA_WAKE_WAIT_MS, MAX_CAMERA_WAKE_WAIT_MS,
 };
 use crate::dead_man::DeadManRule;
 use crate::error::DaemonError;
@@ -79,8 +79,9 @@ use soos_protocol::codec::{encode, encode_preview, CodecError};
 use soos_protocol::message::{decode_client_message, ClientMessage, FrameFormat};
 use soos_protocol::sonar::{decode_sonar_report, SonarReport, MESSAGE_TAG_SONAR_REPORT};
 use soos_protocol::types::{
-    Event, EventKind, LockStateResponse, PreviewResponse, ReasonClass, Request, RequestId,
-    RequestKind, Response, StatusResponse, Verdict, CURRENT_VERSION, MAX_MESSAGE_SIZE,
+    Event, EventKind, LockStateFaceResponse, LockStateResponse, PreviewResponse, ReasonClass,
+    Request, RequestId, RequestKind, Response, StatusResponse, Verdict, CURRENT_VERSION,
+    MAX_MESSAGE_SIZE,
 };
 use soos_proximity::{GateDecision, GatePath};
 
@@ -1695,9 +1696,14 @@ impl ConnectionDispatcher {
 
         // Step 6d: Read-only lock-screen state (GitHub #380): answered from the snapshot,
         // after wire validation and the SO_PEERCRED check, before any pipeline step.
-        if req.kind == RequestKind::LockState {
+        // `LockStateFace` (GitHub #840) is the same read path with the face-in-view bit.
+        if matches!(
+            req.kind,
+            RequestKind::LockState | RequestKind::LockStateFace
+        ) {
+            let with_face = req.kind == RequestKind::LockStateFace;
             return self
-                .handle_lock_state_request(peer_uid, req.uid_hint, req.request_id)
+                .handle_lock_state_request(peer_uid, req.uid_hint, req.request_id, with_face)
                 .await;
         }
 
@@ -2307,10 +2313,14 @@ impl ConnectionDispatcher {
                 uid: req.uid_hint,
                 min_face_ratio: soos_vision::MIN_FACE_RATIO_OFF,
             };
-            let run = run_face_consensus(
-                &consensus_ctx,
-                enrolled_template.embedding.as_slice(),
-                deadline,
+            // GitHub #840: the captures of this scan stamp its face-in-view bit.
+            let run = observe_faces(
+                scan.face_marker(),
+                run_face_consensus(
+                    &consensus_ctx,
+                    enrolled_template.embedding.as_slice(),
+                    deadline,
+                ),
             )
             .await;
 
@@ -2619,13 +2629,21 @@ impl ConnectionDispatcher {
     /// quota (`ProtocolError`/`RateLimited` beyond it), the local seat session of `uid_hint`
     /// (none: neutral answer), then the snapshot view. Read-only: no attempt, no wake, no
     /// inference, no unlock.
+    ///
+    /// `with_face` (a `RequestKind::LockStateFace` request, GitHub #840): the answer is a
+    /// `LockStateFaceResponse` whose face-in-view bit is read only for a UID with a local seat
+    /// session (`false` in every neutral answer); otherwise the answer is unchanged.
     async fn handle_lock_state_request(
         &self,
         peer_uid: u32,
         uid_hint: u32,
         request_id: RequestId,
+        with_face: bool,
     ) -> Result<ResponseOutput, DaemonError> {
         let Ok(now_ns) = self.now_nanos() else {
+            if with_face {
+                return encode_lock_state_face(LockStateView::neutral(), false, false);
+            }
             return encode_lock_state(LockStateView::neutral(), false);
         };
         let within_quota = self
@@ -2661,7 +2679,8 @@ impl ConnectionDispatcher {
         .await;
         // The remote view flag (GitHub #763) is device-wide but, like the scan state, only
         // answered to a UID with a local seat session: the neutral answer carries `false`.
-        let (view, remote_view) = if matches!(local_seat, Ok(Ok(true))) {
+        let local = matches!(local_seat, Ok(Ok(true)));
+        let (view, remote_view) = if local {
             (
                 self.lock_state.view(uid_hint, now_ns),
                 self.lock_state.remote_view_active(now_ns),
@@ -2670,6 +2689,11 @@ impl ConnectionDispatcher {
             (LockStateView::neutral(), false)
         };
         debug!(peer_uid = peer_uid, "Served lock-screen snapshot");
+        if with_face {
+            // GitHub #840: the face-in-view bit, like the scan state, only for a local seat.
+            let face_in_view = local && self.lock_state.face_in_view(uid_hint, now_ns);
+            return encode_lock_state_face(view, remote_view, face_in_view);
+        }
         encode_lock_state(view, remote_view)
     }
 
@@ -3083,6 +3107,27 @@ fn encode_lock_state(
         state: view.state,
         sequence: view.sequence,
         remote_view,
+    };
+    Ok(ResponseOutput {
+        encoded_response: Zeroizing::new(encode(&response)?),
+        completion_error: None,
+        face_success: None,
+    })
+}
+
+/// Encodes a `LockStateFaceResponse` (GitHub #840): the fields of [`encode_lock_state`] and the
+/// face-in-view bit (bounded by `MAX_MESSAGE_SIZE`).
+fn encode_lock_state_face(
+    view: LockStateView,
+    remote_view: bool,
+    face_in_view: bool,
+) -> Result<ResponseOutput, DaemonError> {
+    let response = LockStateFaceResponse {
+        version: CURRENT_VERSION,
+        state: view.state,
+        sequence: view.sequence,
+        remote_view,
+        face_in_view,
     };
     Ok(ResponseOutput {
         encoded_response: Zeroizing::new(encode(&response)?),

@@ -65,6 +65,12 @@ export const T = Object.freeze({
   scanCooldown: 12000,
   scanCooldownMax: 300000,
   scanCooldownReset: 60000,
+  // With the face-in-view signal of soos-daemon (GitHub #840, owner decisions of 2026-12-20) a
+  // look starts only when a face is in view, lasts scanLook or as long as the face stays, at most
+  // faceLookMax from its start; a face missing for less than faceGap (between two back-to-back
+  // host scans) keeps it.
+  faceLookMax: 15000,
+  faceGap: 1500,
 });
 
 // Bounds of section 5.10.

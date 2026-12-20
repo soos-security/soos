@@ -68,6 +68,13 @@ pub const NOT_RECOGNIZED_HOLD_MS: u64 = 3000;
 /// A scan still running after this long reads `Idle` (defence in depth against a lost end).
 pub const MAX_SCANNING_MS: u64 = 10_000;
 
+/// Fixed delay between the start of the inference that saw the first face of a scan and the
+/// instant the face-in-view bit becomes visible (GitHub #840, owner decisions of 2026-12-20). The
+/// bit is stamped from the inference start, never from the moment its result is known, so the
+/// shorter processing of a capture refused by presentation-attack detection is not observable;
+/// a result known later than this delay is revealed when known.
+pub const FACE_IN_VIEW_REVEAL_DELAY_MS: u64 = 400;
+
 /// Per-peer-UID `LockState` requests per window (the bridge polls at most 4 Hz).
 pub const LOCK_STATE_MAX_REQUESTS_PER_SEC: u32 = 8;
 
@@ -92,6 +99,7 @@ pub const REVEAL_FLOOR_NS: u64 = NOT_RECOGNIZED_REVEAL_FLOOR_MS.saturating_mul(N
 const HOLD_NS: u64 = NOT_RECOGNIZED_HOLD_MS.saturating_mul(NANOS_PER_MS);
 const MAX_SCANNING_NS: u64 = MAX_SCANNING_MS.saturating_mul(NANOS_PER_MS);
 const REMOTE_VIEW_HOLD_NS: u64 = REMOTE_VIEW_HOLD_MS.saturating_mul(NANOS_PER_MS);
+const FACE_DELAY_NS: u64 = FACE_IN_VIEW_REVEAL_DELAY_MS.saturating_mul(NANOS_PER_MS);
 
 /// How a published scan ended (daemon-internal; never on the wire).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,12 +148,28 @@ struct Entry {
     /// that waits for the double-blink gesture (GitHub #680).
     running: LockWidgetState,
     end: Option<End>,
+    /// Instant the face-in-view bit of this scan becomes visible (first detector hit only;
+    /// GitHub #840).
+    face_at_ns: Option<u64>,
 }
 
 impl Entry {
     fn last_activity_ns(&self) -> u64 {
         self.end
             .map_or(self.started_ns, |end| end.at_ns.max(self.started_ns))
+    }
+
+    /// Whether the scan is still in its running phase at `now_ns`: no end revealed yet and not
+    /// past [`MAX_SCANNING_MS`] (the same rule as [`Self::project`]).
+    fn running_at(&self, now_ns: u64) -> bool {
+        let floor_ns = self
+            .started_ns
+            .saturating_add(REVEAL_FLOOR_NS)
+            .saturating_add(self.extra_floor_ns);
+        let revealed = self
+            .end
+            .is_some_and(|end| now_ns >= end.at_ns.max(floor_ns));
+        !revealed && now_ns.saturating_sub(self.started_ns) <= MAX_SCANNING_NS
     }
 
     fn project(&self, now_ns: u64) -> LockStateView {
@@ -266,6 +290,7 @@ impl LockStateBoard {
                 extra_floor_ns,
                 running,
                 end: None,
+                face_at_ns: None,
             });
             entry.scans = entry.scans.saturating_add(1);
             entry.scan_id = scan_id;
@@ -273,6 +298,7 @@ impl LockStateBoard {
             entry.extra_floor_ns = extra_floor_ns;
             entry.running = running;
             entry.end = None;
+            entry.face_at_ns = None;
         });
         ScanGuard {
             board: self.clone(),
@@ -287,6 +313,34 @@ impl LockStateBoard {
     pub fn view(&self, uid: u32, now_ns: u64) -> LockStateView {
         let entry = self.tx.borrow().entries.get(&uid).copied();
         entry.map_or_else(LockStateView::neutral, |entry| entry.project(now_ns))
+    }
+
+    /// Whether the face detector saw a face during the current scan of `uid`, as visible at
+    /// `now_ns` (GitHub #840): `true` only from the stamped instant of the scan's first hit until
+    /// its end is revealed (or it goes stale after [`MAX_SCANNING_MS`]). Pure: never changes the
+    /// board.
+    #[must_use]
+    pub fn face_in_view(&self, uid: u32, now_ns: u64) -> bool {
+        self.tx.borrow().entries.get(&uid).is_some_and(|entry| {
+            entry
+                .face_at_ns
+                .is_some_and(|at_ns| now_ns >= at_ns && entry.running_at(now_ns))
+        })
+    }
+
+    /// Stamps the first face hit of scan `scan_id` of `uid`, unless a later scan superseded it,
+    /// its end was already recorded or it already has a hit.
+    fn mark_face(&self, uid: u32, scan_id: u64, visible_ns: u64) {
+        self.tx.send_if_modified(|board| {
+            let Some(entry) = board.entries.get_mut(&uid) else {
+                return false;
+            };
+            if entry.scan_id != scan_id || entry.end.is_some() || entry.face_at_ns.is_some() {
+                return false;
+            }
+            entry.face_at_ns = Some(visible_ns);
+            true
+        });
     }
 
     /// Records that a `soos-remote` live camera view request was admitted at `now_ns`
@@ -348,6 +402,17 @@ pub struct ScanGuard {
 }
 
 impl ScanGuard {
+    /// A handle that stamps the face-in-view bit of this scan (GitHub #840); it never settles
+    /// the scan and outlives nothing but the board.
+    #[must_use]
+    pub fn face_marker(&self) -> FaceMarker {
+        FaceMarker {
+            board: self.board.clone(),
+            uid: self.uid,
+            scan_id: self.scan_id,
+        }
+    }
+
     /// Publishes the end of the scan: `Recognized` reads `Idle`, `NotRecognized` reads
     /// `NotRecognized`; without a clock reading (`None`) the end reads `Idle`.
     pub fn finish(mut self, end: ScanEnd, now_ns: Option<u64>) {
@@ -366,5 +431,29 @@ impl Drop for ScanGuard {
             self.board
                 .settle(self.uid, self.scan_id, LockWidgetState::Idle, None);
         }
+    }
+}
+
+/// Stamps the face-in-view bit of one published scan (GitHub #840, owner decisions of
+/// 2026-12-20). Obtained from [`ScanGuard::face_marker`]; marking a superseded or ended scan
+/// does nothing.
+#[derive(Debug, Clone)]
+pub struct FaceMarker {
+    board: LockStateBoard,
+    uid: u32,
+    scan_id: u64,
+}
+
+impl FaceMarker {
+    /// Records that the face detector saw a face in a capture whose inference started at
+    /// `inference_start_ns`; `known_ns` is when the result was known (`None` without a clock
+    /// reading). The bit becomes visible at
+    /// `max(inference_start_ns + FACE_IN_VIEW_REVEAL_DELAY_MS, known_ns)`. Only the first hit of
+    /// the scan counts.
+    pub fn mark(&self, inference_start_ns: u64, known_ns: Option<u64>) {
+        let visible_ns = inference_start_ns
+            .saturating_add(FACE_DELAY_NS)
+            .max(known_ns.unwrap_or(0));
+        self.board.mark_face(self.uid, self.scan_id, visible_ns);
     }
 }

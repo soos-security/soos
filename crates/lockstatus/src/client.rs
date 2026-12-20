@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 
 use nix::time::{clock_gettime, ClockId};
 use soos_protocol::{
-    decode, encode_request, LockStateResponse, Request, RequestKind, Response, CURRENT_VERSION,
-    MAX_MESSAGE_SIZE, REQUEST_ID_LEN,
+    decode, encode_request, LockStateFaceResponse, LockStateResponse, Request, RequestKind,
+    Response, CURRENT_VERSION, MAX_MESSAGE_SIZE, REQUEST_ID_LEN,
 };
 
+use crate::face::FaceView;
 use crate::view::LockView;
 use crate::CLIENT_SERVICE;
 
@@ -60,6 +61,73 @@ pub fn query_lock_state(
     uid: u32,
     budget: Duration,
 ) -> Result<LockStateResponse, LockStatusError> {
+    let full = exchange(socket, uid, budget, RequestKind::LockState)?;
+    if let Ok(response) = decode::<LockStateResponse>(&full) {
+        return if response.is_current() {
+            Ok(response)
+        } else {
+            Err(LockStatusError::Version(response.version))
+        };
+    }
+    match decode::<Response>(&full) {
+        Ok(_) => Err(LockStatusError::Refused),
+        Err(_) => Err(LockStatusError::Decode),
+    }
+}
+
+/// One `LockStateFace` exchange (GitHub #840) under the rules of [`query_lock_state`]: a
+/// `LockStateFaceResponse` gives the view and the face-in-view bit; the four-field
+/// `LockStateResponse` of a daemon that answers without the bit gives the view and no signal
+/// (`face: None`, never `false`).
+///
+/// # Errors
+///
+/// Every failure is a [`LockStatusError`]; a daemon older than the request kind closes the
+/// connection, which is [`LockStatusError::Io`].
+pub fn query_lock_state_face(
+    socket: &Path,
+    uid: u32,
+    budget: Duration,
+) -> Result<FaceView, LockStatusError> {
+    let full = exchange(socket, uid, budget, RequestKind::LockStateFace)?;
+    if let Ok(response) = decode::<LockStateFaceResponse>(&full) {
+        if !response.is_current() {
+            return Err(LockStatusError::Version(response.version));
+        }
+        let plain = LockStateResponse {
+            version: response.version,
+            state: response.state,
+            sequence: response.sequence,
+            remote_view: response.remote_view,
+        };
+        return Ok(FaceView {
+            view: LockView::from_response(&plain),
+            face: Some(response.face_in_view),
+        });
+    }
+    if let Ok(response) = decode::<LockStateResponse>(&full) {
+        if !response.is_current() {
+            return Err(LockStatusError::Version(response.version));
+        }
+        return Ok(FaceView {
+            view: LockView::from_response(&response),
+            face: None,
+        });
+    }
+    match decode::<Response>(&full) {
+        Ok(_) => Err(LockStatusError::Refused),
+        Err(_) => Err(LockStatusError::Decode),
+    }
+}
+
+/// One request of `kind` on a fresh connection under one cumulative `budget`; returns the whole
+/// answer frame (length prefix included), at most `MAX_MESSAGE_SIZE` bytes of body.
+fn exchange(
+    socket: &Path,
+    uid: u32,
+    budget: Duration,
+    kind: RequestKind,
+) -> Result<Vec<u8>, LockStatusError> {
     let deadline = Deadline::start(budget);
     deadline.remaining_or_timeout()?;
     let deadline_monotonic_ns = monotonic_now_ns()
@@ -69,7 +137,7 @@ pub fn query_lock_state(
     getrandom::fill(&mut request_id).map_err(|_| LockStatusError::Random)?;
     let request = Request {
         version: CURRENT_VERSION,
-        kind: RequestKind::LockState,
+        kind,
         request_id,
         uid_hint: uid,
         service: CLIENT_SERVICE.to_string(),
@@ -91,18 +159,7 @@ pub fn query_lock_state(
     prefix.copy_from_slice(&len_bytes);
     read_exact_before_deadline(&mut stream, body, deadline)?;
     drop(stream);
-
-    if let Ok(response) = decode::<LockStateResponse>(&full) {
-        return if response.is_current() {
-            Ok(response)
-        } else {
-            Err(LockStatusError::Version(response.version))
-        };
-    }
-    match decode::<Response>(&full) {
-        Ok(_) => Err(LockStatusError::Refused),
-        Err(_) => Err(LockStatusError::Decode),
-    }
+    Ok(full)
 }
 
 /// [`query_lock_state`] mapped to a view: every error is [`LockView::UNAVAILABLE`].

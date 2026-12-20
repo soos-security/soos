@@ -28,8 +28,8 @@ use soos_lockstatus::client::monotonic_now_ms;
 use soos_lockstatus::format::once_output;
 use soos_lockstatus::motion::{resolve_motion_prefs, MotionPrefs, REDUCE_MOTION_ENV};
 use soos_lockstatus::poll::{
-    output_closed, watch_with_eyes, watch_with_options, EyesWatchOptions, Poller, RealClock,
-    WatchKeys, WatchOptions,
+    output_closed, watch_with_eyes_face, watch_with_options, EyesWatchOptions, FacePoller, Poller,
+    RealClock, WatchKeys, WatchOptions,
 };
 use soos_lockstatus::shared::{boottime_now_ms, shared_fetch};
 use soos_lockstatus::view::LockView;
@@ -144,8 +144,12 @@ fn run_watch(args: &Args) {
             std::env::var_os("HOME").as_deref(),
         );
         let mut watcher = soos_lock_eyes::SettingWatcher::new(path, uid);
-        let _closed = watch_with_eyes(
-            &mut poller,
+        // GitHub #840: the eyes poll with the face-in-view bit (no signal from an older
+        // daemon, which leaves every line as before).
+        let mut face_poller =
+            FacePoller::new(args.socket.clone(), runtime.clone(), uid, args.interval_ms);
+        let _closed = watch_with_eyes_face(
+            &mut face_poller,
             &mut out,
             &|| !output_closed(stdout.as_fd()),
             EyesWatchOptions {

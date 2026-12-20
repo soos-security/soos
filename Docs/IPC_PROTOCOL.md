@@ -65,6 +65,7 @@ Requests and events share the socket and the framing. Since GitHub #204, every c
 | `RequestKind::LockState` | 3 |
 | `RequestKind::LostMode` | 4 |
 | `RequestKind::RemoteUnlockPermit` | 5 |
+| `RequestKind::LockStateFace` | 6 |
 | `EventKind::PasswordFailed` | 0 |
 | `EventKind::PasswordSucceeded` | 1 |
 | `Verdict::Allow` | 0 |
@@ -158,9 +159,13 @@ Best-effort telemetry notification sent by PAM following password failures:
 | `RequestKind::Status` (1) | `soos-admin status`, any admitted peer | `StatusResponse` |
 | `RequestKind::PreviewFrame` (2) | `soos-gui` preview and the `soos-remote` live camera view, authorized peers only (§9) | `PreviewResponse`, or a `Response` with `ProtocolError` on refusal |
 | `RequestKind::LockState` (3) | lock-screen widgets (bridge `soos-lockstatus`, later PRs of #352): a peer for its own UID, or root (§14) | `LockStateResponse`, or a `Response` with `ProtocolError` on refusal |
+| `RequestKind::LockStateFace` (6) | `soos-lockstatus --watch --eyes`, for the opt-in lock-screen eyes (GitHub #840): same readers as `LockState` (§14.1) | `LockStateFaceResponse`, or a `Response` with `ProtocolError` on refusal |
 
 ### `LockStateResponse`
 Collapsed lock-screen scan state returned for `RequestKind::LockState` (§14, bounded by `LOCK_STATE_RESPONSE_MAX_PAYLOAD` = 13 bytes, far below `MAX_MESSAGE_SIZE`): `version: u8`, `state: LockWidgetState` (one raw byte: `Idle` 0, `Scanning` 1, `NotRecognized` 2, `AwaitingIntent` 3 since GitHub #680), `sequence: u64` (varint), `remote_view: bool` (one raw byte, `0` or `1`, any other value is a decode error; GitHub #763: a `soos-remote` live camera view was admitted within `REMOTE_VIEW_HOLD_MS` = 5 s, device-wide, `false` in every neutral answer). It carries no score, reason class, frame, embedding, template, session id or timestamp.
+
+### `LockStateFaceResponse`
+Returned for `RequestKind::LockStateFace` (§14.1, GitHub #840, bounded by `LOCK_STATE_FACE_RESPONSE_MAX_PAYLOAD` = 14 bytes): the four fields of `LockStateResponse` in the same order, then `face_in_view: bool` (one raw byte, `0` or `1`, any other value is a decode error; `false` in every neutral answer). The two layouts never decode as each other (strict codec: one byte more or less).
 
 ### `StatusResponse`
 Non-biometric health snapshot returned for `RequestKind::Status` (bounded by `MAX_MESSAGE_SIZE`): `version: u8`, `socket_ready`, `camera_ready`, `models_verified`, `is_healthy` (`bool`, one byte each), `pid: u32`, `uptime_secs: u64`, `memory_locked: bool` (whether `mlockall` swap protection is active, GitHub #201; appended last, so the daemon and `soos-admin` / `soos-gui` must be upgraded together). It carries no frame, template, embedding or UID data.
@@ -430,6 +435,16 @@ The read path never records an authentication attempt, wakes the camera, runs an
 **Client implementation** (GitHub #401, ADR 2026-10-15 "Lock-Screen Adapters for swaylock-plugin and hyprlock"). `soos-lockstatus` (`crates/lockstatus/src/client.rs`) sends one tagged `LockState` request per connection (`service` = `soos-lockstatus`, `uid_hint` = the caller's real UID, `deadline_monotonic_ns` = `CLOCK_MONOTONIC` + the budget left of the 250 ms poll budget after the coordination lock, at least 50 ms) under one cumulative deadline (non-blocking connect, re-armed `SO_SNDTIMEO`/`SO_RCVTIMEO`), refuses a zero or oversize length before allocating, decodes `LockStateResponse` first and a refusal `Response` second (any verdict, `Allow` included, is a refusal), and closes the connection. Every client process of a user (`--once`, `--watch`, `soos-lock-widget`) is serialized by an exclusive `flock` on `$XDG_RUNTIME_DIR/soos-lockstatus.lock`, which also caches the last answer for 250 ms and the 1 s / 2 s / 4 s back-off after failures: at most one connection per user at a time and about 4 requests per second in total. Details: `Docs/LOCKSCREEN_WIDGET.md` §7.
 
 **Verification.** `crates/protocol/tests/lock_state_tests.rs` (wire values, raw state byte, bound, strictness, exclusivity, proptest), the fuzz target `decode_lock_state`, `crates/daemon/tests/it/lock_state_board_tests.rs`, `lock_state_dispatcher_tests.rs`, `lock_state_presence_tests.rs` and `tests/invariants/src/lock_state_contract.rs`.
+
+### 14.1 Face-in-view bit (`RequestKind::LockStateFace`, GitHub #840)
+
+ADR 2026-12-20 "Face-in-View Signal for the Lock-Screen Eyes". The opt-in lock-screen eyes show their scan look only when a face is actually in front of the camera, so the bridge asks with `kind = LockStateFace` (wire 6) instead of `LockState`. The daemon serves it from exactly the read path above (same steps 1 to 6, same per-UID quota shared with `LockState`, same neutral answer) and answers a `LockStateFaceResponse`: the `LockStateResponse` fields plus `face_in_view`.
+
+**What the bit means.** The face detector saw a face during the current scan of `uid_hint`: any capture whose result is a face, whatever follows the detection (one face live or not, matching or not, several faces, a quality-gate rejection, a face too far, a presentation-attack refusal, an error of a later stage). No face, a face below the detector confidence, an input error before the detection and an inference error (stage unknown; it aborts the scan) are not hits. It never depends on the presentation-attack result, the match, a score or an identity.
+
+**When it is visible.** Only the first hit of a scan counts (at most one rising edge per scan). It becomes visible at `max(inference start + FACE_IN_VIEW_REVEAL_DELAY_MS, result time)`, with `FACE_IN_VIEW_REVEAL_DELAY_MS` = 400 ms, so the shorter processing of a capture refused by presentation-attack detection (no embedding step) is not observable as long as one inference takes less than 400 ms; a longer inference shows its own duration (accepted in the ADR). It stays set until the scan's end is revealed by the reveal rule above (or the scan goes stale after `MAX_SCANNING_MS`), so an early veto and a full-length non-match have the same face timeline. Only the PAM `Auth` and presence scans produce it (`consensus::observe_faces`), never the absence-lock probe.
+
+**Old daemons and readers.** A daemon older than this kind closes the connection on it; `soos-lockstatus` then asks the same poll with `LockState` (no signal) and does not send `LockStateFace` again for 30 s. `pam_soos.so`, `soos-lock-widget`, `soos-gui` and `soos-remote` never send it.
 
 ## 15. Security Key PIN Blind Relay (GitHub #817 PR 3)
 

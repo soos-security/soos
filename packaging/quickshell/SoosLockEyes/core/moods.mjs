@@ -76,6 +76,26 @@ function poke(sim) {
   }
 }
 
+/// The face-in-view bit of a feed object (GitHub #840): true, false, or null without a signal.
+export function feedFace(f) {
+  return f !== null && typeof f === "object" && typeof f.face === "boolean" ? f.face : null;
+}
+
+/// Whether the current scan look is alive at `now`: T.scanLook from its start, or held by a face
+/// (sim.scanHold, GitHub #840). Never outside scanning.
+export function scanLookAlive(sim, now) {
+  if (sim.feed.state !== "scanning") return false;
+  return now - sim.scanStart < T.scanLook || now < sim.scanHold;
+}
+
+/// Keeps a live scan look alive while the face stays (at most T.faceLookMax from its start).
+function holdScanLook(sim) {
+  const now = sim.simT;
+  if (sim.face === true && sim.feed.state === "scanning") sim.faceSeenAt = now;
+  if (sim.face !== true || !scanLookAlive(sim, now)) return;
+  sim.scanHold = Math.max(sim.scanHold, Math.min(now + T.faceGap, sim.scanStart + T.faceLookMax));
+}
+
 function applyFeed(sim, f) {
   if (f === null || typeof f !== "object") return;
   const next = {
@@ -84,13 +104,23 @@ function applyFeed(sim, f) {
     alarm: f.alarm === true,
     eyes: validEyes(f.eyes) ? f.eyes : 0,
   };
+  const face = feedFace(f);
   const cur = sim.feed;
+  const prevFace = sim.face;
+  sim.face = face;
+  // GitHub #840: with the signal, a face appearing while the state stays scanning starts a look
+  // (through the #850 cooldown) unless one is alive.
+  const faceEdge = face === true && prevFace !== true && next.state === "scanning" && cur.state === "scanning";
   if (
     next.state === cur.state &&
     next.remoteView === cur.remoteView &&
     next.alarm === cur.alarm &&
     next.eyes === cur.eyes
   ) {
+    if (faceEdge && !scanLookAlive(sim, sim.simT)) {
+      startScan(sim);
+      wake(sim);
+    }
     return;
   }
   if (next.state !== cur.state) {
@@ -99,8 +129,19 @@ function applyFeed(sim, f) {
       sim.missUntil = sim.simT + T.miss;
     }
     if (next.state === "awaiting_intent") sim.intentStart = sim.simT;
-    if (next.state === "scanning") startScan(sim);
-    else if (cur.state === "scanning") sim.scanLeft = sim.simT;
+    // Without the signal (face null) every transition into scanning asks for a look (#850);
+    // with it, only a transition with a face in view does.
+    if (next.state === "scanning") {
+      if (face === null || face === true) startScan(sim);
+      else if (!(sim.simT < sim.scanHold)) {
+        // A scan without a face in view: no look (a look a face still holds across back-to-back
+        // scans, within T.faceGap, goes on).
+        sim.scanStart = -Infinity;
+        sim.scanHold = -Infinity;
+      }
+    } else if (cur.state === "scanning") sim.scanLeft = sim.simT;
+  } else if (faceEdge && !scanLookAlive(sim, sim.simT)) {
+    startScan(sim);
   }
   if (next.remoteView && !cur.remoteView) sim.nextGlance = sim.simT + sim.rng.range(4000, 8000);
   sim.feed = next;
@@ -133,6 +174,7 @@ function applyPointer(sim, p) {
 export function applyInputs(sim, input) {
   const now = sim.simT;
   applyFeed(sim, input.feed);
+  holdScanLook(sim);
   applyWall(sim, input.wall);
   applyPointer(sim, input.pointer);
   const pokes = count(input.pokes, MAX_POKES);
@@ -182,17 +224,25 @@ export function pushRipple(sim, ripple) {
 /// Whether a transition into scanning at band time `now` gets a scan look (shared with the
 /// giant's feed edge in stage.mjs, which must decide in the band's clock).
 export function scanLookDue(sim, now) {
-  if (now - sim.scanLeft >= T.scanCooldownReset) return true;
+  if (now - quietSince(sim) >= T.scanCooldownReset) return true;
   return !(now < sim.scanQuietUntil);
+}
+
+/// The instant the quiet period of the cooldown runs from: the last exit from scanning without
+/// the face-in-view signal (#850), the last face seen while scanning with it (GitHub #840: the
+/// host may report scanning for the whole lock, so only a minute without a face starts over).
+function quietSince(sim) {
+  return sim.face === null ? sim.scanLeft : sim.faceSeenAt;
 }
 
 function startScan(sim) {
   const now = sim.simT;
-  if (now - sim.scanLeft >= T.scanCooldownReset) {
+  if (now - quietSince(sim) >= T.scanCooldownReset) {
     sim.scanCooldown = T.scanCooldown;
     sim.scanQuietUntil = -Infinity;
   }
   if (!(sim.scanCooldown > 0)) sim.scanCooldown = T.scanCooldown;
+  sim.scanHold = -Infinity;
   if (!scanLookDue(sim, now)) {
     sim.scanStart = -Infinity;
     return;
@@ -206,8 +256,9 @@ function startScan(sim) {
 export function moodOf(sim) {
   const now = sim.simT;
   if (sim.feed.alarm) return "alarm";
-  // The scan look only for T.scanLook after the transition into scanning; then as if idle.
-  if (sim.feed.state === "scanning" && now - sim.scanStart < T.scanLook) return "scan";
+  // The scan look only for T.scanLook after the transition into scanning, or while a face holds
+  // it (GitHub #840); then as if idle.
+  if (scanLookAlive(sim, now)) return "scan";
   if (sim.feed.state === "awaiting_intent") return "intent";
   if (now < sim.badUntil) return "bad";
   if (now < sim.missUntil) return "miss";

@@ -115,15 +115,7 @@ pub fn shared_fetch(
     let view = fetch_view(socket, uid, left);
     if cache_enabled.is_some() {
         if let Some(stamp_ms) = now_ms() {
-            let failures = if view.available() {
-                0
-            } else {
-                previous
-                    .filter(|record| record.socket_hash == hash)
-                    .map_or(0, |record| record.failures)
-                    .saturating_add(1)
-                    .min(MAX_RECORDED_FAILURES)
-            };
+            let failures = next_failures(previous, hash, view.available());
             write_record(
                 file,
                 &Record {
@@ -136,6 +128,20 @@ pub fn shared_fetch(
         }
     }
     outcome(view, Source::Daemon)
+}
+
+/// The failure count of the record written after an exchange: `0` after an answer, else the
+/// previous count of the same socket plus one, saturating at [`MAX_RECORDED_FAILURES`].
+pub(crate) fn next_failures(previous: Option<Record>, hash: u64, available: bool) -> u8 {
+    if available {
+        0
+    } else {
+        previous
+            .filter(|record| record.socket_hash == hash)
+            .map_or(0, |record| record.failures)
+            .saturating_add(1)
+            .min(MAX_RECORDED_FAILURES)
+    }
 }
 
 fn outcome(view: LockView, source: Source) -> SharedOutcome {
@@ -155,7 +161,14 @@ pub fn runtime_dir_is_private(runtime_dir: Option<&Path>, uid: u32) -> bool {
 }
 
 /// Opens the private lock file, or `None` when the directory or the file is unsafe.
-fn open_lock_file(runtime_dir: Option<&Path>, uid: u32) -> Option<File> {
+pub(crate) fn open_lock_file(runtime_dir: Option<&Path>, uid: u32) -> Option<File> {
+    open_private_file(runtime_dir, uid, LOCK_FILE_NAME)
+}
+
+/// Opens (creating it 0600 if needed) the regular file `name` of the private `runtime_dir`,
+/// without following a symbolic link; `None` unless the opened descriptor is a regular file of
+/// `uid` with one link and no group or other permission bit.
+pub(crate) fn open_private_file(runtime_dir: Option<&Path>, uid: u32, name: &str) -> Option<File> {
     if !runtime_dir_is_private(runtime_dir, uid) {
         return None;
     }
@@ -167,7 +180,7 @@ fn open_lock_file(runtime_dir: Option<&Path>, uid: u32) -> Option<File> {
         .truncate(false)
         .mode(0o600)
         .custom_flags(OFlag::O_NOFOLLOW.bits() | OFlag::O_CLOEXEC.bits())
-        .open(dir.join(LOCK_FILE_NAME))
+        .open(dir.join(name))
         .ok()?;
     // Authoritative check on the opened descriptor (fstat).
     let meta = file.metadata().ok()?;
@@ -179,7 +192,7 @@ fn open_lock_file(runtime_dir: Option<&Path>, uid: u32) -> Option<File> {
 }
 
 /// Takes the exclusive lock, retrying a busy lock every [`LOCK_RETRY_MS`] until `deadline`.
-fn lock_before_deadline(file: File, deadline: Deadline) -> Option<Flock<File>> {
+pub(crate) fn lock_before_deadline(file: File, deadline: Deadline) -> Option<Flock<File>> {
     let mut file = file;
     loop {
         match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
@@ -194,8 +207,15 @@ fn lock_before_deadline(file: File, deadline: Deadline) -> Option<Flock<File>> {
     }
 }
 
-fn read_record(file: &File) -> Option<Record> {
+pub(crate) fn read_record(file: &File) -> Option<Record> {
     let mut buf = [0u8; MAX_CACHE_BYTES + 1];
+    let len = read_bounded(file, &mut buf)?;
+    decode_record(buf.get(..len)?)
+}
+
+/// Reads the whole of `file` into `buf`; `None` on an error or when the file does not fit in
+/// `buf` with one byte to spare (an oversized file is never a record).
+pub(crate) fn read_bounded(file: &File, buf: &mut [u8]) -> Option<usize> {
     let mut len = 0usize;
     loop {
         let rest = buf.get_mut(len..)?;
@@ -210,13 +230,18 @@ fn read_record(file: &File) -> Option<Record> {
             Err(_) => return None,
         }
     }
-    decode_record(buf.get(..len)?)
+    Some(len)
 }
 
-fn write_record(file: &File, record: &Record) {
-    // A failed write only costs a cache miss later: the record is never a decision.
+pub(crate) fn write_record(file: &File, record: &Record) {
+    write_text(file, &encode_record(record));
+}
+
+/// Replaces the content of `file` with `text`. A failed write only costs a cache miss later: a
+/// record is never a decision.
+pub(crate) fn write_text(file: &File, text: &str) {
     if file.set_len(0).is_ok() {
-        let _ignored = file.write_all_at(encode_record(record).as_bytes(), 0);
+        let _ignored = file.write_all_at(text.as_bytes(), 0);
     }
 }
 

@@ -28,8 +28,8 @@ use super::{
 use crate::backoff_store::FaceBackoffStore;
 use crate::camera_trust::CameraTrust;
 use crate::consensus::{
-    run_face_consensus, run_face_consensus_gated, wake_camera, ConsensusContext, ConsensusRun,
-    GatedConsensusRun, MAX_CAMERA_WAKE_WAIT_MS,
+    observe_faces, run_face_consensus, run_face_consensus_gated, wake_camera, ConsensusContext,
+    ConsensusRun, GatedConsensusRun, MAX_CAMERA_WAKE_WAIT_MS,
 };
 use crate::dead_man::DeadManRule;
 use crate::error::DaemonError;
@@ -39,7 +39,9 @@ use crate::inference::{
 use crate::intent_burst::{
     run_intent_burst, IntentBurstContext, IntentBurstEnd, INTENT_BURST_BUDGET_MS,
 };
-use crate::lock_state::{LockStateBoard, ScanEnd, NOT_RECOGNIZED_REVEAL_FLOOR_MS, REVEAL_FLOOR_NS};
+use crate::lock_state::{
+    FaceMarker, LockStateBoard, ScanEnd, NOT_RECOGNIZED_REVEAL_FLOOR_MS, REVEAL_FLOOR_NS,
+};
 use crate::pipeline::{
     classify_template, current_monotonic_nanos, current_monotonic_nanos_from_clock,
     current_unix_nanos, PipelineComponents, TemplateModelBinding, DECISION_BUDGET_MS,
@@ -1045,7 +1047,10 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         };
         let target_uid = candidate.entry.uid;
         let period_key = (candidate.id.clone(), candidate.entry.epoch);
-        let outcome = self.scan(candidate, camera_epoch).await;
+        // GitHub #840: the captures of this scan stamp its face-in-view bit.
+        let outcome = self
+            .scan(candidate, camera_epoch, published.face_marker())
+            .await;
         // GitHub #515: count the non-unlocking outcomes of this lock period. Only a
         // presentation-attack veto counts toward the cap, never a non-match (caveat G202-01).
         let counted = match &outcome {
@@ -1176,7 +1181,12 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
     }
 
     /// Steps 11–14 of one scan.
-    async fn scan(&mut self, candidate: Candidate, camera_epoch: u64) -> ScanOutcome {
+    async fn scan(
+        &mut self,
+        candidate: Candidate,
+        camera_epoch: u64,
+        face_marker: FaceMarker,
+    ) -> ScanOutcome {
         let Candidate {
             id,
             entry,
@@ -1260,15 +1270,22 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             match self.attention {
                 // Without the gate (the default) the consensus is exactly GitHub #323's.
                 None => GatedConsensusRun {
-                    run: run_face_consensus(&ctx, template.embedding.as_slice(), deadline).await,
+                    run: observe_faces(
+                        face_marker,
+                        run_face_consensus(&ctx, template.embedding.as_slice(), deadline),
+                    )
+                    .await,
                     attention_refusal: None,
                 },
                 Some(gate) => {
-                    run_face_consensus_gated(
-                        &ctx,
-                        template.embedding.as_slice(),
-                        deadline,
-                        Some(gate),
+                    observe_faces(
+                        face_marker,
+                        run_face_consensus_gated(
+                            &ctx,
+                            template.embedding.as_slice(),
+                            deadline,
+                            Some(gate),
+                        ),
                     )
                     .await
                 }

@@ -47,6 +47,21 @@ export function parseFeedLine(text) {
   return parsed === null ? off() : parsed;
 }
 
+/// The face-in-view bit of a valid line (GitHub #840): true or false when the line carries a
+/// boolean `face` key, else null (no signal: an older soos-lockstatus or soos-daemon, a wrong
+/// type or an invalid line). Kept apart from parseFeedLine, whose result stays four fields.
+export function parseFeedFace(text) {
+  if (parseChecked(text) === null) return null;
+  let v;
+  try {
+    v = JSON.parse(text);
+  } catch (e) {
+    return null;
+  }
+  if (!own(v, "face") || typeof v.face !== "boolean") return null;
+  return v.face;
+}
+
 /// The four typed fields of a valid line, else null.
 function parseChecked(text) {
   if (typeof text !== "string") return null;

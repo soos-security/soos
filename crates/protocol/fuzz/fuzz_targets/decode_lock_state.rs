@@ -2,7 +2,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use soos_protocol::types::{
-    LockStateResponse, LockWidgetState, Response, LOCK_STATE_RESPONSE_MAX_PAYLOAD,
+    LockStateFaceResponse, LockStateResponse, LockWidgetState, Response,
+    LOCK_STATE_FACE_RESPONSE_MAX_PAYLOAD, LOCK_STATE_RESPONSE_MAX_PAYLOAD,
 };
 use soos_protocol::{decode, encode};
 
@@ -23,6 +24,16 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(frame) = encode(&resp) {
             assert!(frame.len() - 4 <= LOCK_STATE_RESPONSE_MAX_PAYLOAD);
             assert_eq!(decode::<LockStateResponse>(&frame).ok(), Some(resp));
+        }
+    }
+    // GitHub #840: the face answer of `LockStateFace` never panics, is never also a plain
+    // answer or a refusal, stays within its 14-byte bound and round-trips.
+    if let Ok(resp) = decode::<LockStateFaceResponse>(data) {
+        assert!(decode::<LockStateResponse>(data).is_err());
+        assert!(decode::<Response>(data).is_err());
+        if let Ok(frame) = encode(&resp) {
+            assert!(frame.len() - 4 <= LOCK_STATE_FACE_RESPONSE_MAX_PAYLOAD);
+            assert_eq!(decode::<LockStateFaceResponse>(&frame).ok(), Some(resp));
         }
     }
 });

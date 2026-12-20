@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::alarm::ALARM_WATCH_POLL_MS;
+use crate::face::{shared_fetch_face, FaceSupport, FaceView};
 use crate::format::json_with_options;
 use crate::shared::{boottime_now_ms, shared_fetch, Source};
 use crate::view::{LockView, Presented};
@@ -91,6 +92,67 @@ impl Poller {
             self.last = outcome.view;
         }
         (self.last, delay)
+    }
+}
+
+/// Polls the user's lock state and the face-in-view bit through
+/// [`crate::face::shared_fetch_face`] (`--watch --eyes`, GitHub #840): the cadence, back-off
+/// and busy-lock rules of [`Poller`].
+#[derive(Debug)]
+pub struct FacePoller {
+    socket: PathBuf,
+    runtime_dir: Option<PathBuf>,
+    uid: u32,
+    interval: Duration,
+    backoff: Backoff,
+    support: FaceSupport,
+    last: FaceView,
+}
+
+impl FacePoller {
+    /// A poller of `uid` through `socket`, coordinated in `runtime_dir`; the interval is clamped.
+    #[must_use]
+    pub fn new(socket: PathBuf, runtime_dir: Option<PathBuf>, uid: u32, interval_ms: u64) -> Self {
+        Self {
+            socket,
+            runtime_dir,
+            uid,
+            interval: Duration::from_millis(clamp_interval_ms(interval_ms)),
+            backoff: Backoff::default(),
+            support: FaceSupport::new(),
+            last: FaceView::UNAVAILABLE,
+        }
+    }
+
+    /// One poll: the view, the bit and the delay before the next poll. A busy coordination lock
+    /// returns the previous result (unavailable before the first answer).
+    pub fn poll(&mut self) -> (FaceView, Duration) {
+        let outcome = shared_fetch_face(
+            self.runtime_dir.as_deref(),
+            &self.socket,
+            self.uid,
+            Duration::from_millis(EXCHANGE_BUDGET_MS),
+            &boottime_now_ms,
+            &mut self.support,
+        );
+        let ok = outcome.source != Source::Daemon || outcome.view.view.available();
+        let delay = self.backoff.next_delay(self.interval, ok);
+        if outcome.source != Source::LockBusy {
+            self.last = outcome.view;
+        }
+        (self.last, delay)
+    }
+}
+
+/// Poll seam of [`watch_with_eyes_face`]: one daemon poll with the face-in-view bit.
+pub trait FaceViewSource {
+    /// One daemon poll.
+    fn poll(&mut self) -> (FaceView, Duration);
+}
+
+impl FaceViewSource for FacePoller {
+    fn poll(&mut self) -> (FaceView, Duration) {
+        FacePoller::poll(self)
     }
 }
 
@@ -334,12 +396,54 @@ pub fn watch_with_eyes<W: Write>(
     eyes: &mut dyn FnMut() -> u16,
     clock: &mut dyn WatchClock,
 ) -> std::io::Result<()> {
+    let mut poll = || {
+        let (view, delay) = source.poll();
+        (FaceView { view, face: None }, delay)
+    };
+    eyes_loop(&mut poll, out, keep_running, options, alarm, eyes, clock)
+}
+
+/// [`watch_with_eyes`] with the face-in-view bit (GitHub #840): when the daemon gave the signal
+/// (and the view is available) the line carries `"face":true|false` right before `eyes`, and a
+/// change of the bit alone writes a line; without a signal every line is byte-identical to
+/// [`watch_with_eyes`].
+///
+/// # Errors
+///
+/// The first write error; `Ok(())` once `keep_running` returns false.
+pub fn watch_with_eyes_face<W: Write>(
+    source: &mut dyn FaceViewSource,
+    out: &mut W,
+    keep_running: &dyn Fn() -> bool,
+    options: EyesWatchOptions,
+    alarm: &dyn Fn() -> bool,
+    eyes: &mut dyn FnMut() -> u16,
+    clock: &mut dyn WatchClock,
+) -> std::io::Result<()> {
+    let mut poll = || source.poll();
+    eyes_loop(&mut poll, out, keep_running, options, alarm, eyes, clock)
+}
+
+/// What one eyes line shows: presented state, availability, sequence, remote view, alarm, face
+/// bit and eyes value (a line is written when it changes).
+type EyesLineKey = (Presented, bool, u64, bool, bool, Option<bool>, u16);
+
+/// The loop of [`watch_with_eyes`] and [`watch_with_eyes_face`].
+fn eyes_loop<W: Write>(
+    poll: &mut dyn FnMut() -> (FaceView, Duration),
+    out: &mut W,
+    keep_running: &dyn Fn() -> bool,
+    options: EyesWatchOptions,
+    alarm: &dyn Fn() -> bool,
+    eyes: &mut dyn FnMut() -> u16,
+    clock: &mut dyn WatchClock,
+) -> std::io::Result<()> {
     let line_options = WatchOptions {
         remote_view: options.remote_view,
         alarm: options.alarm,
     };
-    let mut last: Option<(Presented, bool, u64, bool, bool, u16)> = None;
-    let mut view = LockView::UNAVAILABLE;
+    let mut last: Option<EyesLineKey> = None;
+    let mut view = FaceView::UNAVAILABLE;
     let mut alarm_on = false;
     let mut eyes_value = 0_u16;
     // `None`: due now (eyes, alarm) or not scheduled (daemon, while the eyes are off).
@@ -354,7 +458,7 @@ pub fn watch_with_eyes<W: Write>(
             if eyes_value == 0 {
                 // Off: forget the daemon until a tick reads a density again.
                 next_poll = None;
-                view = LockView::UNAVAILABLE;
+                view = FaceView::UNAVAILABLE;
             }
         }
         if options.alarm && next_alarm.is_none_or(|due| now >= due) {
@@ -362,21 +466,23 @@ pub fn watch_with_eyes<W: Write>(
             next_alarm = Some(now.saturating_add(ALARM_WATCH_POLL_MS));
         }
         if eyes_value > 0 && next_poll.is_none_or(|due| now >= due) {
-            let (polled, delay) = source.poll();
+            let (polled, delay) = poll();
             view = polled;
             let delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
             next_poll = Some(clock.now_ms().saturating_add(delay_ms));
         }
+        let face = view.shown_face();
         let key = (
-            view.presented(),
-            view.available(),
-            view.sequence,
-            options.remote_view && view.remote_view,
+            view.view.presented(),
+            view.view.available(),
+            view.view.sequence,
+            options.remote_view && view.view.remote_view,
             options.alarm && alarm_on,
+            face,
             eyes_value,
         );
         if last != Some(key) {
-            let line = eyes_json(&view, line_options, alarm_on, eyes_value);
+            let line = eyes_json(&view.view, line_options, alarm_on, face, eyes_value);
             out.write_all(line.as_bytes())?;
             out.flush()?;
             last = Some(key);
@@ -398,9 +504,19 @@ pub fn watch_with_eyes<W: Write>(
     Ok(())
 }
 
-/// One `--watch --eyes` line with its newline: the keys of [`json_with_options`], then `eyes`.
-fn eyes_json(view: &LockView, options: WatchOptions, alarm: bool, eyes: u16) -> String {
+/// One `--watch --eyes` line with its newline: the keys of [`json_with_options`], then `face`
+/// when the daemon gave the signal (GitHub #840), then `eyes`.
+fn eyes_json(
+    view: &LockView,
+    options: WatchOptions,
+    alarm: bool,
+    face: Option<bool>,
+    eyes: u16,
+) -> String {
     let base = json_with_options(view, options, alarm);
     let head = base.strip_suffix('}').unwrap_or(&base);
-    format!("{head},\"eyes\":{eyes}}}\n")
+    match face {
+        Some(face) => format!("{head},\"face\":{face},\"eyes\":{eyes}}}\n"),
+        None => format!("{head},\"eyes\":{eyes}}}\n"),
+    }
 }

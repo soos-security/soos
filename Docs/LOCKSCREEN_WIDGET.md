@@ -921,6 +921,19 @@ call three content-free hooks: `passwordRejected()` (its own PAM conversation fa
 reaction follows the locker's own unlock. The eyes never see a key value, text, the password
 length, a camera image, a user name or a path. A daemon that does not answer looks idle.
 
+**Face in view** (GitHub #840, ADR 2026-12-20 "Face-in-View Signal for the Lock-Screen Eyes").
+With `--eyes` the bridge asks the daemon with `LockStateFace` (`Docs/IPC_PROTOCOL.md` §14.1) and,
+when the daemon gives the signal, writes one more key right before `eyes`:
+`"face":true|false`, true while the face detector has seen a face during the current scan (a
+coarse bit: never whether the face matched or passed presentation-attack detection, never a
+score or an identity; visible 400 ms after the inference that saw it, cleared when the scan's end
+is revealed). A daemon older than the signal gives none: the line keeps its six keys and the eyes
+behave as before (`T.scanCooldown` alone). The key is read by `Core.parseFeedFace`; no other
+adapter reads or shows it, and it is never rendered as words. When the daemon closes the
+connection on the face request (a daemon older than the signal, but also a daemon restarting),
+the bridge asks the plain way and does not send the face request again for 30 s: the eyes behave
+as without the signal meanwhile.
+
 ### 14.3 Plugging it into a quickshell locker
 
 The module is installed in `<prefix>/share/soos/quickshell/SoosLockEyes/` (`LockEyesFeed.qml`,
@@ -1013,6 +1026,13 @@ mkdir -p ~/.config/soos && printf 'enabled = true\n' > ~/.config/soos/lock-eyes.
   (`T.scanCooldownMax`), and back to 12 s once the feed stays out of `scanning` for 60 s
   (`T.scanCooldownReset`). A scan restart inside the cooldown is not a new feed state for the
   giant either, so it does not shrink the wall.
+  **With the face-in-view signal** (§14.2, a daemon with GitHub #840) a scan look starts only when a
+  face is in view: on the switch into `scanning` with a face, or when a face appears while the
+  state stays `scanning`. It lasts `T.scanLook`, or as long as the face stays (a face missing for
+  less than `T.faceGap`, 1.5 s, between two back-to-back host scans keeps it), at most
+  `T.faceLookMax` (15 s) from its start, then the eyes rest. The cooldown above still caps the
+  looks; its 60 s reset counts from the last face seen while scanning. Scanning without a face
+  shows no look and does not shrink the giant.
 - **Sound**: none, ever. The module has no sound element and runs no audio program.
 
 ### 14.5 Cost and fail-safe

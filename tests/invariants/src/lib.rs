@@ -4716,6 +4716,13 @@ mod kbd_backlight_contract;
 #[cfg(test)]
 mod lock_eyes_contract;
 
+/// Face-in-view signal of the lock-screen eyes (GitHub #840, owner decisions of 2026-12-20,
+/// spec `AI/architect_spec_lock_eyes_face_signal.md`; row LEF10): the coarse
+/// `LockStateFaceResponse`, the read path and producers in the daemon, the bridge and module
+/// wiring, the documents and the ADR.
+#[cfg(test)]
+mod lock_eyes_face_contract;
+
 /// Lock-screen mascot, PRs B0 and B1a (GitHub #840, spec `AI/architect_spec_lock_eyes_mascot.md`
 /// §11.2; rows LEY28, LEY29, LEY32, LEY55): trimmed reference mockups, the pointer fail-safe,
 /// hooks that never throw and their guarded locker calls, the keystroke backstop timer, the

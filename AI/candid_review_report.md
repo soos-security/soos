@@ -1,114 +1,90 @@
 # Candid Review Report
 
 - **Date**: 2026-12-20
-- **Target Branch**: `fix/tap-unlock-cached-path-check`
-- **Base (merge-base)**: `56cd85fd`
-- **Reviewed-Diff-Fingerprint**: `5650b95273fb4eed0c5daa220ebaee9ee2e496eeafae7d0a1482be4cc9da91bf`
-- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/462_tap_unlock_cached_path_check.md`,
-  `Docs/PROXIMITY_TAP_UNLOCK.md`, `crates/daemon/src/proximity/bluez.rs`
+- **Target Branch**: `feat/lock-eyes-face-signal`
+- **Base (merge-base)**: `28014dbd`
+- **Reviewed-Diff-Fingerprint**: `aa65768806994e94ef307f323ce5bd6d71d0000fad2d5e6ddcfd1eed9712146d`
+- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_lock_eyes_face_signal.md, AI/walkthroughs/463_lock_eyes_face_signal.md, Docs/DAEMON.md, Docs/IPC_PROTOCOL.md, Docs/LOCKSCREEN_WIDGET.md, crates/daemon/src/{consensus.rs,dispatcher.rs,lock_state.rs,presence/worker.rs}, crates/daemon/tests/it/{lock_state_face_board_tests.rs,lock_state_face_dispatcher_tests.rs,main.rs}, crates/lockstatus/src/{client.rs,face.rs,lib.rs,main.rs,poll.rs,shared.rs}, crates/lockstatus/tests/lockstatus_face_tests.rs, crates/protocol/fuzz/fuzz_targets/decode_lock_state.rs, crates/protocol/src/{lib.rs,types.rs}, crates/protocol/tests/lock_state_face_tests.rs, packaging/quickshell/SoosLockEyes/{LockEyesEyes.qml,LockEyesFeed.qml,core/constants.mjs,core/eyes.mjs,core/feed.mjs,core/index.mjs,core/moods.mjs,core/stage.mjs}, tests/invariants/src/{lib.rs,lock_eyes_face_contract.rs}, tests/lock-eyes/face_signal.test.mjs
 
 ## 1. Executive Summary
 
-Review follow-up of the tap unlock PC side (GitHub #684, merged in #887). The tap characteristic
-path cache of `ZbusBluez` moves from a `HashMap<UUID, path>` to a private `TapPathCache` keyed by
-(device object path, UUID) that keeps only the current device's entries. A cache hit is now used
-only after one bounded `Properties.Get(GattCharacteristic1, "UUID")` through the existing `call`
-helper and the pure check `cached_tap_path_verified` (strict child of the device object, UUID equal
-ignoring ASCII case). A refused hit forgets the UUID and falls back to the unchanged
-`GetManagedObjects` resolution. The production logic is correct and fails closed, and no existing
-test is touched. The first review pass found one MAJOR problem: the new test module used `.expect(`
-but allowed only `clippy::unwrap_used`, so the workspace `clippy::expect_used = "deny"` would have
-failed the CI clippy gate. The author added `clippy::expect_used` to the module's `#[allow(...)]`,
-changed no assertion, and regenerated the patch, so this report covers the new fingerprint. No open
-findings remain.
+The diff adds `RequestKind::LockStateFace` (wire value 6) answered by a 14-byte `LockStateFaceResponse`
+that carries one coarse face-in-view bit for the opt-in lock-screen eyes (GitHub #840). The daemon
+latches the bit per scan through a task-local `FaceMarker` set only by `observe_faces` around the PAM
+and presence scans, reveals it at `max(inference start + 400 ms, result time)` and clears it when the
+scan's end is revealed; the read path serves it only to a UID with a local seat session. The bridge
+adds a coordinated face client with a sibling cache file and an old-daemon fallback, and the QML/JS
+module consumes the bit. Both MINOR findings of the previous review are resolved or documented. No
+CRITICAL or MAJOR defect found.
 
 ## 2. Test Changes
 
-Mechanical listing over `target/candid_diff.patch`:
-
-- Test files touched: none by path. The patch adds a new inline module `tap_path_cache_tests` at the
-  end of `crates/daemon/src/proximity/bluez.rs`. The `AI/VERIFICATION_MATRIX.md` and walkthrough
-  matches are documentation.
-- Removed or changed assertions (`^-` lines with `assert`, `#[test]`, `proptest!`, `should_panic`):
-  none. The only removed lines are production code: the old `HashMap<&'static str, String>` field,
-  the early `cached` lookup, the unverified `return Ok(path)`, `insert(uuid, ..)` and
-  `remove(uuid)`.
-- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance, epsilon): none.
-- Inline `mod tests`: the existing `mod tests` of `bluez.rs` is unchanged. One new module,
-  `mod tap_path_cache_tests`, is added.
-
-No test weakening. PTU29 to PTU31 are new criteria, and each has a matrix row.
+Mechanical listing (step 3 of the skill): no removed or changed assertion (`^-` grep empty), no new
+`#[ignore]`, `should_panic`, tolerance or epsilon, no inline `mod tests` change.
+- New files: `crates/daemon/tests/it/lock_state_face_board_tests.rs`, `crates/daemon/tests/it/lock_state_face_dispatcher_tests.rs`, `crates/lockstatus/tests/lockstatus_face_tests.rs`, `crates/protocol/tests/lock_state_face_tests.rs`, `tests/invariants/src/lock_eyes_face_contract.rs`, `tests/lock-eyes/face_signal.test.mjs`.
+- `crates/daemon/tests/it/main.rs`: two added `mod` lines only.
+- `tests/invariants/src/lib.rs`: one added `#[cfg(test)] mod lock_eyes_face_contract;` with a doc comment only.
+- Fuzz target `decode_lock_state.rs`: additive checks only (face answer never decodes as plain/refusal, bound, round-trip).
+- `node --test tests/lock-eyes/face_signal.test.mjs`: 17/17 pass.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Scenario: after a re-pair, the cache still holds the old device's path. The lookup now runs after
-  `device_object` and is keyed by the current device, so the old entry misses. `insert` also runs
-  `retain` on the current device first, so stale entries are evicted (PTU29). PASS.
-- Scenario: BlueZ re-enumerated the GATT database, and the cached path now names another
-  characteristic. The `UUID` read returns the other UUID, so `cached_tap_path_verified` is false and
-  the code forgets the entry and resolves it again (PTU30, PTU31). If the object vanished, `Get`
-  fails with a method error, which is mapped to `false` and handled the same way. PASS.
-- Scenario: a prefix look-alike (`dev_..._55` against `dev_..._551/...`) or the device object
-  itself. The check strips `device`, then requires `/` and a non-empty rest. This is stricter than
-  `find_characteristic`, which uses the `"{device}/"` prefix. PASS.
-- Scenario: a transport failure or timeout on the `Get`. `call` already ran `reset()`, which clears
-  the slot, the device and the whole cache, and `Err(error)` is returned. Nothing stale survives.
-  PASS.
-- Scenario: a non-string or malformed reply. `deserialize::<OwnedVariant>()` fails, or the value
-  does not match `Variant::Str`, so the hit is refused. PASS.
-- Scenario: a race between two tap steps. The mutex is released between `get`, the call and
-  `forget`/`insert`. The worst case is a redundant resolution. A path that goes stale after the
-  check makes the next GATT call fail, and `forget_tap_path` handles that. A wrong characteristic
-  cannot unlock anyway, because the grant depends on the signed challenge answer checked in
-  `tap_unlock.rs`. PASS.
-- `forget_tap_path` keeps its meaning: it drops every entry of the UUID. `reset` uses `clear`. No
-  other consumer of `tap_paths` exists outside `bluez.rs`, and the invariant
-  `proximity_pairing_contract` (`"GetManagedObjects"` present, no `/dev_{` path built) still holds.
-  PASS.
+- Old daemon on kind 6: `decode_client_message` fails, the connection is closed, the client gets
+  `Io(UnexpectedEof)`, falls back to `LockState` in the same call within the remaining budget and
+  holds the face request off for 30 s. A refusal (`Response`) is `Refused`, not taken for an old
+  daemon. PASS.
+- Previous MINOR (any `Io` error starts the hold-off): unchanged in code but now documented in
+  `Docs/LOCKSCREEN_WIDGET.md` (a restarting daemon also triggers it; the eyes behave as without the
+  signal for 30 s). The consequence is a bounded, fail-quiet degradation with no security impact. Accepted.
+- Superseded scan, ended scan, second hit: `mark_face` rejects all three; `running_at` mirrors
+  `project`'s reveal rule and `MAX_SCANNING_MS`. Unreadable clock at inference start
+  (`u64::MAX`) saturates to never-visible. PASS.
+- Cache: a reusable main record without a matching sibling (stamp + socket hash) forces a fresh
+  exchange, so a plain client's record never yields a bit; failure records hold the face client off. PASS.
+- JS band/giant: `face === null` keeps #850 behaviour; face edge only while scanning, capped by
+  `T.faceLookMax` and the cooldown. PASS.
 
 ### PAM Concurrency & Deadlines
-- No file under `crates/pam` changes. In the daemon, the new call goes through `self.call`, which
-  is bounded by `tokio::time::timeout(BLUEZ_CALL_TIMEOUT_MS)` and the zbus `method_timeout`, inside
-  the driver's 2 s `TAP_CALL_TIMEOUT_MS`. A slow chain becomes a failed read, never an unlock. The
-  `test_pxy21_bluez_backend_uses_pinned_bus_and_deadlines` contract is unaffected. PASS.
+- `crates/pam` untouched. Bridge exchanges stay under one cumulative `Deadline`; fallback only runs
+  with at least `MIN_EXCHANGE_BUDGET_MS` left; still one daemon connection at a time under the flock. PASS.
 
 ### Panic Safety & Fail-Closed
-- Production code has no `unwrap`, `expect`, indexing or `panic!`. `is_ok_and` and `is_some_and`
-  are used. Every error and refusal falls to `false`, then forget and re-resolve, or to `Err`. Only
-  one `return Ok(path)` exists on the hit path, and it is guarded by `verified`. No error becomes a
-  grant. PASS.
+- No `unwrap/expect/panic!`/indexing added in production (`buf.get(..len)?`, slice patterns,
+  `saturating_*`). The bit never feeds a decision; no path to `Allow`/`PAM_SUCCESS`. `task_local`
+  `try_with` absent means no marking (absence-lock probe). PASS.
 
 ### Test Integrity & Anti-Weakening
-- PTU29 fails against a UUID-only key: the "another device misses" and `len() == 1` eviction
-  assertions catch it. PTU30 fails against a plain `starts_with(device)` check (look-alike, device
-  itself) and against a check that ignores `reported` (other UUID, number). PTU31 is a source-order
-  check, the usual pattern of the repository. The split on `"\n    }\n"` isolates the function
-  body correctly, because inner blocks close at deeper indentation. PASS.
-- Lint scenario: the clippy gate (`--all-targets -D warnings`, `expect_used = "deny"` in the
-  workspace lints, no `clippy.toml`). In the first pass, `.expect(` at `bluez.rs:824` was not
-  allowed: MAJOR. Resolved: the module attribute is now `#[allow(clippy::unwrap_used,
-  clippy::expect_used, reason = "unit test")]`, matching the precedent of `dead_man.rs`. No
-  assertion changed, and the production hunks are byte-identical to the first pass. PASS.
+- Only new test files and `mod` registrations. LEF4 tests distinguish hit/non-hit classes
+  (spoof, several faces, quality gate vs no face, below confidence), so a wrong classifier fails. PASS.
 
 ### Memory, Bounds & Secrets
-- The cache holds at most one device's entries, one per tap UUID (two UUIDs), and stays bounded.
-  The `Get` reply is a single variant. No log call is added, and no address, path, key or nonce is
-  logged. PASS.
+- Previous MINOR (`detector_hit` omitted post-detection errors): resolved; `MissingLandmarks`,
+  `AlignmentFailed`, `InvalidPadEnsemble`, `DimensionMismatch`, `DegenerateEmbedding` are now hits,
+  so the bit no longer depends on whether PAD passed for those stages. Remaining non-hits:
+  `NoFaceDetected`, `FaceBelowConfidence`, pre-detection input errors and `Inference(_)` (stage
+  unknown; documented in the `observe_faces` doc comment).
+- Timing: visible instant is inference start + 400 ms; residual leak when one inference exceeds
+  400 ms is recorded in spec §6 and the ADR. Default estimate is 80 ms. Accepted.
+- Bit read only after the seat check, `false` in every neutral answer, not logged; response is
+  bounded (14 bytes) and `Zeroizing`-wrapped. Sibling file: O_NOFOLLOW, 0600, fstat-checked,
+  reads bounded to 65 bytes, strict decoder. PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook changes. PASS.
+- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. PASS.
 
 ### English-Only Policy
-- Code comments, the doc section, the matrix rows and the walkthrough are all in English. PASS.
+- All added code, comments, docs and tests are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MAJOR, RESOLVED]** `crates/daemon/src/proximity/bluez.rs` (`tap_path_cache_tests` attribute):
-  the `.expect(` in PTU31 is no longer denied, because `clippy::expect_used` now appears in the
-  module's `#[allow(...)]`. Verified in the regenerated patch.
-- **[SUGGESTION]** `TapPathCache::get` allocates a `String` for each lookup to build the tuple key.
-  This is negligible for two entries and needs no action.
+- **[SUGGESTION]** `crates/daemon/src/consensus.rs:50` — `VisionError::Inference(_)` is a non-hit
+  whatever its stage; a recognition-stage ORT error can only occur after PAD passed while a PAD
+  refusal is a hit. Internal failures are not attacker-induced and the exclusion is documented;
+  optionally tag the stage in a future change if `InferenceError` ever becomes externally triggerable.
+- **[SUGGESTION]** `crates/lockstatus/src/face.rs:239` — the 30 s hold-off also starts on a
+  transient `Io` error from a current daemon (documented in `Docs/LOCKSCREEN_WIDGET.md`); optionally
+  restrict it to `UnexpectedEof` on the first read.
 
 ## 5. Final Verdict
 

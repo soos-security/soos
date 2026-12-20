@@ -27,6 +27,11 @@ export function createEyes(opts) {
     scanQuietUntil: -Infinity,
     scanCooldown: 0,
     scanLeft: -Infinity,
+    // GitHub #840: the face-in-view bit of the feed (null: no signal) and the instant until which
+    // a face keeps the current scan look alive.
+    face: null,
+    scanHold: -Infinity,
+    faceSeenAt: -Infinity,
     wall: null,
     night: false,
     pi: false,
