@@ -1,95 +1,126 @@
 # Candid Review Report
 
-- **Date**: 2026-12-19
-- **Target Branch**: `chore/dependabot-pins`
-- **Base (merge-base)**: `b2947705`
-- **Reviewed-Diff-Fingerprint**: `9b67983f10c73a29dd36074a10f71f4e7e8a667c58fcca9f454c022f1b74478d`
-- **Audited Files**: `.github/dependabot.yml`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/walkthroughs/460_dependabot_safe_action_pins.md`, `Docs/CI_CD_AND_SECURITY.md`,
-  `tests/invariants/src/action_pin.rs` (new), `tests/invariants/src/arch_faillock_ci_contract.rs`,
-  `tests/invariants/src/ci_wall_time_contract.rs`, `tests/invariants/src/distro_matrix.rs`,
-  `tests/invariants/src/lib.rs`, `tests/invariants/src/setup_user_phase_contract.rs`,
-  `tests/invariants/src/systemd_unit_acceptance_contract.rs`
+- **Date**: 2026-12-20
+- **Target Branch**: `chore/ci-test-partitions`
+- **Base (merge-base)**: `36471323`
+- **Reviewed-Diff-Fingerprint**: `5ebed8b70135a685dcc2acfd0a02cfef726a39fac2ba33c4652e5d3d1bd5ee65`
+- **Audited Files**: `.github/workflows/ci.yml`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
+  `AI/walkthroughs/461_ci_test_partitions.md`, `Docs/CI_CD_AND_SECURITY.md`,
+  `scripts/nextest_partition_check.sh`, `tests/invariants/src/ci_wall_time_contract.rs`,
+  `tests/invariants/src/lock_eyes_contract.rs`
 
 ## 1. Executive Summary
-Test-only and configuration change. Nine hard-coded action pin literals in six CI contract files are
-replaced by `crate::action_pin::action_pin(<action>)`, which scans every `.github/workflows/*.y{a,}ml`,
-requires every non-comment use of the action to be exactly `uses: <action>@<40 lowercase hex> # vX.Y.Z`
-and requires all uses to be the same line, then returns that line. Every call site keeps its
-position, count and step checks. `.github/dependabot.yml` drops `groups:` and `include: scope`, so
-titles become `ci: bump <action> from X to Y` / `test: bump @playwright/test from X to Y in
-/tests/browser`. No production code, no PAM path, no workflow file is touched. The only freedom
-gained by the migration is the SHA value, which the owner ruling of 2026-12-19 explicitly accepts.
-No CRITICAL or MAJOR finding.
+
+The change splits the CI `test` job into a 3-runner nextest hash-partition matrix, adds a
+coverage proof (`scripts/nextest_partition_check.sh`) on partition 1, keeps the doctests and the
+single-threaded latency suites on partition 1 only (exactly once per run), moves the lock-eyes
+Node suite out of `lint` into its own `lock-eyes` job that is a `CI Success` dependency, and adds
+a bounded (3 attempts) retry to two host `apt-get update` calls. No check is removed, skipped,
+demoted or moved off pull requests; no timeout is shortened (`test` stays 40 min, `lock-eyes`
+keeps the 10 min budget lint gave it, `lint` stays 10 min). The migrated ci.yml-text assertions
+(CIW4, LEY16) are at least as strict as before, and new CIW7 tests add negative fixtures for the
+coverage script. No CRITICAL or MAJOR finding.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
-- Removed-assertion grep: no `assert`/`#[test]` line removed (the only hit is the ADR paragraph in
-  `AI/DECISIONS.md`, an appended amendment, not test code).
-- Escape-hatch grep (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance): none.
-- Inline `mod tests`: none.
-- Removed literals (each replaced in place, same assertion):
-  - `arch_faillock_ci_contract.rs` `CACHE_RESTORE` / `CACHE_SAVE` (AFC4): still `job.find(..)` with the
-    restore-before-build ordering and the save lookup; only the needle source changed.
-  - `ci_wall_time_contract.rs` `CACHE_RESTORE_PIN` / `CACHE_SAVE_PIN` (CIW3): same restore/save step
-    needle loops.
-  - `ci_wall_time_contract.rs` buildx `at(job, "- uses: ...")` and build-push needle (CIW5): `at()`
-    position kept with the same `- ` prefix; build-push needle still in the same step loop.
-  - `ci_wall_time_contract.rs` `NEXTEST_INSTALLER` (CIW4): `test_job_at` position, `ci.matches(..).count() >= 2`
-    and the non-comment installer-step lookup all kept.
-  - `distro_matrix.rs` (2), `setup_user_phase_contract.rs` SET-U24, `systemd_unit_acceptance_contract.rs`:
-    `job.contains(checkout pin)` kept.
-- Justification: owner ruling 2026-12-19 (CI-text invariants may migrate when each migrated
-  assertion is at least as strict; "any full 40-hex SHA pin with an exact version comment"
-  accepted). Strictness check: old needle = one exact line; new needle = an exact line that must be
-  a full lowercase 40-hex SHA plus `vX.Y.Z`, and additionally identical across all workflows (new
-  rule the old literals lacked). The returned needle is the trimmed line in the same form as the old
-  literal (`uses: ...`), so `contains`/`find`/`matches` semantics are unchanged.
+
+- Test files touched: `tests/invariants/src/ci_wall_time_contract.rs`,
+  `tests/invariants/src/lock_eyes_contract.rs`. No new `#[ignore]`, `should_panic`, tolerance or
+  inline `mod tests` change.
+- Removed/changed assertions:
+  - `lock_eyes_contract.rs` (`test_ley16_ci_runs_node_suite`): the job slice now starts at
+    `  lock-eyes:` instead of `  lint:`; the three checks (`scripts/lock_eyes_tests.sh` present,
+    `timeout-minutes: 10`, no `npm `) and the global `!ci.contains("setup-node")` are unchanged
+    and applied to the job that now runs the suite. Owner-authorised ci.yml-text migration
+    (2026-12-19). Not weaker: CIW7 (`test_ciw7_lock_eyes_job_is_separate_and_required`) adds that
+    the suite is absent from `lint`, the job has `if: github.event_name != 'schedule'`,
+    `persist-credentials: false`, no `needs:`, and is an exact entry of the `CI Success` `needs`
+    list, which closes the only new escape (a job outside the gate).
+  - `ci_wall_time_contract.rs` `NEXTEST_RUN`: the exact-line equality on the single
+    `cargo nextest run` line is kept (`assert_eq!(run_line.trim(), NEXTEST_RUN)`, count == 1);
+    the constant gains only `--partition "hash:${PARTITION}/3"`, with every selection flag
+    unchanged. Added: matrix exactly `partition: [1, 2, 3]`, `fail-fast: false`, `PARTITION`
+    only from the matrix (exactly 2 `${{ matrix.partition }}` occurrences), run step has no
+    `if:`, order run < coverage check < doctests < latency, each once-only step carries
+    `if: matrix.partition == 1`, no `continue-on-error` in the job. Strictly stronger.
+- New tests: `test_ciw7_partition_check_refuses_any_dropped_or_doubled_test` (exact cover passes;
+  missing, doubled, foreign and empty-full fixtures exit 1; `N=1` exits 2; script text pins the
+  list command, the per-K loop, the jq `filter-match` selector, and forbids `nextest run`,
+  `|| true`, `--no-tests`), `test_ciw7_lock_eyes_job_is_separate_and_required`. Both can fail
+  against plausible wrong implementations (e.g. a compare that only checks counts, or a job
+  dropped from `CI Success`).
 
 ## 3. Deep Reasoning Audit
+
 ### Logic & Architecture
-- Predicate `is_pinned_uses_line` (action_pin.rs:46-60): tried `@v2`, `@v2.90.12`, bare SHA, `# v2`,
-  `# v2.90`, `# 2.90.12`, `# v2.90.12-rc1`, 39 and 41 hex, uppercase SHA, trailing text after the
-  version (`split_once(" # ")` leaves `"v2.90.12 trailing"`, the third part is not all digits),
-  `# v1.2.3 # x` (same), prefixed path `other/<action>` (prefix match fails), quoted value
-  (`uses: "..."` fails the prefix) → all refused. PASS.
-- `action_pin` scan (action_pin.rs:77-101): a non-pinned or divergent use anywhere in any workflow
-  panics, so a partial Dependabot bump fails closed; zero uses panic. A line containing the needle
-  under another owner (`x/actions/checkout@`) panics rather than being skipped: fail-closed. PASS.
-- Dependabot titles: with `prefix: "ci"` and no `include: scope`, Dependabot emits `ci: bump <repo>
-  from X to Y` (root directory adds no suffix); the version comes from the `# vX.Y.Z` comment, which
-  the pin rule now enforces on every use. Longest repo today `docker/setup-buildx-action` (26) →
-  41 + 26 = 67 <= 72 even with `999.999.999` versions; the test computes this for every workflow
-  action. npm: 67 chars for 1.64.0 -> 1.65.2. `ci` and `test` are Conventional types. PASS.
+- Scenario: can the partitioning silently drop a test? nextest hash partitioning is a
+  deterministic function of binary id and test name; all runners build the same commit with the
+  same flags and the same pinned nextest (0.9.151). `scripts/nextest_partition_check.sh` lists the
+  full selection (same flags as the run line) and each `hash:K/N`, keeps only
+  `filter-match.status == "matches"` (so ignored tests are excluded on both sides, matching the
+  run), and fails unless the parts are pairwise disjoint (`uniq -d`), have no line outside the
+  full set (`comm -13`), miss none (`comm -23`), and the line counts agree. A schema change that
+  yields no matches empties the full list, which is refused (exit 1): fail-closed. PASS.
+- Scenario: `set -euo pipefail` pitfalls. `list_selected > file` is a plain command, so a
+  `cargo nextest list` or `jq` failure propagates through `pipefail` and `errexit`. `compare` is a
+  subshell function; its `return 1` becomes the command status and `errexit` exits the script.
+  `sed -n 1,5p` reads its full input, so no SIGPIPE on the `uniq`/`comm` pipelines. A part file
+  without a trailing newline would under-count or merge lines, which fails (never passes). Test
+  names cannot contain spaces or newlines. PASS.
+- Scenario: a partition runner that fails or is cancelled. `fail-fast: false`; the aggregated
+  `needs.test.result` is `success` only when all three matrix legs succeed, and `CI Success`
+  rejects any non-`success` result (`ci.yml:901` and its loop). PASS.
+- Scenario: doctests/latency suites lost. They run on partition 1 only, which always exists
+  (matrix pinned by CIW4); the commands are unchanged and still appear exactly once. PASS.
+- Scenario: serial overrides. `.config/nextest.toml` is unchanged; `threads-required =
+  "num-test-threads"` is evaluated per nextest process, so `bench_tests`, `shutdown_tests` and
+  `denial_timing_oracle_tests` still run alone on whichever runner their partition lands; other
+  partitions are on separate machines and cannot load them. PASS.
+- Scenario: job renamed breaks a gate. The `test` display name now includes `K/3`; no script or
+  contract references the old name (`grep` finds only `ci.yml`), and the merge gate is
+  `CI Success`. PASS.
+- Scenario: apt retry masks a failure. The loop exits 1 after the third failed attempt; `&& break`
+  in a list is not subject to `errexit`; the install line runs once. Timeouts unchanged. PASS.
+
 ### PAM Concurrency & Deadlines
-Not touched (no `crates/` change). PASS.
+- No change to `crates/pam` or any runtime code. N/A — PASS.
+
 ### Panic Safety & Fail-Closed
-Panics only in `#[cfg(test)]` contract code, with the module-level clippy allow matching the other
-contract modules. PASS.
+- No production Rust changed. The coverage script fails closed on every error path (missing jq
+  exit 2, cargo/jq failure, empty selection, mismatch). PASS.
+
 ### Test Integrity & Anti-Weakening
-See section 2. The new tests can fail: a tag, short SHA or second pin in any workflow fails
-`test_every_hard_pinned_ci_action_has_one_full_sha_pin` and every migrated contract; reintroducing
-`groups:` or `include: scope` fails the title test. PASS.
+- See section 2: both migrated tests keep every prior assertion on the job that now carries the
+  behaviour, and each gains stricter companions. No test deleted, ignored or loosened. PASS.
+
 ### Memory, Bounds & Secrets
-No production I/O; reads repository files in tests only. PASS.
+- Script uses a `mktemp -d` scratch directory removed by an `EXIT` trap; `N` bounded to 2..16;
+  no secret, token or credential handled. PASS.
+
 ### Supply Chain & Automation
-No workflow change; all `uses:` in `.github/workflows` remain full-SHA pins (verified: cache
-restore/save, checkout, setup-java, upload-artifact, build-push, setup-buildx, rust-cache,
-install-action). Dependabot keeps the 7-day cooldown on both ecosystems; no bot exemption from the
-candid review. No other hard-coded 40-hex action SHA remains in `tests/` or `scripts/`. PASS.
+- Scenario: workflow injection. The matrix value is a static integer reaching the shell only via
+  `env: PARTITION` (asserted: exactly 2 occurrences, job name and env). No `github.event.*` in
+  `run:`. PASS.
+- Pins: the new job reuses the full-SHA `actions/checkout` pin with `persist-credentials: false`;
+  no new action, no new permission, workflow token unchanged. `jq` is a runner tool, no download.
+  Cache writes remain guarded by `refs/heads/main` (rust-cache `save-if`, `actions/cache/save`).
+  PASS.
+
 ### English-Only Policy
-All added text is English. PASS.
+- Code, comments, docs, ADR, matrix and walkthrough are in English. PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[MINOR]** `tests/invariants/src/action_pin.rs:212-213` — the npm title check is a constant string
-  whose length is asserted; it does not read the `@playwright/test` version from
-  `tests/browser/package.json`, so a future 2.x or longer version scheme would not be caught by it.
-  Harmless today (the PR Title CI check still catches an over-long title); optional follow-up.
-- **[SUGGESTION]** `tests/invariants/src/action_pin.rs:33-42` — `is_exact_version_comment` accepts
-  leading zeros (`v01.2.3`); Dependabot never emits them, so no practical impact.
-- **[SUGGESTION]** `tests/invariants/src/action_pin.rs:136-148` — the one-pin rule covers only the six
-  actions the contracts used to hard-code; extending the list to `actions/setup-java`,
-  `actions/upload-artifact` and `Swatinem/rust-cache` would make the "one pin per action" rule
-  repository-wide. Not a regression: those were never hard-coded.
+
+- **[SUGGESTION]** `.github/workflows/ci.yml:262` — on `main`, the three matrix legs compute the
+  same `Swatinem/rust-cache` key and race to save it; only the first succeeds and the others log a
+  harmless "unable to reserve cache" warning. No correctness impact; consider noting it in the
+  walkthrough if the warning appears.
+- **[SUGGESTION]** `.github/workflows/ci.yml:333` — the coverage proof is skipped when partition
+  1's own run step fails (implicit `success()`); the job is red in that case anyway, so nothing is
+  masked, but the proof is only observable on green runs.
+- **[SUGGESTION]** `.github/workflows/ci.yml:262` — the matrix and the new `lock-eyes` job add
+  three concurrent job slots per PR run against the account's concurrent-job limit (concern
+  recorded in ADR "CI Wall Time" item (1)); worth measuring on the first PR runs.
 
 ## 5. Final Verdict
+
 **VERDICT: APPROVED**

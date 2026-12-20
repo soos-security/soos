@@ -1091,9 +1091,18 @@ fn test_ciw5_package_deploy_builds_the_image_with_the_layer_cache() {
 fn nextest_installer() -> String {
     crate::action_pin::action_pin("taiki-e/install-action")
 }
-/// The CI test phase (CIW4): the same selection as the reference `cargo test` command.
+/// The CI test phase (CIW4): the same selection as the reference `cargo test` command, split
+/// into `NEXTEST_PARTITIONS` hash partitions, one per matrix runner (CIW7). The selection flags
+/// are unchanged; `--partition` is the only addition and CIW7 proves the union is the full set.
 const NEXTEST_RUN: &str =
-    "run: cargo nextest run --locked --workspace --all-targets --all-features";
+    "run: cargo nextest run --locked --workspace --all-targets --all-features \
+     --partition \"hash:${PARTITION}/3\"";
+/// Number of partitions of the CI test phase (matrix `partition: [1, 2, 3]`).
+const NEXTEST_PARTITIONS: usize = 3;
+/// The step that proves the partitions are disjoint and cover the full selection (CIW7).
+const PARTITION_CHECK_RUN: &str = "run: ./scripts/nextest_partition_check.sh 3";
+/// The once-only steps of the test job run on partition 1 only.
+const FIRST_PARTITION_IF: &str = "if: matrix.partition == 1";
 /// The build step nextest reuses (same arguments, so the run step builds nothing).
 const TEST_BUILD: &str =
     "run: cargo test --locked --workspace --all-targets --all-features --no-run";
@@ -1200,6 +1209,51 @@ fn test_ciw4_ci_test_phase_runs_pinned_nextest_without_losing_a_test() {
     assert!(
         run < doc && doc < latency,
         "run, doctests, then latency suites"
+    );
+    // CIW7: the partitioned run, its coverage proof, and the once-only steps.
+    let check = test_job_at(job, PARTITION_CHECK_RUN);
+    assert!(
+        run < check && check < doc,
+        "run, partition coverage check, then doctests"
+    );
+    assert!(
+        job.lines().any(|l| l.trim() == "partition: [1, 2, 3]")
+            && job.lines().any(|l| l.trim() == "fail-fast: false")
+            && job
+                .lines()
+                .any(|l| l.trim() == "PARTITION: ${{ matrix.partition }}"),
+        "matrix partition: [1, 2, 3], fail-fast: false, PARTITION from the matrix:\n{job}"
+    );
+    assert_eq!(
+        job.matches("${{ matrix.partition }}").count(),
+        2,
+        "the matrix value reaches only the job name and the PARTITION variable"
+    );
+    let partitions = format!("/{NEXTEST_PARTITIONS}\"");
+    assert!(NEXTEST_RUN.ends_with(&partitions) && PARTITION_CHECK_RUN.ends_with(" 3"));
+    for step_needle in [PARTITION_CHECK_RUN, DOCTEST_RUN, LATENCY_LINES[0]] {
+        let idx = job_lines
+            .iter()
+            .position(|l| l.contains(step_needle) && !is_comment(l))
+            .expect("once-only step");
+        let step = step_of(&job_lines, idx);
+        assert!(
+            step.lines().any(|l| l.trim() == FIRST_PARTITION_IF),
+            "runs exactly once, on partition 1:\n{step}"
+        );
+    }
+    let run_idx = job_lines
+        .iter()
+        .position(|l| l.contains("cargo nextest run") && !is_comment(l))
+        .expect("run step");
+    let run_step = step_of(&job_lines, run_idx);
+    assert!(
+        !run_step.contains("if:"),
+        "every partition runs its tests:\n{run_step}"
+    );
+    assert!(
+        !job.contains("continue-on-error"),
+        "no step of the test job may fail softly"
     );
     assert_eq!(
         job.matches("cargo nextest run").count(),
@@ -1320,4 +1374,142 @@ fn test_ciw4_nextest_version_pin_is_exact() {
     ] {
         assert!(!is_exact_nextest_tool(rejected), "rejected: {rejected}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// CIW7 — partitioned test phase: nothing silently dropped
+// ---------------------------------------------------------------------------
+
+const PARTITION_SCRIPT: &str = "scripts/nextest_partition_check.sh";
+
+/// Runs `nextest_partition_check.sh --compare` on lists written to a scratch directory.
+fn partition_compare(tag: &str, full: &str, parts: &[&str]) -> Output {
+    let dir = scratch_dir(tag);
+    fs::write(dir.join("full"), full).expect("full list");
+    let mut args = vec![
+        "--compare".to_string(),
+        dir.join("full").display().to_string(),
+    ];
+    for (k, part) in parts.iter().enumerate() {
+        let path = dir.join(format!("part{k}"));
+        fs::write(&path, part).expect("part list");
+        args.push(path.display().to_string());
+    }
+    Command::new("bash")
+        .arg(workspace_root().join(PARTITION_SCRIPT))
+        .args(&args)
+        .output()
+        .expect("run nextest_partition_check.sh")
+}
+
+/// CIW7: the coverage check lists the exact selection of the run step (same flags, matched tests
+/// only, every partition `hash:K/N` for K = 1..N) and fails on a test in no partition, in two
+/// partitions, outside the full list, or on an empty full list; a disjoint exact cover passes.
+#[test]
+fn test_ciw7_partition_check_refuses_any_dropped_or_doubled_test() {
+    let script = read(PARTITION_SCRIPT);
+    assert!(script.starts_with("#!/usr/bin/env bash\n"));
+    assert!(script.contains("set -euo pipefail"));
+    let code: String = script
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        code.contains("cargo nextest list --locked --workspace --all-targets --all-features"),
+        "lists the selection of the run step"
+    );
+    assert!(code.contains("--partition \"hash:${k}/${N}\""));
+    assert!(code.contains("for ((k = 1; k <= N; k++))"));
+    assert!(code.contains("select(.value.\"filter-match\".status == \"matches\")"));
+    for forbidden in ["nextest run", "|| true", "--no-tests"] {
+        assert!(
+            !code.contains(forbidden),
+            "`{forbidden}` in {PARTITION_SCRIPT}"
+        );
+    }
+
+    let full = "a::it t1\na::it t2\nb::lib t3\nc::it t4\n";
+    let ok = partition_compare(
+        "part_ok",
+        full,
+        &["a::it t1\nc::it t4\n", "b::lib t3\n", "a::it t2\n"],
+    );
+    assert!(ok.status.success(), "exact cover passes: {}", text(&ok));
+    for (tag, parts) in [
+        (
+            "part_missing",
+            vec!["a::it t1\nc::it t4\n", "b::lib t3\n", ""],
+        ),
+        (
+            "part_double",
+            vec![
+                "a::it t1\na::it t2\nc::it t4\n",
+                "b::lib t3\n",
+                "a::it t2\n",
+            ],
+        ),
+        (
+            "part_extra",
+            vec![
+                "a::it t1\nc::it t4\n",
+                "b::lib t3\nz::it t9\n",
+                "a::it t2\n",
+            ],
+        ),
+    ] {
+        let out = partition_compare(tag, full, &parts);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{tag} must fail: {}",
+            text(&out)
+        );
+    }
+    let empty = partition_compare("part_empty", "", &["", ""]);
+    assert_eq!(
+        empty.status.code(),
+        Some(1),
+        "empty full list: {}",
+        text(&empty)
+    );
+    let usage = Command::new("bash")
+        .arg(workspace_root().join(PARTITION_SCRIPT))
+        .arg("1")
+        .output()
+        .expect("run");
+    assert_eq!(
+        usage.status.code(),
+        Some(2),
+        "one partition is a usage error"
+    );
+}
+
+/// CIW7: the lock-screen eyes Node suite runs in its own job, outside `lint` (so the Docker jobs
+/// that need `lint` are not held back by it), and that job stays a `CI Success` dependency.
+#[test]
+fn test_ciw7_lock_eyes_job_is_separate_and_required() {
+    let ci = read(CI);
+    let lint = ci_job(&ci, "lint");
+    assert!(!lint.contains("lock_eyes_tests.sh"), "out of lint");
+    let job = ci_job(&ci, "lock-eyes");
+    for needle in [
+        "if: github.event_name != 'schedule'",
+        "timeout-minutes: 10",
+        "persist-credentials: false",
+        "run: ./scripts/lock_eyes_tests.sh",
+    ] {
+        assert!(job.contains(needle), "lock-eyes job: `{needle}`:\n{job}");
+    }
+    assert!(!job.contains("needs:"), "starts at once");
+    let needs = ci_job(&ci, "ci-success")
+        .lines()
+        .find(|l| l.trim_start().starts_with("needs:"))
+        .expect("ci-success needs");
+    let list = needs
+        .trim()
+        .strip_prefix("needs: [")
+        .and_then(|l| l.strip_suffix(']'))
+        .expect("needs list");
+    assert!(list.split(',').any(|j| j.trim() == "lock-eyes"), "{needs}");
 }

@@ -12,7 +12,7 @@
 //! - the densities and the feed bound are pinned between Rust and the JS core;
 //! - the module is packaged wherever `hyprlock-soos.conf` is, removed by `uninstall.sh`;
 //! - CI runs the Node suite through `scripts/lock_eyes_tests.sh` (shell glob, non-empty
-//!   guard, Node >= 20) in the Lint job, `./save.sh` runs it and the offscreen QML probe;
+//!   guard, Node >= 20) in its own `lock-eyes` job, `./save.sh` runs it and the offscreen QML probe;
 //! - the new crate is registered, forbids unsafe code, has its exact dependency set and its
 //!   docs; the owner rulings hold (no phone toggle, no NixOS option, main monitor only, no
 //!   sunglasses egg).
@@ -619,8 +619,9 @@ fn test_ley16_packaged_everywhere() {
 
 /// LEY16 (§9.4, evaluator revision-1 finding 3): `scripts/lock_eyes_tests.sh` checks Node >= 20,
 /// expands `tests/lock-eyes/*.test.mjs` with `nullglob`, refuses an empty list and runs
-/// `node --test "${files[@]}"` (never a directory argument); the CI Lint job runs it without
-/// `setup-node` or npm, within its 10 minute budget.
+/// `node --test "${files[@]}"` (never a directory argument); the CI `lock-eyes` job (split out
+/// of Lint by the CI wall-time amendment "Partitioned Test Phase", CIW7, which also keeps it a
+/// CI Success dependency) runs it without `setup-node` or npm, within a 10 minute budget.
 #[test]
 fn test_ley16_ci_runs_node_suite() {
     let script = read(NODE_SCRIPT);
@@ -651,8 +652,8 @@ fn test_ley16_ci_runs_node_suite() {
     let lines: Vec<&str> = ci.lines().collect();
     let start = lines
         .iter()
-        .position(|l| *l == "  lint:")
-        .expect("the Lint job");
+        .position(|l| *l == "  lock-eyes:")
+        .expect("the lock-eyes job");
     let end = lines[start + 1..]
         .iter()
         .position(|l| {
@@ -662,17 +663,17 @@ fn test_ley16_ci_runs_node_suite() {
                 && l.trim_end().ends_with(':')
         })
         .map_or(lines.len(), |i| start + 1 + i);
-    let lint = lines[start..end].join("\n");
+    let job = lines[start..end].join("\n");
     assert!(
-        lint.contains("scripts/lock_eyes_tests.sh"),
-        "the Lint job runs the Node suite"
+        job.contains("scripts/lock_eyes_tests.sh"),
+        "the lock-eyes job runs the Node suite"
     );
     assert!(
-        lint.contains("timeout-minutes: 10"),
-        "the Lint job keeps its 10 minute budget"
+        job.contains("timeout-minutes: 10"),
+        "the lock-eyes job keeps the 10 minute budget"
     );
     assert!(!ci.contains("setup-node"), "no setup-node");
-    assert!(!lint.contains("npm "), "no npm in the Lint job");
+    assert!(!job.contains("npm "), "no npm in the lock-eyes job");
 }
 
 /// LEY16, LEY0 (§2, §9.4): `./save.sh` runs the Node suite when `node` exists and the offscreen

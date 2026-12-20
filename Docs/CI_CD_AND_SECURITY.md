@@ -71,9 +71,10 @@ The head ref, author and head repository reach the shell only through `env:`.
 
 | Job | Purpose | Notes |
 |---|---|---|
-| `lint` | `cargo fmt --check`, `bash -n` + ShellCheck (errors) on every script and hook, candid layer 1, candid layer 2 on the PR head, secret scan of every commit in the PR/push range | No compilation (~1 min) |
+| `lint` | `cargo fmt --check`, `bash -n` + ShellCheck (errors) on every script and hook, candid layer 1, candid layer 2 on the PR head, secret scan of every commit in the PR/push range | No compilation (~30 s); every Docker job starts after it |
+| `lock-eyes` | `scripts/lock_eyes_tests.sh`: the Node contract suite of the lock-screen eyes core (`node --test`, runner Node, nothing downloaded) | Own job since CIW7 (it held `lint` and every Docker job back by 80–100 s); a `CI Success` dependency |
 | `clippy` | `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | Cached `target/` |
-| `test` | Build step `cargo test --locked --workspace --all-targets --all-features --no-run`, then the run phase `cargo nextest run --locked --workspace --all-targets --all-features` (every test in its own process across the 4 vCPUs, GitHub #789; `cargo-nextest@0.9.151` installed by the SHA-pinned `taiki-e/install-action`, whose manifest pins and checks the SHA-256 of the release archive; `fallback: none` on both install-action steps, so a version missing from the manifest fails instead of falling back to cargo-binstall), the doctests with `cargo test --locked --workspace --all-features --doc` (nextest does not run doctests), then the single-threaded latency suites with `cargo test … --test-threads=1` | Cached `target/`; `.config/nextest.toml` keeps the wall-clock suites alone on the runner and configures no retry and no default filter (matrix CIW4) |
+| `test` | Matrix of 3 runners (`partition: [1, 2, 3]`, `fail-fast: false`, CIW7). Each builds `cargo test --locked --workspace --all-targets --all-features --no-run` from the same cache, then runs its hash partition `cargo nextest run --locked --workspace --all-targets --all-features --partition "hash:K/3"` (every test in its own process across the 4 vCPUs, GitHub #789; `cargo-nextest@0.9.151` installed by the SHA-pinned `taiki-e/install-action`, whose manifest pins and checks the SHA-256 of the release archive; `fallback: none` on both install-action steps, so a version missing from the manifest fails instead of falling back to cargo-binstall), on partition 1 only: `scripts/nextest_partition_check.sh 3` (lists the full selection and each partition with `cargo nextest list`, fails unless the partitions are disjoint and their union is the full selection), the doctests with `cargo test --locked --workspace --all-features --doc` (nextest does not run doctests), then the single-threaded latency suites with `cargo test … --test-threads=1` | Cached `target/`; `.config/nextest.toml` keeps the wall-clock suites alone on whichever runner their partition lands and configures no retry and no default filter (matrix CIW4, CIW7) |
 | `security` | `cargo deny --locked check` with cargo-deny 0.20.2 | Also runs daily for new RustSec advisories |
 | `pam-integration` | Dockerized PAM matrix T1–T15 (`tests/docker/test_suite.sh`): every case exits non-zero on a failed expectation; T2/T2b assert the elapsed time against the `timeout_ms` of the stack under test; T13–T15 cover `Deny`, a truncated body and malformed responses (GitHub #189) | Starts after `lint`; Buildx layer cache; the container builds into the Docker volume `soos-sandbox-target` mounted over `/workspace/target`, never into the checkout (GitHub #308) |
 | `authselect-profile` | Fedora `authselect` profile activation, `authselect check`, generated stack ordering, `nsswitch.conf` preservation, password fallback and rollback in `fedora:40` (`tests/docker/authselect_profile_test.sh`) | Starts after `lint`; stock image, no build |
@@ -285,6 +286,21 @@ the runner ([RELEASING.md](RELEASING.md)). Enforced by
   The local gate (`save.sh`) keeps `cargo test`, which shares one process per binary and is
   therefore the stricter runner for in-process state. The analysis is in
   `AI/architect_spec_ci_wall_time.md`.
+- **Partitioned test phase (2026-12-19, amendment of ADR "CI Wall Time", matrix CIW7)**: on
+  2026-12-19 the `test` job took 11.1 minutes (18 s cache, 166 s build, 440 s nextest run of
+  7,989 tests using ~1,700 CPU-seconds on 4 vCPUs, so CPU-bound), and `lint` held every Docker
+  job back by ~1.8 minutes, 80–100 s of which were the lock-screen eyes Node suite. The test
+  phase now runs in 3 hash partitions on 3 runners; each runner rebuilds the identical test
+  binaries from the same cache instead of downloading a shared archive, so every partition runs
+  in exactly the environment of the former job (tests that run `cargo`, read the checkout or
+  execute workspace binaries are unaffected). Partition 1 proves that the partitions cover the
+  full selection exactly once before it runs the doctests and the single-threaded latency
+  suites alone on its runner. The Node suite moved to its own `lock-eyes` job. No check was
+  removed, moved off pull requests or weakened. The host `apt-get update` of the `clippy` and
+  `desktop-metadata` jobs is retried at most 3 times (index download only; the install and
+  every test run once). Path filters stay rejected (the invariants read `Docs/` and `AI/`).
+  `package-deploy` (~9.3 minutes, ~7.7 of them the release build of the `.deb` path it tests)
+  is now the critical path.
 - **Ubuntu release target cache (GitHub #789 C3, matrix CIW3)**: `package-deploy` builds the
   release workspace in the container into the named volume `soos-distro-target-ubuntu`.
   `tests/docker/docker_target_cache.sh seed` restores the registry-dependency outputs of that
