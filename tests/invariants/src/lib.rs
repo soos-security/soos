@@ -4684,6 +4684,10 @@ mod remote_push_freshness_contract;
 /// only, docs and ADR.
 #[cfg(test)]
 mod absence_lock_contract;
+/// Automatic passkey prompt on the web app sign-in screen (GitHub #893, rows RAP-S1 to RAP-S6):
+/// first landing and session end prompt once, Sign out never, silent refusal, same ceremony.
+#[cfg(test)]
+mod remote_auto_sign_in_contract;
 /// Device-bound credential policy of `soos-remote` (GitHub #354 Part 1, rows DBA-S1 to DBA-S3):
 /// nothing new logged, the refusal wired on unlock and camera start only, docs and ADR.
 #[cfg(test)]

@@ -207,6 +207,13 @@ const PASSKEY_ERROR_TEXTS = {
 // Longest wait for an active service worker before subscribing; also the whole budget of an
 // "Enable notifications" tap from the permission answer on.
 const SERVICE_WORKER_READY_TIMEOUT_MS = 10000;
+// Longest wait for each sign-in request (challenge, then verification), so a stalled request
+// never leaves the sign-in button disabled (GitHub #893).
+const LOGIN_REQUEST_TIMEOUT_MS = 15000;
+const LOGIN_TIMEOUT_TEXT = "The PC did not answer in time: check the connection and try again";
+// A session that ends this soon after an automatic sign-in arms no new automatic attempt, so a
+// session refused right after it is opened can never chain prompts (GitHub #893, never a loop).
+const AUTO_SIGN_IN_REPEAT_MS = 60000;
 // Status refresh cadence when the browser has no EventSource (the server's keep-alive cadence).
 const STATUS_POLL_MS = 15000;
 
@@ -341,6 +348,18 @@ let lockConfirmTimer = null;
 let unlockRequestedAt = 0;
 let unlockConfirmTimer = null;
 let signedOut = false;
+// The automatic passkey prompt of the sign-in screen (GitHub #893): no screen shown yet, the
+// first landing may prompt (not on an #enroll= landing), one attempt waits for a visible page,
+// Sign out was chosen (until the next sign-in), the sign-in line to restore after a silent
+// refusal, a sign-in ceremony (button or automatic) in flight, and when the last automatic
+// sign-in succeeded.
+let autoSignInFirstScreen = true;
+let autoSignInOnLanding = true;
+let autoSignInArmed = false;
+let autoSignInSuppressed = false;
+let autoSignInText = " ";
+let loginPending = false;
+let autoSignInAt = 0;
 let alertsView = null;
 let pushView = null;
 let pushRegistration = null;
@@ -537,6 +556,10 @@ function setLogoutHidden(hidden) {
 }
 
 function showLogin(message) {
+  // The sign-in screen shown again while signed out (a resume) keeps its line, and so does a
+  // sign-in ceremony in flight.
+  const keepLine = loginPending || (signedOut && message === undefined);
+  armAutoSignIn(signedOut, message);
   signedOut = true;
   closeStream();
   clearBattery();
@@ -557,16 +580,21 @@ function showLogin(message) {
   buildPasskeysCard().section.hidden = true;
   intruderSection.hidden = true;
   stopIntruderPolling();
-  loginButton.disabled = !browserCapabilities().webauthn;
-  setText(loginFeedback, loginButton.disabled ? PASSKEY_UNSUPPORTED_TEXT : message || " ");
+  // A sign-in ceremony in flight keeps the button disabled and its prompt line.
+  loginButton.disabled = loginPending || !browserCapabilities().webauthn;
+  if (!keepLine) {
+    setText(loginFeedback, loginButton.disabled ? PASSKEY_UNSUPPORTED_TEXT : message || " ");
+  }
   // The feature tour never stays over the sign-in screen (it is not marked as seen).
   if (tour !== null) {
     tour.section.hidden = true;
   }
+  runAutoSignIn();
 }
 
 function showApp(state) {
   signedOut = false;
+  settleAutoSignIn();
   loginSection.hidden = true;
   statusCard.hidden = false;
   showLocateCard(true);
@@ -1462,14 +1490,73 @@ locateMapsButton.addEventListener("click", openLocateInMaps);
 
 // --- sign in / sign out (internet access through Tailscale Funnel) ---------------------
 
-function requestLogin() {
+// The automatic passkey prompt (GitHub #893, owner decisions of 2026-12-20; ADR 2026-12-20
+// "Automatic Passkey Prompt on the Web App Sign-In Screen"). Two triggers arm one attempt each:
+// the first screen of the page is the sign-in screen (a fresh load, or the Android app's cold
+// start; not an #enroll= landing, whose phone has no passkey yet), or the sign-in screen
+// replaces the app (the session ended while the app was open, unless an automatic sign-in
+// opened it less than AUTO_SIGN_IN_REPEAT_MS ago). Sign out arms nothing until the next
+// successful sign-in, whatever screen comes first. Showing
+// the sign-in screen again while signed out (the start-up and pageshow resumes, a return to the
+// page) is not a trigger, so there is at most one attempt per trigger and never a loop.
+function armAutoSignIn(wasSignedOut, message) {
+  const firstScreen = autoSignInFirstScreen;
+  autoSignInFirstScreen = false;
+  if (autoSignInSuppressed) {
+    autoSignInArmed = false;
+    return;
+  }
+  const sessionEnd = wasSignedOut === false && Date.now() - autoSignInAt >= AUTO_SIGN_IN_REPEAT_MS;
+  if (firstScreen ? autoSignInOnLanding : sessionEnd) {
+    autoSignInArmed = true;
+    autoSignInText = message || " ";
+  }
+}
+
+// Runs the armed attempt on a visible page: without WebAuthn, or with a ceremony already in
+// flight, the attempt is dropped; a hidden page keeps it until the visibilitychange resume
+// shows the sign-in screen again. The ceremony is the button's (same challenge, same checks).
+function runAutoSignIn() {
+  if (!autoSignInArmed) {
+    return;
+  }
+  if (loginPending || !browserCapabilities().webauthn) {
+    autoSignInArmed = false;
+    return;
+  }
+  if (document.visibilityState !== "visible") {
+    return;
+  }
+  autoSignInArmed = false;
+  requestLogin(true);
+}
+
+// The app screen: the first landing is over and a waiting attempt is no longer needed.
+function settleAutoSignIn() {
+  autoSignInFirstScreen = false;
+  autoSignInArmed = false;
+}
+
+// The sign-in ceremony, from the button (its click event is the argument) or automatic
+// (`automatic === true`). A browser that refuses a prompt without a user gesture and an owner
+// who cancels it both reject with NotAllowedError and cannot be told apart, so an automatic
+// attempt that ends that way shows no error: the screen keeps its own line and the button.
+function requestLogin(automatic) {
   if (!browserCapabilities().webauthn) {
     setText(loginFeedback, PASSKEY_UNSUPPORTED_TEXT);
     return;
   }
+  if (loginPending) {
+    return;
+  }
+  loginPending = true;
   loginButton.disabled = true;
   setText(loginFeedback, PASSKEY_PROMPTS.login);
-  postJson(LOGIN_OPTIONS_PATH, "login-options")
+  beforeDeadline(
+    postJson(LOGIN_OPTIONS_PATH, "login-options"),
+    Date.now() + LOGIN_REQUEST_TIMEOUT_MS,
+    LOGIN_TIMEOUT_TEXT,
+  )
     .then(function (options) {
       if (options.status !== 200) {
         throw fixedError(reasonFor(options.result, {}, "Sign-in refused (" + options.status + ")"));
@@ -1477,19 +1564,32 @@ function requestLogin() {
       return getAssertion(options.body, false);
     })
     .then(function (credential) {
-      return postJson(LOGIN_PATH, "login", assertionBody(credential));
+      return beforeDeadline(
+        postJson(LOGIN_PATH, "login", assertionBody(credential)),
+        Date.now() + LOGIN_REQUEST_TIMEOUT_MS,
+        LOGIN_TIMEOUT_TEXT,
+      );
     })
     .then(function (outcome) {
       if (outcome.status !== 200) {
         throw fixedError(reasonFor(outcome.result, {}, "Sign-in refused (" + outcome.status + ")"));
       }
+      autoSignInSuppressed = false;
+      if (automatic === true) {
+        autoSignInAt = Date.now();
+      }
       setText(loginFeedback, " ");
       resume();
     })
     .catch(function (error) {
+      if (automatic === true && error && error.fixed !== true && error.name === "NotAllowedError") {
+        setText(loginFeedback, autoSignInText);
+        return;
+      }
       setText(loginFeedback, failureText(error, PASSKEY_ERROR_TEXTS, "Sign-in cancelled"));
     })
     .finally(function () {
+      loginPending = false;
       loginButton.disabled = !browserCapabilities().webauthn;
     });
 }
@@ -1536,6 +1636,9 @@ function dropPushSubscription() {
 }
 
 function requestLogout() {
+  // An explicit Sign out never opens the passkey prompt by itself (GitHub #893).
+  autoSignInSuppressed = true;
+  autoSignInArmed = false;
   dropPushSubscription()
     .then(function () {
       return postJson(LOGOUT_PATH, "logout");
@@ -3690,8 +3793,10 @@ document.addEventListener("keydown", function (event) {
 });
 // No first-run tour on an #enroll= landing: it would cover the enroll card while the code runs
 // (it is not marked as seen either).
+// No automatic passkey prompt either: a phone following the pairing link has no passkey yet.
 if (readEnrollLanding()) {
   tourOffered = true;
+  autoSignInOnLanding = false;
 }
 buildTourCard();
 window.addEventListener("pageshow", resume);

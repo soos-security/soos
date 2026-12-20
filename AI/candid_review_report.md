@@ -1,90 +1,111 @@
 # Candid Review Report
 
 - **Date**: 2026-12-20
-- **Target Branch**: `feat/lock-eyes-face-signal`
-- **Base (merge-base)**: `28014dbd`
-- **Reviewed-Diff-Fingerprint**: `aa65768806994e94ef307f323ce5bd6d71d0000fad2d5e6ddcfd1eed9712146d`
-- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_lock_eyes_face_signal.md, AI/walkthroughs/463_lock_eyes_face_signal.md, Docs/DAEMON.md, Docs/IPC_PROTOCOL.md, Docs/LOCKSCREEN_WIDGET.md, crates/daemon/src/{consensus.rs,dispatcher.rs,lock_state.rs,presence/worker.rs}, crates/daemon/tests/it/{lock_state_face_board_tests.rs,lock_state_face_dispatcher_tests.rs,main.rs}, crates/lockstatus/src/{client.rs,face.rs,lib.rs,main.rs,poll.rs,shared.rs}, crates/lockstatus/tests/lockstatus_face_tests.rs, crates/protocol/fuzz/fuzz_targets/decode_lock_state.rs, crates/protocol/src/{lib.rs,types.rs}, crates/protocol/tests/lock_state_face_tests.rs, packaging/quickshell/SoosLockEyes/{LockEyesEyes.qml,LockEyesFeed.qml,core/constants.mjs,core/eyes.mjs,core/feed.mjs,core/index.mjs,core/moods.mjs,core/stage.mjs}, tests/invariants/src/{lib.rs,lock_eyes_face_contract.rs}, tests/lock-eyes/face_signal.test.mjs
+- **Target Branch**: `feat/remote-passkey-auto-prompt`
+- **Base (merge-base)**: `069f571e`
+- **Reviewed-Diff-Fingerprint**: `8ab7a7c892cda2cc16c8a7dfcf35eff59a5e8ba50a3a07a207b150265e4b51ae`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_passkey_auto_prompt.md`, `AI/walkthroughs/464_remote_passkey_auto_prompt.md`, `Docs/REMOTE_COMPANION.md`, `crates/remote/assets/app.js`, `tests/invariants/src/lib.rs`, `tests/invariants/src/remote_auto_sign_in_contract.rs`
 
 ## 1. Executive Summary
 
-The diff adds `RequestKind::LockStateFace` (wire value 6) answered by a 14-byte `LockStateFaceResponse`
-that carries one coarse face-in-view bit for the opt-in lock-screen eyes (GitHub #840). The daemon
-latches the bit per scan through a task-local `FaceMarker` set only by `observe_faces` around the PAM
-and presence scans, reveals it at `max(inference start + 400 ms, result time)` and clears it when the
-scan's end is revealed; the read path serves it only to a UID with a local seat session. The bridge
-adds a coordinated face client with a sibling cache file and an old-daemon fallback, and the QML/JS
-module consumes the bit. Both MINOR findings of the previous review are resolved or documented. No
-CRITICAL or MAJOR defect found.
+The change makes the `soos-remote` web app run the existing discoverable passkey sign-in by
+itself once on a first-landing sign-in screen and once when a session ends while the app is
+open (GitHub #893). It is presentation-only: no server route, header, CSP, cookie or WebAuthn
+option changes. It adds a `loginPending` single-ceremony guard and a 15 s bound on each of the
+two sign-in HTTP requests. The diff touches no Rust production code, no PAM or daemon path and no
+dependency. I found no CRITICAL or MAJOR defect. Two MINOR observations are listed below.
 
 ## 2. Test Changes
 
-Mechanical listing (step 3 of the skill): no removed or changed assertion (`^-` grep empty), no new
-`#[ignore]`, `should_panic`, tolerance or epsilon, no inline `mod tests` change.
-- New files: `crates/daemon/tests/it/lock_state_face_board_tests.rs`, `crates/daemon/tests/it/lock_state_face_dispatcher_tests.rs`, `crates/lockstatus/tests/lockstatus_face_tests.rs`, `crates/protocol/tests/lock_state_face_tests.rs`, `tests/invariants/src/lock_eyes_face_contract.rs`, `tests/lock-eyes/face_signal.test.mjs`.
-- `crates/daemon/tests/it/main.rs`: two added `mod` lines only.
-- `tests/invariants/src/lib.rs`: one added `#[cfg(test)] mod lock_eyes_face_contract;` with a doc comment only.
-- Fuzz target `decode_lock_state.rs`: additive checks only (face answer never decodes as plain/refusal, bound, round-trip).
-- `node --test tests/lock-eyes/face_signal.test.mjs`: 17/17 pass.
+Mechanical listing from `target/candid_diff.patch`:
+- Test files touched: `tests/invariants/src/lib.rs` (one new `#[cfg(test)] mod` line, nothing
+  removed) and the new `tests/invariants/src/remote_auto_sign_in_contract.rs` (6 tests, RAP-S1
+  to RAP-S6).
+- Removed or changed assertions: none. The only `^-` hit for `assert` is
+  `return postJson(LOGIN_PATH, "login", assertionBody(credential));` in `app.js`, which is
+  production JavaScript, not a test.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
+- Inline test modules changed: none.
+- Existing contracts that pin the same functions (`remote_cross_browser_contract`,
+  `remote_direct_biometric_contract`, `remote_tour_contract`, `remote_battery_contract`,
+  `remote_offline_contract`, `remote_tailnet_identity_contract`) were not modified. They still
+  pass against the new code: `cargo test -p soos-invariants --all-features remote_` gives
+  281 passed and 1 failed. The failure is the known NixOS `/usr/bin/bash` issue in
+  `setup_user_phase_contract` U17, which predates this change and is unrelated to it.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Old daemon on kind 6: `decode_client_message` fails, the connection is closed, the client gets
-  `Io(UnexpectedEof)`, falls back to `LockState` in the same call within the remaining budget and
-  holds the face request off for 30 s. A refusal (`Response`) is `Refused`, not taken for an old
-  daemon. PASS.
-- Previous MINOR (any `Io` error starts the hold-off): unchanged in code but now documented in
-  `Docs/LOCKSCREEN_WIDGET.md` (a restarting daemon also triggers it; the eyes behave as without the
-  signal for 30 s). The consequence is a bounded, fail-quiet degradation with no security impact. Accepted.
-- Superseded scan, ended scan, second hit: `mark_face` rejects all three; `running_at` mirrors
-  `project`'s reveal rule and `MAX_SCANNING_MS`. Unreadable clock at inference start
-  (`u64::MAX`) saturates to never-visible. PASS.
-- Cache: a reusable main record without a matching sibling (stamp + socket hash) forces a fresh
-  exchange, so a plain client's record never yields a bit; failure records hold the face client off. PASS.
-- JS band/giant: `face === null` keeps #850 behaviour; face edge only while scanning, capped by
-  `T.faceLookMax` and the cooldown. PASS.
+- **Possible loop.** Scenario: the server refuses each new session immediately. A session ends,
+  which arms one automatic attempt. That attempt succeeds and sets `autoSignInAt`. The next
+  refusal comes less than 60 s later, so `sessionEnd` is false and nothing is armed. The repeat
+  rate is therefore at most one prompt per 60 s, and every prompt needs user verification.
+  PASS.
+- **Duplicate resumes.** Scenario: the start-up resume and the `pageshow` resume both call
+  `showLogin()`. The second call sees `firstScreen=false` and `wasSignedOut=true`, so it arms
+  nothing. It also keeps the line because `loginPending` is set. PASS.
+- **Hidden page.** Scenario: the session ends while the page is hidden. The attempt stays armed,
+  and the `visibilitychange` resume runs it. If the auth state then shows the session is valid,
+  `showApp` calls `settleAutoSignIn` and the attempt is dropped. PASS.
+- **Sign out.** Scenario: Sign out, then a racing `403`. `autoSignInSuppressed` is set before
+  any request and is cleared only on a sign-in that returns 200. If the logout POST fails,
+  `.finally` still shows the sign-in screen and the attempt stays suppressed. PASS.
+- **Enrolment landing.** Scenario: an `#enroll=` landing. `autoSignInOnLanding=false` is set
+  before `buildTourCard()` and before the first resume. PASS.
+- **Button click.** Scenario: a button tap passes the click event as `automatic`. The checks use
+  `automatic === true`, so a tap never takes the automatic path. PASS.
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` untouched. Bridge exchanges stay under one cumulative `Deadline`; fallback only runs
-  with at least `MIN_EXCHANGE_BUDGET_MS` left; still one daemon connection at a time under the flock. PASS.
+Not applicable: the diff does not touch `crates/pam`, the daemon or IPC. PASS.
 
 ### Panic Safety & Fail-Closed
-- No `unwrap/expect/panic!`/indexing added in production (`buf.get(..len)?`, slice patterns,
-  `saturating_*`). The bit never feeds a decision; no path to `Allow`/`PAM_SUCCESS`. `task_local`
-  `try_with` absent means no marking (absence-lock probe). PASS.
+- **Errors.** Every error path ends on the sign-in screen with the button enabled again
+  (`.finally`). No path skips the server's `/api/auth/login` verification.
+- **Silent refusal.** The silent branch requires `automatic === true`, `fixed !== true` and
+  `name === "NotAllowedError"`. Our own fixed errors, including the timeout, therefore still
+  show their text. PASS.
 
 ### Test Integrity & Anti-Weakening
-- Only new test files and `mod` registrations. LEF4 tests distinguish hit/non-hit classes
-  (spoof, several faces, quality gate vs no face, below confidence), so a wrong classifier fails. PASS.
+- **What the tests check.** The new tests compare whole function bodies after removing
+  whitespace. I tried a plausible wrong implementation: drop the `autoSignInSuppressed` check,
+  invert the 60 s comparison, or put `requestLogin(true)` before the disarm. RAP-S2 and RAP-S3
+  each fail on that implementation.
+- **Write counts.** The counted writes (`autoSignInSuppressed = ` ×3, `autoSignInAt = ` ×2,
+  `autoSignInFirstScreen = ` ×3, `autoSignInOnLanding = ` ×2) match the source.
+- **Browser behaviour.** It is not exercised by CI, because RPW-S3 pins the bench file list.
+  The walkthrough states this openly and leaves it to the owner. PASS (see MINOR 2).
 
 ### Memory, Bounds & Secrets
-- Previous MINOR (`detector_hit` omitted post-detection errors): resolved; `MissingLandmarks`,
-  `AlignmentFailed`, `InvalidPadEnsemble`, `DimensionMismatch`, `DegenerateEmbedding` are now hits,
-  so the bit no longer depends on whether PAD passed for those stages. Remaining non-hits:
-  `NoFaceDetected`, `FaceBelowConfidence`, pre-detection input errors and `Inference(_)` (stage
-  unknown; documented in the `observe_faces` doc comment).
-- Timing: visible instant is inference start + 400 ms; residual leak when one inference exceeds
-  400 ms is recorded in spec §6 and the ADR. Default estimate is 80 ms. Accepted.
-- Bit read only after the seat check, `false` in every neutral answer, not logged; response is
-  bounded (14 bytes) and `Zeroizing`-wrapped. Sibling file: O_NOFOLLOW, 0600, fstat-checked,
-  reads bounded to 65 bytes, strict decoder. PASS.
+- **Requests and storage.** The new timeouts bound the challenge request and the verification
+  request. The ceremony itself is human time, bounded by the browser through
+  `options.timeout_ms`. No storage is used: RAP-S5 checks for no `localStorage` or
+  `sessionStorage` in the new functions.
+- **What is shown.** No browser error text reaches the screen; `failureText` maps errors to
+  fixed sentences only.
+- **WebAuthn call.** There is still exactly one `navigator.credentials.get`, with
+  `userVerification: "required"` and no `mediation`. PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. PASS.
+No change to `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hooks. PASS.
 
 ### English-Only Policy
-- All added code, comments, docs and tests are English. PASS.
+All added code, comments and documents are in English; the only non-ASCII characters are
+typographic dashes and the matrix check mark. `node --check` accepts `app.js`. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `crates/daemon/src/consensus.rs:50` — `VisionError::Inference(_)` is a non-hit
-  whatever its stage; a recognition-stage ORT error can only occur after PAD passed while a PAD
-  refusal is a hit. Internal failures are not attacker-induced and the exclusion is documented;
-  optionally tag the stage in a future change if `InferenceError` ever becomes externally triggerable.
-- **[SUGGESTION]** `crates/lockstatus/src/face.rs:239` — the 30 s hold-off also starts on a
-  transient `Io` error from a current daemon (documented in `Docs/LOCKSCREEN_WIDGET.md`); optionally
-  restrict it to `UnexpectedEof` on the first read.
+- **[MINOR]** `crates/remote/assets/app.js` `requestLogin`: `beforeDeadline` rejects after
+  15 s but does not abort the `fetch` behind it. A `/api/auth/login` that completes late can
+  create a server session while the screen shows `LOGIN_TIMEOUT_TEXT`. Nothing fails open: the
+  next resume simply shows the app. An `AbortController` would make the screen and the server
+  agree. Optional.
+- **[MINOR]** `tests/browser/specs/signin.spec.mjs:13`: the first test expects
+  `#login-button` to be enabled on a funnel landing. The page now starts an automatic ceremony
+  on that landing, which disables the button until `/api/auth/login/options` fails or is
+  answered. The test stays green only because, with `--network none`, that request fails
+  quickly; the walkthrough reports a local green run. The Browser workflow is advisory. A
+  follow-up should route `login/options` explicitly in that spec, together with the pending
+  owner decision on adding the automatic-prompt cases to the bench.
 
 ## 5. Final Verdict
 

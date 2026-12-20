@@ -506,6 +506,29 @@ Rules on the Funnel path (requests carrying `Tailscale-Funnel-Request: ?1`):
   that never settles cannot hold the logout back. Enable notifications again after the next
   sign-in to keep receiving them. A phone that is already gone is removed on the PC with
   `soos-remote push remove N`.
+- **Automatic passkey prompt** (GitHub #893, owner decisions of 2026-12-20): the sign-in screen
+  opens the passkey prompt by itself, so the owner does not have to tap *Sign in with passkey*
+  first. It does so once on a fresh page load that lands on the sign-in screen (the Android
+  app's cold start is one), and once when a session ends while the app is open ("Your session
+  ended, please sign in again"), but only on a visible page (`document.visibilityState ===
+  "visible"`): a hidden page prompts once when it becomes visible. Sign out never prompts by
+  itself, and no session end prompts after it until the next successful sign-in; a reload after
+  Sign out is a fresh load and prompts again (the page keeps no storage). A page landing on an
+  `#enroll=` pairing link never prompts (that phone has no passkey yet), and showing the sign-in
+  screen again (coming back to the page) is not a new trigger: there is at most one automatic
+  attempt per trigger and never a loop. A session that ends less than 60 s
+  (`AUTO_SIGN_IN_REPEAT_MS`) after an automatic sign-in opened it prompts no more, so a session
+  refused right away cannot chain prompts. Each sign-in request (challenge, verification) is
+  bounded to 15 s (`LOGIN_REQUEST_TIMEOUT_MS`, then "The PC did not answer in time"), so a
+  stalled request never leaves the button disabled. The button stays, for a retry. Chromium
+  refuses a prompt on a page without focus, so a prompt on return to a page may fall back to the
+  button. A browser that refuses a prompt without a tap and an owner who cancels it both answer
+  `NotAllowedError`, which the page cannot tell apart, so an automatic attempt that ends with
+  it shows no error: the screen keeps its own line and the button. Every other failure shows
+  the usual fixed sentence, and a tap on the button keeps today's feedback. The ceremony is the
+  button's: same `/api/auth/login/options` challenge, `userVerification: "required"`, no
+  credential named, same server checks. Without WebAuthn nothing is requested and the screen is
+  unchanged.
 
 Passkey management on the PC: `soos-remote passkeys list` first names the files it read
 (`Configuration: <remote.toml>`, then `Passkey store: <path>`), then prints, per passkey, its
