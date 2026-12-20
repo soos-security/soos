@@ -95,6 +95,20 @@ The tap path keeps its own limiter in the daemon with the interval of the remote
 PTU21), plus the lockout above. The two limiters live in two processes: a combined budget across
 the tap path and the remote unlock is an open point of the ADR.
 
+### Characteristic path cache
+
+BlueZ exposes each tap characteristic as an object under the device object
+(`<device>/serviceXXXX/charYYYY`). The daemon resolves it with one bounded `GetManagedObjects` and
+caches the path keyed by **(device object path, characteristic UUID)**; only the current device's
+entries are kept. A cached path is never used unverified: on every hit, one bounded
+`Properties.Get(org.bluez.GattCharacteristic1, UUID)` (500 ms, like every BlueZ call) must succeed,
+the path must be a strict child of the current device object, and the reported UUID must equal the
+requested one (ASCII case-insensitive). A re-pair, another paired device or a GATT database that
+BlueZ re-enumerated on reconnect fails one of these checks: the entry is dropped and the path is
+resolved again from `GetManagedObjects`. A transport failure or timeout drops the connection and
+the whole cache. The extra read runs inside the driver's 2 s call bound, which still caps the step
+(a step over it is a failed read, no unlock).
+
 ### Logs and audit
 
 Every accepted tap leaves one `info` line naming an 8-hex-digit fingerprint of the paired phone's
