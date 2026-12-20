@@ -33,10 +33,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly ROOT
 readonly BENCH="$ROOT/tests/browser"
 readonly ASSETS="$ROOT/crates/remote/assets"
-# Playwright 1.64.0 on Ubuntu 24.04 (Node 24.21.0, npm 11.19.0, chromium-1248,
-# firefox-1555, webkit-2370). Bump together with tests/browser/package.json and
+# Playwright 1.66.0 on Ubuntu 24.04 (Node 26.15.0, npm 11.21.3, chromium-1259,
+# firefox-1586, webkit-2405). Bump together with tests/browser/package.json and
 # package-lock.json; the digest is the multi-architecture index digest.
-readonly PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v1.64.0-noble@sha256:06a9939e57531807f8d5fd76ce44b53165ffb7d7501d87ab10e285c20b1e971f"
+readonly PLAYWRIGHT_IMAGE="mcr.microsoft.com/playwright:v1.66.0-noble@sha256:34fd38488e4367bb217f88795119f8f07eb2822ee8684d7f24d3430945319bbe"
 readonly CONTAINER_FIXTURE="/opt/soos/fixture-server"
 
 usage_error() {
