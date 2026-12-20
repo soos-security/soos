@@ -7,11 +7,17 @@
 #
 # Jobs (parallel unless noted):
 #   1. lint            — fmt, shell syntax/shellcheck, candid review layers 1+2,
-#                        per-commit secret scan (no compilation)
+#                        per-commit secret scan (no compilation, ~30 s, so the
+#                        Docker jobs that need it start early)
+#   1b. lock-eyes      — Node contract suite of the lock-screen eyes core
+#                        (node --test; moved out of lint, still in CI Success)
 #   2. clippy          — cargo clippy -D warnings (all targets, all features)
 #   3. test            — cargo nextest run (unit, integration, invariant suites;
-#                        GitHub #789), cargo test --doc for the doctests, and
-#                        the single-threaded latency suites with cargo test
+#                        GitHub #789) in 3 hash partitions on 3 runners, each
+#                        building the same test binaries; partition 1 also proves
+#                        that the 3 partitions together list exactly the full test
+#                        set, then runs cargo test --doc for the doctests and the
+#                        single-threaded latency suites with cargo test
 #   4. security        — cargo-deny (advisories, licenses, sources, bans)
 #   5. pam-integration — Dockerized PAM matrix T1–T15 (after lint)
 #   6. authselect-profile — Fedora authselect profile activation and rollback
@@ -125,11 +131,6 @@ jobs:
           shellcheck --version | head -2
           shellcheck --severity=error "${scripts[@]}"
 
-      - name: Lock-screen eyes core (node --test)
-        # GitHub #840: the Node contract suite of the shared JS core, with the runner's own
-        # Node (>= 20); no setup step, no package manager, nothing downloaded.
-        run: ./scripts/lock_eyes_tests.sh
-
       - name: Candid review — layer 1 (deterministic invariants)
         run: ./scripts/candid_review.sh
 
@@ -156,6 +157,27 @@ jobs:
           fi
           echo "Scanning $range"
           ./scripts/secret_scan.sh --range "$range"
+
+  # ---------------------------------------------------------------------------
+  # Job 1b: Lock-screen eyes core (GitHub #840). Its own job since the CI
+  # wall-time rework (ADR 2026-12-12 "CI Wall Time", amendment "Partitioned Test
+  # Phase"): inside lint it held every Docker job (`needs: lint`) back by
+  # 80–100 s. Still a CI Success dependency.
+  # ---------------------------------------------------------------------------
+  lock-eyes:
+    name: "Lock-screen eyes core (node --test)"
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lock-screen eyes core (node --test)
+        # GitHub #840: the Node contract suite of the shared JS core, with the runner's own
+        # Node (>= 20); no setup step, no package manager, nothing downloaded.
+        run: ./scripts/lock_eyes_tests.sh
 
   # ---------------------------------------------------------------------------
   # Job 2: Clippy (metadata-only build, cached)
@@ -214,19 +236,38 @@ jobs:
         env:
           ORT_SKIP_DOWNLOAD: "1"
         run: |
-          sudo apt-get update
+          # Bounded retry of the package index download only (transient mirror errors).
+          for attempt in 1 2 3; do
+            sudo apt-get update && break
+            if (( attempt == 3 )); then exit 1; fi
+            sleep 15
+          done
           sudo apt-get install -y --no-install-recommends gcc-multilib
           rustup target add i686-unknown-linux-gnu
           cargo check --locked --workspace --all-targets --all-features --target i686-unknown-linux-gnu
 
   # ---------------------------------------------------------------------------
   # Job 3: Tests (unit, integration, property, architectural invariants)
+  # The nextest run is split into 3 hash partitions on 3 runners (ADR
+  # 2026-12-12 "CI Wall Time", amendment "Partitioned Test Phase"): the run was
+  # CPU-bound on one 4-vCPU runner (~1,700 CPU-s in 440 s). Each runner builds
+  # the identical test binaries from the same cache, so every partition runs in
+  # exactly the environment of the former single job. Partition 1 proves that
+  # the partitions are disjoint and together equal the full list
+  # (scripts/nextest_partition_check.sh), then runs the doctests and the
+  # single-threaded latency suites alone on its runner. The serial overrides of
+  # .config/nextest.toml (threads-required = num-test-threads) still run each
+  # such test alone on whichever runner its partition lands.
   # ---------------------------------------------------------------------------
   test:
-    name: "Test (unit + integration + invariants)"
+    name: "Test (unit + integration + invariants, ${{ matrix.partition }}/3)"
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -282,16 +323,26 @@ jobs:
           tool: cargo-nextest@0.9.151
           fallback: none
 
-      - name: Run the tests (cargo-nextest)
-        run: cargo nextest run --locked --workspace --all-targets --all-features
+      - name: Run the tests (cargo-nextest, one hash partition)
+        env:
+          PARTITION: ${{ matrix.partition }}
+        run: cargo nextest run --locked --workspace --all-targets --all-features --partition "hash:${PARTITION}/3"
+
+      # Nothing is silently dropped: the 3 partitions are pairwise disjoint and their union is
+      # the full selection of the reference command (lists, no run).
+      - name: The partitions cover every test exactly once
+        if: matrix.partition == 1
+        run: ./scripts/nextest_partition_check.sh 3
 
       # nextest does not run doctests: they run here with the reference runner.
       - name: Doctests
+        if: matrix.partition == 1
         run: cargo test --locked --workspace --all-features --doc
 
       # Wall-clock latency benchmarks are gated behind SOOS_LATENCY_BENCH=1 so a loaded
       # developer machine never fails them; they run here single-threaded (GitHub #280).
       - name: Latency benchmarks (single-threaded)
+        if: matrix.partition == 1
         env:
           SOOS_LATENCY_BENCH: "1"
         run: |
@@ -830,7 +881,12 @@ jobs:
 
       - name: Install the validators
         run: |
-          sudo apt-get update
+          # Bounded retry of the package index download only (transient mirror errors).
+          for attempt in 1 2 3; do
+            sudo apt-get update && break
+            if (( attempt == 3 )); then exit 1; fi
+            sleep 15
+          done
           sudo apt-get install -y --no-install-recommends appstream desktop-file-utils
 
       - name: Validate the desktop entry and the metainfo
@@ -842,7 +898,7 @@ jobs:
   ci-success:
     name: "CI Success"
     if: always() && github.event_name != 'schedule'
-    needs: [lint, clippy, test, security, pam-integration, authselect-profile, pam-rollback, package-deploy, systemd-unit, network-lock-polkit, setup-root-preview, push-sender-unit, setup-packages, desktop-metadata]
+    needs: [lint, clippy, test, security, pam-integration, authselect-profile, pam-rollback, package-deploy, systemd-unit, network-lock-polkit, setup-root-preview, push-sender-unit, setup-packages, desktop-metadata, lock-eyes]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
