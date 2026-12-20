@@ -35,7 +35,7 @@ import { eyeShapes, classifyDot, kick } from "./eyes.mjs";
 import { setRandom } from "./mascot_eyes.mjs";
 import { clamp } from "./math.mjs";
 import { mockupMood, wallTime } from "./mascot.mjs";
-import { scanLookDue } from "./moods.mjs";
+import { feedFace, scanLookAlive, scanLookDue } from "./moods.mjs";
 import { MAX_STEP_MS } from "./constants.mjs";
 import { GiantSim, GIANT_REENTRY_MS, GIANT_FAST_MS, pullAmount, pullViewOf, wallPitch, eyeBox } from "./giant.mjs";
 import { createWall, planWall, planPaw } from "./wall.mjs";
@@ -109,6 +109,7 @@ export function createStage(opts) {
     lockerHooks: false,
     feedState: "idle",
     feedSince: 0,
+    face: null,
     remoteView: false,
     bandMood: "idle",
     bandMoodSince: 0,
@@ -602,8 +603,17 @@ function giantInputs(stage, band, inp, now) {
   // edge. Decided with the band's own rule in the band's clock (sim.simT; the stage clock drifts
   // from it). The band ticks after the stage, up to MAX_STEP_MS later, so the check looks that
   // far ahead: it never misses a look the band grants (at worst it shrinks 50 ms early).
-  const quietScan = state === "scanning" && sim !== null && Number.isFinite(sim.simT) && !scanLookDue(sim, sim.simT + MAX_STEP_MS);
-  const feedEdge = (state !== stage.feedState && state !== "idle" && !quietScan) || (remote && !stage.remoteView);
+  // GitHub #840: with the face-in-view signal, a transition into scanning without a face is no
+  // edge (the band grants no look), and a face appearing while scanning is one when the band
+  // grants it a new look.
+  const face = feedFace(f);
+  const bandClock = sim !== null && Number.isFinite(sim.simT);
+  const quietScan = state === "scanning" && bandClock && (!scanLookDue(sim, sim.simT + MAX_STEP_MS) || face === false);
+  const faceEdge =
+    face === true && stage.face !== true && state === "scanning" && stage.feedState === "scanning" &&
+    bandClock && !scanLookAlive(sim, sim.simT) && scanLookDue(sim, sim.simT + MAX_STEP_MS);
+  stage.face = face;
+  const feedEdge = (state !== stage.feedState && state !== "idle" && !quietScan) || faceEdge || (remote && !stage.remoteView);
   if (state !== stage.feedState) {
     stage.feedState = state;
     stage.feedSince = now;

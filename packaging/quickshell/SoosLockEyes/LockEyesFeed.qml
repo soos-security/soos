@@ -21,6 +21,8 @@ Scope {
     property bool remoteView: false
     property bool alarm: false
     property int eyes: 0
+    // The face-in-view bit (GitHub #840): true or false from soos-daemon, null without a signal.
+    property var face: null
 
     property int backoffMs: 1000
     property real startedAt: 0
@@ -30,14 +32,17 @@ Scope {
         root.remoteView = false;
         root.alarm = false;
         root.eyes = 0;
+        root.face = null;
     }
 
     function accept(line) {
         let parsed;
         let valid = false;
+        let face = null;
         try {
             parsed = Core.parseFeedLine(line);
             valid = Core.validFeedLine(line);
+            face = Core.parseFeedFace(line);
         } catch (e) {
             root.off();
             return;
@@ -46,6 +51,7 @@ Scope {
         root.remoteView = parsed.remoteView;
         root.alarm = parsed.alarm;
         root.eyes = parsed.eyes;
+        root.face = face;
         // Any valid line (the setting off included) proves the helper works: reset the back-off.
         if (valid)
             root.backoffMs = 1000;

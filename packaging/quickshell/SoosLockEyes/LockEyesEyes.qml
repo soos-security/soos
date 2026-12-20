@@ -48,7 +48,7 @@ Item {
 
     readonly property bool reduced: Quickshell.env("SOOS_REDUCE_MOTION") === "1"
     readonly property int density: root.feed ? root.feed.eyes : 0
-    readonly property string feedKey: root.feed ? (root.feed.state + "|" + root.feed.remoteView + "|" + root.feed.alarm + "|" + root.feed.eyes) : ""
+    readonly property string feedKey: root.feed ? (root.feed.state + "|" + root.feed.remoteView + "|" + root.feed.alarm + "|" + root.feed.eyes + "|" + root.feed.face) : ""
     property bool faulted: false
     readonly property bool active: root.density > 0 && !root.faulted && root.visible
 
@@ -321,7 +321,7 @@ Item {
         const events = Core.takePointerEvents(root.queue);
         // While the companion is out its pointer events are its own; the stage sees none.
         const out = {
-            feed: f ? { state: f.state, remoteView: f.remoteView, alarm: f.alarm, eyes: f.eyes } : null,
+            feed: f ? { state: f.state, remoteView: f.remoteView, alarm: f.alarm, eyes: f.eyes, face: f.face } : null,
             wall: root.wall,
             pointer: root.pointer,
             pointerInside: root.pointerInside,

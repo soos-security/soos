@@ -17,6 +17,7 @@ use tracing::{debug, warn};
 
 use crate::error::DaemonError;
 use crate::inference::{InferenceGate, InferencePriority, RequestDeadline};
+use crate::lock_state::FaceMarker;
 use crate::pipeline::{FRAME_POLL_INTERVAL_MS, MAX_FRAME_AGE_NS};
 use soos_camera_v4l::{CameraManager, Frame};
 use soos_policy::{
@@ -26,6 +27,48 @@ use soos_policy::{
 };
 use soos_protocol::types::{ReasonClass, Verdict};
 use soos_vision::VisionPipeline;
+
+tokio::task_local! {
+    /// The face-in-view marker of the lock-screen scan the current task runs (GitHub #840),
+    /// set only by [`observe_faces`].
+    static FACE_MARKER: FaceMarker;
+}
+
+/// Runs `run` (a [`run_face_consensus`] or [`run_face_consensus_gated`] future) so that every
+/// capture in which the face detector found a face stamps `marker` (GitHub #840, owner
+/// decisions of 2026-12-20: the opt-in lock-screen eyes show their scan look only when a face is
+/// in view). A detector hit is a capture whose result is a face, whatever happens after the
+/// detection: one face (live or not, matching or not), several faces, a quality-gate rejection,
+/// a face too far, a presentation-attack refusal, or an error of a later stage. No face, a face
+/// below the detector confidence, an input error before the detection and an inference error
+/// (whose stage is unknown) are not hits. Without this wrapper nothing is stamped (the absence-lock probe).
+pub async fn observe_faces<F: std::future::Future>(marker: FaceMarker, run: F) -> F::Output {
+    FACE_MARKER.scope(marker, run).await
+}
+
+/// Whether one capture result shows that the face detector found a face (see [`observe_faces`]).
+fn detector_hit<T>(result: &Result<T, soos_vision::VisionError>) -> bool {
+    use soos_vision::VisionError;
+    matches!(
+        result,
+        Ok(_)
+            | Err(VisionError::PadFailed { .. }
+                | VisionError::IrLivenessGateFailed { .. }
+                | VisionError::MultipleFacesDetected { .. }
+                | VisionError::FaceTooSmall { .. }
+                | VisionError::FaceBlurred { .. }
+                | VisionError::FaceTooClose { .. }
+                | VisionError::InconsistentFaceGeometry { .. }
+                | VisionError::FaceTooFar
+                // Errors after the detection, whether or not presentation-attack detection
+                // passed, so the bit never depends on its outcome (candid review F1).
+                | VisionError::MissingLandmarks
+                | VisionError::AlignmentFailed(_)
+                | VisionError::InvalidPadEnsemble { .. }
+                | VisionError::DimensionMismatch { .. }
+                | VisionError::DegenerateEmbedding(_))
+    )
+}
 
 /// Upper bound of the camera wake wait for one decision (formerly the literal 1200 ms of
 /// dispatcher Step 8d-2).
@@ -419,6 +462,8 @@ async fn consensus_loop(
     let mut suspended = false;
     // GitHub #685: captures refused by the presence face distance gate (count only).
     let mut too_far_captures: u32 = 0;
+    // GitHub #840: the face-in-view marker of the scan, when the caller observes faces.
+    let face_marker = FACE_MARKER.try_with(FaceMarker::clone).ok();
 
     loop {
         let cur_ns = match (ctx.clock)() {
@@ -563,6 +608,14 @@ async fn consensus_loop(
                             Err(err) => {
                                 warn!(error = %err, "Clock query failed checking for a system suspend");
                                 return clock_aborted(err);
+                            }
+                        }
+
+                        // GitHub #840: a detector hit stamps the scan's face-in-view bit from the
+                        // inference start (never from the result time alone).
+                        if let Some(marker) = face_marker.as_ref() {
+                            if detector_hit(&result) {
+                                marker.mark(start_ns, (ctx.clock)().ok());
                             }
                         }
 

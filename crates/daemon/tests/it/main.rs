@@ -62,6 +62,8 @@ mod key_rotation_guard_tests;
 mod key_sealing_guard_tests;
 mod lock_state_board_tests;
 mod lock_state_dispatcher_tests;
+mod lock_state_face_board_tests;
+mod lock_state_face_dispatcher_tests;
 mod lock_state_presence_tests;
 mod log_flood_tests;
 mod log_throttle_tests;

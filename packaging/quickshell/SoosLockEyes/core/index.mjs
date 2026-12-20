@@ -17,7 +17,7 @@ export { createRng } from "./rng.mjs";
 export { clamp, ease, lerp, approach, wrapAngle, segDist } from "./math.mjs";
 export { moduleShape, insideModule, dotGrid } from "./geometry.mjs";
 export { classifyDot } from "./eyes.mjs";
-export { parseFeedLine, validFeedLine } from "./feed.mjs";
+export { parseFeedFace, parseFeedLine, validFeedLine } from "./feed.mjs";
 export { paintBand, paintPartial } from "./painter.mjs";
 // The lock-screen mascot (spec AI/architect_spec_lock_eyes_mascot.md section 2): stage,
 // gestures, shapes, padlock and stage painter.

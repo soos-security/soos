@@ -20,6 +20,7 @@
 pub mod alarm;
 pub mod args;
 pub mod client;
+pub mod face;
 pub mod format;
 pub mod motion;
 pub mod poll;
