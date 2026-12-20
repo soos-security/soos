@@ -820,7 +820,7 @@ fn test_ci_runs_ubuntu_package_deployment_on_pull_requests() {
         "package-deploy must set a timeout"
     );
     assert!(
-        job.contains("uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"),
+        job.contains(&crate::action_pin::action_pin("actions/checkout")),
         "package-deploy must use the SHA-pinned checkout action"
     );
     assert!(
@@ -1543,7 +1543,7 @@ fn test_ci_runs_fedora_and_arch_deployment() {
         "one distribution failing must not hide the other"
     );
     assert!(
-        job.contains("uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"),
+        job.contains(&crate::action_pin::action_pin("actions/checkout")),
         "distro-deploy must use the SHA-pinned checkout action"
     );
     assert!(

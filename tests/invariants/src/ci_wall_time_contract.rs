@@ -40,10 +40,14 @@ const ADR_TITLE: &str = "CI Wall Time";
 const PACKAGE_DEPLOY: &str = "package-deploy";
 const TARGET_CACHE_SCRIPT: &str = "tests/docker/docker_target_cache.sh";
 const DISTRO_RUNNER: &str = "tests/distro/run_distro_validation.sh";
-const CACHE_RESTORE_PIN: &str =
-    "uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
-const CACHE_SAVE_PIN: &str =
-    "uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
+/// The one full-SHA pin of `actions/cache/restore` across the workflows (`crate::action_pin`).
+fn cache_restore_pin() -> String {
+    crate::action_pin::action_pin("actions/cache/restore")
+}
+/// The one full-SHA pin of `actions/cache/save` across the workflows (`crate::action_pin`).
+fn cache_save_pin() -> String {
+    crate::action_pin::action_pin("actions/cache/save")
+}
 const TARGET_CACHE_PATH: &str = "path: ~/.cache/soos-docker-target";
 const TARGET_CACHE_KEY: &str = "key: docker-target-ubuntu-${{ hashFiles('rust-toolchain.toml', \
      'tests/docker/Dockerfile.ubuntu') }}-${{ steps.docker-target-key.outputs.registry }}";
@@ -538,8 +542,9 @@ fn test_ciw3_package_deploy_restores_and_main_saves_the_docker_target() {
     );
     assert!(job.contains("id: docker-target-key"));
     let restore_step = step_with(job, "id: docker-target-cache");
+    let restore_pin = cache_restore_pin();
     for needle in [
-        CACHE_RESTORE_PIN,
+        restore_pin.as_str(),
         TARGET_CACHE_PATH,
         TARGET_CACHE_KEY,
         TARGET_RESTORE_KEYS,
@@ -577,7 +582,8 @@ fn test_ciw3_package_deploy_restores_and_main_saves_the_docker_target() {
             "only main writes the Docker target cache:\n{step}"
         );
     }
-    for needle in [CACHE_SAVE_PIN, TARGET_CACHE_PATH, TARGET_CACHE_KEY] {
+    let save_pin = cache_save_pin();
+    for needle in [save_pin.as_str(), TARGET_CACHE_PATH, TARGET_CACHE_KEY] {
         assert!(
             save_step.contains(needle),
             "save step must contain `{needle}`:\n{save_step}"
@@ -1017,11 +1023,15 @@ fn test_ciw5_package_deploy_builds_the_image_with_the_layer_cache() {
     let job = ci_job(&ci, PACKAGE_DEPLOY);
     let buildx = at(
         job,
-        "- uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1",
+        &format!(
+            "- {}",
+            crate::action_pin::action_pin("docker/setup-buildx-action")
+        ),
     );
     let build_step = step_with(job, "uses: docker/build-push-action@");
+    let build_push_pin = crate::action_pin::action_pin("docker/build-push-action");
     for needle in [
-        "uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0",
+        build_push_pin.as_str(),
         "context: .",
         "file: tests/docker/Dockerfile.ubuntu",
         "tags: soos-distro-val-ubuntu",
@@ -1075,9 +1085,12 @@ fn test_ciw5_package_deploy_builds_the_image_with_the_layer_cache() {
 
 /// The pinned installer of cargo-nextest: the SHA pin of `taiki-e/install-action` that the
 /// `security` job already uses for cargo-deny. Its manifest carries the SHA-256 of every release
-/// archive and the action verifies it before installing (no `curl | sh`).
-const NEXTEST_INSTALLER: &str =
-    "uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12";
+/// archive and the action verifies it before installing (no `curl | sh`). Full 40-hex SHA with
+/// an exact version comment, one pin across every workflow (`crate::action_pin`), so a correct
+/// Dependabot bump passes and a tag, short SHA or second pin fails.
+fn nextest_installer() -> String {
+    crate::action_pin::action_pin("taiki-e/install-action")
+}
 /// The CI test phase (CIW4): the same selection as the reference `cargo test` command.
 const NEXTEST_RUN: &str =
     "run: cargo nextest run --locked --workspace --all-targets --all-features";
@@ -1121,15 +1134,16 @@ fn test_ciw4_ci_test_phase_runs_pinned_nextest_without_losing_a_test() {
     let job = ci_job(&ci, "test");
 
     // Pinned installer, exact tool version, no unverified download.
-    let install = test_job_at(job, NEXTEST_INSTALLER);
+    let installer = nextest_installer();
+    let install = test_job_at(job, &installer);
     assert!(
-        ci.matches(NEXTEST_INSTALLER).count() >= 2,
+        ci.matches(installer.as_str()).count() >= 2,
         "the nextest installer reuses the pin of the cargo-deny step"
     );
     let job_lines: Vec<&str> = job.lines().collect();
     let install_idx = job_lines
         .iter()
-        .position(|l| l.contains(NEXTEST_INSTALLER) && !is_comment(l))
+        .position(|l| l.contains(installer.as_str()) && !is_comment(l))
         .expect("installer step");
     let install_step = step_of(&job_lines, install_idx);
     assert!(

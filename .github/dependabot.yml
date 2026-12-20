@@ -6,11 +6,15 @@
 # action version is typically detected and yanked.
 # Dependabot PRs go through the same gates as any other PR, including the
 # fingerprint-bound candid review (push the report onto the Dependabot branch).
-# Commit prefixes "ci(deps)" (actions) and "test(deps)" (npm bench) keep PR
-# titles compliant with Conventional Commits, which CI validates because the
-# PR title becomes the squash commit subject.
-# A title longer than 72 characters (e.g. many grouped updates) fails the
-# PR Title check: retitle the PR by hand before merging.
+# Commit prefixes "ci" (actions) and "test" (npm bench) keep PR titles
+# compliant with Conventional Commits, which CI validates because the PR title
+# becomes the squash commit subject (max 72 characters).
+# Updates are not grouped and the "(deps)" scope is not included: a group with
+# a single update is titled "bump <dep> from X to Y in the <group> group", which
+# exceeded 72 characters (#843: 82, #844: 98). Ungrouped titles are
+# "ci: bump <owner/action> from X to Y" (55 characters for
+# taiki-e/install-action) and "test: bump @playwright/test from X to Y in
+# /tests/browser" (67 characters for 1.64.0 -> 1.65.2).
 # Cargo dependencies are intentionally not auto-bumped: deny.toml enforces
 # multiple-versions = "deny", so crate updates are reviewed through the normal
 # dev-workflow instead.
@@ -23,28 +27,18 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
-    groups:
-      # Short group name keeps grouped titles within the 72-character PR title limit.
-      actions:
-        patterns: ["*"]
     commit-message:
       prefix: "ci"
-      include: scope
   # Dev-only Playwright bench of the soos-remote web app (GitHub #464). A bump of
   # @playwright/test must land with the matching image digest in
   # scripts/remote_browser_tests.sh (remote_playwright_contract fails otherwise).
-  # Prefix "test(deps)": the bench is test tooling. The group keeps the title
-  # within 72 characters; an ungrouped "bump @playwright/test from X to Y in
-  # /tests/browser" title would exceed it.
+  # Prefix "test": the bench is test tooling. package.json has one dependency
+  # (@playwright/test, enforced by remote_playwright_contract), so no group.
   - package-ecosystem: npm
     directory: /tests/browser
     schedule:
       interval: weekly
     cooldown:
       default-days: 7
-    groups:
-      playwright:
-        patterns: ["*"]
     commit-message:
       prefix: "test"
-      include: scope

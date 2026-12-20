@@ -2005,11 +2005,12 @@ fn test_set_u24_root_preview_docker_job_wired_into_ci() {
         .expect("CI job setup-root-preview");
     let job = &ci[start + 1..];
     let job = &job[..job.find("\n  # ----").unwrap_or(job.len())];
+    let checkout_pin = crate::action_pin::action_pin("actions/checkout");
     for needle in [
         "needs: lint",
         "timeout-minutes:",
         "persist-credentials: false",
-        "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+        checkout_pin.as_str(),
         "run: ./tests/docker/setup_root_preview_test.sh",
     ] {
         assert!(job.contains(needle), "setup-root-preview: `{needle}`");
