@@ -18,7 +18,7 @@
 //!
 //! After the `UnlockSession` call returned, an accepted tap is written to the
 //! [`TapNoticeBoard`] when one is wired ([`TapUnlockDriver::with_notice_board`]): `soos-remote`
-//! reads it to send the activity notice (ADR item (14)). The write is one `std` mutex and never
+//! reads it to send the activity notice (ADR item (15)). The write is one `std` mutex and never
 //! waits for anyone, so the notice can neither delay nor change an unlock.
 
 use std::future::Future;
@@ -471,7 +471,7 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
             self.sessions.unlock(&candidate.id),
         )
         .await;
-        // The activity notice (ADR item (14)): only now that the call returned, and also after a
+        // The activity notice (ADR item (15)): only now that the call returned, and also after a
         // timeout, because logind may still have executed it (the rule of an unconfirmed remote
         // unlock, GitHub #612). A refused or unavailable call unlocked nothing.
         if matches!(outcome, Ok(()) | Err(LockFailure::Timeout)) {

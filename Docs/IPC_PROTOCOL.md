@@ -580,7 +580,7 @@ until both are updated (fail closed); the PAM module never sends this kind.
 
 ## 18. Tap Unlock Notice (`RequestKind::TapUnlockNotice`, GitHub #684)
 
-ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone", item (14). When the
+ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone", item (15). When the
 daemon unlocks the owner's session after a verified tap on the paired phone
 (`Docs/PROXIMITY_TAP_UNLOCK.md`), the owner's other devices are told by the activity notice of
 `soos-remote`. The daemon has no push path and opens no connection to anyone, so `soos-remote`

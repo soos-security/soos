@@ -1,6 +1,6 @@
 //! What the daemon tells `soos-remote` about accepted tap unlocks (GitHub #684, the activity
 //! notice of a proximity tap unlock; ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From
-//! the Paired Phone" item (14)).
+//! the Paired Phone" item (15)).
 //!
 //! [`TapNoticeLedger`] keeps one [`TapNoticeRecord`] for the one account whose session a tap may
 //! unlock: how many tap unlocks were accepted since the daemon started, when the newest one

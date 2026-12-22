@@ -1,5 +1,5 @@
 //! The activity notice of a proximity tap unlock (GitHub #684; ADR 2026-12-19 "Proximity Tap
-//! Unlock: Signed Challenge From the Paired Phone" item (14); `Docs/PROXIMITY_TAP_UNLOCK.md`).
+//! Unlock: Signed Challenge From the Paired Phone" item (15); `Docs/PROXIMITY_TAP_UNLOCK.md`).
 //!
 //! `soos-daemon` unlocks the owner's session after a verified tap on the paired phone and keeps
 //! one record of it: a count, the time of the newest tap unlock and a 32-bit number derived from

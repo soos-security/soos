@@ -2645,7 +2645,7 @@ impl ConnectionDispatcher {
     }
 
     /// Answers one `RequestKind::TapUnlockNotice` request (GitHub #684, ADR 2026-12-19
-    /// "Proximity Tap Unlock: Signed Challenge From the Paired Phone" item (14)).
+    /// "Proximity Tap Unlock: Signed Challenge From the Paired Phone" item (15)).
     ///
     /// Runs after wire validation and the `SO_PEERCRED` check (step 6 proved `peer_uid` is root
     /// or equals `uid_hint`). With tap unlock off there is no desk: the answer is the fixed

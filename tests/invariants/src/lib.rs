@@ -4681,7 +4681,7 @@ mod proximity_pairing_contract;
 mod proximity_tap_unlock_contract;
 
 /// Activity notice of a proximity tap unlock (GitHub #684, ADR 2026-12-19 "Proximity Tap Unlock:
-/// Signed Challenge From the Paired Phone" item (14), rows PTN12-PTN14): the read-only daemon
+/// Signed Challenge From the Paired Phone" item (15), rows PTN12-PTN14): the read-only daemon
 /// request behind `tap_unlock`, the record written after `UnlockSession`, the companion poll
 /// without logind access, the placement under the closed lists, docs, ADR and matrix.
 #[cfg(test)]

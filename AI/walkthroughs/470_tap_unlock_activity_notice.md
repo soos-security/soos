@@ -3,7 +3,7 @@
 - **Date**: 2026-12-23
 - **Issue**: GitHub #684 (no backlog id; the issue stays open) — **Branch**: `feat/tap-unlock-activity-notice`
 - **Spec**: `AI/architect_spec_tap_unlock_activity_notice.md` — **Doc**: `Docs/PROXIMITY_TAP_UNLOCK.md` section 2, "Activity notice"
-- **ADR**: 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone", new item (14); ADR 2026-11-20
+- **ADR**: 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone", new item (15); ADR 2026-11-20
   "Passkey-Set Notices, Funnel Unlock Notices and Attributed Audit Lines", amendment of item (3)
 - **Matrix criteria**: PTN1–PTN14 (new)
 
@@ -76,7 +76,7 @@ revision 2 of the spec:
 |---|---|
 | F1: the tap part breaks "counts only" of ADR 2026-11-20 item (3) | That ADR is amended; `Docs/REMOTE_COMPANION.md` names the exception; pinned by PTN14 |
 | F2: the two-connections-per-account budget of the daemon was not considered | One connection per poll, closed once the answer is read (test PTN10); failed polls after a served one are retried quickly, at most 12 times (`TapNoticePoll::Failed`, tests PTN8 and PTN11); the residual is documented |
-| F3: residuals missing | Added to the spec, the doc and ADR item (14)(g): best effort, connection and quota contention, clock set back, time shown up to about 8 s early |
+| F3: residuals missing | Added to the spec, the doc and ADR item (15)(g): best effort, connection and quota contention, clock set back, time shown up to about 8 s early |
 | F4: PTN7, PTN8 and PTN11 worded too loosely | The rows name `account_refused`, `session_changed`, the repeated reading and the single push |
 | F5: private test doubles, edits of existing test files | Spec section 8: the doubles are copied; the only edits of existing test files are three `mod` lines and the invariants registration |
 | F6: where the poll task runs | The supervised set, like the push dispatcher |
@@ -138,7 +138,8 @@ threshold (BL7). No crate was created or split, so no `cargo build --timings` co
 
 Recorded in `AI/candid_review_report.md` (the report is bound to the fingerprint of the reviewed diff). The first
 review approved the change with six minor findings and three suggestions; all but the fuzz target were applied before
-the final review:
+the final review. The branch was then rebased onto #902 (the Android follow-ups), which had taken item (14) of the ADR:
+this change's item became (15), and the rebased tree was reviewed again:
 
 | Finding | Resolution |
 |---|---|
@@ -148,6 +149,8 @@ the final review:
 | 4: no test covered the three-part pending tuple | `test_ptn11_tap_part_merges_with_the_other_parts`: a passkey change and a tap unlock in one interval, in both orders |
 | 5: above the plaintext bound the whole merged notice was refused | The builder leaves the tap sentence out (fields kept), then the tap part: a tap unlock never costs the other parts (`test_ptn9_size_limit`) |
 | 6: only per-crate runs were recorded | Section 8 records the whole `soos-invariants` suite and why the workspace gate is left to CI |
+| Second review, suggestion: say what the two size fallbacks mean for the owner | `Docs/PROXIMITY_TAP_UNLOCK.md`, limits: the notification shown then does not mention the tap unlock |
+| Second review, suggestion: a test of `note_alarm` keeping a held tap part | Not done: left for the next change of the intruder alarm harness (the passkey path is covered in both orders) |
 | Suggestion: pin which daemon files name the board | PTN12 pins the five files |
 | Suggestion: name the daemon line a poll causes on the auth-reserved connection | `Docs/PROXIMITY_TAP_UNLOCK.md`, limits |
 | Suggestion: a fuzz target for the new answer | Not done (section 9) |
@@ -164,7 +167,7 @@ only with `--no-default-features --features system-onnxruntime`.
 - `cargo test --locked -p soos-proximity --all-features`: 82 passed (6 new).
 - `cargo test --locked -p soos-daemon [...] --test it`: 1031 passed, 1 ignored (11 new).
 - `cargo test --locked -p soos-remote --all-features`: the `it` binary 787 passed (29 new).
-- `cargo test --locked -p soos-invariants` (the whole suite): 1539 passed, 124 failed. The 124 are contracts that run
+- `cargo test --locked -p soos-invariants` (the whole suite, after the rebase onto #902): 1542 passed, 124 failed. The 124 are contracts that run
   a shell harness (`setup`, `install`, packaging and CI scripts) and fail on this NixOS host, which has no
   `/usr/bin/bash`; the list was the same before and after the last fixes and none of them names a file of this change.
   The 5 tests of `tap_unlock_notice_contract` pass; SPL4, SPL20, RMC-S4, PXY13, PXY14, PTU21–PTU23, PTA10, HWK45 and

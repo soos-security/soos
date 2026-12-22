@@ -1,5 +1,5 @@
 //! Activity notice of a proximity tap unlock (GitHub #684; ADR 2026-12-19 "Proximity Tap Unlock:
-//! Signed Challenge From the Paired Phone" item (14); spec
+//! Signed Challenge From the Paired Phone" item (15); spec
 //! `AI/architect_spec_tap_unlock_activity_notice.md`; matrix PTN12–PTN14).
 //!
 //! - the daemon answers `RequestKind::TapUnlockNotice` from one record, read-only, only behind
@@ -505,10 +505,10 @@ fn test_ptn14_docs_adr_matrix_walkthrough() {
         .find(|entry| entry.contains(ADR_TITLE))
         .expect("AI/DECISIONS.md records the tap unlock ADR");
     let item = adr
-        .split("(14) **Amendment 2026-12-23: the activity notice")
+        .split("(15) **Amendment 2026-12-23: the activity notice")
         .nth(1)
         .map(flat)
-        .expect("item (14) of the tap unlock ADR");
+        .expect("item (15) of the tap unlock ADR");
     for needle in [
         "`RequestKind::TapUnlockNotice`",
         "#894",
@@ -528,7 +528,7 @@ fn test_ptn14_docs_adr_matrix_walkthrough() {
         "two things stay reachable",
         "at most 182 bytes",
     ] {
-        assert!(item.contains(needle), "ADR item (14) must cover `{needle}`");
+        assert!(item.contains(needle), "ADR item (15) must cover `{needle}`");
     }
     // The activity notice ADR says that this part is the exception to "counts only".
     let notices = decisions

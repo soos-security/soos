@@ -86,7 +86,7 @@ pub enum RequestKind {
     /// signal).
     LockStateFace = 6,
     /// The newest accepted proximity tap unlocks of `uid_hint` (GitHub #684, ADR 2026-12-19
-    /// "Proximity Tap Unlock: Signed Challenge From the Paired Phone" item (14)): `soos-remote`
+    /// "Proximity Tap Unlock: Signed Challenge From the Paired Phone" item (15)): `soos-remote`
     /// polls it to send the activity notice. Read-only, same `SO_PEERCRED` rule as `Auth`,
     /// answered with a [`TapUnlockNoticeResponse`], or with a refusal [`Response`] (`Deny` /
     /// `PolicyRefused`) when `[proximity] tap_unlock` is off. A daemon older than this change

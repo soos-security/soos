@@ -1,6 +1,6 @@
 //! The tap unlock notice of the root daemon (GitHub #684, the activity notice of a proximity tap
 //! unlock; ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone" item
-//! (14); `Docs/PROXIMITY_TAP_UNLOCK.md`).
+//! (15); `Docs/PROXIMITY_TAP_UNLOCK.md`).
 //!
 //! [`TapNoticeBoard`] is the one record the tap driver writes after an `UnlockSession` call and
 //! the dispatcher reads for `RequestKind::TapUnlockNotice`, which `soos-remote` polls to send

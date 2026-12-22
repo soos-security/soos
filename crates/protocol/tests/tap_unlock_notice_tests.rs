@@ -1,6 +1,6 @@
 //! Contract tests of `RequestKind::TapUnlockNotice` and `TapUnlockNoticeResponse` (GitHub #684,
 //! the activity notice of a proximity tap unlock; ADR 2026-12-19 "Proximity Tap Unlock: Signed
-//! Challenge From the Paired Phone" item (14); spec
+//! Challenge From the Paired Phone" item (15); spec
 //! `AI/architect_spec_tap_unlock_activity_notice.md` section 3; matrix PTN1 and PTN2).
 //!
 //! - wire index: `RequestKind::TapUnlockNotice` is 7, after `LockStateFace` 6, and the earlier

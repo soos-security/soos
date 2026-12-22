@@ -70,7 +70,7 @@ const _: () = assert!(PUSH_MAX_PER_HOUR as u64 * PUSH_MIN_INTERVAL_MS <= 3_600_0
 
 // ---------------------------------------------------------------------------------------
 // Tap unlock notice cadence (GitHub #684, ADR 2026-12-19 "Proximity Tap Unlock: Signed
-// Challenge From the Paired Phone" item (14)).
+// Challenge From the Paired Phone" item (15)).
 // ---------------------------------------------------------------------------------------
 
 /// Delay between two polls of the daemon's tap unlock record while the daemon serves it.

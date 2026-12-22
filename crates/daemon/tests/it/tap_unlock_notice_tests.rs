@@ -1,6 +1,6 @@
 //! Contract tests of the tap unlock notice in `soos-daemon` (GitHub #684, the activity notice of a
 //! proximity tap unlock; ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired
-//! Phone" item (14); spec `AI/architect_spec_tap_unlock_activity_notice.md` section 4; matrix
+//! Phone" item (15); spec `AI/architect_spec_tap_unlock_activity_notice.md` section 4; matrix
 //! PTN4–PTN7).
 //!
 //! `soos-remote` asks with `RequestKind::TapUnlockNotice`. With tap unlock off (the default) the

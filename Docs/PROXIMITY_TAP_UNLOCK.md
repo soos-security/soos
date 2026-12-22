@@ -176,7 +176,9 @@ Limits, stated plainly:
   can exceed the 1024-byte push body (with the longest valid host name, 253 bytes, from 100
   events of every kind in one notice). The notice is then sent without the tap sentence, its
   three fields staying in the encrypted payload, and without the tap part when even that does
-  not fit: a tap unlock never costs the other parts of the notice.
+  not fit: a tap unlock never costs the other parts of the notice. In both cases the notification
+  the owner sees does not mention the tap unlock (no client shows the three fields), and nothing
+  records that the sentence was left out; the daemon's log line of the accepted tap remains.
 - Any process running as the owner can read the owner's record (count, time, fingerprint).
 
 ## 3. The phone contract

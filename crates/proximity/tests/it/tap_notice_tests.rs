@@ -1,5 +1,5 @@
 //! The tap unlock notice ledger (GitHub #684, the activity notice of a proximity tap unlock; ADR
-//! 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone" item (14); spec
+//! 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone" item (15); spec
 //! `AI/architect_spec_tap_unlock_activity_notice.md` section 4.1; matrix PTN3).
 //!
 //! The ledger is what the daemon tells `soos-remote` about accepted tap unlocks: a count, the

@@ -1,7 +1,7 @@
 # Architect Spec — GitHub #684: Activity Notice of a Proximity Tap Unlock
 
 Branch `feat/tap-unlock-activity-notice`. Amends ADR 2026-12-19 "Proximity Tap Unlock: Signed
-Challenge From the Paired Phone" (new item (14), closes open point (11)(a)) and ADR 2026-11-20
+Challenge From the Paired Phone" (new item (15), closes open point (11)(a)) and ADR 2026-11-20
 "Passkey-Set Notices, Funnel Unlock Notices and Attributed Audit Lines" item (3). Matrix
 PTN1–PTN14. Walkthrough 470. The feature stays **off by default**
 (`[proximity] tap_unlock = false`). The shared rate limit of open point (11)(e) is **not** part
@@ -358,14 +358,14 @@ exists between a BLE pairing and a push subscription.
 | PTN11 | Server: an unchanged reading polled several times sends one push; merged later unlocks; idle cadence when not served; quick retries then idle after errors; nothing without push | same |
 | PTN12 | Static shape: step order, handler never `Allow`, one record call site after the unlock, wiring, no log in the new modules | `tests/invariants/src/tap_unlock_notice_contract.rs` |
 | PTN13 | Placement: private module, crate-private hook, no new `soos-*` dependency; exact fields | same |
-| PTN14 | Docs, ADR 2026-12-19 item (14), ADR 2026-11-20 amendment, matrix rows, walkthrough 470 | same |
+| PTN14 | Docs, ADR 2026-12-19 item (15), ADR 2026-11-20 amendment, matrix rows, walkthrough 470 | same |
 
 ## 10. Documentation and ADR
 
 `Docs/PROXIMITY_TAP_UNLOCK.md` (§2 "Logs and audit" and a new "Activity notice", §6),
 `Docs/IPC_PROTOCOL.md` (index row, kind table, new section), `Docs/DAEMON.md` §3,
 `Docs/REMOTE_COMPANION.md` section 2d, `Docs/PROXIMITY_CRATE.md`, `Docs/PUSH_CORE_CRATE.md`,
-`AI/DECISIONS.md`: item (14) of ADR 2026-12-19, and an amendment of ADR 2026-11-20 item (3)
+`AI/DECISIONS.md`: item (15) of ADR 2026-12-19, and an amendment of ADR 2026-11-20 item (3)
 (the activity notice gains a part that carries a time and a fingerprint; the parts defined there
 stay counts only). `AI/VERIFICATION_MATRIX.md`, walkthrough 470.
 Crate sizes after the change stay below 20,000 lines (`daemon` 18,762, `remote` about 17,660).
