@@ -263,7 +263,9 @@ const enrollSection = document.getElementById("enroll");
 const enrollCode = document.getElementById("enroll-code");
 const enrollButton = document.getElementById("enroll-button");
 const enrollFeedback = document.getElementById("enroll-feedback");
-const openInAppLink = enrollSection.querySelector("a.open-in-app");
+const pairingSection = document.querySelector("section.pairing");
+const openInAppLink = pairingSection.querySelector("a.open-in-app");
+const pairingFunnelNote = pairingSection.querySelector("p.pairing-funnel");
 const pairingHint = loginSection.querySelector("p.pairing-hint");
 const alertsSection = document.getElementById("alerts");
 const alertsSummary = document.getElementById("alerts-summary");
@@ -1743,16 +1745,24 @@ function requestEnroll() {
 // any request: a well-formed code only pre-fills the enrollment field (never shown, stored or
 // sent until the user taps the enroll button), and the fragment is always dropped in place.
 // The page then offers the Android app through an intent link that names the package and
-// carries the page origin only, with the APK download as the browser fallback.
+// carries the page origin only, with the APK download as the browser fallback. The link sits
+// in its own card, shown on every such landing (GitHub #899): storing the PC address in the
+// app grants nothing, so the sign-in screen served over Funnel offers it too. Over Funnel one
+// fixed line says why the enrollment card is missing.
 
 const ANDROID_APK_URL = "https://github.com/soos-security/soos/releases/latest/download/soos-android.apk";
 const OPEN_IN_APP_TEXT = "Open in the soos app";
 const PAIRING_FUNNEL_HINT = "Connect Tailscale on this phone, then scan again";
+const PAIRING_FUNNEL_NOTE = "This page reached the PC over the internet (Tailscale Funnel), not over your tailnet. Adding a passkey needs Tailscale connected on this phone, with Tailscale DNS on. The soos app can be paired right now with the link below.";
 const ENROLL_FRAGMENT = "#enroll=";
 const ENROLL_FRAGMENT_PATTERN = /^#enroll=[0-9A-Za-z-]{1,16}$/;
 
+// True once the page was opened by a pairing link.
+let enrollLanding = false;
+
 // Returns true on an #enroll= landing, after pre-filling a well-formed code, dropping the
-// fragment and showing the intent link (enroll card) and the Tailscale hint (sign-in screen).
+// fragment and showing the pairing card (the intent link) and the Tailscale hint of the
+// sign-in screen.
 function readEnrollLanding() {
   const hash = window.location.hash;
   if (!hash.startsWith(ENROLL_FRAGMENT)) {
@@ -1771,10 +1781,20 @@ function readEnrollLanding() {
       ";end",
   );
   setText(openInAppLink, OPEN_IN_APP_TEXT);
-  openInAppLink.hidden = false;
+  pairingSection.hidden = false;
   setText(pairingHint, PAIRING_FUNNEL_HINT);
   pairingHint.hidden = false;
+  enrollLanding = true;
   return true;
+}
+
+// On a pairing landing served over Funnel, the pairing card also says why the page offers no
+// enrollment card. The mode comes from the auth state; nothing is requested for it.
+function showPairingMode(mode) {
+  if (enrollLanding) {
+    setText(pairingFunnelNote, PAIRING_FUNNEL_NOTE);
+    pairingFunnelNote.hidden = mode !== "funnel";
+  }
 }
 
 // --- push notifications (iPhone home-screen app or a supporting browser) ---------------
@@ -3719,6 +3739,7 @@ function resume() {
       return response.json();
     })
     .then(function (state) {
+      showPairingMode(state.mode);
       if (state.mode === "funnel" && state.authenticated !== true) {
         showLogin();
         return;
