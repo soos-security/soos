@@ -31,9 +31,11 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import java.security.GeneralSecurityException
 import java.security.KeyPairGenerator
@@ -46,7 +48,10 @@ import java.util.concurrent.Executors
  * The proximity token (GitHub #682, `Docs/PROXIMITY_PAIRING.md` "The phone contract"): a
  * `connectedDevice` foreground service that advertises the soos proximity service (connectable,
  * no device name) and serves the Keystore public key from one read-only characteristic that needs
- * an encrypted, authenticated (bonded) link. Started only by the owner from [ProximityActivity],
+ * an encrypted, authenticated (bonded) link. Since GitHub #684 the same service also holds the
+ * tap unlock's challenge (written by the PC) and response (read by the PC) characteristics, both
+ * on that link; [tap] keeps the exchange and [TapNotice] shows "Unlock <PC name>?" while a
+ * challenge is live. Started only by the owner from [ProximityActivity],
  * stopped from it or from the "soos active" notification; never restarted by the system. Nothing
  * is logged: no address, no key.
  *
@@ -118,7 +123,9 @@ class ProximityService : Service() {
             )
             receiver = true
             keys.execute {
-                val key = try { ProximityKey.publicPoint() } catch (_: Throwable) { null } // any failure stops
+                val key = try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ProximityKey.publicPoint() else null
+                } catch (_: Throwable) { null } // any failure stops
                 main.post { serve(key) }
             }
         } catch (_: RuntimeException) {
@@ -144,6 +151,20 @@ class ProximityService : Service() {
             service.addCharacteristic(
                 BluetoothGattCharacteristic(
                     ProximityContract.KEY_CHARACTERISTIC,
+                    BluetoothGattCharacteristic.PROPERTY_READ,
+                    BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED_MITM,
+                ),
+            )
+            service.addCharacteristic(
+                BluetoothGattCharacteristic(
+                    TapContract.CHALLENGE,
+                    BluetoothGattCharacteristic.PROPERTY_WRITE,
+                    BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED_MITM,
+                ),
+            )
+            service.addCharacteristic(
+                BluetoothGattCharacteristic(
+                    TapContract.RESPONSE,
                     BluetoothGattCharacteristic.PROPERTY_READ,
                     BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED_MITM,
                 ),
@@ -204,6 +225,9 @@ class ProximityService : Service() {
             receiver = false
         }
         point = ByteArray(0)
+        tap.clear()
+        main.removeCallbacks(tapExpiry)
+        TapNotice.cancel(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -211,6 +235,18 @@ class ProximityService : Service() {
     private fun changed() {
         listener?.invoke()
     }
+
+    /** Main thread: shows the tap notification while a challenge is live, removes it after. */
+    private fun tapChanged() {
+        main.removeCallbacks(tapExpiry)
+        val now = SystemClock.elapsedRealtime()
+        val live = tap.live(now)
+        if (live == null || machine.state == ProximityState.STOPPED) return TapNotice.cancel(this)
+        TapNotice.show(this, TapLabel.title(Store(this).origin), live.expiresAt - now)
+        main.postDelayed(tapExpiry, live.expiresAt - now)
+    }
+
+    private val tapExpiry = Runnable { tapChanged() }
 
     private fun notification(): Notification {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -252,7 +288,10 @@ class ProximityService : Service() {
         }
     }
 
-    /** GATT requests arrive on a binder thread; only the public key is ever answered. */
+    /**
+     * GATT requests arrive on a binder thread. Reads: the public key and the tap response; writes:
+     * the tap challenge only, with a response. Everything else is refused.
+     */
     private val gattCallback = object : BluetoothGattServerCallback() {
         override fun onServiceAdded(status: Int, service: BluetoothGattService) {
             main.post {
@@ -266,10 +305,11 @@ class ProximityService : Service() {
             offset: Int,
             characteristic: BluetoothGattCharacteristic,
         ) {
-            if (characteristic.uuid != ProximityContract.KEY_CHARACTERISTIC) {
-                return respond(device, requestId, BluetoothGatt.GATT_READ_NOT_PERMITTED, null)
+            val value = when (characteristic.uuid) {
+                ProximityContract.KEY_CHARACTERISTIC -> ProximityContract.readSlice(point, offset)
+                TapContract.RESPONSE -> tap.read(device, offset, SystemClock.elapsedRealtime())
+                else -> return respond(device, requestId, BluetoothGatt.GATT_READ_NOT_PERMITTED, null)
             }
-            val value = ProximityContract.readSlice(point, offset)
             if (value == null) {
                 respond(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, null)
             } else {
@@ -293,7 +333,19 @@ class ProximityService : Service() {
             offset: Int,
             value: ByteArray,
         ) {
-            if (responseNeeded) respond(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, null)
+            // Only a write with response to the challenge characteristic is ever taken.
+            if (!responseNeeded) return
+            if (characteristic.uuid != TapContract.CHALLENGE) {
+                return respond(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, null)
+            }
+            when (tap.write(device, offset, value, preparedWrite, SystemClock.elapsedRealtime())) {
+                TapWrite.ACCEPTED -> {
+                    main.post { tapChanged() }
+                    respond(device, requestId, BluetoothGatt.GATT_SUCCESS, null)
+                }
+                TapWrite.PREPARED -> respond(device, requestId, BluetoothGatt.GATT_SUCCESS, value, offset)
+                TapWrite.REFUSED -> respond(device, requestId, BluetoothGatt.GATT_FAILURE, null)
+            }
         }
 
         override fun onDescriptorWriteRequest(
@@ -308,8 +360,12 @@ class ProximityService : Service() {
             if (responseNeeded) respond(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, null)
         }
 
-        override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) =
-            respond(device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, null)
+        override fun onExecuteWrite(device: BluetoothDevice, requestId: Int, execute: Boolean) {
+            val result = tap.execute(device, execute, SystemClock.elapsedRealtime())
+            if (result == TapWrite.ACCEPTED) main.post { tapChanged() }
+            val ok = result == TapWrite.ACCEPTED || !execute
+            respond(device, requestId, if (ok) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_FAILURE, null)
+        }
 
         private fun respond(device: BluetoothDevice, requestId: Int, status: Int, value: ByteArray?, offset: Int = 0) {
             try {
@@ -330,6 +386,9 @@ class ProximityService : Service() {
         /** One machine per process: a new process starts stopped, as the service does. */
         private val machine = ProximityMachine()
 
+        /** The tap exchange of the GATT server; read by [ProximityTapActivity]. */
+        val tap = TapExchange()
+
         val state: ProximityState get() = machine.state
         val stoppedBy: ProximityEvent? get() = machine.stoppedBy
 
@@ -340,30 +399,39 @@ class ProximityService : Service() {
 
 /**
  * The Keystore key of the proximity token: P-256, purpose `SIGN` (the challenge of #684), in
- * StrongBox when the phone has one, created once and reused. The private key never leaves the
- * Keystore; only the public key's X.509 encoding is read, as its uncompressed point.
+ * StrongBox when the phone has one, created once and reused. Since #684 it is the key of alias
+ * [TapContract.SIGNING_KEY_ALIAS], which needs the owner's strong biometric or device credential
+ * for every signature (so the phone needs a screen lock); the earlier key without that rule
+ * ([ProximityContract.KEY_ALIAS]) is deleted, and a phone paired with it must be paired again.
+ * The private key never leaves the Keystore; only the public key's X.509 encoding is read, as
+ * its uncompressed point.
  */
+@RequiresApi(Build.VERSION_CODES.S)
 private object ProximityKey {
     private const val KEYSTORE = "AndroidKeyStore"
 
     fun publicPoint(): ByteArray {
         val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        if (store.getCertificate(ProximityContract.KEY_ALIAS) == null) {
+        if (store.containsAlias(ProximityContract.KEY_ALIAS)) store.deleteEntry(ProximityContract.KEY_ALIAS)
+        if (store.getCertificate(TapContract.SIGNING_KEY_ALIAS) == null) {
             try {
                 generate(strongBox = true)
             } catch (_: StrongBoxUnavailableException) {
                 generate(strongBox = false)
             }
         }
-        val certificate = store.getCertificate(ProximityContract.KEY_ALIAS)
+        val certificate = store.getCertificate(TapContract.SIGNING_KEY_ALIAS)
             ?: throw GeneralSecurityException("no proximity key")
         return Sec1.uncompressedPoint(certificate.publicKey.encoded)
     }
 
     private fun generate(strongBox: Boolean) {
-        val spec = KeyGenParameterSpec.Builder(ProximityContract.KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
+        val spec = KeyGenParameterSpec.Builder(TapContract.SIGNING_KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
             .setDigests(KeyProperties.DIGEST_SHA256)
+            .setUserAuthenticationRequired(true)
+            .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL)
+            .setInvalidatedByBiometricEnrollment(false)
             .setIsStrongBoxBacked(strongBox)
             .build()
         val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE)

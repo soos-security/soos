@@ -103,6 +103,7 @@ mod preview_ir_sensor_tests;
 mod preview_placement_tests;
 mod preview_remote_view_tests;
 mod proximity_gate_tests;
+mod proximity_tap_phone_vector_tests;
 mod proximity_tap_unlock_tests;
 mod proximity_tests;
 mod rate_limit_reservation_tests;

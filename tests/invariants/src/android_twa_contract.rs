@@ -53,8 +53,9 @@ const PACKAGE: &str = "org.soos.remote";
 /// The only permissions of the manifest: the four of the shell and its heartbeat (spec §3.2)
 /// and the four of the proximity token approved by the owner on GitHub #682 (2026-12-12;
 /// `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT`, `FOREGROUND_SERVICE`,
-/// `FOREGROUND_SERVICE_CONNECTED_DEVICE`; spec `AI/architect_spec_android_proximity_service.md`).
-pub(crate) const PERMISSIONS: [&str; 8] = [
+/// `FOREGROUND_SERVICE_CONNECTED_DEVICE`; spec `AI/architect_spec_android_proximity_service.md`),
+/// and `USE_BIOMETRIC` of the tap unlock approved by the owner on GitHub #684 (2026-12-20).
+pub(crate) const PERMISSIONS: [&str; 9] = [
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.INTERNET",
     "android.permission.POST_NOTIFICATIONS",
@@ -63,6 +64,7 @@ pub(crate) const PERMISSIONS: [&str; 8] = [
     "android.permission.BLUETOOTH_CONNECT",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
+    "android.permission.USE_BIOMETRIC",
 ];
 
 /// The four Kotlin sources of the shell (spec §3.2), at most.
@@ -71,16 +73,20 @@ const KOTLIN_FILES: [&str; 4] = ["Launcher.kt", "LinkActivity.kt", "Heartbeat.kt
 /// Upper bound (exclusive) of the shell's Kotlin main lines (spec §3.2 "under 400 Kotlin lines").
 const MAX_KOTLIN_LINES: usize = 400;
 
-/// The three Kotlin sources of the proximity token (GitHub #682), exactly; pinned by
-/// `android_proximity_contract`.
-pub(crate) const PROXIMITY_KOTLIN_FILES: [&str; 3] = [
+/// The Kotlin sources of the proximity token, exactly: the three of GitHub #682 and the two of
+/// its tap unlock (GitHub #684, owner decision of 2026-12-21); pinned by
+/// `android_proximity_contract` and `android_tap_unlock_contract`.
+pub(crate) const PROXIMITY_KOTLIN_FILES: [&str; 5] = [
     "Proximity.kt",
     "ProximityService.kt",
     "ProximityActivity.kt",
+    "ProximityTap.kt",
+    "ProximityTapActivity.kt",
 ];
 
-/// Upper bound (exclusive) of the proximity token's Kotlin main lines.
-const MAX_PROXIMITY_KOTLIN_LINES: usize = 600;
+/// Upper bound (exclusive) of the proximity token's Kotlin main lines (600 for the three files
+/// of #682; the tap unlock of #684 adds its two files and two characteristics).
+const MAX_PROXIMITY_KOTLIN_LINES: usize = 1_200;
 
 /// The optional notification delegation service of android-browser-helper (spec §3.2, R3).
 const DELEGATION_SERVICE: &str = "com.google.androidbrowserhelper.trusted.DelegationService";
@@ -295,8 +301,9 @@ pub(crate) fn kotlin_main(file: &str) -> String {
 
 /// ATW2 (spec §3.2): exactly `ACCESS_NETWORK_STATE` (the heartbeat's validated-network check),
 /// `INTERNET`, `POST_NOTIFICATIONS` and `RECEIVE_BOOT_COMPLETED`, plus the four permissions of
-/// the proximity token the owner approved on GitHub #682 (PXA2); no other permission form and no
-/// declared permission.
+/// the proximity token the owner approved on GitHub #682 (PXA2), plus `USE_BIOMETRIC` of the tap
+/// unlock the owner approved on GitHub #684 (nine in all; the test keeps its name); no other
+/// permission form, no declared permission and no other credential permission.
 #[test]
 fn test_atw2_manifest_permissions_are_exactly_eight() {
     let xml = manifest();
@@ -315,7 +322,6 @@ fn test_atw2_manifest_permissions_are_exactly_eight() {
         "<uses-permission-sdk-23",
         "<permission ",
         "<permission-group",
-        "USE_BIOMETRIC",
         "USE_FINGERPRINT",
         "USE_CREDENTIALS",
     ] {
@@ -333,19 +339,29 @@ fn test_atw2_manifest_permissions_are_exactly_eight() {
             "{BUILD_SCRIPT} allows {permission}"
         );
     }
-    for removed in ["USE_BIOMETRIC", "USE_FINGERPRINT"] {
+    for removed in ["USE_FINGERPRINT", "USE_CREDENTIALS"] {
         assert!(
             !block.contains(removed),
             "{BUILD_SCRIPT} no longer allows {removed} (Credential Manager is gone)"
         );
     }
+    // USE_BIOMETRIC is back for the tap unlock's BiometricPrompt only (owner decision on #684):
+    // exactly once in the manifest and once in the allowlist.
+    assert_eq!(xml.matches("android.permission.USE_BIOMETRIC").count(), 1);
+    assert_eq!(
+        block
+            .matches("\"android.permission.USE_BIOMETRIC\"")
+            .count(),
+        1
+    );
 }
 
 /// ATW2 (spec §3.2): the components are exactly `Launcher` (the launcher activity extending
 /// android-browser-helper's `LauncherActivity`), `LinkActivity` (`soos://pair`, `BROWSABLE`),
 /// one guarded `JobService`, and optionally the library's notification `DelegationService`;
 /// since GitHub #682 also the proximity token's non-exported `ProximityActivity` and
-/// non-exported `connectedDevice` foreground `ProximityService` (PXA3), which add no exported
+/// non-exported `connectedDevice` foreground `ProximityService` (PXA3), and since GitHub #684 the
+/// non-exported, filterless `ProximityTapActivity` of the tap unlock (PTA7), which add no exported
 /// component and no launcher entry.
 #[test]
 fn test_atw2_manifest_components_are_the_shell_and_the_heartbeat() {
@@ -360,25 +376,26 @@ fn test_atw2_manifest_components_are_the_shell_and_the_heartbeat() {
         BTreeSet::from([
             ".Launcher".to_string(),
             ".LinkActivity".to_string(),
-            ".ProximityActivity".to_string()
+            ".ProximityActivity".to_string(),
+            ".ProximityTapActivity".to_string()
         ]),
         "{MANIFEST} activities"
     );
-    let proximity = activities
-        .iter()
-        .find(|(head, _)| {
-            attr(head, "android:name").is_some_and(|n| n.ends_with(".ProximityActivity"))
-        })
-        .unwrap();
-    assert_eq!(
-        attr(&proximity.0, "android:exported").as_deref(),
-        Some("false"),
-        "ProximityActivity is not exported"
-    );
-    assert!(
-        !proximity.1.contains("<intent-filter"),
-        "ProximityActivity has no filter"
-    );
+    for unexported in [".ProximityActivity", ".ProximityTapActivity"] {
+        let proximity = activities
+            .iter()
+            .find(|(head, _)| attr(head, "android:name").is_some_and(|n| n.ends_with(unexported)))
+            .unwrap();
+        assert_eq!(
+            attr(&proximity.0, "android:exported").as_deref(),
+            Some("false"),
+            "{unexported} is not exported"
+        );
+        assert!(
+            !proximity.1.contains("<intent-filter"),
+            "{unexported} has no filter"
+        );
+    }
     for tag in [
         "receiver",
         "provider",
@@ -781,8 +798,8 @@ fn test_atw2_no_secret_files_under_android() {
 }
 
 /// ATW2 (spec §3.2): at most four Kotlin main sources of the shell, named as the spec lists
-/// them, under 400 lines in total, plus exactly the three sources of the proximity token
-/// (GitHub #682) under 600 lines in total; no Java source; the old native packages are gone.
+/// them, under 400 lines in total, plus exactly the five sources of the proximity token
+/// (three of GitHub #682, two of its tap unlock, GitHub #684) under 1,200 lines in total; no Java source; the old native packages are gone.
 #[test]
 fn test_atw2_kotlin_sources_are_four_small_files() {
     let sources = main_sources();
