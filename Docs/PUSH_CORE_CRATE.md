@@ -26,8 +26,14 @@ It is a leaf business crate: `#![forbid(unsafe_code)]`, no tokio, no logging, no
 | `offline` | the notice vocabulary `OfflineReason`, `OfflineInterval`, `OfflineNotice`, `duration_label`; the reading classifier `ClockSample`, `NmReading`, `NetworkObservation`, `classify`, `nm_reads_allowed`; the run marker `RunMarker`, `previous_run_interval`; the tracker `TickOutcome`, `OfflineTracker`; the store `NetworkStoreFile`, `NetworkStoreError`, `NetworkStore`; the view `OfflineState`, `OfflineUnavailableReason`, `NetworkMonitor`, `OfflineView` | `crates/remote/src/offline.rs` |
 | crate root | the nine bounds the moved code reads: `MAX_PUSH_SUBSCRIPTIONS`, `MAX_PUSH_STORE_BYTES`, `PUSH_COALESCE_MS`, `PUSH_MIN_INTERVAL_MS`, `PUSH_MAX_PER_HOUR`, `MAX_NETWORK_STORE_BYTES`, `MAX_OFFLINE_INTERVALS`, `OFFLINE_MIN_INTERVAL_MS`, `OFFLINE_UNMONITORED_RELEASE_TICKS`, with their three compile-time relations | `crates/remote/src/lib.rs` |
 
+| crate root, from the private module `tap_notice` (new with GitHub #684, not moved) | the activity notice of a proximity tap unlock: `TapUnlockNotice`, the watch `TapNoticeWatch` with `TapNoticeReading`, `TapNoticePoll` and `TapNoticeStep`, the payloads `tap_activity_payload` and `tap_activity_payload_stamped`, and the cadence `TAP_NOTICE_POLL_INTERVAL_MS`, `TAP_NOTICE_IDLE_POLL_INTERVAL_MS`, `TAP_NOTICE_FAST_RETRIES` | — |
+
 The code is the moved code (spec rule 1); only `use` paths, module doc comments, a few visibilities and the store-error
-mapping changed (section 3).
+mapping changed (section 3). The `tap_notice` row is the exception: it is new code. SPL20 closes the top-level items of
+`push.rs` and the public modules of the crate, so the tap unlock notice lives in a private module and is re-exported
+from the crate root; `push.rs` gained only the crate-private hook `render_activity` / `ActivityTapPart` and three
+optional fields of the activity payload, absent unless a tap unlock is reported
+(`Docs/PROXIMITY_TAP_UNLOCK.md` section 2, matrix PTN8, PTN9 and PTN13).
 
 ## 3. Changes made by the move
 

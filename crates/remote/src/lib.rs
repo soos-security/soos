@@ -79,6 +79,7 @@ pub mod session;
 pub mod sessions_revoke;
 pub mod socket;
 pub mod status;
+pub mod tap_notice;
 pub mod unlock_permit;
 // The web cryptography moved to `soos-web-crypto` (GitHub #671); the paths stay.
 pub use soos_web_crypto::{webauthn, webpush};
@@ -180,6 +181,19 @@ pub const UNLOCK_PERMIT_IO_TIMEOUT_MS: u64 = 500;
 const _: () = assert!(
     UNLOCK_PERMIT_CONNECT_TIMEOUT_MS + UNLOCK_PERMIT_IO_TIMEOUT_MS < UNLOCK_FLOW_DEADLINE_MS / 2
 );
+
+// Tap unlock notice (GitHub #684, `RequestKind::TapUnlockNotice`): the poll cadence is defined
+// once in `soos-push-core` and re-exported here.
+pub use soos_push_core::{
+    TAP_NOTICE_FAST_RETRIES, TAP_NOTICE_IDLE_POLL_INTERVAL_MS, TAP_NOTICE_POLL_INTERVAL_MS,
+};
+/// Bound of the daemon connect plus the peer-credential check of one tap unlock notice poll.
+pub const TAP_NOTICE_CONNECT_TIMEOUT_MS: u64 = 250;
+/// Bound of the exchange of one tap unlock notice poll (write plus read).
+pub const TAP_NOTICE_IO_TIMEOUT_MS: u64 = 500;
+// A poll ends well before the next one is due.
+const _: () =
+    assert!(TAP_NOTICE_CONNECT_TIMEOUT_MS + TAP_NOTICE_IO_TIMEOUT_MS < TAP_NOTICE_POLL_INTERVAL_MS);
 
 // ---------------------------------------------------------------------------------------
 // Tailscale Funnel access and in-house passkey authentication (ADR 2026-10-06 "Tailscale

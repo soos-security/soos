@@ -22,6 +22,15 @@
 
 pub mod offline;
 pub mod push;
+// The activity notice of a proximity tap unlock (GitHub #684). Private on purpose: the public
+// modules and the top-level items of `push.rs` are a closed list (invariant SPL20), so the new
+// items are re-exported from the crate root instead.
+mod tap_notice;
+
+pub use tap_notice::{
+    tap_activity_payload, tap_activity_payload_stamped, TapNoticePoll, TapNoticeReading,
+    TapNoticeStep, TapNoticeWatch, TapUnlockNotice,
+};
 
 // ---------------------------------------------------------------------------------------
 // Web Push store and scheduler bounds (architect spec `AI/architect_spec_remote_web_push.md`
@@ -58,6 +67,26 @@ const _: () = assert!(
 );
 const _: () = assert!(PUSH_COALESCE_MS < PUSH_MIN_INTERVAL_MS);
 const _: () = assert!(PUSH_MAX_PER_HOUR as u64 * PUSH_MIN_INTERVAL_MS <= 3_600_000);
+
+// ---------------------------------------------------------------------------------------
+// Tap unlock notice cadence (GitHub #684, ADR 2026-12-19 "Proximity Tap Unlock: Signed
+// Challenge From the Paired Phone" item (14)).
+// ---------------------------------------------------------------------------------------
+
+/// Delay between two polls of the daemon's tap unlock record while the daemon serves it.
+pub const TAP_NOTICE_POLL_INTERVAL_MS: u64 = 5_000;
+/// Delay before the next poll when the daemon answers a refusal (tap unlock off, the
+/// default), never served the record, or stopped answering.
+pub const TAP_NOTICE_IDLE_POLL_INTERVAL_MS: u64 = 60_000;
+/// Polls without a usable answer in a row that keep the short delay after the daemon served
+/// the record (one minute of retries: a busy connection slot or a daemon restart passes).
+pub const TAP_NOTICE_FAST_RETRIES: u32 = 12;
+
+const _: () = assert!(TAP_NOTICE_POLL_INTERVAL_MS < TAP_NOTICE_IDLE_POLL_INTERVAL_MS);
+const _: () = assert!(
+    TAP_NOTICE_FAST_RETRIES as u64 * TAP_NOTICE_POLL_INTERVAL_MS
+        <= TAP_NOTICE_IDLE_POLL_INTERVAL_MS
+);
 
 // ---------------------------------------------------------------------------------------
 // Offline history bounds (ADR 2026-10-13 "Offline History and Back-Online Push Notifications

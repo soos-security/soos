@@ -138,6 +138,7 @@ use crate::self_origin::{
 use crate::session::{select_session, SessionProps};
 use crate::sessions_revoke::{take_revoke_request, RevokeRequest};
 use crate::status::{status_from, view_changed, Reading, StatusView};
+use crate::tap_notice::{run_tap_notice, TapNoticeSource};
 use crate::unlock_permit::{UnlockPermit, UnlockPermitSource};
 use crate::webauthn::{
     b64url_encode, parse_client_data, verify_registration, CeremonyType, RelyingParty,
@@ -249,6 +250,10 @@ pub struct ServerState<S: SessionSource> {
     /// Asks the daemon whether `[hwkey] mode` permits a remote unlock (GitHub #817); `None`
     /// asks nothing (test harnesses only: the service binary always wires the daemon client).
     unlock_permit: Option<Arc<dyn UnlockPermitSource>>,
+    /// Reads the daemon's record of accepted proximity tap unlocks for the activity notice
+    /// (GitHub #684); `None` polls nothing (test harnesses: the service binary always wires the
+    /// daemon client, and the poll task starts only when Web Push is active).
+    tap_notice: Option<Arc<dyn TapNoticeSource>>,
     /// The position source of `locate = "on_request"` (GitHub #679); `None` (the `off`
     /// default) hides both locate routes behind `404`.
     locate: Option<Arc<dyn soos_locate::PositionSource>>,
@@ -299,6 +304,7 @@ impl<S: SessionSource> ServerState<S> {
             kill_switch: None,
             lost_mode: None,
             unlock_permit: None,
+            tap_notice: None,
             locate: None,
             locate_funnel: false,
             device_bound: DeviceBoundPolicy::default(),
@@ -341,6 +347,15 @@ impl<S: SessionSource> ServerState<S> {
     #[must_use]
     pub fn with_unlock_permit(mut self, permit: Arc<dyn UnlockPermitSource>) -> Self {
         self.unlock_permit = Some(permit);
+        self
+    }
+
+    /// Wires the tap unlock notice (GitHub #684): the source `serve` polls for the daemon's
+    /// record of accepted proximity tap unlocks, to send the activity notice. Polled only when
+    /// Web Push is active; a daemon that does not serve the record is asked once a minute.
+    #[must_use]
+    pub fn with_tap_notice(mut self, source: Arc<dyn TapNoticeSource>) -> Self {
+        self.tap_notice = Some(source);
         self
     }
 
@@ -1348,6 +1363,13 @@ pub async fn serve<S: SessionSource>(
         runtime.start();
     }
     let dispatcher = push.as_ref().filter(|runtime| runtime.is_active()).cloned();
+    // GitHub #684: the tap unlock notice is polled only with a wired source and active push
+    // (without push the notice would have nowhere to go).
+    let tap_notice = state
+        .tap_notice
+        .clone()
+        .zip(dispatcher.clone())
+        .map(|(source, runtime)| (source, runtime, (state.unix_clock)()));
     let battery = state
         .battery
         .as_ref()
@@ -1425,6 +1447,13 @@ pub async fn serve<S: SessionSource>(
         // No push error ends the dispatcher; a panic is `TaskPanicked` (supervised set).
         supervised.spawn(async move {
             run_dispatcher(runtime).await;
+            std::future::pending::<ServeError>().await
+        });
+    }
+    if let Some((source, runtime, started_unix_ms)) = tap_notice {
+        // The poll task never ends `serve` on its own; a panic is `TaskPanicked`.
+        supervised.spawn(async move {
+            run_tap_notice(source, runtime, started_unix_ms).await;
             std::future::pending::<ServeError>().await
         });
     }

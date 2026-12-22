@@ -15,6 +15,11 @@
 //!
 //! Every BlueZ and logind call is bounded. Logs carry enums and a short device fingerprint only:
 //! never a nonce, a key, a signature, an address or a session id.
+//!
+//! After the `UnlockSession` call returned, an accepted tap is written to the
+//! [`TapNoticeBoard`] when one is wired ([`TapUnlockDriver::with_notice_board`]): `soos-remote`
+//! reads it to send the activity notice (ADR item (14)). The write is one `std` mutex and never
+//! waits for anyone, so the notice can neither delay nor change an unlock.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -23,8 +28,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use soos_proximity::{
-    ChallengeSignature, DevicePublicKey, IdentityAddress, PairedDevice, PcId, SignatureVerifier,
-    TapContext, TapRefusal, TapUnlock, CHALLENGE_LEN, NONCE_LEN, PC_ID_LEN, RESPONSE_LEN,
+    ChallengeSignature, DeviceId, DevicePublicKey, IdentityAddress, PairedDevice, PcId,
+    SignatureVerifier, TapContext, TapRefusal, TapUnlock, CHALLENGE_LEN, NONCE_LEN, PC_ID_LEN,
+    RESPONSE_LEN,
 };
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -32,6 +38,7 @@ use tracing::{info, warn};
 use super::adapter::BluezError;
 use super::gate::ProximityGate;
 use super::locker::LockFailure;
+use super::tap_notice::TapNoticeBoard;
 use crate::config::ProximitySettings;
 use crate::presence::account::{AccountGuard, AccountState, UserName};
 use crate::presence::logind::{
@@ -222,6 +229,8 @@ pub struct TapUnlockDriver<T, S> {
     owner: Option<UserName>,
     account_guard: Arc<dyn AccountGuard>,
     last_issue_mono_ms: Option<u64>,
+    /// Where an accepted tap unlock is recorded for the activity notice; `None` records nothing.
+    notice: Option<TapNoticeBoard>,
 }
 
 /// The owner's candidate session, as seen before the BLE read.
@@ -274,7 +283,16 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
             owner: settings.tap_unlock_user.clone(),
             account_guard,
             last_issue_mono_ms: None,
+            notice: None,
         })
+    }
+
+    /// Records every accepted tap unlock into `board`, which the dispatcher answers
+    /// `RequestKind::TapUnlockNotice` from (the activity notice of `soos-remote`).
+    #[must_use]
+    pub fn with_notice_board(mut self, board: TapNoticeBoard) -> Self {
+        self.notice = Some(board);
+        self
     }
 
     /// The pure verifier state (open challenges, lockout).
@@ -348,7 +366,7 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
                         audit_refusal(refusal);
                         return TapStep::Refused(refusal);
                     }
-                    return self.unlock(&session.id, &grant.device().to_hex()).await;
+                    return self.unlock(&session, grant.device(), now_unix_ms).await;
                 }
                 Err(TapRefusal::Duplicate) => {}
                 Err(refusal) => {
@@ -439,20 +457,29 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
         }
     }
 
-    async fn unlock(&self, session: &SessionId, phone_hex: &str) -> TapStep {
+    async fn unlock(&self, candidate: &Candidate, phone: &DeviceId, now_unix_ms: u64) -> TapStep {
+        let phone_hex = phone.to_hex();
         let fingerprint = phone_hex.get(..8).unwrap_or_default();
         info!(
             phone_id = fingerprint,
             "Proximity tap unlock accepted: the paired phone signed a fresh challenge of this PC \
              while near; UnlockSession requested"
         );
-        match bounded(
+        let outcome = bounded(
             TAP_LOGIND_TIMEOUT_MS,
             LockFailure::Timeout,
-            self.sessions.unlock(session),
+            self.sessions.unlock(&candidate.id),
         )
-        .await
-        {
+        .await;
+        // The activity notice (ADR item (14)): only now that the call returned, and also after a
+        // timeout, because logind may still have executed it (the rule of an unconfirmed remote
+        // unlock, GitHub #612). A refused or unavailable call unlocked nothing.
+        if matches!(outcome, Ok(()) | Err(LockFailure::Timeout)) {
+            if let Some(board) = self.notice.as_ref() {
+                board.record(candidate.uid, phone, now_unix_ms);
+            }
+        }
+        match outcome {
             Ok(()) => TapStep::Unlocked,
             Err(failure) => {
                 warn!(
@@ -524,6 +551,7 @@ impl<T, S> std::fmt::Debug for TapUnlockDriver<T, S> {
             .field("tap", &self.tap)
             .field("remote_unlock_allowed", &self.remote_unlock_allowed)
             .field("owner_set", &self.owner.is_some())
+            .field("notice", &self.notice.is_some())
             .finish_non_exhaustive()
     }
 }

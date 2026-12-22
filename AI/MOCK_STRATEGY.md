@@ -173,6 +173,15 @@ The BLE proximity token is tested without a phone, an adapter or BlueZ:
   pure `TapUnlock` is tested with a scripted `SignatureVerifier` (`crates/proximity/tests/it/tap_tests.rs`);
   times are numbers passed to `step` / `verify`. The production `ZbusBluez` GATT calls are checked
   statically (bounded, PTU22) and on hardware only.
+- **Tap unlock activity notice (GitHub #684, matrix PTN4–PTN11).** The daemon side
+  (`crates/daemon/tests/it/tap_unlock_notice_tests.rs`) carries its own copies of `PhoneGatt` and
+  `Seat`; this `Seat` scripts the result of `UnlockSession` and records what the `TapNoticeBoard`
+  showed at the moment of the call, and the dispatcher is reached over a socket in a temporary
+  directory with an injected monotonic clock for the quota. The companion side
+  (`crates/remote/tests/it/tap_notice_tests.rs`) replaces the daemon by a fake on a socket in a
+  temporary directory for the client, and by a scripted `TapNoticeSource` (which records the
+  virtual time of every poll) for the service, on the paused clock and the Web Push transport spy
+  of the existing harness. No Bluetooth, logind, daemon or network is involved.
 - **Pairing (GitHub #682, `MockBluez` of the admin CLI, `ScriptedUi`).** `soos-admin proximity
   pair | unpair` drive the synchronous `soos_bluez_pairing::PairingBluez` seam.
   `crates/admin-cli/tests/it/proximity_pair_tests.rs` scripts each step (adapter check, scan, bond

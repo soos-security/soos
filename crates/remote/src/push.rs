@@ -45,6 +45,7 @@ use crate::credentials::STORE_LOCK_RETRY_MS;
 use crate::journal::BoxFuture;
 use crate::offline::{OfflineNotice, OfflineNoticeSink};
 use crate::server::UnixClock;
+use crate::tap_notice::{tap_activity_payload_stamped, TapUnlockNotice};
 use crate::webpush::{encrypt, parse_subscription_keys, JwtCache, VapidKey, WebPushError};
 use crate::{ACTIVITY_PUSH_MIN_INTERVAL_MS, PUSH_ACTIVITY_TOPIC};
 use crate::{
@@ -315,7 +316,8 @@ pub(crate) struct PushRuntime {
     test_queued: AtomicBool,
     /// The pending activity notice (merged until it is sent; GitHub #478).
     /// The pending activity notice and intruder alarm counts (GitHub #743), sent together.
-    activity: Mutex<Option<(ActivityNotice, AlarmNotice)>>,
+    /// The tap unlock part (GitHub #684) travels with them.
+    activity: Mutex<Option<PendingActivity>>,
     /// Shared gate of subscribe and unsubscribe.
     pub(crate) route_gate: tokio::sync::Mutex<Option<Instant>>,
     /// Gate of the test notification.
@@ -324,12 +326,16 @@ pub(crate) struct PushRuntime {
     pub(crate) receipt_gate: tokio::sync::Mutex<(Option<Instant>, u32)>,
 }
 
+/// The parts of one pending activity notice: the counts of GitHub #478, the intruder alarm
+/// counts (GitHub #743) and the proximity tap unlocks (GitHub #684).
+type PendingActivity = (ActivityNotice, AlarmNotice, TapUnlockNotice);
+
 /// What one dispatch sends.
 #[derive(Clone, Copy)]
 enum Message {
     Alert(PushSummary),
     BackOnline(OfflineNotice),
-    Activity(ActivityNotice, AlarmNotice),
+    Activity(ActivityNotice, AlarmNotice, TapUnlockNotice),
     Test,
 }
 
@@ -493,8 +499,8 @@ impl PushRuntime {
         }
         if let Ok(mut pending) = self.activity.lock() {
             *pending = Some(match pending.as_ref() {
-                Some((held, alarm)) => (ActivityNotice::merge(held, &notice), *alarm),
-                None => (notice, AlarmNotice::default()),
+                Some((held, alarm, tap)) => (ActivityNotice::merge(held, &notice), *alarm, *tap),
+                None => (notice, AlarmNotice::default(), TapUnlockNotice::default()),
             });
             drop(pending);
             self.wake.notify_one();
@@ -509,8 +515,26 @@ impl PushRuntime {
         }
         if let Ok(mut pending) = self.activity.lock() {
             *pending = Some(match pending.as_ref() {
-                Some((notice, held)) => (*notice, AlarmNotice::merge(held, &alarm)),
-                None => (ActivityNotice::default(), alarm),
+                Some((notice, held, tap)) => (*notice, AlarmNotice::merge(held, &alarm), *tap),
+                None => (ActivityNotice::default(), alarm, TapUnlockNotice::default()),
+            });
+            drop(pending);
+            self.wake.notify_one();
+        }
+    }
+
+    /// Queues accepted proximity tap unlocks (GitHub #684), sent with the next activity notice;
+    /// dropped while push is not active. Never blocks: one `std` mutex and a wake-up.
+    pub(crate) fn note_tap_unlock(&self, tap: TapUnlockNotice) {
+        if !self.is_active() || tap.is_empty() {
+            return;
+        }
+        if let Ok(mut pending) = self.activity.lock() {
+            *pending = Some(match pending.as_ref() {
+                Some((notice, alarm, held)) => {
+                    (*notice, *alarm, TapUnlockNotice::merge(held, &tap))
+                }
+                None => (ActivityNotice::default(), AlarmNotice::default(), tap),
             });
             drop(pending);
             self.wake.notify_one();
@@ -911,8 +935,9 @@ impl PushRuntime {
                 back_online_payload_stamped(&notice, previews, rp_id, &stamp)?,
                 PUSH_OFFLINE_TOPIC,
             ),
-            Message::Activity(notice, alarm) => (
-                activity_payload_stamped(&notice, &alarm, previews, rp_id, &stamp)?,
+            // With an empty tap part these are the bytes of `activity_payload_stamped`.
+            Message::Activity(notice, alarm, tap) => (
+                tap_activity_payload_stamped(&notice, &alarm, &tap, previews, rp_id, &stamp)?,
                 PUSH_ACTIVITY_TOPIC,
             ),
             Message::Test => (test_payload_stamped(rp_id, &stamp)?, PUSH_TEST_TOPIC),
@@ -1160,7 +1185,7 @@ impl PushRuntime {
     async fn send_activity(
         &self,
         state: &mut DispatchState,
-        (notice, alarm): (ActivityNotice, AlarmNotice),
+        (notice, alarm, tap): PendingActivity,
     ) {
         state.last_activity_ms = Some(self.now_ms());
         let file = match self.store.load() {
@@ -1173,7 +1198,7 @@ impl PushRuntime {
         state.after_load(&file);
         for sub in &file.subscriptions {
             let Ok((request, seq)) = self
-                .build_request(state, &file.key, sub, Message::Activity(notice, alarm))
+                .build_request(state, &file.key, sub, Message::Activity(notice, alarm, tap))
                 .await
             else {
                 self.record_failure(LastDelivery::Failed);

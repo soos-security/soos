@@ -66,6 +66,7 @@ Requests and events share the socket and the framing. Since GitHub #204, every c
 | `RequestKind::LostMode` | 4 |
 | `RequestKind::RemoteUnlockPermit` | 5 |
 | `RequestKind::LockStateFace` | 6 |
+| `RequestKind::TapUnlockNotice` | 7 |
 | `EventKind::PasswordFailed` | 0 |
 | `EventKind::PasswordSucceeded` | 1 |
 | `Verdict::Allow` | 0 |
@@ -160,6 +161,11 @@ Best-effort telemetry notification sent by PAM following password failures:
 | `RequestKind::PreviewFrame` (2) | `soos-gui` preview and the `soos-remote` live camera view, authorized peers only (§9) | `PreviewResponse`, or a `Response` with `ProtocolError` on refusal |
 | `RequestKind::LockState` (3) | lock-screen widgets (bridge `soos-lockstatus`, later PRs of #352): a peer for its own UID, or root (§14) | `LockStateResponse`, or a `Response` with `ProtocolError` on refusal |
 | `RequestKind::LockStateFace` (6) | `soos-lockstatus --watch --eyes`, for the opt-in lock-screen eyes (GitHub #840): same readers as `LockState` (§14.1) | `LockStateFaceResponse`, or a `Response` with `ProtocolError` on refusal |
+
+| `RequestKind::TapUnlockNotice` (7) | `soos-remote`, for the activity notice of a proximity tap unlock (GitHub #684): a peer for its own UID, or root (§18) | `TapUnlockNoticeResponse`, or a `Response` (`Deny`/`PolicyRefused` with tap unlock off, `ProtocolError` on refusal) |
+
+### `TapUnlockNoticeResponse`
+Returned for `RequestKind::TapUnlockNotice` (§18, GitHub #684, bounded by `TAP_UNLOCK_NOTICE_RESPONSE_MAX_PAYLOAD` = 58 bytes): `version: u8`, `request_id: [u8; 32]` (the request it answers), `sequence: u64` (varint; accepted tap unlocks of the UID since the daemon started, `0` when none), `last_unix_ms: u64` (varint; PC wall clock of the newest one), `phone: u32` (varint; the first four bytes of the paired phone's random device id). It carries no key, signature, nonce, address, signal strength or session id. After the version byte and the request id it holds three varints where a `Response` holds four, so the two never decode as each other; it is longer than every lock-state and status answer.
 
 ### `LockStateResponse`
 Collapsed lock-screen scan state returned for `RequestKind::LockState` (§14, bounded by `LOCK_STATE_RESPONSE_MAX_PAYLOAD` = 13 bytes, far below `MAX_MESSAGE_SIZE`): `version: u8`, `state: LockWidgetState` (one raw byte: `Idle` 0, `Scanning` 1, `NotRecognized` 2, `AwaitingIntent` 3 since GitHub #680), `sequence: u64` (varint), `remote_view: bool` (one raw byte, `0` or `1`, any other value is a decode error; GitHub #763: a `soos-remote` live camera view was admitted within `REMOTE_VIEW_HOLD_MS` = 5 s, device-wide, `false` in every neutral answer). It carries no score, reason class, frame, embedding, template, session id or timestamp.
@@ -571,3 +577,39 @@ reply is bound to the request and fresh; any other answer is an error and the un
 (`503 unavailable`). **Compatibility**: a daemon older than this change cannot decode index 5
 and rejects the request as malformed, so with an older daemon every remote unlock is refused
 until both are updated (fail closed); the PAM module never sends this kind.
+
+## 18. Tap Unlock Notice (`RequestKind::TapUnlockNotice`, GitHub #684)
+
+ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone", item (14). When the
+daemon unlocks the owner's session after a verified tap on the paired phone
+(`Docs/PROXIMITY_TAP_UNLOCK.md`), the owner's other devices are told by the activity notice of
+`soos-remote`. The daemon has no push path and opens no connection to anyone, so `soos-remote`
+asks: one `Request` with `kind = TapUnlockNotice` (wire index 7), its own UID in `uid_hint` and
+`service = "soos-remote"`, on its own connection that it closes as soon as the answer is read
+(one of the two connections the daemon admits per account, §11, held for a few milliseconds),
+every 5 s while the daemon serves the kind and every 60 s otherwise, and only while its Web Push
+is active. A request without a usable answer after a served one is retried every 5 s, at most 12
+times in a row.
+
+The daemon applies wire validation and the `SO_PEERCRED` rule of `Auth` (a peer only for its own
+UID, root for any), then:
+
+| Condition | Answer |
+|---|---|
+| `[proximity] tap_unlock = false` (the default): no record exists | `Response` `Deny`/`PolicyRefused` |
+| the monotonic clock fails | `Response` `Unavailable`/`InternalError` |
+| more than `TAP_NOTICE_MAX_REQUESTS_PER_SEC` = 2 requests per second from the peer UID | `Response` `ProtocolError`/`RateLimited` |
+| otherwise | `TapUnlockNoticeResponse` of `uid_hint` (all zero for a UID without a tap unlock) |
+
+Nothing else happens: no attempt, no camera wake, no inference, no unlock, no session lookup, and
+never an `Allow`. The record is written by the tap driver after its `UnlockSession` call returned
+(also after a timed-out call) and holds one entry: memory is constant. `sequence` restarts with
+the daemon; `soos-remote` treats a lower value, or the same value with another time, as a new
+epoch. The companion checks that the daemon peer is root and that the answer is bound to its
+request; a refusal means "not served", any other answer is an error, and both only slow the
+polling down. **Compatibility**: a daemon older than this change cannot decode index 7 and closes
+the connection: for the companion that is a failed poll, and because such a daemon never served the
+kind, the next one follows after 60 s; the PAM module never sends this kind.
+Evidence: `crates/protocol/tests/tap_unlock_notice_tests.rs`,
+`crates/daemon/tests/it/tap_unlock_notice_tests.rs`, `crates/remote/tests/it/tap_notice_tests.rs`
+and `tests/invariants/src/tap_unlock_notice_contract.rs` (matrix PTN1–PTN14).

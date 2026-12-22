@@ -51,7 +51,7 @@ use crate::preview::{
     PREVIEW_FORMAT_EMPTY,
 };
 use crate::preview_peer::{classify_preview_peer_cgroup, PreviewPeerError, PreviewPeerOrigin};
-use crate::proximity::ProximityGate;
+use crate::proximity::{ProximityGate, TapNoticeBoard, TapNoticeDesk};
 use crate::session::SessionValidator;
 use crate::session_policy::{
     classify_peer_placement, LocalSessionPolicy, LogindSource, PeerPlacement, SystemLogind,
@@ -80,8 +80,8 @@ use soos_protocol::message::{decode_client_message, ClientMessage, FrameFormat};
 use soos_protocol::sonar::{decode_sonar_report, SonarReport, MESSAGE_TAG_SONAR_REPORT};
 use soos_protocol::types::{
     Event, EventKind, LockStateFaceResponse, LockStateResponse, PreviewResponse, ReasonClass,
-    Request, RequestId, RequestKind, Response, StatusResponse, Verdict, CURRENT_VERSION,
-    MAX_MESSAGE_SIZE,
+    Request, RequestId, RequestKind, Response, StatusResponse, TapUnlockNoticeResponse, Verdict,
+    CURRENT_VERSION, MAX_MESSAGE_SIZE,
 };
 use soos_proximity::{GateDecision, GatePath};
 
@@ -335,6 +335,9 @@ pub struct ConnectionDispatcher {
     /// Sonar report intake (GitHub #819 PR 3, `[presence] sonar_enabled`): `None` (the default)
     /// refuses every sonar report.
     sonar: Option<SonarIntake>,
+    /// Tap unlock notice desk (GitHub #684, `[proximity] tap_unlock`): `None` (the default)
+    /// answers `RequestKind::TapUnlockNotice` with one fixed refusal and reads no state.
+    tap_notice: Option<TapNoticeDesk>,
     /// Account database used to check the account recorded in a template (GitHub #499).
     account_name_fn: AccountNameFn,
     /// `CLOCK_REALTIME` clock of the escalating face back-off (GitHub #507); production
@@ -426,6 +429,7 @@ impl ConnectionDispatcher {
             camera_trust: Arc::new(CameraTrust::new()),
             lock_state_limiter: lock_state_limiter(),
             sonar: None,
+            tap_notice: None,
             account_name_fn: system_account_name,
             unix_clock_fn: current_unix_nanos,
             face_backoff: default_face_backoff_store(),
@@ -485,6 +489,7 @@ impl ConnectionDispatcher {
             camera_trust: Arc::new(CameraTrust::new()),
             lock_state_limiter: lock_state_limiter(),
             sonar: None,
+            tap_notice: None,
             account_name_fn: system_account_name,
             unix_clock_fn: current_unix_nanos,
             face_backoff: default_face_backoff_store(),
@@ -622,6 +627,15 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_sonar_board(mut self, board: SonarBoard) -> Self {
         self.sonar = Some(SonarIntake::new(board));
+        self
+    }
+
+    /// Answers `RequestKind::TapUnlockNotice` from `board`, the record the tap driver writes
+    /// after an accepted tap unlock (GitHub #684, the activity notice of `soos-remote`). Without
+    /// it (tap unlock off, the default) the kind is answered with one fixed refusal.
+    #[must_use]
+    pub fn with_tap_notice_board(mut self, board: TapNoticeBoard) -> Self {
+        self.tap_notice = Some(TapNoticeDesk::new(board));
         self
     }
 
@@ -1723,6 +1737,15 @@ impl ConnectionDispatcher {
             return self.handle_remote_unlock_permit(peer_uid, req.uid_hint, req.request_id);
         }
 
+        // Step 6d''': Tap unlock notice (GitHub #684): the companion polls the record of the
+        // accepted tap unlocks of `req.uid_hint` to send the activity notice; answered after
+        // wire validation and the SO_PEERCRED check, before any pipeline step. Read-only.
+        if req.kind == RequestKind::TapUnlockNotice {
+            return self
+                .handle_tap_unlock_notice(peer_uid, req.uid_hint, req.request_id)
+                .await;
+        }
+
         // Step 6b: Local-session policy (GitHub #160): a root peer must be tied to its own
         // active, local, seat-attached session of the target UID; fails closed.
         let session_check = if req.kind == RequestKind::Auth {
@@ -2616,6 +2639,61 @@ impl ConnectionDispatcher {
             self.build_response(peer_uid, request_id, verdict, ReasonClass::PolicyRefused)?;
         Ok(ResponseOutput {
             encoded_response: encoded,
+            completion_error: None,
+            face_success: None,
+        })
+    }
+
+    /// Answers one `RequestKind::TapUnlockNotice` request (GitHub #684, ADR 2026-12-19
+    /// "Proximity Tap Unlock: Signed Challenge From the Paired Phone" item (14)).
+    ///
+    /// Runs after wire validation and the `SO_PEERCRED` check (step 6 proved `peer_uid` is root
+    /// or equals `uid_hint`). With tap unlock off there is no desk: the answer is the fixed
+    /// refusal `Deny`/`PolicyRefused` and no state is read. Otherwise: clock (error:
+    /// `Unavailable`), the per-peer-UID quota (`ProtocolError`/`RateLimited` beyond it), then
+    /// the record of `uid_hint` (the neutral record for a UID without a tap unlock). Read-only:
+    /// no attempt, no camera wake, no inference, no unlock and no session lookup; the answer is
+    /// never an authorization. Logged at `debug` only, so a local request loop cannot flood the
+    /// journal.
+    async fn handle_tap_unlock_notice(
+        &self,
+        peer_uid: u32,
+        uid_hint: u32,
+        request_id: RequestId,
+    ) -> Result<ResponseOutput, DaemonError> {
+        let refusal = |verdict, reason| -> Result<ResponseOutput, DaemonError> {
+            Ok(ResponseOutput {
+                encoded_response: self.build_response(peer_uid, request_id, verdict, reason)?,
+                completion_error: None,
+                face_success: None,
+            })
+        };
+        let Some(desk) = self.tap_notice.as_ref() else {
+            debug!(
+                peer_uid = peer_uid,
+                "Tap unlock notice not served: tap unlock is off"
+            );
+            return refusal(Verdict::Deny, ReasonClass::PolicyRefused);
+        };
+        let Ok(now_ns) = self.now_nanos() else {
+            return refusal(Verdict::Unavailable, ReasonClass::InternalError);
+        };
+        let Some(record) = desk.read(peer_uid, uid_hint, now_ns).await else {
+            debug!(
+                peer_uid = peer_uid,
+                "Tap unlock notice quota exceeded; refusing"
+            );
+            return refusal(Verdict::ProtocolError, ReasonClass::RateLimited);
+        };
+        let response = TapUnlockNoticeResponse {
+            version: CURRENT_VERSION,
+            request_id,
+            sequence: record.sequence,
+            last_unix_ms: record.last_unix_ms,
+            phone: record.phone,
+        };
+        Ok(ResponseOutput {
+            encoded_response: Zeroizing::new(encode(&response)?),
             completion_error: None,
             face_success: None,
         })

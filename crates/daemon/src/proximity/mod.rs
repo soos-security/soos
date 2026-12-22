@@ -14,6 +14,8 @@
 //! - [`status_file`]: the runtime status file read by `soos-admin`;
 //! - [`tap_unlock`]: [`TapUnlockDriver`], tap to unlock with the paired phone (GitHub #684, off
 //!   by default: built only with `[proximity] tap_unlock = true`).
+//! - [`tap_notice`]: [`TapNoticeBoard`], the record of accepted tap unlocks that `soos-remote`
+//!   reads for the activity notice (GitHub #684; exists only with tap unlock on).
 //!
 //! Off by default (`[proximity] gate = "off"`, `walk_away_lock = false`): the runner is started
 //! only when one of them is enabled and a phone is paired. The gate only ever refuses; proximity
@@ -29,6 +31,7 @@ pub mod monitor;
 pub mod runner;
 pub mod status_file;
 pub mod store;
+pub mod tap_notice;
 pub mod tap_unlock;
 
 pub use adapter::{BluezAdapter, BluezError};
@@ -43,6 +46,10 @@ pub use runner::{
 pub use status_file::{remove_status, write_status, STATUS_FILE, STATUS_FILE_MODE};
 pub use store::{
     PairingStore, StoreError, PAIRING_FILE, PAIRING_FILE_MODE, PROXIMITY_DIR, PROXIMITY_DIR_MODE,
+};
+pub use tap_notice::{
+    TapNoticeBoard, TapNoticeDesk, TAP_NOTICE_MAX_REQUESTS_PER_SEC, TAP_NOTICE_MAX_TRACKED_UIDS,
+    TAP_NOTICE_RATE_WINDOW_NS,
 };
 pub use tap_unlock::{
     random_nonce, random_pc_id, select_tap_session, P256Verifier, SeatLock, TapSessions, TapStep,

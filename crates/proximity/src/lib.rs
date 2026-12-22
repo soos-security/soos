@@ -18,6 +18,9 @@
 //! - [`tap`]: tap to unlock of #684 ([`TapUnlock`]): challenge issue, bounded replay cache,
 //!   rate limit and lockout, and the typed refusals of the phone's signed answer. Off by default
 //!   in the daemon; the signature check is the [`SignatureVerifier`] seam.
+//! - [`notice`]: [`TapNoticeLedger`], what the daemon tells `soos-remote` about accepted tap
+//!   unlocks for the activity notice of #684: a count, the newest time and a short fingerprint
+//!   of the phone's device id; one record, nothing secret.
 //! - [`status`]: the canonical text form of the daemon's runtime status record, and the display
 //!   labels `soos-admin` and `soos-gui` show for it.
 //!
@@ -35,6 +38,7 @@ pub mod filter;
 pub mod gate;
 pub mod gatt;
 pub mod machine;
+pub mod notice;
 pub mod record;
 pub mod status;
 pub mod tap;
@@ -68,6 +72,7 @@ pub use gatt::{
     TAP_RESPONSE_CHARACTERISTIC_UUID,
 };
 pub use machine::{ProximityMachine, ProximityState, Transition, TransitionCause};
+pub use notice::{phone_fingerprint, TapNoticeLedger, TapNoticeRecord};
 pub use record::{
     decode_pairing_record, decode_record, encode_pairing_record, encode_record, PairingRecord,
     RecordError, MAX_RECORD_LEN, RECORD_HEADER, RECORD_HEADER_V2,
