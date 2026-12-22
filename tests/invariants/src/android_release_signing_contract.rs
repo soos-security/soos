@@ -1,6 +1,6 @@
 //! CI signing of the release APK (GitHub #735, owner decision of 2026-12-13 amending decision 2
 //! of the ADR "[2026-12-11] Android App as a Trusted Web Activity Shell With a One-QR Install";
-//! matrix ATW10–ATW11; walkthrough 433).
+//! matrix ATW10–ATW12; walkthroughs 433 and 467).
 //!
 //! The `android-apk` job of `.github/workflows/release.yml` runs only on the owner's pushed `v*`
 //! tag, builds the reproducible release APK of the verified commit exactly like
@@ -449,6 +449,79 @@ fn test_atw11_fingerprint_script_prints_the_pin_and_refuses_the_placeholder() {
             "the script never reads a key: {forbidden}"
         );
     }
+}
+
+/// SHA-256 of the owner's release signing certificate (owner decision of 2026-12-22 on #735).
+const OWNER_RELEASE_CERT_SHA256: &str =
+    "c6f055c6fb07ae6c043d19ea5396d5e7a3898b4a59a32b1cc2226ee254e80f1d";
+
+/// ATW12 (owner decision of 2026-12-22 on #735): the fingerprint script reads the real checkout
+/// as pinned to the owner's release key (exit 0, the 64 hex digits CI compares with the signer).
+#[test]
+fn test_atw12_fingerprint_script_prints_the_owner_release_key() {
+    let real = Command::new("bash")
+        .arg(workspace_root().join(FINGERPRINT_SCRIPT))
+        .output()
+        .unwrap();
+    assert_eq!(real.status.code(), Some(0), "{real:?}");
+    assert_eq!(
+        String::from_utf8(real.stdout).unwrap(),
+        format!("{OWNER_RELEASE_CERT_SHA256}\n")
+    );
+}
+
+/// ATW12: the owner guide, the ADR amendment, the matrix row and walkthrough 467 record that the
+/// release key is pinned; no document still calls the constant a placeholder pending the owner.
+#[test]
+fn test_atw12_pinned_key_is_documented() {
+    let doc = read("Docs/RELEASING.md");
+    let section = &doc[doc
+        .find("### 2.7 Android app APK (signed by CI)")
+        .expect("RELEASING.md section 2.7")..];
+    let section = &section[..section.find("\n## ").unwrap_or(section.len())];
+    assert!(
+        section.contains(OWNER_RELEASE_CERT_SHA256),
+        "RELEASING.md §2.7 names the pinned fingerprint"
+    );
+    assert!(
+        !section.contains("Until the owner pins the key"),
+        "RELEASING.md §2.7 no longer calls the constant a placeholder"
+    );
+    let checklist = &doc[doc.find("## 3. Owner-only Checklist").unwrap()..];
+    let item = checklist
+        .lines()
+        .find(|l| l.starts_with("| 8 |"))
+        .expect("owner checklist item 8");
+    assert!(
+        item.contains("2026-12-22") && !item.contains("until then the constant is an all-zero"),
+        "{item}"
+    );
+    let adr = read("AI/DECISIONS.md");
+    let line = adr
+        .lines()
+        .find(|l| {
+            l.starts_with(
+                "* **[2026-12-11] Android App as a Trusted Web Activity Shell With a One-QR Install",
+            )
+        })
+        .unwrap();
+    for needle in ["2026-12-22", OWNER_RELEASE_CERT_SHA256, "ATW12"] {
+        assert!(line.contains(needle), "the ADR amendment needs {needle}");
+    }
+    assert!(read("AI/VERIFICATION_MATRIX.md").contains("| ATW12 |"));
+    assert!(exists("AI/walkthroughs/467_android_release_fingerprint.md"));
+    for page in [
+        "Docs/REMOTE_COMPANION.md",
+        "Docs/PACKAGING_AND_PROVISIONING.md",
+    ] {
+        let text = read(page);
+        assert!(
+            !text.contains("Until the owner sets the built-in fingerprint"),
+            "{page} no longer calls the fingerprint pending"
+        );
+    }
+    let lib = read("crates/remote/src/lib.rs");
+    assert!(!lib.contains("OWNER DECISION PENDING"));
 }
 
 /// ATW11: the owner guide gives the one-time steps (key, four environment secrets, backup) and

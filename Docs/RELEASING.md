@@ -217,7 +217,8 @@ then runs after the draft exists, on the owner's repository only, in the environ
    is unaffected.
 2. It reads the pinned fingerprint with `scripts/android_release_fingerprint.sh` (the
    `BUILT_IN_ANDROID_CERT_FINGERPRINT` of `crates/remote/src/lib.rs`, as 64 hex digits) and
-   fails, before any build, while the constant is the all-zero placeholder.
+   fails, before any build, if the constant is ever the all-zero placeholder (it pins the
+   owner's release key since 2026-12-22).
 3. It builds the APK of the verified commit exactly like `android.yml` (Temurin 17.0.16+8,
    `platforms;android-36`, `build-tools;35.0.0`, `scripts/android_build.sh ci`, then
    `scripts/android_build.sh release <sha256>` from clean, same SHA-256).
@@ -287,8 +288,12 @@ published release.
 **The fingerprint.** `BUILT_IN_ANDROID_CERT_FINGERPRINT` is the SHA-256 of the release key's
 certificate, the default of the `[android]` table: every PC serves it in its Digital Asset Links
 statement, so Chrome opens the released app full screen. It stays fixed from release to release.
-Until the owner pins the key it is a marked all-zero placeholder (an owner decision, GitHub
-#735), and the CI job attaches no APK.
+Since the owner decision of 2026-12-22 (GitHub #735) it pins the owner's dedicated release key
+(`~/soos-android.jks`, alias `soos`, EC P-256): `apksigner verify --print-certs` on the signed APK
+prints the certificate SHA-256
+`c6f055c6fb07ae6c043d19ea5396d5e7a3898b4a59a32b1cc2226ee254e80f1d`, which is the output of
+`scripts/android_release_fingerprint.sh`. Before that it was an all-zero placeholder, and the
+script still refuses one.
 
 ## 3. Owner-only Checklist
 
@@ -304,7 +309,7 @@ performs them.
 | 5 | Point `packaging/arch/PKGBUILD` `source=()` (empty today) and the `Source0` of `packaging/rpm/soos.spec` at the published tarball URLs, with their checksums | Needs a published URL | Owner-only, pending |
 | 6 | Submit to channels: AUR, Fedora COPR, Ubuntu PPA, openSUSE OBS (then official repositories) | Accounts and maintainer identity (`soos-security`, maintainer email) | Owner-only, pending |
 | 7 | Decide the soos-models package (#361 Q3), the package split (Q5) and the app id / desktop file / AppStream metadata (Q2) | Product decisions | Owner-only, pending |
-| 8 | Create or reuse the dedicated Android signing key (section 2.7, never in the repository), set its certificate SHA-256 as `BUILT_IN_ANDROID_CERT_FINGERPRINT` in `crates/remote/src/lib.rs` by its own pull request if it differs (an owner decision of GitHub #735; until then the constant is an all-zero placeholder), store it as the four `SOOS_ANDROID_*` secrets of the environment `release` and keep an offline backup | The key is the trust anchor of every Android install | Owner-only, pending |
+| 8 | Create or reuse the dedicated Android signing key (section 2.7, never in the repository), set its certificate SHA-256 as `BUILT_IN_ANDROID_CERT_FINGERPRINT` in `crates/remote/src/lib.rs` by its own pull request if it differs (an owner decision of GitHub #735), store it as the four `SOOS_ANDROID_*` secrets of the environment `release` and keep an offline backup | The key is the trust anchor of every Android install | Key created and fingerprint pinned (owner decision of 2026-12-22, GitHub #735); the four secrets and the offline backup: owner-only, pending |
 
 Never: a release from an unsigned tag, a signing key in the repository, the SSH release key in
 CI secrets, a non-draft release created by CI, tarballs uploaded as Actions artifacts, a release

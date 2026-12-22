@@ -157,7 +157,8 @@ APK`, owner decision of 2026-12-13) repeats the same two builds on the verified 
 APK with `apksigner` and the four `SOOS_ANDROID_*` secrets of the environment `release` (keystore
 in `$RUNNER_TEMP`, mode 0600, removed in an `always()` step, no secret printed), refuses it unless
 its signer certificate SHA-256 equals `BUILT_IN_ANDROID_CERT_FINGERPRINT`
-(`scripts/android_release_fingerprint.sh`), and attaches `soos-android.apk` and
+(`scripts/android_release_fingerprint.sh`; the owner's release key since the owner decision of
+2026-12-22 on GitHub #735), and attaches `soos-android.apk` and
 `soos-android.apk.sha256` to the draft; without the secrets it attaches nothing
 (`Docs/RELEASING.md` section 2.7). The job is not a `CI Success`
 dependency, but `scripts/pr_checks_gate.sh` blocks a pull request that touches its paths while it

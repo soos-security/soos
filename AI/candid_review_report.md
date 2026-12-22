@@ -1,186 +1,101 @@
 # Candid Review Report
 
 - **Date**: 2026-12-22
-- **Target Branch**: `feat/android-tap-unlock`
-- **Base (merge-base)**: `c1b6e98f`
-- **Reviewed-Diff-Fingerprint**: `e4eace72d5c81a1315e74026bf4afc5ab19b6282394560d28a808e20f851bb6f`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_android_tap_unlock.md`,
-  `AI/walkthroughs/465_android_tap_unlock.md`, `Docs/PROXIMITY_PAIRING.md`, `Docs/PROXIMITY_TAP_UNLOCK.md`,
-  `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/java/org/soos/remote/ProximityService.kt`,
-  `android/app/src/main/java/org/soos/remote/ProximityTap.kt`,
-  `android/app/src/main/java/org/soos/remote/ProximityTapActivity.kt`,
-  `android/app/src/test/java/org/soos/remote/ProximityTapTest.kt`, `crates/daemon/tests/it/main.rs`,
-  `crates/daemon/tests/it/proximity_tap_phone_vector_tests.rs`, `scripts/android_build.sh`,
-  `tests/invariants/src/android_proximity_contract.rs`, `tests/invariants/src/android_tap_unlock_contract.rs`,
-  `tests/invariants/src/android_twa_contract.rs`, `tests/invariants/src/lib.rs`
+- **Target Branch**: `feat/android-release-fingerprint`
+- **Base (merge-base)**: `1286d052`
+- **Reviewed-Diff-Fingerprint**: `d0373306f30c2e7238b84b47506dd252f64bf6e3f2d654f77f1bd7a951871738`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/467_android_release_fingerprint.md`,
+  `Docs/CI_CD_AND_SECURITY.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/RELEASING.md`, `Docs/REMOTE_COMPANION.md`,
+  `crates/remote/src/lib.rs`, `crates/remote/tests/it/android_app_tests.rs`,
+  `tests/invariants/src/android_release_signing_contract.rs`, `tests/invariants/src/setup_user_phase_contract.rs`
 
 ## 1. Executive Summary
 
-The diff adds the Android phone side of the proximity tap unlock (GitHub #684): two MITM GATT
-characteristics on the existing proximity service, a pure `TapExchange` state machine, a strict
-`SOOSPX` parser and DER-to-raw converter, a per-use-authenticated Keystore key
-(`soos-proximity-v2`) that replaces the v1 key, a silent "Unlock <PC name>?" notification, and a
-`BiometricPrompt` confirmation activity that signs only from `onAuthenticationSucceeded` with the
-key's `Signature` as crypto object. A shared 207-byte vector is cross-checked by the JVM test and by
-a daemon integration test against `P256Verifier`. No PC-side production code changes; the feature
-stays off by default on the PC (`tap_unlock = false`).
+The change replaces the all-zero placeholder `BUILT_IN_ANDROID_CERT_FINGERPRINT` in `soos-remote` with 32 byte
+literals (owner decision of 2026-12-22, GitHub #735), updates the documents that called the constant pending,
+adds matrix row ATW12 with three new tests, and migrates one existing invariant test whose placeholder case read
+the real `lib.rs`. The only production change is a public constant (the SHA-256 of a public certificate, not a
+secret). I checked that the 32 bytes, the hex string in the comment, the three test constants, the docs, the ADR
+and the matrix all hold the same value, and ran the read-only `scripts/android_release_fingerprint.sh` against
+the checkout: it prints `c6f055c6...80f1d` with exit 0. No cargo build or test was run (owner constraint: another
+build was running), so the test results are reasoned from the code, not executed.
 
-I found no CRITICAL or MAJOR defect. The security core holds: the Keystore itself enforces one
-authentication per signature (`setUserAuthenticationParameters(0, ...)`), so no app bug can sign
-silently; only well-formed challenges are ever signed; the answer is bound to the PC's challenge,
-which the PC's replay/unknown-challenge checks already gate. The edits to existing invariant tests
-match ADR item (13)(b)/(g) and are no weaker than described there. Five MINOR/SUGGESTION items
-remain (robustness and test-pin completeness).
+## 2. Test Changes (mechanical listing)
 
-Verification run locally: `soos-invariants` filters `android_tap_unlock_contract` (7 passed),
-`android_twa_contract` (28 passed), `android_proximity_contract` (8 passed); the daemon
-`proximity_tap_phone_vector` tests (2 passed, `--features system-onnxruntime` on NixOS). The Kotlin code and
-`ProximityTapTest` were reviewed statically only (no Android SDK on the host; CI `Android` job runs
-`testDebugUnitTest lintDebug assembleRelease`).
-
-## 2. Test Changes
-
-Mechanical listing (step 3 of the procedure):
-
-- Test files touched: `android/app/src/test/.../ProximityTapTest.kt` (new),
-  `crates/daemon/tests/it/main.rs` (one `mod` line), `crates/daemon/tests/it/proximity_tap_phone_vector_tests.rs`
-  (new), `tests/invariants/src/android_proximity_contract.rs`, `android_tap_unlock_contract.rs`
-  (new), `android_twa_contract.rs`, `lib.rs` (one `mod` line).
-- Removed/changed assertion lines (`^-` with `assert`/`#[test]`): patch lines 1572
-  (`"the eight permissions"` message → `"the nine permissions"`, same `assert_eq!(declared, expected)`),
-  2159 and 2164 (the `ProximityActivity` exported/filter asserts, moved verbatim into a loop over
-  `.ProximityActivity` and `.ProximityTapActivity`: strictly stronger).
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
-- Inline `mod tests` changes: none.
-
-Changes to existing contracts, checked against ADR item (13):
-
-- `android_twa_contract::PERMISSIONS` 8 → 9 (+`USE_BIOMETRIC`); ATW2 drops `USE_BIOMETRIC` from the
-  forbidden list but now pins it to exactly one occurrence in the manifest and one in the APK
-  allowlist, and adds `USE_CREDENTIALS` to the "removed" allowlist check. Authorized by (13)(b).
-- `PROXIMITY_KOTLIN_FILES` 3 → 5 and `MAX_PROXIMITY_KOTLIN_LINES` 600 → 1,200; activity set
-  + `.ProximityTapActivity` (unexported, no filter). Authorized by (13)(g).
-- PXA4: the blanket bans on `PROPERTY_WRITE`, `PERMISSION_WRITE`, `PrivateKey`, `getKey(` and
-  `deleteEntry` are replaced by exact counts: one `PROPERTY_WRITE`, one `PERMISSION_WRITE`, and it
-  is `PERMISSION_WRITE_ENCRYPTED_MITM`; `PROPERTY_WRITE_NO_RESPONSE`, `PROPERTY_SIGNED_WRITE`,
-  `PROPERTY_BROADCAST`, `PERMISSION_WRITE,`, `PERMISSION_WRITE_ENCRYPTED,`,
-  `PERMISSION_WRITE_SIGNED` banned; `getKey(` exactly once and `PrivateKey` exactly twice, all in
-  `ProximityTapActivity.kt`; `deleteEntry` exactly once and it is the v1 alias; three
-  characteristics, two `PROPERTY_READ,`, two `PERMISSION_READ_ENCRYPTED_MITM,`. `.privateKey`,
-  `.private`, `getEntry(`, every non-SIGN purpose, notify/indicate stay banned. This is exactly
-  "(one characteristic → three, each pinned; the private key used only by
-  `ProximityTapActivity.kt`; the v1 key deletion the only `deleteEntry`)" of (13)(g). Not weaker
-  than authorized.
+- Files touched: `crates/remote/tests/it/android_app_tests.rs` (1 test added),
+  `tests/invariants/src/android_release_signing_contract.rs` (2 tests added, header comment updated),
+  `tests/invariants/src/setup_user_phase_contract.rs` (1 test modified).
+- Removed or changed assertion lines (`^-` with assert/#[test]/...): **none**.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): **none**.
+- Inline `mod tests` changes: **none**.
+- **Modified test** `test_spp_usb_install_only_of_a_verified_apk` (`setup_user_phase_contract.rs:4173-4202`):
+  - Before: the `"is the placeholder"` skip case fed the real `crates/remote/src/lib.rs` (then `[0; 32]`) to
+    `setup_android_app.sh` and expected one `[SKIP]` line with that reason, nothing fetched, nothing installed.
+  - After: the same case uses the synthetic source `pub const BUILT_IN_ANDROID_CERT_FINGERPRINT: [u8; 32] = [0; 32];`,
+    which is the exact text the real file had, with the same `check(..., "is the placeholder", false)`. The other three
+    "cannot be read" cases are unchanged.
+  - Added: the real `lib.rs` is now fed to the helper with `FAKE_SIGNERS` set to one signer equal to the owner digest,
+    and the exact `[DONE] ... (signature verified)` line plus an `adb install` call are required. Then `pinned` is restored
+    before the later cases, so they still run against the synthetic pinned source as before.
+  - Verdict: the placeholder refusal still covers the same input and the same expectations. The real-checkout
+    case now asserts more: a plausible wrong constant fails it, because the helper would print
+    "not signed by the pinned release certificate". The original case could no longer hold once the real
+    constant changed, so the migration is required. The owner authorization is claimed in the code comment
+    and in walkthrough 467 §4, and I cannot verify it from the diff. **Coverage is kept and strengthened.**
+- New ATW12 tests can fail on a wrong implementation. All three check the exact 64-hex value: the constant bytes,
+  the `AA:BB` form in the built-in `assetlinks.json`, and the script's stdout plus exit 0. The doc test checks for
+  the stale "placeholder pending" wording. As a side effect, the existing `test_atw5_config_values_never_reach_debug_or_errors`
+  (which asserts `Debug` of `AndroidAppConfig::built_in()` never prints the built-in fingerprint) now checks a
+  non-trivial value.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-
-- Parser parity with `ProximityChallenge::decode` (length, magic, version, all-zero nonce,
-  `checked_sub` > 0 and ≤ 5,000): the Kotlin uses `compareUnsigned(expires, issued) <= 0` then a
-  signed difference in `1..5000`, equivalent for every 64-bit input (wrap case tested with
-  `issued = -5`). PASS.
-- Answer layout 6 + 1 + 71 + 65 + 64 = 207, offsets 7/78/143 match the doc table and
-  `TapResponse`. Vector lifetime `0x8f88 - 0x7c00 = 5000`. PASS.
-- DER parser: tried a 33-byte magnitude, a negative INTEGER, a non-minimal pad, a zero `s`,
-  trailing bytes, wrong outer length; all refused. Kotlin precedence of `and`/`to` vs `==`/`+`
-  checked (`(x and 0xff) == n`, `source to (buffer + value)`). PASS.
-- Exchange: a new challenge replaces the live one; an answer to an older still-live challenge is
-  kept (the PC keeps up to four open), which is consistent with the PC side. Read at offset 0 by
-  the writing central consumes; other centrals read empty without consuming. See finding 1 for the
-  residual Read Blob window, finding 4 for the single prepared-write slot.
-- Stop path: `tap.clear()`, expiry callback removed, notification cancelled; a late `tapChanged`
-  sees `STOPPED` and cancels. Activity re-checks `live` with the same source at success time.
-  PASS.
-- PC side compatibility: `ZbusBluez` writes with `type = "request"` (write with response), which
-  the phone requires (`if (!responseNeeded) return`). PASS.
-- Proximity token already requires API 31 (`ProximityPermissions.required` is null below
-  `MIN_SDK`), so gating `ProximityKey` on `S` changes nothing for older phones. PASS.
+- I parsed the new constant with the fingerprint script (`[0x..]{32}` with a trailing comma, spread over two rustfmt
+  lines, and exactly one declaration: the doc comment holds the hex but not the `DECL` prefix). The script exits 0 and
+  its output matches. PASS.
+- `test_atw11_fingerprint_script_prints_the_pin_and_refuses_the_placeholder` accepts real exit `0 | 1`: still PASS.
+- `test_atw7_owner_signing_step_is_documented` needs `OWNER DECISION` and `Docs/RELEASING.md` in the comment block
+  just before the declaration. The new comment has both (`OWNER DECISION of 2026-12-22`, `` `Docs/RELEASING.md` section 2.7 ``).
+  PASS. The RELEASING §2.7 needles of ATW7 and ATW11 (`no APK`, `never printed`, `reuse`, `separate pull request`,
+  `backup`, `losing it`, `dedicated`, `never in the repository`, `Temurin 17.0.16+8`) are all still present. PASS.
+- The placeholder refusals in `android_release_fingerprint.sh` (exit 1) and `setup_android_app.sh` (skip) are unchanged,
+  so a revert to `[0; 32]` still fails closed in CI and setup. PASS.
+- I cannot check from the repository that the value is the real certificate of the owner's key. The hardware check ATW9
+  against the first signed release is the real confirmation. Residual, not a defect.
 
 ### PAM Concurrency & Deadlines
-
-No change to `crates/pam`, the daemon production code or any PAM path. N/A, PASS.
+- `crates/pam` is not touched. N/A, PASS.
 
 ### Panic Safety & Fail-Closed
-
-- No Rust production code changed. Kotlin: every path that fails (no live challenge, wrong
-  central, expired, Keystore error, DER refusal, `answer()` false, prompt error/cancel) ends in a
-  "Not unlocked"/"expired" text with nothing stored. `TapAnswer.encode` `require`/`check` are
-  inside the `RuntimeException` catch of `sign()`. PASS.
-- Tried: invoke `ProximityTapActivity` without a tap (not exported, no filter, immutable explicit
-  `PendingIntent`); sign without authentication (Keystore per-use auth refuses `sign()`); sign a
-  challenge after the token stopped (`clear()` empties `live`). All refused. PASS.
-- Finding 2: an unchecked `RuntimeException` from `TapKey.signer()` crashes the activity
-  (fail-closed, but a crash).
+- The production change is a `const` array with no new code path. A wrong value only means Chrome shows an address bar,
+  CI refuses to sign (the signer does not match), and setup skips the USB install. All of these fail closed. PASS.
 
 ### Test Integrity & Anti-Weakening
-
-- See section 2: every changed assertion is either moved verbatim into a stronger loop or covered
-  by the owner-authorized migrations of ADR (13)(b)/(g).
-- New tests can fail against plausible wrong implementations: swapped `r`/`s`, missing DER pad
-  strip, signed lifetime compare, consuming the answer for a foreign central, serving after
-  expiry are each caught by a JVM test; the daemon PTA5 test decodes and verifies with the real
-  `P256Verifier`, and the invariant PTA5 pins the JVM and Rust literals byte-equal. The JVM test
-  verifies the vector's DER signature with the JDK, so the shared vector is a real signature, not
-  a mock. PASS.
-- Finding 5: PTA9 pins 13 of the 18 JVM test names.
+- See section 2: no assertion removed, one owner-authorized migration that keeps the placeholder case byte-identical
+  and adds a positive real-checkout case. PASS.
 
 ### Memory, Bounds & Secrets
-
-- Prepared-write buffer bounded at 71 bytes; every buffer is copied on the way in and out. PASS.
-- No `Log`, `Toast`, address, key, nonce or signature output anywhere in the new Kotlin (PTA8
-  forbids `android.util.Log`/`Toast`). The private key is never read; only `initSign` receives it.
-  PASS.
-- Notification: low importance, `VISIBILITY_PRIVATE`, `FLAG_IMMUTABLE`, timed out with the
-  challenge. Activity: `filterTouchesWhenObscured`, `excludeFromRecents`, empty task affinity.
-  PASS.
+- The value is the SHA-256 of a public signing certificate, which is published by design in `assetlinks.json`. No
+  keystore, password or `SOOS_ANDROID_*` secret appears in the diff. The docs name the local keystore path and alias
+  (`~/soos-android.jks`, `soos`), which RELEASING §2.7 already used in its `keytool` commands. These are not secrets. PASS.
 
 ### Supply Chain & Automation
-
-- `scripts/android_build.sh`: only the allowlist gains `USE_BIOMETRIC` (owner-approved); no new
-  dependency, Gradle or workflow change; `BiometricPrompt` is the framework class, not an
-  androidx library. No `Cargo.*` or `deny.toml` change. PASS.
+- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change. PASS.
 
 ### English-Only Policy
-
-No non-English text found in the added lines (accented-character scan of `^+` lines empty);
-user-facing strings and docs are English. PASS.
+- All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-1. **[MINOR]** `android/app/src/main/java/org/soos/remote/ProximityTap.kt:233` — after the
-   consuming offset-0 read, `serving` keeps the answer, so the same central can still fetch every
-   byte from offset 1 on with ATT Read Blob requests until the challenge expires; the doc's "served
-   for at most one read, then read empty" only holds for reads that start at offset 0. No security
-   impact (same bonded central, the PC refuses the answer again as `duplicate`). Fix: either state
-   the long-read window in `Docs/PROXIMITY_TAP_UNLOCK.md` section 3, or drop `serving` once a slice
-   reaches the end of the answer.
-2. **[MINOR]** `android/app/src/main/java/org/soos/remote/ProximityTapActivity.kt:61` —
-   `TapKey.signer()` is wrapped only in `catch (_: GeneralSecurityException)`; a Keystore
-   `ProviderException` or other `RuntimeException` from `getKey`/`initSign` (StrongBox quirks)
-   escapes `onCreate` and crashes the activity. Fail-closed, but the owner sees a crash dialog
-   instead of a message. Fix: also catch `RuntimeException` there and show `KEY_TEXT`/`FAILED_TEXT`.
-3. **[MINOR]** `android/app/src/main/java/org/soos/remote/ProximityService.kt:415` — the v1 key
-   is deleted before the v2 key is generated; on a phone without a secure screen lock the v2
-   generation throws, so the token stops with the generic failure text and the existing #682
-   proximity gate stops working for that phone even when `tap_unlock` is off on the PC. Documented
-   (ADR (13)(c), `Docs/PROXIMITY_PAIRING.md`) and accepted, but the app never tells the owner why.
-   Fix: detect `KeyguardManager.isDeviceSecure == false` before the key work and show a dedicated
-   "set a screen lock" message in `ProximityActivity`.
-4. **[SUGGESTION]** `android/app/src/main/java/org/soos/remote/ProximityTap.kt:187` — the
-   prepared-write buffer is one slot: a second bonded central's prepared write discards the first
-   central's partial buffer (denial of service only, requires a bonded MITM central). The docs say
-   "buffered per central"; either key the buffer by central or word it as "one central at a time".
-5. **[SUGGESTION]** `tests/invariants/src/android_tap_unlock_contract.rs:295` — PTA9 pins 13 of
-   the 18 `ProximityTapTest` names; `answerEncodingRefusesBadInputs`,
-   `pcNameIsTheFirstHostLabelOrAFallback`, `onlyTheCentralThatWroteTheChallengeTakesTheAnswer`,
-   `anAnswerSurvivesANewerChallengeButNeverAForeignLive` and `clearForgetsEverything` could vanish
-   unnoticed. Also `AI/VERIFICATION_MATRIX.md:4485` (PTA4) says "and the nine exchange tests"
-   while there are nine in total including the one named. Fix: pin all names; reword the row.
+- **[MINOR]** `tests/invariants/src/android_twa_contract.rs:1627-1630,1672` (not in the diff): the ATW7 doc comment
+  still says the built-in fingerprint "stays a marked placeholder until the owner sets it", and its assertion message
+  says "the placeholder is marked". The assertion still passes, but the wording is now stale. It can be refreshed in
+  a follow-up without changing the check.
+- **[SUGGESTION]** The owner hex string is duplicated in three test files (`android_app_tests.rs:846`,
+  `android_release_signing_contract.rs:455`, `setup_user_phase_contract.rs:4194`). This is acceptable as independent
+  expectations. A future key rotation has to update all three (and the docs that the ATW12 doc test pins).
 
 ## 5. Final Verdict
-
-No CRITICAL or MAJOR finding. The MINOR items are robustness and documentation follow-ups that do
-not affect the fail-closed or no-silent-signature guarantees.
 
 **VERDICT: APPROVED**

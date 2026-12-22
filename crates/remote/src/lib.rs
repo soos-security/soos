@@ -285,11 +285,15 @@ pub const ANDROID_APP_PACKAGE: &str = "org.soos.remote";
 /// SHA-256 of the owner's release signing certificate, the built-in
 /// `[android] sha256_cert_fingerprints` entry (ADR 2026-12-11).
 ///
-/// OWNER DECISION PENDING (GitHub #735): the all-zero value is a placeholder until the owner
-/// creates the dedicated Android signing key and sets its certificate digest here by its own
-/// pull request (`Docs/RELEASING.md` section 2.7). No key is ever generated or committed by the
-/// repository; the placeholder matches no APK, so Chrome shows an address bar until it is set.
-pub const BUILT_IN_ANDROID_CERT_FINGERPRINT: [u8; 32] = [0; 32];
+/// OWNER DECISION of 2026-12-22 (GitHub #735): the certificate SHA-256 of the owner's dedicated
+/// Android release key, as `apksigner verify --print-certs` prints it for the signed APK
+/// (`c6f055c6fb07ae6c043d19ea5396d5e7a3898b4a59a32b1cc2226ee254e80f1d`). The key itself is never
+/// in the repository; changing it means a new fingerprint and a reinstall for every user
+/// (`Docs/RELEASING.md` section 2.7).
+pub const BUILT_IN_ANDROID_CERT_FINGERPRINT: [u8; 32] = [
+    0xc6, 0xf0, 0x55, 0xc6, 0xfb, 0x07, 0xae, 0x6c, 0x04, 0x3d, 0x19, 0xea, 0x53, 0x96, 0xd5, 0xe7,
+    0xa3, 0x89, 0x8b, 0x4a, 0x59, 0xa3, 0x2b, 0x1c, 0xc2, 0x22, 0x6e, 0xe2, 0x54, 0xe8, 0x0f, 0x1d,
+];
 
 /// Longest lingering close (ms) of a refused Funnel request or of a refusal before the
 /// request is classified (head errors, `421`, classification `403`): class permits are

@@ -4170,10 +4170,13 @@ fn test_spp_usb_install_only_of_a_verified_apk() {
     }
     let (t, c) = run(&no_apksigner, &[]);
     check(&t, &c, "no apksigner", "apksigner is not installed", false);
-    // The real checkout still pins the all-zero placeholder: always skipped, nothing fetched.
-    let real = fs::read_to_string(workspace_root().join("crates/remote/src/lib.rs")).unwrap();
+    // The all-zero placeholder: always skipped, nothing fetched. Migrated (owner authorization of
+    // 2026-12-22 on #735) from the real checkout, which now pins the owner's release key.
     for (source, reason) in [
-        (real.as_str(), "is the placeholder"),
+        (
+            "pub const BUILT_IN_ANDROID_CERT_FINGERPRINT: [u8; 32] = [0; 32];\n",
+            "is the placeholder",
+        ),
         (
             "pub const BUILT_IN_ANDROID_CERT_FINGERPRINT: [u8; 32] = [0x01, 0x02];\n",
             "cannot be read",
@@ -4185,6 +4188,18 @@ fn test_spp_usb_install_only_of_a_verified_apk() {
         let (t, c) = run(&full, &[]);
         check(&t, &c, reason, reason, false);
     }
+    // The real checkout reads as pinned (exit 0) to the owner's release key: an APK whose one
+    // signer is that certificate is installed.
+    let real = fs::read_to_string(workspace_root().join("crates/remote/src/lib.rs")).unwrap();
+    fs::write(&lib, &real).unwrap();
+    let owner = "c6f055c6fb07ae6c043d19ea5396d5e7a3898b4a59a32b1cc2226ee254e80f1d";
+    let signer = format!("Signer #1 certificate SHA-256 digest: {owner}\\n");
+    let (t, c) = run(&full, &[("FAKE_SIGNERS", signer.as_str())]);
+    assert!(
+        t == "[DONE] android app: installed on the phone connected over USB (signature verified)\n"
+            && installed(&c),
+        "the real checkout is pinned to the owner's release key: {t}\n{c}"
+    );
     fs::write(&lib, &pinned).unwrap();
     // A release without the APK, a checksum that does not match, a checksum file without one.
     fs::remove_file(release.join("soos-android.apk.sha256")).unwrap();
