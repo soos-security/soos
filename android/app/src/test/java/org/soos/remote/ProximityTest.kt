@@ -167,6 +167,28 @@ class ProximityTest {
         assertNull(machine.stoppedBy)
     }
 
+    /** Review follow-up of #896 (GitHub #684): the key needs a screen lock, and the screen says so. */
+    @Test
+    fun aMissingScreenLockStopsTheStartAndIsTheReasonKept() {
+        val machine = ProximityMachine()
+        assertEquals(ProximityAction.NONE, machine.on(ProximityEvent.NO_SCREEN_LOCK))
+        assertEquals(ProximityState.STOPPED, machine.state)
+        assertNull("nothing was starting", machine.stoppedBy)
+        machine.on(ProximityEvent.USER_START)
+        assertEquals(ProximityAction.STOP, machine.on(ProximityEvent.NO_SCREEN_LOCK))
+        assertEquals(ProximityState.STOPPED, machine.state)
+        assertEquals(ProximityEvent.NO_SCREEN_LOCK, machine.stoppedBy)
+        // A stop like the others: later callbacks change nothing, the next start clears the reason.
+        assertEquals(ProximityAction.NONE, machine.on(ProximityEvent.ADVERTISING_STARTED))
+        assertEquals(ProximityAction.NONE, machine.on(ProximityEvent.START_FAILED))
+        assertEquals(ProximityEvent.NO_SCREEN_LOCK, machine.stoppedBy)
+        assertEquals(ProximityAction.START, machine.on(ProximityEvent.USER_START))
+        assertNull(machine.stoppedBy)
+        machine.on(ProximityEvent.ADVERTISING_STARTED)
+        assertEquals(ProximityAction.STOP, machine.on(ProximityEvent.NO_SCREEN_LOCK))
+        assertEquals(ProximityEvent.NO_SCREEN_LOCK, machine.stoppedBy)
+    }
+
     private companion object {
         const val PREFIX = "3059301306072a8648ce3d020106082a8648ce3d030107034200"
         const val KNOWN_POINT = "04d6ba3d557b8f822f2a955284960c701237b05a08dede44687797e890cbe6a768" +

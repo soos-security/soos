@@ -357,3 +357,281 @@ fn test_pta10_docs_adr_matrix_walkthrough() {
     assert!(exists(SPEC), "{SPEC}");
     assert!(exists(WALKTHROUGH), "{WALKTHROUGH}");
 }
+
+// ---------------------------------------------------------------------------------------
+// PTA11–PTA13: the minor review follow-ups of the phone side (review of #896, walkthrough 472)
+// ---------------------------------------------------------------------------------------
+
+/// The JVM test of the proximity token (GitHub #682); it gains the screen lock stop event.
+const TOKEN_JVM_TEST: &str = "ProximityTest.kt";
+const TOKEN_KT: &str = "Proximity.kt";
+const SWITCH_KT: &str = "ProximityActivity.kt";
+const PAIRING_DOC: &str = "Docs/PROXIMITY_PAIRING.md";
+const FOLLOW_UP_WALKTHROUGH: &str = "AI/walkthroughs/472_android_tap_unlock_follow_ups.md";
+
+/// Every `@Test` function of `ProximityTapTest.kt`, in file order.
+const TAP_JVM_TEST_NAMES: [&str; 33] = [
+    "contractMatchesTheRustCrate",
+    "onlyAWellFormedChallengeParses",
+    "everyMalformedChallengeIsRefused",
+    "derSignatureBecomesRawRS",
+    "malformedDerIsRefused",
+    "sharedVectorEncodesAndVerifies",
+    "freshKeySignatureRoundTripsThroughRaw",
+    "answerEncodingRefusesBadInputs",
+    "pcNameIsTheFirstHostLabelOrAFallback",
+    "aChallengeLivesForItsOwnLifetimeFromReceipt",
+    "aNewChallengeReplacesTheOldOneAndMalformedWritesChangeNothing",
+    "aLongWriteIsBufferedInOrderPerCentral",
+    "theResponseReadsEmptyWithoutAnAnswer",
+    "anAnswerIsServedForExactlyOneRead",
+    "onlyTheCentralThatWroteTheChallengeTakesTheAnswer",
+    "anAnswerExpiresWithItsChallenge",
+    "anAnswerSurvivesANewerChallengeButNeverAForeignLive",
+    "clearForgetsEverything",
+    "aConsumedAnswerReadsEmptyAtEveryOffset",
+    "aRequestOutsideTheLongReadConsumesTheAnswer",
+    "anotherCentralsReadLeavesTheLongReadAlone",
+    "aLongReadWithLargerStepsStillCompletes",
+    "anAnswerThatFitsOneResponseIsConsumedByThatRead",
+    "theStepOfALongReadFollowsTheReportedMtuOfThatLink",
+    "aLinkChangeEndsTheLongReadTheLongWriteAndTheMtuOfThatCentral",
+    "eachCentralHasItsOwnLongWriteBuffer",
+    "theStateKeptPerCentralIsBoundedAndTheOldestGoesFirst",
+    "clearForgetsTheLongWritesTheLongReadAndTheReportedMtus",
+    "aCancelledLongWriteOfAWholeChallengeChangesNothing",
+    "anMtuUnderTheAttMinimumCountsAsTheDefault",
+    "resetForgetsTheChallengeTheAnswersAndTheLongWritesButKeepsTheMtus",
+    "anAnswerThatFitsOneResponseHasNoNextPart",
+    "aLongReadThatWasEndedRefusesEvenItsNextPart",
+];
+
+/// Every `@Test` function of `ProximityTest.kt`, in file order.
+const TOKEN_JVM_TEST_NAMES: [&str; 10] = [
+    "uuidsMatchTheRustContract",
+    "knownX509KeyGivesItsUncompressedPoint",
+    "generatedKeyRoundTrips",
+    "anythingButAnUncompressedP256KeyIsRefused",
+    "longReadSlices",
+    "permissionsNeedAndroid12",
+    "startThenAdvertisingRuns",
+    "everyStopEventStopsFromStartingOrRunning",
+    "nothingButTheUserStartsIt",
+    "aMissingScreenLockStopsTheStartAndIsTheReasonKept",
+];
+
+/// The names of the `@Test` functions of the JVM test `file`, in file order. Every `@Test` must
+/// stand alone on the line right before its `fun`, so that none escapes the listing.
+fn jvm_test_names(file: &str) -> Vec<String> {
+    let text = read(&format!("{JVM_TESTS}/{file}"));
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let names: Vec<String> = lines
+        .windows(2)
+        .filter(|pair| pair[0] == "@Test")
+        .map(|pair| {
+            let rest = pair[1]
+                .strip_prefix("fun ")
+                .unwrap_or_else(|| panic!("{file}: `@Test` is followed by `{}`", pair[1]));
+            rest.split('(').next().unwrap().to_string()
+        })
+        .collect();
+    assert_eq!(
+        text.matches("@Test").count(),
+        names.len(),
+        "{file}: every `@Test` stands alone on the line before its `fun`"
+    );
+    names
+}
+
+/// Panics unless every one of `needles` occurs in `text`, each after the end of the previous one.
+fn in_order(text: &str, needles: &[&str]) {
+    let mut from = 0;
+    for needle in needles {
+        let at = text[from..]
+            .find(needle)
+            .unwrap_or_else(|| panic!("`{needle}` is missing or out of order"));
+        from += at + needle.len();
+    }
+}
+
+/// PTA11 (review of #896, finding 5): every JVM test of the tap unlock and of the proximity
+/// token is pinned by name, in file order, so that none can vanish, be renamed or lose its
+/// `@Test` unnoticed (PTA9 names 13 of them and PXA1 six).
+#[test]
+fn test_pta11_every_jvm_test_name_is_pinned() {
+    assert_eq!(jvm_test_names(JVM_TEST), TAP_JVM_TEST_NAMES, "{JVM_TEST}");
+    assert_eq!(
+        jvm_test_names(TOKEN_JVM_TEST),
+        TOKEN_JVM_TEST_NAMES,
+        "{TOKEN_JVM_TEST}"
+    );
+    // No test is switched off: neither JUnit's `Ignore` (short or fully qualified) nor an
+    // assumption appears anywhere in the two files.
+    for file in [JVM_TEST, TOKEN_JVM_TEST] {
+        let text = read(&format!("{JVM_TESTS}/{file}"));
+        for forbidden in ["Ignore", "Assume", "assume"] {
+            assert!(!text.contains(forbidden), "{file} must not use {forbidden}");
+        }
+    }
+}
+
+/// PTA12 (review of #896, findings 1 to 4): the code shape the JVM tests cannot see.
+/// (1) The exchange follows each link (up, down, its ATT MTU) so that a consumed answer reads
+/// empty; (2) an unexpected `RuntimeException` while the signer or the prompt is prepared signs
+/// nothing, clears the exchange and shows the plain failure text; (3) the service checks for a
+/// secure screen lock before any key work and the switch says "set a screen lock"; (4) the
+/// long write buffers are kept per central and bounded.
+#[test]
+fn test_pta12_review_follow_ups_code_shape() {
+    let tap = kotlin_main(TAP_KT);
+    for needle in [
+        "private val prepared = LinkedHashMap<Any, ByteArray>()",
+        "private val mtus = LinkedHashMap<Any, Int>()",
+        "const val DEFAULT_MTU = 23",
+        "const val MAX_MTU = 517",
+        "const val MAX_CENTRALS = 4",
+        "fun mtu(source: Any, value: Int) = keep(mtus, source, value.coerceIn(DEFAULT_MTU, MAX_MTU))",
+        "fun link(source: Any) {",
+        "if (map.size >= MAX_CENTRALS) map.remove(map.keys.first())",
+        "val part = now < current.third && offset in cursor + step..size",
+        "if (!part || size - offset < step) serving = null",
+    ] {
+        assert!(tap.contains(needle), "{TAP_KT} needs {needle}");
+    }
+    assert!(
+        !tap.contains("Pair<Any, ByteArray>"),
+        "{TAP_KT}: no long write slot shared by the centrals"
+    );
+    // The service reports every link change and MTU to the exchange.
+    let service = kotlin_main(SERVICE_KT);
+    for needle in [
+        "override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) = tap.link(device)",
+        "override fun onMtuChanged(device: BluetoothDevice, mtu: Int) = tap.mtu(device, mtu)",
+        "import android.app.KeyguardManager",
+    ] {
+        assert!(service.contains(needle), "{SERVICE_KT} needs {needle}");
+    }
+    // (3) In start(): the screen lock check, then (and only then) the key work.
+    let start = &service[service.find("private fun start()").expect("start()")..];
+    in_order(
+        start,
+        &[
+            "val secure = getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true",
+            "if (!secure) return handle(ProximityEvent.NO_SCREEN_LOCK)",
+            "keys.execute {",
+            "ProximityKey.publicPoint()",
+        ],
+    );
+    assert_eq!(service.matches("keys.execute {").count(), 1);
+    let token = kotlin_main(TOKEN_KT);
+    assert!(token.contains("BLUETOOTH_OFF, NO_SCREEN_LOCK }"));
+    assert!(token.contains("ProximityEvent.NO_SCREEN_LOCK ->"));
+    let switch = kotlin_main(SWITCH_KT);
+    assert!(switch.contains(
+        "ProximityService.stoppedBy == ProximityEvent.NO_SCREEN_LOCK -> SCREEN_LOCK_TEXT"
+    ));
+    assert!(
+        quoted_after(&switch, "const val SCREEN_LOCK_TEXT = \"").contains("set a screen lock"),
+        "{SWITCH_KT}: the message says what to do"
+    );
+    // (2) The signer and the prompt are prepared inside one `try`; the unexpected failure
+    // clears the exchange and never reaches a signature.
+    let activity = kotlin_main(TAP_ACTIVITY_KT);
+    assert_eq!(activity.matches("TapKey.signer()").count(), 1);
+    let prompt = &activity[activity.find("private fun prompt(").expect("prompt()")
+        ..activity.find("private fun callback(").expect("callback()")];
+    in_order(
+        prompt,
+        &[
+            "try {",
+            "val signer = TapKey.signer()",
+            "BiometricPrompt.CryptoObject(signer)",
+            "} catch (_: GeneralSecurityException) {",
+            "done(KEY_TEXT)",
+            "} catch (_: RuntimeException) {",
+            "ProximityService.tap.reset()",
+            "TapNotice.cancel(this)",
+            "done(FAILED_TEXT)",
+        ],
+    );
+    // The tap screen clears the exchange but not what the service knows of its links (the
+    // MTUs); only the service's stop (`tap.clear()`, PTA7) forgets those too.
+    assert!(!activity.contains("tap.clear()"));
+    in_order(
+        &tap,
+        &[
+            "fun reset() {",
+            "prepared.clear()",
+            "fun clear() {",
+            "reset()",
+            "mtus.clear()",
+        ],
+    );
+    assert_eq!(tap.matches("mtus.clear()").count(), 1);
+    assert_eq!(prompt.matches("try {").count(), 1);
+    for forbidden in [".sign()", "tap.answer(", "signer.update("] {
+        assert!(
+            !prompt.contains(forbidden),
+            "prompt() must not use {forbidden}"
+        );
+    }
+}
+
+/// PTA13: the follow-ups are documented: the app section, the pairing page, the ADR amendment,
+/// the matrix rows and walkthrough 472.
+#[test]
+fn test_pta13_follow_up_docs_adr_matrix_walkthrough() {
+    let doc = read(DOC);
+    let app = &doc[doc.find("### The app").expect("the app section")
+        ..doc.find("## 4. Relay residual").expect("section 4")];
+    for needle in [
+        "reads empty at every offset",
+        "onMtuChanged",
+        "at most four centrals",
+        "set a screen lock",
+        "Not unlocked: signing failed.",
+        "PTA1–PTA13",
+    ] {
+        assert!(app.contains(needle), "{DOC} must cover `{needle}`");
+    }
+    let pairing = read(PAIRING_DOC);
+    assert!(
+        pairing.contains("set a screen lock"),
+        "{PAIRING_DOC} names the message"
+    );
+    let decisions = read("AI/DECISIONS.md");
+    let adr = decisions
+        .split("\n* **[")
+        .find(|entry| entry.contains(ADR_TITLE))
+        .expect("the tap unlock ADR");
+    in_order(
+        adr,
+        &[
+            "(13) **Amendment 2026-12-20",
+            "(14) **Amendment 2026-12-22",
+            "walkthrough 472",
+        ],
+    );
+    let amendment = &adr[adr.find("(14) **Amendment 2026-12-22").unwrap()..];
+    for needle in [
+        "onMtuChanged",
+        "NO_SCREEN_LOCK",
+        "RuntimeException",
+        "per central",
+        "PTA11",
+    ] {
+        assert!(
+            amendment.contains(needle),
+            "ADR item (14) must cover `{needle}`"
+        );
+    }
+    let matrix = read("AI/VERIFICATION_MATRIX.md");
+    for row in 11..=13 {
+        assert_eq!(
+            matrix.matches(&format!("| PTA{row} |")).count(),
+            1,
+            "AI/VERIFICATION_MATRIX.md has row PTA{row} once"
+        );
+    }
+    assert!(exists(FOLLOW_UP_WALKTHROUGH), "{FOLLOW_UP_WALKTHROUGH}");
+}

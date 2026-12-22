@@ -58,10 +58,9 @@ class ProximityTapActivity : Activity() {
 
     @RequiresApi(Build.VERSION_CODES.S)
     private fun prompt(source: Any, title: String) {
-        val signer = try { TapKey.signer() } catch (_: GeneralSecurityException) { null }
-            ?: return done(KEY_TEXT)
-        status.text = title
         try {
+            val signer = TapKey.signer()
+            status.text = title
             BiometricPrompt.Builder(this)
                 .setTitle(title)
                 .setSubtitle(PROMPT_SUBTITLE)
@@ -69,7 +68,13 @@ class ProximityTapActivity : Activity() {
                 .setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL)
                 .build()
                 .authenticate(BiometricPrompt.CryptoObject(signer), cancel, mainExecutor, callback(source))
+        } catch (_: GeneralSecurityException) {
+            done(KEY_TEXT)
         } catch (_: RuntimeException) {
+            // The Keystore or the prompt failed unexpectedly (a ProviderException, a StrongBox
+            // quirk): nothing is signed, and the exchange is cleared so none of it is answered.
+            ProximityService.tap.reset()
+            TapNotice.cancel(this)
             done(FAILED_TEXT)
         }
     }

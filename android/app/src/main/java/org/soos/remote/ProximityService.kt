@@ -1,6 +1,7 @@
 package org.soos.remote
 
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -116,6 +117,9 @@ class ProximityService : Service() {
         val manager: BluetoothManager = getSystemService(BluetoothManager::class.java)
             ?: return handle(ProximityEvent.START_FAILED)
         if (manager.adapter?.isEnabled != true) return handle(ProximityEvent.START_FAILED)
+        // The key needs user authentication, so a secure screen lock: without one no key work starts.
+        val secure = getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+        if (!secure) return handle(ProximityEvent.NO_SCREEN_LOCK)
         try {
             ContextCompat.registerReceiver(
                 this, bluetoothOff, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
@@ -290,7 +294,8 @@ class ProximityService : Service() {
 
     /**
      * GATT requests arrive on a binder thread. Reads: the public key and the tap response; writes:
-     * the tap challenge only, with a response. Everything else is refused.
+     * the tap challenge only, with a response. Everything else is refused. The exchange follows
+     * each link (up, down, its ATT MTU) to end a long read or write with it.
      */
     private val gattCallback = object : BluetoothGattServerCallback() {
         override fun onServiceAdded(status: Int, service: BluetoothGattService) {
@@ -298,6 +303,10 @@ class ProximityService : Service() {
                 if (status == BluetoothGatt.GATT_SUCCESS) advertise() else handle(ProximityEvent.START_FAILED)
             }
         }
+
+        override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) = tap.link(device)
+
+        override fun onMtuChanged(device: BluetoothDevice, mtu: Int) = tap.mtu(device, mtu)
 
         override fun onCharacteristicReadRequest(
             device: BluetoothDevice,
