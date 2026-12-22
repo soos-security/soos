@@ -922,7 +922,7 @@ fn test_rmc_s5_s11_user_unit_is_sandboxed_and_never_retries_config_errors() {
     let unit = read("packaging/soos-remote.service");
     let lines: Vec<&str> = unit.lines().map(str::trim).collect();
     for required in [
-        "RestrictAddressFamilies=AF_UNIX",
+        "RestrictAddressFamilies=AF_UNIX AF_NETLINK",
         "NoNewPrivileges=yes",
         "UMask=0077",
         "RestartPreventExitStatus=78",
@@ -1066,7 +1066,7 @@ fn test_rmc_s7_operator_documentation_exists_and_covers_the_requirements() {
         "systemctl --user",
         "soos-remote.service",
         "install_remote.sh",
-        "RestrictAddressFamilies=AF_UNIX",
+        "RestrictAddressFamilies=AF_UNIX AF_NETLINK",
         "funnel",
     ] {
         assert!(

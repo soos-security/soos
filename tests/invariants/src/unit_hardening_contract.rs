@@ -87,7 +87,8 @@ fn test_uhd8_remote_unit_namespace_free_hardening() {
         "RestrictNamespaces=yes",
         // Kept from the earlier sandbox.
         "NoNewPrivileges=yes",
-        "RestrictAddressFamilies=AF_UNIX",
+        // AF_NETLINK for the getifaddrs of the self-origin check (GitHub #898).
+        "RestrictAddressFamilies=AF_UNIX AF_NETLINK",
         "MemoryDenyWriteExecute=yes",
     ] {
         assert!(

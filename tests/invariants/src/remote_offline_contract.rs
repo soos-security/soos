@@ -4,7 +4,8 @@
 //! §7 and §10.6, tests 31–35; matrix ROA1, ROA2, ROA6, ROA9–ROA11):
 //!
 //! - ROA-S1 RC-1 kept: no `crates/remote/src` file names an `AF_INET`/`AF_INET6` socket or a
-//!   network socket API; the user unit keeps `RestrictAddressFamilies=AF_UNIX`;
+//!   network socket API; the user unit keeps `RestrictAddressFamilies=AF_UNIX AF_NETLINK`
+//!   (`AF_NETLINK` only for the `getifaddrs` of the self-origin check, GitHub #898);
 //! - ROA-S2 the bus is read-only: `offline.rs` calls only `Properties.Get` of four named
 //!   properties on NetworkManager and logind, no remote source names a NetworkManager or
 //!   logind mutating method, no signal match is ever installed (RMC-S9 unchanged);
@@ -128,8 +129,8 @@ fn test_roa_s1_no_inet_socket_and_unit_unchanged() {
         .collect();
     assert_eq!(
         families,
-        vec!["RestrictAddressFamilies=AF_UNIX"],
-        "{UNIT} keeps exactly AF_UNIX"
+        vec!["RestrictAddressFamilies=AF_UNIX AF_NETLINK"],
+        "{UNIT} keeps exactly AF_UNIX AF_NETLINK (AF_NETLINK only for getifaddrs, GitHub #898)"
     );
     let manifest = read("crates/remote/Cargo.toml");
     for forbidden in [

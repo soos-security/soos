@@ -3,8 +3,8 @@
 //! Revision 9 and 10; matrix ITA37 and ITA42): the crate rules (forbid unsafe, the exact
 //! dependency set, no dependent), the loopback-only transport in code (one connect site fed
 //! by the loopback builder, no `ToSocketAddrs`, no `0.0.0.0`, no `/dev/` literal, never the
-//! `SAVEMODE` id 1102), no controller count inside the driver loop, `soos-remote` staying
-//! `AF_UNIX`-only, the user unit, the NixOS option and its OpenRGB warnings, the docs page,
+//! `SAVEMODE` id 1102), no controller count inside the driver loop, `soos-remote` opening
+//! no IP socket (`AF_UNIX AF_NETLINK`), the user unit, the NixOS option and its OpenRGB warnings, the docs page,
 //! the workspace trees, and the install, uninstall and packaging lists.
 
 #![allow(
@@ -229,8 +229,9 @@ fn test_lights_no_controller_count_in_driver_loop() {
     }
 }
 
-/// ITA42 (§3.1): `soos-remote` stays `AF_UNIX`-only (unit and NixOS module) and never links
-/// the lights.
+/// ITA42 (§3.1): `soos-remote` opens no IP socket: its unit and NixOS module allow exactly
+/// `AF_UNIX AF_NETLINK` (`AF_NETLINK` for `getifaddrs`, GitHub #898), and it never links the
+/// lights.
 #[test]
 fn test_lights_remote_stays_af_unix_only() {
     let unit = read("packaging/soos-remote.service");
@@ -238,7 +239,7 @@ fn test_lights_remote_stays_af_unix_only() {
         .lines()
         .filter(|l| l.starts_with("RestrictAddressFamilies="))
         .collect();
-    assert_eq!(families, ["RestrictAddressFamilies=AF_UNIX"]);
+    assert_eq!(families, ["RestrictAddressFamilies=AF_UNIX AF_NETLINK"]);
     let module = read(MODULE_NIX);
     let start = module
         .find("systemd.user.services.soos-remote")
@@ -247,7 +248,7 @@ fn test_lights_remote_stays_af_unix_only() {
     let block = &block[..block[1..]
         .find("\n    systemd.")
         .map_or(block.len(), |i| i + 1)];
-    assert!(block.contains("RestrictAddressFamilies = \"AF_UNIX\";"));
+    assert!(block.contains("RestrictAddressFamilies = \"AF_UNIX AF_NETLINK\";"));
     assert!(!read("crates/remote/Cargo.toml").contains("soos-lights"));
 }
 

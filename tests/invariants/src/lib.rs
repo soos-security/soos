@@ -4365,6 +4365,12 @@ mod daemon_check_config_contract;
 #[cfg(all(test, unix))]
 mod remote_tailnet_identity_contract;
 
+/// The `soos-remote` unit allows `AF_NETLINK` for the self-origin enumeration (GitHub #898,
+/// regression of #601 RIDN-01; ADR 2026-12-22 "The `soos-remote` Unit Allows `AF_NETLINK` for
+/// the Self-Origin Enumeration"; rows RSO8, RSO9).
+#[cfg(all(test, unix))]
+mod remote_self_origin_unit_contract;
+
 /// Security review 2026-11-10 batch 10 (GitHub #487): the `custom/soos` authselect profile is
 /// local-accounts-only and its activation hint is gated on the recorded profile (#575); the
 /// deployment guide documents the post-include skip of `success=done`, `soos-admin pam check`

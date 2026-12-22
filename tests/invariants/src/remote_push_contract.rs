@@ -6,7 +6,7 @@
 //! - RMC-S32 the two new crates are registered, isolated and forbid raw-memory code;
 //! - RMC-S33 the TLS stack (ureq + rustls + ring + webpki-roots) lives in the sender only;
 //! - RMC-S34 the sender's outbound policy literals and its single filtering resolver;
-//! - RMC-S35 `soos-remote.service` keeps `AF_UNIX` only (the exact sandbox of the retired
+//! - RMC-S35 `soos-remote.service` keeps `AF_UNIX AF_NETLINK` only (the exact sandbox of the retired
 //!   user unit `soos-push-sender.service` was removed with it, GitHub #752; the system unit
 //!   `soos-push-sender@.service` has its own exact contract, PSS1);
 //! - RMC-S36 production hygiene of the push code (no panicking construct, constant logs);
@@ -463,7 +463,8 @@ fn test_rmc_s34_sender_policy_literals() {
 // Test 45 — RMC-S35
 // ---------------------------------------------------------------------------------------
 
-/// Test 45 (RMC-S35, RMC71): `soos-remote.service` keeps `AF_UNIX` only. The exact §8.2
+/// Test 45 (RMC-S35, RMC71): `soos-remote.service` keeps `AF_UNIX AF_NETLINK` only
+/// (`AF_NETLINK` for `getifaddrs`, GitHub #898). The exact §8.2
 /// sandbox of the retired user unit `packaging/soos-push-sender.service` was removed with the
 /// unit (GitHub #752); the system unit's exact line set is PSS1.
 #[test]
@@ -474,7 +475,7 @@ fn test_rmc_s35_remote_unit_keeps_af_unix_only() {
         .map(str::trim)
         .filter(|l| l.starts_with("RestrictAddressFamilies="))
         .collect();
-    assert_eq!(families, vec!["RestrictAddressFamilies=AF_UNIX"]);
+    assert_eq!(families, vec!["RestrictAddressFamilies=AF_UNIX AF_NETLINK"]);
 }
 
 // ---------------------------------------------------------------------------------------

@@ -7,7 +7,8 @@
 //!   environment, closed stdin/stderr and `kill_on_drop`;
 //! - RMC-S25 the journal and alert modules never use a `tracing` macro; the three fixed
 //!   audit messages exist;
-//! - RMC-S26 the user unit is unchanged by the feature (`RestrictAddressFamilies=AF_UNIX`);
+//! - RMC-S26 the user unit is unchanged by the feature (`RestrictAddressFamilies=AF_UNIX
+//!   AF_NETLINK`, `AF_NETLINK` since GitHub #898);
 //! - RMC-S27 the tokio `process` feature is enabled in `crates/remote` only;
 //! - RMC-S28 the types that may hold journal text have no derived `Debug`;
 //! - RMC-S29 the feature is documented (`Docs/REMOTE_COMPANION.md` §2c) and the ADR exists;
@@ -216,7 +217,8 @@ fn test_rmc_s25_alert_modules_never_log() {
     );
 }
 
-/// Test 46 (RMC-S26, RMC58, A-1): the user unit keeps `RestrictAddressFamilies=AF_UNIX` as
+/// Test 46 (RMC-S26, RMC58, A-1): the user unit keeps `RestrictAddressFamilies=AF_UNIX
+/// AF_NETLINK` (`AF_NETLINK` since GitHub #898) as
 /// its only address-family line and gains no group, network or filesystem directive.
 #[test]
 fn test_rmc_s26_unit_unchanged_for_alerts() {
@@ -226,7 +228,7 @@ fn test_rmc_s26_unit_unchanged_for_alerts() {
         .map(str::trim)
         .filter(|l| l.starts_with("RestrictAddressFamilies="))
         .collect();
-    assert_eq!(families, vec!["RestrictAddressFamilies=AF_UNIX"]);
+    assert_eq!(families, vec!["RestrictAddressFamilies=AF_UNIX AF_NETLINK"]);
     for forbidden in [
         "SupplementaryGroups=",
         "PrivateNetwork=",

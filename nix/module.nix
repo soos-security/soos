@@ -288,7 +288,8 @@ in
         # EXIT_CONFIG (78, EX_CONFIG): configuration and root refusals are not retried.
         RestartPreventExitStatus = 78;
         NoNewPrivileges = true;
-        RestrictAddressFamilies = "AF_UNIX";
+        # AF_NETLINK only for getifaddrs of the tailnet self-origin check (GitHub #898).
+        RestrictAddressFamilies = "AF_UNIX AF_NETLINK";
         LockPersonality = true;
         MemoryDenyWriteExecute = true;
         RestrictRealtime = true;
