@@ -10,7 +10,9 @@ RestartSec=5
 # EXIT_CONFIG (78, EX_CONFIG): configuration / root refusal errors are not retried
 RestartPreventExitStatus=78
 NoNewPrivileges=yes
-RestrictAddressFamilies=AF_UNIX
+# AF_NETLINK only for getifaddrs (NETLINK_ROUTE) of the tailnet self-origin check; never an IP
+# or packet family (GitHub #898).
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictRealtime=yes

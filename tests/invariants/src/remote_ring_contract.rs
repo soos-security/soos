@@ -417,7 +417,7 @@ fn test_rng_s17_unit_keeps_hardening() {
     let unit = read(UNIT);
     for property in [
         "NoNewPrivileges=yes",
-        "RestrictAddressFamilies=AF_UNIX",
+        "RestrictAddressFamilies=AF_UNIX AF_NETLINK",
         "LockPersonality=yes",
         "MemoryDenyWriteExecute=yes",
         "RestrictRealtime=yes",

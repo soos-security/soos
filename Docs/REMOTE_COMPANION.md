@@ -65,7 +65,8 @@
 `soos-remote` is a small HTTP/1.1 server that:
 
 - listens on **one Unix socket** (`0600`, inside a `0700` directory under `$XDG_RUNTIME_DIR`)
-  and never opens a network socket itself (`RestrictAddressFamilies=AF_UNIX` in the unit); the
+  and never opens a network socket itself (`RestrictAddressFamilies=AF_UNIX AF_NETLINK` in the
+  unit: `AF_NETLINK` only lets `getifaddrs` list the host's addresses, section 8); the
   optional `soos-push-sender` system service (section 2d) is the only part of the companion that makes
   outbound HTTPS requests, to three push services only;
 - is reached from the phone through the owner's Tailscale tailnet (`tailscale serve`
@@ -1916,7 +1917,7 @@ follow in a later pull request; the routes below are the contract they consume.
   in fixed absolute locations (`/usr/bin`, `/run/current-system/sw/bin`, `/usr/local/bin`), root-owned
   and not group or world writable, started with an empty environment except `XDG_RUNTIME_DIR`, a
   deadline and an output bound. `packaging/soos-remote.service` is unchanged: the tools run under
-  its seccomp filter, `MemoryDenyWriteExecute` and `AF_UNIX` restriction. The PipeWire family was
+  its seccomp filter, `MemoryDenyWriteExecute` and address-family restriction (`AF_UNIX AF_NETLINK`). The PipeWire family was
   verified on NixOS; the PulseAudio family is covered by recorded outputs only and is unverified on
   hardware; a distribution build of `wpctl` that needs writable-executable memory would fail closed
   (`503 audio_unavailable`).
@@ -2100,7 +2101,7 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   last refresh). Before the first change it writes a 0600 restore record, and at the end (an
   unlock, a disarm, the expiry, a service stop) every device gets its previous mode and colours
   back; after a crash the next start replays the record within one hour. It is installed
-  disabled and never enabled by `scripts/setup.sh`; `soos-remote` itself stays `AF_UNIX`-only.
+  disabled and never enabled by `scripts/setup.sh`; `soos-remote` itself opens no IP socket (`AF_UNIX AF_NETLINK`).
   Since Part 5 it also blinks a white keyboard backlight that UPower exposes (beside the OpenRGB
   devices unless OpenRGB drives a laptop-type device, or alone without OpenRGB) and puts its
   level back afterwards (`Docs/LIGHTS_CRATE.md` section 11).
@@ -2848,8 +2849,15 @@ reason classes.
 - The user unit carries only namespace-free hardening (ADR 2026-11-20 "Unit Sandboxing and
   Core-Dump Protection", GitHub #596): `SystemCallFilter=@system-service`,
   `SystemCallErrorNumber=EPERM`, `RestrictNamespaces=yes`, `LimitCORE=0`, `MemorySwapMax=0`, on
-  top of `NoNewPrivileges=yes`, `RestrictAddressFamilies=AF_UNIX`, `MemoryDenyWriteExecute=yes`
-  and the other existing lines. It has no filesystem sandbox: in a per-user manager every
+  top of `NoNewPrivileges=yes`, `RestrictAddressFamilies=AF_UNIX AF_NETLINK`,
+  `MemoryDenyWriteExecute=yes` and the other existing lines. `AF_NETLINK` is there only for the
+  self-origin check of the tailnet path (GitHub #601, #898): `self_origin::system_self_addresses`
+  lists the host's addresses with `getifaddrs`, which glibc implements with a `NETLINK_ROUTE`
+  socket. With `AF_UNIX` alone that socket fails with `EAFNOSUPPORT`, the list is unavailable
+  and every tailnet request is answered `503 unavailable` (fail closed). A netlink route socket
+  reads interface and route state and cannot carry traffic off the host; the unit never allows
+  `AF_INET`, `AF_INET6` or `AF_PACKET`, so the service still opens no network socket (ADR
+  2026-12-22 "The `soos-remote` Unit Allows `AF_NETLINK` for the Self-Origin Enumeration"). It has no filesystem sandbox: in a per-user manager every
   `Protect*`, `Private*`, `*Paths=` or `TemporaryFileSystem=` directive implies `PrivateUsers=`,
   which stops the camera view and fails with `226/NAMESPACE` where unprivileged user namespaces
   are refused. A code-execution bug in `soos-remote` therefore still reaches the owner's home

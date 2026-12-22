@@ -28,7 +28,7 @@ While the alarm signal `$XDG_RUNTIME_DIR/soos-intruder-alarm.json` (signal v2, w
 screen vignette. When the flash ends (an unlock, a disarm, the expiry 35 s after the last
 heartbeat, `SIGTERM`, a crash), every device gets its previous mode and colours back.
 
-It is a separate small user service, so `soos-remote` stays `AF_UNIX`-only. The crate is
+It is a separate small user service, so `soos-remote` opens no IP socket (`AF_UNIX AF_NETLINK`; `AF_NETLINK` only for `getifaddrs`, GitHub #898). The crate is
 `#![forbid(unsafe_code)]` (library and binary), has no Tokio and no async code, and its
 dependencies are exactly the workspace crates `soos-intruder`, `serde`, `serde_json`,
 `thiserror`, `signal-hook`, `sha2`, `nix`, `libc` and `toml` (no new `Cargo.lock` package), plus
@@ -448,7 +448,7 @@ behaviour of each device are recorded in the walkthrough of the P1 run (host evi
 | L3 | A hostile local server (another user on the port) | Listener-owner check; a bounded, defensive codec: garbage only skips a device |
 | L4 | Lights left red after a crash | Restore record replay at start, within one hour |
 | L5 | Flash wear | `SAVEMODE` is never sent; auto-saving modes are held steady; two saving steps per activation and at most one idle restore attempt per saving device and process |
-| L6 | Network exposure | Loopback-only in code; `--server-host 127.0.0.1` recommended; `soos-remote` stays `AF_UNIX` |
+| L6 | Network exposure | Loopback-only in code; `--server-host 127.0.0.1` recommended; `soos-remote` opens no IP socket (`AF_UNIX AF_NETLINK`) |
 | L7 | Privacy | Indexes and fixed texts in logs; hashes in the record |
 | L8 | Photosensitivity | See the warning at the top |
 

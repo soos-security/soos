@@ -405,8 +405,8 @@ fn test_rmc_s18_page_uses_modal_webauthn_without_storage() {
 }
 
 /// Test 52 (RMC-S19): the operator documentation covers Funnel and passkeys, the ADR is
-/// registered, and the user unit keeps `AF_UNIX` only without making `~/.config`
-/// read-only.
+/// registered, and the user unit keeps exactly `AF_UNIX AF_NETLINK` (`AF_NETLINK` for
+/// `getifaddrs`, GitHub #898) without making `~/.config` read-only.
 #[test]
 fn test_rmc_s19_funnel_and_passkeys_are_documented() {
     let docs = read("Docs/REMOTE_COMPANION.md");
@@ -431,7 +431,10 @@ fn test_rmc_s19_funnel_and_passkeys_are_documented() {
     assert!(decisions
         .contains("Tailscale Funnel Access and In-House Passkey Authentication for `soos-remote`"));
     let unit = read("packaging/soos-remote.service");
-    assert!(unit.contains("RestrictAddressFamilies=AF_UNIX"));
+    assert!(unit
+        .lines()
+        .map(str::trim)
+        .any(|l| l == "RestrictAddressFamilies=AF_UNIX AF_NETLINK"));
     for line in unit.lines().map(str::trim) {
         if let Some(value) = line.strip_prefix("ProtectHome=") {
             assert!(
