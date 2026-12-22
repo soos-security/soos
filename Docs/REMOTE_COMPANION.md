@@ -2165,7 +2165,9 @@ you confirm (also when another PC is already paired). An invalid link stores not
 **Full screen or address bar.** Chrome opens the app full screen only when the site vouches
 for it: `soos-remote` serves `GET|HEAD /.well-known/assetlinks.json` on every install, with the
 single relation `delegate_permission/common.handle_all_urls`, the package `org.soos.remote` and
-the built-in fingerprint of the released APK. Chrome checks it through Google's public fetcher,
+the built-in fingerprint of the released APK (`BUILT_IN_ANDROID_CERT_FINGERPRINT`, the
+certificate SHA-256 of the owner's release key since the owner decision of 2026-12-22 on
+GitHub #735: `c6f055c6fb07ae6c043d19ea5396d5e7a3898b4a59a32b1cc2226ee254e80f1d`). Chrome checks it through Google's public fetcher,
 which reaches a Funnel host only; on a tailnet-only PC the app opens in a Custom Tab with an
 address bar, and everything still works.
 
@@ -3026,8 +3028,8 @@ reason classes.
   confirmed pairing, another `*.ts.net` site could copy the public statement. The release APK is
   not debuggable (GitHub #498); one release key signs every install, held only in the owner's
   offline backup and the secrets of the environment `release` from which CI signs, and losing it
-  means users reinstall (`Docs/RELEASING.md` section 2.7). Until the owner sets the built-in fingerprint
-  (an owner decision, GitHub #735), the released app opens with an address bar. The owner's
+  means users reinstall (`Docs/RELEASING.md` section 2.7). The built-in fingerprint names the owner's release
+  key since 2026-12-22 (GitHub #735); an APK signed by any other key opens with an address bar. The owner's
   local rebuild matches CI's SHA-256 only with the same JDK and build tools.
 - PC unreachable alerts of the Android app (section 2o): the heartbeat is best effort. Doze and
   App Standby defer its checks, so an alert can come well after 30 minutes; a force stop

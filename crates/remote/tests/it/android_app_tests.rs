@@ -840,3 +840,29 @@ fn test_atw5_check_assertion_refuses_the_app_origin_for_every_purpose() {
         }
     }
 }
+
+/// SHA-256 of the owner's release signing certificate, as `apksigner verify --print-certs`
+/// prints it for the signed release APK (owner decision of 2026-12-22 on GitHub #735).
+const OWNER_RELEASE_CERT_SHA256: &str =
+    "c6f055c6fb07ae6c043d19ea5396d5e7a3898b4a59a32b1cc2226ee254e80f1d";
+
+/// ATW12 (owner decision of 2026-12-22 on #735): the built-in fingerprint is the owner's release
+/// signing certificate, so every PC's Digital Asset Links statement names that key by default.
+#[test]
+fn test_atw12_built_in_fingerprint_is_the_owner_release_key() {
+    let hex: String = BUILT_IN_ANDROID_CERT_FINGERPRINT
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(hex, OWNER_RELEASE_CERT_SHA256);
+    assert_ne!(BUILT_IN_ANDROID_CERT_FINGERPRINT, [0; 32]);
+    let colon = OWNER_RELEASE_CERT_SHA256
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| String::from_utf8_lossy(pair).to_ascii_uppercase())
+        .collect::<Vec<_>>()
+        .join(":");
+    assert_eq!(colon, colon_hex(&BUILT_IN_ANDROID_CERT_FINGERPRINT));
+    let body = String::from_utf8(AndroidAppConfig::built_in().asset_links_json()).unwrap();
+    assert!(body.contains(&colon), "{body}");
+}
