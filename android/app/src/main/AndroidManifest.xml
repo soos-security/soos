@@ -2,10 +2,12 @@
 <!--
   soos Android app: a Trusted Web Activity shell around the soos-remote web app plus the opt-in
   "PC unreachable" heartbeat (GitHub #735, ADR 2026-12-11) and the opt-in proximity token
-  (GitHub #682). Eight permissions: the heartbeat's validated-network check, its probe, its
-  notifications and its persisted job; the proximity token's advertising, its GATT server and its
-  connectedDevice foreground service (owner decision on #682, 2026-12-12). Two exported
-  activities: the launcher and the soos://pair handler. No backup, no cleartext, system CAs only.
+  (GitHub #682) with its tap unlock (GitHub #684). Nine permissions: the heartbeat's
+  validated-network check, its probe, its notifications and its persisted job; the proximity
+  token's advertising, its GATT server and its connectedDevice foreground service (owner decision
+  on #682, 2026-12-12); the tap unlock's biometric prompt (owner decision on #684, 2026-12-20).
+  Two exported activities: the launcher and the soos://pair handler. No backup, no cleartext,
+  system CAs only.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -17,6 +19,7 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <queries>
         <intent>
@@ -63,6 +66,12 @@
             android:name=".ProximityActivity"
             android:exported="false"
             android:label="@string/proximity_shortcut" />
+
+        <activity
+            android:name=".ProximityTapActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="" />
 
         <service
             android:name=".ProximityService"

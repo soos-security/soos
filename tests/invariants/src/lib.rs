@@ -600,6 +600,13 @@ mod android_release_signing_contract;
 #[cfg(all(test, unix))]
 mod android_proximity_contract;
 
+/// Phone side of tap to unlock (GitHub #684, ADR 2026-12-19 "Proximity Tap Unlock: Signed
+/// Challenge From the Paired Phone" amendment of 2026-12-20, rows PTA1-PTA10): Kotlin constants
+/// equal `soos-proximity`, the shared JVM/daemon vector, the per-use-authenticated v2 key, GATT
+/// routing, signing only after the tap and a successful `BiometricPrompt`, docs.
+#[cfg(all(test, unix))]
+mod android_tap_unlock_contract;
+
 /// Phone onboarding tour of the `soos-remote` web app: the single marked `localStorage` block
 /// (one key `soos-remote-tour-v1`, one fixed value, every access in one `try`/`catch`), no
 /// other storage API, fixed English text with the `soos-gui` wording, no data read, no request

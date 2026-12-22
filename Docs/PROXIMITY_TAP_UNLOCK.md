@@ -1,7 +1,8 @@
 # Proximity Tap Unlock (GitHub #684)
 
-Unlock the locked PC with a tap on the paired phone. PC side only: the phone app is not built yet
-(see section 6). Decision record in `AI/DECISIONS.md`:
+Unlock the locked PC with a tap on the paired phone. The PC side and the Android app side are
+built (section 3, "The app"); hardware validation and the activity notice are open (section 6).
+Decision record in `AI/DECISIONS.md`:
 ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone". Proximity alone never unlocks: a grant needs three things at
 once, the owner's explicit tap on the phone (intent), a signature of the paired phone's key over
 a fresh challenge of this PC (possession), and the phone `Near` when the answer is checked
@@ -147,6 +148,61 @@ The app must:
 - serve an answer for at most one read, then read empty;
 - never sign a value that is not a well-formed `SOOSPX` challenge.
 
+### The app (Android, GitHub #684 phone side)
+
+The soos Android app (`android/`, package `org.soos.remote`) implements this contract inside its
+proximity token (`Docs/PROXIMITY_PAIRING.md` "The phone contract"); it runs only while the owner
+has turned the proximity token on, and needs Android 12 or later and a screen lock.
+
+- **GATT.** `ProximityService` adds the two characteristics to the soos service next to the key
+  characteristic: challenge `PROPERTY_WRITE` with `PERMISSION_WRITE_ENCRYPTED_MITM`, response
+  `PROPERTY_READ` with `PERMISSION_READ_ENCRYPTED_MITM`. A challenge is taken only from a write
+  with response (a long, prepared write is buffered per central, in order, at most 71 bytes); a
+  malformed value is answered `GATT_FAILURE` and changes nothing.
+- **Strict parsing** (`TapChallenge.parse`, pure Kotlin, the rules of
+  `soos_proximity::ProximityChallenge::decode`): exactly 71 bytes, magic `SOOSPX`, version 1, a
+  nonce that is not all-zero, `expires - issued` (unsigned) between 1 and 5,000 ms. Nothing else
+  is ever signed.
+- **Lifetime.** A challenge lives `expires - issued` from the phone's own receipt time (monotonic
+  clock), never from the PC's clock; a new challenge replaces the old one as the live challenge.
+- **Prompt.** While a challenge is live the app shows the notification **"Unlock <PC name>?"**
+  (`<PC name>` is the first label of the paired `soos-remote` origin's host, else "your PC"). It
+  times out with the challenge, is removed when none is left, uses a silent low-importance channel
+  (no sound, no pop-up: a prompt that buzzes every 2 s would train the owner to tap by habit), and
+  is private on the phone's lock screen. Its only action, **Unlock**, opens the unexported
+  `ProximityTapActivity`.
+- **Confirmation.** The activity asks for the owner's fingerprint (strong biometric) or device
+  credential with the framework `BiometricPrompt` (`BIOMETRIC_STRONG | DEVICE_CREDENTIAL`,
+  confirmation required, permission `USE_BIOMETRIC`), with the signing key's `Signature` as its
+  crypto object. Only `onAuthenticationSucceeded` signs, and only the challenge that is live at
+  that moment and came from the same central as the one shown; a cancelled prompt, an error or an
+  expired challenge signs nothing.
+- **Key.** The Keystore key `soos-proximity-v2` (P-256, `PURPOSE_SIGN`, SHA-256, StrongBox when
+  present, else the TEE) requires user authentication for **every** use
+  (`setUserAuthenticationRequired(true)`, `setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG
+  | AUTH_DEVICE_CREDENTIAL)`): the Keystore itself refuses a signature without a fresh
+  authentication, so even a bug in the app cannot sign silently. A new fingerprint does not
+  invalidate it (`setInvalidatedByBiometricEnrollment(false)`: the device credential is accepted
+  anyway, so invalidation would add nothing but a forced re-pair). It is also the key served over
+  GATT at pairing.
+- **Upgrade: pair the phone again.** The first app version (#682) made `soos-proximity-v1`
+  without an authentication rule. The app deletes that key when the proximity token starts and
+  serves the v2 key, so the key the PC paired no longer matches offset 78 of the answers (the PC
+  refuses them as `unpaired_key`). After updating the app, pair the phone again once:
+  `sudo soos-admin proximity unpair`, then `sudo soos-admin proximity pair`.
+- **Answer.** The DER signature of the Keystore is converted to raw `r || s` (strict DER parser),
+  the 207-byte `SOOSPR` answer is built (`TapAnswer.encode`), and it is served for **one** read:
+  the first read at offset 0 by the central that wrote the signed challenge takes it (later
+  offsets of that same long read come from that copy), every later read is empty, and any other
+  bonded central reads empty without consuming it. An answer expires with its challenge. A failed
+  write or execute-write of the challenge is answered `GATT_FAILURE`.
+- **Nothing logged**: no logging call, no address, no key, nonce or signature in the app.
+- **Tests.** `ProximityTapTest` (JVM) pins the parser, the encoder, the DER conversion, the
+  lifetime and one-read machine and a shared vector, which the daemon test
+  `proximity_tap_phone_vector_tests` decodes as a `TapResponse` and verifies with the PC's
+  `P256Verifier`; `soos-invariants::android_tap_unlock_contract` pins the rest statically
+  (matrix PTA1–PTA10).
+
 ## 4. Relay residual (stated plainly)
 
 Bluetooth Low Energy has no secure distance bounding. Someone next to the locked PC with a radio
@@ -155,9 +211,11 @@ and the answer back. If the owner then taps "Unlock" on a prompt they did not ex
 unlocks while the owner is far away. The explicit tap stops a silent relay; it does not stop an
 owner who taps by habit. The 5 s lifetime, the `Near` check (which a relay can also fake by
 amplifying the signal) and the lockout limit the window, not the attack. Secure ranging
-(Bluetooth 6.0 channel sounding) would close it and needs new hardware on both sides. Because the
-owner has not yet decided whether this residual is acceptable (question 3 of #684), the feature
-ships off by default.
+(Bluetooth 6.0 channel sounding) would close it and needs new hardware on both sides. The owner
+accepted the relay residual for an opt-in feature (question 3 of #684, 2026-12-20): the feature
+ships, stays **off by default** on the PC, and whoever turns it on accepts this residual. The app
+keeps the prompt silent and asks for a biometric or the device credential on every tap, so an
+unlock needs a deliberate action on the phone, not a reflex on a ringing notification.
 
 ## 5. What it never does
 
@@ -168,9 +226,8 @@ ships off by default.
 
 ## 6. Not built yet
 
-- **The phone app.** The Android app is being rebuilt as a Trusted Web Activity shell (#735);
-  the tap needs a Keystore key and BLE GATT, which may need native code in the app. Owner
-  questions 2 (Wear OS on-body detection) and 3 (ship with the relay residual) of #684 are open.
 - **The activity notice** to the other paired devices (section 2).
 - **Hardware validation**: BlueZ `Device1.Connect`, `WriteValue` and `ReadValue` against a real
-  phone, within the 2 s call bound.
+  phone, within the 2 s call bound; the app's prompt, `BiometricPrompt` and StrongBox behaviour
+  on Android 12, 13 and 14+ (the app is built and tested in CI only, #735 shell).
+- **Wear OS** (owner question 2 of #684): not built.

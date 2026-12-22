@@ -100,10 +100,16 @@ or background-location permission is needed: the phone only advertises and serve
 | Characteristic value | the 65-byte uncompressed SEC1 P-256 public key (`0x04 ‖ X ‖ Y`) |
 
 1. **Key.** `KeyPairGenerator` `EC` / `secp256r1` in the Android Keystore, alias
-   `soos-proximity-v1`, purpose `SIGN`, digest `SHA-256`, `setIsStrongBoxBacked(true)` with a
-   fallback to the TEE on `StrongBoxUnavailableException`. The private key never leaves the
-   Keystore; it signs the challenge of #684 later (wire format: `Docs/PROXIMITY_CRATE.md`
-   "Challenge format"). The public key's X.509 encoding is converted to the uncompressed point.
+   `soos-proximity-v2`, purpose `SIGN`, digest `SHA-256`, `setIsStrongBoxBacked(true)` with a
+   fallback to the TEE on `StrongBoxUnavailableException`, and since the tap unlock (#684)
+   `setUserAuthenticationRequired(true)` with an authentication for every use (strong biometric
+   or device credential), so the phone needs a screen lock. The private key never leaves the
+   Keystore; it signs the tap unlock challenge only after the owner's tap and a successful
+   `BiometricPrompt` (`Docs/PROXIMITY_TAP_UNLOCK.md` section 3). The public key's X.509 encoding
+   is converted to the uncompressed point. **Upgrade from the first app version**: its key,
+   alias `soos-proximity-v1`, had no authentication rule; the app deletes it when the proximity
+   token starts and makes the v2 key, so a phone paired before #684 must be paired again
+   (`sudo soos-admin proximity pair`).
 2. **Foreground service** `ProximityService`, `foregroundServiceType="connectedDevice"`, not
    exported, started only by the owner from the app ("Use this phone as a proximity token") and
    stoppable from its notification or the switch ("Stop using this phone"). It is never restarted
@@ -122,8 +128,10 @@ or background-location permission is needed: the phone only advertises and serve
    gate open (`Docs/PROXIMITY_CRATE.md` "What the gate protects against").
 4. **GATT server.** `BluetoothGattServer` with the primary service and the characteristic above,
    added before the advertising starts; a read at an offset answers the rest of the 65 bytes (long
-   read), an offset past the end `GATT_INVALID_OFFSET`; any other read is answered
-   `GATT_READ_NOT_PERMITTED`, any write `GATT_REQUEST_NOT_SUPPORTED`. Nothing is logged: no
+   read), an offset past the end `GATT_INVALID_OFFSET`. Since #684 the same service also holds the
+   tap unlock's challenge (write with response) and response (read) characteristics, both MITM
+   (`Docs/PROXIMITY_TAP_UNLOCK.md` section 3); any other read is answered
+   `GATT_READ_NOT_PERMITTED`, any other write `GATT_REQUEST_NOT_SUPPORTED`. Nothing is logged: no
    address, no key.
 5. **Bonding.** The PC starts the bond; Android shows its own pairing dialog with the code, which
    the owner compares with the terminal. The app never accepts a bond on the owner's behalf.

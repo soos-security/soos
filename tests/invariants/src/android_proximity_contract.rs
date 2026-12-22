@@ -74,7 +74,7 @@ fn script_allowlist() -> BTreeSet<String> {
         .collect()
 }
 
-/// The three proximity sources, concatenated.
+/// The proximity sources (the three of #682 and the two of the tap unlock of #684), concatenated.
 fn proximity_sources() -> String {
     PROXIMITY_KOTLIN_FILES
         .iter()
@@ -134,8 +134,8 @@ fn test_pxa1_kotlin_uuids_equal_the_rust_contract() {
 
 /// PXA2: the manifest permissions are exactly the allowlist of the APK check (minus the androidx
 /// signature permission, which only the merged manifest holds), and that allowlist is the four
-/// permissions of #735 plus the four the owner approved on #682; no scan, location or legacy
-/// Bluetooth permission anywhere.
+/// permissions of #735 plus the four the owner approved on #682 plus `USE_BIOMETRIC` the owner
+/// approved on #684 (PTA6); no scan, location or legacy Bluetooth permission anywhere.
 #[test]
 fn test_pxa2_manifest_permissions_are_exactly_the_allowlist() {
     let xml = manifest();
@@ -150,7 +150,7 @@ fn test_pxa2_manifest_permissions_are_exactly_the_allowlist() {
     );
     assert_eq!(declared, allowlist, "manifest permissions == APK allowlist");
     let expected: BTreeSet<String> = PERMISSIONS.iter().map(|p| (*p).to_string()).collect();
-    assert_eq!(declared, expected, "the eight permissions");
+    assert_eq!(declared, expected, "the nine permissions");
     for approved in APPROVED {
         assert!(declared.contains(approved), "{approved} is declared");
     }
@@ -268,10 +268,14 @@ fn test_pxa3_service_is_started_only_by_the_owner() {
 }
 
 /// PXA4: the GATT and advertising contract of `Docs/PROXIMITY_PAIRING.md` and the key rules:
-/// one primary service, one read-only characteristic behind an encrypted, authenticated link;
+/// one primary service, one read-only key characteristic behind an encrypted, authenticated link;
 /// connectable advertising of the service UUID only, without a name; no bond API (the owner
-/// compares the code in Android's own dialog); a P-256 signing key in StrongBox when present,
-/// whose private half is never touched.
+/// compares the code in Android's own dialog); a P-256 signing key in StrongBox when present.
+/// Since the tap unlock (GitHub #684, `Docs/PROXIMITY_TAP_UNLOCK.md` section 3; PTA7, PTA8) the
+/// service holds exactly two more characteristics on the same link, the write-with-response
+/// challenge and the read-only response, both MITM; the private half is used only by
+/// `ProximityTapActivity.kt` (one `getKey(`, handed to `Signature.initSign`), and the only
+/// deletion is the retired v1 key.
 #[test]
 fn test_pxa4_gatt_advertising_and_key_contract() {
     let service = kotlin_main(SERVICE_KT);
@@ -289,6 +293,8 @@ fn test_pxa4_gatt_advertising_and_key_contract() {
         "ADVERTISE_MODE_BALANCED",
         "ADVERTISE_TX_POWER_MEDIUM",
         "addServiceUuid(ParcelUuid(ProximityContract.SERVICE))",
+        "TapContract.CHALLENGE,\n                    BluetoothGattCharacteristic.PROPERTY_WRITE,\n                    BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED_MITM,",
+        "TapContract.RESPONSE,\n                    BluetoothGattCharacteristic.PROPERTY_READ,\n                    BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED_MITM,",
         "\"AndroidKeyStore\"",
         "KeyProperties.PURPOSE_SIGN)",
         "KeyProperties.DIGEST_SHA256",
@@ -300,11 +306,16 @@ fn test_pxa4_gatt_advertising_and_key_contract() {
     ] {
         assert!(service.contains(needle), "{SERVICE_KT} needs {needle}");
     }
+    let sources = proximity_sources();
     for forbidden in [
-        "PROPERTY_WRITE",
+        "PROPERTY_WRITE_NO_RESPONSE",
+        "PROPERTY_SIGNED_WRITE",
         "PROPERTY_NOTIFY",
         "PROPERTY_INDICATE",
-        "PERMISSION_WRITE",
+        "PROPERTY_BROADCAST",
+        "PERMISSION_WRITE,",
+        "PERMISSION_WRITE_ENCRYPTED,",
+        "PERMISSION_WRITE_SIGNED",
         "PERMISSION_READ,",
         "PERMISSION_READ_ENCRYPTED,",
         "addManufacturerData",
@@ -316,26 +327,46 @@ fn test_pxa4_gatt_advertising_and_key_contract() {
         "setPin(",
         "BluetoothLeScanner",
         "startDiscovery",
-        "PrivateKey",
         ".privateKey",
         ".private",
         "getEntry(",
-        "getKey(",
-        "deleteEntry",
         "PURPOSE_ENCRYPT",
         "PURPOSE_DECRYPT",
         "PURPOSE_AGREE_KEY",
         "PURPOSE_WRAP_KEY",
     ] {
         assert!(
-            !proximity_sources().contains(forbidden),
+            !sources.contains(forbidden),
             "the proximity sources must not use {forbidden}"
         );
     }
+    // One writable characteristic (the challenge), MITM only.
+    assert_eq!(sources.matches("PROPERTY_WRITE").count(), 1);
+    assert_eq!(sources.matches("PERMISSION_WRITE").count(), 1);
+    assert_eq!(
+        sources
+            .matches("BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED_MITM,")
+            .count(),
+        1
+    );
+    // The private key: only the tap activity's signer touches it, once; the only deletion is
+    // the retired v1 key without per-use authentication.
+    let tap_activity = kotlin_main("ProximityTapActivity.kt");
+    for (needle, count) in [("getKey(", 1), ("PrivateKey", 2)] {
+        assert_eq!(sources.matches(needle).count(), count, "{needle}");
+        assert_eq!(tap_activity.matches(needle).count(), count, "{needle}");
+    }
+    assert_eq!(sources.matches("deleteEntry").count(), 1);
+    assert!(service.contains("store.deleteEntry(ProximityContract.KEY_ALIAS)"));
     assert_eq!(
         service.matches("addCharacteristic(").count(),
-        1,
-        "exactly one characteristic"
+        3,
+        "exactly three characteristics: the key, the tap challenge and the tap response"
+    );
+    assert_eq!(service.matches("PROPERTY_READ,").count(), 2);
+    assert_eq!(
+        service.matches("PERMISSION_READ_ENCRYPTED_MITM,").count(),
+        2
     );
     assert_eq!(
         service.matches("addService(").count(),
