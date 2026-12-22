@@ -103,7 +103,11 @@ or background-location permission is needed: the phone only advertises and serve
    `soos-proximity-v2`, purpose `SIGN`, digest `SHA-256`, `setIsStrongBoxBacked(true)` with a
    fallback to the TEE on `StrongBoxUnavailableException`, and since the tap unlock (#684)
    `setUserAuthenticationRequired(true)` with an authentication for every use (strong biometric
-   or device credential), so the phone needs a screen lock. The private key never leaves the
+   or device credential), so the phone needs a screen lock. Without a secure one (PIN, pattern or
+   password) the token does not start and touches no key: the service checks
+   `KeyguardManager.isDeviceSecure` before any key work, so the v1 key is not deleted either, and
+   the switch says "Off: set a screen lock on this phone first (PIN, pattern or password). The
+   key of the proximity token needs one." The private key never leaves the
    Keystore; it signs the tap unlock challenge only after the owner's tap and a successful
    `BiometricPrompt` (`Docs/PROXIMITY_TAP_UNLOCK.md` section 3). The public key's X.509 encoding
    is converted to the uncompressed point. **Upgrade from the first app version**: its key,

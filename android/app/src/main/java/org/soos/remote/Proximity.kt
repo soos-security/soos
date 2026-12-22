@@ -65,7 +65,8 @@ object ProximityPermissions {
 
 enum class ProximityState { STOPPED, STARTING, RUNNING }
 
-enum class ProximityEvent { USER_START, USER_STOP, ADVERTISING_STARTED, START_FAILED, BLUETOOTH_OFF }
+/** [NO_SCREEN_LOCK]: the phone has no secure screen lock, which the signing key of #684 needs. */
+enum class ProximityEvent { USER_START, USER_STOP, ADVERTISING_STARTED, START_FAILED, BLUETOOTH_OFF, NO_SCREEN_LOCK }
 
 /** What the service does after an event. */
 enum class ProximityAction { NONE, START, STOP }
@@ -94,7 +95,8 @@ class ProximityMachine {
             if (state == ProximityState.STARTING) state = ProximityState.RUNNING
             ProximityAction.NONE
         }
-        ProximityEvent.USER_STOP, ProximityEvent.START_FAILED, ProximityEvent.BLUETOOTH_OFF ->
+        ProximityEvent.USER_STOP, ProximityEvent.START_FAILED, ProximityEvent.BLUETOOTH_OFF,
+        ProximityEvent.NO_SCREEN_LOCK ->
             if (state == ProximityState.STOPPED) {
                 ProximityAction.NONE
             } else {

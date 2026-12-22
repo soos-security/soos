@@ -99,6 +99,7 @@ class ProximityActivity : Activity() {
             state == ProximityState.RUNNING -> "On: ${ProximityService.NOTIFICATION_TITLE}."
             state == ProximityState.STARTING -> "Starting..."
             ProximityService.stoppedBy == ProximityEvent.BLUETOOTH_OFF -> "Off: Bluetooth was turned off."
+            ProximityService.stoppedBy == ProximityEvent.NO_SCREEN_LOCK -> SCREEN_LOCK_TEXT
             ProximityService.stoppedBy == ProximityEvent.START_FAILED -> FAILED_TEXT
             else -> "Off."
         }
@@ -115,6 +116,8 @@ class ProximityActivity : Activity() {
         const val UNSUPPORTED_TEXT = "The proximity token needs Android 12 or later."
         const val DENIED_TEXT = "Off: the Nearby devices permission is needed."
         const val BLUETOOTH_TEXT = "Off: turn Bluetooth on first."
+        const val SCREEN_LOCK_TEXT = "Off: set a screen lock on this phone first (PIN, pattern or " +
+            "password). The key of the proximity token needs one."
         const val FAILED_TEXT = "Off: the proximity token could not start. Check that Bluetooth is on."
     }
 }

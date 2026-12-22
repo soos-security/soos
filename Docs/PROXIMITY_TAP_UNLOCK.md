@@ -152,13 +152,19 @@ The app must:
 
 The soos Android app (`android/`, package `org.soos.remote`) implements this contract inside its
 proximity token (`Docs/PROXIMITY_PAIRING.md` "The phone contract"); it runs only while the owner
-has turned the proximity token on, and needs Android 12 or later and a screen lock.
+has turned the proximity token on, and needs Android 12 or later and a screen lock. On a phone
+without a secure screen lock (PIN, pattern or password) the token does not start, and no key is
+made or deleted: the service checks `KeyguardManager.isDeviceSecure` before any key work, and the
+switch shows "Off: set a screen lock on this phone first (PIN, pattern or password). The key of
+the proximity token needs one."
 
 - **GATT.** `ProximityService` adds the two characteristics to the soos service next to the key
   characteristic: challenge `PROPERTY_WRITE` with `PERMISSION_WRITE_ENCRYPTED_MITM`, response
   `PROPERTY_READ` with `PERMISSION_READ_ENCRYPTED_MITM`. A challenge is taken only from a write
   with response (a long, prepared write is buffered per central, in order, at most 71 bytes); a
-  malformed value is answered `GATT_FAILURE` and changes nothing.
+  malformed value is answered `GATT_FAILURE` and changes nothing. Each central has its own long
+  write buffer, so another bonded central cannot discard it; the app keeps these buffers for at
+  most four centrals (the oldest goes first), and a central's buffer ends with its link.
 - **Strict parsing** (`TapChallenge.parse`, pure Kotlin, the rules of
   `soos_proximity::ProximityChallenge::decode`): exactly 71 bytes, magic `SOOSPX`, version 1, a
   nonce that is not all-zero, `expires - issued` (unsigned) between 1 and 5,000 ms. Nothing else
@@ -176,7 +182,12 @@ has turned the proximity token on, and needs Android 12 or later and a screen lo
   confirmation required, permission `USE_BIOMETRIC`), with the signing key's `Signature` as its
   crypto object. Only `onAuthenticationSucceeded` signs, and only the challenge that is live at
   that moment and came from the same central as the one shown; a cancelled prompt, an error or an
-  expired challenge signs nothing.
+  expired challenge signs nothing. A missing or unusable key shows the "pair this phone once
+  more" text. If the Keystore or the prompt fails in an unexpected way while the signer is
+  prepared (a `RuntimeException`, for example a `ProviderException` of a StrongBox), the activity
+  does not crash: nothing is signed, the exchange is cleared (the live challenge, a stored answer,
+  a long read in progress, the long writes; the links keep their MTU), the notification is
+  removed and the screen shows "Not unlocked: signing failed."
 - **Key.** The Keystore key `soos-proximity-v2` (P-256, `PURPOSE_SIGN`, SHA-256, StrongBox when
   present, else the TEE) requires user authentication for **every** use
   (`setUserAuthenticationRequired(true)`, `setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG
@@ -191,17 +202,41 @@ has turned the proximity token on, and needs Android 12 or later and a screen lo
   refuses them as `unpaired_key`). After updating the app, pair the phone again once:
   `sudo soos-admin proximity unpair`, then `sudo soos-admin proximity pair`.
 - **Answer.** The DER signature of the Keystore is converted to raw `r || s` (strict DER parser),
-  the 207-byte `SOOSPR` answer is built (`TapAnswer.encode`), and it is served for **one** read:
-  the first read at offset 0 by the central that wrote the signed challenge takes it (later
-  offsets of that same long read come from that copy), every later read is empty, and any other
-  bonded central reads empty without consuming it. An answer expires with its challenge. A failed
-  write or execute-write of the challenge is answered `GATT_FAILURE`.
+  the 207-byte `SOOSPR` answer is built (`TapAnswer.encode`), and it is served for **one** read.
+  The read at offset 0 by the central that wrote the signed challenge takes it; any other bonded
+  central reads empty without consuming it and without ending a long read in progress. An answer
+  expires with its challenge. A failed write or execute-write of the challenge is answered
+  `GATT_FAILURE`.
+- **One read, then empty.** On a link whose ATT MTU carries the 207 bytes in one response (BlueZ
+  asks for 517), the read at offset 0 consumes the answer. On a smaller MTU the Read Blob requests
+  of that same long read get the rest: each must start at least one full response (the MTU less
+  one byte) after the previous one, and the response that carries the last bytes consumes the
+  answer. Any other request (offset 1, the same offset again, an earlier one, one past the end), a
+  link that goes down or comes up, and the challenge's expiry consume it too. A consumed answer
+  reads empty at every offset: the empty value at offset 0 and `GATT_INVALID_OFFSET` at any later
+  one, exactly like a characteristic that never held an answer. Only a copy that a read has taken
+  is consumed by a link change: an answer nobody has read yet stays for its central until the
+  challenge expires, so the PC can reconnect and read it. The app learns the MTU of each link
+  from `onMtuChanged` (kept for at most four centrals, forgotten when the link changes) and
+  assumes the ATT default of 23 until then. The assumed MTU is never above the real one, so a
+  correct long read is never refused.
+- **Limit of "one read".** The app assumes 23 for a link whose MTU it does not know. That
+  happens when the MTU was exchanged before the app opened its GATT server (for example the
+  owner turned the proximity token off and on while the PC stayed connected), and when four other
+  centrals, bonded or not, have reported an MTU since (only the four latest reports are kept). On
+  such a link a read that in fact carried the whole answer does not look finished. Until the
+  challenge expires (at most 5 s) the same central can then send at most nine more requests, at
+  offsets that each lie at least 22 bytes after the previous one (22, 44, up to 198), and each
+  returns the rest of the answer from its offset; a request at any other offset ends it. Only
+  the bonded central that wrote the challenge can do this, and the PC refuses such a second copy
+  as `duplicate`.
 - **Nothing logged**: no logging call, no address, no key, nonce or signature in the app.
 - **Tests.** `ProximityTapTest` (JVM) pins the parser, the encoder, the DER conversion, the
   lifetime and one-read machine and a shared vector, which the daemon test
   `proximity_tap_phone_vector_tests` decodes as a `TapResponse` and verifies with the PC's
-  `P256Verifier`; `soos-invariants::android_tap_unlock_contract` pins the rest statically
-  (matrix PTA1–PTA10).
+  `P256Verifier`; `soos-invariants::android_tap_unlock_contract` pins the rest statically,
+  including the name of every JVM test of `ProximityTapTest` and `ProximityTest`
+  (matrix PTA1–PTA13).
 
 ## 4. Relay residual (stated plainly)
 

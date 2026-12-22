@@ -160,31 +160,36 @@ enum class TapWrite { ACCEPTED, PREPARED, REFUSED }
 
 /**
  * The tap exchange of the GATT server, one per process. Clock: the phone's monotonic time in ms;
- * [source] is the writing central (compared with `equals`, never logged).
+ * [source] is the central of a request (compared with `equals` and `hashCode`, never logged).
  *
  * - A write of a well-formed challenge makes it the live one (it replaces the previous one) for
  *   its own lifetime, counted from the phone's receipt; anything else is refused and changes
  *   nothing. A long (prepared) write is buffered per central, in order, at most 71 bytes.
  * - [answer] stores one encoded answer for a challenge of this exchange that is still alive.
- * - A read at offset 0 by the central that wrote the signed challenge hands the stored answer
- *   out once (later offsets of the same read come from that copy) and reads empty afterwards;
- *   any other central reads empty and leaves it in place; everything expires with its challenge.
+ * - A read at offset 0 by the central that wrote the signed challenge takes the stored answer;
+ *   any other central reads empty and leaves it in place. Only the Read Blob requests of that
+ *   one long read get the rest: each starts at least one full response (the ATT MTU of the link
+ *   less one byte, see [mtu]) after the previous one. The response that carries the last bytes,
+ *   any other offset, a link change ([link]) or the challenge's expiry consumes the answer,
+ *   which then reads empty at every offset.
+ * - What is kept per central (its MTU, its long write) covers at most [MAX_CENTRALS] centrals.
  */
 class TapExchange {
     private var live: TapLive? = null
     private var pending: Triple<Any, ByteArray, Long>? = null
     private var serving: Triple<Any, ByteArray, Long>? = null
-    private var prepared: Pair<Any, ByteArray>? = null
+
+    /** The offset of the last request of the long read of [serving]. */
+    private var cursor = 0
+    private val mtus = LinkedHashMap<Any, Int>()
+    private val prepared = LinkedHashMap<Any, ByteArray>()
 
     @Synchronized
     fun write(source: Any, offset: Int, value: ByteArray, preparedWrite: Boolean, now: Long): TapWrite {
         if (preparedWrite) {
-            val buffer = prepared?.takeIf { it.first == source }?.second ?: ByteArray(0)
-            if (offset != buffer.size || buffer.size + value.size > TapContract.CHALLENGE_LEN) {
-                prepared = null
-                return TapWrite.REFUSED
-            }
-            prepared = source to buffer + value
+            val buffer = prepared.remove(source) ?: ByteArray(0)
+            if (offset != buffer.size || value.size > TapContract.CHALLENGE_LEN - buffer.size) return TapWrite.REFUSED
+            keep(prepared, source, buffer + value)
             return TapWrite.PREPARED
         }
         if (offset != 0) return TapWrite.REFUSED
@@ -195,10 +200,28 @@ class TapExchange {
 
     @Synchronized
     fun execute(source: Any, execute: Boolean, now: Long): TapWrite {
-        val buffer = prepared?.takeIf { it.first == source }?.second
-        prepared = null
+        val buffer = prepared.remove(source)
         if (!execute || buffer == null) return TapWrite.REFUSED
         return write(source, 0, buffer, false, now)
+    }
+
+    /** The ATT MTU of the link of [source], as the stack reports it ([DEFAULT_MTU] until then). */
+    @Synchronized
+    fun mtu(source: Any, value: Int) = keep(mtus, source, value.coerceIn(DEFAULT_MTU, MAX_MTU))
+
+    /** The link of [source] came up or went down: its MTU, long write and long read are over. */
+    @Synchronized
+    fun link(source: Any) {
+        mtus.remove(source)
+        prepared.remove(source)
+        if (serving?.first == source) serving = null
+    }
+
+    /** Sets the entry of [source] in a per-central [map]; past [MAX_CENTRALS] the oldest goes. */
+    private fun <V> keep(map: LinkedHashMap<Any, V>, source: Any, value: V) {
+        map.remove(source)
+        if (map.size >= MAX_CENTRALS) map.remove(map.keys.first())
+        map[source] = value
     }
 
     /** The live challenge, or `null` once it expired (it is then forgotten). */
@@ -223,26 +246,54 @@ class TapExchange {
         return true
     }
 
-    /** The response characteristic read at [offset]; `null` for an invalid offset. */
+    /**
+     * The response characteristic read at [offset]: the value from there on (the stack sends one
+     * response of it), or `null` for an offset the value does not have. The value is empty
+     * without an answer for [source] and once that answer is consumed.
+     */
     @Synchronized
     fun read(source: Any, offset: Int, now: Long): ByteArray? {
+        val step = (mtus[source] ?: DEFAULT_MTU) - 1
         if (offset == 0) {
             if (pending?.let { now >= it.third } == true) pending = null
-            val answer = pending?.takeIf { it.first == source }
-            if (answer != null) pending = null
-            serving = answer
-            return answer?.second?.copyOf() ?: ByteArray(0)
+            // Its own read at offset 0 starts over; another central's leaves everything in place.
+            if (pending?.first == source || serving?.first == source) {
+                serving = pending?.takeIf { it.first == source }
+                if (serving != null) pending = null
+                cursor = -step
+            }
         }
-        val current = serving?.takeIf { it.first == source && now < it.third } ?: return null
-        return ProximityContract.readSlice(current.second, offset)
+        val current = serving?.takeIf { it.first == source } ?: return if (offset == 0) ByteArray(0) else null
+        // A part of the one long read: in time, and a full response after the last request.
+        val size = current.second.size
+        val part = now < current.third && offset in cursor + step..size
+        if (!part || size - offset < step) serving = null
+        cursor = offset
+        return if (part) current.second.copyOfRange(offset, size) else null
     }
 
-    /** Forgets everything (the service stopped). */
+    /** Forgets the challenge, the answers and the long writes; the links keep their MTU. */
     @Synchronized
-    fun clear() {
+    fun reset() {
         live = null
         pending = null
         serving = null
-        prepared = null
+        prepared.clear()
+    }
+
+    /** Forgets everything (the service stopped, and its links with it). */
+    @Synchronized
+    fun clear() {
+        reset()
+        mtus.clear()
+    }
+
+    companion object {
+        /** The ATT MTU of a link until the stack reports one, and the largest one. */
+        const val DEFAULT_MTU = 23
+        const val MAX_MTU = 517
+
+        /** The centrals whose MTU and long write are kept at once. */
+        const val MAX_CENTRALS = 4
     }
 }

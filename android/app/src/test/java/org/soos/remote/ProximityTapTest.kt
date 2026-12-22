@@ -398,6 +398,21 @@ class ProximityTapTest {
     }
 
     @Test
+    fun anotherCentralsReadLeavesTheLongReadAlone() {
+        val exchange = TapExchange()
+        val pc = Any()
+        val other = Any()
+        val answer = answered(exchange, pc)
+        assertArrayEquals(answer, exchange.read(pc, 0, 100))
+        assertArrayEquals(ByteArray(0), exchange.read(other, 0, 100))
+        assertNull(exchange.read(other, 22, 100))
+        assertArrayEquals(answer.copyOfRange(22, 207), exchange.read(pc, 22, 100))
+        // The central that starts over ends its own long read.
+        assertArrayEquals(ByteArray(0), exchange.read(pc, 0, 100))
+        assertReadsEmptyAtEveryOffset(exchange, pc, 100)
+    }
+
+    @Test
     fun aLongReadWithLargerStepsStillCompletes() {
         // A link whose larger MTU the phone was never told: the steps are longer than 22 bytes.
         val exchange = TapExchange()
@@ -548,6 +563,112 @@ class ProximityTapTest {
         assertArrayEquals("the default MTU again", answer.copyOfRange(22, 207), exchange.read(pc, 22, 100))
         exchange.clear()
         assertReadsEmptyAtEveryOffset(exchange, pc, 100)
+    }
+
+    // ---- Second review round of the follow-ups: cancel, the MTU floor, reset ----------------
+
+    @Test
+    fun aCancelledLongWriteOfAWholeChallengeChangesNothing() {
+        val exchange = TapExchange()
+        val pc = Any()
+        val value = challenge(nonce = 9)
+        // The whole, well-formed challenge is buffered: only the cancel keeps it from going live.
+        assertEquals(TapWrite.PREPARED, exchange.write(pc, 0, value.copyOfRange(0, 40), true, 0))
+        assertEquals(TapWrite.PREPARED, exchange.write(pc, 40, value.copyOfRange(40, 71), true, 0))
+        assertEquals(TapWrite.REFUSED, exchange.execute(pc, false, 10))
+        assertNull("a cancelled write is never live", exchange.live(10))
+        assertEquals("the cancel dropped the buffer", TapWrite.REFUSED, exchange.execute(pc, true, 10))
+        assertNull(exchange.live(10))
+        // The same parts, executed, do go live.
+        exchange.write(pc, 0, value.copyOfRange(0, 40), true, 20)
+        exchange.write(pc, 40, value.copyOfRange(40, 71), true, 20)
+        assertEquals(TapWrite.ACCEPTED, exchange.execute(pc, true, 20))
+        assertArrayEquals(value, exchange.live(20)!!.challenge.bytes())
+    }
+
+    @Test
+    fun anMtuUnderTheAttMinimumCountsAsTheDefault() {
+        val pc = Any()
+        for (mtu in listOf(22, 5, 1, 0, -1, Int.MIN_VALUE)) {
+            // A request 21 bytes after the first is closer than one response of the smallest MTU.
+            val exchange = TapExchange()
+            exchange.mtu(pc, mtu)
+            answered(exchange, pc)
+            exchange.read(pc, 0, 100)
+            assertNull("mtu $mtu", exchange.read(pc, 21, 100))
+            assertReadsEmptyAtEveryOffset(exchange, pc, 100)
+            // And the step of the default MTU is served.
+            val answer = answered(exchange, pc, nonce = 2)
+            exchange.read(pc, 0, 100)
+            assertArrayEquals("mtu $mtu", answer.copyOfRange(22, 207), exchange.read(pc, 22, 100))
+        }
+    }
+
+    @Test
+    fun resetForgetsTheChallengeTheAnswersAndTheLongWritesButKeepsTheMtus() {
+        val exchange = TapExchange()
+        val pc = Any()
+        val value = challenge(nonce = 4)
+        exchange.mtu(pc, 517)
+        // A stored answer, a live challenge and a long write in progress.
+        answered(exchange, pc)
+        exchange.write(pc, 0, value.copyOfRange(0, 20), true, 0)
+        exchange.reset()
+        assertNull(exchange.live(1))
+        assertReadsEmptyAtEveryOffset(exchange, pc, 1)
+        assertEquals(TapWrite.REFUSED, exchange.write(pc, 20, value.copyOfRange(20, 71), true, 1))
+        // The link of the PC is still up, so its MTU still counts: one response carries the answer.
+        val answer = answered(exchange, pc, nonce = 2)
+        assertArrayEquals(answer, exchange.read(pc, 0, 100))
+        assertNull("at the default MTU offset 22 would be the next part", exchange.read(pc, 22, 100))
+        assertReadsEmptyAtEveryOffset(exchange, pc, 100)
+    }
+
+    @Test
+    fun anAnswerThatFitsOneResponseHasNoNextPart() {
+        val pc = Any()
+        // Every offset a long read could go on with at some smaller MTU is refused at once.
+        for (mtu in listOf(517, 209)) {
+            for (next in listOf(22, 100, 185, 206, 207)) {
+                val exchange = TapExchange()
+                exchange.mtu(pc, mtu)
+                val answer = answered(exchange, pc)
+                assertArrayEquals(answer, exchange.read(pc, 0, 100))
+                assertNull("mtu $mtu, offset $next", exchange.read(pc, next, 100))
+            }
+        }
+        // The check can fail: without a reported MTU each of these offsets is a next part.
+        for (next in listOf(22, 100, 185, 206, 207)) {
+            val exchange = TapExchange()
+            val answer = answered(exchange, pc)
+            exchange.read(pc, 0, 100)
+            assertArrayEquals("offset $next", answer.copyOfRange(next, 207), exchange.read(pc, next, 100))
+        }
+    }
+
+    @Test
+    fun aLongReadThatWasEndedRefusesEvenItsNextPart() {
+        val pc = Any()
+        val enders: List<(TapExchange) -> Unit> = listOf(
+            { it.link(pc) },
+            { it.reset() },
+            { it.clear() },
+            { assertArrayEquals(ByteArray(0), it.read(pc, 0, 100)) },
+        )
+        for (end in enders) {
+            val exchange = TapExchange()
+            val answer = answered(exchange, pc)
+            exchange.read(pc, 0, 100)
+            assertArrayEquals(answer.copyOfRange(22, 207), exchange.read(pc, 22, 100))
+            end(exchange)
+            assertNull("offset 44 would have been the next part", exchange.read(pc, 44, 100))
+        }
+        // Left alone, the next part is served: the check above can fail.
+        val exchange = TapExchange()
+        val answer = answered(exchange, pc)
+        exchange.read(pc, 0, 100)
+        exchange.read(pc, 22, 100)
+        assertArrayEquals(answer.copyOfRange(44, 207), exchange.read(pc, 44, 100))
     }
 
     private fun toDer(rawSig: ByteArray): ByteArray {

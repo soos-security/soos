@@ -95,3 +95,37 @@ JVM `ProximityTapTest` (PTA1–PTA4), daemon `proximity_tap_phone_vector_tests` 
 `android_tap_unlock_contract` (PTA1, PTA5–PTA10). Existing pins migrated: the permission pins of
 `android_twa_contract` (authorized); the Kotlin file set and line cap, the activity set and PXA4
 (pending owner authorization).
+
+## 7. Review follow-ups (2026-12-22, walkthrough 472, ADR amendment (14))
+
+The five minor findings of the candid review of #896. No new file, permission, dependency or
+activity; no existing test changes. This section replaces the `read` and prepared-write lines of
+section 3.
+
+- `TapExchange.read(source, offset, now)` (same signature): offset 0 by the central of the stored
+  answer or of the serving copy takes the stored answer of `source` (or nothing) into the serving
+  copy and sets `cursor = -step`; offset 0 by any other central changes nothing; then, for every offset, with
+  `step = mtu(source) - 1` and `size = 207`: the request is the next part of the long read when
+  `now < expiry` and `offset in cursor + step..size`; the copy is dropped when it is not, or when
+  `size - offset < step` (the response carried the last bytes); the next part returns the value
+  from `offset` on, anything else `null`. Without a serving copy: empty at offset 0, else `null`.
+- `TapExchange.mtu(source, value)`: the link's ATT MTU, clamped to `DEFAULT_MTU = 23` ..
+  `MAX_MTU = 517`; `DEFAULT_MTU` for a central without a report.
+- `TapExchange.link(source)`: forgets the MTU, the prepared-write buffer and the serving copy of
+  that central; a stored answer stays.
+- Prepared writes: one buffer per central (`LinkedHashMap`); a part is accepted when its offset
+  equals the buffered length and the total stays at most 71 bytes, else `REFUSED` and that
+  central's buffer is dropped; `execute` takes that central's buffer only.
+- Bound: the MTU map and the buffer map hold at most `MAX_CENTRALS = 4` entries each; a new
+  entry past that drops the oldest one.
+- `TapExchange.reset()`: forgets the live challenge, the stored answer, the serving copy and the
+  buffers; the MTUs stay (the links are still up). `clear()` is `reset()` plus the MTUs (the
+  service stopped). The tap screen calls `reset()`, the service's stop `clear()`.
+- `ProximityEvent.NO_SCREEN_LOCK`: a stop event like `START_FAILED`, kept in `stoppedBy`.
+- Android: `ProximityService` routes `onMtuChanged` to `tap.mtu` and `onConnectionStateChange` to
+  `tap.link`, and checks `KeyguardManager.isDeviceSecure` before `keys.execute`;
+  `ProximityActivity` shows the screen lock text for `NO_SCREEN_LOCK`; `ProximityTapActivity.prompt`
+  prepares the signer and the prompt in one `try` and, on an unexpected `RuntimeException`, resets
+  the exchange, cancels the notification and shows the plain failure text.
+- Tests: sixteen JVM tests (PTA4, PTA12), invariants PTA11 (every JVM test name), PTA12 (code shape),
+  PTA13 (docs).
