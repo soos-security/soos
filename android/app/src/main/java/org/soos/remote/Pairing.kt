@@ -106,7 +106,7 @@ object PairingText {
     const val ADDRESS_HINT = "pc-name.tailnet-name.ts.net"
     const val CONTINUE = "Continue"
     const val ADDRESS_INVALID = "This is not a PC address. Type it like $ADDRESS_HINT. Nothing was changed."
-    const val SCAN_PROMPT = "Point the camera at the pairing QR code shown on your PC."
+    const val SCAN_PROMPT = "Point the camera at the pairing QR code"
     const val NOT_PAIRING_CODE = "This is not a soos pairing code. Nothing was changed."
     const val CAMERA_DENIED = "The camera permission is off, so the app cannot scan. Allow it in the " +
         "Android settings (Apps, soos, Permissions), or type the address of your PC below."
@@ -135,6 +135,42 @@ object ScanGeometry {
         val y = viewHeight.toFloat() / bufferWidth
         val fill = maxOf(x, y)
         return fill / x to fill / y
+    }
+
+    private const val MAX_VIEW = 16_384
+
+    /**
+     * The viewfinder of a [side] x [side] square at ([left], [top]) with corners of [radius],
+     * and the vertical centre of the hint line below it, in view pixels.
+     */
+    data class Viewfinder(val left: Int, val top: Int, val side: Int, val radius: Int, val hintCentre: Int) {
+        val right get() = left + side
+        val bottom get() = top + side
+    }
+
+    /**
+     * The viewfinder of a view: a square of two thirds of the shorter side, centred like the
+     * preview crop, so it fits any shape (portrait, landscape, a foldable's inner screen).
+     * `null` when the view is empty, too small or absurdly large. A guide only: the whole frame
+     * is still decoded.
+     */
+    fun viewfinder(viewWidth: Int, viewHeight: Int): Viewfinder? {
+        if (viewWidth !in 1..MAX_VIEW || viewHeight !in 1..MAX_VIEW) return null
+        val side = minOf(viewWidth, viewHeight) * 2 / 3
+        if (side < 1) return null
+        val left = (viewWidth - side) / 2
+        val top = (viewHeight - side) / 2
+        val bottom = top + side
+        return Viewfinder(left, top, side, side / 16, bottom + (viewHeight - bottom) / 2)
+    }
+
+    /**
+     * The hint text size: [preferred], shrunk to 90 % of the view width (the text measures
+     * [measured] at [preferred]) and to 60 % of the [band] below the square; 0 draws nothing.
+     */
+    fun hintSize(preferred: Float, measured: Float, viewWidth: Int, band: Int): Float {
+        if (!(preferred > 0f) || !(measured > 0f) || viewWidth <= 0 || band <= 0) return 0f
+        return minOf(preferred, preferred * viewWidth * 0.9f / measured, band * 0.6f)
     }
 }
 

@@ -3,9 +3,15 @@ package org.soos.remote
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ImageFormat
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
@@ -19,10 +25,13 @@ import android.media.ImageReader
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.TypedValue
 import android.view.Surface
 import android.view.TextureView
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -73,12 +82,22 @@ class ScanActivity : Activity() {
         }
         status = TextView(this).apply {
             textSize = 18f
-            text = PairingText.SCAN_PROMPT
+            text = PairingText.SCAN
             setPadding(0, 0, 0, pad / 2)
         }
         preview = TextureView(this).apply { surfaceTextureListener = surfaceListener }
+        // The viewfinder lies over the preview, at the same size.
+        val stage = FrameLayout(this)
+        stage.addView(
+            preview,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+        )
+        stage.addView(
+            ViewfinderView(this),
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
+        )
         layout.addView(status)
-        layout.addView(preview, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        layout.addView(stage, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         layout.addView(
             Button(this).apply {
                 text = PairingText.CANCEL
@@ -337,5 +356,57 @@ class ScanActivity : Activity() {
         const val RESULT_DENIED = RESULT_FIRST_USER
         const val RESULT_FAILED = RESULT_FIRST_USER + 1
         private const val REQUEST = 1
+    }
+}
+
+/**
+ * The steady viewfinder over the preview: the outside of a rounded square dimmed, its edge, and
+ * one hint line below it. Geometry from `ScanGeometry`, recomputed from the view size at every
+ * draw, so a rotation or a foldable's resize redraws it in place. A guide only: the whole
+ * camera frame is still decoded. Draws no camera pixel and takes no touch.
+ */
+private class ViewfinderView(context: Context) : View(context) {
+    private val shade = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(SHADE_ALPHA, 0, 0, 0) }
+    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = EDGE_DP * resources.displayMetrics.density
+        color = Color.WHITE
+    }
+    private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+    }
+    private val preferred = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, HINT_SP, resources.displayMetrics)
+    private val outside = Path()
+    private val square = RectF()
+
+    init {
+        contentDescription = PairingText.SCAN_PROMPT
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val box = ScanGeometry.viewfinder(width, height) ?: return
+        val radius = box.radius.toFloat()
+        square.set(box.left.toFloat(), box.top.toFloat(), box.right.toFloat(), box.bottom.toFloat())
+        outside.rewind()
+        outside.fillType = Path.FillType.EVEN_ODD
+        outside.addRect(0f, 0f, width.toFloat(), height.toFloat(), Path.Direction.CW)
+        outside.addRoundRect(square, radius, radius, Path.Direction.CW)
+        canvas.drawPath(outside, shade)
+        canvas.drawRoundRect(square, radius, radius, edge)
+        label.textSize = preferred
+        val measured = label.measureText(PairingText.SCAN_PROMPT)
+        val size = ScanGeometry.hintSize(preferred, measured, width, height - box.bottom)
+        if (size < 1f) return
+        label.textSize = size
+        val baseline = box.hintCentre - (label.ascent() + label.descent()) / 2
+        canvas.drawText(PairingText.SCAN_PROMPT, width / 2f, baseline, label)
+    }
+
+    private companion object {
+        const val SHADE_ALPHA = 153
+        const val EDGE_DP = 3f
+        const val HINT_SP = 16f
     }
 }

@@ -96,8 +96,9 @@ const MAX_PROXIMITY_KOTLIN_LINES: usize = 1_200;
 pub(crate) const PAIRING_KOTLIN_FILES: [&str; 3] =
     ["Pairing.kt", "PairingScreen.kt", "ScanActivity.kt"];
 
-/// Upper bound (exclusive) of the pairing scan's Kotlin main lines.
-const MAX_PAIRING_KOTLIN_LINES: usize = 600;
+/// Upper bound (exclusive) of the pairing scan's Kotlin main lines (600 for the scan of #899;
+/// 800 since the viewfinder of the scan screen, owner decision of 2026-12-23).
+const MAX_PAIRING_KOTLIN_LINES: usize = 800;
 
 /// The optional notification delegation service of android-browser-helper (spec §3.2, R3).
 const DELEGATION_SERVICE: &str = "com.google.androidbrowserhelper.trusted.DelegationService";
