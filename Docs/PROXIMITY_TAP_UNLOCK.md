@@ -363,13 +363,25 @@ unlock needs a deliberate action on the phone, not a reflex on a ringing notific
 
 ## 6. Not built yet
 
-- **Hardware validation**: BlueZ `Device1.Connect`, `WriteValue` and `ReadValue` against a real
-  phone, within the 2 s call bound; the app's prompt, `BiometricPrompt` and StrongBox behaviour
-  on Android 12, 13 and 14+ (the app is built and tested in CI only, #735 shell); the path of the
-  activity notice from a real tap to a real phone (section 2; tested with doubles only).
+- **Hardware validation** still open after the first real-hardware run of 2026-12-23 (section
+  7): Android 12, 13 and 14 (the app is built and tested in CI, #735 shell); the StrongBox and
+  the TEE key paths (which one the test phone used was not recorded); the path of the
+  activity notice from a real tap to a second device (section 2; tested with doubles only); the
+  shared limit on real hardware; walking away (`near` to `away`, the walk-away lock) and
+  `unpair` on real hardware.
 - **Wear OS** (owner question 2 of #684): not built.
 
 ## 7. Delivered since the first slice
 
 - **A rate limit shared with the remote unlock** (open point (11)(e) of the ADR): built by
   walkthrough 471 (section 2, "Rate limit"; ADR item (16); matrix PTS1–PTS12).
+- **First real-hardware run** (2026-12-23, GitHub #913): PC on NixOS (kernel 6.18, BlueZ 5.86,
+  Intel adapter, `tap_unlock = true`), phone OnePlus Open on Android API 37. Pairing with the
+  six-digit comparison, the key read and the calibration worked (second attempt); after the
+  daemon restart the phone went `uncertain` then `near`; with the PC locked the "Unlock <PC>?"
+  notification appeared and a tap and a fingerprint unlocked the session, with no network
+  involved (matrix PTH1–PTH4). Its PC findings are fixed by walkthrough 476: the classes of a
+  failed bond with a `[HINT]` line (`Docs/PROXIMITY_PAIRING.md`), no false "not recognized"
+  warning for `tap_unlock` and `tap_unlock_user` (section 1), and `proximity status` without
+  root says "unknown (permission denied; run as root)" instead of `INVALID` (matrix
+  THF1–THF4; ADR item (17)).

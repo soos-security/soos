@@ -30,6 +30,7 @@ mod camera_resolution_tests;
 mod camera_trust_tests;
 mod check_config_tests;
 mod config_guard_rail_tests;
+mod config_known_keys_913_tests;
 mod config_tests;
 mod config_validation_tests;
 mod connection_timeout_default_tests;

@@ -330,10 +330,35 @@ fn check_dir(dir: &Path) -> Result<bool, ReadFailure> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(read_failure(&error)),
     };
-    if !metadata.file_type().is_dir() || !trusted(&metadata, PROXIMITY_DIR_MODE) {
+    if !metadata.file_type().is_dir() {
         return Err(ReadFailure::Untrusted);
     }
+    store_dir_verdict(
+        metadata.uid(),
+        metadata.permissions().mode(),
+        nix::unistd::geteuid().as_raw(),
+    )?;
     Ok(true)
+}
+
+/// Whether a store directory owned by `owner` with `mode` can be read by `euid` (GitHub #913
+/// finding 5). The caller's own `0700` directory is trusted. Root's `0700` directory, the
+/// installed `/var/lib/soos/proximity`, is [`ReadFailure::Denied`] for any other user: its state
+/// is unknown without root, never `INVALID`. Anything else (another owner, a loose mode) is
+/// [`ReadFailure::Untrusted`], as the daemon would refuse it.
+///
+/// # Errors
+/// [`ReadFailure::Denied`] or [`ReadFailure::Untrusted`] as above.
+pub const fn store_dir_verdict(owner: u32, mode: u32, euid: u32) -> Result<(), ReadFailure> {
+    if mode & 0o7777 != PROXIMITY_DIR_MODE {
+        Err(ReadFailure::Untrusted)
+    } else if owner == euid {
+        Ok(())
+    } else if owner == 0 {
+        Err(ReadFailure::Denied)
+    } else {
+        Err(ReadFailure::Untrusted)
+    }
 }
 
 /// The whole record of a trusted store (v1 or v2); `Ok(None)` when there is none.

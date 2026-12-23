@@ -65,9 +65,23 @@ pub enum PairingError {
     /// The pairing agent could not be registered.
     #[error("the pairing agent could not be registered")]
     Agent,
-    /// Bonding failed for another reason.
+    /// Bonding failed for another reason (any BlueZ error of `Pair` without its own class).
     #[error("bonding failed")]
     BondFailed,
+    /// Bonding failed: the phone and the PC did not agree on the keys
+    /// (`org.bluez.Error.AuthenticationFailed`; GitHub #913).
+    #[error("bonding failed: authentication failed")]
+    BondAuthenticationFailed,
+    /// Bonding failed: the link to the phone could not be set up
+    /// (`org.bluez.Error.ConnectionAttemptFailed`; GitHub #913).
+    #[error("bonding failed: the connection attempt failed")]
+    BondConnectionFailed,
+    /// Bonding failed: the adapter is not ready (`org.bluez.Error.NotReady`; GitHub #913).
+    #[error("bonding failed: the Bluetooth adapter is not ready")]
+    BondNotReady,
+    /// Bonding failed: another pairing is in progress (`org.bluez.Error.InProgress`; GitHub #913).
+    #[error("bonding failed: another pairing is already in progress")]
+    BondInProgress,
     /// The bonded device does not serve the soos proximity service.
     #[error("the device does not serve the soos proximity service")]
     ServiceMissing,
@@ -83,6 +97,57 @@ pub enum PairingError {
     /// BlueZ knows no device with the paired identity address (no bond to remove).
     #[error("BlueZ knows no device with the paired address")]
     DeviceNotFound,
+}
+
+impl PairingError {
+    /// What the owner can try after a failed bond (GitHub #913): one fixed sentence for each
+    /// class of a failed `Pair`, `None` for every other error. Carries no device data.
+    #[must_use]
+    pub const fn advice(self) -> Option<&'static str> {
+        match self {
+            Self::BondAuthenticationFailed => Some(
+                "On the phone, remove any old pairing with this PC in the Bluetooth settings, \
+                 then run `sudo soos-admin proximity pair` again and compare the code on both \
+                 screens.",
+            ),
+            Self::BondConnectionFailed => Some(
+                "Keep the phone unlocked next to the PC with the proximity token on, then run \
+                 `sudo soos-admin proximity pair` again.",
+            ),
+            Self::BondNotReady => Some(
+                "Turn Bluetooth on on the PC (`bluetoothctl power on`), wait a few seconds, then \
+                 run `sudo soos-admin proximity pair` again.",
+            ),
+            Self::BondInProgress => Some(
+                "Wait for the other pairing to end, or cancel it on the phone, then run \
+                 `sudo soos-admin proximity pair` again.",
+            ),
+            Self::BondFailed => Some(
+                "Run `sudo soos-admin proximity pair` again with the phone unlocked next to the \
+                 PC; if it fails again, turn Bluetooth off and on on both devices first.",
+            ),
+            _ => None,
+        }
+    }
+}
+
+/// The class of a failed `Pair` from its BlueZ error name (GitHub #913). Exact names only; any
+/// other name is [`PairingError::BondFailed`]. The owner's own refusal of the code is decided by
+/// the caller before this mapping.
+#[must_use]
+pub fn bond_error(name: &str) -> PairingError {
+    match name {
+        "org.bluez.Error.AuthenticationRejected"
+        | "org.bluez.Error.AuthenticationCanceled"
+        | "org.bluez.Error.Canceled" => PairingError::Rejected,
+        "org.bluez.Error.AlreadyExists" => PairingError::AlreadyBonded,
+        "org.bluez.Error.AuthenticationTimeout" => PairingError::Timeout,
+        "org.bluez.Error.AuthenticationFailed" => PairingError::BondAuthenticationFailed,
+        "org.bluez.Error.ConnectionAttemptFailed" => PairingError::BondConnectionFailed,
+        "org.bluez.Error.NotReady" => PairingError::BondNotReady,
+        "org.bluez.Error.InProgress" => PairingError::BondInProgress,
+        _ => PairingError::BondFailed,
+    }
 }
 
 /// A BlueZ device object (its path names the address, so it is redacted in `Debug`).

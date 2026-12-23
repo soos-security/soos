@@ -84,6 +84,11 @@ mod ci_wall_time_contract;
 #[cfg(test)]
 mod daemon_unsafe_contract;
 
+/// Every key the daemon reads from `daemon.toml` is a known key of its warning table (GitHub
+/// #913 finding 4, matrix THF2).
+#[cfg(test)]
+mod daemon_known_keys_contract;
+
 /// Presence faillock guard covers the daemon unit's private mounts (GitHub #642).
 #[cfg(test)]
 mod presence_tally_visibility_contract;

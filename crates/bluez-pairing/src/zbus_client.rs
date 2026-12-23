@@ -25,9 +25,9 @@ use zbus::message::Type as MessageType;
 use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant, Variant};
 
 use crate::{
-    is_identity_match, AddressKind, BondMethod, ConfirmationCode, DeviceAddress, DeviceHandle,
-    PairingBluez, PairingError, ADAPTER_PATH, CALL_TIMEOUT_MS, MAX_BOND_TIMEOUT_MS, MAX_CANDIDATES,
-    MAX_CHARACTERISTIC_LEN, MAX_STEP_TIMEOUT_MS, SYSTEM_BUS_ADDRESS,
+    bond_error, is_identity_match, AddressKind, BondMethod, ConfirmationCode, DeviceAddress,
+    DeviceHandle, PairingBluez, PairingError, ADAPTER_PATH, CALL_TIMEOUT_MS, MAX_BOND_TIMEOUT_MS,
+    MAX_CANDIDATES, MAX_CHARACTERISTIC_LEN, MAX_STEP_TIMEOUT_MS, SYSTEM_BUS_ADDRESS,
 };
 
 /// Object path of the one-shot pairing agent on the client's own connection.
@@ -49,12 +49,6 @@ const REJECTED: &str = "org.bluez.Error.Rejected";
 const MISSING_ERRORS: [&str; 2] = [
     "org.freedesktop.DBus.Error.UnknownObject",
     "org.freedesktop.DBus.Error.ServiceUnknown",
-];
-/// Errors of `Pair` meaning "the code was refused or pairing was cancelled".
-const REJECTED_ERRORS: [&str; 3] = [
-    "org.bluez.Error.AuthenticationRejected",
-    "org.bluez.Error.AuthenticationCanceled",
-    "org.bluez.Error.Canceled",
 ];
 /// Errors of a removal or a property read meaning "no such device or property".
 const ABSENT_ERRORS: [&str; 3] = [
@@ -517,10 +511,8 @@ async fn bond_async(
         Some(Ok(_)) => Ok(BondMethod::WithoutConfirmation),
         Some(Err(name)) => Err(match name {
             _ if state.refused => PairingError::Rejected,
-            Some(name) if REJECTED_ERRORS.contains(&name.as_str()) => PairingError::Rejected,
-            Some(name) if name == "org.bluez.Error.AlreadyExists" => PairingError::AlreadyBonded,
-            Some(name) if name == "org.bluez.Error.AuthenticationTimeout" => PairingError::Timeout,
-            Some(_) => PairingError::BondFailed,
+            // The class of the failure, by its exact BlueZ error name (GitHub #913).
+            Some(name) => bond_error(&name),
             None => PairingError::BusUnavailable,
         }),
     };
