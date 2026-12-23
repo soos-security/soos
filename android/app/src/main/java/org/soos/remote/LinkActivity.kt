@@ -5,33 +5,70 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * The `soos://pair?origin=<origin>` handler (GitHub #735, spec §3.1 step 4): shows the host and
- * stores the origin only when the user taps Pair. Opened without a link, it asks to scan.
+ * The pairing screen (GitHub #735, #899): the `soos://pair?origin=<origin>` handler and, opened
+ * without a link, the unpaired screen (scan the QR code or type the PC address). Every path
+ * shows the host and stores the origin only when the user taps Pair.
  */
 class LinkActivity : Activity() {
+    private lateinit var layout: LinearLayout
+    private var target: PairingTarget? = null
+    private var scanning = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val link = if (intent.action == Intent.ACTION_VIEW) intent.dataString else null
-        val origin = link?.let(OriginPolicy::fromLink)
-        val layout = LinearLayout(this).apply {
+        layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val pad = (24 * resources.displayMetrics.density).toInt()
             setPadding(pad, pad, pad, pad)
         }
-        val text = TextView(this).apply { textSize = 18f }
-        layout.addView(text)
-        setContentView(layout)
-        if (origin == null) {
-            text.text = if (link == null) SCAN_TEXT else INVALID_TEXT
-            return
+        setContentView(ScrollView(this).apply { addView(layout) })
+        val kept = lastNonConfigurationInstance as? PairingTarget
+            ?: link?.let(OriginPolicy::fromLink)?.let { PairingTarget(it, null) }
+        if (kept != null) confirm(kept) else unpaired(if (link == null) null else INVALID_TEXT)
+    }
+
+    /** The target waiting for the Pair tap survives a rotation in memory only. */
+    override fun onRetainNonConfigurationInstance(): Any? = target
+
+    private fun unpaired(note: String?) {
+        target = null
+        // One scan screen at a time, so a double tap gives one result.
+        val scan = {
+            if (!scanning) startActivityForResult(Intent(this, ScanActivity::class.java), SCAN)
+            scanning = true
         }
-        text.text = OriginPolicy.pairQuestion(origin)
+        PairingScreen.show(this, layout, note, scan, ::confirm)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != SCAN) return
+        scanning = false
+        // The scanned text comes through process memory and is parsed again here: only
+        // OriginPolicy decides what may be paired.
+        val scanned = ScanHandOff.take()?.let(PairingInput::fromQr)
+        when {
+            resultCode == RESULT_OK && scanned != null -> confirm(scanned)
+            // A result without its text (the app was restarted in between): scan again.
+            resultCode == RESULT_OK -> unpaired(null)
+            resultCode == ScanActivity.RESULT_DENIED -> unpaired(PairingText.CAMERA_DENIED)
+            resultCode == ScanActivity.RESULT_FAILED -> unpaired(PairingText.CAMERA_FAILED)
+        }
+    }
+
+    private fun confirm(next: PairingTarget) {
+        target = next
+        layout.removeAllViews()
+        layout.addView(TextView(this).apply { textSize = 18f; text = OriginPolicy.pairQuestion(next.origin) })
         val store = Store(this)
         val alert = CheckBox(this).apply {
             setText(ALERT_TEXT)
@@ -46,10 +83,12 @@ class LinkActivity : Activity() {
             setText(PAIR_TEXT)
             filterTouchesWhenObscured = true
             setOnClickListener {
-                store.origin = origin
+                store.origin = next.origin
                 store.heartbeat = alert.isChecked
                 store.tracker = ReachabilityTracker()
                 if (alert.isChecked) Heartbeat.schedule(this@LinkActivity) else Heartbeat.cancel(this@LinkActivity)
+                // A scanned enrollment code reaches the page once, from memory (never stored).
+                PendingEnroll.put(next.code, SystemClock.elapsedRealtime())
                 // A fresh task, so a live session of a previously paired PC never survives a re-pair.
                 startActivity(
                     Intent(this@LinkActivity, Launcher::class.java)
@@ -63,7 +102,7 @@ class LinkActivity : Activity() {
     }
 
     private companion object {
-        const val SCAN_TEXT = "Scan the QR code shown by soos-remote phone on your PC."
+        const val SCAN = 1
         const val INVALID_TEXT = "This pairing link is not valid. Nothing was changed."
         const val ALERT_TEXT = "Alert me when the PC is unreachable"
         const val PAIR_TEXT = "Pair"
