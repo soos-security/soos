@@ -2,8 +2,8 @@
 
 - **Date**: 2026-12-23
 - **Target Branch**: `feat/tap-unlock-activity-notice`
-- **Base (merge-base)**: `c0a90f74`
-- **Reviewed-Diff-Fingerprint**: `9bba8c1febfd9b5515d90ac985be207a39b43358871e5529c02e44860f35066b`
+- **Base (merge-base)**: `6292a81c`
+- **Reviewed-Diff-Fingerprint**: `6470dc0a086dc3940b58d29f1328675d86c00b2da28ced6c6dc7d10aae02f5e9`
 - **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`,
   `AI/MOCK_STRATEGY.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_tap_unlock_activity_notice.md` (new),
   `AI/walkthroughs/470_tap_unlock_activity_notice.md` (new), `Docs/DAEMON.md`, `Docs/IPC_PROTOCOL.md`,
@@ -22,9 +22,10 @@
 
 ## 1. Executive Summary
 
-This is the third review of the branch. The first (fingerprint `cdcf00c3…2f430`) and the second
-(`7cbc543c…e39b3`) both approved the change. Since the second one `main` moved (#902, the Android follow-ups
-of the phone side), the branch was rebased onto `c0a90f74`, and the earlier fingerprint no longer bound anything.
+This is the fourth review of the branch. The three earlier ones (fingerprints `cdcf00c3…2f430`,
+`7cbc543c…e39b3`, `9bba8c1f…5066b`) approved the change. Since the third, `main` moved to `6292a81c` (#903, the
+phone app pairing) and was merged into the branch (merge commit `0cfd32c9`), so the earlier fingerprint no longer
+bound anything.
 
 The change is the activity notice of a proximity tap unlock (GitHub #684): the root daemon keeps one record
 (count, time, 32-bit fingerprint of the phone's random device id), written by the tap driver after its single
@@ -32,33 +33,34 @@ The change is the activity notice of a proximity tap unlock (GitHub #684): the r
 with `TapUnlockNoticeResponse`; `soos-remote` polls it and adds a tap part to the Web Push activity notice. Off by
 default (`[proximity] tap_unlock = false`).
 
-How the delta was established: I kept the patch of the second review (5,652 lines) and compared it with the new
-frozen patch (5,659 lines) section by section. Same 39 files. 19 sections are byte-identical, among them
-`crates/push-core/src/push.rs`, `crates/remote/src/{push,server,daemon_request,lib,main}.rs`, the daemon's
-`main.rs` and `proximity/mod.rs`, and the four existing test files that gained a `mod` line. 20 sections differ:
+How the delta was established: I kept the patch of the third review (5,659 lines) and compared it with the new
+frozen patch (5,660 lines) section by section. Same 39 files. **36 sections are byte-identical, hunk line numbers
+included.** Three differ:
 
-- **The 14 Rust sections that differ do so only by the ADR item number in comments, `(14)` to `(15)`**, plus the
-  pin string and two assertion messages of `tests/invariants/src/tap_unlock_notice_contract.rs` (`:508`, `:511`,
-  `:531`). No hunk header moved in any Rust file, so #902 touched none of them. No line of logic changed in
-  production or test code.
-- Six document sections differ: the renumbering, the rebased ADR line, one matrix paragraph, one added sentence
-  in `Docs/PROXIMITY_TAP_UNLOCK.md`, and the walkthrough.
+- `tests/invariants/src/lib.rs`: the hunk position only (line 4680 becomes 4693, #903 registered two modules
+  above it); the added lines are identical.
+- `AI/VERIFICATION_MATRIX.md`: the hunk position only (line 4496 becomes 4514, #903 added its rows above); the
+  content is identical.
+- `AI/walkthroughs/470_tap_unlock_activity_notice.md`: two sentences (the merge of #903 in section 7, the suite
+  count after it in section 8).
 
-Result: the rebase is clean, nothing that belongs to #902 was renumbered or lost, and no new finding came out of
-it. The one MINOR process point of the second review stands; one suggestion was applied, two remain. No
-CRITICAL or MAJOR finding.
+**Every Rust section is byte-identical to the third review except the line number of that one hunk in
+`tests/invariants/src/lib.rs`.** No production or test logic moved, and nothing else moved either.
+
+Result: the merge is clean on both sides, and it produced no new finding. The one MINOR process point stands;
+two suggestions remain. No CRITICAL or MAJOR finding.
 
 Limit of this review: I ran no build and no test (task constraint). The test results cited are the author's
 (walkthrough section 8).
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-Against the new merge-base `c0a90f74` (the frozen patch):
+Against the new merge-base `6292a81c` (the frozen patch):
 
 - Existing test files edited: `crates/daemon/tests/it/main.rs`, `crates/proximity/tests/it/main.rs`,
   `crates/remote/tests/it/main.rs` (one added `mod` line each), `tests/invariants/src/lib.rs` (7 added lines: a doc
   comment, `#[cfg(test)]`, the `mod` line). No line removed from a test file: the 49 removed lines of the patch
-  are in 13 production and document files (counted per file), none in a test file.
+  are in production and document files, as in the third review.
 - New test files: `crates/daemon/tests/it/tap_unlock_notice_tests.rs`,
   `crates/protocol/tests/tap_unlock_notice_tests.rs`, `crates/proximity/tests/it/tap_notice_tests.rs`,
   `crates/remote/tests/it/tap_notice_tests.rs`, `tests/invariants/src/tap_unlock_notice_contract.rs`.
@@ -67,42 +69,37 @@ Against the new merge-base `c0a90f74` (the frozen patch):
   was removed.**
 - New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, `tolerance`, `epsilon`): none. Inline test
   modules: none.
-- The test file added by #902, `tests/invariants/src/android_tap_unlock_contract.rs`, is not in the diff: its
-  pin `"(14) **Amendment 2026-12-22"` (PTA13, `:611`, `:615`) is untouched.
+- The test files that #903 added or changed (`android_pairing_scan_contract.rs`,
+  `remote_pairing_landing_contract.rs`, `android_twa_contract.rs`) are not in the diff: the tree holds them as
+  they are on `main`.
 
-Inside the branch since the second review: in the five new test files only the item number in the header
-comments changed, and in `tap_unlock_notice_contract.rs` the pin `"(15) **Amendment 2026-12-23: the activity
-notice"` with its two messages. The pin had to follow the ADR text it reads; no check was added, removed or
-loosened.
+Inside the branch since the third review: no test file changed.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-Rebase, tried to find a casualty:
+Merge, tried to find a casualty on either side:
 
-- ADR 2026-12-19 (`AI/DECISIONS.md`). The upstream line, which ends with #902's item "(14) **Amendment
-  2026-12-22", is a strict prefix of the new line (16,386 characters, compared character by character); what
-  follows is " (15) **Amendment 2026-12-23: the activity notice …". The text of that item is identical to the
-  item of the second review apart from its number (5,386 characters, compared). Its internal references are to
-  items (10) and (11), which did not move. PASS.
-- ADR 2026-11-20: the upstream line is a strict prefix; the appended amendment names "item (15) of the ADR of
-  2026-12-19". PASS.
-- Something of #902 renumbered by mistake: the only remaining "(14)" references are #902's own (the PTA13 pin and
-  messages, the matrix row PTA13 "ADR amendment (14)") and the sentence of walkthrough 470 that explains the
-  renumbering. Every "(15)" reference is in a file of this change. PASS.
-- Upstream contracts reading the same texts: PTA13 takes the ADR from "(14) **Amendment 2026-12-22" to the end
-  of the entry and only asserts that needles are present, so the appended item (15) cannot fail it; PTA10 needs
-  "activity notice" and "Hardware validation" in section 6 of `Docs/PROXIMITY_TAP_UNLOCK.md`, both still there
-  (`:327-330`); PTU23 only asserts presence. PASS.
-- `AI/VERIFICATION_MATRIX.md`: against upstream, the "Still open on #684" paragraph of the Android section
-  changes in its first clause only (the activity notice is no longer listed as open and points at rows
-  PTN1–PTN14; word-level comparison); #902's rows PTA12 and PTA13 are context lines. The paragraph is not a table
-  row, so the citation invariant does not read it. PASS.
-- `Docs/PROXIMITY_TAP_UNLOCK.md`: the three hunks are those of the second review moved by #902's 35 added
-  lines; no conflict marker in any changed document. PASS.
+- Something of #903 lost. The frozen patch is the difference between `6292a81c` and the tree. For the four
+  files both sides touched (`AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `Docs/REMOTE_COMPANION.md`,
+  `tests/invariants/src/lib.rs`) it holds this branch's hunks and nothing else, so no line of #903 was dropped or
+  altered there; the 20 other files of #903 are absent from the patch, so the tree holds them unchanged. Spot
+  checks on the tree: both module registrations of #903 are in `tests/invariants/src/lib.rs` (`:615`, `:621`),
+  section 2o of `Docs/REMOTE_COMPANION.md` and the PPF rows of the matrix are present. PASS.
+- Something of this branch lost. The hunks of those four files are identical to the third review: ADR
+  2026-12-19 item (15) (one occurrence), the amendment of ADR 2026-11-20 naming item (15) (one occurrence), rows
+  PTN1–PTN14 (14 rows), the tap paragraph of section 2d (`Docs/REMOTE_COMPANION.md:839`), the registration of
+  `tap_unlock_notice_contract` (`tests/invariants/src/lib.rs:4701`). PASS.
+- Conflict markers: none in any file under `AI`, `Docs`, `crates`, `tests` or `.agents`. PASS.
+- Both sides pass alone and fail together. The contracts #903 added read section 2o of
+  `Docs/REMOTE_COMPANION.md`, the ADR of 2026-12-11 on the Android app and the rows PPF1–PPF12; this branch
+  changes section 2d, the ADRs of 2026-11-20 and 2026-12-19 and adds the PTN rows. The family scans of
+  `android_twa_contract.rs` forbid tokens (`get_login_creds`, `apk-key-hash` and five others) that no file of
+  this change contains. In the other direction, the contracts of this branch read no file that #903 changed
+  apart from the three shared documents, whose pinned passages are intact. No overlap found. PASS.
 
-Unchanged logic (sections identical to the second review, or differing only by a comment), conclusions kept:
+Unchanged logic (byte-identical sections), conclusions of the earlier reviews kept:
 
 - Dispatcher handler (`crates/daemon/src/dispatcher.rs:2658`): never `Allow`; only the own UID's record; no
   unlock, no board write; with tap unlock off only the fixed `Deny`/`PolicyRefused` before any state is read.
@@ -117,7 +114,7 @@ Unchanged logic (sections identical to the second review, or differing only by a
   check.
 - Pending tuple of `PushRuntime`: merged and taken under one lock.
 
-All PASS, as in the second review.
+All PASS.
 
 ### PAM Concurrency & Deadlines
 
@@ -125,18 +122,15 @@ All PASS, as in the second review.
 
 ### Panic Safety & Fail-Closed
 
-- No production line changed apart from comments; no `unwrap()`, `expect(`, `panic!`, indexing or `unsafe` in
-  the new code; no path from an error to `Allow` or to an unlock. PASS.
+- No production line changed since the third review; no `unwrap()`, `expect(`, `panic!`, indexing or `unsafe`
+  in the new code; no path from an error to `Allow` or to an unlock. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- See section 2. The new tests still fail against the wrong implementations listed in the earlier reviews (a
-  record before the unlock call or on a refusal, a record served with tap unlock off or to another UID, no
-  quota, a notice per poll, changed bytes without a tap part, an unbound answer, a pending part erased by
-  another).
-- The PTN14 pin was checked against the rebased ADR: the marker occurs once, item (15) is the last item of the
-  entry, and every needle of the list is in it (the text is unchanged). The two needles added in the second
-  review are still in `Docs/PROXIMITY_TAP_UNLOCK.md` (`:179` and the limits bullet above it). Not vacuous.
+- See section 2: nothing weakened, and no test file of this branch changed since the third review. The new
+  tests still fail against the wrong implementations listed in the earlier reviews (a record before the unlock
+  call or on a refusal, a record served with tap unlock off or to another UID, no quota, a notice per poll,
+  changed bytes without a tap part, an unbound answer, a pending part erased by another).
 
 ### Memory, Bounds & Secrets
 
@@ -145,30 +139,31 @@ All PASS, as in the second review.
 
 ### Supply Chain & Automation
 
-- No `Cargo.toml`, `Cargo.lock`, `deny.toml`, `.github/`, `scripts/` or hook change. PASS.
+- This branch changes no `Cargo.toml`, `Cargo.lock`, `deny.toml`, `.github/`, `scripts/` or hook. #903 changed
+  `scripts/android_build.sh` and the Android Gradle files on `main`; they are outside this diff. PASS.
 
 ### English-Only Policy
 
-- Every added line of the delta is English. PASS.
+- The two added sentences of the walkthrough are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-Status of the earlier findings:
+Status of the earlier findings (unchanged since the third review):
 
 | Review | Finding | Status |
 |---|---|---|
-| 1 | Findings 1, 2, 3 (a wrong comment, a wrong sentence in `Docs/IPC_PROTOCOL.md`, a stale module comment) | Resolved in the second review, unchanged |
+| 1 | Findings 1, 2, 3 (a wrong comment, a wrong sentence in `Docs/IPC_PROTOCOL.md`, a stale module comment) | Resolved |
 | 1 | Finding 4 (no test of the three-part pending tuple) | Resolved for `note_tap_unlock` and `note_activity`; `note_alarm` remains (suggestion 1) |
-| 1 | Finding 5 (a tap part could make the whole notice undeliverable) | Resolved, unchanged |
+| 1 | Finding 5 (a tap part could make the whole notice undeliverable) | Resolved |
 | 1 | Finding 6 (only per-crate runs recorded) | Resolved in part (finding below) |
-| 2 | Suggestion 2 (say what the two size fallbacks mean for the owner) | Done: `Docs/PROXIMITY_TAP_UNLOCK.md:179-181`; the sentence is accurate (no client shows the fields; the daemon's `info` line of the accepted tap remains) |
-| 2 | Suggestion 1 (`note_alarm` test), suggestion 3 (fuzz target) | Not done |
+| 2 | Suggestion: say what the two size fallbacks mean for the owner | Done (`Docs/PROXIMITY_TAP_UNLOCK.md:179-181`) |
+| 2 | Suggestions: `note_alarm` test, fuzz target | Not done |
 
 Open items:
 
-- **[MINOR]** `AI/walkthroughs/470_tap_unlock_activity_notice.md:175` — the workspace-wide gate of `AGENTS.md`
+- **[MINOR]** `AI/walkthroughs/470_tap_unlock_activity_notice.md:176` — the workspace-wide gate of `AGENTS.md`
   ("Fast Build and Test Loop": `cargo clippy --workspace`, `cargo test --workspace`, `cargo deny`) has not run
-  anywhere. The walkthrough records the whole `soos-invariants` suite after the rebase (1542 passed; 124
+  anywhere. The walkthrough records the whole `soos-invariants` suite after the merge (1552 passed; 124
   shell-harness contracts that cannot run on this host) and the reasons. The CI quality jobs are therefore the
   only full gate: the pull request must be merged only with all of them green, and a clippy-only failure from
   the newer CI toolchain (1.98.1 against 1.95 locally) is possible.

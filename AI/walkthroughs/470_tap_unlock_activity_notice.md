@@ -139,7 +139,8 @@ threshold (BL7). No crate was created or split, so no `cargo build --timings` co
 Recorded in `AI/candid_review_report.md` (the report is bound to the fingerprint of the reviewed diff). The first
 review approved the change with six minor findings and three suggestions; all but the fuzz target were applied before
 the final review. The branch was then rebased onto #902 (the Android follow-ups), which had taken item (14) of the ADR:
-this change's item became (15), and the rebased tree was reviewed again:
+this change's item became (15), and the rebased tree was reviewed again. Main then moved once more (#903, the phone
+pairing): it was merged into the branch (conflicts only in the two review reports) and the tree reviewed a last time:
 
 | Finding | Resolution |
 |---|---|
@@ -167,7 +168,7 @@ only with `--no-default-features --features system-onnxruntime`.
 - `cargo test --locked -p soos-proximity --all-features`: 82 passed (6 new).
 - `cargo test --locked -p soos-daemon [...] --test it`: 1031 passed, 1 ignored (11 new).
 - `cargo test --locked -p soos-remote --all-features`: the `it` binary 787 passed (29 new).
-- `cargo test --locked -p soos-invariants` (the whole suite, after the rebase onto #902): 1542 passed, 124 failed. The 124 are contracts that run
+- `cargo test --locked -p soos-invariants` (the whole suite, after the rebase onto #902 and the merge of #903): 1552 passed, 124 failed. The 124 are contracts that run
   a shell harness (`setup`, `install`, packaging and CI scripts) and fail on this NixOS host, which has no
   `/usr/bin/bash`; the list was the same before and after the last fixes and none of them names a file of this change.
   The 5 tests of `tap_unlock_notice_contract` pass; SPL4, SPL20, RMC-S4, PXY13, PXY14, PTU21–PTU23, PTA10, HWK45 and
