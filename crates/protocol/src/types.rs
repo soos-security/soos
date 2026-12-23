@@ -77,7 +77,10 @@ pub enum RequestKind {
     /// `Allow`/`PolicyRefused` when the mode permits it and `Deny`/`PolicyRefused` when the
     /// mode requires the security key. Same `SO_PEERCRED` rule as `Auth`. A daemon older than
     /// this change rejects it as a malformed request, which the companion treats as a refusal
-    /// (fail closed).
+    /// (fail closed). Since GitHub #684 (owner decision of 2026-12-23), with
+    /// `[proximity] tap_unlock` on, a permit is also recorded as an unlock attempt and the
+    /// answers of [`RequestKind::RemoteUnlockGate`] (`Deny`/`RateLimited`,
+    /// `Unavailable`/`RateLimited`) may come back; off, it is read-only as above.
     RemoteUnlockPermit = 5,
     /// [`RequestKind::LockState`] with the face-in-view bit of the opt-in lock-screen eyes
     /// (GitHub #840, owner decisions of 2026-12-20): served by the same read path, readers and
@@ -92,6 +95,18 @@ pub enum RequestKind {
     /// `PolicyRefused`) when `[proximity] tap_unlock` is off. A daemon older than this change
     /// fails to decode it and closes the connection; the companion then asks less often.
     TapUnlockNotice = 7,
+    /// [`RequestKind::RemoteUnlockPermit`] with the rate limit shared by the proximity tap
+    /// unlock and the remote unlock (GitHub #684, owner decision of 2026-12-23, option A; ADR
+    /// 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone" item (16)):
+    /// `soos-remote` asks with it right before `UnlockSession`. Same `SO_PEERCRED` rule as
+    /// `Auth`; answered with a [`Response`]: `Allow`/`PolicyRefused` (permitted, and recorded as
+    /// an unlock attempt of `uid_hint`), `Deny`/`PolicyRefused` (the security key mode requires
+    /// the key), `Deny`/`RateLimited` (an unlock attempt of `uid_hint` on either path less than
+    /// 2 s ago) or `Unavailable`/`RateLimited` (the tap path of `uid_hint` is locked out). With
+    /// `[proximity] tap_unlock` off it answers exactly like `RemoteUnlockPermit`. A daemon older
+    /// than this change fails to decode it and closes the connection; the companion then asks
+    /// with `RemoteUnlockPermit`.
+    RemoteUnlockGate = 8,
 }
 
 /// Telemetry event notified by the PAM module to the daemon (best-effort).

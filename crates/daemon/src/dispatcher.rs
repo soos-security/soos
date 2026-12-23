@@ -51,7 +51,7 @@ use crate::preview::{
     PREVIEW_FORMAT_EMPTY,
 };
 use crate::preview_peer::{classify_preview_peer_cgroup, PreviewPeerError, PreviewPeerOrigin};
-use crate::proximity::{ProximityGate, TapNoticeBoard, TapNoticeDesk};
+use crate::proximity::{ProximityGate, TapNoticeBoard, TapNoticeDesk, UnlockArbiterBoard};
 use crate::session::SessionValidator;
 use crate::session_policy::{
     classify_peer_placement, LocalSessionPolicy, LogindSource, PeerPlacement, SystemLogind,
@@ -83,7 +83,7 @@ use soos_protocol::types::{
     Request, RequestId, RequestKind, Response, StatusResponse, TapUnlockNoticeResponse, Verdict,
     CURRENT_VERSION, MAX_MESSAGE_SIZE,
 };
-use soos_proximity::{GateDecision, GatePath};
+use soos_proximity::{GateDecision, GatePath, RemoteGate};
 
 /// Validity window of a rendered `Response`: `expires = issued + RESPONSE_VALIDITY_NS`
 /// (GitHub #258). The PAM client rejects a response whose window is unset, inverted or
@@ -338,6 +338,10 @@ pub struct ConnectionDispatcher {
     /// Tap unlock notice desk (GitHub #684, `[proximity] tap_unlock`): `None` (the default)
     /// answers `RequestKind::TapUnlockNotice` with one fixed refusal and reads no state.
     tap_notice: Option<TapNoticeDesk>,
+    /// Rate limit shared by the tap unlock and the remote unlock (GitHub #684, owner decision of
+    /// 2026-12-23, `[proximity] tap_unlock`): `None` (the default) answers
+    /// `RequestKind::RemoteUnlockGate` exactly like `RemoteUnlockPermit`.
+    unlock_arbiter: Option<UnlockArbiterBoard>,
     /// Account database used to check the account recorded in a template (GitHub #499).
     account_name_fn: AccountNameFn,
     /// `CLOCK_REALTIME` clock of the escalating face back-off (GitHub #507); production
@@ -430,6 +434,7 @@ impl ConnectionDispatcher {
             lock_state_limiter: lock_state_limiter(),
             sonar: None,
             tap_notice: None,
+            unlock_arbiter: None,
             account_name_fn: system_account_name,
             unix_clock_fn: current_unix_nanos,
             face_backoff: default_face_backoff_store(),
@@ -490,6 +495,7 @@ impl ConnectionDispatcher {
             lock_state_limiter: lock_state_limiter(),
             sonar: None,
             tap_notice: None,
+            unlock_arbiter: None,
             account_name_fn: system_account_name,
             unix_clock_fn: current_unix_nanos,
             face_backoff: default_face_backoff_store(),
@@ -636,6 +642,15 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_tap_notice_board(mut self, board: TapNoticeBoard) -> Self {
         self.tap_notice = Some(TapNoticeDesk::new(board));
+        self
+    }
+
+    /// Answers `RequestKind::RemoteUnlockGate` from `board`, the rate limit the tap driver shares
+    /// with the remote unlock (GitHub #684, owner decision of 2026-12-23). Without it (tap unlock
+    /// off, the default) the kind is answered exactly like `RemoteUnlockPermit`.
+    #[must_use]
+    pub fn with_unlock_arbiter(mut self, board: UnlockArbiterBoard) -> Self {
+        self.unlock_arbiter = Some(board);
         self
     }
 
@@ -1737,6 +1752,13 @@ impl ConnectionDispatcher {
             return self.handle_remote_unlock_permit(peer_uid, req.uid_hint, req.request_id);
         }
 
+        // Step 6d''-bis: Remote unlock gate (GitHub #684, owner decision of 2026-12-23): the
+        // permit above plus the rate limit shared with the tap unlock; answered after wire
+        // validation and the SO_PEERCRED check, before any pipeline step.
+        if req.kind == RequestKind::RemoteUnlockGate {
+            return self.handle_remote_unlock_gate(peer_uid, req.uid_hint, req.request_id);
+        }
+
         // Step 6d''': Tap unlock notice (GitHub #684): the companion polls the record of the
         // accepted tap unlocks of `req.uid_hint` to send the activity notice; answered after
         // wire validation and the SO_PEERCRED check, before any pipeline step. Read-only.
@@ -2613,11 +2635,14 @@ impl ConnectionDispatcher {
     /// 2026-12-19: "key required" means required everywhere).
     ///
     /// Runs after wire validation and the `SO_PEERCRED` check (step 6 proved `peer_uid` is root
-    /// or equals `uid_hint`). Read-only: no attempt, no camera wake, no inference, no unlock.
-    /// `Allow`/`PolicyRefused` means "the mode permits a remote unlock" (never a biometric
-    /// match; `Response::is_allow` is consulted only by the PAM `Auth` client, which never sends
-    /// this kind); `Deny`/`PolicyRefused` means the mode requires the security key. Logged at
-    /// `debug` only, so a local request loop cannot flood the journal.
+    /// or equals `uid_hint`). No camera wake, no inference, no unlock. `Allow`/`PolicyRefused`
+    /// means "the mode permits a remote unlock" (never a biometric match; `Response::is_allow` is
+    /// consulted only by the PAM `Auth` client, which never sends this kind);
+    /// `Deny`/`PolicyRefused` means the mode requires the security key. With tap unlock on
+    /// (GitHub #684, owner decision of 2026-12-23) a permitting mode then passes
+    /// [`Self::shared_unlock_limit`], which records a permit as an unlock attempt of `uid_hint`
+    /// and may answer `Deny`/`RateLimited` or `Unavailable`/`RateLimited`; off, nothing is
+    /// recorded. Logged at `debug` only, so a local request loop cannot flood the journal.
     fn handle_remote_unlock_permit(
         &self,
         peer_uid: u32,
@@ -2635,13 +2660,88 @@ impl ConnectionDispatcher {
             );
             Verdict::Deny
         };
-        let encoded =
-            self.build_response(peer_uid, request_id, verdict, ReasonClass::PolicyRefused)?;
+        // GitHub #684 (owner decision of 2026-12-23): with tap unlock on, the rate limit shared
+        // with the tap path applies to this kind too, so a companion that asks with it (an
+        // older one, or one whose `RemoteUnlockGate` connection was closed) cannot pass a tap
+        // lockout. Older companions read these answers as errors and refuse (fail closed).
+        let (verdict, reason) = match verdict {
+            Verdict::Allow => self
+                .shared_unlock_limit(peer_uid, uid_hint)
+                .unwrap_or((Verdict::Allow, ReasonClass::PolicyRefused)),
+            refused => (refused, ReasonClass::PolicyRefused),
+        };
+        let encoded = self.build_response(peer_uid, request_id, verdict, reason)?;
         Ok(ResponseOutput {
             encoded_response: encoded,
             completion_error: None,
             face_success: None,
         })
+    }
+
+    /// The rate limit shared by the tap unlock and the remote unlock for a remote unlock of
+    /// `uid_hint` the key mode permits (GitHub #684, owner decision of 2026-12-23, option A):
+    /// `None` when it may go on (no board, tap unlock off: nothing is recorded; with a board the
+    /// permit is recorded as an attempt of `uid_hint`), otherwise the refusal to answer:
+    /// `Deny`/`RateLimited` within 2 s of an attempt of `uid_hint` on either path or while its
+    /// tap unlock is in flight, `Unavailable`/`RateLimited` while its tap path is locked out,
+    /// `Unavailable`/`InternalError` on a clock failure or a poisoned board (fail closed).
+    fn shared_unlock_limit(&self, peer_uid: u32, uid_hint: u32) -> Option<(Verdict, ReasonClass)> {
+        let board = self.unlock_arbiter.as_ref()?;
+        let Ok(now_ns) = self.now_nanos() else {
+            return Some((Verdict::Unavailable, ReasonClass::InternalError));
+        };
+        let now_ms = now_ns / 1_000_000;
+        let refusal = match board.remote_permit(uid_hint, now_ms) {
+            Some(RemoteGate::Open) => return None,
+            Some(RemoteGate::RateLimited) => (Verdict::Deny, ReasonClass::RateLimited),
+            Some(RemoteGate::LockedOut) => (Verdict::Unavailable, ReasonClass::RateLimited),
+            None => (Verdict::Unavailable, ReasonClass::InternalError),
+        };
+        debug!(
+            peer_uid = peer_uid,
+            target_uid = uid_hint,
+            "Remote unlock refused: the rate limit shared with the tap unlock"
+        );
+        Some(refusal)
+    }
+
+    /// Answers one `RequestKind::RemoteUnlockGate` request (GitHub #684, owner decision of
+    /// 2026-12-23, option A; ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the
+    /// Paired Phone" item (16)).
+    ///
+    /// Runs after wire validation and the `SO_PEERCRED` check (step 6 proved `peer_uid` is root
+    /// or equals `uid_hint`). The security key mode first, exactly as
+    /// [`Self::handle_remote_unlock_permit`]; then [`Self::shared_unlock_limit`]; otherwise
+    /// `Allow`/`PolicyRefused`. Since the permit kind applies the same limit, the two kinds
+    /// answer alike; this one exists so that the companion can tell an older daemon (which
+    /// closes the connection on it) and fall back. No camera, inference or unlock. Logged at
+    /// `debug` only, so a local request loop cannot flood the journal.
+    fn handle_remote_unlock_gate(
+        &self,
+        peer_uid: u32,
+        uid_hint: u32,
+        request_id: RequestId,
+    ) -> Result<ResponseOutput, DaemonError> {
+        let answer = |verdict, reason| -> Result<ResponseOutput, DaemonError> {
+            Ok(ResponseOutput {
+                encoded_response: self.build_response(peer_uid, request_id, verdict, reason)?,
+                completion_error: None,
+                face_success: None,
+            })
+        };
+        if !self.key_mode.allows_remote_unlock() {
+            debug!(
+                peer_uid = peer_uid,
+                target_uid = uid_hint,
+                mode = self.key_mode.as_str(),
+                "Remote unlock refused: the security key mode requires the key"
+            );
+            return answer(Verdict::Deny, ReasonClass::PolicyRefused);
+        }
+        let (verdict, reason) = self
+            .shared_unlock_limit(peer_uid, uid_hint)
+            .unwrap_or((Verdict::Allow, ReasonClass::PolicyRefused));
+        answer(verdict, reason)
     }
 
     /// Answers one `RequestKind::TapUnlockNotice` request (GitHub #684, ADR 2026-12-19

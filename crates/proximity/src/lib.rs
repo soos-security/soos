@@ -21,6 +21,9 @@
 //! - [`notice`]: [`TapNoticeLedger`], what the daemon tells `soos-remote` about accepted tap
 //!   unlocks for the activity notice of #684: a count, the newest time and a short fingerprint
 //!   of the phone's device id; one record, nothing secret.
+//! - [`arbiter`]: [`UnlockArbiter`], the rate limit shared by the tap unlock and the remote
+//!   unlock of #684 (owner decision of 2026-12-23, option A): one 2 s interval per account for
+//!   both paths, and a tap lockout that also refuses the remote unlock.
 //! - [`status`]: the canonical text form of the daemon's runtime status record, and the display
 //!   labels `soos-admin` and `soos-gui` show for it.
 //!
@@ -30,6 +33,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod arbiter;
 pub mod calibration;
 pub mod challenge;
 pub mod config;
@@ -44,6 +48,7 @@ pub mod status;
 pub mod tap;
 pub mod walk_away;
 
+pub use arbiter::{RemoteGate, UnlockArbiter, MAX_ARBITER_UIDS, MAX_TAP_UNLOCK_IN_FLIGHT_MS};
 pub use calibration::{
     calibrate, CalibrationError, RssiThresholds, AWAY_DBM_MAX, AWAY_DBM_MIN,
     CALIBRATED_HYSTERESIS_DB, MAX_CALIBRATION_SAMPLES, MIN_CALIBRATION_SAMPLES, MIN_DESK_DBM,

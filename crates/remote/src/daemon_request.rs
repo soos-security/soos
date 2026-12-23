@@ -33,6 +33,9 @@ pub(crate) enum ExchangeError {
     Io,
     /// Malformed, oversize, stale or unbound reply.
     Protocol,
+    /// The daemon closed the connection before the first byte of a reply: what a daemon older
+    /// than a request kind does with it (it fails to decode the request).
+    Closed,
 }
 
 /// The daemon at `socket_path`, asked for the own `uid`.
@@ -92,10 +95,19 @@ impl DaemonRequest<'_> {
                 .map_err(|_| ExchangeError::Io)?;
             stream.flush().await.map_err(|_| ExchangeError::Io)?;
             let mut len_bytes = [0u8; 4];
-            stream
-                .read_exact(&mut len_bytes)
+            let first = stream
+                .read(&mut len_bytes)
                 .await
                 .map_err(|_| ExchangeError::Io)?;
+            if first == 0 {
+                return Err(ExchangeError::Closed);
+            }
+            if let Some(rest) = len_bytes.get_mut(first..) {
+                stream
+                    .read_exact(rest)
+                    .await
+                    .map_err(|_| ExchangeError::Io)?;
+            }
             let declared = usize::try_from(u32::from_be_bytes(len_bytes))
                 .map_err(|_| ExchangeError::Protocol)?;
             if declared == 0 || declared > MAX_MESSAGE_SIZE {

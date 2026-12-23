@@ -1,8 +1,9 @@
 # Proximity Tap Unlock (GitHub #684)
 
 Unlock the locked PC with a tap on the paired phone. The PC side, the Android app side (section 3,
-"The app") and the activity notice (section 2, "Activity notice") are built; hardware validation
-and a rate limit shared with the remote unlock are open (section 6).
+"The app"), the activity notice (section 2, "Activity notice") and the rate limit shared with the
+remote unlock (section 2, "Rate limit") are built; hardware validation and Wear OS are open
+(section 6).
 Decision record in `AI/DECISIONS.md`:
 ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone". Proximity alone never unlocks: a grant needs three things at
 once, the owner's explicit tap on the phone (intent), a signature of the paired phone's key over
@@ -92,10 +93,48 @@ first attempt, whatever the outcome.
 
 ### Rate limit
 
-The tap path keeps its own limiter in the daemon with the interval of the remote unlock of
-`soos-remote` (`MIN_TAP_ATTEMPT_INTERVAL_MS` = `MIN_UNLOCK_INTERVAL_MS` = 2000 ms, pinned by
-PTU21), plus the lockout above. The two limiters live in two processes: a combined budget across
-the tap path and the remote unlock is an open point of the ADR.
+The tap path and the remote unlock of `soos-remote` share one budget (owner decision of
+2026-12-23, option A; ADR item (16)):
+
+- **One 2 s interval per account for both paths** (`MIN_TAP_ATTEMPT_INTERVAL_MS` =
+  `MIN_UNLOCK_INTERVAL_MS` = 2000 ms, pinned by PTU21). A tap answer is refused (`rate_limited`)
+  less than 2 s after a remote unlock of the owner's account; a remote unlock is refused less than
+  2 s after a tap attempt, and while a granted tap's `UnlockSession` call is still running (the
+  interval then starts when that call returned). The phone serves an answer once, so a refused tap
+  is not retried: the owner taps again.
+- **A tap lockout also refuses the remote unlock** (5 suspicious answers lock the tap path for 5
+  minutes): the remote unlock of the owner's account is refused until the lockout ends.
+- **A remote caller's failures never count against the tap path.** They stay with that caller
+  (the per-caller lockout of `soos-remote`, GitHub #584 and #607) and never reach the daemon:
+  nobody with a tailnet login or a stolen web session can switch the owner's tap unlock off. A
+  remote unlock that reaches the daemon is an attempt, never a failure.
+
+How. The daemon arbitrates. `soos-remote` already asked the daemon for a permit right before its
+`UnlockSession`; it now asks with `RequestKind::RemoteUnlockGate` (`Docs/IPC_PROTOCOL.md` section
+19), the permit plus this budget. The daemon keeps the shared state (`soos_proximity::UnlockArbiter`
+in an `UnlockArbiterBoard`) only with `tap_unlock = true`: the tap driver verifies each answer under
+its lock, and the dispatcher answers the permit from it, `Deny`/`RateLimited` for the interval and
+`Unavailable`/`RateLimited` for the lockout. `soos-remote` answers both with `429 rate_limited`,
+the answer of its own interval and of its per-caller lockout, without counting a failure of the
+caller or using up its own interval. The older permit kind `RemoteUnlockPermit` carries the same
+budget when the state exists, so a companion that still sends it cannot pass a tap lockout (it
+reads the new answers as errors and refuses with `503`). With an **older daemon**, which closes
+the connection on the new kind, `soos-remote` asks with `RemoteUnlockPermit` as before. With
+`tap_unlock = false` nothing is kept and the remote unlock behaves exactly as before. Both paths
+read the same monotonic clock; failures (no clock, an unusable state) refuse.
+
+Limits, stated plainly:
+
+- Any process of the owner's account can send permit requests in a loop and keep the owner's tap
+  path and remote unlock rate limited; the same process can already arm lost mode, which switches
+  the tap path off entirely.
+- At most 16 accounts are tracked: when 16 other accounts asked within 2 s, a 17th account's remote
+  unlock is refused for those 2 s.
+- If the answer to a permitted request is lost on the way, the companion's retry is refused for 2 s.
+- A companion older than this change, still running against a new daemon, answers `503` instead of
+  `429` for the two new refusals until it is restarted.
+- The interval is measured in the daemon: from the remote permit (just before the companion's
+  `UnlockSession`) and from the return of the tap's `UnlockSession` call.
 
 ### Characteristic path cache
 
@@ -328,5 +367,9 @@ unlock needs a deliberate action on the phone, not a reflex on a ringing notific
   phone, within the 2 s call bound; the app's prompt, `BiometricPrompt` and StrongBox behaviour
   on Android 12, 13 and 14+ (the app is built and tested in CI only, #735 shell); the path of the
   activity notice from a real tap to a real phone (section 2; tested with doubles only).
-- **A rate limit shared with the remote unlock** (section 2, "Rate limit").
 - **Wear OS** (owner question 2 of #684): not built.
+
+## 7. Delivered since the first slice
+
+- **A rate limit shared with the remote unlock** (open point (11)(e) of the ADR): built by
+  walkthrough 471 (section 2, "Rate limit"; ADR item (16); matrix PTS1–PTS12).

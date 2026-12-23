@@ -284,7 +284,20 @@ alone (`soos_hwkey::KeyMode::allows_remote_unlock`: `off` and `fallback` permit,
 stopped, an older daemon, a timeout) answers `503 unavailable` (fail closed). Neither reaches
 logind nor uses up the 2 s unlock interval. The daemon is asked only for an authenticated request,
 so an anonymous caller never learns the mode. Lock, status and every other route are
-unchanged. The daemon decides; the check is cooperative: it covers the phone path through the companion, not the owner's account; code running as the owner (a compromised `soos-remote` included) can still call logind `UnlockSession` directly, as it always could.
+unchanged.
+
+**Rate limit shared with the proximity tap unlock** (GitHub #684, owner decision of 2026-12-23,
+option A; `Docs/PROXIMITY_TAP_UNLOCK.md` section 2, "Rate limit"). The service asks with
+`RequestKind::RemoteUnlockGate` in place of `RemoteUnlockPermit` (`Docs/IPC_PROTOCOL.md` section
+19). With `[proximity] tap_unlock = true` in the daemon, the 2 s interval between two unlocks of
+the account is shared with the tap path, and a tap lockout (5 suspicious phone answers, 5 minutes)
+also refuses the remote unlock: both answer `429 {"result":"rate_limited"}`, the answer of the
+service's own 2 s interval and of the per-caller lockout, and neither reaches logind, uses up the
+service's own interval or counts as a failure of the caller. A tap lockout also writes the
+`remote unlock refused` audit line. The caller's own failures stay with the caller (GitHub #584,
+#607) and never reach the daemon, so no tailnet login or web session can switch the tap unlock
+off. With `tap_unlock = false` the remote unlock is unchanged. With a daemon older than this kind
+(it closes the connection unanswered) the service asks once with `RemoteUnlockPermit`, as before. The daemon decides; the check is cooperative: it covers the phone path through the companion, not the owner's account; code running as the owner (a compromised `soos-remote` included) can still call logind `UnlockSession` directly, as it always could.
 
 **Accepted risk** (owner decisions, ADR 2026-10-06 "Remote Unlock" as amended by the Funnel and
 passkey ADR): an unlock needs the owner's passkey and its user verification (Face ID, fingerprint or screen lock)

@@ -1,80 +1,112 @@
 # Candid Review Report
 
 - **Date**: 2026-12-23
-- **Target Branch**: `chore/ci-macos-manual`
-- **Base (merge-base)**: `99f0eb33`
-- **Reviewed-Diff-Fingerprint**: `6a90b8d6c3ff0f1c85bba99031ef9efe060bb0b13faf73f765675307c40c0339`
-- **Re-review 2026-12-23**: after the rebase onto `99f0eb33` (#905), the added/removed lines are unchanged; the `AI/DECISIONS.md` and `AI/VERIFICATION_MATRIX.md` hunks still replace only the ADR 2026-12-01 "macOS Port in This Repository" entry and the MAC5 row, clear of the #905 entries.
-- **Audited Files**: `.github/workflows/ci.yml`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/walkthroughs/466_ci_macos_manual_dispatch.md`, `Docs/CI_CD_AND_SECURITY.md`, `Docs/MACOS_PORT.md`,
-  `tests/invariants/src/portable_crates_contract.rs`
-
-Fingerprint note: a plain `--prepare` in the main checkout also picked up four untracked agent worktrees under
-`.claude/worktrees/` as gitlinks (not part of the commit, not in `.gitignore`). The fingerprint above is the one of
-the committed tree (the seven files of `git diff --stat <merge-base> HEAD`), computed with `.claude/worktrees/`
-excluded; it is the value `--rev HEAD` in the pre-push hook and in CI recomputes.
+- **Target Branch**: `feat/tap-unlock-shared-rate-limit`
+- **Base (merge-base)**: `714253a3`
+- **Reviewed-Diff-Fingerprint**: `acdbde838627b8b88f0e0d5125264f5faf0ddf84d0312fc4fc64bd8a7ed133a3`
+- **Audited Files**: AI/DECISIONS.md, AI/VERIFICATION_MATRIX.md, AI/architect_spec_tap_unlock_shared_rate_limit.md, AI/walkthroughs/471_tap_unlock_shared_rate_limit.md, Docs/DAEMON.md, Docs/IPC_PROTOCOL.md, Docs/PROXIMITY_CRATE.md, Docs/PROXIMITY_TAP_UNLOCK.md, Docs/REMOTE_COMPANION.md, crates/daemon/src/dispatcher.rs, crates/daemon/src/main.rs, crates/daemon/src/proximity/mod.rs, crates/daemon/src/proximity/tap_unlock.rs, crates/daemon/src/proximity/unlock_arbiter.rs, crates/daemon/tests/it/main.rs, crates/daemon/tests/it/remote_unlock_gate_tests.rs, crates/protocol/src/types.rs, crates/protocol/tests/remote_unlock_gate_tests.rs, crates/proximity/src/arbiter.rs, crates/proximity/src/lib.rs, crates/proximity/src/tap.rs, crates/proximity/tests/it/arbiter_tests.rs, crates/proximity/tests/it/main.rs, crates/remote/src/daemon_request.rs, crates/remote/src/lost_mode.rs, crates/remote/src/main.rs, crates/remote/src/server.rs, crates/remote/src/tap_notice.rs, crates/remote/src/unlock_permit.rs, crates/remote/tests/it/main.rs, crates/remote/tests/it/unlock_gate_tests.rs, tests/invariants/src/lib.rs, tests/invariants/src/tap_unlock_shared_limit_contract.rs
 
 ## 1. Executive Summary
-The non-required job `portable-macos` changes its condition from `github.event_name != 'schedule'` to
-`github.event_name == 'workflow_dispatch'`, so it no longer runs on pull requests or pushes. No other job,
-script or test depends on it running on a pull request: it is not in the `ci-success` `needs:` list, no job
-`needs:` it, and `scripts/pr_checks_gate.sh` lists it in `ADVISORY_CHECKS`, where a `skipping` (or missing)
-advisory check never blocks. MAC5 is migrated (owner-authorized 2026-12-22) and is not weaker on any other
-property. Documentation, ADR amendment, matrix note and walkthrough agree with the YAML. No CRITICAL or MAJOR
-finding.
+
+The change implements the owner decision of 2026-12-23 (GitHub #684, option A): a pure
+`UnlockArbiter` in `soos-proximity`, a daemon `UnlockArbiterBoard` built only with
+`[proximity] tap_unlock = true`, a new wire kind `RemoteUnlockGate = 8`, the shared limit also
+applied to `RemoteUnlockPermit` when the board exists (so the fallback cannot bypass it), and a
+companion client that falls back to `RemoteUnlockPermit` only when the daemon closes the
+connection before the first reply byte. Every failure path (poisoned board, clock failure,
+unknown answer, I/O error) refuses. With `tap_unlock = false` no board exists and both kinds are
+answered from the key mode alone, unchanged. No test was weakened. Findings are MINOR or
+SUGGESTION only.
 
 ## 2. Test Changes
-Mechanical listing (step 3 of the procedure on the frozen patch):
-- Test files touched: `tests/invariants/src/portable_crates_contract.rs` only.
-- Removed/changed checks: one, `assert!(job.contains("if: github.event_name != 'schedule'"))` in
-  `test_mac_macos_job_is_pinned_secret_free_and_non_required` (MAC5).
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none. Inline `mod tests` changes: none.
 
-Justification: the removed needle pinned the old trigger, which the owner decision of 2026-12-22 (ADR
-2026-12-01 amendment, matrix MAC5 note) explicitly replaces. It is replaced by the new condition plus two
-added assertions (exactly one `if: github.event_name` line in the job; no `pull_request` anywhere in the job),
-so the test still fails on a plausible regression (restoring the old trigger, adding a second job-level
-condition, or adding `|| github.event_name == 'pull_request'`). Every other MAC5 assertion (name, image,
-timeout, no secrets, no permissions block, no `continue-on-error`, pins, packages, not a `CI Success`
-dependency) is untouched. Checked by hand against `ci_job()` (body up to the next `# ----` banner): the job
-body contains exactly one `if: github.event_name` (the cache-save step uses `if: github.ref == ...`) and no
-`pull_request`, so the migrated test passes on the committed YAML.
+Mechanical listing from the frozen patch:
+- Test files touched: `crates/daemon/tests/it/main.rs`, `crates/proximity/tests/it/main.rs`,
+  `crates/remote/tests/it/main.rs`, `tests/invariants/src/lib.rs` — each gains exactly one `mod`
+  line (plus a doc comment in `tests/invariants/src/lib.rs`). Allowed.
+- New test files: `crates/daemon/tests/it/remote_unlock_gate_tests.rs`,
+  `crates/protocol/tests/remote_unlock_gate_tests.rs`, `crates/proximity/tests/it/arbiter_tests.rs`,
+  `crates/remote/tests/it/unlock_gate_tests.rs`, `tests/invariants/src/tap_unlock_shared_limit_contract.rs`.
+- Removed/changed assertions (`^-` with assert/#[test]/proptest/should_panic): none.
+- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance, epsilon): none.
+- Inline `mod tests` changes: none.
+- Existing `remote_unlock_permit_tests` build a dispatcher without a board, so their contract
+  (permit read-only with tap unlock off) is unchanged and still pinned.
 
 ## 3. Deep Reasoning Audit
+
 ### Logic & Architecture
-- Scenario: a pull request run. The job is skipped; GitHub reports it as `skipping`; `pr_checks_gate.sh`
-  matches the name literally in `ADVISORY_CHECKS` and only warns. `ci-success` `needs:` (ci.yml line ~904) does
-  not include `portable-macos`. PASS.
-- Scenario: another invariant pins `if: github.event_name != 'schedule'` on this job. Grep of
-  `tests/invariants/src` finds that needle only on `lock-eyes` (CIW7), `systemd-unit` (SUA6) and the distro
-  matrix job, never on `portable-macos`. PASS.
-- Scenario: the scheduled RustSec run. `workflow_dispatch` excludes `schedule`, as before. PASS.
-- Scenario: header comment item 10 and job comment vs YAML. Consistent. PASS.
+- Tried: remote permit during the tap BLE read (permit time later than the step clock) →
+  `saturating_sub` gives 0, tap refused `RateLimited` without consuming the answer
+  (`verify` returns before `last_response` is set). PASS.
+- Tried: older companion sending `RemoteUnlockPermit` during a tap lockout → the permit path now
+  passes `shared_unlock_limit`, answers `Unavailable/RateLimited`, which the old client maps to a
+  protocol error (refusal). PASS.
+- Tried: new companion, new daemon that processes the gate, records the permit, then closes →
+  fallback `RemoteUnlockPermit` is refused by the recorded permit (`Deny/RateLimited`). Fail closed. PASS.
+- Tried: grant then `confirm` failure / unlock failure / task abort → `end_tap_unlock` on both
+  return paths; an aborted step expires after `MAX_TAP_UNLOCK_IN_FLIGHT_MS` (15 s), with a
+  compile-time assertion that the post-grant path (account check + 3 logind + 2 BLE bounds) fits. PASS.
+- Tried: remote failures locking the tap path → `remote_permit` never touches failures or
+  `locked_until`; `note_external_attempt` only moves the last attempt forward. PASS.
+- Tried: tap step clock base change (process-relative → `CLOCK_MONOTONIC`) → all tap state is
+  compared within one clock; a clock read failure skips the step. PASS.
+- FINDING 1 (MINOR): tap attempt time mirrored to the arbiter is the step clock read before the
+  logind listing and BLE read (up to ~5 s stale), so after a refused tap answer the shared
+  interval seen by the remote side can be shorter than 2 s.
+- `MAX_ARBITER_UIDS` table: stale entries pruned before the size check; a 17th fresh account is
+  refused (fail closed), bounded memory. PASS.
+
 ### PAM Concurrency & Deadlines
-No PAM code touched. PASS (not applicable).
+- `crates/pam` untouched. The board is one short `std` mutex, no await under the lock
+  (`with_arbiter` closure is synchronous `verify`). Companion fallback adds at most one more
+  bounded exchange, still inside the unlock flow `timeout`. PASS.
+
 ### Panic Safety & Fail-Closed
-No production code touched. The merge gate stays fail-closed (no change to `pr_checks_gate.sh`). PASS.
+- No `unwrap/expect/panic!`/indexing in production hunks; `len_bytes.get_mut(first..)` is safe
+  for `first` in 1..=4. Poisoned board → `Unavailable/InternalError` (dispatcher) or
+  `TapRefusal::RateLimited` (driver). Clock failure → `Unavailable/InternalError`. Unknown
+  `(verdict, reason)` pairs → `UnlockPermitError::Protocol` → 503. `Response::is_allow` is only
+  read by the PAM `Auth` client, which never sends these kinds. PASS.
+
 ### Test Integrity & Anti-Weakening
-See section 2. The one removed assertion is an owner-authorized migration with a stronger replacement. PASS.
+- See section 2: additions only. New tests cover both directions of the interval, lockout,
+  other-account isolation, in-flight expiry, fallback only on close, and the HTTP refusals not
+  consuming the companion interval or counting caller failures. PASS.
+
 ### Memory, Bounds & Secrets
-Not applicable; the job keeps no secrets and the workflow-default read-only token. PASS.
+- Arbiter holds only UIDs and timestamps; table bounded at 16. Reply length still checked
+  against `MAX_MESSAGE_SIZE` before allocation. New logs are `debug!` with UIDs only, no
+  credentials, answers or device ids. PASS.
+- FINDING 2 (SUGGESTION): a same-UID local process may poll `RemoteUnlockGate` every 2 s and
+  keep the owner's tap answers refused (availability only, no unlock, no lockout).
+
 ### Supply Chain & Automation
-Action pins unchanged; no new `${{ github.event.* }}` interpolation in `run:`; permissions unchanged.
-`workflow_dispatch` already exists in `on:`, so `gh workflow run ci.yml --ref <branch>` reaches the job as the
-docs say. PASS.
+- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change. PASS.
+
 ### English-Only Policy
-All added text is English. PASS.
+- All added code, comments and docs are English. PASS.
 
 ## 4. Detailed Findings & Action Items
-- **[MINOR]** (process, not in the diff) untracked `.claude/worktrees/` in the main checkout is not ignored, so
-  `./scripts/candid_subagent.sh` / `--prepare` run on the working tree include the agent worktrees as gitlinks and
-  compute a fingerprint that differs from the committed tree. Run the working-tree gate with those worktrees
-  removed or locally excluded (e.g. `.git/info/exclude`), or rely on `--rev`, before pushing.
-- **[SUGGESTION]** `tests/invariants/src/portable_crates_contract.rs:548` — the new needle is a substring check;
-  `if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'` would still pass (the
-  `pull_request` assertion only catches the PR variant). An exact-line comparison would close it.
-- **[SUGGESTION]** `Docs/CI_CD_AND_SECURITY.md:88` and `:100` still call the macOS job "the only advisory check",
-  while `pr_checks_gate.sh` also lists the system ONNX Runtime job (pre-existing wording, not introduced here).
+
+1. **[MINOR]** `crates/daemon/src/proximity/tap_unlock.rs:354-371` — `verify_tap` receives the
+   step's `now_mono_ms`, read before `seat_lock()` (up to `TAP_LOGIND_TIMEOUT_MS` = 3 s) and
+   `read_answer` (up to `TAP_CALL_TIMEOUT_MS` = 2 s). For a refused (non-granted) tap answer the
+   mirrored `last_attempt_mono_ms` can be up to ~5 s in the past, so a remote permit less than
+   2 s after the real verification is answered `Open`. Fix: after `verify_tap`, mirror the
+   attempt at the verification time, e.g. call
+   `board.note_tap(uid, Some(now_mono_ms.saturating_add(started.elapsed() ms)), tap.locked_until())`
+   (or pass a fresh `current_monotonic_nanos()` reading as the arbiter's attempt time), as is
+   already done for `end_tap_unlock`. Grants are unaffected (in-flight mark and `end_tap_unlock`).
+2. **[SUGGESTION]** `crates/proximity/src/arbiter.rs:706` — every `Open` permit is recorded,
+   so a same-UID local process can starve the tap path by polling the gate. Record this residual
+   in `Docs/PROXIMITY_TAP_UNLOCK.md` (same-UID code already controls the session), or consider a
+   per-peer quota later.
+3. **[SUGGESTION]** `crates/remote/src/server.rs:3158-3185` — the remote side has no "in flight"
+   mark symmetric to the tap one: a tap answer verified more than 2 s after a permit whose
+   `UnlockSession` is still pending is accepted. Harmless (both paths are authenticated and
+   unlock the same session); mention it in the doc for completeness.
 
 ## 5. Final Verdict
+
 **VERDICT: APPROVED**

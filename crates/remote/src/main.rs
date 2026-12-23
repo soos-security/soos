@@ -787,7 +787,7 @@ async fn run(
     };
     // Security review 2026-11-10 (GitHub #607, #595, #637): the configured gates and the
     // global kill switch, always applied by the service.
-    let mut state = ServerState::new(config, uid, ZbusSessionSource::new())
+    let state = ServerState::new(config, uid, ZbusSessionSource::new())
         .with_credentials_path(credentials_path)
         .with_gates(gates)
         // GitHub #354: the opt-in device-bound policy of unlock and camera start (off by default).
@@ -798,11 +798,17 @@ async fn run(
         .with_lost_mode(Arc::new(DaemonLostModeClient::new(
             PathBuf::from(CAMERA_DAEMON_SOCKET_PATH),
             uid,
-        )))
+        )));
+    // GitHub #684 (owner decision of 2026-12-23): the permit asks with the kind that adds the
+    // rate limit shared with the proximity tap unlock, falling back for an older daemon. Laid
+    // out by hand: the invariant HWK45 pins the text of this call.
+    #[rustfmt::skip]
+    let state = state
         .with_unlock_permit(Arc::new(DaemonUnlockPermitClient::new(
             PathBuf::from(CAMERA_DAEMON_SOCKET_PATH),
             uid,
-        )))
+        ).with_tap_gate()));
+    let mut state = state
         // GitHub #684: the activity notice of a proximity tap unlock. Polled only when Web Push
         // is active; the daemon answers a refusal unless `[proximity] tap_unlock` is on.
         .with_tap_notice(Arc::new(DaemonTapNoticeClient::new(

@@ -30,7 +30,8 @@ use soos_daemon::presence::{DEFAULT_DRM_SYSFS_DIR, DEFAULT_KILL_SWITCH_DIR};
 use soos_daemon::proximity::gate::load_pairing_record;
 use soos_daemon::proximity::{
     remove_status, supervise_runner, write_status, PairingStore, ProximityGate, ProximityMonitor,
-    ProximityRunner, TapNoticeBoard, TapUnlockDriver, ZbusBluez, BLUEZ_CALL_TIMEOUT_MS,
+    ProximityRunner, TapNoticeBoard, TapUnlockDriver, UnlockArbiterBoard, ZbusBluez,
+    BLUEZ_CALL_TIMEOUT_MS,
 };
 use soos_daemon::sd_notify::{self, NotifyOutcome};
 use soos_daemon::shutdown::{
@@ -268,6 +269,13 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     if let Some(ref board) = tap_notice {
         dispatcher_builder = dispatcher_builder.with_tap_notice_board(board.clone());
     }
+    // The rate limit shared by the tap unlock and the remote unlock (GitHub #684, owner decision
+    // of 2026-12-23): only with `[proximity] tap_unlock = true`; off, `RemoteUnlockGate` is
+    // answered exactly like `RemoteUnlockPermit`.
+    let unlock_arbiter = proximity_settings.tap_unlock.then(UnlockArbiterBoard::new);
+    if let Some(ref board) = unlock_arbiter {
+        dispatcher_builder = dispatcher_builder.with_unlock_arbiter(board.clone());
+    }
     // Unlock with a physical security key (GitHub #817, `[hwkey] mode`, off by default): the
     // dispatcher runs the PIN blind relay only behind a mode other than `off`.
     if config.hwkey.mode != soos_hwkey::KeyMode::Off {
@@ -409,6 +417,11 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                 // An accepted tap unlock is written to the board the dispatcher answers from.
                 let tap_driver = match (tap_driver, tap_notice.clone()) {
                     (Some(driver), Some(board)) => Some(driver.with_notice_board(board)),
+                    (driver, _) => driver,
+                };
+                // The tap limiter is shared with the remote unlock through the same board.
+                let tap_driver = match (tap_driver, unlock_arbiter.as_ref()) {
+                    (Some(driver), Some(board)) => Some(driver.with_unlock_arbiter(board.clone())),
                     (driver, _) => driver,
                 };
                 let runner_task = tokio::spawn(runner.run(stop_rx.clone()));

@@ -3162,6 +3162,18 @@ async fn unlock_flow<S: SessionSource>(
                     debug!("unlock refused: the security key mode requires the key");
                     return Response::json(403, "key_required");
                 }
+                // GitHub #684 (owner decision of 2026-12-23): the rate limit the daemon shares
+                // with the proximity tap unlock. Same answer as this flow's own interval and the
+                // per-caller lockout; neither the interval nor a caller failure is recorded.
+                Ok(UnlockPermit::RateLimited) => {
+                    debug!("unlock refused: the rate limit shared with the tap unlock");
+                    return Response::json(429, "rate_limited");
+                }
+                Ok(UnlockPermit::LockedOut) => {
+                    debug!("unlock refused: the tap unlock path is locked out");
+                    shared.audit_unlock_refused(class);
+                    return Response::json(429, "rate_limited");
+                }
                 Err(err) => {
                     debug!(%err, "unlock refused: no remote unlock permit from the daemon");
                     return Response::json(503, "unavailable");

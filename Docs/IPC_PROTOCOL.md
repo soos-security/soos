@@ -67,6 +67,7 @@ Requests and events share the socket and the framing. Since GitHub #204, every c
 | `RequestKind::RemoteUnlockPermit` | 5 |
 | `RequestKind::LockStateFace` | 6 |
 | `RequestKind::TapUnlockNotice` | 7 |
+| `RequestKind::RemoteUnlockGate` | 8 |
 | `EventKind::PasswordFailed` | 0 |
 | `EventKind::PasswordSucceeded` | 1 |
 | `Verdict::Allow` | 0 |
@@ -163,6 +164,7 @@ Best-effort telemetry notification sent by PAM following password failures:
 | `RequestKind::LockStateFace` (6) | `soos-lockstatus --watch --eyes`, for the opt-in lock-screen eyes (GitHub #840): same readers as `LockState` (§14.1) | `LockStateFaceResponse`, or a `Response` with `ProtocolError` on refusal |
 
 | `RequestKind::TapUnlockNotice` (7) | `soos-remote`, for the activity notice of a proximity tap unlock (GitHub #684): a peer for its own UID, or root (§18) | `TapUnlockNoticeResponse`, or a `Response` (`Deny`/`PolicyRefused` with tap unlock off, `ProtocolError` on refusal) |
+| `RequestKind::RemoteUnlockGate` (8) | `soos-remote`, right before its `UnlockSession`: the remote unlock permit plus the rate limit shared with the proximity tap unlock (GitHub #684): a peer for its own UID, or root (§19) | `Response` (`Allow`/`PolicyRefused`, `Deny`/`PolicyRefused`, `Deny`/`RateLimited`, `Unavailable`/`RateLimited`) |
 
 ### `TapUnlockNoticeResponse`
 Returned for `RequestKind::TapUnlockNotice` (§18, GitHub #684, bounded by `TAP_UNLOCK_NOTICE_RESPONSE_MAX_PAYLOAD` = 58 bytes): `version: u8`, `request_id: [u8; 32]` (the request it answers), `sequence: u64` (varint; accepted tap unlocks of the UID since the daemon started, `0` when none), `last_unix_ms: u64` (varint; PC wall clock of the newest one), `phone: u32` (varint; the first four bytes of the paired phone's random device id). It carries no key, signature, nonce, address, signal strength or session id. After the version byte and the request id it holds three varints where a `Response` holds four, so the two never decode as each other; it is longer than every lock-state and status answer.
@@ -576,7 +578,11 @@ wake, no inference, no unlock. The companion checks that the daemon peer is root
 reply is bound to the request and fresh; any other answer is an error and the unlock is refused
 (`503 unavailable`). **Compatibility**: a daemon older than this change cannot decode index 5
 and rejects the request as malformed, so with an older daemon every remote unlock is refused
-until both are updated (fail closed); the PAM module never sends this kind.
+until both are updated (fail closed); the PAM module never sends this kind. **Since GitHub #684**
+(owner decision of 2026-12-23), with `[proximity] tap_unlock = true` a permitting mode is followed
+by the rate limit shared with the proximity tap unlock (§19): the permit is then recorded as an
+unlock attempt of `uid_hint`, and the answers `Deny`/`RateLimited` and `Unavailable`/`RateLimited`
+of §19 can come back. With `tap_unlock = false` (the default) this kind is unchanged.
 
 ## 18. Tap Unlock Notice (`RequestKind::TapUnlockNotice`, GitHub #684)
 
@@ -613,3 +619,32 @@ kind, the next one follows after 60 s; the PAM module never sends this kind.
 Evidence: `crates/protocol/tests/tap_unlock_notice_tests.rs`,
 `crates/daemon/tests/it/tap_unlock_notice_tests.rs`, `crates/remote/tests/it/tap_notice_tests.rs`
 and `tests/invariants/src/tap_unlock_notice_contract.rs` (matrix PTN1–PTN14).
+
+## 19. Remote Unlock Gate (`RequestKind::RemoteUnlockGate`, GitHub #684)
+
+ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone", item (16) (owner
+decision of 2026-12-23, option A). `soos-remote` sends one `Request` with `kind =
+RemoteUnlockGate` (wire index 8), its own UID in `uid_hint` and `service = "soos-remote"`, where it
+sent `RemoteUnlockPermit` (§17): on a short-lived connection, right before its `UnlockSession`,
+only for an authenticated request that would otherwise unlock. The daemon applies wire validation
+and the `SO_PEERCRED` rule of `Auth`, then:
+
+| Condition | Answer |
+|---|---|
+| `[hwkey] mode` requires the security key | `Deny`/`PolicyRefused` (no state read or written) |
+| `[proximity] tap_unlock = false` (the default): no shared state exists | `Allow`/`PolicyRefused` (exactly §17) |
+| the monotonic clock fails, or the shared state is unusable | `Unavailable`/`InternalError` |
+| the tap path of `uid_hint` is locked out | `Unavailable`/`RateLimited` |
+| an unlock attempt of `uid_hint` on either path less than 2 s ago, a tap unlock of `uid_hint` in flight, or 16 other accounts holding a fresh permit | `Deny`/`RateLimited` |
+| otherwise | `Allow`/`PolicyRefused`, recorded as an unlock attempt of `uid_hint` |
+
+`RemoteUnlockPermit` (§17) applies the same rows when tap unlock is on, so both kinds answer alike;
+this one lets the companion tell a daemon older than it. No camera wake, no inference, no unlock;
+logged at `debug` only. **Compatibility**: a daemon older than this change cannot decode index 8
+and closes the connection unanswered; only on a connection closed before the first byte of a
+reply does `soos-remote` send one `RemoteUnlockPermit` request instead (which, on a daemon that
+knows index 8, carries the same limit). A companion older than this change keeps sending
+`RemoteUnlockPermit` and reads the two `RateLimited` answers as errors (`503`). The PAM module
+never sends this kind. Evidence: `crates/protocol/tests/remote_unlock_gate_tests.rs`,
+`crates/daemon/tests/it/remote_unlock_gate_tests.rs`, `crates/remote/tests/it/unlock_gate_tests.rs`
+and `tests/invariants/src/tap_unlock_shared_limit_contract.rs` (matrix PTS1–PTS12).

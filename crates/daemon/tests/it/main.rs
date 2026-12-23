@@ -108,6 +108,7 @@ mod proximity_tap_unlock_tests;
 mod proximity_tests;
 mod rate_limit_reservation_tests;
 mod reason_disclosure_tests;
+mod remote_unlock_gate_tests;
 mod remote_unlock_permit_tests;
 mod request_id_logging_tests;
 mod response_timestamp_tests;

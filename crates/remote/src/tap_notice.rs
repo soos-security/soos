@@ -88,7 +88,7 @@ impl DaemonTapNoticeClient {
 
     async fn exchange(&self) -> Result<TapNoticePoll, TapNoticeError> {
         let map = |err| match err {
-            ExchangeError::Io => TapNoticeError::Io,
+            ExchangeError::Io | ExchangeError::Closed => TapNoticeError::Io,
             ExchangeError::Protocol => TapNoticeError::Protocol,
         };
         let (frame, request_id) = DaemonRequest {

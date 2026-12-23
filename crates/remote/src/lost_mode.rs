@@ -84,7 +84,7 @@ impl DaemonLostModeClient {
         .send(RequestKind::LostMode)
         .await
         .map_err(|err| match err {
-            ExchangeError::Io => LostModeError::Io,
+            ExchangeError::Io | ExchangeError::Closed => LostModeError::Io,
             ExchangeError::Protocol => LostModeError::Protocol,
         })?;
         // A fresh, request-bound `Allow` (the daemon's "the latch is armed" answer) is

@@ -13,6 +13,7 @@
     reason = "Test code uses direct assertions, indexing and arithmetic on bounded test values"
 )]
 
+mod arbiter_tests;
 mod calibration_tests;
 mod challenge_tests;
 mod config_tests;

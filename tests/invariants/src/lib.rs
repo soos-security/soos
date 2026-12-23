@@ -4700,6 +4700,13 @@ mod proximity_tap_unlock_contract;
 #[cfg(test)]
 mod tap_unlock_notice_contract;
 
+/// Rate limit shared by the proximity tap unlock and the remote unlock (GitHub #684, owner
+/// decision of 2026-12-23, option A; ADR 2026-12-19 item (16), rows PTS11-PTS12): the daemon
+/// gate kind before the pipeline, key mode first, the board behind `tap_unlock`, the driver
+/// feeding it around its one `verify`, the companion fallback and refusals, docs and ADR.
+#[cfg(test)]
+mod tap_unlock_shared_limit_contract;
+
 /// `soos-admin remote serve-check` wiring (security review 2026-11-10, PWEB-01, GitHub #586,
 /// row TSV10): printed by setup after the Serve/Funnel command, documented, NixOS path rewrite.
 #[cfg(test)]
