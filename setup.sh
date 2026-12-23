@@ -131,8 +131,8 @@ measure() {
     fi
     LEFT=$(((COLS - WIDTH) / 2))
     PAD="$(printf '%*s' "${LEFT}" '')"
-    free=$((ROWS - HEAD - PAGE_ROWS))
-    TOP=$((HEAD + 2 + (free > 0 ? free / 3 : 0)))
+    free=$(((ROWS - HEAD - PAGE_ROWS) / 3))
+    TOP=$((HEAD + 2 + (free < 0 ? 0 : free < 4 ? free : 4)))
 }
 
 fits() { ((ROWS >= MIN_ROWS && COLS >= MIN_COLS)); }
@@ -295,7 +295,7 @@ show() {
 }
 
 too_small() {
-    local RESERVE=0 # no choices here: every row is for these lines
+    local RESERVE=0 PAD="" # no choices here: the whole window is for these lines
     [[ "${AT_RISK}" != true ]] || line "${BAD}${BOLD}Do not log out or restart yet"
     line "${BOLD}Make this window larger"
     line ""
@@ -875,6 +875,9 @@ prepare_lock_screen() {
     [[ "${READY}" != true ]] || return 0
     PROBLEM="The lock screen could not be prepared"
     find_reason pam
+    if marker 'the PAM stack was restored to its content'; then
+        REASON="Your login is as it was before: your password works. Show details says what happened."
+    fi
     if marker '[SKIP] pam: --pam off'; then
         PROBLEM="soos was kept out of the lock screen on this PC earlier"
         REASON="Try again adds it. Skip leaves the lock screen as it is."

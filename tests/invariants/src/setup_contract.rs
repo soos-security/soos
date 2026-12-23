@@ -5017,7 +5017,8 @@ fn test_spa9_documentation_and_traceability() {
 
 /// A stub `pam-auth-update`: logs its arguments; `--enable` writes a `common-auth` with both soos
 /// rules and creates `common-session-noninteractive` (PAU_MODE=ok), the same with a changed
-/// pam_unix argument (badunix), or writes nothing like on a locally modified stack (refuse);
+/// pam_unix argument (badunix), with the arguments of STUB_UNIX_ARGS, as the real tool changes a
+/// rule that is no longer the first one (real), or writes nothing like on a locally modified stack (refuse);
 /// `--remove` fails with PAU_MODE=badunix_removefail.
 const STUB_PAM_AUTH_UPDATE: &str = r#"printf '%s\n' "$*" >> "${STUB_DIR}/tool.log"
 case "$*" in
@@ -5025,6 +5026,8 @@ case "$*" in
         [[ "${PAU_MODE:-ok}" == refuse ]] && exit 0
         unix="auth [success=1 default=ignore] pam_unix.so nullok"
         [[ "${PAU_MODE:-ok}" == badunix* ]] && unix="auth [success=1 default=ignore] pam_unix.so"
+        [[ "${PAU_MODE:-ok}" == badunix_usefirst ]] && unix+=" nullok use_first_pass"
+        [[ "${PAU_MODE:-ok}" == real ]] && unix="auth [success=1 default=ignore] pam_unix.so ${STUB_UNIX_ARGS}"
         printf 'auth [success=2 default=ignore] pam_soos.so\n%s\nauth [default=ignore] pam_soos.so event=password-failed timeout_ms=20\nauth requisite pam_deny.so\n' "${unix}" > "${STUB_ETC}/pam.d/common-auth"
         printf 'session required pam_unix.so\n' > "${STUB_ETC}/pam.d/common-session-noninteractive"
         ;;
@@ -5061,6 +5064,35 @@ fn test_spa10_debian_enable_rollback_and_refusal() {
     assert_eq!(code(&out), 0, "{}", text(&out));
     assert!(stdout_line(&out).starts_with("done\t"), "{}", text(&out));
     assert_eq!(d.tool_log(), "--package --enable soos soos-notify\n");
+
+    // What the real tool writes: `Auth:` of the unix profile instead of its `Auth-Initial:`.
+    // Local arguments are kept after it.
+    for (n, (before, after, expected)) in [
+        ("nullok", "nullok try_first_pass", 0),
+        ("", "try_first_pass", 0),
+        ("nullok debug", "nullok try_first_pass debug", 0),
+        ("nullok", "try_first_pass", 1),
+        ("nullok", "nullok try_first_pass use_first_pass", 1),
+        ("nullok", "nullok try_first_pass try_first_pass", 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let d = setup(&format!("deb_real{n}"));
+        fs::write(
+            d.etc().join("pam.d/common-auth"),
+            DEBIAN_COMMON_AUTH.replace("nullok", before),
+        )
+        .expect("common-auth");
+        let out = d.run_with("debian", &[("PAU_MODE", "real"), ("STUB_UNIX_ARGS", after)]);
+        assert_eq!(code(&out), expected, "{before} -> {after}: {}", text(&out));
+        let done = stdout_line(&out).starts_with("done\t");
+        assert_eq!(done, expected == 0, "{}", text(&out));
+    }
+    // `use_first_pass` would never ask for the password: still refused.
+    let d = setup("deb_usefirst");
+    let out = d.run_with("debian", &[("PAU_MODE", "badunix_usefirst")]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
 
     let d = setup("deb_rollback");
     let out = d.run_with("debian", &[("PAU_MODE", "badunix")]);

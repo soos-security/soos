@@ -31,6 +31,8 @@
 #       `pam-auth-update --package` (what any other PAM package runs) leaves
 #       /etc/pam.d/common-auth byte-identical, then scripts/uninstall.sh restores the
 #       pre-install state.
+#   D8. scripts/pam_activate.sh, the step ./setup.sh runs, activates the profiles with the
+#       real pam-auth-update; password login still works; uninstall.sh restores the state.
 #
 # Fedora (fedora:40):
 #   F1. snapshot, profile install, `authselect select custom/soos with-faillock --force`
@@ -472,6 +474,22 @@ of GitHub #574 PSTK-01: a 'done'-style control would have authenticated here)"
     rm -rf "${d6_stub}"
     assert_no_soos_reference D6
     assert_same_state D6 "${baseline}"
+    assert_password_auth soos-login
+
+    info "D8: scripts/pam_activate.sh, as run by ./setup.sh"
+    bash "${WORKSPACE_ROOT}/scripts/pam_snapshot.sh" snapshot || fail "D8: snapshot failed"
+    install -m 0644 "${WORKSPACE_ROOT}/packaging/pam/debian/soos" /usr/share/pam-configs/soos
+    install -m 0644 "${WORKSPACE_ROOT}/packaging/pam/debian/soos-notify" /usr/share/pam-configs/soos-notify
+    local d8_out
+    d8_out="$(DEBIAN_FRONTEND=noninteractive bash "${WORKSPACE_ROOT}/scripts/pam_activate.sh" \
+        --family debian --sysconfdir /etc --localstatedir /var)" || fail "D8: ${d8_out}"
+    [[ "${d8_out}" == done$'\t'* ]] || fail "D8: unexpected answer: ${d8_out}"
+    soos_primary_auth_index_of "${ca}" "${SOOS_PRIMARY_JUMP_RE}" >/dev/null
+    assert_password_auth soos-login
+    success "D8: activated (${d8_out#*$'\t'})."
+    run_uninstall D8
+    assert_no_soos_reference D8
+    assert_same_state D8 "${baseline}"
     assert_password_auth soos-login
 }
 

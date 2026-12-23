@@ -948,7 +948,8 @@ fn failed_pam_harness(tag: &str, lines: &str) -> Harness {
 }
 
 /// SSC26: a PAM stack that could not be restored stops everything: the person is told not to log
-/// out, nothing is tried again and the screen never says ready. A restored one is tried again.
+/// out, nothing is tried again and the screen never says ready. A restored one is tried again, and
+/// the page then says in plain words that the login is unchanged.
 #[test]
 fn test_ssc26_login_at_risk_is_never_passed() {
     let h = failed_pam_harness(
@@ -980,6 +981,18 @@ fn test_ssc26_login_at_risk_is_never_passed() {
     no_phone(&mut s);
     assert_eq!(s.finish().0, 0);
     assert_eq!(runs(&h), 2, "{:#?}", h.log_lines());
+
+    let path = h.repo.join("scripts/setup.sh");
+    let once = fs::read_to_string(&path).expect("engine");
+    write_exec(&path, &once.replace("; then touch ", "; then : "));
+    fs::remove_file(h.state.join("pam_failed")).expect("fail again");
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("The lock screen could not be prepared", "");
+    s.answer("your password works", "q");
+    let (_, screen) = s.finish();
+    assert!(!screen.contains("PAM"), "{screen}");
 }
 
 /// SSC27: a lock screen skipped after a failure and prepared by the phone's own run counts.
@@ -1229,7 +1242,8 @@ fn test_ssc34_the_logo_is_the_one_of_the_app() {
     for contour in contours {
         assert!(program.contains(&format!("= \"{contour}\"")), "{contour}");
     }
-    // Slanted characters give round corners, only where the terminal draws them itself.
+    // Slanted characters give round corners, only where the terminal draws them itself. The contour
+    // then has no step: no cell is cut at an eighth or a quarter.
     let slanted = |text: &str| text.contains(|c| ('\u{1fb3c}'..='\u{1fb67}').contains(&c));
     for (rows, slant) in [(4_usize, 0), (6, 0), (8, 0), (4, 1), (6, 1), (8, 1)] {
         let out = Command::new("awk")
@@ -1253,6 +1267,8 @@ fn test_ssc34_the_logo_is_the_one_of_the_app() {
         assert_eq!(star, vec![2 * (rows + 1); 3 * (rows + 2)], "{rows}");
         assert!(text.contains("48;5;2m") && text.contains("38;5;3m"));
         assert_eq!(slanted(&text), slant == 1, "{rows}");
+        let stepped = text.contains(|c| ('\u{2580}'..='\u{259f}').contains(&c));
+        assert_eq!(stepped, slant == 0, "{rows}");
     }
     for (term, vte, expected) in [
         ("xterm-256color", "7600", true),
@@ -1268,8 +1284,8 @@ fn test_ssc34_the_logo_is_the_one_of_the_app() {
         let mut s = Screen::start(&h, &[]);
         s.answer("Enter  Start", "q");
         let (_, screen) = s.finish();
-        assert!(screen.contains('\u{2584}'), "{term} {vte}");
         assert_eq!(slanted(&screen), expected, "{term} {vte}");
+        assert!(expected || screen.contains('\u{2584}'), "{term} {vte}");
     }
     // The logo grows with the window: 4 rows of 64 cells, then 6 of 96, then 8 of 128.
     for (rows, cols, wide) in [(24, 80, 64), (36, 116, 96), (48, 152, 128), (48, 80, 64)] {

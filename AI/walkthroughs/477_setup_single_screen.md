@@ -89,9 +89,16 @@ made smaller between two tries. Known limit: in that case the second prompt keep
 change of size, because `sudo` holds the text of its prompt.
 
 The owner then asked for a still sharper logo. Pictures are now taken with the real engine of GNOME Terminal (VTE 0.76),
-which also draws characters cut by a slanted line. With them the round corners and the star are smooth. The long lines of
-the S keep equal steps: their slope exists in no character, and mixing both kinds made them ragged. Other terminals keep
-the block characters.
+which also draws characters cut by a slanted line. Choosing them cell by cell gave round corners here and steps there. The
+contour is now moved to the points where those lines end, so neighbouring cells always meet: curves, star and diagonals
+have no step. Limit: no character is as flat as the long lines of the S, so they undulate by a twelfth of a cell. Other
+terminals keep the block characters.
+
+The owner's run on Ubuntu 24.04 also showed that the lock screen step failed on every default Debian and Ubuntu PC since
+GitHub #854. With the face rule in front, `pam-auth-update` writes `try_first_pass` on the password rule, and the check after the
+edit took it for a damaged rule and restored the files. The stub of the tests did not write it. The check now accepts that
+one word, on Debian only, and D8 of `tests/docker/pam_rollback_test.sh` runs the step with the real tool. The page also
+says in plain words that the login is unchanged, instead of the message of the engine.
 
 ## 8. What automated tests do not cover
 

@@ -4135,6 +4135,7 @@ mod tests {
             "pam-auth-update --package --enable soos soos-notify",
             "authselect select custom/soos with-faillock --force",
             "scripts/pam_snapshot.sh",
+            "scripts/pam_activate.sh",
             "scripts/uninstall.sh",
             "sha256sum",
             "pamtester",

@@ -7,8 +7,9 @@
 # Prints one piece per line: the wordmark, 16 pieces of `rows` cells for each of its rows; then the
 # star at rest, after an eighth and after a quarter turn, `rows` + 2 lines of 2 * (`rows` + 1) cells
 # each. The shapes are drawn from the contours of the app, so they are sharp at every size: each
-# cell gets the character nearest to the 8 x 24 points it covers, without shades. slant=1 adds the
-# characters cut by a slanted line, for a terminal that draws them itself.
+# cell gets the character nearest to the 8 x 24 points it covers, without shades. slant=1 is for a
+# terminal that draws the characters cut by a slanted line itself: the contour then goes from cell
+# to cell through the ends of those lines, so it has no steps.
 
 function edge(x, y) {
     if (y != py) { ex[ne] = px; ey[ne] = py; fx[ne] = x; fy[ne] = y; ne++ }
@@ -34,29 +35,72 @@ function contour(path,    t, n, i, k, c, x, y, u, v) {
         }
         if (c != "V") x = t[i++]
         if (c != "H") y = t[i++]
-        if (c == "M") { px = X(x, y); py = Y(x, y); first_x = px; first_y = py }
-        else { if (c == "L") line[ne] = 1; place(x, y) }
+        if (c == "M") { first_x = wx = X(x, y); first_y = wy = Y(x, y); px = near_x(wx); py = near_y(wy) }
+        else if (c == "L" && slant) long_line(X(x, y), Y(x, y))
+        else place(x, y)
     }
-    edge(first_x, first_y)
+    walk(first_x, first_y); edge(near_x(first_x), near_y(first_y))
 }
 function X(x, y) { return ox + sx * ((x - cx) * co - (y - cy) * si) }
 function Y(x, y) { return oy + sy * ((x - cx) * si + (y - cy) * co) }
-function place(x, y) { edge(X(x, y), Y(x, y)) }
+function place(x, y) { walk(X(x, y), Y(x, y)) }
+
+# The slanted lines end at the halves of the upper and lower sides of a cell and at the thirds of
+# its left and right sides. The nearest ones, the same on both sides of the centre (mx, my).
+function near(u, middle, n,    d) {
+    if (!slant) return u
+    d = (u - middle) * n
+    return middle + (d < 0 ? -int(0.499999 - d) : int(d + 0.499999)) / n
+}
+function near_x(x) { return near(x, mx, 2) }
+function near_y(y) { return near(y, my, 3) }
+
+# Continues the contour to (x, y): with slant, through the points where it enters a cell.
+function walk(x, y,    i, g, t) {
+    if (slant && x != wx && y != wy) {
+        nenter = 0
+        for (g = int((wx < x ? wx : x) - 0.000001); g <= wx || g <= x; g++) {
+            t = (g - wx) / (x - wx)
+            if (t >= 0 && t <= 1) enter(t, g, near_y(wy + t * (y - wy)))
+        }
+        for (g = int((wy < y ? wy : y) - 0.000001); g <= wy || g <= y; g++) {
+            t = (g - wy) / (y - wy)
+            if (t >= 0 && t <= 1) enter(t, near_x(wx + t * (x - wx)), g)
+        }
+        for (i = 0; i < nenter; i++) edge(enter_x[i], enter_y[i])
+    } else {
+        edge(near_x(wx), near_y(wy)); edge(near_x(x), near_y(y))
+    }
+    wx = x; wy = y
+}
+function enter(t, x, y,    j) {
+    for (j = nenter++; j > 0 && at[j-1] > t; j--) {
+        at[j] = at[j-1]; enter_x[j] = enter_x[j-1]; enter_y[j] = enter_y[j-1]
+    }
+    at[j] = t; enter_x[j] = x; enter_y[j] = y
+}
+# The long lines of the S: a third of a cell down every two cells, the nearest slope that keeps an
+# even rhythm. The small shift settles which of the two cells is the slanted one.
+function long_line(x, y,    shift) {
+    shift = x < wx ? 0.001 : -0.001
+    wy = y + (wx - x) / 6 + shift
+    walk(x, y + shift)
+    wy = y
+}
 
 # Fills the contours (even-odd) into h rows of w cells and prints them in pieces of `piece` cells.
 function fill(w, h, piece,    r, q, y, i, j, k, n, a, b, x, cell) {
-    split("", total); split("", point); split("", stepped)
+    split("", total); split("", point)
     for (q = 0; q < h * 24; q++) {
         y = (q + 0.5) / 24; r = int(q / 24); n = 0
         for (i = 0; i < ne; i++)
             if ((ey[i] <= y) != (fy[i] <= y)) {
                 x = ex[i] + (y - ey[i]) * (fx[i] - ex[i]) / (fy[i] - ey[i])
-                if (i in line) stepped[r * w + int(x)]
                 for (j = n++; j > 0 && at[j-1] > x; j--) at[j] = at[j-1]
                 at[j] = x
             }
         for (i = 0; i + 1 < n; i += 2) {
-            a = int(at[i] * 8 + 0.5); b = int(at[i+1] * 8 + 0.5)
+            a = int(at[i] * 8 + 0.5); b = int(at[i+1] * 8 + 0.499999)
             if (a < 0) a = 0
             if (b > w * 8) b = w * 8
             for (k = a; k < b; k++) {
@@ -71,7 +115,7 @@ function fill(w, h, piece,    r, q, y, i, j, k, n, a, b, x, cell) {
             for (j = i; j < i + piece; j++) printf "%s", glyph(r * w + j)
             print ""
         }
-    ne = 0; split("", line)
+    ne = 0
 }
 
 # Keeps the character with the fewest wrong points: it covers n points, s of them in the shape.
@@ -81,7 +125,7 @@ function try(char, n, s,    wrong) {
     if (wrong < best) { best = wrong; best_char = char; ink = shape; paper = band }
     if (192 - wrong < best) { best = 192 - wrong; best_char = char; ink = band; paper = shape }
 }
-function glyph(cell,    k, q, m, n, s, text) {
+function glyph(cell,    k, q, m, s, text) {
     whole = total[cell] + 0
     best = 193
     try(" ", 0, 0)
@@ -91,9 +135,7 @@ function glyph(cell,    k, q, m, n, s, text) {
             under[k, 24] = 0
             for (q = 23; q >= 0; q--) under[k, q] = under[k, q + 1] + ((cell, k, q) in point)
         }
-        # The long lines of the S have equal steps: no slanted character has their slope.
-        n = cell in stepped ? nflat : nglyph
-        for (m = 1; m <= n; m++) {
+        for (m = 1; m <= nglyph; m++) {
             s = 0
             for (k = 0; k < 8; k++) s += under[k, from[m, k]] - under[k, to[m, k]]
             try(char[m], size[m], s)
@@ -121,8 +163,8 @@ BEGIN {
         for (k = 0; k < 8; k++) cover(k, list[i + (k < 4 ? 1 : 3)], list[i + (k < 4 ? 2 : 4)])
     }
     # Cells filled below a line: its ends, across (0 to 8) and down (0 to 24).
-    nflat = nglyph
-    n = slant ? split("🬼 0 16 4 24 🬽 0 16 8 24 🬾 0 8 4 24 🬿 0 8 8 24 " \
+    n = slant ? split("🬭 0 16 8 16 🬹 0 8 8 8 " \
+        "🬼 0 16 4 24 🬽 0 16 8 24 🬾 0 8 4 24 🬿 0 8 8 24 " \
         "🭀 0 0 4 24 🭁 0 8 4 0 🭂 0 8 8 0 🭃 0 16 4 0 " \
         "🭄 0 16 8 0 🭅 0 24 4 0 🭆 0 16 8 8 🭇 4 24 8 16 " \
         "🭈 0 24 8 16 🭉 4 24 8 8 🭊 0 24 8 8 🭋 4 24 8 0 " \
@@ -145,13 +187,13 @@ BEGIN {
     blade[2] = "M148 148V296C148 214.262 81.7381 148 0 148Z"
 
     shape = pale
-    co = 1; si = cx = cy = ox = oy = 0
+    co = 1; ne = si = cx = cy = ox = oy = 0; mx = rows * 8; my = rows / 2
     sx = rows * 16 / 1752; sy = rows / 219
     for (i = 1; i <= 4; i++) contour(word[i])
     fill(rows * 16, rows, rows)
 
     shape = pink
-    cx = cy = 148; ox = rows + 1; oy = (rows + 2) / 2
+    cx = cy = 148; ox = mx = rows + 1; oy = my = (rows + 2) / 2
     sy = (rows + 1) / 296; sx = sy * 2
     split("1 0.70710678 0", cosine, " ")
     for (turn = 1; turn <= 3; turn++) {

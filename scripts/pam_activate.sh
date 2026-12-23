@@ -31,7 +31,8 @@
 #                rollback reselects it and puts the record back as it was (or removes it)
 #      Debian and Fedora tools only manage /etc: with another --sysconfdir they are a skip.
 #   5. post-check: the probe reports `active`, the stack file is non-empty and still holds an
-#      `auth` pam_unix.so rule with the same arguments as before (the password prompt stays)
+#      `auth` pam_unix.so rule with the same arguments as before (the password prompt stays);
+#      Debian: also with try_first_pass, which pam-auth-update adds to a rule after the first
 #
 # Never touches pam.d/gdm-password (`soos-admin gdm` stays separate) or any other service file.
 #
@@ -524,7 +525,11 @@ esac
 after="$(probe_status)" || fail "the PAM stack probe gave no answer after the edit"
 [[ "${after%%$'\t'*}" == active ]] || fail "the PAM stack probe does not report pam_soos.so as active after the edit"
 stack_file_ok "${TARGET}" || fail "${TARGET} is empty or unreadable after the edit"
-[[ "$(unix_rule_args "${TARGET}")" == "${UNIX_BEFORE}" ]] \
+UNIX_AFTER="$(unix_rule_args "${TARGET}")"
+# With the face rule in front, pam-auth-update writes the `Auth:` form of the unix profile instead
+# of its `Auth-Initial:` form. try_first_pass still asks for the password when there is none yet.
+[[ "${UNIX_AFTER}" == "${UNIX_BEFORE}" \
+        || ( "${FAMILY}" == debian && "${UNIX_AFTER/ try_first_pass/}" == "${UNIX_BEFORE% }" ) ]] \
     || fail "${TARGET} no longer holds the original auth rule of pam_unix.so"
 if [[ "${FAMILY}" == arch ]]; then
     cmp -s -- "${TARGET}" "${WORK}/system-auth.new" || fail "${TARGET} does not hold the edit that was written"
