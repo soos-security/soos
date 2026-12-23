@@ -3,7 +3,7 @@
 - **Date**: 2026-12-23
 - **Issue**: GitHub #901 (completes the goal of #707 and #362) — **Branch**: `feat/setup-single-screen`
 - **ADR**: 2026-12-23 "One Command, One Screen: `./setup.sh`"
-- **Matrix criteria**: SSC1–SSC28 (new); SET, STW and RH rows still hold
+- **Matrix criteria**: SSC1–SSC32 (new); SET, STW and RH rows still hold
 - **Spec**: `AI/architect_spec_setup_single_screen.md`
 
 ## 1. Problem
@@ -72,7 +72,15 @@ password. The text belongs to `pam_soos.so` and is left to its own change.
 
 The refused enrollment on that infrared camera is not explained here; it can happen in the app too.
 
-## 7. What automated tests do not cover
+## 7. The look
+
+The first version was plain text on the terminal's background, which the owner found below the rest of the project. The
+screen now has the look of the app: blue band, wordmark, pink star, pale page, buttons and a filled progress bar. Every
+page was rendered as a picture on a fake PC, in five window sizes and in plain text, to correct what tests do not see: a
+blurred logo, a sentence cut in a narrow window, `sudo`'s "Sorry, try again." stuck to the left edge. A page is now a list
+of paragraphs, so that it can be drawn again when the window changes size.
+
+## 8. What automated tests do not cover
 
 CI never runs the complete setup on a real PC: the real `sudo` prompt, a real camera, a real Tailscale account and a real
 phone need a manual run.

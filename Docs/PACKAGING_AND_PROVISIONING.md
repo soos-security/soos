@@ -35,7 +35,7 @@ The `soos` installation script (`scripts/install.sh`) guarantees the following f
 ### 3.0 One-Command Setup (`scripts/setup.sh`, GitHub #372)
 
 **The command for a person is `./setup.sh`** (GitHub #901; ADR 2026-12-23 "One Command, One Screen: `./setup.sh`"; matrix
-SSC1–SSC28): one screen, written in bash so that it opens on a PC where nothing is installed, with no installation logic
+SSC1–SSC32): one screen, written in bash so that it opens on a PC where nothing is installed, with no installation logic
 of its own. It runs `scripts/setup.sh` (the engine, the rest of this section) with its output in
 `${XDG_STATE_HOME:-~/.local/state}/soos/setup.log` (0600, a new file at each run), and says "soos is ready" (exit 0) once
 the daemon runs and the lock screen is prepared. It never asks for a face: a PC may have no camera, and the last page
@@ -43,6 +43,9 @@ opens the soos app, where the face is added. It takes only `--help` and the five
 changing nothing, as root, over SSH or without a terminal. The `sudo` prompt, the Tailscale sign-in link and the pairing
 code go straight to the terminal, never to the log. The `sudo` ticket is kept alive while the screen is open and dropped
 when it closes, except after a PAM edit that could not be restored: the repair needs it.
+
+The screen has the look of the desktop app. It needs 20 rows and 60 columns, and 36 rows for the pairing code. With
+`NO_COLOR=1`, without UTF-8 or on a Linux console it is plain text in the terminal's own colours.
 
 The engine serves it in four ways. `--progress` (internal) passes `CARGO_TERM_PROGRESS_WHEN=always` and
 `CARGO_TERM_PROGRESS_WIDTH=80` to the workspace build, so its log carries the done/total counter, and asks for root

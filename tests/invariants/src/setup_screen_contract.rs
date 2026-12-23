@@ -1,5 +1,5 @@
 //! One command, one screen: `./setup.sh` (GitHub #901; ADR 2026-12-23 "One Command, One Screen:
-//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC28).
+//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC32).
 //!
 //! A child module of `setup_contract`, so that it reuses its fake checkout. The screen runs on a
 //! pseudo-terminal given by `script` (util-linux) and is driven key by key: a key is sent only
@@ -26,6 +26,7 @@ const STUB_SUDO_TICKET: &str = r#"
 case "${1:-} ${2:-}" in
     "-n -v") echo refresh >> "${STUB_STATE}/refresh"; [[ -e "${STUB_STATE}/ticket" ]]; exit ;;
     "-v -p") printf '%s' "$3" > /dev/tty; IFS= read -rs _ < /dev/tty; touch "${STUB_STATE}/ticket"; exit 0 ;;
+    "--version ") echo "Sudo version 1.9.16"; exit 0 ;;
     "-k ") rm -f "${STUB_STATE}/ticket"; exit 0 ;;
     "-n --") [[ -e "${STUB_STATE}/ticket" ]] || { echo "sudo: a password is required" >&2; exit 1; }; shift ;;
     "-- "*) echo "sudo would ask under the progress bar" >&2; exit 97 ;;
@@ -150,10 +151,15 @@ impl Screen {
     }
 
     fn start_with_rows(h: &Harness, args: &[&str], rows: u16) -> Self {
+        Self::start_after(h, args, rows, "")
+    }
+
+    /// `first`: shell commands run in the terminal before the screen.
+    fn start_after(h: &Harness, args: &[&str], rows: u16, first: &str) -> Self {
         fs::write(&h.log, "").expect("reset log");
         let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
         let mut line = vec![
-            format!("stty rows {rows} cols 80; exec"),
+            format!("stty rows {rows} cols 80; {first} exec"),
             quote(&bash_path().display().to_string()),
             quote(&h.repo.join(SCREEN).display().to_string()),
         ];
@@ -702,7 +708,7 @@ fn test_ssc16_docs_adr_matrix_walkthrough() {
     assert!(read_repo("Docs/SETUP_TUI_CRATE.md").contains("`./setup.sh`"));
     assert!(read_repo("AI/DECISIONS.md").contains("One Command, One Screen: `./setup.sh`"));
     let matrix = read_repo("AI/VERIFICATION_MATRIX.md");
-    for n in 1..=28 {
+    for n in 1..=32 {
         assert!(matrix.contains(&format!("| SSC{n} |")), "row SSC{n}");
     }
     assert!(workspace_root()
@@ -1037,4 +1043,146 @@ fn test_ssc28_ctrl_c_does_not_hide_a_failed_restore() {
     }
     let helper = read_repo("scripts/pam_activate.sh");
     assert!(!helper.contains("trap - HUP"), "a signal must not stop it");
+}
+
+/// The blue of the band and the pale page of the desktop app, as background colours.
+const BLUE_PAGE: &str = "48;2;0;71;187m";
+const PALE_PAGE: &str = "48;2;237;241;255m";
+
+fn in_colour(h: &mut Harness) {
+    h.set_env("LC_ALL", "C.UTF-8");
+    h.set_env("COLORTERM", "truecolor");
+}
+
+/// SSC29: the screen wears the look of the app where the terminal can show it, and gives the
+/// terminal back as it was. `NO_COLOR` or no UTF-8: plain text, no colour of ours.
+#[test]
+fn test_ssc29_look_of_the_app_or_plain_text() {
+    let mut h = screen_harness("look");
+    in_colour(&mut h);
+    let mut s = Screen::start(&h, &[]);
+    no_phone(&mut s);
+    let (code, screen) = s.finish();
+    assert_eq!(code, 0, "{screen}");
+    for part in [BLUE_PAGE, PALE_PAGE, "\u{2580}", "\x1b]2;soos setup\x07"] {
+        assert!(screen.contains(part), "{part:?}");
+    }
+    let end = &screen[screen.rfind(PALE_PAGE).unwrap()..];
+    for part in [
+        "\x1b[0m",
+        "\x1b[?7h",
+        "\x1b[?25h",
+        LEAVE_SCREEN,
+        "\x1b[23;2t",
+    ] {
+        assert!(end.contains(part), "{part:?} at the end: {end:?}");
+    }
+    for (name, value) in [("NO_COLOR", "1"), ("LC_ALL", "C")] {
+        let mut h = screen_harness(&format!("plain_{name}"));
+        in_colour(&mut h);
+        h.set_env(name, value);
+        let mut s = Screen::start(&h, &[]);
+        no_phone(&mut s);
+        let (code, screen) = s.finish();
+        assert_eq!(code, 0, "{screen}");
+        for part in ["38;2;", "48;2;", "48;5;", "\u{2580}", "\x1b]"] {
+            assert!(!screen.contains(part), "{name}: {part:?}");
+        }
+        assert_eq!(screen.is_ascii(), name == "LC_ALL", "{name}");
+    }
+}
+
+/// SSC30: a new window size draws the page and its choices again.
+#[test]
+fn test_ssc30_a_new_size_draws_the_page_again() {
+    let mut h = screen_harness("resize");
+    in_colour(&mut h);
+    let grow = "(sleep 2; stty rows 40 cols 120) < /dev/tty &";
+    let mut s = Screen::start_after(&h, &[], 24, grow);
+    s.answer("Enter  Start", "");
+    // The band is as wide as the new window: its corner is at column 120.
+    let end = Instant::now() + WAIT;
+    while !s.all().contains(";120H") {
+        assert!(Instant::now() < end, "{}", s.all());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.answer("Welcome to soos", "");
+    s.answer("Enter  Start", "q");
+    assert_ne!(s.finish().0, 0);
+}
+
+/// SSC31: in the smallest window a long problem leaves room for its choices, and nothing is ever
+/// written below the last row, which would move the page.
+#[test]
+fn test_ssc31_a_long_problem_fits_the_smallest_window() {
+    let long = "a long reason ".repeat(28);
+    let mut h = failed_pam_harness(
+        "small",
+        &format!(
+            "'[FAIL] pam: {long}' '[ERROR] the PAM stack could NOT be restored automatically'"
+        ),
+    );
+    in_colour(&mut h);
+    let mut s = Screen::start_after(&h, &[], 20, "stty cols 60;");
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Do not log out or restart yet", "");
+    s.answer("Show details", "");
+    s.answer("Confirm", "q");
+    let (_, screen) = s.finish();
+    let lowest = screen
+        .split("\x1b[")
+        .filter_map(|part| part.split_once('H')?.0.split_once(';')?.0.parse().ok())
+        .max();
+    assert_eq!(lowest, Some(20), "the last row is used, none below it");
+}
+
+/// SSC32: the pairing code is drawn on a dark page, which its light modules need.
+#[test]
+fn test_ssc32_the_pairing_code_has_a_dark_page() {
+    let mut h = phone_harness("darkcode");
+    in_colour(&mut h);
+    let mut s = Screen::start_with_rows(&h, &[], 45);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Add your phone?", DOWN);
+    s.answer("Set up", ENTER);
+    s.answer("Where will you use it?", ENTER);
+    s.answer("Sign in", ENTER);
+    s.answer("QRSECRET", "");
+    s.answer("soos is ready", ENTER);
+    let (code, screen) = s.finish();
+    assert_eq!(code, 0, "{screen}");
+    let (before, after) = screen.split_once("QRSECRET").expect("the code");
+    assert!(before.rfind(BLUE_PAGE) > before.rfind(PALE_PAGE));
+    assert!(after.contains(PALE_PAGE), "the next page is light again");
+}
+
+/// SSC32: a phone skipped at its code is not shown as connected, even when the companion itself is
+/// published on the tailnet only (exit 8). The link under the code may wrap.
+#[test]
+fn test_ssc32_a_skipped_phone_is_not_connected() {
+    let mut h = phone_harness("skipcode");
+    h.set_env("STUB_PUBLISH_RC", "8");
+    write_exec(
+        &h.dir.join("fakes/soos-remote"),
+        &format!(
+            "#!{}\n[[ \"${{1:-}}\" != phone ]] || echo QRSECRET\n",
+            bash_path().display()
+        ),
+    );
+    let mut s = Screen::start_with_rows(&h, &[], 45);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Add your phone?", DOWN);
+    s.answer("Set up", ENTER);
+    s.answer("Where will you use it?", ENTER);
+    s.answer("Sign in", ENTER);
+    s.answer("Waiting for your phone", "s");
+    s.answer("Phone not connected", ENTER);
+    let (code, screen) = s.finish();
+    assert_eq!(code, 0, "{screen}");
+    assert!(!screen.contains("Phone connected"), "{screen}");
+    let before = &screen[..screen.find("QRSECRET").expect("the code")];
+    assert!(before.rfind("\x1b[?7h") > before.rfind("\x1b[?7l"));
 }

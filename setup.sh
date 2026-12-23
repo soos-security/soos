@@ -32,12 +32,33 @@ readonly STEPS=("Check this PC" "Install the tools" "Build soos" "Install soos"
     "Prepare the lock screen" "Connect your phone (optional)")
 readonly NOTES=("Looking at this PC."
     "Installing what soos needs."
-    "The first build takes several minutes. You can keep using this PC."
+    "This takes several minutes. You can keep using this PC."
     "Your password keeps working as usual."
     "Your password keeps working as usual."
-    "Preparing the link with your phone. This can take a few minutes.")
+    "Preparing the link with your phone. A few minutes.")
 readonly STARTS=(0 3 12 75 92 96)
 readonly BUILD_STEP=2 LOCK_STEP=4 PHONE_STEP=5
+# The wordmark and the star of soos (crates/brand-reveal/src/geometry.rs) as pixels: 0 is the blue
+# of the band, 4 the full colour. The star has three frames, a quarter turn from first to last.
+readonly MARK_COLS=48 STAR_COLS=10
+readonly WORDMARK=(
+    344444444444244444444442244444444442344444444444
+    444444444444444444444444444444444444444444444444
+    134441000024420000000024420000000000134441000024
+    001344310024420000000024220000000000001344310024
+    420013443100000000000022420000000024420013443100
+    420000144431000000000024420000000024420000144431
+    444444444444444444444444444444444444444444444444
+    444444444443244444444442244444444442444444444443
+)
+readonly STAR=(
+    0000000000 0000000000 0000010000 0000030000 0000042000 0000044310
+    0134400000 0002400000 0000300000 0000100000 0000000000 0000000000
+    0000000000 0000000000 0000110000 0000330000 0002442000 0134444310
+    0134444310 0002442000 0000330000 0000110000 0000000000 0000000000
+    0000000000 0000000000 0000100000 0000300000 0002400000 0134400000
+    0000044310 0000042000 0000030000 0000010000 0000000000 0000000000
+)
 STATES=(todo todo todo todo todo todo)
 
 PREFIX="/usr"
@@ -57,6 +78,9 @@ SCREEN_OPEN=false
 PAINTER=""
 KEEPER=""
 SAVED_TTY=""
+PHONE_ON=false
+LOGO_ROWS=24                  # the smallest window that shows the logo
+RESERVE=0                     # rows kept free below the page for its choices
 LOG=""
 
 usage() {
@@ -97,49 +121,186 @@ measure() {
     WIDTH=$((COLS - 4 < 64 ? COLS - 4 : 64))
     LEFT=$(((COLS - WIDTH) / 2))
     PAD="$(printf '%*s' "${LEFT}" '')"
+    # Rows of the band: the logo, or one line of text.
+    HEAD=6
+    ((DEPTH > 0 && ROWS >= LOGO_ROWS && WIDTH >= 60)) || HEAD=1
 }
 
-choose_style() {
-    BOLD='\e[1m' DIM='\e[2m' ACCENT='\e[36m' GOOD='\e[32m' BAD='\e[31m' PLAIN='\e[0m'
-    if [[ -n "${NO_COLOR:-}" ]]; then
-        ACCENT='' GOOD='' BAD=''
-    fi
-    local charset="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
-    if [[ "${charset,,}" =~ utf-?8 && "${TERM}" != linux ]]; then
-        SPIN=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
-        TICK='✓' CROSS='✗' DOT='·' FULL='━' EMPTY='─' POINT='›'
+# $1: a variable for a colour of the desktop app (crates/gui/src/theme.rs); $2: the nearest of the
+# 256 colours; then red, green, blue.
+tone() {
+    if ((DEPTH == 24)); then
+        printf -v "$1" '2;%s;%s;%s' "$3" "$4" "$5"
     else
-        SPIN=('|' '/' '-' "\\\\")
-        TICK='*' CROSS='x' DOT='.' FULL='#' EMPTY='-' POINT='>'
+        printf -v "$1" '5;%s' "$2"
     fi
 }
 
-line() { out "${PAD}$1${PLAIN}\e[K\r\n"; }
-
-# A blank page with its title; the cursor is left below it. CAN ends a sequence that a killed
-# painter may have left unfinished.
-page() {
-    measure
-    out "\030${PLAIN}\e[2J\e[H\r\n"
-    line "${BOLD}soos${PLAIN}"
-    line ""
-    line "${BOLD}$1"
-    line ""
+# The look of the desktop app: blue band, pale page. Without UTF-8 or enough colours, plain text
+# in the terminal's own colours.
+choose_style() {
+    local charset="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
+    DEPTH=0
+    KEYS='Up/Down' BULLET='-' TICK='*' CROSS='x' DOT='.' FULL='#' EMPTY='-' POINT='>'
+    SPIN=('|' '/' '-' "\\\\")
+    if [[ "${charset,,}" =~ utf-?8 && "${TERM}" != linux ]]; then
+        KEYS='↑↓' BULLET='•' TICK='✓' CROSS='✗' DOT='○' FULL='━' EMPTY='─' POINT='›'
+        SPIN=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+        if [[ -n "${NO_COLOR:-}" ]]; then
+            DEPTH=0
+        elif [[ "${COLORTERM:-}" =~ ^(truecolor|24bit)$ ]]; then
+            DEPTH=24
+        elif [[ "${TERM}" == *256color* ]]; then
+            DEPTH=8
+        fi
+    fi
+    light_page
+    ((DEPTH == 0)) || draw_pixels
 }
 
-# Prints text as lines of at most WIDTH characters.
+# PICK and REST: the chosen row of a list and the others.
+light_page() {
+    BOLD='\e[1m' DIM='\e[2m' ACCENT='\e[36m' GOOD='\e[32m' BAD='\e[31m' PLAIN='\e[0m'
+    [[ -z "${NO_COLOR:-}" ]] || ACCENT='' GOOD='' BAD=''
+    BAND="${PLAIN}" PICK="${ACCENT}${BOLD}" REST=''
+    ((DEPTH > 0)) || return 0
+    local blue pale ink muted track soft good bad
+    tone blue 25 0 71 187
+    tone pale 255 237 241 255
+    tone ink 234 16 24 32
+    tone muted 241 90 98 112
+    tone track 189 220 228 252
+    tone soft 189 201 214 250
+    tone good 22 20 108 42
+    tone bad 88 138 20 38
+    PLAIN="\e[0;38;${ink};48;${pale}m"
+    DIM="\e[38;${muted}m" ACCENT="\e[38;${blue}m" GOOD="\e[38;${good}m" BAD="\e[38;${bad}m"
+    BAND="\e[0;38;${pale};48;${blue}m" SOFT="\e[38;${soft}m"
+    PICK="${BAND}${BOLD}" REST="\e[48;${track}m"
+    CORNER="\e[0;38;${blue};48;${pale}m"
+}
+
+# The pairing code is drawn for a dark page: all blue.
+blue_page() {
+    ((DEPTH > 0)) || return 0
+    PLAIN="${BAND}" DIM="${SOFT}" ACCENT="${BOLD}"
+}
+
+# Two rows of pixels are one row of half blocks. LOGO: one entry per cell; STARS: one per row.
+draw_pixels() {
+    local i k row
+    local -a white=() pink=()
+    local -a near_white=(25 68 110 153 255) near_pink=(25 61 97 140 176)
+    for i in 0 1 2 3 4; do
+        tone "white[i]" "${near_white[i]}" $((237 * i / 4)) $((71 + 170 * i / 4)) $((187 + 17 * i))
+        tone "pink[i]" "${near_pink[i]}" $((229 * i / 4)) $((71 + 21 * i)) $((187 + 33 * i / 4))
+    done
+    LOGO=() STARS=()
+    for ((i = 0; i < ${#WORDMARK[@]}; i += 2)); do
+        for ((k = 0; k < MARK_COLS; k++)); do
+            LOGO+=("\e[38;${white[${WORDMARK[i]:k:1}]};48;${white[${WORDMARK[i + 1]:k:1}]}m▀")
+        done
+    done
+    for ((i = 0; i < ${#STAR[@]}; i += 2)); do
+        row=""
+        for ((k = 0; k < STAR_COLS; k++)); do
+            row+="\e[38;${pink[${STAR[i]:k:1}]};48;${pink[${STAR[i + 1]:k:1}]}m▀"
+        done
+        STARS+=("${row}")
+    done
+}
+
+# --- pages ------------------------------------------------------------------
+# A page is a list of paragraphs, drawn by `show`, so that a new window size can draw it again.
+
+at() { out "\e[$1;$2H"; }
+
+line() {
+    ((ROW <= ROWS - RESERVE)) || return 0
+    at "${ROW}" 1
+    out "${PAD}$1${PLAIN}\e[K"
+    ROW=$((ROW + 1))
+}
+
+# Columns $1 to $1 + $2 of the wordmark.
+logo() {
+    local i cells
+    for i in 0 1 2 3; do
+        printf -v cells '%s' "${LOGO[@]:i * MARK_COLS + $1:$2}"
+        at $((i + 2)) $((LEFT + 1 + $1))
+        out "${cells}"
+    done
+}
+
+star() {
+    local i
+    for i in 0 1 2 3 4 5; do
+        at $((i + 1)) $((LEFT + WIDTH - STAR_COLS + 1))
+        out "${STARS[$1 * 6 + i]}"
+    done
+}
+
+# Clears the window and draws the band. CAN ends a sequence that a killed painter may have left
+# unfinished.
+band() {
+    local i
+    out "\030${PLAIN}\e[2J"
+    ROW=$((HEAD + 2))
+    if ((HEAD == 1)); then
+        at 1 1
+        out "${BAND}${PAD}${BOLD}soos\e[K${PLAIN}"
+        return 0
+    fi
+    for ((i = 1; i <= HEAD; i++)); do
+        at "${i}" 1
+        out "${BAND}\e[K"
+    done
+    if [[ "${PLAIN}" != "${BAND}" ]]; then
+        at $((HEAD + 1)) 1
+        out "${CORNER}▛"
+        at $((HEAD + 1)) "${COLS}"
+        out "▜"
+    fi
+    ((${1:-0} == 1)) || logo 0 "${MARK_COLS}"
+    ((${1:-0} == 1)) || star 0
+    out "${PLAIN}"
+}
+
+page() {
+    SCENE=("${2:-}" "${BOLD}" "$1" "" "" "")
+}
+say() { SCENE+=("" "" "$1"); }
+hint() { SCENE+=("" "${DIM}" "$1"); }
+item() { SCENE+=("$1" "" "$2"); }
+gap() { SCENE+=("" "" ""); }
+
+# Draws the page. Its last lines are left out when they would push its choices out of the window.
+show() {
+    local i
+    measure
+    DRAWN="${ROWS} ${COLS}"
+    band "$@"
+    for ((i = 0; i < ${#SCENE[@]}; i += 3)); do
+        paragraph "${SCENE[i]}" "${SCENE[i + 1]}" "${SCENE[i + 2]}"
+    done
+    at "${ROW}" 1
+}
+
+# Prints text as lines of at most WIDTH characters, after its mark ($1) if it has one.
 paragraph() {
-    local style="$1" word row=""
+    local mark="${1:+$1${PLAIN}  }" style="$2" word row="" room="${WIDTH}"
     local -a words
-    read -r -a words <<< "$2" || true
+    [[ -z "$1" ]] || room=$((WIDTH - 3))
+    read -r -a words <<< "$3" || true
     for word in "${words[@]}"; do
-        if ((${#row} + ${#word} + 1 > WIDTH)) && [[ -n "${row}" ]]; then
-            line "${style}${row}"
+        if ((${#row} + ${#word} + 1 > room)) && [[ -n "${row}" ]]; then
+            line "${mark}${style}${row}"
             row=""
+            mark="${1:+   }"
         fi
         row+="${row:+ }${word}"
     done
-    line "${style}${row}"
+    line "${mark}${style}${row}"
 }
 
 # Printable ASCII only: a log line can hold anything, terminal sequences included.
@@ -149,11 +310,17 @@ plain_text() {
     printf '%s' "${text//\\/\/}"
 }
 
+# The title of the window, put back at the end.
+title() { ((DEPTH == 0)) || out "\e]2;$1\a"; }
+
 open_screen() {
     SAVED_TTY="$(stty -g)"
     SCREEN_OPEN=true
     stty -echo
-    out '\e[?1049h\e[?25l'
+    # No line wrap: a long line is cut, and never moves the page.
+    out '\e[?1049h\e[?25l\e[?7l'
+    ((DEPTH == 0)) || out '\e[22;2t'
+    title "soos setup"
 }
 
 stop_painter() {
@@ -178,7 +345,8 @@ close_screen() {
     fi
     if [[ "${SCREEN_OPEN}" == true ]]; then
         stty "${SAVED_TTY}" 2>/dev/null || true
-        out '\030\e[0m\e[?25h\e[?1049l' 2>/dev/null || true
+        out '\030\e[0m\e[?7h\e[?25h\e[?1049l' 2>/dev/null || true
+        ((DEPTH == 0)) || out '\e[23;2t' 2>/dev/null || true
         case "${rc}" in
             0) printf 'soos is ready.\n' ;;
             *) if [[ "${AT_RISK}" == true ]]; then
@@ -229,43 +397,46 @@ drop_keys() {
     while IFS= read -rsn1 -t 0.01 _; do :; done
 }
 
-# Shows the options at the cursor and waits; the answer is the index in CHOICE. `q` quits.
+# Draws the page and its options, and waits; the answer is the index in CHOICE. `q` quits.
 choose() {
     local -a options=("$@")
-    local at=0 i
+    local at=0 i top keys text
+    keys="${ACCENT}${KEYS}${DIM}  Choose    ${ACCENT}Enter${DIM}  Confirm    ${ACCENT}q${DIM}  Quit"
+    ((${#options[@]} > 1)) || keys="${ACCENT}Enter${DIM}  $1    ${ACCENT}q${DIM}  Quit"
+    RESERVE=$((${#options[@]} + 2))
+    show
+    RESERVE=0
+    top="${ROW}"
     drop_keys
-    out '\e7'
     while true; do
-        out '\e8'
+        ROW="${top}"
         for i in "${!options[@]}"; do
+            printf -v text '%-*s' $((WIDTH - 3)) "${options[i]}"
             if ((i == at)); then
-                line "${ACCENT}${POINT} ${BOLD}${options[i]}"
+                line "${PICK} ${POINT} ${text}"
             else
-                line "  ${options[i]}"
+                line "${REST}   ${text}"
             fi
         done
         line ""
-        line "${DIM}Up/Down  Choose    Enter  Confirm    q  Quit"
-        read_key
+        line "${keys}"
+        while true; do
+            read_key 1
+            [[ "${KEY}" == none ]] || break
+            measure
+            [[ "${DRAWN}" == "${ROWS} ${COLS}" ]] || break
+        done
         case "${KEY}" in
             up) at=$(((at + ${#options[@]} - 1) % ${#options[@]})) ;;
             down) at=$(((at + 1) % ${#options[@]})) ;;
             enter) CHOICE="${at}"; return 0 ;;
             q|Q) quit ;;
-        esac
-    done
-}
-
-# Waits for Enter; `q` quits.
-confirm() {
-    line ""
-    line "${ACCENT}Enter${PLAIN}  $1    ${DIM}q  Quit"
-    drop_keys
-    while true; do
-        read_key
-        case "${KEY}" in
-            enter) return 0 ;;
-            q|Q) quit ;;
+            none)
+                RESERVE=$((${#options[@]} + 2))
+                show
+                RESERVE=0
+                top="${ROW}"
+                ;;
         esac
     done
 }
@@ -288,10 +459,37 @@ track() {
     fi
 }
 
+# The bar fills by eighths of a cell, and glides to its value.
+draw_bar() {
+    local goal="${STARTS[CURRENT]}" cells=$((WIDTH - 6)) full bar="" rest="" percent
+    local -a parts=('' ▏ ▎ ▍ ▌ ▋ ▊ ▉)
+    goal=$((goal * 10))
+    if ((CURRENT == BUILD_STEP && BUILD_TOTAL > 0)); then
+        goal=$((goal + (STARTS[BUILD_STEP + 1] * 10 - goal) * BUILD_DONE / BUILD_TOTAL))
+    fi
+    SHOWN=$((SHOWN + (goal - SHOWN + 5) / 6))
+    percent=$((SHOWN / 10))
+    if ((DEPTH > 0)); then
+        full=$((cells * SHOWN * 8 / 1000))
+        printf -v bar '%*s' $((full / 8)) ''
+        bar="${bar// /█}${parts[full % 8]}"
+        printf -v rest '%*s' $((cells - (full + 7) / 8)) ''
+        line "${REST}${ACCENT}${bar}${rest}${PLAIN}  ${BOLD}${percent}%"
+    else
+        printf -v bar '%*s' $((cells * SHOWN / 1000)) ''
+        printf -v rest '%*s' $((cells - ${#bar})) ''
+        line "${ACCENT}${bar// /${FULL}}${PLAIN}${DIM}${rest// /${EMPTY}}${PLAIN} ${percent}%"
+    fi
+    if ((percent != TITLED)); then
+        TITLED="${percent}"
+        title "${percent}% - soos setup"
+    fi
+}
+
 draw_progress() {
-    local i note="" percent filled bar="" left="" mark
-    out '\e[H\r\n'
-    line "${BOLD}soos"
+    local i note mark
+    ROW=$((HEAD + 2))
+    line "${BOLD}Setting up soos"
     line ""
     for i in "${!STEPS[@]}"; do
         if ((i == CURRENT)); then
@@ -309,20 +507,15 @@ draw_progress() {
             line "${DIM}${DOT}  ${STEPS[i]}"
         fi
     done
-    percent="${STARTS[CURRENT]}"
-    if ((CURRENT == BUILD_STEP && BUILD_TOTAL > 0)); then
-        percent=$((percent + (STARTS[BUILD_STEP + 1] - percent) * BUILD_DONE / BUILD_TOTAL))
-    fi
-    filled=$(((WIDTH - 6) * percent / 100))
-    for ((i = 0; i < WIDTH - 6; i++)); do
-        if ((i < filled)); then bar+="${FULL}"; else left+="${EMPTY}"; fi
-    done
     line ""
-    line "${ACCENT}${bar}${PLAIN}${DIM}${left}${PLAIN} ${percent}%"
+    draw_bar
     line ""
     line "${NOTES[CURRENT]}"
     line "${DIM}$((SECONDS / 60)) min $((SECONDS % 60)) s"
-    out '\e[J'
+    # Work turns the star, a quarter every 1.2 s, as in the app.
+    ((HEAD > 1 && TICKS % 8 < 2)) || return 0
+    if ((TICKS % 8 == 0)); then star 1; else star $((TICKS / 8 % 2 * 2)); fi
+    out "${PLAIN}"
 }
 
 # Background process: draws while the engine runs and reads what it adds to the log on file
@@ -333,8 +526,11 @@ paint() {
     trap 'exit 0' TERM
     SECONDS=0
     TICKS=0
+    TITLED=-1
+    SHOWN=$((STARTS[CURRENT] * 10))
     measure
-    out "${PLAIN}\e[2J"
+    DRAWN="${ROWS} ${COLS}"
+    band
     while kill -0 "$$" 2>/dev/null; do
         sleep 0.15
         # At the end of the file, read fails and keeps what it got.
@@ -347,6 +543,10 @@ paint() {
         done
         ((${#rest} <= MAX_REST)) || rest="${rest: -MAX_REST}"
         ((TICKS % 10 != 0)) || measure
+        if [[ "${DRAWN}" != "${ROWS} ${COLS}" ]]; then
+            DRAWN="${ROWS} ${COLS}"
+            band
+        fi
         draw_progress
         TICKS=$((TICKS + 1))
     done
@@ -355,7 +555,7 @@ paint() {
 # Runs a command in the foreground (Ctrl-C reaches it) with its output in the log, while the
 # painter draws. $1: the step, `-` to follow the log.
 work() {
-    local step="$1" fixed="" rc=0
+    local step="$1" fixed="" rc=0 began="${SECONDS}"
     shift
     if [[ "${step}" != - ]]; then
         CURRENT="${step}"
@@ -373,6 +573,9 @@ work() {
     stop_painter
     trap 'quit 130' INT
     stty "${SAVED_TTY}" -echo
+    title "soos setup"
+    # A long step may have ended behind another window.
+    ((SECONDS - began < 30)) || out '\a'
     if [[ -z "${fixed}" ]]; then
         local row
         while IFS= read -r row; do track "${row}"; done < <(this_run)
@@ -404,11 +607,11 @@ login_at_risk() {
         [[ "${row}" != '[FAIL] pam: '* ]] || REASON="$(plain_text "${row#'[FAIL] pam: '}")"
     done < <(this_run)
     while true; do
-        page "${BAD}${CROSS}${PLAIN}${BOLD}  Do not log out or restart yet"
-        paragraph "" "The login settings of this PC could not be put back after a failed change. Your password may not be accepted at the next login. Quit, then repair them now, in this same terminal: it keeps its administrator rights for a few minutes."
-        line ""
-        paragraph "${DIM}" "${REASON:0:400}"
-        line ""
+        page "Do not log out or restart yet" "${BAD}${CROSS}"
+        say "The login settings of this PC could not be put back after a failed change. Your password may not be accepted at the next login. Quit, then repair them now, in this same terminal: it keeps its administrator rights for a few minutes."
+        gap
+        hint "${REASON:0:400}"
+        gap
         choose "Show details" "Quit"
         ((CHOICE == 0)) || exit 1
         show_details
@@ -441,11 +644,13 @@ show_details() {
     local row
     page "Details"
     while IFS= read -r row; do
-        line "${DIM}$(plain_text "${row:0:WIDTH}")"
-    done < <(this_run | grep -v '^[[:space:]]*$' | tail -n "$((ROWS - 10))")
-    line ""
-    paragraph "" "Everything is in ${LOG}"
-    confirm "Back"
+        hint "$(plain_text "${row:0:WIDTH}")"
+    done < <(this_run | grep -v '^[[:space:]]*$' | tail -n "$((ROWS - HEAD - 10))")
+    gap
+    say "Everything is in"
+    say "${LOG/#${HOME}/\~}"
+    gap
+    choose "Back"
 }
 
 # Runs a step until it works. $1: `required` or `optional`. Returns 1 when it was skipped, on the
@@ -462,10 +667,10 @@ attempt() {
         ((rc != 0)) || return 0
         ((rc != SKIPPED)) || return 1
         while true; do
-            page "${BAD}${CROSS}${PLAIN}${BOLD}  ${PROBLEM}"
+            page "${PROBLEM}" "${BAD}${CROSS}"
             if [[ -n "${REASON}" ]]; then
-                paragraph "${DIM}" "${REASON}"
-                line ""
+                say "${REASON}"
+                gap
             fi
             options=("Try again")
             [[ "${kind}" == required ]] || options+=("Skip")
@@ -504,19 +709,26 @@ have_ticket() {
 
 get_password() {
     page "Your password"
-    paragraph "" "soos needs administrator rights to install itself. Type the password of this account; it is not shown."
-    line ""
-    out '\e[?25h'
-    local rc=0
+    say "soos needs administrator rights to install itself. Type the password of this account, then Enter. It is not shown."
+    gap
+    show
+    local rc=0 prompt="${PAD}Password: "
+    # sudo writes "Sorry, try again." at the left edge, then this prompt again: the prompt moves
+    # the line above it under the text, and draws its field. sudo-rs gets the plain one.
+    if [[ "$(sudo --version 2>/dev/null)" == "Sudo version "* ]]; then
+        printf -v prompt '\e[A\r\e[%s@\e[B%s%b%*s%b\e[%sG' "${LEFT}" "${prompt}" "${REST}" \
+            $((WIDTH - 10)) '' "${PLAIN}" $((LEFT + 11))
+    fi
+    out '\e[?25h\e[?7h'
     stty "${SAVED_TTY}"
     if [[ "${ESCALATE[0]}" == sudo ]]; then
         # sudo reads the password itself; this script never sees it.
-        sudo -v -p "${PAD}Password: " 2>&1 || rc=$?
+        LC_ALL=C sudo -v -p "${prompt}" 2>&1 || rc=$?
     else
         doas true || rc=$?
     fi
     stty "${SAVED_TTY}" -echo
-    out '\e[?25l'
+    out '\e[?25l\e[?7l'
     if ((rc != 0)); then
         PROBLEM="That did not work"
         REASON="Check the password, and that this account may administer this PC."
@@ -620,7 +832,7 @@ passkeys() {
 }
 
 connect_phone() {
-    local rc=0
+    local rc=0 link plain
     read_tailscale
     if [[ "${TS_STATE}" != Running && "${TS_STATE}" != NeedsLogin && "${TS_STATE}" != Stopped ]]; then
         engine "${PHONE_STEP}" --no-enroll || true
@@ -630,21 +842,27 @@ connect_phone() {
         Running) ;;
         NeedsLogin|NoState|Stopped)
             page "Sign in to Tailscale"
-            paragraph "" "Tailscale is the private link between this PC and your phone. You sign in, or create a free account, in a browser."
-            line ""
+            say "Tailscale is the private link between this PC and your phone. You sign in, or create a free account, in a browser."
+            gap
             choose "Sign in" "Skip"
             ((CHOICE == 0)) || return "${SKIPPED}"
             page "Sign in to Tailscale"
-            paragraph "" "Open the link below in a browser. This page continues by itself."
-            paragraph "${DIM}" "It waits up to 10 minutes. Ctrl-C stops."
-            line ""
+            say "Open the link below in a browser. This page continues by itself."
+            hint "It waits up to 10 minutes. Ctrl-C stops."
+            gap
+            show
+            out '\e[?7h'
+            printf -v link '%b' "${ACCENT}${BOLD}"
+            printf -v plain '%b' "${PLAIN}"
             trap ':' INT # back to the choices, not out of the screen
             # Straight to the terminal: the link is a one-time secret. Without the helper's own
             # status lines.
             as_root bash "${EXPOSURE}" prepare --action login --family "${FAMILY}" \
                 --sysconfdir "${SYSCONFDIR}" --sign-in yes </dev/null 2>&1 \
-                | grep --line-buffered -v '^\[[A-Z]*\]' || true
+                | sed -u -e '/^\[[A-Z]*\]/d' -e "s/^/${PAD}/" \
+                    -e "s,https://[^[:space:]]*,${link}&${plain}," || true
             trap 'quit 130' INT
+            out '\e[?7l'
             read_tailscale
             if [[ "${TS_STATE}" != Running ]]; then
                 PROBLEM="This PC is not signed in to Tailscale"
@@ -676,12 +894,15 @@ connect_phone() {
 }
 
 pair_phone() {
-    local end
+    local rc=0
     measure
     while ((ROWS < PAIR_ROWS || COLS < MIN_COLS)); do
         page "Make this window taller"
-        paragraph "" "The code for your phone needs ${PAIR_ROWS} lines; this window has ${ROWS}."
-        paragraph "${DIM}" "Enlarge it, or make its text smaller. s  Skip    q  Quit"
+        say "The code for your phone needs ${PAIR_ROWS} lines; this window has ${ROWS}."
+        say "Enlarge it, or make its text smaller."
+        gap
+        hint "s  Skip    q  Quit"
+        show
         read_key 1
         case "${KEY}" in
             s|S) return "${SKIPPED}" ;;
@@ -689,14 +910,28 @@ pair_phone() {
         esac
         measure
     done
+    blue_page
+    LOGO_ROWS=$((PAIR_ROWS + 6))
+    pairing_code || rc=$?
+    LOGO_ROWS=24
+    light_page
+    return "${rc}"
+}
+
+pairing_code() {
+    local end
     page "Scan this code with your phone"
-    paragraph "" "First install Tailscale on the phone and sign in to the same account."
+    say "First install Tailscale on the phone and sign in to the same account."
+    gap
+    show
+    out '\e[?7h' # the link below the code may be longer than the window
     # Straight to the terminal: the code lets a phone register.
-    if ! "${HOME}/.local/bin/soos-remote" phone 2>/dev/null; then
+    if ! "${HOME}/.local/bin/soos-remote" phone 2>/dev/null | sed -u "s/^/${PAD}/"; then
+        out '\e[?7l'
         PROBLEM="The code for your phone could not be shown"
         return 1
     fi
-    out "${PAD}${DIM}Waiting for your phone...    s  Skip${PLAIN}"
+    out "\e[?7l${PAD}${DIM}Waiting for your phone...    s  Skip    q  Quit${PLAIN}"
     end=$((SECONDS + PAIR_WAIT_S))
     while ((SECONDS < end)); do
         (("$(passkeys)" == 0)) || return 0
@@ -715,13 +950,18 @@ phone() {
     FUNNEL_ARGS=()
     if [[ ! -e "${XDG_CONFIG_HOME:-${HOME}/.config}/soos/remote.toml" ]]; then
         page "Add your phone?"
-        paragraph "" "See from your phone whether this PC is locked, lock it, and get an alert when somebody tries a wrong password. It uses a free Tailscale account."
-        line ""
+        say "Your phone can watch over this PC:"
+        gap
+        item "${ACCENT}${BULLET}" "see whether it is locked, and lock it from anywhere"
+        item "${ACCENT}${BULLET}" "get an alert when somebody tries a wrong password"
+        gap
+        hint "It uses a free Tailscale account. You can add it later."
+        gap
         choose "Later" "Set up"
         ((CHOICE == 1)) || return 1
         page "Where will you use it?"
-        paragraph "" "The second choice makes the sign-in page of this PC reachable from the Internet; only your passkey opens it."
-        line ""
+        say "The second choice makes the sign-in page of this PC reachable from the Internet; only your passkey opens it."
+        gap
         choose "On my own devices, through Tailscale (recommended)" "From any browser on the Internet"
         FUNNEL_ARGS=(--funnel off)
         ((CHOICE == 0)) || FUNNEL_ARGS=(--funnel on)
@@ -801,46 +1041,65 @@ open_screen
 measure
 while ((ROWS < MIN_ROWS || COLS < MIN_COLS)); do
     page "Make this window larger"
-    line "${DIM}q  Quit"
+    hint "q  Quit"
+    show
     read_key 1
     [[ "${KEY}" != [qQ] ]] || exit 1
     measure
 done
 
 page "Welcome to soos"
-paragraph "" "soos protects this PC: face unlock, alerts, and your phone as a companion. This sets up everything; it asks for your password once."
-line ""
-paragraph "${DIM}" "The first time takes several minutes. Your password always keeps working."
-confirm "Start"
+say "This sets up everything and asks for your password once."
+gap
+item "${ACCENT}${BULLET}" "Unlock this PC with your face"
+item "${ACCENT}${BULLET}" "Know when somebody tries to get in"
+item "${ACCENT}${BULLET}" "Keep an eye on it from your phone"
+gap
+hint "The first time takes several minutes. Your password always keeps working."
+gap
+if ((HEAD > 1)); then
+    show 1 # the band without its logo, which then writes itself
+    for ((column = 0; column < MARK_COLS; column += 4)); do
+        logo "${column}" 4
+        sleep 0.03
+    done
+fi
+choose "Start"
 
 attempt required install_soos
 STATES[LOCK_STEP]=skipped
 if attempt optional prepare_lock_screen; then
     STATES[LOCK_STEP]="done"
 fi
-phone || true
+! phone || PHONE_ON=true
 
 if [[ "${READY}" == true ]]; then
-    page "${GOOD}${TICK}${PLAIN}${BOLD}  soos is ready"
+    page "soos is ready" "${GOOD}${TICK}"
+    item "${GOOD}${TICK}" "Installed and running"
+    item "${GOOD}${TICK}" "Lock screen prepared"
 else
-    page "soos is installed, but the lock screen is not prepared"
-    paragraph "" "Run ./setup.sh again to finish."
-    line ""
+    page "soos is installed, but the lock screen is not prepared" "${BAD}${CROSS}"
+    item "${GOOD}${TICK}" "Installed and running"
+    item "${DIM}${DOT}" "Lock screen not prepared: run ./setup.sh again to finish"
 fi
-paragraph "" "Open the soos app to choose what protects this PC and, if it has a camera, to add your face. Your password always keeps working."
-if [[ "${TAILNET_ONLY}" == true ]]; then
-    line ""
-    paragraph "" "Your phone reaches this PC through Tailscale only: it could not be reached from the Internet yet."
+if [[ "${PHONE_ON}" == true && "${TAILNET_ONLY}" == true ]]; then
+    item "${GOOD}${TICK}" "Phone connected, through Tailscale only: it could not be reached from the Internet yet"
+elif [[ "${PHONE_ON}" == true ]]; then
+    item "${GOOD}${TICK}" "Phone connected"
+else
+    item "${DIM}${DOT}" "Phone not connected: run ./setup.sh again to add it"
 fi
+gap
+say "Open the soos app to choose what protects this PC and, if it has a camera, to add your face. Your password always keeps working."
 if ! in_group; then
-    line ""
-    paragraph "${DIM}" "To open it later from the applications menu, log out and back in once."
+    gap
+    hint "The applications menu can open it after your next login."
 fi
-line ""
+gap
 if can_open; then
     choose "Open soos" "Close"
     ((CHOICE != 0)) || open_app
 else
-    confirm "Close"
+    choose "Close"
 fi
 [[ "${READY}" == true ]]

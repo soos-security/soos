@@ -6,7 +6,7 @@
   questions are fine as long as they stay in that screen; the start on a blank PC must stay fast, light and secure.
 - **Owner decision of 2026-12-23, after the first real run**: the setup never asks for a face, because soos is also a
   security companion for a PC without a camera. It ends by opening the soos app, where the face is added.
-- **Matrix**: SSC1–SSC28
+- **Matrix**: SSC1–SSC32
 
 ## 1. The screen on a blank PC
 
@@ -90,6 +90,24 @@ An existing `remote.toml` skips the questions: the companion is only brought up 
   stops the restore nor hides its result.
 - **C9** the engine keeps its local-seat rule (GitHub #624): the screen needs a terminal on both ends and refuses SSH.
 
-## 6. Out of scope
+## 6. Look
+
+Owner request of 2026-12-23: the screen must be on a par with the rest of soos. It takes the look of the desktop app.
+
+- **Colours** of `crates/gui/src/theme.rs`: a blue band with the wordmark and the pink star, a pale page, the chosen row of
+  a list as a blue button. True colour with `COLORTERM`, else the nearest of the 256 colours. `NO_COLOR`, no UTF-8 or a
+  Linux console: plain text in the terminal's own colours. Every state also has a sign and a text, never a colour alone.
+- **Logo**: the contours of `crates/brand-reveal/src/geometry.rs` drawn as half-block pixels and kept as digits in
+  `setup.sh`. A window under 24 rows or 64 columns gets a one-line band.
+- **Motion** as in `Docs/UI_MOTION.md`: the star makes a quarter turn every 1.2 s only while something runs, and the
+  progress bar glides to its value. The logo writes itself once on the welcome page (0.4 s). Nothing moves at a question.
+- **Comfort**: a page with choices, or with the progress, is drawn again when the window changes size
+  (the password, the Tailscale link and the pairing code are not: other programs wrote on those pages); the window title shows the percentage; the terminal
+  rings when a step of 30 s or more ends; the last page lists what is ready and what is not.
+- **Limits**: nothing is written below the last row. When a page is too long, its last lines are left out, never its choices.
+- **Pairing code**: `soos-remote` draws its light modules, so its page is blue.
+- The `sudo` prompt holds cursor movements for the original `sudo` only; `sudo-rs` and `doas` get plain ones.
+
+## 7. Out of scope
 
 Removing `crates/setup-tui` (`soos-setup`), superseded by this screen: its own pull request. NixOS (`nix/module.nix`).

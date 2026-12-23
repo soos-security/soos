@@ -5190,3 +5190,7 @@ Contract migrations of this component: M3 (harness copies the helper), M6 and M7
 | SSC26 | A PAM stack that could not be restored stops the setup: "Do not log out or restart yet", no new try, never ready, the `sudo` ticket kept for the repair; a restored one is tried again | `test_ssc26_login_at_risk_is_never_passed` | ✅ Passing (walkthrough 477) |
 | SSC27 | A lock screen prepared by the phone's own run counts | `test_ssc27_phone_run_prepares_the_lock_screen_too` | ✅ Passing (walkthrough 477) |
 | SSC28 | Ctrl-C during the PAM step never stops the restore nor hides that it failed; before the first change it raises no alarm | `test_ssc28_ctrl_c_does_not_hide_a_failed_restore` | ✅ Passing (walkthrough 477) |
+| SSC29 | The look of the app where the terminal can show it, and the terminal given back as it was; plain text with `NO_COLOR` or without UTF-8 | `test_ssc29_look_of_the_app_or_plain_text` | ✅ Passing (walkthrough 477) |
+| SSC30 | A new window size draws the page and its choices again | `test_ssc30_a_new_size_draws_the_page_again` | ✅ Passing (walkthrough 477) |
+| SSC31 | In the smallest window a long problem keeps its choices, and nothing is written below the last row | `test_ssc31_a_long_problem_fits_the_smallest_window` | ✅ Passing (walkthrough 477) |
+| SSC32 | The pairing code is drawn on a dark page; its link is not cut; a skipped phone is never shown as connected | `test_ssc32_the_pairing_code_has_a_dark_page`, `test_ssc32_a_skipped_phone_is_not_connected` | ✅ Passing (walkthrough 477) |
