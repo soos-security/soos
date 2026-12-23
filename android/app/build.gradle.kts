@@ -82,6 +82,7 @@ kotlin {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidbrowserhelper)
+    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
 }

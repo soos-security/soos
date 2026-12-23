@@ -607,6 +607,19 @@ mod android_proximity_contract;
 #[cfg(all(test, unix))]
 mod android_tap_unlock_contract;
 
+/// Pairing scan of the Android app (GitHub #899, ADR 2026-12-11 "Android App as a Trusted Web
+/// Activity Shell With a One-QR Install" amendment of 2026-12-22, rows PPF4-PPF12): one `CAMERA`
+/// permission, an unexported camera2 scan screen that keeps no frame, QR codes only through the
+/// pinned ZXing core, the enrollment code carried once from memory, fixed texts, docs.
+#[cfg(all(test, unix))]
+mod android_pairing_scan_contract;
+
+/// `#enroll=` landing of the `soos-remote` web app (GitHub #899, rows PPF1-PPF3 and PPF12): one
+/// pairing card with the single intent link on every landing, the Funnel line only over Funnel,
+/// nothing stored or sent, no passkey prompt.
+#[cfg(test)]
+mod remote_pairing_landing_contract;
+
 /// Phone onboarding tour of the `soos-remote` web app: the single marked `localStorage` block
 /// (one key `soos-remote-tour-v1`, one fixed value, every access in one `try`/`catch`), no
 /// other storage API, fixed English text with the `soos-gui` wording, no data read, no request

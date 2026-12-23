@@ -3,6 +3,7 @@ package org.soos.remote
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import com.google.androidbrowserhelper.trusted.LauncherActivity
 
 /**
@@ -22,5 +23,9 @@ class Launcher : LauncherActivity() {
         super.onCreate(savedInstanceState)
     }
 
-    override fun getLaunchingUrl(): Uri = Uri.parse(origin.orEmpty())
+    // Only the validated stored origin; right after a pairing from an enrollment QR code scanned
+    // in the app, also that code, once, from memory (GitHub #899).
+    private val url by lazy { Uri.parse(origin.orEmpty() + PendingEnroll.take(SystemClock.elapsedRealtime())) }
+
+    override fun getLaunchingUrl(): Uri = url
 }

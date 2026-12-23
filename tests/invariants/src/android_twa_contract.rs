@@ -54,8 +54,9 @@ const PACKAGE: &str = "org.soos.remote";
 /// and the four of the proximity token approved by the owner on GitHub #682 (2026-12-12;
 /// `BLUETOOTH_ADVERTISE`, `BLUETOOTH_CONNECT`, `FOREGROUND_SERVICE`,
 /// `FOREGROUND_SERVICE_CONNECTED_DEVICE`; spec `AI/architect_spec_android_proximity_service.md`),
-/// and `USE_BIOMETRIC` of the tap unlock approved by the owner on GitHub #684 (2026-12-20).
-pub(crate) const PERMISSIONS: [&str; 9] = [
+/// and `USE_BIOMETRIC` of the tap unlock approved by the owner on GitHub #684 (2026-12-20),
+/// and `CAMERA` of the pairing scan approved by the owner on GitHub #899 (2026-12-22).
+pub(crate) const PERMISSIONS: [&str; 10] = [
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.INTERNET",
     "android.permission.POST_NOTIFICATIONS",
@@ -65,6 +66,7 @@ pub(crate) const PERMISSIONS: [&str; 9] = [
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE",
     "android.permission.USE_BIOMETRIC",
+    "android.permission.CAMERA",
 ];
 
 /// The four Kotlin sources of the shell (spec §3.2), at most.
@@ -88,6 +90,15 @@ pub(crate) const PROXIMITY_KOTLIN_FILES: [&str; 5] = [
 /// of #682; the tap unlock of #684 adds its two files and two characteristics).
 const MAX_PROXIMITY_KOTLIN_LINES: usize = 1_200;
 
+/// The Kotlin sources of the pairing scan, exactly (GitHub #899, owner decision of 2026-12-22):
+/// the pure rules, the unpaired screen and the scan screen; pinned by
+/// `android_pairing_scan_contract`.
+pub(crate) const PAIRING_KOTLIN_FILES: [&str; 3] =
+    ["Pairing.kt", "PairingScreen.kt", "ScanActivity.kt"];
+
+/// Upper bound (exclusive) of the pairing scan's Kotlin main lines.
+const MAX_PAIRING_KOTLIN_LINES: usize = 600;
+
 /// The optional notification delegation service of android-browser-helper (spec §3.2, R3).
 const DELEGATION_SERVICE: &str = "com.google.androidbrowserhelper.trusted.DelegationService";
 
@@ -95,10 +106,12 @@ const DELEGATION_SERVICE: &str = "com.google.androidbrowserhelper.trusted.Delega
 const CUSTOM_TABS_ACTION: &str = "android.support.customtabs.action.CustomTabsService";
 
 /// The `group:name` of every catalog library (spec §3.2: android-browser-helper, `core-ktx`,
-/// and JUnit for the JVM tests).
-const LIBRARIES: [&str; 3] = [
+/// and JUnit for the JVM tests; since GitHub #899 the pure-Java ZXing core, the QR decoder of
+/// the pairing scan the owner approved on 2026-12-22).
+const LIBRARIES: [&str; 4] = [
     "androidx.core:core-ktx",
     "com.google.androidbrowserhelper:androidbrowserhelper",
+    "com.google.zxing:core",
     "junit:junit",
 ];
 
@@ -302,8 +315,9 @@ pub(crate) fn kotlin_main(file: &str) -> String {
 /// ATW2 (spec §3.2): exactly `ACCESS_NETWORK_STATE` (the heartbeat's validated-network check),
 /// `INTERNET`, `POST_NOTIFICATIONS` and `RECEIVE_BOOT_COMPLETED`, plus the four permissions of
 /// the proximity token the owner approved on GitHub #682 (PXA2), plus `USE_BIOMETRIC` of the tap
-/// unlock the owner approved on GitHub #684 (nine in all; the test keeps its name); no other
-/// permission form, no declared permission and no other credential permission.
+/// unlock the owner approved on GitHub #684, plus `CAMERA` of the pairing scan the owner approved
+/// on GitHub #899 (ten in all; the test keeps its name); no other permission form, no declared
+/// permission and no other credential permission.
 #[test]
 fn test_atw2_manifest_permissions_are_exactly_eight() {
     let xml = manifest();
@@ -354,6 +368,10 @@ fn test_atw2_manifest_permissions_are_exactly_eight() {
             .count(),
         1
     );
+    // CAMERA is the pairing scan's only permission (owner decision on #899): exactly once in
+    // the manifest and once in the allowlist.
+    assert_eq!(xml.matches("android.permission.CAMERA").count(), 1);
+    assert_eq!(block.matches("\"android.permission.CAMERA\"").count(), 1);
 }
 
 /// ATW2 (spec §3.2): the components are exactly `Launcher` (the launcher activity extending
@@ -361,8 +379,9 @@ fn test_atw2_manifest_permissions_are_exactly_eight() {
 /// one guarded `JobService`, and optionally the library's notification `DelegationService`;
 /// since GitHub #682 also the proximity token's non-exported `ProximityActivity` and
 /// non-exported `connectedDevice` foreground `ProximityService` (PXA3), and since GitHub #684 the
-/// non-exported, filterless `ProximityTapActivity` of the tap unlock (PTA7), which add no exported
-/// component and no launcher entry.
+/// non-exported, filterless `ProximityTapActivity` of the tap unlock (PTA7), and since GitHub
+/// #899 the non-exported, filterless `ScanActivity` of the pairing scan (PPF9), which add no
+/// exported component and no launcher entry.
 #[test]
 fn test_atw2_manifest_components_are_the_shell_and_the_heartbeat() {
     let xml = manifest();
@@ -377,11 +396,16 @@ fn test_atw2_manifest_components_are_the_shell_and_the_heartbeat() {
             ".Launcher".to_string(),
             ".LinkActivity".to_string(),
             ".ProximityActivity".to_string(),
-            ".ProximityTapActivity".to_string()
+            ".ProximityTapActivity".to_string(),
+            ".ScanActivity".to_string()
         ]),
         "{MANIFEST} activities"
     );
-    for unexported in [".ProximityActivity", ".ProximityTapActivity"] {
+    for unexported in [
+        ".ProximityActivity",
+        ".ProximityTapActivity",
+        ".ScanActivity",
+    ] {
         let proximity = activities
             .iter()
             .find(|(head, _)| attr(head, "android:name").is_some_and(|n| n.ends_with(unexported)))
@@ -799,7 +823,9 @@ fn test_atw2_no_secret_files_under_android() {
 
 /// ATW2 (spec §3.2): at most four Kotlin main sources of the shell, named as the spec lists
 /// them, under 400 lines in total, plus exactly the five sources of the proximity token
-/// (three of GitHub #682, two of its tap unlock, GitHub #684) under 1,200 lines in total; no Java source; the old native packages are gone.
+/// (three of GitHub #682, two of its tap unlock, GitHub #684) under 1,200 lines in total, plus
+/// exactly the three sources of the pairing scan (GitHub #899) under 600 lines in total; no Java
+/// source; the old native packages are gone.
 #[test]
 fn test_atw2_kotlin_sources_are_four_small_files() {
     let sources = main_sources();
@@ -815,12 +841,14 @@ fn test_atw2_kotlin_sources_are_four_small_files() {
     );
     assert_eq!(
         sources.len(),
-        shell_count + PROXIMITY_KOTLIN_FILES.len(),
-        "the shell sources plus exactly {PROXIMITY_KOTLIN_FILES:?}, found {:?}",
+        shell_count + PROXIMITY_KOTLIN_FILES.len() + PAIRING_KOTLIN_FILES.len(),
+        "the shell sources plus exactly {PROXIMITY_KOTLIN_FILES:?} and {PAIRING_KOTLIN_FILES:?}, \
+         found {:?}",
         sources.iter().map(|(p, _)| p).collect::<Vec<_>>()
     );
     let mut lines = 0;
     let mut proximity_lines = 0;
+    let mut pairing_lines = 0;
     for (path, text) in &sources {
         let file = Path::new(path)
             .file_name()
@@ -829,8 +857,10 @@ fn test_atw2_kotlin_sources_are_four_small_files() {
             .into_owned();
         assert!(
             KOTLIN_FILES.contains(&file.as_str())
-                || PROXIMITY_KOTLIN_FILES.contains(&file.as_str()),
-            "{path} is not one of {KOTLIN_FILES:?} or {PROXIMITY_KOTLIN_FILES:?}"
+                || PROXIMITY_KOTLIN_FILES.contains(&file.as_str())
+                || PAIRING_KOTLIN_FILES.contains(&file.as_str()),
+            "{path} is not one of {KOTLIN_FILES:?}, {PROXIMITY_KOTLIN_FILES:?} or \
+             {PAIRING_KOTLIN_FILES:?}"
         );
         assert_eq!(
             path,
@@ -839,8 +869,10 @@ fn test_atw2_kotlin_sources_are_four_small_files() {
         );
         if KOTLIN_FILES.contains(&file.as_str()) {
             lines += text.lines().count();
-        } else {
+        } else if PROXIMITY_KOTLIN_FILES.contains(&file.as_str()) {
             proximity_lines += text.lines().count();
+        } else {
+            pairing_lines += text.lines().count();
         }
     }
     assert!(
@@ -852,6 +884,17 @@ fn test_atw2_kotlin_sources_are_four_small_files() {
         "Kotlin main sources of the proximity token have {proximity_lines} lines (under \
          {MAX_PROXIMITY_KOTLIN_LINES})"
     );
+    assert!(
+        pairing_lines < MAX_PAIRING_KOTLIN_LINES,
+        "Kotlin main sources of the pairing scan have {pairing_lines} lines (under \
+         {MAX_PAIRING_KOTLIN_LINES})"
+    );
+    for file in PAIRING_KOTLIN_FILES {
+        assert!(
+            exists(&format!("{KOTLIN_MAIN}/{file}")),
+            "{KOTLIN_MAIN}/{file} exists"
+        );
+    }
     for file in ["Launcher.kt", "LinkActivity.kt", "Heartbeat.kt"] {
         assert!(
             exists(&format!("{KOTLIN_MAIN}/{file}")),

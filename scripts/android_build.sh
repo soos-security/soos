@@ -60,7 +60,9 @@ readonly MAX_VERSION_PART=99
 # (BLUETOOTH_ADVERTISE for the advertising, BLUETOOTH_CONNECT for the GATT
 # server, FOREGROUND_SERVICE and FOREGROUND_SERVICE_CONNECTED_DEVICE for its
 # connectedDevice foreground service), USE_BIOMETRIC for the tap unlock's
-# BiometricPrompt (owner decision on GitHub #684, 2026-12-20) and the
+# BiometricPrompt (owner decision on GitHub #684, 2026-12-20), CAMERA for the
+# pairing scan, asked only when the user taps Scan (owner decision on GitHub
+# #899, 2026-12-22) and the
 # signature-level receiver permission androidx.core declares for the app itself. Any other permission,
 # from a library included, fails the build. Pinned by
 # soos-invariants::android_twa_contract and android_proximity_contract.
@@ -74,6 +76,7 @@ readonly ALLOWED_PERMISSIONS=(
     "android.permission.FOREGROUND_SERVICE"
     "android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"
     "android.permission.USE_BIOMETRIC"
+    "android.permission.CAMERA"
     "org.soos.remote.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
 )
 

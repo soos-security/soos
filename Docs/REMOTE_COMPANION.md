@@ -2158,11 +2158,12 @@ PC is unreachable, and the Bluetooth proximity token (below). Its application id
 
 1. On the PC, run `scripts/setup.sh` (Tailscale login and Funnel, as for the web app).
 2. On the phone, install Tailscale and sign in to the same tailnet.
-3. On the PC, run `soos-remote phone` and scan the QR code with the phone camera. Chrome opens
-   the companion page with the one-time enrollment code filled in: create the passkey, then tap
-   **Open in the soos app**. The first time, this downloads `soos-android.apk` from the latest
-   GitHub release; open it, allow the install, then tap the link again. The app shows the PC's
-   host name and stores it only after you tap **Pair**.
+3. On the PC, show the pairing QR code (today: run `soos-remote phone` in a terminal; the `soos`
+   desktop app will show it once its rework lands) and scan it with the phone camera. Chrome
+   opens the companion page with the one-time enrollment code filled in: create the passkey,
+   then tap **Open in the soos app**. The first time, this downloads `soos-android.apk` from the
+   latest GitHub release; open it, allow the install, then tap the link again. The app shows the
+   PC's host name and stores it only after you tap **Pair**.
 
 The APK is the release build signed with the project's release key: not debuggable (GitHub
 #498), not minified, built reproducibly and signed by the release workflow (`Docs/RELEASING.md`
@@ -2182,6 +2183,52 @@ matches both its `.sha256` file and that certificate; otherwise it prints one
 PC's origin, never the enrollment code. The app accepts only `https://<host>.ts.net` with no
 port, path, query or user name, shows **Pair with <host>?** and stores the origin only after
 you confirm (also when another PC is already paired). An invalid link stores nothing.
+
+**Pairing from the app (GitHub #899).** An app that is installed but not paired opens on its
+pairing screen: three numbered steps, a **Scan the QR code** button and a field for the PC
+address. Both lead to the same **Pair with <host>?** confirmation.
+
+- *Scan.* Tap **Scan the QR code** and point the phone at the pairing QR code on the PC. The app
+  asks for the camera (`android.permission.CAMERA`, approved by the owner on 2026-12-22) only at
+  that tap. After **Pair** it opens the page with the enrollment code of that QR code, so a new
+  phone creates its passkey in the same flow. Inside the app the code is kept in memory only: while
+  the scan and confirmation screens are open, then for at most 60 seconds after **Pair**, until
+  the page opens, once. It is never stored, logged or put in a notification, and it leaves the
+  app only as part of the address the browser opens.
+- *Type.* If you refuse the camera (or the phone has none), the screen says so and the address
+  field still works: type `pc-name.tailnet-name.ts.net` (or the same with `https://` in front)
+  and tap **Continue**. A typed address carries no enrollment code: sign in with a passkey this
+  phone already has, or add one later from a page opened over the tailnet.
+- *What the scanner accepts.* Three payloads, all checked by the origin rule above: the
+  enrollment address of the QR code (`https://<host>.ts.net/#enroll=<code>`), a bare
+  `https://<host>.ts.net` origin, and a `soos://pair?origin=` link. Anything else shows "This is
+  not a soos pairing code" and changes nothing.
+- *The camera.* Frames are decoded in memory, as QR codes only (dark on light or light on dark,
+  so a terminal with a light background works too), by the pure-Java ZXing core
+  library (`com.google.zxing:core`, pinned to one exact version and verified by checksum)
+  through Android's own camera API. No frame is saved, logged or sent, the scan makes no network
+  request, and the camera is released as soon as the scan screen leaves the front. The app uses
+  no Google Play Services, ML Kit or CameraX.
+
+The same QR code still works with the phone's camera app (step 3 above); the app opens the page
+in the phone's default browser when that browser supports Trusted Web Activities (Chrome, and
+Chromium browsers such as Brave), so the web session belongs to that browser.
+
+**When the page comes over Funnel.** The page shows **Open in the soos app** in its own card on
+every `#enroll=` landing, also on the sign-in screen served over Funnel: storing the PC address
+in the app grants nothing, so the app can always be paired at once. Adding a passkey stays
+tailnet-only. On such a landing the card says "This page reached the PC over the internet
+(Tailscale Funnel), not over your tailnet" and the sign-in card says "Connect Tailscale on this
+phone, then scan again". If Tailscale is already connected on the phone, the phone looked the
+PC's name up outside Tailscale:
+
+- turn on **Use Tailscale DNS** in the Tailscale app;
+- a browser with its own secure DNS (Brave, or "Use secure DNS" in Chrome) can go around
+  Tailscale DNS: turn that setting off for the pairing, or use another browser;
+- a phone that shares its connection as a hotspot can also resolve names outside Tailscale:
+  turn the hotspot off for the pairing.
+
+Then scan again to add the passkey.
 
 **Full screen or address bar.** Chrome opens the app full screen only when the site vouches
 for it: `soos-remote` serves `GET|HEAD /.well-known/assetlinks.json` on every install, with the
