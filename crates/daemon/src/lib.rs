@@ -31,6 +31,7 @@ pub mod lock_state;
 pub use soos_admission::log_throttle;
 pub mod logging;
 pub use soos_presence_core::lost_mode;
+pub mod lost_mode_guard;
 #[allow(
     unsafe_code,
     reason = "mlock/munlock of a caller's slice take raw pointers in libc and nix alike (GitHub #647)"

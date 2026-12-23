@@ -12,6 +12,7 @@
 //! `sonar_scheduler_tests` (GitHub #819 PR 3, matrix SPI3–SPI4) the second.
 
 mod absence_lock_tests;
+mod lost_mode_persistence_tests;
 mod presence_account_tests;
 mod presence_display_tests;
 mod presence_followups_pam_conf_tests;

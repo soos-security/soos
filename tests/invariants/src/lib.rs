@@ -4804,3 +4804,10 @@ mod hwkey_setup_contract;
 /// prefix, the step rules and the documentation.
 #[cfg(test)]
 mod eye_model_setup_contract;
+
+/// Lost mode v2 (GitHub #908, owner decisions of 2026-12-23; rows LMV11–LMV14, LMV16): the
+/// persistent latch tied to both unit sandboxes, the daemon wiring of the state directory, the
+/// upgrade adoption and the lock on arming, the remote unlock refusal and its companion reason,
+/// and lost mode read only by the unlock in the companion.
+#[cfg(test)]
+mod lost_mode_persistence_contract;

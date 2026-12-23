@@ -3169,6 +3169,13 @@ async fn unlock_flow<S: SessionSource>(
                     debug!("unlock refused: the rate limit shared with the tap unlock");
                     return Response::json(429, "rate_limited");
                 }
+                // GitHub #908 (owner decision 3 of 2026-12-23): lost mode refuses the remote
+                // unlock with the existing class and wording of the kill switch (no new reason
+                // on the wire); neither the interval nor a caller failure is recorded.
+                Ok(UnlockPermit::LostMode) => {
+                    debug!("unlock refused: lost mode is armed on the PC");
+                    return Response::json(403, "unlock_disabled");
+                }
                 Ok(UnlockPermit::LockedOut) => {
                     debug!("unlock refused: the tap unlock path is locked out");
                     shared.audit_unlock_refused(class);

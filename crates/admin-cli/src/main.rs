@@ -731,8 +731,12 @@ fn run_lost_mode(
 ) -> Result<(), AdminCliError> {
     use soos_admin_cli::LostModeAction;
     match action {
-        LostModeAction::Status { runtime_dir } => {
-            let report = soos_admin_cli::LostModeReport::probe(runtime_dir);
+        LostModeAction::Status {
+            runtime_dir,
+            state_dir,
+        } => {
+            let dirs = latch_dirs(runtime_dir, state_dir);
+            let report = soos_admin_cli::LostModeReport::probe_dirs(&dirs);
             match format {
                 OutputFormat::Table => print!("{}", report.format_table()),
                 OutputFormat::Json => println!("{}", report.to_json()),
@@ -742,20 +746,38 @@ fn run_lost_mode(
                 std::process::exit(code);
             }
         }
-        LostModeAction::Arm { runtime_dir } => {
+        LostModeAction::Arm {
+            runtime_dir,
+            state_dir,
+        } => {
             require_root("arming lost mode")?;
-            soos_admin_cli::arm_lost_mode(runtime_dir)?;
+            let dirs = latch_dirs(runtime_dir, state_dir);
+            match soos_admin_cli::lost_mode::arm_persistent_at(&dirs)? {
+                soos_admin_cli::lost_mode::ArmLocation::Persistent => println!(
+                    "[OK] Lost mode armed: face, presence, tap, security key and remote unlock \
+                     are suspended until 'sudo soos-admin lost-mode clear'; it survives a reboot."
+                ),
+                soos_admin_cli::lost_mode::ArmLocation::RuntimeOnly => println!(
+                    "[WARN] Lost mode armed in the runtime directory only (the persistent \
+                     directory is unusable): a reboot clears it. Check '{}'.",
+                    dirs.state.display()
+                ),
+            }
             println!(
-                "[OK] Lost mode armed: face authentication and presence unlock are suspended \
-                 until 'soos-admin lost-mode clear' or a reboot."
+                "A running soos-daemon locks the seat sessions within about a second; the \
+                 password keeps working."
             );
         }
-        LostModeAction::Clear { runtime_dir } => {
+        LostModeAction::Clear {
+            runtime_dir,
+            state_dir,
+        } => {
             require_root("clearing lost mode")?;
-            match soos_admin_cli::clear_lost_mode(runtime_dir)? {
+            let dirs = latch_dirs(runtime_dir, state_dir);
+            match soos_admin_cli::lost_mode::clear_all(&dirs)? {
                 FileAction::Removed => println!("[OK] Lost mode cleared."),
-                // `clear_lost_mode` only ever removes or reports an absent latch; this arm
-                // is defensive, never exercised today.
+                // `clear_all` only ever removes or reports absent latches; this arm is
+                // defensive, never exercised today.
                 FileAction::Absent | FileAction::Written => {
                     println!("[OK] Lost mode was not armed.");
                 }
@@ -763,6 +785,17 @@ fn run_lost_mode(
         }
     }
     Ok(())
+}
+
+/// The two latch locations of a `lost-mode` action (GitHub #908).
+fn latch_dirs(
+    runtime_dir: &std::path::Path,
+    state_dir: &std::path::Path,
+) -> soos_admin_cli::lost_mode::LatchDirs {
+    soos_admin_cli::lost_mode::LatchDirs {
+        runtime: runtime_dir.to_path_buf(),
+        state: state_dir.to_path_buf(),
+    }
 }
 
 /// `soos-admin absence-lock on|off` (GitHub #811): one line with the mode and the outcome.

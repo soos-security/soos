@@ -412,6 +412,12 @@ pub struct IntruderSpec<'a> {
     /// GitHub #839: no `rp_id` in the configuration (the `passkeys_not_configured` gate); the
     /// tailnet caller then has no web session (default off).
     pub no_rp_id: bool,
+    /// GitHub #908: the lost-mode sink applied with `ServerState::with_lost_mode` (`None`: not
+    /// wired).
+    pub lost_mode: Option<Arc<dyn soos_remote::lost_mode::LostModeSink>>,
+    /// GitHub #908: the remote unlock permit source applied with
+    /// `ServerState::with_unlock_permit` (`None`: not wired).
+    pub unlock_permit: Option<Arc<dyn soos_remote::unlock_permit::UnlockPermitSource>>,
 }
 
 impl Default for IntruderSpec<'_> {
@@ -432,6 +438,8 @@ impl Default for IntruderSpec<'_> {
             light: LightMode::Off,
             threshold_file: None,
             no_rp_id: false,
+            lost_mode: None,
+            unlock_permit: None,
         }
     }
 }
@@ -553,6 +561,12 @@ pub async fn start_intruder(spec: IntruderSpec<'_>) -> IntruderRig {
         state = state.with_password_alerts(settings, Arc::new(spec.journal.clone()));
     }
     state = state.with_intruder_state_path(state_path.clone());
+    if let Some(sink) = spec.lost_mode.clone() {
+        state = state.with_lost_mode(sink);
+    }
+    if let Some(permit) = spec.unlock_permit.clone() {
+        state = state.with_unlock_permit(permit);
+    }
     if let Some(probe) = &spec.probe {
         state = state.with_intruder_engine_probe(probe.hook());
     }

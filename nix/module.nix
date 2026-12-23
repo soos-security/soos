@@ -406,8 +406,10 @@ in
 
         RuntimeDirectory = "soos";
         RuntimeDirectoryMode = "0750";
-        # Keep /run/soos across a daemon stop or restart: it holds the lost-mode
-        # latch, which only root or a reboot may clear (PPHY-02, GitHub #570).
+        # Keep /run/soos across a daemon stop or restart: it holds the dead-man
+        # stamp and any lost-mode latch armed there before an upgrade (PPHY-02,
+        # GitHub #570). The persistent latch lives in /var/lib/soos/latch
+        # (StateDirectory and ReadWritePaths below; GitHub #908).
         RuntimeDirectoryPreserve = "yes";
         StateDirectory = "soos";
         StateDirectoryMode = "0755";

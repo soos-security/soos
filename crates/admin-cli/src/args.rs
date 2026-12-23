@@ -316,19 +316,29 @@ pub enum LostModeAction {
         /// Daemon runtime directory holding the latch (a tempdir in tests).
         #[arg(long, default_value = crate::lost_mode::DEFAULT_RUNTIME_FLAG_DIR)]
         runtime_dir: PathBuf,
+        /// Persistent directory of the latch (GitHub #908; a tempdir in tests).
+        #[arg(long, default_value = crate::lost_mode::DEFAULT_STATE_FLAG_DIR)]
+        state_dir: PathBuf,
     },
-    /// Arm the latch: stops face authentication and presence unlock (needs root — the
-    /// runtime directory is `0750 root:soos`).
+    /// Arm the latch: stops face authentication, presence, tap, security key and remote
+    /// unlock until root clears it, across reboots (needs root — the state directory is `0750
+    /// root:soos`).
     Arm {
         /// Daemon runtime directory holding the latch (a tempdir in tests).
         #[arg(long, default_value = crate::lost_mode::DEFAULT_RUNTIME_FLAG_DIR)]
         runtime_dir: PathBuf,
+        /// Persistent directory of the latch (GitHub #908; a tempdir in tests).
+        #[arg(long, default_value = crate::lost_mode::DEFAULT_STATE_FLAG_DIR)]
+        state_dir: PathBuf,
     },
     /// Clear the latch, restoring face authentication and presence unlock (needs root).
     Clear {
         /// Daemon runtime directory holding the latch (a tempdir in tests).
         #[arg(long, default_value = crate::lost_mode::DEFAULT_RUNTIME_FLAG_DIR)]
         runtime_dir: PathBuf,
+        /// Persistent directory of the latch (GitHub #908; a tempdir in tests).
+        #[arg(long, default_value = crate::lost_mode::DEFAULT_STATE_FLAG_DIR)]
+        state_dir: PathBuf,
     },
 }
 

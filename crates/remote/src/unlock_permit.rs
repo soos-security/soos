@@ -43,6 +43,9 @@ pub enum UnlockPermit {
     /// The proximity tap path of this account is locked out after suspicious answers (GitHub
     /// #684): the remote unlock is refused until the lockout ends.
     LockedOut,
+    /// Lost mode is armed on the PC (GitHub #908, owner decision 3 of 2026-12-23: lost mode
+    /// means "password only"): the remote unlock is refused until root clears it.
+    LostMode,
 }
 
 /// Why no answer was obtained. Fixed texts, no detail.
@@ -148,6 +151,7 @@ fn permit_of(verdict: Verdict, reason: ReasonClass) -> Result<UnlockPermit, Unlo
         (Verdict::Deny, ReasonClass::PolicyRefused) => Ok(UnlockPermit::KeyRequired),
         (Verdict::Deny, ReasonClass::RateLimited) => Ok(UnlockPermit::RateLimited),
         (Verdict::Unavailable, ReasonClass::RateLimited) => Ok(UnlockPermit::LockedOut),
+        (Verdict::Unavailable, ReasonClass::PolicyRefused) => Ok(UnlockPermit::LostMode),
         _ => Err(UnlockPermitError::Protocol),
     }
 }

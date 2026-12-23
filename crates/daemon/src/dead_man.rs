@@ -12,11 +12,13 @@
 //!
 //! Arming only ever adds a restriction: the armed latch stops face `Auth` and presence unlock
 //! exactly like a latch armed by `soos-admin lost-mode arm` or the companion, and only root
-//! (`soos-admin lost-mode clear`) or a reboot clears it. A later success never disarms it.
+//! (`sudo soos-admin lost-mode clear`) clears it: since GitHub #908 the latch is persistent and
+//! survives a reboot. A later success never disarms it; a clear by root restarts the countdown.
 //!
-//! The rule is evaluated lazily, where it matters: at every face `Auth` (dispatcher step 6e)
-//! and at both kill-switch checks of every presence tick, so it is never late for a face
-//! decision. The last success is kept in memory and mirrored to `<runtime dir>/dead-man-stamp`
+//! The rule is evaluated at every face `Auth` (dispatcher step 6e), at both kill-switch checks
+//! of every presence tick, at every remote unlock permit, and every second by the lock on arming
+//! (`crate::lost_mode_guard`, GitHub #908), so an expiry arms and locks within a second even with
+//! presence off. The last success is kept in memory and mirrored to `<runtime dir>/dead-man-stamp`
 //! (decimal boot-clock nanoseconds), so a daemon restart does not restart the countdown; the
 //! runtime directory is cleared by a reboot, which also resets the boot clock.
 //!
@@ -28,10 +30,11 @@
 use std::fmt;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::error::DaemonError;
 use crate::lost_mode::{LostMode, LostModeArm};
@@ -67,6 +70,15 @@ pub struct DeadManRule {
     window_ns: u64,
     last_success_ns: Mutex<u64>,
     clock: BootClock,
+    /// Whether the last evaluation found the latch armed (GitHub #908): a latch seen armed and
+    /// then found cleared was cleared by root, which counts as an owner success, so the eager
+    /// evaluation never re-arms right after `sudo soos-admin lost-mode clear`.
+    seen_engaged: AtomicBool,
+    /// One warning per failure streak of the arming write (the rule is now evaluated every
+    /// second by the lock on arming).
+    arm_failure_logged: AtomicBool,
+    /// Serialises [`DeadManRule::enforce`] (held only across probes and one create, bounded).
+    enforce_serial: Mutex<()>,
 }
 
 impl fmt::Debug for DeadManRule {
@@ -116,11 +128,15 @@ impl DeadManRule {
                 now
             }
         };
+        let seen_engaged = AtomicBool::new(latch.is_engaged());
         Self {
             latch,
             window_ns,
             last_success_ns: Mutex::new(last),
             clock,
+            seen_engaged,
+            arm_failure_logged: AtomicBool::new(false),
+            enforce_serial: Mutex::new(()),
         }
     }
 
@@ -166,22 +182,52 @@ impl DeadManRule {
 
     /// Evaluates the rule now: arms the latch when the window has expired, then returns
     /// whether the latch is engaged. A clock failure arms nothing and returns the latch state.
+    ///
+    /// GitHub #908: a latch this rule saw armed and now finds cleared was cleared by root
+    /// (`sudo soos-admin lost-mode clear`); that owner action restarts the countdown first, so
+    /// the clear sticks instead of being undone by the next evaluation.
     #[must_use]
     pub fn enforce(&self) -> bool {
+        // One evaluation at a time (GitHub #908): a clear observed by one caller and an expiry
+        // seen by a concurrent one can never interleave into a re-arm with a stale success.
+        let _serial = self
+            .enforce_serial
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let engaged = self.latch.is_engaged();
+        if self.seen_engaged.swap(engaged, Ordering::SeqCst) && !engaged {
+            info!("Lost mode was cleared: the dead-man countdown restarts now");
+            self.record_success();
+        }
         if let Ok(now) = (self.clock)() {
             let last = self.last_success_ns();
             if dead_man_expired(last, now, self.window_ns) {
                 match self.latch.arm() {
                     Ok(LostModeArm::Armed) => {
+                        self.arm_failure_logged.store(false, Ordering::SeqCst);
+                        self.seen_engaged.store(true, Ordering::SeqCst);
                         warn!(
                             window_hours = self.window_ns / 3_600_000_000_000,
                             "Lost mode armed by the dead-man rule: no successful owner \
                              authentication within the configured window"
                         );
                     }
-                    Ok(LostModeArm::AlreadyArmed) => {}
+                    Ok(LostModeArm::ArmedUntilReboot) => {
+                        self.arm_failure_logged.store(false, Ordering::SeqCst);
+                        self.seen_engaged.store(true, Ordering::SeqCst);
+                        warn!(
+                            window_hours = self.window_ns / 3_600_000_000_000,
+                            "Lost mode armed by the dead-man rule in the runtime directory only \
+                             (the persistent latch could not be written): a reboot clears it"
+                        );
+                    }
+                    Ok(LostModeArm::AlreadyArmed) => {
+                        self.seen_engaged.store(true, Ordering::SeqCst);
+                    }
                     Err(err) => {
-                        warn!(error = %err, "Dead-man rule could not arm lost mode");
+                        if !self.arm_failure_logged.swap(true, Ordering::SeqCst) {
+                            warn!(error = %err, "Dead-man rule could not arm lost mode");
+                        }
                         // Fail closed for this decision even when the latch file cannot be
                         // written: the window has expired.
                         return true;

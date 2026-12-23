@@ -582,7 +582,11 @@ until both are updated (fail closed); the PAM module never sends this kind. **Si
 (owner decision of 2026-12-23), with `[proximity] tap_unlock = true` a permitting mode is followed
 by the rate limit shared with the proximity tap unlock (§19): the permit is then recorded as an
 unlock attempt of `uid_hint`, and the answers `Deny`/`RateLimited` and `Unavailable`/`RateLimited`
-of §19 can come back. With `tap_unlock = false` (the default) this kind is unchanged.
+of §19 can come back. With `tap_unlock = false` (the default) this kind is unchanged. **Since
+GitHub #908** (owner decision 3 of 2026-12-23) an armed lost-mode latch, or an expired dead-man
+window, is checked first and answers `Unavailable`/`PolicyRefused` (nothing recorded);
+`soos-remote` maps it to its existing `403 unlock_disabled`, and an older companion reads it as an
+error (`503`, fail closed).
 
 ## 18. Tap Unlock Notice (`RequestKind::TapUnlockNotice`, GitHub #684)
 
@@ -631,6 +635,7 @@ and the `SO_PEERCRED` rule of `Auth`, then:
 
 | Condition | Answer |
 |---|---|
+| lost mode is armed, or the dead-man window has expired (GitHub #908; checked first) | `Unavailable`/`PolicyRefused` (no state read or written) |
 | `[hwkey] mode` requires the security key | `Deny`/`PolicyRefused` (no state read or written) |
 | `[proximity] tap_unlock = false` (the default): no shared state exists | `Allow`/`PolicyRefused` (exactly §17) |
 | the monotonic clock fails, or the shared state is unusable | `Unavailable`/`InternalError` |
