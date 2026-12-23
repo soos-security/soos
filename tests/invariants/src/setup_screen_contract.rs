@@ -1209,6 +1209,8 @@ fn test_ssc33_a_small_window_keeps_the_login_warning() {
     after_resize(&mut s, &h, 18, 58, "larger");
     s.keys.write_all(b"x\r").expect("password");
     s.answer("Do not log out or restart yet", "");
+    s.answer("Make this window larger", "");
+    after_resize(&mut s, &h, 5, 30, "Do not log out or restart yet");
     s.answer("Make this window larger", "q");
     assert_ne!(s.finish().0, 0);
 }
@@ -1227,9 +1229,12 @@ fn test_ssc34_the_logo_is_the_one_of_the_app() {
     for contour in contours {
         assert!(program.contains(&format!("= \"{contour}\"")), "{contour}");
     }
-    for rows in [4_usize, 6, 8] {
+    // Slanted characters give round corners, only where the terminal draws them itself.
+    let slanted = |text: &str| text.contains(|c| ('\u{1fb3c}'..='\u{1fb67}').contains(&c));
+    for (rows, slant) in [(4_usize, 0), (6, 0), (8, 0), (4, 1), (6, 1), (8, 1)] {
         let out = Command::new("awk")
             .args(["-v", &format!("rows={rows}"), "-v", "band=5;1"])
+            .args(["-v", &format!("slant={slant}")])
             .args(["-v", "pale=5;2", "-v", "pink=5;3", "-f"])
             .arg(workspace_root().join(LOGO))
             .env("LC_ALL", "C")
@@ -1247,6 +1252,24 @@ fn test_ssc34_the_logo_is_the_one_of_the_app() {
         assert!(mark.iter().all(|n| *n == rows), "{rows}: {mark:?}");
         assert_eq!(star, vec![2 * (rows + 1); 3 * (rows + 2)], "{rows}");
         assert!(text.contains("48;5;2m") && text.contains("38;5;3m"));
+        assert_eq!(slanted(&text), slant == 1, "{rows}");
+    }
+    for (term, vte, expected) in [
+        ("xterm-256color", "7600", true),
+        ("xterm-256color", "7006", false),
+        ("xterm-256color", "a[$(id)]", false),
+        ("tmux-256color", "7600", false),
+        ("xterm-256color", "", false),
+    ] {
+        let mut h = screen_harness(&format!("slant{term}{}", vte.len()));
+        in_colour(&mut h);
+        h.set_env("TERM", term);
+        h.set_env("VTE_VERSION", vte);
+        let mut s = Screen::start(&h, &[]);
+        s.answer("Enter  Start", "q");
+        let (_, screen) = s.finish();
+        assert!(screen.contains('\u{2584}'), "{term} {vte}");
+        assert_eq!(slanted(&screen), expected, "{term} {vte}");
     }
     // The logo grows with the window: 4 rows of 64 cells, then 6 of 96, then 8 of 128.
     for (rows, cols, wide) in [(24, 80, 64), (36, 116, 96), (48, 152, 128), (48, 80, 64)] {

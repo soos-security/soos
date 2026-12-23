@@ -88,6 +88,11 @@ a new size draws every page (SSC33). The pictures showed one more defect: the pa
 made smaller between two tries. Known limit: in that case the second prompt keeps the old left margin until the next
 change of size, because `sudo` holds the text of its prompt.
 
+The owner then asked for a still sharper logo. Pictures are now taken with the real engine of GNOME Terminal (VTE 0.76),
+which also draws characters cut by a slanted line. With them the round corners and the star are smooth. The long lines of
+the S keep equal steps: their slope exists in no character, and mixing both kinds made them ragged. Other terminals keep
+the block characters.
+
 ## 8. What automated tests do not cover
 
 CI never runs the complete setup on a real PC: the real `sudo` prompt, a real camera, a real Tailscale account and a real

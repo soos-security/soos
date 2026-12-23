@@ -100,8 +100,11 @@ Owner request of 2026-12-23: the screen must be on a par with the rest of soos. 
   Linux console: plain text in the terminal's own colours. Every state also has a sign and a text, never a colour alone.
 - **Logo**: `scripts/setup_logo.awk` draws the contours of `crates/brand-reveal/src/geometry.rs` for the size of the
   window: 4 rows of 64 cells from 24 x 80, 6 of 96 from 36 x 116, 8 of 128 from 48 x 152. Each cell gets the block
-  character (eighths and quarters of a cell, present in every terminal font) nearest to the 8 x 8 points it covers, in two
-  plain colours: shades looked blurred. A smaller window gets a one-line band.
+  character (eighths and quarters of a cell, present in every terminal font) nearest to the 8 x 24 points it covers, in
+  two plain colours: shades looked blurred. GNOME Terminal and its family (`VTE_VERSION` from 7600, `TERM` `xterm*`) draw
+  the characters cut by a slanted line themselves (U+1FB3C to U+1FB51, U+25E2, U+25E3), so there the corners and the star
+  are smooth; the long lines of the S keep equal steps, because no such character has their slope. A smaller window gets
+  a one-line band.
 - **Motion** as in `Docs/UI_MOTION.md`: the star makes a quarter turn every 1.2 s only while something runs, and the
   progress bar glides to its value. The logo writes itself once on the welcome page (0.4 s). Nothing moves at a question.
 - **Window size**: the page is as wide as the logo and its star, centred, with a third of the free rows above it. A new

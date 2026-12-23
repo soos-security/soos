@@ -141,8 +141,8 @@ fits() { ((ROWS >= MIN_ROWS && COLS >= MIN_COLS)); }
 load_logo() {
     ((MARK_ROWS != $1)) || return 0
     MARK_ROWS=0
-    mapfile -t LOGO < <(LC_ALL=C awk -v rows="$1" -v band="${BLUE}" -v pale="${PALE}" -v pink="${PINK}" \
-        -f "${LOGO_PROGRAM}" 2>/dev/null)
+    mapfile -t LOGO < <(LC_ALL=C awk -v rows="$1" -v slant="${SLANT}" -v band="${BLUE}" \
+        -v pale="${PALE}" -v pink="${PINK}" -f "${LOGO_PROGRAM}" 2>/dev/null)
     ((${#LOGO[@]} == 16 * $1 + 3 * ($1 + 2))) || return 1
     MARK_ROWS="$1"
 }
@@ -161,7 +161,7 @@ tone() {
 # in the terminal's own colours.
 choose_style() {
     local charset="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
-    DEPTH=0
+    DEPTH=0 SLANT=0
     KEYS='Up/Down' BULLET='-' TICK='*' CROSS='x' DOT='.' FULL='#' EMPTY='-' POINT='>'
     SPIN=('|' '/' '-' "\\\\")
     if [[ "${charset,,}" =~ utf-?8 && "${TERM}" != linux ]]; then
@@ -173,6 +173,11 @@ choose_style() {
             DEPTH=24
         elif [[ "${TERM}" == *256color* ]]; then
             DEPTH=8
+        fi
+        # SLANT: GNOME Terminal and its family (VTE, checked with 0.76) draw the slanted characters
+        # themselves. Another terminal needs a font that has them.
+        if [[ "${TERM}" == xterm* && "${VTE_VERSION:-}" =~ ^[1-9][0-9]{3,4}$ ]] && ((VTE_VERSION >= 7600)); then
+            SLANT=1
         fi
     fi
     light_page
@@ -290,6 +295,7 @@ show() {
 }
 
 too_small() {
+    local RESERVE=0 # no choices here: every row is for these lines
     [[ "${AT_RISK}" != true ]] || line "${BAD}${BOLD}Do not log out or restart yet"
     line "${BOLD}Make this window larger"
     line ""
@@ -977,7 +983,7 @@ pair_phone() {
             say "The code for your phone needs ${PAIR_ROWS} lines; this window has ${ROWS}."
             say "Enlarge it, or make its text smaller."
             gap
-            hint "s  Skip    q  Quit"
+            hint "Press s to skip, q to quit."
             show
             read_key
             case "${KEY}" in

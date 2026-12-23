@@ -7,7 +7,8 @@
 # Prints one piece per line: the wordmark, 16 pieces of `rows` cells for each of its rows; then the
 # star at rest, after an eighth and after a quarter turn, `rows` + 2 lines of 2 * (`rows` + 1) cells
 # each. The shapes are drawn from the contours of the app, so they are sharp at every size: each
-# cell gets the block character nearest to the 8 x 8 points it covers, without shades.
+# cell gets the character nearest to the 8 x 24 points it covers, without shades. slant=1 adds the
+# characters cut by a slanted line, for a terminal that draws them itself.
 
 function edge(x, y) {
     if (y != py) { ex[ne] = px; ey[ne] = py; fx[ne] = x; fy[ne] = y; ne++ }
@@ -34,7 +35,7 @@ function contour(path,    t, n, i, k, c, x, y, u, v) {
         if (c != "V") x = t[i++]
         if (c != "H") y = t[i++]
         if (c == "M") { px = X(x, y); py = Y(x, y); first_x = px; first_y = py }
-        else place(x, y)
+        else { if (c == "L") line[ne] = 1; place(x, y) }
     }
     edge(first_x, first_y)
 }
@@ -44,12 +45,13 @@ function place(x, y) { edge(X(x, y), Y(x, y)) }
 
 # Fills the contours (even-odd) into h rows of w cells and prints them in pieces of `piece` cells.
 function fill(w, h, piece,    r, q, y, i, j, k, n, a, b, x, cell) {
-    split("", inrow); split("", incol); split("", total); split("", quad)
-    for (q = 0; q < h * 8; q++) {
-        y = (q + 0.5) / 8; r = int(q / 8); n = 0
+    split("", total); split("", point); split("", stepped)
+    for (q = 0; q < h * 24; q++) {
+        y = (q + 0.5) / 24; r = int(q / 24); n = 0
         for (i = 0; i < ne; i++)
             if ((ey[i] <= y) != (fy[i] <= y)) {
                 x = ex[i] + (y - ey[i]) * (fx[i] - ex[i]) / (fy[i] - ey[i])
+                if (i in line) stepped[r * w + int(x)]
                 for (j = n++; j > 0 && at[j-1] > x; j--) at[j] = at[j-1]
                 at[j] = x
             }
@@ -59,8 +61,7 @@ function fill(w, h, piece,    r, q, y, i, j, k, n, a, b, x, cell) {
             if (b > w * 8) b = w * 8
             for (k = a; k < b; k++) {
                 cell = r * w + int(k / 8)
-                total[cell]++; inrow[cell, q % 8]++; incol[cell, k % 8]++
-                quad[cell, int(q % 8 / 4) * 2 + int(k % 8 / 4)]++
+                total[cell]++; point[cell, k % 8, q % 24]
             }
         }
     }
@@ -70,7 +71,7 @@ function fill(w, h, piece,    r, q, y, i, j, k, n, a, b, x, cell) {
             for (j = i; j < i + piece; j++) printf "%s", glyph(r * w + j)
             print ""
         }
-    ne = 0
+    ne = 0; split("", line)
 }
 
 # Keeps the character with the fewest wrong points: it covers n points, s of them in the shape.
@@ -78,21 +79,24 @@ function fill(w, h, piece,    r, q, y, i, j, k, n, a, b, x, cell) {
 function try(char, n, s,    wrong) {
     wrong = n - s + whole - s
     if (wrong < best) { best = wrong; best_char = char; ink = shape; paper = band }
-    if (64 - wrong < best) { best = 64 - wrong; best_char = char; ink = band; paper = shape }
+    if (192 - wrong < best) { best = 192 - wrong; best_char = char; ink = band; paper = shape }
 }
-function glyph(cell,    k, s, m, text) {
+function glyph(cell,    k, q, m, n, s, text) {
     whole = total[cell] + 0
-    best = 65
+    best = 193
     try(" ", 0, 0)
-    if (whole % 64) {
-        s = 0
-        for (k = 7; k > 0; k--) { s += inrow[cell, k]; try(lower[8 - k], (8 - k) * 8, s) }
-        s = 0
-        for (k = 0; k < 7; k++) { s += incol[cell, k]; try(left[k + 1], (k + 1) * 8, s) }
-        for (m = 0; m < nquad; m++) {
+    if (whole % 192) {
+        # under[k, q]: points of the shape in column k, from row q down.
+        for (k = 0; k < 8; k++) {
+            under[k, 24] = 0
+            for (q = 23; q >= 0; q--) under[k, q] = under[k, q + 1] + ((cell, k, q) in point)
+        }
+        # The long lines of the S have equal steps: no slanted character has their slope.
+        n = cell in stepped ? nflat : nglyph
+        for (m = 1; m <= n; m++) {
             s = 0
-            for (k = 0; k < 4; k++) if (index(quads[m], k)) s += quad[cell, k]
-            try(quad_char[m], quad_size[m], s)
+            for (k = 0; k < 8; k++) s += under[k, from[m, k]] - under[k, to[m, k]]
+            try(char[m], size[m], s)
         }
     }
     text = ""
@@ -101,13 +105,35 @@ function glyph(cell,    k, s, m, text) {
     return text best_char
 }
 
+# A character: in column k of a cell it covers the rows from[k] to to[k].
+function add(c) { char[++nglyph] = c; size[nglyph] = 0 }
+function cover(k, a, b) { from[nglyph, k] = a; to[nglyph, k] = b; size[nglyph] += b - a }
+
 BEGIN {
-    split("▁ ▂ ▃ ▄ ▅ ▆ ▇", lower, " ")
-    split("▏ ▎ ▍ ▌ ▋ ▊ ▉", left, " ")
-    # Quarters of a cell: 0 upper left, 1 upper right, 2 lower left, 3 lower right.
-    nquad = split("0 ▘ 1 ▝ 2 ▖ 3 ▗ 03 ▚", q, " ") / 2
-    for (i = 0; i < nquad; i++) {
-        quads[i] = q[2*i + 1]; quad_char[i] = q[2*i + 2]; quad_size[i] = 16 * length(quads[i])
+    n = split("▁ ▂ ▃ ▄ ▅ ▆ ▇", list, " ")
+    for (i = 1; i <= n; i++) { add(list[i]); for (k = 0; k < 8; k++) cover(k, 24 - 3 * i, 24) }
+    n = split("▏ ▎ ▍ ▌ ▋ ▊ ▉", list, " ")
+    for (i = 1; i <= n; i++) { add(list[i]); for (k = 0; k < 8; k++) cover(k, 0, k < i ? 24 : 0) }
+    # Quarters of a cell: the rows of the left half, then of the right half.
+    n = split("▘ 0 12 0 0 ▝ 0 0 0 12 ▖ 12 24 0 0 ▗ 0 0 12 24 ▚ 0 12 12 24", list, " ")
+    for (i = 1; i <= n; i += 5) {
+        add(list[i])
+        for (k = 0; k < 8; k++) cover(k, list[i + (k < 4 ? 1 : 3)], list[i + (k < 4 ? 2 : 4)])
+    }
+    # Cells filled below a line: its ends, across (0 to 8) and down (0 to 24).
+    nflat = nglyph
+    n = slant ? split("🬼 0 16 4 24 🬽 0 16 8 24 🬾 0 8 4 24 🬿 0 8 8 24 " \
+        "🭀 0 0 4 24 🭁 0 8 4 0 🭂 0 8 8 0 🭃 0 16 4 0 " \
+        "🭄 0 16 8 0 🭅 0 24 4 0 🭆 0 16 8 8 🭇 4 24 8 16 " \
+        "🭈 0 24 8 16 🭉 4 24 8 8 🭊 0 24 8 8 🭋 4 24 8 0 " \
+        "🭌 4 0 8 8 🭍 0 0 8 8 🭎 4 0 8 16 🭏 0 0 8 16 " \
+        "🭐 4 0 8 24 🭑 0 8 8 16 ◢ 0 24 8 0 ◣ 0 0 8 24", list, " ") : 0
+    for (i = 1; i <= n; i += 5) {
+        add(list[i])
+        for (k = 0; k < 8; k++) {
+            y = list[i+2] + (k + 0.5 - list[i+1]) * (list[i+4] - list[i+2]) / (list[i+3] - list[i+1])
+            cover(k, y < 0 ? 0 : y > 24 ? 24 : int(y + 0.5), 24)
+        }
     }
 
     # The contours of crates/brand-reveal/src/geometry.rs, checked by SSC34.
