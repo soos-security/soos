@@ -1847,6 +1847,16 @@ devices, secure the account with the provider's recovery procedure, and only the
 new passkey.
 
 ### Lost or stolen PC
+**Phone and PC both lost.** Sign in to the PC's Funnel address from any other device that holds the
+synced passkey (a laptop or tablet signed in to the same iCloud Keychain or Google Password Manager
+account) and press Lost mode there (below); it needs `allow_funnel` and the PC online. If no device holds the
+passkey, the opt-in dead-man rule (`[lost_mode] auto_arm_after_hours` in `/etc/soos/daemon.toml`) is the
+only automatic protection: it arms lost mode after that many hours without an owner sign-in.
+
+**When you get the PC back**: sign in with your password, check with `soos-admin lost-mode status`,
+then run `sudo soos-admin lost-mode clear` while `soos-daemon` runs; face, presence, tap, key and remote
+unlock work again at once. Then review `soos-remote passkeys list`, `soos-remote push list` and the companion journal
+(`journalctl --user -u soos-remote`) for anything you did not do while the PC was away.
 
 Before you leave the PC unattended, arm the **intruder alarm** (section 2n) from the soos desktop app: a
 thief who types wrong passwords on the lock screen makes it ring at full volume.
@@ -1863,16 +1873,17 @@ the passwords of the accounts that used the PC. With `locate = "on_request"` (se
 phone can ask the PC for its position while it is on and online: **report a theft to the police
 and give them the position; do not go there yourself** (some countries regulate locating a
 device that someone else is using, and a thief may be dangerous). If the PC is still online, arm **Lost mode** from
-the phone first (section 2m): it stops face unlock and presence unlock until an administrator
-clears it on the PC.
+the phone first (section 2m): it locks the PC and leaves only the password, even across reboots, until root clears it.
 
 ## 2m. Lost mode from the phone (security review 2026-11-10, PPHY-02 / GitHub #570)
 
 When you learn that the PC is in someone else's hands, **Lost mode** (a button of the phone web
-page, next to Lock and Unlock) puts the PC in the safe state "password only": while it is armed
-the daemon answers no face `Auth` request (sudo, GDM, lock screens) and presence auto-unlock stops
-(`Docs/DAEMON.md` §6). The password keeps working everywhere.
+page, next to Lock and Unlock) puts the PC in the safe state "password only": face `Auth`,
+presence, tap, security key and the **remote unlock** are refused (`Docs/DAEMON.md` `[lost_mode]`).
 
+- **It locks every local session within a second** and **survives a reboot** (GitHub #908).
+- **Only what opens a session is refused**: ring, intruder alarm, locate, Lock, alerts, push and status
+  work as before, and the lock stops no ring or alarm. Unlock answers `403 unlock_disabled`.
 - **Arming needs a fresh passkey assertion**, like unlock and the camera view: the page asks
   `POST /api/auth/lost-mode/options` for a challenge of its own purpose (`lost-mode`, 120 s,
   single use, never accepted by the unlock or camera routes, and an unlock or camera assertion is
@@ -1892,12 +1903,12 @@ the daemon answers no face `Auth` request (sudo, GDM, lock screens) and presence
   session id is logged.
 - **There is no way to clear it from the phone, by design**: no route, verb or path clears lost
   mode, so a stolen session, phone or passkey can only ever add a restriction. It is cleared on
-  the PC, as root: `sudo soos-admin lost-mode clear` (check with `soos-admin lost-mode status`),
-  or by a reboot, which also closes every locked session. The latch survives a daemon restart.
+  the PC, as root: `sudo soos-admin lost-mode clear` (check with `soos-admin lost-mode status`).
+  A reboot does not clear it.
 - The Android app is this web page (section 2o), so it has the same lost-mode action.
 
-What it does not do: it does not lock the screen (use Lock), does not stop a thief who knows the
-password, and does not report anything when the PC is offline (section 1, "after the fact").
+What it does not do: it does not stop a thief who knows the password, and does not report anything
+when the PC is offline (section 1, "after the fact").
 
 ## 2m. Find my PC (the ring: `ring`, on after `scripts/setup.sh`)
 

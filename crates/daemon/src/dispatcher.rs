@@ -2598,6 +2598,14 @@ impl ConnectionDispatcher {
                      until an administrator clears it"
                 );
             }
+            Ok(LostModeArm::ArmedUntilReboot) => {
+                warn!(
+                    peer_uid = peer_uid,
+                    target_uid = uid_hint,
+                    "Lost mode armed in the runtime directory only (the persistent latch could \
+                     not be written): a reboot clears it"
+                );
+            }
             Ok(LostModeArm::AlreadyArmed) => {}
             Err(err) => {
                 warn!(error = %err, "Failed to arm lost mode");
@@ -2649,6 +2657,12 @@ impl ConnectionDispatcher {
         uid_hint: u32,
         request_id: RequestId,
     ) -> Result<ResponseOutput, DaemonError> {
+        // GitHub #908 (owner decision 3 of 2026-12-23): lost mode means "password only"; the
+        // remote unlock is refused first, before the key mode and the shared limit, and nothing
+        // is recorded.
+        if self.lost_mode_refuses() {
+            return self.lost_mode_permit_refusal(peer_uid, uid_hint, request_id);
+        }
         let verdict = if self.key_mode.allows_remote_unlock() {
             Verdict::Allow
         } else {
@@ -2671,6 +2685,41 @@ impl ConnectionDispatcher {
             refused => (refused, ReasonClass::PolicyRefused),
         };
         let encoded = self.build_response(peer_uid, request_id, verdict, reason)?;
+        Ok(ResponseOutput {
+            encoded_response: encoded,
+            completion_error: None,
+            face_success: None,
+        })
+    }
+
+    /// Whether lost mode refuses a remote unlock now (GitHub #908): the opt-in dead-man rule is
+    /// evaluated first (an expired window arms the latch), then the latch in both locations,
+    /// fail closed. No latch wired (harnesses): never.
+    fn lost_mode_refuses(&self) -> bool {
+        self.dead_man.as_ref().is_some_and(|rule| rule.enforce())
+            || self.lost_mode.as_ref().is_some_and(LostMode::is_engaged)
+    }
+
+    /// The lost-mode refusal of both remote unlock permit kinds (GitHub #908, owner decision 3
+    /// of 2026-12-23): `Unavailable`/`PolicyRefused`, which the companion answers with its
+    /// existing `403 unlock_disabled`. Logged at `debug` only (no journal flood).
+    fn lost_mode_permit_refusal(
+        &self,
+        peer_uid: u32,
+        uid_hint: u32,
+        request_id: RequestId,
+    ) -> Result<ResponseOutput, DaemonError> {
+        debug!(
+            peer_uid = peer_uid,
+            target_uid = uid_hint,
+            "Remote unlock refused: lost mode is armed (password only)"
+        );
+        let encoded = self.build_response(
+            peer_uid,
+            request_id,
+            Verdict::Unavailable,
+            ReasonClass::PolicyRefused,
+        )?;
         Ok(ResponseOutput {
             encoded_response: encoded,
             completion_error: None,
@@ -2729,6 +2778,10 @@ impl ConnectionDispatcher {
                 face_success: None,
             })
         };
+        // GitHub #908: lost mode refuses this kind first too, exactly like the permit kind.
+        if self.lost_mode_refuses() {
+            return self.lost_mode_permit_refusal(peer_uid, uid_hint, request_id);
+        }
         if !self.key_mode.allows_remote_unlock() {
             debug!(
                 peer_uid = peer_uid,

@@ -1,116 +1,94 @@
-# Plan Evaluation Report
+# Plan Evaluation Report (second pass)
 - **Date**: 2026-12-23
-- **Issue**: Tap unlock and remote unlock share one rate limit, ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone" open point (11)(e) (GitHub #684)
-- **Branch**: `feat/tap-unlock-shared-rate-limit`
-- **Base commit**: `99f0eb33`
-- **Spec**: `AI/architect_spec_tap_unlock_shared_rate_limit.md` (owner decision of 2026-12-23, option A)
+- **Issue**: Lost mode v2: persistent latch, lock on arming, remote unlock refused, lock-screen sign (GitHub #908; GitHub-only, no backlog id)
+- **Branch**: `feat/lost-mode-persistent-lock`
+- **Base commit**: `c5a55a98` (includes PR #909, `RequestKind::RemoteUnlockGate`)
+- **Spec evaluated**: `AI/architect_spec_lost_mode_v2.md` sections 0-5 and "## 7. Revision 1" with test plan §7.1 (LMV1-LMV16); section 6 (PR 2) out of scope
+- **Evidence**: the working-tree implementation and tests (`git diff`, untracked files), read against the revised prose. Nothing was built or run.
 
-## 1. Coverage Matrix
-| Owner rule / acceptance line | Spec element | Status |
-|---|---|---|
-| A1: one 2 s interval between two `UnlockSession` calls, shared by the tap and remote paths | §3 `UnlockArbiter`, `note_external_attempt`, §4 driver feeds | **PARTIAL**: the recorded tap time can be seconds older than the tap's `UnlockSession`, and the board is read and written in separate steps (Finding 1) |
-| A2: a tap lockout also refuses the remote unlock | §3 tap mirror `locked_until`, §4 `LockedOut` → `Unavailable`/`RateLimited` | OK |
-| A3: a remote caller's failures stay with that caller | §3 last paragraph, §5 (no `fail_unlock` on the new arms) | OK (only an authenticated request that would unlock reaches kind 8, `server.rs:2496-2597`) |
-| A4: new permit kind, "rate limited" and "locked out" answers, no new write surface, fail closed, fallback only for an older daemon | §2 kind 8, §5 client | **PARTIAL**: a new daemon can push the client into the kind-5 fallback (Finding 2) |
-| A5: `tap_unlock = false` leaves the remote unlock exactly as today | §4 handler steps 1-2 (no arbiter → kind-5 answers), §5 | OK with a new daemon. During version skew, see Finding 4 |
-| PTS1-PTS12 | §7 | Mapped. PTS7 relies on a test double that does not match the phone (Finding 3) |
+## 0. Pass 1 summary
+Pass 1 (same date, base `714253a3`) returned REVISION_REQUIRED with 4 MAJOR findings: (1) arming fails when the persistent directory is unusable; (2) a root clear of a dead-man latch was undone within 1 s and re-locked the session, and the arm-failure warning flooded the journal; (3) the existing CLI status tests became host-dependent; (4) the LMV test plan was not defined. It also had 8 MINOR findings: (5) pinned contracts PXY31, PXY21, #909 and HWK45; (6) ADR and docs amendments; (7) lock-edge start state; (8) fd-based directory preparation and CLI parity; (9) BL7 figures; (10) packaging lifecycle; (11) phone wording; (12) tests written before the gate.
 
-## 2. Facts Verified Against Code
-| Fact cited by plan | Code location | Actual value | Match |
+## 1. Resolution of pass-1 findings (verified in code)
+
+| # | Revision answer | Code evidence | Status |
 |---|---|---|---|
-| Tap interval 2 s, lockout 5 tries / 5 min | `crates/proximity/src/tap.rs:50,53,55` | 2_000 / 5 / 300_000 | yes |
-| `verify` order: duplicate, context, lockout, interval | `tap.rs:477-497` | as stated | yes |
-| Remote interval 2 s, pinned equal by PTU21 | `crates/remote/src/lib.rs:171`, `proximity_tap_unlock_contract.rs:59` | 2000 | yes |
-| The permit is the last step before `UnlockSession` | `server.rs:3158-3174` | yes | yes |
-| Kind 5 handler body pinned by HWK45 (contains-checks) | `hwkey_setup_contract.rs:350-359`, `dispatcher.rs:2621` | as stated | yes |
-| Kind 8 step fits between the permit and notice steps (PTN12) | `dispatcher.rs:1736-1747`, `tap_unlock_notice_contract.rs:139-161` | `permit < notice < session policy` | yes |
-| An older daemon closes the connection on an unknown kind without answering | `dispatcher.rs:1196-1212` | yes (decode error closes the connection) | yes |
-| `ExchangeError::Io` covers connect, peer uid, write, EOF and timeout | `crates/remote/src/daemon_request.rs:63-119` | yes, all of these | yes. This is why Finding 2 applies |
-| A new daemon also closes connections unanswered | `dispatcher.rs:938-950` (per-UID cap), `dispatcher.rs:1163-1166,1233` (auth-reserve connection refuses any non-Auth kind) | `DEFAULT_MAX_CONNECTIONS_PER_UID = 2` (`crates/admission/src/limits.rs:29`) | **not covered by the spec** (Finding 2) |
-| Driver clock is `start.elapsed()`, taken once per tick | `crates/daemon/src/proximity/tap_unlock.rs:497,512` | yes | yes |
-| Awaits between the tick clock and `UnlockSession` | `tap_unlock.rs:322-327` (3 s), `347-352` (2 s), `396-423` (0.5 s + 3 s) | up to ~8.5 s | **not covered by the spec** (Finding 1) |
-| `current_monotonic_nanos` exists | `crates/daemon/src/pipeline.rs:157` | `pub fn … -> Result<u64, DaemonError>` | yes |
-| The phone hands out an answer for one read only | ADR item (8), (13)(d), (14)(a) | "served for at most one read" | **contradicts spec §3 "delayed, not lost"** (Finding 3) |
-| SO_PEERCRED rule | `crates/daemon/src/peercred.rs:48` | root or `peer == uid_hint` | yes |
-| PXY21: only wiring files name "proximity" | `proximity_adapter_contract.rs:99-131` | dispatcher and main are wiring files | yes |
-| PTN12: the board is named in exactly 5 files; `board.record(` has 1 call site | `tap_unlock_notice_contract.rs:207-252` | closed lists | Compatible if the new code avoids both strings (Finding 6) |
+| 1 MAJOR | §7 item 1: fallback to the runtime latch, `ArmedUntilReboot` / `ArmLocation::RuntimeOnly` | `presence-core/src/lost_mode.rs` `arm()`: when the state create fails with a state dir wired, it calls `create_latch(&self.dir)`. `AlreadyExists` in the state dir returns `AlreadyArmed` with no fallback. There is still a single `OpenOptions` block (`create_latch`). The CLI `arm_persistent_at` falls back the same way. Tests: `test_lmv2_arm_falls_back_to_the_runtime_latch`, `test_lmv9_symlinked_state_dir_is_refused` (symlink and regular-file cases; no location at all gives `Err`, never a silent "armed") | RESOLVED |
+| 2 MAJOR | §7 item 2: `seen_engaged` and `arm_failure_logged` | `dead_man.rs::enforce`: a `swap` detects armed→cleared and calls `record_success` first. `seen_engaged` is set on `Armed`, `ArmedUntilReboot` and `AlreadyArmed`. The arm-failure `warn` is logged once per streak. Test `test_lmv6_root_clear_of_a_dead_man_latch_sticks` covers: no re-arm, no new lock, the countdown restarts, and the next expiry arms and locks again | RESOLVED (residual race N1) |
+| 3 MAJOR | §7 item 3: owner-authorized migration | `lost_mode_cli_tests.rs` diff is +7 lines: `"--state-dir", <same temp dir>` plus comments in exactly the two named tests. No assertion was touched or removed, and no other test was edited. Helper edits in `remote/tests/common/{intruder,ring}.rs` are optional wiring whose `None` defaults change nothing (`harness::Options` already had both fields) | RESOLVED, migration compliant |
+| 4 MAJOR | §7.1 LMV1-LMV16 | Every row maps to existing test functions with matching names (table in §2) | RESOLVED |
+| 5 MINOR | Pins | PXY31: the first `LostMode::is_engaged` is at `dispatcher.rs:1818`, before `gate.check(GatePath::Face)` at 1850 (the new helper is at 2700). PXY21: `lost_mode_guard.rs` contains no "proximity" and imports `crate::{LockFailure, SessionLocker}`. #909: one code occurrence of `RequestKind::RemoteUnlockGate` (1758), and the kind-8 handler stays debug-only (the refusal is a helper). HWK45: `if self.key_mode.allows_remote_unlock() {` is kept in kind 5 | RESOLVED |
+| 6 MINOR | §7 item 7 lists the ADR and docs amendments | Module docs of `lost_mode.rs` and `dead_man.rs` are amended, and the CLI `arm` string is updated. `AI/DECISIONS.md`, `Docs/DAEMON.md` and `Docs/REMOTE_COMPANION.md` are not edited yet (Phase 6) | RESOLVED in plan, delivery pending |
+| 7 MINOR | §7 item 4 | `spawn_lost_mode_lock` reads `latch.is_engaged()` synchronously, without `enforce()`. It is spawned at `main.rs:248`, before `bind_socket` at 356. The CLI says "A running soos-daemon locks ... within about a second" | RESOLVED |
+| 8 MINOR | §7 item 5 | Daemon and CLI open the directory with `O_DIRECTORY\|O_NOFOLLOW\|O_CLOEXEC`, check type and owner on the descriptor, then narrow the mode with `File::set_permissions` (fchmod) and the group with `fchown`. The mode is set explicitly after `mkdir`, which handles the umask. A failed re-group is a warning, never a wider mode. Tests `test_lmv5_*`, `test_lmv9_arm_persistent_then_clear_all` | RESOLVED |
+| 9 MINOR | Not answered; §5 still says "about 150 lines" | Daemon `src/` is **19,301 lines** today, against the BL7 limit of 20,000: about 700 lines of margin are left for PR 2 | OPEN (carried as N5) |
+| 10 MINOR | §7 item 7 (Debian purge vs remove) | Docs pending | RESOLVED in plan |
+| 11 MINOR | §7 item 7 (§2m states the kill-switch text) | `app.js` text unchanged; LMV14 pins `unlock_disabled:` | RESOLVED in plan |
+| 12 MINOR | Tests aligned with the revision | Test files encode the revised behaviour: fallback, armed-at-start, dead-man clear, other routes | RESOLVED |
 
-## 3. Pillar Analysis
-### Pillar 1: Architecture and threat model
-- Failure scenario 1 (interval): a tap step starts at T (the clock is read once). `seat_lock` and `read_answer` take 1.5 s, and `verify` grants with `now = T`. The spec calls `note_tap(uid, T)`. `confirm` then takes 0.6 s, and `UnlockSession` runs at T+2.1 s. A remote permit at T+2.2 s sees a tap attempt 2.2 s old → `Open` → a second `UnlockSession` 0.1 s after the tap's. **FINDING 1 (MAJOR)**
-- Failure scenario 2 (race): the driver reads `last_remote_permit` = none, a kind-8 `Open` lands, then the driver calls `verify` and `note_tap`. Both paths unlock within milliseconds, because read, verify and write are not one critical section. **FINDING 1 (MAJOR)**
-- Failure scenario 3 (bounded table): `MAX_ARBITER_UIDS = 16` with "the oldest entry goes". Distinct UIDs, for example subordinate UIDs (admitted as one account, `dispatcher.rs:912`, each passing `peer == uid_hint`), can send 16 kind-8 requests within 2 s. That evicts the owner's fresh entry, so a tap within 2 s of the owner's remote unlock passes. **FINDING 5 (MINOR)**
-- UID scoping: the tap mirror is keyed on `candidate.uid` and the remote entries on `uid_hint`, so other accounts are unaffected. PASS.
+## 2. Coverage Matrix (revision §7.1 → tests)
 
-### Pillar 2: PAM deadline and concurrency
-- PAM untouched; kind 8 is never sent by PAM; the board is one `std` mutex with no await. PASS. Holding that mutex across the synchronous `verify` call is acceptable (ECDSA verify, no I/O) and is part of the fix for Finding 1.
-
-### Pillar 3: Panic safety and fail closed
-- Failure scenario (new daemon pushed into the fallback): `soos-remote` starts. The owner's `soos-lockstatus` and the companion's own notice poller hold the two per-UID connections. The first kind-8 request is admitted on the auth-reserve connection, and the daemon closes it unanswered as non-Auth (`dispatcher.rs:1163`) → `ExchangeError::Io` → "never served" → one kind-5 request a few ms later, once a slot is free → `Allow` with no tap lockout and no shared interval check. The spec describes this residual as "overload". In fact the trigger is the ordinary 2-connection cap of the owner's own account, and a process of the owner's UID can cause it on purpose. **FINDING 2 (MAJOR)**
-- A poisoned lock, a clock failure or a malformed answer all refuse: PASS. `stamp_response` turns an `Allow` without a clock into `Unavailable`, which the client maps to a protocol error: PASS.
-
-### Pillar 4: Dependencies
-- No new crate or dependency. `soos-proximity` stays `std`-only (PXY13), `soos-remote` does not take `soos-proximity` (RMC-S4, PTN12 manifest check). PASS.
-
-### Pillar 5: Data confidentiality
-- `debug!` only, fixed text, no session id, key or nonce. The 429 answer only reaches a caller who already proved the passkey (`server.rs:2548-2597`). Timing is the same on every kind-8 branch (no I/O). PASS.
-
-### Pillar 6: Test integrity
-- No existing test edited. `UnlockPermit` gains variants, but no existing test matches on it exhaustively (`unlock_permit_server_tests.rs`, `unlock_permit_ipc_tests.rs` only build values). HWK42 builds the dispatcher without an arbiter (`crates/daemon/tests/it/remote_unlock_permit_tests.rs:87-94`). The new docs row must be `` | `RequestKind::RemoteUnlockGate` | 8 | `` (`protocol_codec_contract.rs:257-268`). PASS.
-- Test power: PTS7 `test_pts7_remote_permit_delays_the_tap` uses `PhoneGatt::read_answer`, which returns the same answer on every read (`crates/daemon/tests/it/remote_unlock_gate_tests.rs:293-295`). The real phone serves an answer once, so the test checks a behaviour the hardware cannot have. **FINDING 3 (MINOR)**
-
-## 4. Findings
-1. **[MAJOR] The shared 2 s interval is not enforced between the tap's `UnlockSession` and a remote permit (rule A1).**
-   - Evidence: `tap_unlock.rs:512` reads the clock once per tick. `verify` runs after up to 5 s of awaits (`:322-356`) and `UnlockSession` after up to 3.5 s more (`:365-369`, `:396-423`). Spec §4 records `note_tap(..., tap.last_attempt_at(), ...)`, which is that stale tick time. The board is read (`last_remote_permit`), then `verify` runs, then the board is written (`note_tap`), in three separate steps, so a kind-8 `Open` can land in between.
-   - Fix:
-     - (a) One board call covers read, verify and write under the same lock, for example `UnlockArbiterBoard::tap_verify(uid, |last_remote| { tap.note_external_attempt(..); tap.verify(..) })` or a guard, with no await inside.
-     - (b) On a grant, the arbiter marks the owner's UID "tap unlock in flight": `remote_permit` answers `RateLimited` while the mark is set. Clear the mark after the `bounded(... self.sessions.unlock(` call returned, with a `note_tap` at a fresh time. Compute that time as `now_mono_ms + step_started.elapsed()` from `tokio::time::Instant`, so paused-time tests stay deterministic.
-     - Place the new code outside the 120-byte window before the `bounded(` call, so PTU22 still holds.
-     - Add tests: a remote permit during `confirm` is refused, and a remote permit 1 s after the tap's `UnlockSession` is refused even when that call ran 3 s after the tick.
-2. **[MAJOR] A new daemon can push the companion into the kind-5 fallback, which skips the tap lockout (rules A2/A4, fail closed).**
-   - Evidence: `dispatcher.rs:938-950` and `:1163-1166` close connections unanswered. The per-UID cap is 2 (`admission/src/limits.rs:29`), and the companion's notice poller already uses one of them (ADR (15)(d)). The client turns every `Io` into a kind-5 fallback until it has seen one served answer (spec §5).
-   - Preferred fix: when an arbiter is wired (`tap_unlock = true`), the daemon also checks the arbiter in the kind-5 step, before `handle_remote_unlock_permit`, and answers `Unavailable`/`RateLimited` for both refusals. Today's kind-5 client maps that answer to `Err(Protocol)`, so the companion answers `503 unavailable`.
-     - This makes the fallback safe whichever daemon answers it, and closes the old-companion skew of Finding 4.
-     - It does not touch HWK42/43 (no arbiter wired) or HWK45 (contains-checks on the handler body; the new code sits in its own step before it, after `if req.kind == RequestKind::RemoteUnlockPermit {`, or in a helper called first).
-     - State it in ADR item (16) as part of option A rule 4 ("fallback to today's behaviour" applies to an older daemon only).
-   - Minimum fix, if the owner refuses kind-5 arbitration: fall back only after a kind-8 retry that also ends in EOF after a full write, never on a connect error, a peer-uid mismatch or a timeout. Restate the residual precisely: the 2-connection cap, the auth-reserve rejection, and a process of the owner's UID can trigger it.
-3. **[MINOR] Spec §3 says a rate-limited honest tap "is delayed, not lost". The phone serves an answer once (ADR (8), (13)(d), (14)(a)), so the next read is empty and the owner must tap again.**
-   - Effect: PTS7's double re-serves the answer, so the test checks behaviour the hardware cannot have.
-   - Fix, either of:
-     - keep the one refused answer in the driver (one 207-byte slot, dropped when its challenge expires or on any context reset) and re-verify it on the next step; or
-     - drop the claim, document "tap again", and make the PTS7 double serve each answer once (empty on later reads), with the grant coming from a second tap on a new challenge.
-4. **[MINOR] Version skew.**
-   - A new daemon with an old, still running user `soos-remote` (user units are not restarted by a package upgrade) sends kind 5 and bypasses option A until the companion restarts.
-   - A daemon downgrade after a served answer makes every remote unlock fail with `Err(Io)` until the companion restarts.
-   - Fix: Finding 2's preferred fix closes the first case. Document both cases in `Docs/REMOTE_COMPANION.md` and ADR item (16).
-5. **[MINOR] Bounded table evicts a fresh entry.**
-   - Fix: on insert, first prune entries older than `MIN_TAP_ATTEMPT_INTERVAL_MS`. If `MAX_ARBITER_UIDS` fresh entries remain, answer `RateLimited` for the new UID (fail closed) and never evict a fresh entry. Add a PTS3 case.
-6. **[MINOR] Hidden pins the developer must respect** (state them in the spec):
-   - `tap_unlock.rs` keeps exactly one `board.record(`, and no other daemon-family file may contain `board.record(` (PTN12, `tap_unlock_notice_contract.rs:207-236`). Name the arbiter calls `note_tap` / `remote_permit`, never `…board.record(`.
-   - The new `unlock_arbiter.rs` must not name `TapNoticeBoard` outside comments (closed list at `:242-251`).
-   - The new dispatcher code must not mention `RequestKind::TapUnlockNotice` in code (count 1, `:157-161`).
-   - `tap_unlock.rs` stays free of `unwrap()` and `expect(` (PTU22).
-   - `Docs/IPC_PROTOCOL.md` needs the exact row `` | `RequestKind::RemoteUnlockGate` | 8 | ``.
-7. **[MINOR] The fallback can double the exchange time:** kind 8 plus kind 5 can take 2 × 750 ms, inside a 2 s `UNLOCK_FLOW_DEADLINE_MS` that also covers the snapshot read (`remote/src/lib.rs:173-178`).
-   - The outcome is still a refusal (503), but state it.
-   - Prefer Finding 2's retry rule, so a timeout never triggers the fallback.
-
-## 5. Verdict (first pass)
-REVISION_REQUIRED (superseded by section 6).
-
-## 6. Re-evaluation of Revision 1 (spec section 9 and the working-tree code, read only)
-| Finding | Resolution checked in code | Status |
+| Row | Tests found | Status |
 |---|---|---|
-| 1 | `crates/proximity/src/arbiter.rs` `verify_tap`: the remote read, `TapUnlock::verify` and the mirror run in one call. `tap_unlock.rs` runs it under `UnlockArbiterBoard::with_arbiter`, with no await inside, and a poisoned lock gives `RateLimited`. A grant sets the in-flight mark, and `remote_permit` refuses for up to `MAX_TAP_UNLOCK_IN_FLIGHT_MS` = 15 000. A `const` assert checks the post-grant path (13 500 ms) against it. `end_tap_unlock(uid, now + started.elapsed())` runs after `confirm`/`unlock` on both arms. The PTU22 window before `bounded(` is untouched, and no `unwrap()`/`expect(` was added. Tests: `test_pts7_unlock_in_flight_refuses_the_remote_unlock`, `test_pts4_verify_tap_and_unlock_in_flight` | Resolved |
-| 2, 4 | `dispatcher.rs` `shared_unlock_limit` is applied by `handle_remote_unlock_permit` after the key-mode decision, when a board exists, and by `handle_remote_unlock_gate`. Without a board, both kinds answer as before (HWK42 wires no board). The HWK45 needles are kept (`if self.key_mode.allows_remote_unlock() {`, `Verdict::Deny`, `.send(RequestKind::RemoteUnlockPermit)`, the `Permitted` mapping, the `main.rs` substring). An older companion maps `Deny`/`RateLimited` and `Unavailable`/`RateLimited` to `Protocol`, so it answers 503 (fail closed). No existing HWK43 case uses those pairs (`unlock_permit_ipc_tests.rs:152-215`) | Resolved |
-| 2, 7 | `daemon_request.rs` adds `ExchangeError::Closed`: a 0-byte first read after a full write. Other callers map it to `Io` (`lost_mode.rs`, `tap_notice.rs`). `unlock_permit.rs` `gate()` falls back only on `Closed`. There is no sticky flag, and both kinds share `permit_of` | Resolved |
-| 3 | Spec §9.4. The PTS7 test now empties the answer after the refused read and grants on a second tap | Resolved |
-| 5 | `remote_permit` prunes entries older than the interval and refuses a new account when 16 fresh entries remain. Stated as a residual | Resolved |
-| 6 | Spec §9.6 lists the pins. The driver keeps one `board.record(` and the new module does not name `TapNoticeBoard` | Resolved |
+| LMV1 persistent location, survives reboot and restart | `test_lmv1_state_dir_is_persistent_and_group_readable_only`, `_arm_writes_the_persistent_latch`, `_latch_survives_a_cleared_runtime_directory` | PASS |
+| LMV2 either location, fail closed, fallback, no state dir unchanged, switch | `test_lmv2_*` (4) | PASS |
+| LMV3 adoption, idempotent, never removed, failed adoption still armed | `test_lmv3_*` (3) | PASS |
+| LMV4 lock edge | `test_lmv4_*` (2) + `prop_lmv4_bounded_locks_per_armed_period` | PASS: the property test catches an unbounded retry and a lock while not engaged |
+| LMV5 directory creation, repair, symlink and file refused, target untouched | `test_lmv5_*` (3) | PASS |
+| LMV6 lock on daemon arm, CLI file write and dead-man; armed-at-start does not lock; bounded failures; clear sticks | `test_lmv6_*` (6) | PASS |
+| LMV7 kinds 5 and 8 refused in any key mode and either location (odd entry included), unchanged otherwise | `test_lmv7_*` (2) | PASS ("nothing recorded on the arbiter" is pinned only statically by the order check of LMV13; see N4) |
+| LMV8 companion mapping, `403 unlock_disabled`, no interval consumed | `test_lmv8_*` (2) | PASS |
+| LMV9 / LMV10 CLI | `test_lmv9_*` (5), `test_lmv10_*` | PASS |
+| LMV11-LMV14, LMV16 invariants | `lost_mode_persistence_contract.rs`, registered in `tests/invariants/src/lib.rs`; every path it reads exists (`crates/remote/src/server/{ring,intruder,locate}_handlers.rs`, `ring.rs`) | PASS |
+| LMV15 owner requirement: other routes unchanged; the lock neither stops a ring nor disarms the alarm | `test_lmv15_*` (3): twin harness comparison of status, alerts, push, locate and lock; ring kept through `set_locked`; alarm stays armed | PASS |
 
-Remaining notes (MINOR, none blocking):
-- **R1, stale docs:** the doc comment of `handle_remote_unlock_permit` (`dispatcher.rs`, "Read-only: no attempt") is now false when tap unlock is on (a permit records an attempt). The same applies to the `RemoteUnlockPermit` doc in `crates/protocol/src/types.rs` and the HWK42/HWK43 wording in `Docs/DAEMON.md` and `Docs/IPC_PROTOCOL.md`. Update the prose and keep the HWK45 needles.
-- **R2, formatting:** two long `use` lines (`tap_unlock.rs` `soos_proximity::{…MAX_TAP_UNLOCK_IN_FLIGHT_MS…}`, `daemon/src/main.rs` `…UnlockArbiterBoard…`) and the `.with_tap_gate()` chain in `remote/src/main.rs` are not rustfmt-clean. Run `cargo fmt --all` before the gate. HWK45 needs the substring `.with_unlock_permit(Arc::new(DaemonUnlockPermitClient::new(`, and rustfmt keeps it.
-- **R3, kind-8 recording:** a kind-8 request that is recorded `Open` but whose reply is lost (the connection fails after the daemon answers) leaves the next fallback or retry `RateLimited` for 2 s. This fails closed; state it in the residuals.
+## 3. Facts Verified Against Code
+
+| Fact | Location | Actual | Match |
+|---|---|---|---|
+| `LOST_MODE_STATE_DIR` / mode | `presence-core/src/lost_mode.rs` | `/var/lib/soos/latch`, `0o750` | Yes |
+| CLI defaults equal the daemon constants | `admin-cli/src/lost_mode.rs` | `/var/lib/soos/latch`, `0o750` (pinned by LMV10) | Yes |
+| `LOST_MODE_LOCK_ATTEMPTS`, poll, lock timeout | presence-core, `lost_mode_guard.rs` | 3, 1,000 ms, 3,000 ms | Yes |
+| `ZbusLogind::new()` does no I/O; the lock call is bounded | `presence/logind.rs:243`, `proximity/locker.rs` | connect bounded by `DBUS_CONNECT_TIMEOUT_MS`, the whole call by `tokio::time::timeout(3 s)` | Yes |
+| Companion always wires the permit (the `LostMode` arm is reachable) | `remote/src/main.rs:807` | `with_unlock_permit(... .with_tap_gate())` | Yes |
+| Refusal placed after the passkey ceremony, before `*gate = Some(..)` and the audit | `server.rs:3172-3178` | yes: no interval, no `audit_unlock_refused` | Yes |
+| Lock task stopped on shutdown | `main.rs:714` | `lost_mode_lock.stop()` | Yes |
+
+## 4. Pillar Analysis
+
+### Pillar 1 — Architecture & threat model
+- Scenario: a `soos` member arms lost mode (its own UID). The latch is machine-wide, so every unlocked seat session is locked once, including another local user's, and it now lasts until root clears it. This is the existing walk-away-lock action. The worst state is the password-only baseline; §5 says the ADR states it. PASS. The ADR should mention that other seat users are also locked once.
+- Oracle: `(Unavailable, PolicyRefused)` on kinds 5 and 8 goes only to `SO_PEERCRED`-checked `soos` peers, who can already stat the latch. The phone sees it only after a full passkey ceremony, with the existing kill-switch reason. PASS.
+
+### Pillar 2 — Deadline & concurrency
+- The PAM module is untouched. The poll is two `lstat`s plus a clock read per second, and the lock call is bounded at 3 s. PASS.
+- Scenario (N1): the 1 Hz task and a face `Auth` (step 6e) call `enforce()` at the moment root removes the file. The caller that read "armed" before the unlink can swap `seen_engaged` back. If it reads `last_success_ns` before the other caller's `record_success`, it re-arms the latch with the stale timestamp, and the next poll locks the session again. The window is microseconds, the result fails closed, and a second `clear` recovers. → MINOR.
+
+### Pillar 3 — Panic safety & fail-closed
+- No `unwrap`/`expect` in the new production code (LMV12 pins the guard file). `unwrap_or(Err(LockFailure::Timeout))` cannot panic. The mutex poison is handled (`into_inner`).
+- Fail closed: either location armed counts, an `lstat` error counts as armed, and an `enforce()` arm failure still returns `true`. The lock edge never loops (3 attempts per armed period, property-tested).
+- Scenario (N3): `/var/lib/soos/latch` becomes a non-directory (only root can do that). `is_engaged` stays true forever through `ENOTDIR` (correct), but `clear_all` then fails with `ENOTDIR` on the state path, so the owner cannot leave lost mode with the CLI. Recovery needs a manual `sudo rm`. → MINOR (doc and message).
+
+### Pillar 4 — Dependencies
+- `libc` and `nix` are already dependencies of both crates. No new crate. PASS.
+
+### Pillar 5 — Data confidentiality / file safety
+- Daemon logs carry error kinds and counts only, with no path. The CLI prints the state path, which is fine for an admin tool. Descriptor-based narrowing never follows a link (LMV5 checks the symlink target is untouched). PASS.
+
+### Pillar 6 — Test integrity
+- The migration is strictly additive and limited to the two authorized tests. The tests are able to fail: a wrong implementation (no fallback, start state read through `enforce()`, lock retried without bound, refusal after the key mode, ring stopped on lock) breaks at least one LMV test or pin. PASS.
+
+## 5. Findings (all MINOR)
+
+- **N1 [MINOR] Dead-man clear race** — `dead_man.rs::enforce`. Concurrent evaluations across the clear instant can re-arm the latch with a stale `last_success_ns`. *Fix (developer)*: hold the `last_success_ns` lock across the transition check and the expiry read, or re-read `is_engaged()` after the expiry check, before `arm()`.
+- **N2 [MINOR] Dead-man `ArmedUntilReboot` log** — `dead_man.rs:197` logs the same warning for `Armed` and `ArmedUntilReboot`. §7 item 1 says the dead-man rule logs "a reboot clears it". Split the arm.
+- **N3 [MINOR] Non-directory state path blocks `clear`** — `admin-cli/src/lost_mode.rs::clear_all`. Make the error message tell the owner to remove the stray `/var/lib/soos/latch` entry, and add that step to the recovery docs. Never auto-delete it.
+- **N4 [MINOR] LMV7 "nothing recorded"** — §4 promises that nothing is recorded on the #909 arbiter in lost mode. Only LMV13's static order check covers it. Optional: a dynamic LMV7 case with an `UnlockArbiterBoard` (tap unlock on), armed latch, N permits, then disarm and check the first permit is `Allow`.
+- **N5 [MINOR] BL7 budget (pass-1 finding 9, unanswered)** — daemon `src/` is 19,301 lines, about 700 under the limit. Correct the §5 figure. PR 2 must place the `LostModeSign` logic outside the daemon (presence-core or a new crate) or plan a split first.
+- **N6 [MINOR] Docs still to deliver** — ADR 2026-12-23 amending ADR 2026-12-11 item (4) and every "reboot clears it" clause; `Docs/DAEMON.md` `[lost_mode]`; REMOTE_COMPANION §2m (kill-switch text, other routes unaffected, both devices lost, recovery). The recovery steps must also cover: clear while the daemon runs (a clear while it is stopped, followed by a restart without a reboot, re-arms and locks once at start if the dead-man window has expired); purge vs remove; N3. These are traceability items before the PR, not plan blockers.
+
+## 6. Verdict
+
+All four pass-1 MAJOR findings are resolved in the spec and in the code. Seven of the eight pass-1 MINOR findings are resolved or planned; finding 9 is carried as N5. The test migration is compliant. The owner requirement of 2026-12-23 is covered dynamically (LMV15) and statically (LMV16). The remaining findings are MINOR and go to the developer and traceability phases.
 
 VALIDATION_VERDICT: APPROVED

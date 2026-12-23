@@ -25,10 +25,14 @@ fn run(args: &[&str]) -> std::process::Output {
 #[test]
 fn test_pphy02_cli_status_reports_not_armed_by_default() {
     let temp = tempdir().unwrap();
+    // GitHub #908 (owner-authorized migration): the latch has a persistent location too, so
+    // the staging directories cover both; the host's real `/var/lib/soos/latch` is never probed.
     let out = run(&[
         "lost-mode",
         "status",
         "--runtime-dir",
+        temp.path().to_str().unwrap(),
+        "--state-dir",
         temp.path().to_str().unwrap(),
     ]);
     assert!(out.status.success(), "{out:?}");
@@ -47,6 +51,9 @@ fn test_pphy02_cli_status_json_reports_armed_field() {
         "lost-mode",
         "status",
         "--runtime-dir",
+        temp.path().to_str().unwrap(),
+        // GitHub #908 (owner-authorized migration): both latch locations are staged.
+        "--state-dir",
         temp.path().to_str().unwrap(),
     ]);
     assert!(out.status.success(), "{out:?}");

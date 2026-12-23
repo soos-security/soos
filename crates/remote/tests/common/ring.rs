@@ -338,6 +338,13 @@ pub async fn start_ring_with(options: Options, spec: RingSpec<'_>) -> RingRig {
     if let Some(flag) = options.kill_switch.clone() {
         state = state.with_kill_switch_path(flag);
     }
+    // GitHub #908: the lost-mode sink and the unlock permit of the options, when given.
+    if let Some(sink) = options.lost_mode.clone() {
+        state = state.with_lost_mode(sink);
+    }
+    if let Some(permit) = options.unlock_permit.clone() {
+        state = state.with_unlock_permit(permit);
+    }
     if let Some(transport) = spec.push {
         transport.bind_store(&dir.path().join(PUSH_STORE_FILE_NAME));
         state = state.with_push(

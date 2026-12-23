@@ -1,25 +1,29 @@
-//! Lost mode: a runtime latch that stops face `Auth` and presence unlock until an
-//! administrator clears it (security review 2026-11-10, PPHY-02 / GitHub #570).
+//! Lost mode: a latch that stops face `Auth`, presence unlock, the tap unlock, the security key
+//! unlock and the companion's remote unlock until an administrator clears it (security review
+//! 2026-11-10, PPHY-02 / GitHub #570; persistence and lock on arming: GitHub #908, owner
+//! decisions of 2026-12-23).
 //!
 //! The latch is the presence or absence of `<dir>/lost-mode`, probed fail closed exactly like
 //! [`crate::switch::PresenceSwitch::is_engaged`] and `pam_soos::config::flag_present`.
-//! `dir` is the daemon runtime directory (`/run/soos`, `0750 root:soos`): only root can create
-//! or remove an entry there, so a member of the `soos` group can read the state (`status`) but
-//! never clear it (`clear` needs root).
 //!
-//! The latch is deliberately **not** persisted under `/etc/soos` (fix-design caveat `G302-05`
-//! of GitHub #486): the daemon needs no write access outside its own runtime directory, and a
-//! reboot — which clears `/run` — also destroys every locked session and forces the initial
-//! login through the password, because face never serves a login with no pre-existing session
-//! (ADR 2026-09-30 "Local Session Binding for Facial `Auth`"). A daemon stop, crash or restart
-//! does **not** clear the latch: the unit sets `RuntimeDirectoryPreserve=yes`, so systemd keeps
-//! `/run/soos` across restarts; without it `Restart=on-failure` would silently disarm lost mode.
+//! **Locations** (GitHub #908, ADR 2026-12-23 "Lost Mode Survives a Reboot, Locks on Arming and
+//! Refuses the Remote Unlock"): production wires the persistent state directory
+//! [`LOST_MODE_STATE_DIR`] (`/var/lib/soos/latch`, `0750 root:soos`, inside the daemon's
+//! `StateDirectory=`) with [`LostMode::with_state_dir`]; arming writes there, so the latch
+//! survives a reboot and only root (`sudo soos-admin lost-mode clear`) removes it. The runtime
+//! directory `dir` (`/run/soos`) still holds the dead-man stamp, and a latch armed there before
+//! the upgrade keeps counting ([`LostMode::is_engaged`] probes both) and is copied to the state
+//! directory at the daemon's start ([`LostMode::adopt_runtime_latch`]). Neither location is under
+//! `/etc/soos` (fix-design caveat `G302-05` of GitHub #486): the daemon never writes there.
+//! Without a state directory (every harness that never wires one) the runtime directory is the
+//! only location, exactly as before.
 //!
 //! See §6 of `AI/architect_spec_face_service_scope.md` for why arming the latch can never be
-//! abused as a local denial of service against its own owner.
+//! abused as a local denial of service against its own owner: the worst state is the
+//! password-only baseline.
 //!
-//! Moved verbatim from `crates/daemon/src/lost_mode.rs` (GitHub #671, follow-up of PR 10 of the
-//! split); `soos-daemon` re-exports it as `soos_daemon::lost_mode`. [`LostMode::arm`] returns
+//! Moved from `crates/daemon/src/lost_mode.rs` (GitHub #671, follow-up of PR 10 of the split);
+//! `soos-daemon` re-exports it as `soos_daemon::lost_mode`. [`LostMode::arm`] returns
 //! [`PresenceError::Io`], which the daemon maps to its `Io` variant with the same message.
 
 use std::io::ErrorKind;
@@ -33,10 +37,23 @@ pub const LOST_MODE_FLAG: &str = "lost-mode";
 /// Mode of the latch file: readable by `root:soos`, written by root only.
 pub const LOST_MODE_FLAG_MODE: u32 = 0o640;
 
-/// Runtime lost-mode latch.
+/// Persistent directory of the latch (GitHub #908): under the daemon's `StateDirectory=`
+/// (`/var/lib/soos`), which both unit definitions already make writable; never `/run` (cleared
+/// by a reboot) and never `/etc/soos` (caveat `G302-05`).
+pub const LOST_MODE_STATE_DIR: &str = "/var/lib/soos/latch";
+
+/// Mode of [`LOST_MODE_STATE_DIR`]: the `soos` group can probe the latch (`soos-admin lost-mode
+/// status` without sudo), only root can create or remove it.
+pub const LOST_MODE_STATE_DIR_MODE: u32 = 0o750;
+
+/// Lock attempts after one arming when the lock call fails (GitHub #908).
+pub const LOST_MODE_LOCK_ATTEMPTS: u8 = 3;
+
+/// The lost-mode latch: a runtime directory and, in production, a persistent state directory.
 #[derive(Debug, Clone)]
 pub struct LostMode {
     dir: PathBuf,
+    state_dir: Option<PathBuf>,
 }
 
 /// Outcome of [`LostMode::arm`].
@@ -46,44 +63,112 @@ pub enum LostModeArm {
     Armed,
     /// The latch already existed; nothing was written and nothing is logged.
     AlreadyArmed,
+    /// The persistent latch could not be created, so the runtime latch was (GitHub #908): lost
+    /// mode is armed, but a reboot clears it. The caller logs one warning.
+    ArmedUntilReboot,
 }
 
 impl LostMode {
     /// Watches the latch file of `dir` (production: the daemon's socket runtime directory).
     #[must_use]
     pub const fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            state_dir: None,
+        }
     }
 
-    /// The runtime directory this latch watches.
+    /// Adds the persistent state directory (production: [`LOST_MODE_STATE_DIR`]): arming writes
+    /// there, and [`LostMode::is_engaged`] probes it as well as the runtime directory.
+    #[must_use]
+    pub fn with_state_dir(mut self, dir: PathBuf) -> Self {
+        self.state_dir = Some(dir);
+        self
+    }
+
+    /// The runtime directory of this latch (the dead-man stamp lives there).
     #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// `true` when the latch file exists as any directory entry, and on any stat error other
-    /// than `NotFound` (fail closed, security review 2026-11-10, PAM-02 / GitHub #559 rule
-    /// applied to this latch too). Re-evaluated on every call; no cache, so a TOCTOU swap of
-    /// the entry is observed on the next call.
+    /// The persistent state directory, when wired.
+    #[must_use]
+    pub fn state_dir(&self) -> Option<&Path> {
+        self.state_dir.as_deref()
+    }
+
+    /// The directory [`LostMode::arm`] writes to: the state directory, else the runtime one.
+    #[must_use]
+    pub fn latch_dir(&self) -> &Path {
+        self.state_dir.as_deref().unwrap_or(&self.dir)
+    }
+
+    /// `true` when the latch file exists as any directory entry in the state directory or in
+    /// the runtime directory, and on any stat error other than `NotFound` in either (fail
+    /// closed, security review 2026-11-10, PAM-02 / GitHub #559 rule applied to this latch too).
+    /// Re-evaluated on every call; no cache, so a TOCTOU swap of an entry is observed on the
+    /// next call.
     #[must_use]
     pub fn is_engaged(&self) -> bool {
-        match std::fs::symlink_metadata(self.dir.join(LOST_MODE_FLAG)) {
-            Ok(_) => true,
-            Err(err) => err.kind() != ErrorKind::NotFound,
+        self.state_dir
+            .iter()
+            .chain(std::iter::once(&self.dir))
+            .any(
+                |dir| match std::fs::symlink_metadata(dir.join(LOST_MODE_FLAG)) {
+                    Ok(_) => true,
+                    Err(err) => err.kind() != ErrorKind::NotFound,
+                },
+            )
+    }
+
+    /// `true` when the runtime-directory latch probes engaged (same fail-closed rule).
+    fn runtime_latch_engaged(&self) -> bool {
+        Self::new(self.dir.clone()).is_engaged()
+    }
+
+    /// Upgrade path (GitHub #908): with a state directory and a runtime latch that probes
+    /// engaged (a latch armed under `/run` before the upgrade), arms the persistent latch and
+    /// returns its outcome; otherwise `Ok(None)`. The runtime latch is never removed here; it
+    /// keeps counting until root clears it or the boot clears `/run`.
+    ///
+    /// # Errors
+    /// [`PresenceError::Io`] when the persistent latch cannot be created.
+    pub fn adopt_runtime_latch(&self) -> Result<Option<LostModeArm>, PresenceError> {
+        match self.state_dir.as_deref() {
+            Some(state_dir) if self.runtime_latch_engaged() => {
+                Self::create_latch(state_dir).map(Some)
+            }
+            _ => Ok(None),
         }
     }
 
-    /// Creates the latch file with [`LOST_MODE_FLAG_MODE`]. Idempotent: an existing latch is
-    /// [`LostModeArm::AlreadyArmed`] and is not rewritten.
+    /// Creates the latch file with [`LOST_MODE_FLAG_MODE`] in [`LostMode::latch_dir`].
+    /// Idempotent: an existing latch is [`LostModeArm::AlreadyArmed`] and is not rewritten.
+    /// When the persistent latch cannot be created (a missing or refused state directory), the
+    /// runtime latch is created instead ([`LostModeArm::ArmedUntilReboot`], GitHub #908): arming
+    /// never fails where it worked before the persistent location existed.
     ///
     /// # Errors
-    /// [`PresenceError::Io`] when the runtime directory is missing or the create fails for a
-    /// reason other than the file already existing.
+    /// [`PresenceError::Io`] when no latch can be created in any location (the error of the
+    /// first location).
     pub fn arm(&self) -> Result<LostModeArm, PresenceError> {
+        match Self::create_latch(self.latch_dir()) {
+            Err(err) if self.state_dir.is_some() => match Self::create_latch(&self.dir) {
+                Ok(LostModeArm::Armed) => Ok(LostModeArm::ArmedUntilReboot),
+                Ok(outcome) => Ok(outcome),
+                Err(_) => Err(err),
+            },
+            outcome => outcome,
+        }
+    }
+
+    /// The one write of the latch: a create-new of `<dir>/lost-mode`.
+    fn create_latch(dir: &Path) -> Result<LostModeArm, PresenceError> {
         use std::fs::OpenOptions;
         use std::os::unix::fs::OpenOptionsExt;
 
-        let path = self.dir.join(LOST_MODE_FLAG);
+        let path = dir.join(LOST_MODE_FLAG);
         match OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -93,6 +178,55 @@ impl LostMode {
             Ok(_) => Ok(LostModeArm::Armed),
             Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(LostModeArm::AlreadyArmed),
             Err(err) => Err(PresenceError::Io(err)),
+        }
+    }
+}
+
+/// Pure edge of the lock on arming (GitHub #908, owner decision 2 of 2026-12-23): only a
+/// transition from not armed to armed that the running daemon observes asks for a lock, with at
+/// most [`LOST_MODE_LOCK_ATTEMPTS`] attempts when the lock call fails. A latch already armed at
+/// the daemon's start never asks, and an armed latch never asks again after a success or the
+/// last attempt, so the owner can sign in with the password and work. A cleared latch resets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LostModeLockEdge {
+    engaged: bool,
+    attempts_left: u8,
+    pending: bool,
+}
+
+impl LostModeLockEdge {
+    /// The edge of a daemon that found the latch `engaged_at_start`.
+    #[must_use]
+    pub const fn new(engaged_at_start: bool) -> Self {
+        Self {
+            engaged: engaged_at_start,
+            attempts_left: 0,
+            pending: false,
+        }
+    }
+
+    /// Feeds one probe of the latch; `true` asks for one lock call now.
+    pub fn observe(&mut self, engaged: bool) -> bool {
+        if !engaged {
+            *self = Self::new(false);
+            return false;
+        }
+        if !self.engaged {
+            self.engaged = true;
+            self.attempts_left = LOST_MODE_LOCK_ATTEMPTS;
+            self.pending = true;
+        }
+        if self.pending && self.attempts_left > 0 {
+            self.attempts_left = self.attempts_left.saturating_sub(1);
+            return true;
+        }
+        false
+    }
+
+    /// The outcome of the lock call asked by the last [`LostModeLockEdge::observe`].
+    pub fn lock_result(&mut self, locked: bool) {
+        if locked || self.attempts_left == 0 {
+            self.pending = false;
         }
     }
 }

@@ -44,6 +44,7 @@ mod key_unlock_config_tests;
 mod logs_bounded_file_tests;
 mod logs_tests;
 mod lost_mode_cli_tests;
+mod lost_mode_persistence_cli_tests;
 mod network_lock_hardening_tests;
 mod network_lock_install_tests;
 mod network_lock_shell_tests;

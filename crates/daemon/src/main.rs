@@ -18,7 +18,10 @@ use soos_daemon::dispatcher::ConnectionDispatcher;
 use soos_daemon::health::HealthState;
 use soos_daemon::lock_state::LockStateBoard;
 use soos_daemon::logging::init_logging;
-use soos_daemon::lost_mode::LostMode;
+use soos_daemon::lost_mode::{LostMode, LostModeArm, LOST_MODE_STATE_DIR};
+use soos_daemon::lost_mode_guard::{
+    prepare_state_dir, spawn_lost_mode_lock, StateDirOutcome, LOST_MODE_POLL_INTERVAL_MS,
+};
 use soos_daemon::pipeline::{initialize_pipeline, warmed_inference_gate, EMBEDDING_MODEL_ID};
 use soos_daemon::presence::absence_lock::AbsenceLockMode;
 use soos_daemon::presence::account::SystemAccountGuard;
@@ -199,9 +202,36 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     // (GitHub #507): a spoof veto on either path escalates the same per-UID cool-down.
     let face_backoff = soos_daemon::pipeline::build_face_backoff_store(&config.pipeline);
     // Lost-mode latch (security review 2026-11-10, PPHY-02 / GitHub #570): the daemon's own
-    // runtime directory, so it latches consistently with a harness daemon that was given a
-    // non-default `socket_dir` instead of reaching into the real `/run/soos`.
-    let lost_mode = LostMode::new(config.socket.socket_dir.clone());
+    // runtime directory (dead-man stamp, and a latch armed there before an upgrade) plus, since
+    // GitHub #908, the persistent state directory where arming writes, so the latch survives a
+    // reboot. The state directory is prepared (created `0750`, group of the runtime directory)
+    // without ever failing the start: the probe stays fail closed per file.
+    match prepare_state_dir(
+        std::path::Path::new(LOST_MODE_STATE_DIR),
+        &config.socket.socket_dir,
+    ) {
+        Ok(StateDirOutcome::Unchanged) => {}
+        Ok(outcome) => info!(?outcome, "Lost-mode state directory prepared"),
+        Err(kind) => warn!(
+            error = ?kind,
+            "Lost-mode state directory unusable; arming falls back to the runtime directory \
+             (cleared by a reboot)"
+        ),
+    }
+    let lost_mode = LostMode::new(config.socket.socket_dir.clone())
+        .with_state_dir(PathBuf::from(LOST_MODE_STATE_DIR));
+    match lost_mode.adopt_runtime_latch() {
+        Ok(Some(LostModeArm::Armed)) => warn!(
+            "Lost mode armed before this start is now kept on persistent storage; only \
+             'sudo soos-admin lost-mode clear' clears it"
+        ),
+        Ok(_) => {}
+        Err(err) => warn!(
+            error = %err,
+            "Lost mode armed before this start could not be made persistent; it stays armed \
+             until a reboot or 'sudo soos-admin lost-mode clear'"
+        ),
+    }
     // Opt-in dead-man rule (GitHub #570, batch 9 / #486; `[lost_mode] auto_arm_after_hours`,
     // off by default): one rule shared by the PAM path and the presence worker, so both
     // count the same successes and arm the same latch.
@@ -212,6 +242,15 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         );
         Arc::new(DeadManRule::open(lost_mode.clone(), window))
     });
+    // Lock on arming (GitHub #908, owner decision 2 of 2026-12-23): started before the socket
+    // serves, so every arming the daemon can observe (its own request, `soos-admin lost-mode
+    // arm`, the dead-man rule) locks the seat sessions; a latch already armed now does not.
+    let lost_mode_lock = spawn_lost_mode_lock(
+        lost_mode.clone(),
+        dead_man.clone(),
+        ZbusLogind::new(),
+        Duration::from_millis(LOST_MODE_POLL_INTERVAL_MS),
+    );
     // Proximity gate and walk-away lock (GitHub #683, `[proximity]`, off by default): one gate
     // shared by the PAM path, the presence worker and the runner started after READY=1.
     let proximity_settings = config.proximity;
@@ -531,7 +570,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             ZbusLogind::new(),
             SysfsDisplayProbe::new(PathBuf::from(DEFAULT_DRM_SYSFS_DIR)),
             PresenceSwitch::new(PathBuf::from(DEFAULT_KILL_SWITCH_DIR))
-                .with_runtime_dir(lost_mode.dir().to_path_buf()),
+                .with_lost_mode(lost_mode.clone()),
             SystemAccountGuard::new(),
             presence_components,
             presence_gate,
@@ -672,6 +711,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     if let Some(runner) = hwkey_runner {
         runner.stop(HWKEY_STOP_BUDGET).await;
     }
+    lost_mode_lock.stop();
 
     if let Some((trust_stop, task)) = trust_monitor {
         let _ = trust_stop.send(true);

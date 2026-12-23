@@ -17,11 +17,11 @@ use crate::{GLOBAL_DISABLE_FLAG, PRESENCE_DISABLE_FLAG};
 #[derive(Debug, Clone)]
 pub struct PresenceSwitch {
     dir: PathBuf,
-    /// Runtime flag directory of the lost-mode latch (security review 2026-11-10, PPHY-02 /
-    /// GitHub #570). `None` disables the lost-mode clause of [`PresenceSwitch::is_engaged`],
-    /// which is what every pre-existing test harness wants: a switch built with [`new`] reads
-    /// nothing outside `dir`.
-    runtime_dir: Option<PathBuf>,
+    /// The lost-mode latch (security review 2026-11-10, PPHY-02 / GitHub #570; both locations
+    /// since GitHub #908). `None` disables the lost-mode clause of
+    /// [`PresenceSwitch::is_engaged`], which is what every pre-existing test harness wants: a
+    /// switch built with [`new`] reads nothing outside `dir`.
+    lost_mode: Option<LostMode>,
 }
 
 impl PresenceSwitch {
@@ -30,7 +30,7 @@ impl PresenceSwitch {
     pub const fn new(dir: PathBuf) -> Self {
         Self {
             dir,
-            runtime_dir: None,
+            lost_mode: None,
         }
     }
 
@@ -38,13 +38,22 @@ impl PresenceSwitch {
     /// daemon's socket runtime directory, `/run/soos`).
     #[must_use]
     pub fn with_runtime_dir(mut self, dir: PathBuf) -> Self {
-        self.runtime_dir = Some(dir);
+        self.lost_mode = Some(LostMode::new(dir));
+        self
+    }
+
+    /// Also stops presence when `latch` is armed in any of its locations (production: the
+    /// daemon's one latch object, persistent and runtime directories, GitHub #908).
+    #[must_use]
+    pub fn with_lost_mode(mut self, latch: LostMode) -> Self {
+        self.lost_mode = Some(latch);
         self
     }
 
     /// `true` when `<dir>/disabled` or `<dir>/presence.disable` exists as any entry (a
     /// dangling symlink counts), on any stat error other than `NotFound` (fail closed), or
-    /// when the lost-mode latch of [`PresenceSwitch::with_runtime_dir`] is armed.
+    /// when the lost-mode latch of [`PresenceSwitch::with_lost_mode`] (or
+    /// [`PresenceSwitch::with_runtime_dir`]) is armed.
     /// Re-evaluated on every call.
     #[must_use]
     pub fn is_engaged(&self) -> bool {
@@ -56,9 +65,6 @@ impl PresenceSwitch {
                     Err(err) => err.kind() != ErrorKind::NotFound,
                 },
             )
-            || self
-                .runtime_dir
-                .as_ref()
-                .is_some_and(|dir| LostMode::new(dir.clone()).is_engaged())
+            || self.lost_mode.as_ref().is_some_and(LostMode::is_engaged)
     }
 }
