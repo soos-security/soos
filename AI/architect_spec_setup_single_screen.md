@@ -6,7 +6,7 @@
   questions are fine as long as they stay in that screen; the start on a blank PC must stay fast, light and secure.
 - **Owner decision of 2026-12-23, after the first real run**: the setup never asks for a face, because soos is also a
   security companion for a PC without a camera. It ends by opening the soos app, where the face is added.
-- **Matrix**: SSC1–SSC32
+- **Matrix**: SSC1–SSC34
 
 ## 1. The screen on a blank PC
 
@@ -22,6 +22,7 @@ A Rust screen cannot run before Rust is installed. Options considered:
 ## 2. Structure
 
 - `setup.sh` (repository root, executable): the screen. It holds no installation logic.
+- `scripts/setup_logo.awk`: draws the logo. Without it, or without `awk`, the band is one line of text.
 - `scripts/setup.sh`: the engine, unchanged in its phases, privilege split, rollback and exit codes. Additions:
   1. `--progress` (internal): the workspace build reports `done/total` without a terminal
      (`CARGO_TERM_PROGRESS_WHEN=always` and `CARGO_TERM_PROGRESS_WIDTH=80`, passed to that build only). The cargo
@@ -97,13 +98,20 @@ Owner request of 2026-12-23: the screen must be on a par with the rest of soos. 
 - **Colours** of `crates/gui/src/theme.rs`: a blue band with the wordmark and the pink star, a pale page, the chosen row of
   a list as a blue button. True colour with `COLORTERM`, else the nearest of the 256 colours. `NO_COLOR`, no UTF-8 or a
   Linux console: plain text in the terminal's own colours. Every state also has a sign and a text, never a colour alone.
-- **Logo**: the contours of `crates/brand-reveal/src/geometry.rs` drawn as half-block pixels and kept as digits in
-  `setup.sh`. A window under 24 rows or 64 columns gets a one-line band.
+- **Logo**: `scripts/setup_logo.awk` draws the contours of `crates/brand-reveal/src/geometry.rs` for the size of the
+  window: 4 rows of 64 cells from 24 x 80, 6 of 96 from 36 x 116, 8 of 128 from 48 x 152. Each cell gets the block
+  character (eighths and quarters of a cell, present in every terminal font) nearest to the 8 x 8 points it covers, in two
+  plain colours: shades looked blurred. A smaller window gets a one-line band.
 - **Motion** as in `Docs/UI_MOTION.md`: the star makes a quarter turn every 1.2 s only while something runs, and the
   progress bar glides to its value. The logo writes itself once on the welcome page (0.4 s). Nothing moves at a question.
-- **Comfort**: a page with choices, or with the progress, is drawn again when the window changes size
-  (the password, the Tailscale link and the pairing code are not: other programs wrote on those pages); the window title shows the percentage; the terminal
-  rings when a step of 30 s or more ends; the last page lists what is ready and what is not.
+- **Window size**: the page is as wide as the logo and its star, centred, with a third of the free rows above it. A new
+  size (`SIGWINCH`) draws every page again within about 0.2 s, in one write. While `sudo` reads the password, a background
+  process does it. The pairing page gets a new code, once the window is still. The Tailscale link is on the terminal only
+  (C2), so its page keeps its place and only the new area is coloured. Under 20 x 60 the screen says "Make this window
+  larger", takes no answer but `q`, and comes back by itself; a login at risk (C10) is still named there. Limit: a
+  terminal that forgets what a smaller window hides loses the Tailscale link; Ctrl-C, then Try again, gives a new one.
+- **Comfort**: the window title shows the percentage; the terminal rings when a step of 30 s or more ends; the last page
+  lists what is ready and what is not.
 - **Limits**: nothing is written below the last row. When a page is too long, its last lines are left out, never its choices.
 - **Pairing code**: `soos-remote` draws its light modules, so its page is blue.
 - The `sudo` prompt holds cursor movements for the original `sudo` only; `sudo-rs` and `doas` get plain ones.

@@ -2176,7 +2176,7 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 > **Spec**: `AI/architect_spec_setup_wizard.md`, `AI/architect_spec_setup_tui_screen.md`; record `Docs/SETUP_TUI_CRATE.md`
 > **ADR**: 2026-12-12 "Setup Wizard Crate Drives `scripts/setup.sh` (First Slice)", 2026-12-12 "Setup Wizard Full-Screen Front End With ratatui"
 > **VERIFICATION_MATRIX**: STW1–STW17
-> **Superseded for the screen** by GitHub #901 (`./setup.sh`, ADR 2026-12-23 "One Command, One Screen: `./setup.sh`", SSC1–SSC32): #707.5, #707.6 and the one-line install of #707.7 are covered there.
+> **Superseded for the screen** by GitHub #901 (`./setup.sh`, ADR 2026-12-23 "One Command, One Screen: `./setup.sh`", SSC1–SSC34): #707.5, #707.6 and the one-line install of #707.7 are covered there.
 > **Status**: slice 1 (engine and non-interactive mode, walkthrough 361) merged (#771); slice 2 (full-screen front end, walkthrough 392) merged (#797); slice 3 (failed enrollment retried alone, walkthrough 399) merged (#806); #707.8 first PR (phone companion and lock screen run alone, walkthrough 401) merged (#807); #707.8 second PR (root flag phases run alone, walkthrough 404) delivered on its branch (`Refs #707`, the issue stays open).
 
 - [x] **#707.1** — crate `soos-setup-tui` and binary `soos-setup`: strict answers file, decision and step catalogues, retry/skip/abort flow, non-interactive driver of `scripts/setup.sh` (never root, no shell), NixOS detection (STW1–STW12)

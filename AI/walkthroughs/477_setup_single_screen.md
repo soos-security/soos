@@ -3,7 +3,7 @@
 - **Date**: 2026-12-23
 - **Issue**: GitHub #901 (completes the goal of #707 and #362) — **Branch**: `feat/setup-single-screen`
 - **ADR**: 2026-12-23 "One Command, One Screen: `./setup.sh`"
-- **Matrix criteria**: SSC1–SSC32 (new); SET, STW and RH rows still hold
+- **Matrix criteria**: SSC1–SSC34 (new); SET, STW and RH rows still hold
 - **Spec**: `AI/architect_spec_setup_single_screen.md`
 
 ## 1. Problem
@@ -79,6 +79,14 @@ screen now has the look of the app: blue band, wordmark, pink star, pale page, b
 page was rendered as a picture on a fake PC, in five window sizes and in plain text, to correct what tests do not see: a
 blurred logo, a sentence cut in a narrow window, `sudo`'s "Sorry, try again." stuck to the left edge. A page is now a list
 of paragraphs, so that it can be drawn again when the window changes size.
+
+The owner then tried it in a real terminal: the logo lacked definition, and the page did not follow the window. The logo
+was a fixed picture of 48 x 8 pixels, a quarter too narrow. `scripts/setup_logo.awk` now draws it from the contours of
+the app, at three sizes, to an eighth of a cell. The page had a fixed width of 64 columns at the top of the window, its
+size was read once a second, and three pages were never drawn again. The layout now follows the window, and the signal of
+a new size draws every page (SSC33). The pictures showed one more defect: the password field wrapped when the window was
+made smaller between two tries. Known limit: in that case the second prompt keeps the old left margin until the next
+change of size, because `sudo` holds the text of its prompt.
 
 ## 8. What automated tests do not cover
 

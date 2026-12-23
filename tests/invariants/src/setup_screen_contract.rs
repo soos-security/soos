@@ -1,5 +1,5 @@
 //! One command, one screen: `./setup.sh` (GitHub #901; ADR 2026-12-23 "One Command, One Screen:
-//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC32).
+//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC34).
 //!
 //! A child module of `setup_contract`, so that it reuses its fake checkout. The screen runs on a
 //! pseudo-terminal given by `script` (util-linux) and is driven key by key: a key is sent only
@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SCREEN: &str = "setup.sh";
+const LOGO: &str = "scripts/setup_logo.awk";
 const WAIT: Duration = Duration::from_secs(30);
 const ENTER: &str = "\r";
 const DOWN: &str = "\x1b[B";
@@ -93,6 +94,7 @@ fn screen_harness(tag: &str) -> Harness {
         "./setup.sh must exist at the repository root"
     );
     fs::copy(&real, h.repo.join(SCREEN)).expect("copy setup.sh");
+    fs::copy(workspace_root().join(LOGO), h.repo.join(LOGO)).expect("copy the logo");
     let header = format!("#!{}\n", bash_path().display());
     let stub = |body: &str| format!("{header}{STUB_PROLOGUE}{body}");
     fs::rename(h.stubs.join("sudo"), h.stubs.join("sudo.run")).expect("keep sudo stub");
@@ -102,7 +104,7 @@ fn screen_harness(tag: &str) -> Harness {
     );
     write_exec(&h.dir.join("fakes/soos-remote"), &stub(STUB_REMOTE));
     let path_var = std::env::var_os("PATH").expect("PATH");
-    for tool in ["stty", "setsid"] {
+    for tool in ["stty", "setsid", "awk"] {
         let found = std::env::split_paths(&path_var)
             .map(|d| d.join(tool))
             .find(|p| is_executable(p))
@@ -708,7 +710,7 @@ fn test_ssc16_docs_adr_matrix_walkthrough() {
     assert!(read_repo("Docs/SETUP_TUI_CRATE.md").contains("`./setup.sh`"));
     assert!(read_repo("AI/DECISIONS.md").contains("One Command, One Screen: `./setup.sh`"));
     let matrix = read_repo("AI/VERIFICATION_MATRIX.md");
-    for n in 1..=32 {
+    for n in 1..=34 {
         assert!(matrix.contains(&format!("| SSC{n} |")), "row SSC{n}");
     }
     assert!(workspace_root()
@@ -1064,7 +1066,7 @@ fn test_ssc29_look_of_the_app_or_plain_text() {
     no_phone(&mut s);
     let (code, screen) = s.finish();
     assert_eq!(code, 0, "{screen}");
-    for part in [BLUE_PAGE, PALE_PAGE, "\u{2580}", "\x1b]2;soos setup\x07"] {
+    for part in [BLUE_PAGE, PALE_PAGE, "\u{2584}", "\x1b]2;soos setup\x07"] {
         assert!(screen.contains(part), "{part:?}");
     }
     let end = &screen[screen.rfind(PALE_PAGE).unwrap()..];
@@ -1085,7 +1087,7 @@ fn test_ssc29_look_of_the_app_or_plain_text() {
         no_phone(&mut s);
         let (code, screen) = s.finish();
         assert_eq!(code, 0, "{screen}");
-        for part in ["38;2;", "48;2;", "48;5;", "\u{2580}", "\x1b]"] {
+        for part in ["38;2;", "48;2;", "48;5;", "\u{2584}", "\x1b]"] {
             assert!(!screen.contains(part), "{name}: {part:?}");
         }
         assert_eq!(screen.is_ascii(), name == "LC_ALL", "{name}");
@@ -1109,6 +1111,155 @@ fn test_ssc30_a_new_size_draws_the_page_again() {
     s.answer("Welcome to soos", "");
     s.answer("Enter  Start", "q");
     assert_ne!(s.finish().0, 0);
+}
+
+/// Changes the window and returns what was drawn for the new size, once `corner` is there.
+fn after_resize(s: &mut Screen, h: &Harness, rows: u16, cols: u16, corner: &str) -> String {
+    let before = s.all().len();
+    fs::write(h.dir.join("size"), format!("rows {rows} cols {cols}\n")).expect("ask a size");
+    let end = Instant::now() + WAIT;
+    while !s.all()[before..].contains(corner) {
+        assert!(Instant::now() < end, "{}", &s.all()[before..]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    let _ = fs::remove_file(h.dir.join("size"));
+    s.all()[before..].to_owned()
+}
+
+/// Shell commands that change the window whenever the test writes a size.
+fn resizer(h: &Harness) -> String {
+    let file = h.dir.join("size").display().to_string();
+    format!(
+        "(n=0; while [ $n -lt 600 ]; do n=$((n + 1)); if [ -s '{file}' ]; then stty $(cat '{file}'); rm -f '{file}'; fi; sleep 0.1; done) < /dev/tty > /dev/null 2>&1 &"
+    )
+}
+
+/// SSC33: every page follows the window: the questions, the password, the progress, the Tailscale
+/// link (coloured only: the link is never drawn twice) and the pairing code (a new one).
+#[test]
+fn test_ssc33_every_page_follows_the_window() {
+    let mut h = phone_harness("follow");
+    in_colour(&mut h);
+    write_exec(
+        &h.dir.join("fakes/soos-remote"),
+        &format!(
+            "#!{}\n[[ \"${{1:-}}\" != phone ]] || echo QRSECRET\n",
+            bash_path().display()
+        ),
+    );
+    let slow = |rel: &str, seconds: u32| {
+        let path = h.repo.join(rel);
+        let body = fs::read_to_string(&path).expect("stub");
+        let (first, rest) = body.split_once('\n').expect("shebang");
+        write_exec(
+            &path,
+            &format!("{first}\n[[ \" $* \" == *' detect '* ]] || sleep {seconds}\n{rest}"),
+        );
+    };
+    slow("scripts/setup.sh", 3);
+    slow("scripts/setup_exposure.sh", 3);
+    let first = resizer(&h);
+    let mut s = Screen::start_after(&h, &[], 45, &first);
+    s.answer("Enter  Start", "");
+    let page = visible(after_resize(&mut s, &h, 50, 120, ";120H").as_bytes());
+    assert!(page.contains("Welcome to soos") && page.contains("Enter  Start"));
+    // Too small: one sentence, and the page comes back.
+    let page = visible(after_resize(&mut s, &h, 10, 40, "larger").as_bytes());
+    assert!(!page.contains("Start"), "{page}");
+    s.keys.write_all(ENTER.as_bytes()).expect("ignored");
+    let page = visible(after_resize(&mut s, &h, 45, 100, ";100H").as_bytes());
+    assert!(page.contains("Enter  Start") && !page.contains("Password"));
+    s.from = visible(&s.seen.lock().unwrap()).len();
+    s.keys.write_all(ENTER.as_bytes()).expect("start");
+    s.answer("Password:", "");
+    let page = visible(after_resize(&mut s, &h, 46, 110, ";110H").as_bytes());
+    assert!(page.contains("Your password") && page.contains("Password: "));
+    s.keys.write_all(b"x\r").expect("password");
+    s.answer("Setting up soos", "");
+    let page = visible(after_resize(&mut s, &h, 47, 112, ";112H").as_bytes());
+    assert!(page.contains("Build soos"), "{page}");
+    s.answer("Add your phone?", DOWN);
+    s.answer("Set up", ENTER);
+    s.answer("Where will you use it?", ENTER);
+    s.answer("Sign in", ENTER);
+    s.answer("Ctrl-C stops.", "");
+    let page = visible(after_resize(&mut s, &h, 48, 116, ";113H").as_bytes());
+    assert!(!page.contains("Open the link"), "{page}");
+    s.answer("Waiting for your phone", "");
+    let page = visible(after_resize(&mut s, &h, 48, 114, "QRSECRET").as_bytes());
+    assert!(page.contains("QRSECRET"), "{page}");
+    s.answer("Waiting for your phone", "s");
+    s.answer("Phone not connected", ENTER);
+    let (code, screen) = s.finish();
+    assert_eq!(code, 0, "{screen}");
+}
+
+/// SSC33: a window that is too small never hides that the login of this PC is at risk.
+#[test]
+fn test_ssc33_a_small_window_keeps_the_login_warning() {
+    let h = failed_pam_harness(
+        "smallrisk",
+        "'[FAIL] pam: disk full' '[ERROR] the PAM stack could NOT be restored automatically'",
+    );
+    let first = resizer(&h);
+    let mut s = Screen::start_after(&h, &[], 24, &first);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "");
+    after_resize(&mut s, &h, 18, 58, "larger");
+    s.keys.write_all(b"x\r").expect("password");
+    s.answer("Do not log out or restart yet", "");
+    s.answer("Make this window larger", "q");
+    assert_ne!(s.finish().0, 0);
+}
+
+/// SSC34: the logo is drawn from the contours of the app, at three sizes, one per window size.
+#[test]
+fn test_ssc34_the_logo_is_the_one_of_the_app() {
+    let program = read_repo(LOGO);
+    let geometry = read_repo("crates/brand-reveal/src/geometry.rs");
+    let contours: Vec<&str> = geometry
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix('"')?.strip_suffix("\","))
+        .filter(|l| l.starts_with('M') && l.ends_with('Z'))
+        .collect();
+    assert_eq!(contours.len(), 6);
+    for contour in contours {
+        assert!(program.contains(&format!("= \"{contour}\"")), "{contour}");
+    }
+    for rows in [4_usize, 6, 8] {
+        let out = Command::new("awk")
+            .args(["-v", &format!("rows={rows}"), "-v", "band=5;1"])
+            .args(["-v", "pale=5;2", "-v", "pink=5;3", "-f"])
+            .arg(workspace_root().join(LOGO))
+            .env("LC_ALL", "C")
+            .output()
+            .expect("awk");
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout)
+            .expect("UTF-8")
+            .replace("\\e", "\x1b");
+        let cells: Vec<usize> = text
+            .lines()
+            .map(|l| visible(l.as_bytes()).chars().count())
+            .collect();
+        let (mark, star) = cells.split_at(16 * rows);
+        assert!(mark.iter().all(|n| *n == rows), "{rows}: {mark:?}");
+        assert_eq!(star, vec![2 * (rows + 1); 3 * (rows + 2)], "{rows}");
+        assert!(text.contains("48;5;2m") && text.contains("38;5;3m"));
+    }
+    // The logo grows with the window: 4 rows of 64 cells, then 6 of 96, then 8 of 128.
+    for (rows, cols, wide) in [(24, 80, 64), (36, 116, 96), (48, 152, 128), (48, 80, 64)] {
+        let mut h = screen_harness(&format!("logo{rows}x{cols}"));
+        in_colour(&mut h);
+        let mut s = Screen::start_after(&h, &[], rows, &format!("stty cols {cols};"));
+        s.answer("Enter  Start", "q");
+        let (_, screen) = s.finish();
+        let left = (cols - (wide * 18 / 16 + 4)) / 2;
+        let last = left + 1 + wide - wide / 16;
+        assert!(screen.contains(&format!("\x1b[2;{last}H")), "{rows}x{cols}");
+        assert!(!screen.contains(&format!("\x1b[2;{}H", last + wide / 16)));
+    }
 }
 
 /// SSC31: in the smallest window a long problem leaves room for its choices, and nothing is ever

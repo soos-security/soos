@@ -18,13 +18,16 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly ROOT_DIR
 readonly ENGINE="${ROOT_DIR}/scripts/setup.sh"
 readonly EXPOSURE="${ROOT_DIR}/scripts/setup_exposure.sh"
+readonly LOGO_PROGRAM="${ROOT_DIR}/scripts/setup_logo.awk"
 
 readonly MIN_ROWS=20
 readonly MIN_COLS=60
+readonly TEXT_ROWS=18          # a usual page
 readonly PAIR_ROWS=36          # the pairing QR code and its lines
 readonly PAIR_WAIT_S=300       # lifetime of a pairing code
 readonly TICKET_REFRESH_S=50
 readonly SKIPPED=3            # what an optional step returns when the user skips it
+readonly RESIZED_CODE=4       # the window changed while the pairing code was shown
 readonly MAX_REST=8192         # longest unfinished log line kept by the painter
 
 # Steps: title, sentence shown while it runs, start on the progress bar (percent).
@@ -38,27 +41,6 @@ readonly NOTES=("Looking at this PC."
     "Preparing the link with your phone. A few minutes.")
 readonly STARTS=(0 3 12 75 92 96)
 readonly BUILD_STEP=2 LOCK_STEP=4 PHONE_STEP=5
-# The wordmark and the star of soos (crates/brand-reveal/src/geometry.rs) as pixels: 0 is the blue
-# of the band, 4 the full colour. The star has three frames, a quarter turn from first to last.
-readonly MARK_COLS=48 STAR_COLS=10
-readonly WORDMARK=(
-    344444444444244444444442244444444442344444444444
-    444444444444444444444444444444444444444444444444
-    134441000024420000000024420000000000134441000024
-    001344310024420000000024220000000000001344310024
-    420013443100000000000022420000000024420013443100
-    420000144431000000000024420000000024420000144431
-    444444444444444444444444444444444444444444444444
-    444444444443244444444442244444444442444444444443
-)
-readonly STAR=(
-    0000000000 0000000000 0000010000 0000030000 0000042000 0000044310
-    0134400000 0002400000 0000300000 0000100000 0000000000 0000000000
-    0000000000 0000000000 0000110000 0000330000 0002442000 0134444310
-    0134444310 0002442000 0000330000 0000110000 0000000000 0000000000
-    0000000000 0000000000 0000100000 0000300000 0002400000 0134400000
-    0000044310 0000042000 0000030000 0000010000 0000000000 0000000000
-)
 STATES=(todo todo todo todo todo todo)
 
 PREFIX="/usr"
@@ -79,8 +61,13 @@ PAINTER=""
 KEEPER=""
 SAVED_TTY=""
 PHONE_ON=false
-LOGO_ROWS=24                  # the smallest window that shows the logo
+PAGE_ROWS="${TEXT_ROWS}"
 RESERVE=0                     # rows kept free below the page for its choices
+RESIZED=false                 # set by the signal of a new window size
+MARK_ROWS=0                   # rows of the logo that LOGO holds
+FILL_PAGE=""                  # builds a page whose text depends on the window
+HOLD=false
+FRAME=""
 LOG=""
 
 usage() {
@@ -108,22 +95,56 @@ refuse() {
 
 # --- terminal ---------------------------------------------------------------
 
-out() { printf '%b' "$1"; }
+# While HOLD is true, the drawing is kept in FRAME and `flush` writes it at once: no flicker.
+out() {
+    if [[ "${HOLD}" == true ]]; then FRAME+="$1"; else printf '%b' "$1"; fi
+}
 
+flush() {
+    HOLD=false
+    printf '%b' "${FRAME}"
+    FRAME=""
+}
+
+# The layout for the window as it is now: the largest logo that leaves room for the page, the page
+# as wide as the logo and its star, and a third of the free rows above the page.
 measure() {
-    local size
+    local size rows=0 free
+    RESIZED=false
     size="$(stty size 2>/dev/null)" || size=""
     ROWS="${size%% *}"
     COLS="${size##* }"
     # A terminal that does not know its size answers 0 0.
     [[ "${ROWS}" =~ ^[1-9][0-9]{0,3}$ ]] || ROWS=24
     [[ "${COLS}" =~ ^[1-9][0-9]{0,3}$ ]] || COLS=80
-    WIDTH=$((COLS - 4 < 64 ? COLS - 4 : 64))
+    if ((DEPTH > 0)); then
+        for rows in 8 6 4 0; do
+            ((COLS < 18 * rows + 8 || ROWS < 6 * rows || ROWS < PAGE_ROWS + rows + 2)) || break
+        done
+    fi
+    ((rows == 0)) || load_logo "${rows}" || rows=0
+    WIDTH=$((COLS - 4 < 76 ? COLS - 4 : 76))
+    HEAD=1
+    if ((rows > 0)); then
+        WIDTH=$((18 * rows + 4))
+        HEAD=$((rows + 2))
+    fi
     LEFT=$(((COLS - WIDTH) / 2))
     PAD="$(printf '%*s' "${LEFT}" '')"
-    # Rows of the band: the logo, or one line of text.
-    HEAD=6
-    ((DEPTH > 0 && ROWS >= LOGO_ROWS && WIDTH >= 60)) || HEAD=1
+    free=$((ROWS - HEAD - PAGE_ROWS))
+    TOP=$((HEAD + 2 + (free > 0 ? free / 3 : 0)))
+}
+
+fits() { ((ROWS >= MIN_ROWS && COLS >= MIN_COLS)); }
+
+# LOGO: the wordmark in 16 pieces for each of its $1 rows, then the three positions of the star.
+load_logo() {
+    ((MARK_ROWS != $1)) || return 0
+    MARK_ROWS=0
+    mapfile -t LOGO < <(LC_ALL=C awk -v rows="$1" -v band="${BLUE}" -v pale="${PALE}" -v pink="${PINK}" \
+        -f "${LOGO_PROGRAM}" 2>/dev/null)
+    ((${#LOGO[@]} == 16 * $1 + 3 * ($1 + 2))) || return 1
+    MARK_ROWS="$1"
 }
 
 # $1: a variable for a colour of the desktop app (crates/gui/src/theme.rs); $2: the nearest of the
@@ -155,7 +176,6 @@ choose_style() {
         fi
     fi
     light_page
-    ((DEPTH == 0)) || draw_pixels
 }
 
 # PICK and REST: the chosen row of a list and the others.
@@ -164,50 +184,27 @@ light_page() {
     [[ -z "${NO_COLOR:-}" ]] || ACCENT='' GOOD='' BAD=''
     BAND="${PLAIN}" PICK="${ACCENT}${BOLD}" REST=''
     ((DEPTH > 0)) || return 0
-    local blue pale ink muted track soft good bad
-    tone blue 25 0 71 187
-    tone pale 255 237 241 255
+    local ink muted track soft good bad
+    tone BLUE 25 0 71 187
+    tone PALE 255 237 241 255
+    tone PINK 176 229 155 220
     tone ink 234 16 24 32
     tone muted 241 90 98 112
     tone track 189 220 228 252
     tone soft 189 201 214 250
     tone good 22 20 108 42
     tone bad 88 138 20 38
-    PLAIN="\e[0;38;${ink};48;${pale}m"
-    DIM="\e[38;${muted}m" ACCENT="\e[38;${blue}m" GOOD="\e[38;${good}m" BAD="\e[38;${bad}m"
-    BAND="\e[0;38;${pale};48;${blue}m" SOFT="\e[38;${soft}m"
+    PLAIN="\e[0;38;${ink};48;${PALE}m"
+    DIM="\e[38;${muted}m" ACCENT="\e[38;${BLUE}m" GOOD="\e[38;${good}m" BAD="\e[38;${bad}m"
+    BAND="\e[0;38;${PALE};48;${BLUE}m" SOFT="\e[38;${soft}m"
     PICK="${BAND}${BOLD}" REST="\e[48;${track}m"
-    CORNER="\e[0;38;${blue};48;${pale}m"
+    CORNER="\e[0;38;${BLUE};48;${PALE}m"
 }
 
 # The pairing code is drawn for a dark page: all blue.
 blue_page() {
     ((DEPTH > 0)) || return 0
     PLAIN="${BAND}" DIM="${SOFT}" ACCENT="${BOLD}"
-}
-
-# Two rows of pixels are one row of half blocks. LOGO: one entry per cell; STARS: one per row.
-draw_pixels() {
-    local i k row
-    local -a white=() pink=()
-    local -a near_white=(25 68 110 153 255) near_pink=(25 61 97 140 176)
-    for i in 0 1 2 3 4; do
-        tone "white[i]" "${near_white[i]}" $((237 * i / 4)) $((71 + 170 * i / 4)) $((187 + 17 * i))
-        tone "pink[i]" "${near_pink[i]}" $((229 * i / 4)) $((71 + 21 * i)) $((187 + 33 * i / 4))
-    done
-    LOGO=() STARS=()
-    for ((i = 0; i < ${#WORDMARK[@]}; i += 2)); do
-        for ((k = 0; k < MARK_COLS; k++)); do
-            LOGO+=("\e[38;${white[${WORDMARK[i]:k:1}]};48;${white[${WORDMARK[i + 1]:k:1}]}m▀")
-        done
-    done
-    for ((i = 0; i < ${#STAR[@]}; i += 2)); do
-        row=""
-        for ((k = 0; k < STAR_COLS; k++)); do
-            row+="\e[38;${pink[${STAR[i]:k:1}]};48;${pink[${STAR[i + 1]:k:1}]}m▀"
-        done
-        STARS+=("${row}")
-    done
 }
 
 # --- pages ------------------------------------------------------------------
@@ -222,21 +219,21 @@ line() {
     ROW=$((ROW + 1))
 }
 
-# Columns $1 to $1 + $2 of the wordmark.
+# Pieces $1 to $1 + $2 of the wordmark, each one sixteenth of its width.
 logo() {
     local i cells
-    for i in 0 1 2 3; do
-        printf -v cells '%s' "${LOGO[@]:i * MARK_COLS + $1:$2}"
-        at $((i + 2)) $((LEFT + 1 + $1))
-        out "${cells}"
+    for ((i = 0; i < MARK_ROWS; i++)); do
+        printf -v cells '%s' "${LOGO[@]:i * 16 + $1:$2}"
+        at $((i + 2)) $((LEFT + 1 + $1 * MARK_ROWS))
+        out "${BAND}${cells}"
     done
 }
 
 star() {
     local i
-    for i in 0 1 2 3 4 5; do
-        at $((i + 1)) $((LEFT + WIDTH - STAR_COLS + 1))
-        out "${STARS[$1 * 6 + i]}"
+    for ((i = 0; i < HEAD; i++)); do
+        at $((i + 1)) $((LEFT + 16 * MARK_ROWS + 3))
+        out "${LOGO[16 * MARK_ROWS + $1 * HEAD + i]}"
     done
 }
 
@@ -245,7 +242,7 @@ star() {
 band() {
     local i
     out "\030${PLAIN}\e[2J"
-    ROW=$((HEAD + 2))
+    ROW="${TOP}"
     if ((HEAD == 1)); then
         at 1 1
         out "${BAND}${PAD}${BOLD}soos\e[K${PLAIN}"
@@ -261,7 +258,7 @@ band() {
         at $((HEAD + 1)) "${COLS}"
         out "▜"
     fi
-    ((${1:-0} == 1)) || logo 0 "${MARK_COLS}"
+    ((${1:-0} == 1)) || logo 0 16
     ((${1:-0} == 1)) || star 0
     out "${PLAIN}"
 }
@@ -278,12 +275,25 @@ gap() { SCENE+=("" "" ""); }
 show() {
     local i
     measure
-    DRAWN="${ROWS} ${COLS}"
+    [[ -z "${FILL_PAGE}" ]] || "${FILL_PAGE}"
+    HOLD=true
     band "$@"
-    for ((i = 0; i < ${#SCENE[@]}; i += 3)); do
-        paragraph "${SCENE[i]}" "${SCENE[i + 1]}" "${SCENE[i + 2]}"
-    done
+    if fits; then
+        for ((i = 0; i < ${#SCENE[@]}; i += 3)); do
+            paragraph "${SCENE[i]}" "${SCENE[i + 1]}" "${SCENE[i + 2]}"
+        done
+    else
+        too_small
+    fi
     at "${ROW}" 1
+    flush
+}
+
+too_small() {
+    [[ "${AT_RISK}" != true ]] || line "${BAD}${BOLD}Do not log out or restart yet"
+    line "${BOLD}Make this window larger"
+    line ""
+    line "${DIM}The page comes back by itself."
 }
 
 # Prints text as lines of at most WIDTH characters, after its mark ($1) if it has one.
@@ -335,6 +345,7 @@ close_screen() {
     local rc=$?
     trap - EXIT
     trap '' INT TERM HUP
+    HOLD=false
     stop_painter
     if [[ -n "${KEEPER}" ]]; then
         kill "${KEEPER}" 2>/dev/null || true
@@ -366,17 +377,22 @@ quit() {
     exit "${1:-1}"
 }
 
-# Reads one key into KEY: enter, up, down, a character, or none (nothing within $1 seconds).
+# Reads one key into KEY: enter, up, down, a character, resize (a new window size), or none
+# (nothing within $1 seconds). Without $1 it waits. bash does not end `read` for a new size, so
+# the wait is made of short ones.
 read_key() {
-    local key="" rest="" rc=0
+    local key="" rest="" rc=0 left=$((${1:-0} * 5))
     KEY=none
-    if [[ -n "${1:-}" ]]; then
-        IFS= read -rsn1 -t "$1" key || rc=$?
-        ((rc <= 128)) || return 0
-    else
-        IFS= read -rsn1 key || rc=$?
-        ((rc <= 128)) || { KEY=q; return 0; }
-    fi
+    while true; do
+        if [[ "${RESIZED}" == true ]]; then
+            KEY=resize
+            return 0
+        fi
+        rc=0
+        IFS= read -rsn1 -t 0.2 key || rc=$?
+        ((rc > 128)) || break
+        [[ -z "${1:-}" ]] || ((--left > 0)) || return 0
+    done
     ((rc == 0)) || exit 129 # the terminal is gone
     case "${key}" in
         '') KEY=enter ;;
@@ -400,45 +416,78 @@ drop_keys() {
 # Draws the page and its options, and waits; the answer is the index in CHOICE. `q` quits.
 choose() {
     local -a options=("$@")
-    local at=0 i top keys text
+    local at=0 i top="" keys text
     keys="${ACCENT}${KEYS}${DIM}  Choose    ${ACCENT}Enter${DIM}  Confirm    ${ACCENT}q${DIM}  Quit"
     ((${#options[@]} > 1)) || keys="${ACCENT}Enter${DIM}  $1    ${ACCENT}q${DIM}  Quit"
-    RESERVE=$((${#options[@]} + 2))
-    show
-    RESERVE=0
-    top="${ROW}"
-    drop_keys
+    KEY=resize
     while true; do
-        ROW="${top}"
-        for i in "${!options[@]}"; do
-            printf -v text '%-*s' $((WIDTH - 3)) "${options[i]}"
-            if ((i == at)); then
-                line "${PICK} ${POINT} ${text}"
-            else
-                line "${REST}   ${text}"
-            fi
-        done
-        line ""
-        line "${keys}"
-        while true; do
-            read_key 1
-            [[ "${KEY}" == none ]] || break
-            measure
-            [[ "${DRAWN}" == "${ROWS} ${COLS}" ]] || break
-        done
         case "${KEY}" in
-            up) at=$(((at + ${#options[@]} - 1) % ${#options[@]})) ;;
-            down) at=$(((at + 1) % ${#options[@]})) ;;
-            enter) CHOICE="${at}"; return 0 ;;
-            q|Q) quit ;;
-            none)
+            resize)
                 RESERVE=$((${#options[@]} + 2))
                 show
                 RESERVE=0
+                [[ -n "${top}" ]] || drop_keys
                 top="${ROW}"
                 ;;
+            q|Q) quit ;;
         esac
+        if fits; then
+            case "${KEY}" in
+                up) at=$(((at + ${#options[@]} - 1) % ${#options[@]})) ;;
+                down) at=$(((at + 1) % ${#options[@]})) ;;
+                enter) CHOICE="${at}"; return 0 ;;
+            esac
+            HOLD=true
+            ROW="${top}"
+            for i in "${!options[@]}"; do
+                printf -v text '%-*s' $((WIDTH - 3)) "${options[i]}"
+                if ((i == at)); then
+                    line "${PICK} ${POINT} ${text}"
+                else
+                    line "${REST}   ${text}"
+                fi
+            done
+            line ""
+            line "${keys}"
+            flush
+        fi
+        read_key
     done
+}
+
+# While another program holds the keyboard, a background process runs $@ at every new window size.
+follow_window() {
+    trap - EXIT
+    trap 'exit 0' TERM
+    trap 'RESIZED=true' WINCH
+    while kill -0 "$$" 2>/dev/null; do
+        sleep 0.2
+        [[ "${RESIZED}" == false ]] || "$@"
+    done
+}
+
+# The Tailscale link is on the terminal only, so its page cannot be drawn again: this colours what
+# a larger window adds, and leaves the rest where it is.
+widen() {
+    local head="${HEAD}" cols="${COLS}" rows="${ROWS}" i from
+    measure
+    HEAD="${head}"
+    # At once: the link may be written at the same time.
+    HOLD=true
+    out '\e7'
+    for ((i = 1; i <= ROWS; i++)); do
+        from=$((cols + 1))
+        ((i <= rows)) || from=1
+        ((i != head + 1)) || from=2 # the old corner
+        ((from <= COLS)) || continue
+        at "${i}" "${from}"
+        if ((i <= head)); then out "${BAND}\e[K"; else out "${PLAIN}\e[K"; fi
+    done
+    out '\e8'
+    flush
+    # Never less than was drawn: most terminals still hold the link when the window grows again.
+    ((COLS >= cols)) || COLS="${cols}"
+    ((ROWS >= rows)) || ROWS="${rows}"
 }
 
 # --- progress ---------------------------------------------------------------
@@ -488,7 +537,8 @@ draw_bar() {
 
 draw_progress() {
     local i note mark
-    ROW=$((HEAD + 2))
+    fits || return 0
+    ROW="${TOP}"
     line "${BOLD}Setting up soos"
     line ""
     for i in "${!STEPS[@]}"; do
@@ -524,13 +574,12 @@ paint() {
     local fixed="$1" chunk="" rest="" row
     trap - EXIT
     trap 'exit 0' TERM
+    trap 'RESIZED=true' WINCH
     SECONDS=0
     TICKS=0
     TITLED=-1
     SHOWN=$((STARTS[CURRENT] * 10))
-    measure
-    DRAWN="${ROWS} ${COLS}"
-    band
+    RESIZED=true
     while kill -0 "$$" 2>/dev/null; do
         sleep 0.15
         # At the end of the file, read fails and keeps what it got.
@@ -542,12 +591,14 @@ paint() {
             [[ -n "${fixed}" ]] || track "${row}"
         done
         ((${#rest} <= MAX_REST)) || rest="${rest: -MAX_REST}"
-        ((TICKS % 10 != 0)) || measure
-        if [[ "${DRAWN}" != "${ROWS} ${COLS}" ]]; then
-            DRAWN="${ROWS} ${COLS}"
+        HOLD=true
+        if [[ "${RESIZED}" == true ]]; then
+            measure
             band
+            fits || too_small
         fi
         draw_progress
+        flush
         TICKS=$((TICKS + 1))
     done
 }
@@ -640,17 +691,22 @@ marker() { this_run | grep -cF -- "$1" >/dev/null; }
 
 # --- problems ---------------------------------------------------------------
 
-show_details() {
+details_page() {
     local row
     page "Details"
     while IFS= read -r row; do
         hint "$(plain_text "${row:0:WIDTH}")"
-    done < <(this_run | grep -v '^[[:space:]]*$' | tail -n "$((ROWS - HEAD - 10))")
+    done < <(this_run | grep -v '^[[:space:]]*$' | tail -n "$((ROWS > TOP + 8 ? ROWS - TOP - 8 : 1))")
     gap
     say "Everything is in"
     say "${LOG/#${HOME}/\~}"
     gap
+}
+
+show_details() {
+    FILL_PAGE=details_page
     choose "Back"
+    FILL_PAGE=""
 }
 
 # Runs a step until it works. $1: `required` or `optional`. Returns 1 when it was skipped, on the
@@ -707,6 +763,12 @@ have_ticket() {
     fi
 }
 
+password_page() {
+    show
+    fits || return 0
+    out "${PAD}Password: ${REST}$(printf '%*s' $((WIDTH - 10)) '')${PLAIN}\e[$((LEFT + 11))G"
+}
+
 get_password() {
     page "Your password"
     say "soos needs administrator rights to install itself. Type the password of this account, then Enter. It is not shown."
@@ -716,17 +778,21 @@ get_password() {
     # sudo writes "Sorry, try again." at the left edge, then this prompt again: the prompt moves
     # the line above it under the text, and draws its field. sudo-rs gets the plain one.
     if [[ "$(sudo --version 2>/dev/null)" == "Sudo version "* ]]; then
-        printf -v prompt '\e[A\r\e[%s@\e[B%s%b%*s%b\e[%sG' "${LEFT}" "${prompt}" "${REST}" \
+        # No wrap for the field: the window may be smaller by the second try.
+        printf -v prompt '\e[A\r\e[%s@\e[B%s\e[?7l%b%*s%b\e[?7h\e[%sG' "${LEFT}" "${prompt}" "${REST}" \
             $((WIDTH - 10)) '' "${PLAIN}" $((LEFT + 11))
     fi
     out '\e[?25h\e[?7h'
     stty "${SAVED_TTY}"
+    follow_window password_page < /dev/tty &
+    PAINTER=$!
     if [[ "${ESCALATE[0]}" == sudo ]]; then
         # sudo reads the password itself; this script never sees it.
         LC_ALL=C sudo -v -p "${prompt}" 2>&1 || rc=$?
     else
         doas true || rc=$?
     fi
+    stop_painter
     stty "${SAVED_TTY}" -echo
     out '\e[?25l\e[?7l'
     if ((rc != 0)); then
@@ -855,6 +921,8 @@ connect_phone() {
             printf -v link '%b' "${ACCENT}${BOLD}"
             printf -v plain '%b' "${PLAIN}"
             trap ':' INT # back to the choices, not out of the screen
+            follow_window widen < /dev/tty &
+            PAINTER=$!
             # Straight to the terminal: the link is a one-time secret. Without the helper's own
             # status lines.
             as_root bash "${EXPOSURE}" prepare --action login --family "${FAMILY}" \
@@ -862,6 +930,7 @@ connect_phone() {
                 | sed -u -e '/^\[[A-Z]*\]/d' -e "s/^/${PAD}/" \
                     -e "s,https://[^[:space:]]*,${link}&${plain}," || true
             trap 'quit 130' INT
+            stop_painter
             out '\e[?7l'
             read_tailscale
             if [[ "${TS_STATE}" != Running ]]; then
@@ -894,27 +963,36 @@ connect_phone() {
 }
 
 pair_phone() {
-    local rc=0
-    measure
-    while ((ROWS < PAIR_ROWS || COLS < MIN_COLS)); do
-        page "Make this window taller"
-        say "The code for your phone needs ${PAIR_ROWS} lines; this window has ${ROWS}."
-        say "Enlarge it, or make its text smaller."
-        gap
-        hint "s  Skip    q  Quit"
-        show
-        read_key 1
-        case "${KEY}" in
-            s|S) return "${SKIPPED}" ;;
-            q|Q) quit ;;
-        esac
+    local rc="${RESIZED_CODE}"
+    drop_keys
+    while ((rc == RESIZED_CODE)); do
+        # One new code once the window is still, not one for each step of its edge.
+        while [[ "${RESIZED}" == true ]]; do
+            RESIZED=false
+            sleep 0.4
+        done
         measure
+        if ((ROWS < PAIR_ROWS || COLS < MIN_COLS)); then
+            page "Make this window taller"
+            say "The code for your phone needs ${PAIR_ROWS} lines; this window has ${ROWS}."
+            say "Enlarge it, or make its text smaller."
+            gap
+            hint "s  Skip    q  Quit"
+            show
+            read_key
+            case "${KEY}" in
+                s|S) return "${SKIPPED}" ;;
+                q|Q) quit ;;
+            esac
+            continue
+        fi
+        blue_page
+        PAGE_ROWS="${PAIR_ROWS}"
+        rc=0
+        pairing_code || rc=$?
+        PAGE_ROWS="${TEXT_ROWS}"
+        light_page
     done
-    blue_page
-    LOGO_ROWS=$((PAIR_ROWS + 6))
-    pairing_code || rc=$?
-    LOGO_ROWS=24
-    light_page
     return "${rc}"
 }
 
@@ -937,6 +1015,7 @@ pairing_code() {
         (("$(passkeys)" == 0)) || return 0
         read_key 2
         case "${KEY}" in
+            resize) return "${RESIZED_CODE}" ;;
             s|S) return "${SKIPPED}" ;;
             q|Q) quit ;;
         esac
@@ -1037,16 +1116,8 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 # Ctrl-Z would leave a silent terminal behind.
 trap '' TSTP
+trap 'RESIZED=true' WINCH
 open_screen
-measure
-while ((ROWS < MIN_ROWS || COLS < MIN_COLS)); do
-    page "Make this window larger"
-    hint "q  Quit"
-    show
-    read_key 1
-    [[ "${KEY}" != [qQ] ]] || exit 1
-    measure
-done
 
 page "Welcome to soos"
 say "This sets up everything and asks for your password once."
@@ -1057,11 +1128,12 @@ item "${ACCENT}${BULLET}" "Keep an eye on it from your phone"
 gap
 hint "The first time takes several minutes. Your password always keeps working."
 gap
+measure
 if ((HEAD > 1)); then
     show 1 # the band without its logo, which then writes itself
-    for ((column = 0; column < MARK_COLS; column += 4)); do
-        logo "${column}" 4
-        sleep 0.03
+    for ((column = 0; column < 16; column++)); do
+        logo "${column}" 1
+        sleep 0.025
     done
 fi
 choose "Start"
