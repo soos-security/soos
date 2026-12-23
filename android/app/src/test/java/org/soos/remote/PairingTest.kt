@@ -280,6 +280,55 @@ class PairingTest {
         }
     }
 
+    @Test
+    fun viewfinderIsACentredSquareOfTwoThirdsOfTheShorterSide() {
+        // Portrait phone, landscape phone, the near-square inner screen of a foldable.
+        for ((width, height) in listOf(1080 to 2000, 2000 to 1080, 2208 to 1840, 1840 to 2208, 300 to 300)) {
+            val box = ScanGeometry.viewfinder(width, height)!!
+            assertEquals("$width x $height", minOf(width, height) * 2 / 3, box.side)
+            assertTrue("$width x $height", box.left - (width - box.right) in -1..1)
+            assertTrue("$width x $height", box.top - (height - box.bottom) in -1..1)
+            assertTrue(box.left > 0 && box.top > 0 && box.right < width && box.bottom < height)
+            assertTrue("rounded, not a circle", box.radius in 1 until box.side / 4)
+            // The hint sits in the middle of the band below the square.
+            assertEquals(box.bottom + (height - box.bottom) / 2, box.hintCentre)
+            assertTrue(box.hintCentre in box.bottom until height)
+        }
+        assertEquals(ScanGeometry.Viewfinder(180, 580, 720, 45, 1590), ScanGeometry.viewfinder(1080, 1880))
+        assertEquals(ScanGeometry.Viewfinder(580, 180, 720, 45, 990), ScanGeometry.viewfinder(1880, 1080))
+        // Nothing to draw on an empty, a degenerate or an absurd view.
+        for ((width, height) in listOf(0 to 100, 100 to 0, -5 to 100, 1 to 100, 100 to 1, 20_000 to 100, 100 to 20_000)) {
+            assertNull("$width x $height", ScanGeometry.viewfinder(width, height))
+        }
+    }
+
+    @Test
+    fun hintSizeFitsTheWidthAndTheBandBelowTheSquare() {
+        // Room enough: the preferred size.
+        assertEquals(48f, ScanGeometry.hintSize(48f, 600f, 1080, 400), 0.001f)
+        // Too wide: shrunk to 90 % of the view width.
+        assertEquals(24f, ScanGeometry.hintSize(48f, 1800f, 1000, 400), 0.001f)
+        // A low band (a landscape view): at most 60 % of it.
+        assertEquals(30f, ScanGeometry.hintSize(48f, 600f, 2000, 50), 0.001f)
+        // No room or nothing to measure: nothing drawn.
+        for (size in listOf(
+            ScanGeometry.hintSize(48f, 600f, 1080, 0),
+            ScanGeometry.hintSize(48f, 600f, 0, 400),
+            ScanGeometry.hintSize(48f, 0f, 1080, 400),
+            ScanGeometry.hintSize(0f, 600f, 1080, 400),
+            ScanGeometry.hintSize(Float.NaN, 600f, 1080, 400),
+        )) {
+            assertEquals(0f, size, 0f)
+        }
+    }
+
+    @Test
+    fun scanHintIsOneShortLine() {
+        assertEquals("Point the camera at the pairing QR code", PairingText.SCAN_PROMPT)
+        assertFalse(PairingText.SCAN_PROMPT.contains('\n'))
+        assertTrue(PairingText.SCAN_PROMPT.length <= 40)
+    }
+
     /**
      * A camera-like luma frame: mid-grey with [matrix] drawn at ([left], [top]), dark on light
      * or, [inverted], light on dark.

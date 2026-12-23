@@ -2212,7 +2212,12 @@ you confirm (also when another PC is already paired). An invalid link stores not
 pairing screen: three numbered steps, a **Scan the QR code** button and a field for the PC
 address. Both lead to the same **Pair with <host>?** confirmation.
 
-- *Scan.* Tap **Scan the QR code** and point the phone at the pairing QR code on the PC. The app
+- *Scan.* Tap **Scan the QR code** and point the phone at the pairing QR code on the PC. The
+  scan screen shows a steady viewfinder over the camera preview: a centred square with rounded
+  corners (two thirds of the shorter side of the preview, so it fits portrait, landscape and the
+  inner and outer screens of a foldable, and follows a resize), the area around it slightly
+  dimmed and "Point the camera at the pairing QR code" under it. It is a guide only: the whole
+  camera frame is still decoded, so a code outside the square is read too. The app
   asks for the camera (`android.permission.CAMERA`, approved by the owner on 2026-12-22) only at
   that tap. After **Pair** it opens the page with the enrollment code of that QR code, so a new
   phone creates its passkey in the same flow. Inside the app the code is kept in memory only: while

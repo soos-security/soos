@@ -9,7 +9,8 @@
 //! - PPF6: a scanned enrollment code stays in process memory and reaches the page once;
 //! - PPF4, PPF5, PPF7: the unpaired screen stores nothing and its rules are JVM-tested;
 //! - PPF11: ZXing core is pinned to one exact version and verified by checksum;
-//! - PPF12: documents.
+//! - PPF12: documents;
+//! - PPF14: the steady viewfinder of the scan screen, a guide only (the whole frame is decoded).
 //!
 //! The Android tree is not built by this crate: these checks pin what can be verified
 //! statically; `PairingTest` (JVM) pins the pure rules and the `Android` CI job builds the app.
@@ -44,6 +45,8 @@ const DECISIONS: &str = "AI/DECISIONS.md";
 const MATRIX: &str = "AI/VERIFICATION_MATRIX.md";
 const SPEC: &str = "AI/architect_spec_phone_pairing_first_try.md";
 const WALKTHROUGH: &str = "AI/walkthroughs/469_phone_pairing_first_try.md";
+const VIEWFINDER_WALKTHROUGH: &str = "AI/walkthroughs/475_scan_viewfinder_frame.md";
+const VIEWFINDER_WALKTHROUGH_NUMBER: &str = "walkthrough 475";
 
 /// The pinned ZXing core release and the SHA-256 of its three verified artifacts, cross-checked
 /// against Maven Central on 2026-12-22.
@@ -772,5 +775,140 @@ fn test_ppf12_android_docs_adr_matrix_walkthrough() {
     let walkthrough = read(WALKTHROUGH);
     for needle in ["#899", "ScanActivity", "PendingEnroll", "3.5.4", "PPF"] {
         assert!(walkthrough.contains(needle), "{WALKTHROUGH} needs {needle}");
+    }
+}
+
+/// PPF14 (GitHub #899 follow-up, owner feedback of 2026-12-23): the scan screen draws a steady
+/// viewfinder over the preview, a centred rounded square with the outside dimmed and one short
+/// line under it. The square comes from the pure, JVM-tested `ScanGeometry.viewfinder` and is
+/// recomputed from the view size at every draw (portrait, landscape, a foldable's resize). It
+/// is a guide only: the decoder still reads the whole frame, in both polarities.
+#[test]
+fn test_ppf14_scan_screen_draws_a_steady_viewfinder_and_decodes_the_whole_frame() {
+    let scan = kotlin_main(SCAN_KT);
+    let rules = kotlin_main(RULES_KT);
+    for needle in [
+        "private class ViewfinderView(context: Context) : View(context)",
+        "override fun onDraw(canvas: Canvas)",
+        "ScanGeometry.viewfinder(width, height)",
+        "Path.FillType.EVEN_ODD",
+        "canvas.drawRoundRect(",
+        "canvas.drawText(PairingText.SCAN_PROMPT,",
+        "ScanGeometry.hintSize(",
+        "contentDescription = PairingText.SCAN_PROMPT",
+        "text = PairingText.SCAN\n",
+    ] {
+        assert!(scan.contains(needle), "{SCAN_KT} needs {needle}");
+    }
+    // The preview and the viewfinder share one frame layout of the same size.
+    let create = squash(block(&scan, "override fun onCreate("));
+    for needle in [
+        "valstage=FrameLayout(this)",
+        // A trailing comma may close either call.
+        "stage.addView(preview,FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.MATCH_PARENT)",
+        "stage.addView(ViewfinderView(this),FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.MATCH_PARENT)",
+        "layout.addView(stage,LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,0,1f))",
+    ] {
+        assert!(create.contains(needle), "onCreate needs {needle}: {create}");
+    }
+    // Steady: no animation, no timer, no redraw loop.
+    let view = code_only(block(&scan, "private class ViewfinderView"));
+    for forbidden in [
+        "Animator",
+        "animate(",
+        "Animation",
+        "postInvalidate",
+        "postDelayed",
+        "postOnAnimation",
+        "invalidate()",
+        "Choreographer",
+        "Handler",
+    ] {
+        assert!(
+            !view.contains(forbidden),
+            "the viewfinder must not use {forbidden}"
+        );
+    }
+    // A guide only: the frame path never names the viewfinder, and the decoder reads the whole
+    // luma plane in both polarities.
+    let frame = block(&scan, "private fun onFrame(source: ImageReader)");
+    let decode = block(
+        &rules,
+        "fun decode(luma: ByteArray, width: Int, height: Int): String?",
+    );
+    for text in [frame, decode, block(&rules, "fun copyLuma(")] {
+        for forbidden in ["viewfinder", "Viewfinder", "hintSize", "crop("] {
+            assert!(!text.contains(forbidden), "{text} must not use {forbidden}");
+        }
+    }
+    assert!(decode
+        .contains("PlanarYUVLuminanceSource(luma, width, height, 0, 0, width, height, false)"));
+    assert!(decode.contains("for (image in listOf(source, source.invert()))"));
+    // The geometry is pure and bounded.
+    let geometry = block(
+        &rules,
+        "fun viewfinder(viewWidth: Int, viewHeight: Int): Viewfinder?",
+    );
+    assert!(
+        geometry.contains("MAX_VIEW"),
+        "the view size is bounded: {geometry}"
+    );
+    assert!(rules.contains("private const val MAX_VIEW = 16_384"));
+    let test = read(&format!("{JVM_TESTS}/{JVM_TEST}"));
+    for needle in [
+        "fun viewfinderIsACentredSquareOfTwoThirdsOfTheShorterSide",
+        "fun hintSizeFitsTheWidthAndTheBandBelowTheSquare",
+        "fun scanHintIsOneShortLine",
+    ] {
+        assert!(test.contains(needle), "{JVM_TEST} needs {needle}");
+    }
+
+    // Documents: the owner's hardware check is recorded, the frame has its row, the cap
+    // decision is in the ADR, and the walkthrough exists.
+    let matrix = read(MATRIX);
+    let ppf13 = matrix
+        .lines()
+        .find(|line| line.starts_with("| PPF13 | "))
+        .expect("row PPF13");
+    assert!(
+        ppf13.contains('✅') && ppf13.contains("2026-12-23") && ppf13.contains("OnePlus Open"),
+        "PPF13 records the owner's check: {ppf13}"
+    );
+    let ppf14 = matrix
+        .lines()
+        .find(|line| line.starts_with("| PPF14 | "))
+        .expect("row PPF14");
+    assert!(ppf14
+        .contains("test_ppf14_scan_screen_draws_a_steady_viewfinder_and_decodes_the_whole_frame"));
+    let decisions = read(DECISIONS);
+    let amendment = &decisions[decisions
+        .find("**Amendment 2026-12-23: a viewfinder on the scan screen")
+        .expect("the viewfinder amendment")..];
+    for needle in [
+        "`MAX_PAIRING_KOTLIN_LINES`",
+        "600",
+        "800",
+        "PPF14",
+        VIEWFINDER_WALKTHROUGH_NUMBER,
+    ] {
+        assert!(amendment.contains(needle), "the amendment needs {needle}");
+    }
+    let doc = read(COMPANION_DOC);
+    assert!(
+        doc.contains("viewfinder"),
+        "{COMPANION_DOC} names the viewfinder"
+    );
+    let walkthrough = read(VIEWFINDER_WALKTHROUGH);
+    for needle in [
+        "#899",
+        "ViewfinderView",
+        "ScanGeometry.viewfinder",
+        "PPF14",
+        "800",
+    ] {
+        assert!(
+            walkthrough.contains(needle),
+            "{VIEWFINDER_WALKTHROUGH} needs {needle}"
+        );
     }
 }
