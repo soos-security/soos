@@ -84,8 +84,10 @@ Merge, tried to find a casualty on either side:
 - Something of #903 lost. The frozen patch is the difference between `6292a81c` and the tree. For the four
   files both sides touched (`AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `Docs/REMOTE_COMPANION.md`,
   `tests/invariants/src/lib.rs`) it holds this branch's hunks and nothing else, so no line of #903 was dropped or
-  altered there; the 20 other files of #903 are absent from the patch, so the tree holds them unchanged. Spot
-  checks on the tree: both module registrations of #903 are in `tests/invariants/src/lib.rs` (`:615`, `:621`),
+  altered there; 18 other files of #903 (Android, the web app assets, its script, spec, walkthrough and three
+  contracts) are absent from the patch, so the tree holds them unchanged. Its two remaining files are the
+  review-report singletons, which are outside the fingerprint and keep this branch's versions. Spot checks on
+  the tree: both module registrations of #903 are in `tests/invariants/src/lib.rs` (`:615`, `:621`),
   section 2o of `Docs/REMOTE_COMPANION.md` and the PPF rows of the matrix are present. PASS.
 - Something of this branch lost. The hunks of those four files are identical to the third review: ADR
   2026-12-19 item (15) (one occurrence), the amendment of ADR 2026-11-20 naming item (15) (one occurrence), rows
@@ -95,8 +97,8 @@ Merge, tried to find a casualty on either side:
 - Both sides pass alone and fail together. The contracts #903 added read section 2o of
   `Docs/REMOTE_COMPANION.md`, the ADR of 2026-12-11 on the Android app and the rows PPF1–PPF12; this branch
   changes section 2d, the ADRs of 2026-11-20 and 2026-12-19 and adds the PTN rows. The family scans of
-  `android_twa_contract.rs` forbid tokens (`get_login_creds`, `apk-key-hash` and five others) that no file of
-  this change contains. In the other direction, the contracts of this branch read no file that #903 changed
+  `android_twa_contract.rs` forbid tokens (`get_login_creds`, `apk-key-hash` and six others) that no companion
+  source contains (checked with a search). In the other direction, the contracts of this branch read no file that #903 changed
   apart from the three shared documents, whose pinned passages are intact. No overlap found. PASS.
 
 Unchanged logic (byte-identical sections), conclusions of the earlier reviews kept:
