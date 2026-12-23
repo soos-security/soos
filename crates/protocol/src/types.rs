@@ -107,6 +107,13 @@ pub enum RequestKind {
     /// than this change fails to decode it and closes the connection; the companion then asks
     /// with `RemoteUnlockPermit`.
     RemoteUnlockGate = 8,
+    /// Should the lock screen of `uid_hint` show the lost-mode sign (GitHub #908, owner decision
+    /// 4 of 2026-12-23: discreet by default)? Read-only, same `SO_PEERCRED` rule as `Auth`,
+    /// answered with a [`LostModeSignResponse`]: `show` is true only while the lost-mode latch
+    /// is armed **and** the administrator turned the sign on (`[lost_mode] lock_screen_sign`),
+    /// and the owner-defined contact line is sent only then. A daemon older than this change
+    /// fails to decode it and closes the connection: the lock screen shows nothing.
+    LostModeSign = 9,
 }
 
 /// Telemetry event notified by the PAM module to the daemon (best-effort).
@@ -563,6 +570,102 @@ impl TapUnlockNoticeResponse {
     #[must_use]
     pub fn is_current(&self) -> bool {
         self.version == CURRENT_VERSION
+    }
+
+    /// Whether the response answers the request `request_id`.
+    #[must_use]
+    pub fn matches_request(&self, request_id: &RequestId) -> bool {
+        self.request_id == *request_id
+    }
+}
+
+/// Largest number of characters of the lost-mode contact line (GitHub #908).
+pub const MAX_LOST_MODE_CONTACT_CHARS: usize = 64;
+
+/// Largest number of UTF-8 bytes of the lost-mode contact line (GitHub #908).
+pub const MAX_LOST_MODE_CONTACT_BYTES: usize = 256;
+
+/// Fixed marker of a [`LostModeSignResponse`]: its varint encoding starts with a byte above
+/// `0x7F`, where every [`Response`] carries its one-byte verdict, so neither ever decodes as the
+/// other (strict codec).
+pub const LOST_MODE_SIGN_MARKER: u16 = 0x4C4D;
+
+/// Largest encoded [`LostModeSignResponse`] payload: `version` (1) + `request_id` (32) +
+/// `marker` (3) + `show` (1) + the contact length varint (2) and bytes
+/// ([`MAX_LOST_MODE_CONTACT_BYTES`]).
+pub const LOST_MODE_SIGN_RESPONSE_MAX_PAYLOAD: usize =
+    1 + 32 + 3 + 1 + 2 + MAX_LOST_MODE_CONTACT_BYTES;
+
+/// Whether `text` may be the owner-defined contact line of the lost-mode sign (GitHub #908): at
+/// most [`MAX_LOST_MODE_CONTACT_CHARS`] characters and [`MAX_LOST_MODE_CONTACT_BYTES`] bytes, and
+/// every character in [`lost_mode_contact_char_is_allowed`], an allow-list: nothing invisible,
+/// combining, bidirectional or control can reorder or hide what a finder reads, and no markup
+/// character reaches a lock screen that renders markup. The empty text is valid (no contact line).
+#[must_use]
+pub fn lost_mode_contact_is_valid(text: &str) -> bool {
+    text.len() <= MAX_LOST_MODE_CONTACT_BYTES
+        && text.chars().count() <= MAX_LOST_MODE_CONTACT_CHARS
+        && text.chars().all(lost_mode_contact_char_is_allowed)
+}
+
+/// The allow-list of the contact line: printable ASCII except `<`, `>` and `&` (markup of
+/// hyprlock and other Pango labels); the Latin-1 letters and signs `U+00A1..=U+00FF` except the
+/// soft hyphen; Latin Extended-A and -B; Greek and Cyrillic letters; a few typographic signs
+/// (dashes, quotes, bullet, ellipsis) and the currency signs. No control, combining, format,
+/// separator, private-use or variation-selector character is in it.
+#[must_use]
+pub fn lost_mode_contact_char_is_allowed(c: char) -> bool {
+    matches!(c,
+        ' '..='~'
+        | '\u{00A1}'..='\u{00AC}'
+        | '\u{00AE}'..='\u{00FF}'
+        | '\u{0100}'..='\u{024F}'
+        | '\u{0386}'
+        | '\u{0388}'..='\u{03CE}'
+        | '\u{0400}'..='\u{045F}'
+        | '\u{2010}'..='\u{2014}'
+        | '\u{2018}'..='\u{201E}'
+        | '\u{2022}'
+        | '\u{2026}'
+        | '\u{20A0}'..='\u{20BF}'
+    ) && !matches!(
+        c,
+        '<' | '>' | '&' | '\u{0378}'
+            ..='\u{0385}' | '\u{0387}' | '\u{038B}' | '\u{038D}' | '\u{03A2}'
+    )
+}
+
+/// Answer to `RequestKind::LostModeSign` (bounded by [`LOST_MODE_SIGN_RESPONSE_MAX_PAYLOAD`];
+/// GitHub #908).
+///
+/// Whether the lock screen shows the steady lost-mode sign, and the contact line to show with
+/// it. It carries no identity, no time of arming and nothing about face or presentation-attack
+/// detection. `contact` is empty whenever `show` is false. Bound to the request like a
+/// [`Response`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LostModeSignResponse {
+    /// Protocol version.
+    pub version: u8,
+    /// Identifier of the request this answers.
+    pub request_id: RequestId,
+    /// Always [`LOST_MODE_SIGN_MARKER`].
+    pub marker: u16,
+    /// Show the sign: lost mode is armed and the sign is turned on.
+    pub show: bool,
+    /// The owner-defined contact line (valid per [`lost_mode_contact_is_valid`]); empty when
+    /// `show` is false or no line is configured.
+    pub contact: String,
+}
+
+impl LostModeSignResponse {
+    /// Whether the response carries [`CURRENT_VERSION`], the marker, and a valid contact line
+    /// that is empty unless `show`.
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.version == CURRENT_VERSION
+            && self.marker == LOST_MODE_SIGN_MARKER
+            && lost_mode_contact_is_valid(&self.contact)
+            && (self.show || self.contact.is_empty())
     }
 
     /// Whether the response answers the request `request_id`.

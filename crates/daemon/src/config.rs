@@ -360,12 +360,19 @@ impl Default for AuthConfig {
 
 /// `[lost_mode]` table (security review 2026-11-10, PPHY-02 / GitHub #570, batch 9 / #486;
 /// ADR 2026-12-11 "Opt-In Dead-Man Rule Arms Lost Mode").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LostModeConfig {
     /// `auto_arm_after_hours` as a duration: the daemon arms the lost-mode latch by itself
     /// once this long has passed on the boot clock without a successful owner
     /// authentication. `None` (the default, or `0`) disables the rule.
     pub auto_arm_after: Option<Duration>,
+    /// `lock_screen_sign` (GitHub #908, owner decision 4 of 2026-12-23): show the steady
+    /// lost-mode sign on the lock screen while the latch is armed. `false` (the default):
+    /// discreet, the lock screen learns nothing.
+    pub lock_screen_sign: bool,
+    /// `lock_screen_contact`: the optional contact line of the sign (empty: none), valid per
+    /// `soos_protocol::types::lost_mode_contact_is_valid`.
+    pub lock_screen_contact: String,
 }
 
 /// `[proximity]` table (GitHub #683, ADR 2026-12-12 "Proximity Gate and Walk-Away Lock"): the
@@ -539,7 +546,14 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
     ),
     ("hwkey", &["mode", "lock_on_removal", "plain_stick"]),
     ("auth", &["elevation"]),
-    ("lost_mode", &["auto_arm_after_hours"]),
+    (
+        "lost_mode",
+        &[
+            "auto_arm_after_hours",
+            "lock_screen_sign",
+            "lock_screen_contact",
+        ],
+    ),
     (
         "proximity",
         &["gate", "walk_away_lock", "walk_away_delay_s"],
@@ -732,6 +746,10 @@ struct LostModeConfigFile {
     /// raw TOML value so that every invalid shape is reported by [`parse_auto_arm_after`]
     /// with the key name.
     auto_arm_after_hours: Option<toml::Value>,
+    /// `lock_screen_sign` (GitHub #908), read raw so that a wrong type names the key.
+    lock_screen_sign: Option<toml::Value>,
+    /// `lock_screen_contact` (GitHub #908), read raw so that a wrong type names the key.
+    lock_screen_contact: Option<toml::Value>,
 }
 
 /// `[proximity]` table (GitHub #683). Unknown keys are a hard error here (a typo must never leave
@@ -1694,6 +1712,27 @@ impl DaemonConfig {
         if let Some(lost_mode) = file.lost_mode {
             if let Some(raw) = lost_mode.auto_arm_after_hours {
                 config.lost_mode.auto_arm_after = parse_auto_arm_after(&raw)?;
+            }
+            if let Some(raw) = lost_mode.lock_screen_sign {
+                config.lost_mode.lock_screen_sign = raw.as_bool().ok_or_else(|| {
+                    DaemonError::Config(
+                        "[lost_mode] lock_screen_sign must be true or false".to_string(),
+                    )
+                })?;
+            }
+            if let Some(raw) = lost_mode.lock_screen_contact {
+                config.lost_mode.lock_screen_contact = raw
+                    .as_str()
+                    .filter(|text| soos_protocol::types::lost_mode_contact_is_valid(text))
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        DaemonError::Config(
+                            "[lost_mode] lock_screen_contact must be a string of at most 64 \
+                             printable characters (letters, digits and common signs; no \
+                             control, invisible, bidirectional or markup character such as < > &)"
+                                .to_string(),
+                        )
+                    })?;
             }
         }
 

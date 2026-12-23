@@ -272,3 +272,46 @@ pub fn spawn_lost_mode_lock<L: SessionLocker>(latch: LostMode, dead_man: Option<
 | LMV14 | Companion reuses `403 unlock_disabled` | same file, `test_lmv14_*` |
 | LMV15 | Ring, intruder alarm, locate, lock, alerts, push and status answer the same in lost mode; the lock on arming neither stops a ring nor disarms the alarm | `crates/remote/tests/it/lost_mode_other_routes_tests.rs::test_lmv15_*` |
 | LMV16 | Only the unlock reads lost mode in the companion; the lock task never touches the ring or the alarm | `tests/invariants/src/lost_mode_persistence_contract.rs::test_lmv16_*` |
+
+## 8. PR 2 — the lock-screen sign (revision of section 6; branch `feat/lost-mode-lock-screen-sign`)
+
+- **Setting (root, daemon)**: `[lost_mode] lock_screen_sign = false` (default: discreet) and
+  `lock_screen_contact = ""`, validated at load by `soos_protocol::types::lost_mode_contact_is_valid`
+  (at most 64 characters and 256 bytes; no control character, no U+2028/2029, no bidirectional or
+  invisible format character); a wrong type or value is a hard config error naming the key. The
+  setting lives with the root-owned daemon configuration, so no user-level process can turn the
+  sign on or change the contact line.
+- **Wire**: `RequestKind::LostModeSign = 9`; answer `LostModeSignResponse { version, request_id,
+  marker: u16 = 0x4C4D, show: bool, contact: String }`, at most 295 bytes. The marker's varint starts
+  above `0x7F` where a `Response` holds its one-byte verdict, so the two never decode as each other.
+  `is_current` requires the version, the marker, a valid contact and an empty contact unless `show`.
+- **Daemon** (`handle_lost_mode_sign`, about 50 lines; the decision `LostModeSign::answer` is pure in
+  `soos-presence-core`): after wire validation and `SO_PEERCRED`, the lock-screen quota shared with
+  `LockState` (8/s per peer UID), then `show = sign_on && latch.is_engaged()`; the contact only when
+  shown. Read-only: no dead-man evaluation, no arming, no lock, `debug` logs only. With the sign off
+  the answer is the same bytes armed or not (no oracle for the lock screen).
+- **`soos-lockstatus --lost-mode`**: a fifth mode (the clap mode group), one bounded exchange (250 ms),
+  prints the sign (`Lost mode: password only`, then the contact line) or nothing; exit 0, quiet usage
+  errors, nothing on stderr. The answer must be current and bound to the request; any failure shows
+  nothing (fail-off: a display, not a decision).
+- **`soos-lock-widget`**: a second poller thread (every 2 s) sends the lines on change; a change forces
+  one full repaint; the frame and text are painted on full repaints and kept above the alarm
+  vignette on partial ones. Steady: no timer of its own, no strobe. The bitmap font gains the
+  glyphs of the fixed line, the digits and `+`; a contact line with any other character is left out
+  of the widget (shown in full by hyprlock and quickshell).
+- **Docs**: `Docs/LOCKSCREEN_WIDGET.md` §16 (setting, reader, quickshell snippet for the owner's
+  `mono-lock`, hyprlock label, widget, limits: GNOME and KDE adapters do not show it yet),
+  `Docs/IPC_PROTOCOL.md` §20 and the index table, `Docs/DAEMON.md` keys and §3 row, ADR amendment,
+  matrix LMS1–LMS10, walkthrough 474.
+- **Tests**: LMS1–LMS2 `crates/protocol/tests/lost_mode_sign_tests.rs`; LMS3–LMS5
+  `crates/lockstatus/tests/lockstatus_lost_mode_tests.rs`; LMS6–LMS7
+  `crates/daemon/tests/it/lost_mode_sign_tests.rs`; LMS8 `crates/lock-widget/tests/lock_widget_lost_sign_tests.rs`;
+  LMS9–LMS10 `tests/invariants/src/lost_mode_sign_contract.rs`. No existing test edited.
+- **Budget**: daemon `src/` grows by about 110 lines (config and handler), to about 19,430.
+- **Revision 1 (plan evaluation of PR 2)**: the widget text moves to the top of the surface (the scan
+  box sits at 78 % of the height; LMS8 pins that they never meet at the usual sizes, one and two
+  lines), partial repaints damage only the bands and the text block, three failed polls in a row
+  are needed to hide a shown sign; the contact check becomes an allow-list (printable ASCII minus
+  `< > &` for Pango labels, Latin-1, Latin Extended-A/B, Greek, Cyrillic, dashes, quotes, bullet,
+  ellipsis, currency signs); the widget font gains the ASCII letters and `. , @ - / ( ) ' ! ?`; a
+  daemon test covers the quota.

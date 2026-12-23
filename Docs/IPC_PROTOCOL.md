@@ -68,6 +68,7 @@ Requests and events share the socket and the framing. Since GitHub #204, every c
 | `RequestKind::LockStateFace` | 6 |
 | `RequestKind::TapUnlockNotice` | 7 |
 | `RequestKind::RemoteUnlockGate` | 8 |
+| `RequestKind::LostModeSign` | 9 |
 | `EventKind::PasswordFailed` | 0 |
 | `EventKind::PasswordSucceeded` | 1 |
 | `Verdict::Allow` | 0 |
@@ -653,3 +654,27 @@ knows index 8, carries the same limit). A companion older than this change keeps
 never sends this kind. Evidence: `crates/protocol/tests/remote_unlock_gate_tests.rs`,
 `crates/daemon/tests/it/remote_unlock_gate_tests.rs`, `crates/remote/tests/it/unlock_gate_tests.rs`
 and `tests/invariants/src/tap_unlock_shared_limit_contract.rs` (matrix PTS1–PTS12).
+
+## 20. Lost-Mode Sign (`RequestKind::LostModeSign`, GitHub #908)
+
+ADR 2026-12-23 "Lost Mode Survives a Reboot, Locks on Arming and Refuses the Remote Unlock",
+amendment "Lock-screen sign" (owner decision 4 of 2026-12-23: discreet by default).
+`soos-lockstatus --lost-mode` and `soos-lock-widget` send one `Request` with `kind =
+LostModeSign` (wire index 9), their own UID in `uid_hint` and `service = "soos-lockstatus"`, on a
+short-lived connection. The daemon applies wire validation and the `SO_PEERCRED` rule of `Auth`,
+then the per-peer-UID lock-screen quota (`LOCK_STATE_MAX_REQUESTS_PER_SEC`, shared with §14;
+beyond it, or on a clock failure, `ProtocolError`/`RateLimited`), and answers one
+`LostModeSignResponse`: `version`, the 32-byte `request_id`, `marker` (`LOST_MODE_SIGN_MARKER`
+= `0x4C4D`, whose varint starts above `0x7F` where a `Response` carries its verdict, so neither
+decodes as the other), `show` (one byte) and `contact` (a string). `show` is true only while the
+lost-mode latch is armed **and** `[lost_mode] lock_screen_sign = true`; `contact` is the
+configured line then, and empty otherwise, so the answer of a daemon with the sign off is the same
+bytes armed or not. The payload is at most `LOST_MODE_SIGN_RESPONSE_MAX_PAYLOAD` (295) bytes; the
+contact is at most 64 characters and 256 bytes, printable (`lost_mode_contact_is_valid`). Read-only:
+no attempt, no camera, no unlock, and the dead-man rule is not evaluated. Clients accept the
+answer only when it is current (version, marker, a valid contact that is empty unless `show`) and
+bound to their request; anything else shows nothing. **Compatibility**: a daemon older than this
+change cannot decode index 9 and closes the connection: the lock screen shows nothing. The PAM
+module never sends this kind. Evidence: `crates/protocol/tests/lost_mode_sign_tests.rs`,
+`crates/daemon/tests/it/lost_mode_sign_tests.rs`,
+`crates/lockstatus/tests/lockstatus_lost_mode_tests.rs` (matrix LMS1–LMS7).

@@ -56,12 +56,17 @@ use soos_lockstatus::view::LockView;
 use crate::layout::{
     buffer_len, needs_extra_buffer, slot_len, Layout, Rect, MAX_OUTPUTS, MAX_TOTAL_PIXELS,
 };
+use crate::lost_sign::{paint_lost_sign, sign_rects, widget_lines};
 use crate::raster::Canvas;
 use crate::render::{paint_full_over, paint_widget_over};
 use crate::scene::Scene;
 use crate::vignette::{
     paint_vignette, vignette_cache_bytes, VignetteCache, VignetteState, MAX_VIGNETTE_CACHE_BYTES,
 };
+use soos_lockstatus::lost_mode::{query_lost_mode_sign, LOST_MODE_SIGN_POLL_MS};
+
+/// Failed sign polls in a row after which the widget hides the lost-mode sign (GitHub #908).
+const SIGN_FAILURES_TO_HIDE: u32 = 3;
 
 /// Delay before every exit 1, so that swaylock-plugin (which restarts its background program
 /// whenever it closes the connection) restarts a broken setup at most about once per second.
@@ -176,6 +181,8 @@ struct Widget {
     alarm: VignetteState,
     /// The armed strobe timer, at most one.
     strobe: Option<RegistrationToken>,
+    /// The lines of the steady lost-mode sign (GitHub #908): empty while hidden.
+    lost_lines: Vec<String>,
     /// Whether the one vignette stderr line of the run was written.
     vignette_reported: bool,
     exit: Option<Exit>,
@@ -243,6 +250,17 @@ fn setup_and_run(config: &WidgetConfig) -> Result<Exit, Exit> {
         .map_err(|_| Exit::Setup("poller channel failed"))?;
     spawn_poller(config, sender).map_err(|()| Exit::PollerGone)?;
 
+    // The lost-mode sign (GitHub #908): its own poller thread; a failure leaves it hidden.
+    let (sign_sender, sign_receiver) = channel::sync_channel::<Vec<String>>(CHANNEL_BOUND);
+    let sign_source = handle.insert_source(sign_receiver, |event, (), widget: &mut Widget| {
+        if let ChannelEvent::Msg(lines) = event {
+            widget.set_lost_lines(lines);
+        }
+    });
+    if sign_source.is_ok() {
+        spawn_sign_poller(config, sign_sender);
+    }
+
     // The alarm read timer: always armed, the only alarm I/O (a bounded read on the main thread).
     let runtime_dir = config.runtime_dir.clone();
     let uid = config.uid;
@@ -270,6 +288,7 @@ fn setup_and_run(config: &WidgetConfig) -> Result<Exit, Exit> {
         skip_reported: false,
         alarm: VignetteState::new(config.prefs.reduced),
         strobe: None,
+        lost_lines: Vec::new(),
         vignette_reported: false,
         exit: None,
     };
@@ -322,7 +341,65 @@ fn spawn_poller(config: &WidgetConfig, sender: SyncSender<LockView>) -> Result<(
         .map_err(|_| ())
 }
 
+/// Starts the lost-mode sign poller thread (GitHub #908): one bounded exchange every
+/// `LOST_MODE_SIGN_POLL_MS`, the widget lines sent only when they change; any failure counts as
+/// hidden. It ends when the widget drops the receiver. A failed spawn leaves the sign hidden.
+fn spawn_sign_poller(config: &WidgetConfig, sender: SyncSender<Vec<String>>) {
+    let socket = config.socket.clone();
+    let uid = config.uid;
+    let _ignored = std::thread::Builder::new()
+        .name("soos-lock-sign".to_string())
+        .spawn(move || {
+            let mut sent: Option<Vec<String>> = None;
+            let mut failures = 0_u32;
+            loop {
+                // A failed poll keeps what is shown; only an explicit answer, or
+                // `SIGN_FAILURES_TO_HIDE` failures in a row, changes it (no blink).
+                let lines = match query_lost_mode_sign(
+                    &socket,
+                    uid,
+                    Duration::from_millis(soos_lockstatus::EXCHANGE_BUDGET_MS),
+                ) {
+                    Ok(view) => {
+                        failures = 0;
+                        widget_lines(&view)
+                    }
+                    Err(_) => {
+                        failures = failures.saturating_add(1);
+                        if failures < SIGN_FAILURES_TO_HIDE {
+                            std::thread::sleep(Duration::from_millis(LOST_MODE_SIGN_POLL_MS));
+                            continue;
+                        }
+                        Vec::new()
+                    }
+                };
+                if sent.as_ref() != Some(&lines) {
+                    match sender.try_send(lines.clone()) {
+                        Ok(()) => sent = Some(lines),
+                        Err(TrySendError::Full(_)) => {}
+                        Err(TrySendError::Disconnected(_)) => return,
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(LOST_MODE_SIGN_POLL_MS));
+            }
+        });
+}
+
 impl Widget {
+    /// A new lost-mode sign: every buffer is repainted fully at the next draw.
+    fn set_lost_lines(&mut self, lines: Vec<String>) {
+        if self.lost_lines == lines {
+            return;
+        }
+        self.lost_lines = lines;
+        for surface in &mut self.surfaces {
+            for buffer in &mut surface.buffers {
+                buffer.painted = false;
+            }
+        }
+        self.draw_requested = true;
+    }
+
     fn now_ms(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
@@ -420,6 +497,7 @@ impl Widget {
         }
         let mut retry = false;
         let shm = &self.shm;
+        let lost_lines = &self.lost_lines;
         for surface in &mut self.surfaces {
             let Some(layout) = surface.layout else {
                 continue;
@@ -463,6 +541,7 @@ impl Widget {
             };
             if !*painted {
                 paint_full_over(&mut canvas, &layout, &frame, vignette);
+                paint_lost_sign(&mut canvas, lost_lines);
                 damage(Rect {
                     x: 0,
                     y: 0,
@@ -480,6 +559,13 @@ impl Widget {
                     paint_vignette(&mut canvas, cache, wanted, all);
                     for band in cache.band_rects() {
                         damage(band);
+                    }
+                    // The steady sign stays on top of the alarm bands (GitHub #908).
+                    if !lost_lines.is_empty() {
+                        paint_lost_sign(&mut canvas, lost_lines);
+                        for rect in sign_rects(layout.width, layout.height, lost_lines.len()) {
+                            damage(rect);
+                        }
                     }
                 }
                 paint_widget_over(&mut canvas, &layout, &frame, vignette);

@@ -22,6 +22,7 @@ pub mod args;
 pub mod client;
 pub mod face;
 pub mod format;
+pub mod lost_mode;
 pub mod motion;
 pub mod poll;
 pub mod shared;

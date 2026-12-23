@@ -30,7 +30,7 @@ the bounded reads), `zeroize` (the shadow and tally buffers) and `thiserror`. On
 | `period` | `PeriodLedger` and `PRESENCE_MAX_SPOOF_VETOES_PER_LOCK` | `crates/daemon/src/presence/period.rs` |
 | `tracker` | `LockTracker`, `LockEntry`, `select_candidate` | `crates/daemon/src/presence/tracker.rs` |
 | `switch` | `PresenceSwitch`, the kill-switch flag files (`disabled`, `presence.disable`) plus the lost-mode clause | `crates/daemon/src/presence/switch.rs` (follow-up) |
-| `lost_mode` | `LostMode` (two locations since GitHub #908: `with_state_dir`, `adopt_runtime_latch`), `LostModeArm` (`ArmedUntilReboot` fallback), `LostModeLockEdge` (the pure edge of the lock on arming), `authorize_lost_mode`, `LostModeDenied`, `LOST_MODE_FLAG`, `LOST_MODE_FLAG_MODE`, `LOST_MODE_STATE_DIR`, `LOST_MODE_STATE_DIR_MODE`, `LOST_MODE_LOCK_ATTEMPTS` | `crates/daemon/src/lost_mode.rs` (follow-up) |
+| `lost_mode` | `LostMode` (two locations since GitHub #908: `with_state_dir`, `adopt_runtime_latch`), `LostModeArm` (`ArmedUntilReboot` fallback), `LostModeLockEdge` (the pure edge of the lock on arming), `LostModeSign` (the decision of the lock-screen sign), `authorize_lost_mode`, `LostModeDenied`, `LOST_MODE_FLAG`, `LOST_MODE_FLAG_MODE`, `LOST_MODE_STATE_DIR`, `LOST_MODE_STATE_DIR_MODE`, `LOST_MODE_LOCK_ATTEMPTS` | `crates/daemon/src/lost_mode.rs` (follow-up) |
 | `session_state` | `SessionId`, `LogindSessionState` | the two types of `crates/daemon/src/presence/logind.rs` |
 | `skip_reason` | `SkipReason` | the enum of `crates/daemon/src/presence/worker.rs` |
 | `clock` | `nanos_from_clock`, the `clock_gettime` reading of the account guard | the body of `soos_daemon::pipeline::current_monotonic_nanos_from_clock` |

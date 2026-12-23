@@ -19,6 +19,7 @@
 pub mod args;
 pub mod font;
 pub mod layout;
+pub mod lost_sign;
 pub mod palette;
 pub mod raster;
 pub mod render;

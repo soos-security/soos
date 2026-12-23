@@ -38,7 +38,7 @@ use crate::lock_state::{
 };
 use crate::log_throttle::{LogPermit, LogThrottle};
 use crate::logging::short_request_id;
-use crate::lost_mode::{LostMode, LostModeArm};
+use crate::lost_mode::{LostMode, LostModeArm, LostModeSign};
 use crate::peer_origin::{classify_root_peer_origin, PeerUidSource, ProcPeerUidSource};
 use crate::peercred::{get_peer_credentials, verify_peer_credentials, PeerCredentials};
 use crate::pipeline::{
@@ -79,9 +79,9 @@ use soos_protocol::codec::{encode, encode_preview, CodecError};
 use soos_protocol::message::{decode_client_message, ClientMessage, FrameFormat};
 use soos_protocol::sonar::{decode_sonar_report, SonarReport, MESSAGE_TAG_SONAR_REPORT};
 use soos_protocol::types::{
-    Event, EventKind, LockStateFaceResponse, LockStateResponse, PreviewResponse, ReasonClass,
-    Request, RequestId, RequestKind, Response, StatusResponse, TapUnlockNoticeResponse, Verdict,
-    CURRENT_VERSION, MAX_MESSAGE_SIZE,
+    Event, EventKind, LockStateFaceResponse, LockStateResponse, LostModeSignResponse,
+    PreviewResponse, ReasonClass, Request, RequestId, RequestKind, Response, StatusResponse,
+    TapUnlockNoticeResponse, Verdict, CURRENT_VERSION, LOST_MODE_SIGN_MARKER, MAX_MESSAGE_SIZE,
 };
 use soos_proximity::{GateDecision, GatePath, RemoteGate};
 
@@ -355,6 +355,8 @@ pub struct ConnectionDispatcher {
     /// Lost-mode latch (security review 2026-11-10, PPHY-02 / GitHub #570). `None` disables
     /// the clause entirely, which is what every pre-existing test harness wants.
     lost_mode: Option<LostMode>,
+    /// The lock-screen sign of lost mode (GitHub #908; off by default).
+    lost_mode_sign: LostModeSign,
     /// Proximity gate (GitHub #683, `[proximity] gate`): `None` (the default) never gates.
     proximity: Option<ProximityGate>,
     /// Opt-in dead-man rule of lost mode (PPHY-02 / GitHub #570, batch 9 / #486). `None`
@@ -440,6 +442,7 @@ impl ConnectionDispatcher {
             face_backoff: default_face_backoff_store(),
             password_lock_fn: system_password_lock,
             lost_mode: None,
+            lost_mode_sign: LostModeSign::default(),
             proximity: None,
             dead_man: None,
             auth: AuthConfig::default(),
@@ -501,6 +504,7 @@ impl ConnectionDispatcher {
             face_backoff: default_face_backoff_store(),
             password_lock_fn: system_password_lock,
             lost_mode: None,
+            lost_mode_sign: LostModeSign::default(),
             proximity: None,
             dead_man: None,
             auth: AuthConfig::default(),
@@ -536,6 +540,14 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_password_lock_fn(mut self, classify: PasswordLockFn) -> Self {
         self.password_lock_fn = classify;
+        self
+    }
+
+    /// Wires the lock-screen sign of lost mode (GitHub #908; off by default: every
+    /// `LostModeSign` answer then shows nothing).
+    #[must_use]
+    pub fn with_lost_mode_sign(mut self, sign: LostModeSign) -> Self {
+        self.lost_mode_sign = sign;
         self
     }
 
@@ -1736,6 +1748,12 @@ impl ConnectionDispatcher {
                 .await;
         }
 
+        // Step 6d0: The lost-mode sign of the lock screen (GitHub #908): read-only, after wire
+        // validation and the SO_PEERCRED check, under the lock-screen quota.
+        if req.kind == RequestKind::LostModeSign {
+            return self.handle_lost_mode_sign(peer_uid, req.request_id).await;
+        }
+
         // Step 6d': Lost mode (security review 2026-11-10, PPHY-02 / GitHub #570): arms the
         // latch for `req.uid_hint`, after wire validation and the SO_PEERCRED check, before
         // any pipeline step. Deliberately not gated by the local-session policy below: the
@@ -2634,6 +2652,58 @@ impl ConnectionDispatcher {
         )?;
         Ok(ResponseOutput {
             encoded_response: encoded,
+            completion_error: None,
+            face_success: None,
+        })
+    }
+
+    /// Answers one `RequestKind::LostModeSign` request (GitHub #908, owner decision 4 of
+    /// 2026-12-23): the per-peer-UID lock-screen quota (`ProtocolError`/`RateLimited` beyond it),
+    /// then a `LostModeSignResponse` whose `show` is true only while the sign is on and the
+    /// latch is armed, the contact line only then. Read-only: no attempt, no camera, no unlock,
+    /// no arming (the dead-man rule is not evaluated here). Logged at `debug` only.
+    async fn handle_lost_mode_sign(
+        &self,
+        peer_uid: u32,
+        request_id: RequestId,
+    ) -> Result<ResponseOutput, DaemonError> {
+        let within_quota = match self.now_nanos() {
+            Ok(now_ns) => self
+                .lock_state_limiter
+                .lock()
+                .await
+                .check_and_record(peer_uid, now_ns)
+                .is_ok(),
+            Err(_) => false,
+        };
+        if !within_quota {
+            debug!(
+                peer_uid = peer_uid,
+                "Lost-mode sign request refused (quota or clock)"
+            );
+            let encoded = self.build_response(
+                peer_uid,
+                request_id,
+                Verdict::ProtocolError,
+                ReasonClass::RateLimited,
+            )?;
+            return Ok(ResponseOutput {
+                encoded_response: encoded,
+                completion_error: None,
+                face_success: None,
+            });
+        }
+        let engaged = self.lost_mode.as_ref().is_some_and(LostMode::is_engaged);
+        let (show, contact) = self.lost_mode_sign.answer(engaged);
+        let response = LostModeSignResponse {
+            version: CURRENT_VERSION,
+            request_id,
+            marker: LOST_MODE_SIGN_MARKER,
+            show,
+            contact: contact.to_owned(),
+        };
+        Ok(ResponseOutput {
+            encoded_response: Zeroizing::new(encode(&response)?),
             completion_error: None,
             face_success: None,
         })

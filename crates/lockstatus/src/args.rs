@@ -46,12 +46,16 @@ pub enum SvgFrame {
 #[command(group(
     clap::ArgGroup::new("mode")
         .required(true)
-        .args(["once", "watch", "alarm_frame", "alarm_svg"])
+        .args(["once", "watch", "alarm_frame", "alarm_svg", "lost_mode"])
 ))]
 pub struct Args {
     /// Print the current state once and exit 0 (hyprlock `cmd[update:N]`).
     #[arg(long)]
     pub once: bool,
+    /// Print the lost-mode sign once (a fixed line and the optional contact line, or nothing
+    /// when the sign is off or lost mode is not armed) and exit 0 (GitHub #908).
+    #[arg(long)]
+    pub lost_mode: bool,
     /// Print one JSON line per state change until stdout closes.
     #[arg(long)]
     pub watch: bool,
