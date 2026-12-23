@@ -102,6 +102,9 @@ performs the full `cargo check`), then `cargo test` over the same set without `s
 actions as the Linux jobs, no secrets, read-only token. It is not a `CI Success` dependency; `scripts/pr_loop.sh`
 treats it as an advisory check through `scripts/pr_checks_gate.sh` (the other one is the system
 ONNX Runtime job, GitHub #375, ADR 2026-10-13 "Distribution Builds: System ONNX Runtime").
+It runs on manual dispatch only (`gh workflow run ci.yml --ref <branch>`; owner decision 2026-12-22, ADR 2026-12-01
+"macOS Port in This Repository" amendment): the macOS port is on hold (#873), and waiting for a macOS runner on
+every pull request bought nothing. Resuming the port restores the `if: github.event_name != 'schedule'` trigger.
 
 When the first `crates/macos-*` crate lands, the same pull request extends this job to the `soos-macos-*` crates;
 making it a required check is a later owner decision.

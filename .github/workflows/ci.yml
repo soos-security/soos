@@ -56,7 +56,8 @@
 #  10. portable-macos  — clippy and tests of the portable crates shared with the
 #                        separate soos-macos repository on an arm64 macOS runner
 #                        (non-required: not part of CI Success, advisory in
-#                        scripts/pr_loop.sh through scripts/pr_checks_gate.sh)
+#                        scripts/pr_loop.sh through scripts/pr_checks_gate.sh;
+#                        manual dispatch only until the macOS port resumes)
 # The main-only jobs (6f, 8, 9) run on a branch before merging through a manual
 # dispatch: `gh workflow run ci.yml --ref <branch>`.
 # The PR title convention is checked by pr-title.yml (it must also re-run when
@@ -811,13 +812,15 @@ jobs:
   # private soos-macos repository consumes and runs their tests, except the
   # soos-biometric-store tests (compiled only until a Mac validates the store
   # semantics). NOT a required check and NOT a CI Success dependency;
-  # scripts/pr_loop.sh treats it as advisory. No secrets, workflow-default
+  # scripts/pr_loop.sh treats it as advisory. Manual dispatch only (owner
+  # decision 2026-12-22, macOS port on hold, #873): it no longer waits for a
+  # macOS runner on every pull request and push. No secrets, workflow-default
   # read-only token. Stays on an arm64 image: ort-sys ships no prebuilt ONNX
   # Runtime for x86_64-apple-darwin.
   # ---------------------------------------------------------------------------
   portable-macos:
     name: "Portable crates (macOS, non-required)"
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 45
     steps:

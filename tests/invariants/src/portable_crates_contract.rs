@@ -544,7 +544,10 @@ fn test_mac_macos_job_is_pinned_secret_free_and_non_required() {
     );
     assert!(job.contains("runs-on: macos-latest"), "arm64 macOS image");
     assert!(job.contains("timeout-minutes:"), "bounded job");
-    assert!(job.contains("if: github.event_name != 'schedule'"));
+    // Owner decision 2026-12-22: manual dispatch only until the macOS port resumes (#873).
+    assert!(job.contains("if: github.event_name == 'workflow_dispatch'"));
+    assert_eq!(job.matches("if: github.event_name").count(), 1, "{job}");
+    assert!(!job.contains("pull_request"), "never on pull requests");
     assert!(!job.contains("secrets."), "no secret in the macOS job");
     assert!(
         !job.contains("permissions:"),
