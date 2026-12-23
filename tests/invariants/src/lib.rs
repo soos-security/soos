@@ -4811,3 +4811,8 @@ mod eye_model_setup_contract;
 /// and lost mode read only by the unlock in the companion.
 #[cfg(test)]
 mod lost_mode_persistence_contract;
+
+/// Lost-mode sign of the lock screen (GitHub #908, owner decision 4 of 2026-12-23; rows
+/// LMS9–LMS10): discreet by default, read-only, steady, and the documented snippet.
+#[cfg(test)]
+mod lost_mode_sign_contract;

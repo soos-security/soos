@@ -18,7 +18,7 @@ use soos_daemon::dispatcher::ConnectionDispatcher;
 use soos_daemon::health::HealthState;
 use soos_daemon::lock_state::LockStateBoard;
 use soos_daemon::logging::init_logging;
-use soos_daemon::lost_mode::{LostMode, LostModeArm, LOST_MODE_STATE_DIR};
+use soos_daemon::lost_mode::{LostMode, LostModeArm, LostModeSign, LOST_MODE_STATE_DIR};
 use soos_daemon::lost_mode_guard::{
     prepare_state_dir, spawn_lost_mode_lock, StateDirOutcome, LOST_MODE_POLL_INTERVAL_MS,
 };
@@ -289,6 +289,10 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             .with_camera_trust(Arc::clone(&camera_trust))
             .with_face_backoff_store(Arc::clone(&face_backoff))
             .with_lost_mode(lost_mode.clone())
+            .with_lost_mode_sign(LostModeSign::new(
+                config.lost_mode.lock_screen_sign,
+                config.lost_mode.lock_screen_contact.clone(),
+            ))
             .with_auth_config(config.auth);
     if let Some(ref board) = sonar_board {
         dispatcher_builder = dispatcher_builder.with_sonar_board(board.clone());

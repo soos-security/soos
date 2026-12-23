@@ -231,6 +231,35 @@ impl LostModeLockEdge {
     }
 }
 
+/// The lock-screen sign of lost mode (GitHub #908, owner decision 4 of 2026-12-23), from
+/// `[lost_mode] lock_screen_sign` and `lock_screen_contact`. Discreet by default: off, the lock
+/// screen learns nothing, armed or not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LostModeSign {
+    enabled: bool,
+    contact: String,
+}
+
+impl LostModeSign {
+    /// The sign as configured (`contact` already validated by the configuration loader).
+    #[must_use]
+    pub const fn new(enabled: bool, contact: String) -> Self {
+        Self { enabled, contact }
+    }
+
+    /// What the lock screen shows with the latch `engaged`: `(true, contact)` only when the sign
+    /// is on and the latch is armed; otherwise `(false, "")`, so the off answer and the unarmed
+    /// answer are the same bytes.
+    #[must_use]
+    pub fn answer(&self, engaged: bool) -> (bool, &str) {
+        if self.enabled && engaged {
+            (true, self.contact.as_str())
+        } else {
+            (false, "")
+        }
+    }
+}
+
 /// Decides whether `peer_uid` may arm lost mode for `requested_uid`.
 ///
 /// Root arms it for anyone. Any other peer must declare its own UID. No local-seat session is

@@ -43,13 +43,16 @@ fn main() -> ExitCode {
     let quiet = raw
         .iter()
         .skip(1)
-        .any(|arg| arg == "--once" || arg == "--alarm-frame");
+        .any(|arg| arg == "--once" || arg == "--alarm-frame" || arg == "--lost-mode");
     let args = match Args::try_parse_checked(&raw) {
         Ok(args) => args,
         Err(err) => return usage_error(&err, quiet),
     };
     if args.alarm_frame {
         return run_alarm_frame(&args);
+    }
+    if args.lost_mode {
+        return run_lost_mode(&args);
     }
     if let Some(frame) = args.alarm_svg {
         return run_alarm_svg(frame, args.frame_size);
@@ -72,6 +75,28 @@ fn main() -> ExitCode {
         let _ignored = writeln!(std::io::stderr(), "soos-lockstatus: internal error");
         ExitCode::FAILURE
     }
+}
+
+/// `--lost-mode` (GitHub #908): one bounded `LostModeSign` exchange; prints the sign followed by a
+/// newline, or nothing when it is hidden or on any failure; always exits 0 and never writes to
+/// stderr (a lock screen renders stdout verbatim).
+fn run_lost_mode(args: &Args) -> ExitCode {
+    let socket = args.socket.clone();
+    let text = std::panic::catch_unwind(move || {
+        let view = soos_lockstatus::lost_mode::fetch_lost_mode_sign(
+            &socket,
+            soos_lockstatus::current_uid(),
+            std::time::Duration::from_millis(soos_lockstatus::EXCHANGE_BUDGET_MS),
+        );
+        soos_lockstatus::lost_mode::sign_text(&view)
+    })
+    .unwrap_or_default();
+    if !text.is_empty() {
+        let mut stdout = std::io::stdout().lock();
+        // A closed stdout is not worth reporting: the locker went away.
+        let _ignored = writeln!(stdout, "{text}").and_then(|()| stdout.flush());
+    }
+    ExitCode::SUCCESS
 }
 
 /// Help and version go to stdout as usual; any other parse error is reported on stderr, except

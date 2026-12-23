@@ -69,6 +69,7 @@ mod log_flood_tests;
 mod log_throttle_tests;
 mod logging_audit_test;
 mod lost_mode_guard_tests;
+mod lost_mode_sign_tests;
 mod model_deployment_tests;
 mod pad_live_camera_check_tests;
 mod password_failed_evidence_offload_tests;

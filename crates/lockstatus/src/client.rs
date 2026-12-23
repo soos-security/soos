@@ -128,6 +128,17 @@ fn exchange(
     budget: Duration,
     kind: RequestKind,
 ) -> Result<Vec<u8>, LockStatusError> {
+    exchange_bound(socket, uid, budget, kind).map(|(full, _)| full)
+}
+
+/// [`exchange`] that also returns the request identifier it sent (GitHub #908: the lost-mode
+/// sign answer is bound to its request).
+pub(crate) fn exchange_bound(
+    socket: &Path,
+    uid: u32,
+    budget: Duration,
+    kind: RequestKind,
+) -> Result<(Vec<u8>, [u8; REQUEST_ID_LEN]), LockStatusError> {
     let deadline = Deadline::start(budget);
     deadline.remaining_or_timeout()?;
     let deadline_monotonic_ns = monotonic_now_ns()
@@ -159,7 +170,7 @@ fn exchange(
     prefix.copy_from_slice(&len_bytes);
     read_exact_before_deadline(&mut stream, body, deadline)?;
     drop(stream);
-    Ok(full)
+    Ok((full, request_id))
 }
 
 /// [`query_lock_state`] mapped to a view: every error is [`LockView::UNAVAILABLE`].

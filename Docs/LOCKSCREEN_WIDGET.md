@@ -267,7 +267,7 @@ byte for byte. `--eyes` requires `--watch` (any other use is a usage error).
 
 ### Options by mode
 
-Exactly one mode is given: `--once`, `--watch`, `--alarm-frame` or `--alarm-svg`. "Used" means the
+Exactly one mode is given: `--once`, `--watch`, `--alarm-frame` or `--alarm-svg`. (`--lost-mode`, §16, is one more mode: it takes only `--socket`, and its usage errors are quiet like those of `--once`.) "Used" means the
 mode reads the option; "refused" means a usage error (see the exit table below). Presence, not
 value, decides: an explicit default such as `--watch --format text` or `--once --interval-ms 500`
 is refused like any other value.
@@ -1387,3 +1387,131 @@ cross-fade.
 - **The `/etc/soos` folder must exist** (it does wherever soos is installed): the kill switch is
   read through a folder listing of `/etc/soos`, and until that listing is ready nothing runs.
 - Owner hardware check on a real Plasma 6 session: matrix LKK13 (pending).
+
+## 16. Lost-mode sign (discreet by default)
+
+GitHub #908, ADR 2026-12-23 "Lost Mode Survives a Reboot, Locks on Arming and Refuses the Remote
+Unlock", amendment "Lock-screen sign". While lost mode is armed (`Docs/REMOTE_COMPANION.md` §2m)
+the lock screen can show a **steady** red frame and the line `Lost mode: password only`, with an
+optional owner-defined contact line under it. It never flashes, never drives the keyboard or RGB
+lights and never rings: those stay the intruder alarm's (§12, §13).
+
+### 16.1 Turning it on
+
+**Nothing is shown unless the administrator turns the sign on** in `/etc/soos/daemon.toml`
+(`Docs/DAEMON.md` `[lost_mode]`), then restarts `soos-daemon`:
+
+```toml
+[lost_mode]
+lock_screen_sign = true
+# Optional: at most 64 characters: letters (Latin, Greek, Cyrillic), digits and common signs;
+# never a control, invisible, bidirectional or markup character (< > & are refused).
+lock_screen_contact = "Reward if found: call +33 6 00 00 00 00"
+```
+
+Off (the default), the daemon gives every lock screen the same answer whether lost mode is armed
+or not: the lock screen learns nothing. Some owners prefer not to warn whoever holds the PC.
+
+### 16.2 What the lock screen reads
+
+`soos-lockstatus --lost-mode` (a mode of its own, §6) makes one bounded `RequestKind::LostModeSign`
+exchange (`Docs/IPC_PROTOCOL.md` §20; 250 ms budget, the lock-screen quota of §7) and prints the
+sign, one or two lines followed by a newline, or nothing: when the sign is off, when lost mode is
+not armed, and on every failure (no daemon, an older daemon, a refusal, a malformed answer). It
+always exits 0 and never writes to stderr. The answer carries the show flag and the contact line
+only: no identity, no time of arming, nothing about face or presentation-attack detection.
+
+### 16.3 quickshell (the owner's `mono-lock`)
+
+Part A goes at the root of the shell (`ShellRoot { id: root`, next to the parts A of §12 and §14);
+part B goes inside the `WlSessionLockSurface` of **every** monitor, after the §12 part C. Replace
+the binary path with your own (on NixOS the profile path `/run/current-system/sw/bin`). The
+snippet contains no `${` and no two single quotes in a row, so it pastes unchanged into a Nix
+indented string. Rebuild, then `systemctl --user restart mono-lock.service`.
+
+```qml
+// soos lost-mode sign, part A (Docs/LOCKSCREEN_WIDGET.md section 16), at the shell root.
+property string soosLostSign: ""
+property string soosLostNext: ""
+Process {
+    id: soosLostProc
+    command: ["/run/current-system/sw/bin/soos-lockstatus", "--lost-mode"]
+    stdout: SplitParser {
+        onRead: data => root.soosLostNext = root.soosLostNext === "" ? data : root.soosLostNext + "\n" + data
+    }
+    onExited: {
+        root.soosLostSign = root.soosLostNext;
+        root.soosLostNext = "";
+    }
+}
+Timer {
+    interval: 2000
+    repeat: true
+    triggeredOnStart: true
+    running: root.active || root.preview
+    onTriggered: if (!soosLostProc.running) soosLostProc.running = true
+}
+
+// soos lost-mode sign, part B: inside the WlSessionLockSurface of every monitor. Steady, no input.
+Rectangle {
+    anchors.fill: parent
+    visible: root.soosLostSign !== ""
+    enabled: false
+    color: "transparent"
+    border.color: "#e02424"
+    border.width: Math.max(4, Math.round(Math.min(width, height) / 80))
+}
+Text {
+    visible: root.soosLostSign !== ""
+    enabled: false
+    anchors.horizontalCenter: parent.horizontalCenter
+    anchors.bottom: parent.bottom
+    anchors.bottomMargin: Math.max(12, Math.round(parent.height / 27))
+    horizontalAlignment: Text.AlignHCenter
+    textFormat: Text.PlainText
+    color: "#e02424"
+    font.pixelSize: Math.max(16, Math.round(parent.height / 40))
+    text: root.soosLostSign
+}
+```
+
+`textFormat: Text.PlainText` keeps the contact line plain text (no markup, no link). The first poll
+runs as soon as the screen locks (`triggeredOnStart`), so a sign cleared while the session was
+unlocked disappears within one exchange. The parts hold
+no handler and take no focus: the password field and the unlock are unchanged.
+
+**Dry check**: set `lock_screen_sign = true`, restart `soos-daemon`, then run
+`soos-lockstatus --lost-mode`; it prints nothing while lost mode is not armed. Do not arm lost mode
+only to test the sign: it lasts until `sudo soos-admin lost-mode clear` and locks every session.
+
+### 16.4 hyprlock
+
+```ini
+label {
+    monitor =
+    text = cmd[update:2000] soos-lockstatus --lost-mode
+    color = rgb(e02424)
+    font_size = 20
+    position = 0, 60
+    halign = center
+    valign = bottom
+}
+```
+
+hyprlock has no conditional border: the label alone shows the sign (empty while hidden). hyprlock
+renders label text as Pango markup, which is why the contact line can never hold `<`, `>` or `&`.
+
+### 16.5 `soos-lock-widget` (swaylock-plugin)
+
+The widget polls the same answer every 2 s on its own thread and, while the sign is shown, paints a
+steady red frame around every output and the fixed line near the top (far from the scan ring, so
+no animation frame ever touches it); the contact line is drawn only when every character has a
+glyph in the widget's bitmap font (the ASCII letters, digits, space and `+ @ . , - / ( ) ' ! ? :`),
+otherwise it is left out. Three failed polls in a row are needed to hide a shown sign (no blink on
+one slow answer). The frame stays on top of the intruder alarm vignette when both are on.
+
+### 16.6 Limits
+
+The GNOME Shell extension (§11) and the KDE wallpaper (§15) do not show the sign yet. A lock screen
+that shows it tells whoever holds the PC that it is in lost mode: that is the point, and the
+reason it is off by default.
