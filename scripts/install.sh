@@ -1515,7 +1515,7 @@ if [[ "${START_UNIT}" = true || ( "${UNIT_WAS_ACTIVE}" = true && "${UNIT_ENABLED
     if ! bash "${WORKSPACE_ROOT}/scripts/wait_daemon_ready.sh" \
             --socket "${RUNSTATEDIR}/soos/daemon.sock" \
             --manifest "${LOCALSTATEDIR}/lib/soos/models/manifest.toml" \
-            --admin "${PREFIX}/bin/soos-admin"; then
+            --admin "${PREFIX}/bin/soos-admin" --optional-camera /dev; then
         error "soos was installed, but the daemon is not ready (see above)."
         exit 70
     fi

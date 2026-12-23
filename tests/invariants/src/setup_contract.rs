@@ -6784,3 +6784,7 @@ fn test_emd12_partial_backup_and_foreign_table_before_size_check() {
     );
     assert_eq!(fs::read_to_string(&manifest).unwrap(), foreign);
 }
+
+// One command, one screen (GitHub #901): a child module, to reuse the fake checkout above.
+#[path = "setup_screen_contract.rs"]
+mod setup_screen_contract;

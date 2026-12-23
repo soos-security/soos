@@ -33,6 +33,10 @@
 #   --socket <PATH>     Daemon socket (default: /run/soos/daemon.sock)
 #   --manifest <PATH>   Deployed models manifest (default: /var/lib/soos/models/manifest.toml)
 #   --admin <PATH>      soos-admin binary (default: soos-admin from PATH)
+#   --optional-camera <DIR>
+#                       soos also serves a PC without a usable camera (GitHub #901): a daemon
+#                       that lacks nothing but its camera is ready, at once when DIR (/dev)
+#                       holds no video* node, else at the end of --timeout, with a warning
 #   --timeout <SECS>    Maximum wait for the socket and a healthy status,
 #                       1..300 (default: 30)
 #   -h, --help          Display this help message
@@ -45,6 +49,7 @@ set -euo pipefail
 SOCKET_PATH="/run/soos/daemon.sock"
 MANIFEST_PATH="/var/lib/soos/models/manifest.toml"
 ADMIN_BIN="soos-admin"
+DEV_DIR="" # --optional-camera
 TIMEOUT_S=30
 readonly MAX_TIMEOUT_S=300
 readonly POLL_INTERVAL_S=0.5
@@ -55,9 +60,10 @@ readonly ADMIN_STDERR_CAPTURE_BYTES=4096
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") [--socket PATH] [--manifest PATH] [--admin PATH] [--timeout SECS]
+Usage: $(basename "$0") [--socket PATH] [--manifest PATH] [--admin PATH] [--optional-camera DEV_DIR] [--timeout SECS]
 
 Waits (bounded) until soos-daemon reports healthy, then prints 'soos-admin status' as JSON.
+With --optional-camera, a daemon that lacks nothing but its camera is ready too.
 --timeout (1..300, default 30) bounds the socket wait and the start of the last status
 attempt; the worst case is about --timeout + 7.5 s (1 s SECONDS granularity, 0.5 s poll,
 one 5 s attempt plus 1 s kill grace). Without coreutils 'timeout --kill-after' an attempt
@@ -74,12 +80,13 @@ usage_error() {
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --socket|--manifest|--admin|--timeout)
+        --socket|--manifest|--admin|--optional-camera|--timeout)
             [[ $# -ge 2 ]] || usage_error "Option $1 requires a value"
             case "$1" in
                 --socket) SOCKET_PATH="$2" ;;
                 --manifest) MANIFEST_PATH="$2" ;;
                 --admin) ADMIN_BIN="$2" ;;
+                --optional-camera) DEV_DIR="$2" ;;
                 --timeout) TIMEOUT_S="$2" ;;
             esac
             shift 2
@@ -158,6 +165,14 @@ print_tail() {
     done <<< "${text}"
 }
 
+# $1: a status report. True when only the camera is missing and the caller accepts it.
+only_lacks_a_camera() {
+    [[ -n "${DEV_DIR}" ]] \
+        && [[ "$1" =~ \"socket_ready\":[[:space:]]*true ]] \
+        && [[ "$1" =~ \"models_verified\":[[:space:]]*true ]] \
+        && [[ "$1" =~ \"camera_ready\":[[:space:]]*false ]]
+}
+
 q_admin="$(printf '%q' "${ADMIN_BIN}")"
 last_report=""
 have_report=0
@@ -193,6 +208,12 @@ while true; do
         printf '%s\n' "${report}"
         exit 0
     fi
+    if (( rc == 1 )) && only_lacks_a_camera "${report}" \
+        && ! compgen -G "${DEV_DIR}/video*" >/dev/null; then
+        printf '%s\n' "${report}"
+        echo "[INFO]  This PC has no camera: soos-daemon is ready without it." >&2
+        exit 0
+    fi
     if (( rc == 126 || rc == 127 )); then
         if (( rc == 126 )); then
             reason="found but not executable"
@@ -224,6 +245,11 @@ done
 
 if (( have_report == 1 )); then
     printf '%s\n' "${last_report}"
+    # The last attempt itself, never an older answer.
+    if (( rc == 1 )) && only_lacks_a_camera "${report}"; then
+        echo "[WARN] soos-daemon is ready, but the camera of this PC did not start (in use, or not supported)." >&2
+        exit 0
+    fi
 fi
 echo "[ERROR] soos-daemon did not report healthy within ${TIMEOUT_S} s ('${q_admin} status' kept failing)." >&2
 if [[ -n "${last_error}" ]]; then

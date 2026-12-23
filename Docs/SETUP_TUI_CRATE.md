@@ -1,5 +1,8 @@
 # `soos-setup-tui` Crate — Setup Wizard Engine and `soos-setup`
 
+> **Superseded (GitHub #901).** The setup screen is now `./setup.sh` at the repository root (ADR 2026-12-23 "One Command,
+> One Screen: `./setup.sh`"). `soos-setup` still builds and works until its removal in its own pull request.
+
 ## 1. Purpose
 
 `soos-setup-tui` (`crates/setup-tui`) is the setup wizard of GitHub #707: one command that installs,

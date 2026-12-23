@@ -106,7 +106,7 @@ enrollment and without a question; `--pam off` skips it. The edit is made only b
 Ubuntu, `pam-auth-update --package --enable soos soos-notify`; Fedora and RHEL, `authselect
 select custom/soos <current features> --force` from the `local` profile only, the selection
 recorded in `/etc/soos/authselect.previous` first (section 4.4). It runs only when the daemon is
-healthy, the user has a face template and `pam_soos.so` and the family template are installed;
+healthy, the user has a face template (not required by `./setup.sh`, GitHub #901) and `pam_soos.so` and the family template are installed;
 it takes the `scripts/pam_snapshot.sh` snapshot first, checks after the edit that the stack calls
 `pam_soos.so` and still holds the same `pam_unix.so` rule, and restores the stack on any failure
 (setup exit 6). It never touches `gdm-password` (section 2.1) or any other service file, and a

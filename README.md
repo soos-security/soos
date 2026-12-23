@@ -49,7 +49,7 @@ Every feature below is merged on `main` and documented.
 |---|---|---|
 | Face verification in PAM | `pam_soos.so` for console login, screen lockers and GDM, with password fallback; `sudo`, `su` and `polkit-1` use the password unless you opt in with `[auth] elevation = "allow"` in `/etc/soos/daemon.toml` | [`Docs/PAM_MODULE.md`](Docs/PAM_MODULE.md), [`Docs/DISTRIBUTION_DEPLOYMENT.md`](Docs/DISTRIBUTION_DEPLOYMENT.md) |
 | Presence auto-unlock | Unlocks your locked local session when your face is seen (GNOME, KDE Plasma; wlroots lockers through `swayidle` hooks); respects `pam_faillock` and account expiry; on by default and easy to turn off | [`Docs/DAEMON.md`](Docs/DAEMON.md) §6 |
-| One-command setup | `scripts/setup.sh` detects the host, installs the build dependencies and the pinned Rust toolchain, builds, installs and enrolls your face; with your Tailscale login and node name it also sets up the phone companion with every feature on except remote unlock and the camera view over Funnel, which it asks about; PAM activation stays a separate step | [`Docs/PACKAGING_AND_PROVISIONING.md`](Docs/PACKAGING_AND_PROVISIONING.md) §3.0 |
+| One-command setup | `./setup.sh` does everything in one screen; the engine behind it, `scripts/setup.sh`, detects the host, installs the build dependencies and the pinned Rust toolchain, builds, installs and enrolls your face; with your Tailscale login and node name it also sets up the phone companion with every feature on except remote unlock and the camera view over Funnel, which it asks about; PAM activation stays a separate step | [`Docs/PACKAGING_AND_PROVISIONING.md`](Docs/PACKAGING_AND_PROVISIONING.md) §3.0 |
 | Packages and installer | `.deb`, `.rpm` and Arch packages, a fail-closed installer that rolls back on error, upgrade and uninstall procedures | [`Docs/PACKAGING_AND_PROVISIONING.md`](Docs/PACKAGING_AND_PROVISIONING.md) §7, §9 |
 | Desktop app `soos` | Listed as soos in the applications menu: live diagnostic, guided enrollment with liveness checks, enrolled profiles, first-run tour with feature switches; the former command `soos-gui` still starts it (deprecated alias) | [`Docs/GUI_APPLICATION.md`](Docs/GUI_APPLICATION.md) |
 | Terminal `soos-cli` | One terminal program: `soos-cli` alone opens a small menu of the usual checks and actions; `soos-cli admin ...`, `enroll ...`, `setup ...`, `lights ...` and `lockstatus ...` run `soos-admin ...`, `soos-enroll ...`, `soos-setup ...`, `soos-lights ...` and `soos-lockstatus ...` unchanged (same options, output, exit codes and privileges); the old commands keep working | [`Docs/SOOS_CLI_CRATE.md`](Docs/SOOS_CLI_CRATE.md) |
@@ -97,7 +97,18 @@ fixture server with canned, identity-free data (no login, host name or address) 
 
 Supported hosts: Debian 12, Ubuntu 24.04, Fedora 40 / RHEL 9 and Arch Linux (x86_64, aarch64), with systemd.
 
-**One command** (run it as yourself, at the PC, from the checkout; it asks for `sudo` when needed):
+**One command**, as yourself, at the PC, from the checkout:
+
+```bash
+./setup.sh
+```
+
+One screen from the first key to the end: it installs what is missing, builds and installs soos, prepares the lock screen
+and, if you want, connects your phone. Then it opens the soos app, where you add your face. A PC without a camera is
+fine: soos also works as a security companion. The setup asks for your password once and shows a problem as one sentence
+with **Try again**. Your password always keeps working. Run it again at any time.
+
+**To choose every option yourself, or from a script**, use the engine behind it:
 
 ```bash
 ./scripts/setup.sh --dry-run      # detect the host and print the plan; changes nothing

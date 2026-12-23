@@ -1,0 +1,1040 @@
+//! One command, one screen: `./setup.sh` (GitHub #901; ADR 2026-12-23 "One Command, One Screen:
+//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC28).
+//!
+//! A child module of `setup_contract`, so that it reuses its fake checkout. The screen runs on a
+//! pseudo-terminal given by `script` (util-linux) and is driven key by key: a key is sent only
+//! once the text it answers is on the screen. No real `sudo`, camera, package manager or
+//! Tailscale is reachable.
+
+use super::*;
+use std::io::{Read, Write};
+use std::process::{Child, ChildStdin};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const SCREEN: &str = "setup.sh";
+const WAIT: Duration = Duration::from_secs(30);
+const ENTER: &str = "\r";
+const DOWN: &str = "\x1b[B";
+
+const LEAVE_SCREEN: &str = "\x1b[?1049l";
+const ENTER_SCREEN: &str = "\x1b[?1049h";
+
+/// `sudo -v` asks on the terminal like the real one and records a ticket; the other forms
+/// delegate to the harness stub.
+const STUB_SUDO_TICKET: &str = r#"
+case "${1:-} ${2:-}" in
+    "-n -v") echo refresh >> "${STUB_STATE}/refresh"; [[ -e "${STUB_STATE}/ticket" ]]; exit ;;
+    "-v -p") printf '%s' "$3" > /dev/tty; IFS= read -rs _ < /dev/tty; touch "${STUB_STATE}/ticket"; exit 0 ;;
+    "-k ") rm -f "${STUB_STATE}/ticket"; exit 0 ;;
+    "-n --") [[ -e "${STUB_STATE}/ticket" ]] || { echo "sudo: a password is required" >&2; exit 1; }; shift ;;
+    "-- "*) echo "sudo would ask under the progress bar" >&2; exit 97 ;;
+esac
+exec "$(dirname "$0")/sudo.run" "$@"
+"#;
+
+/// An engine that only records how it was called; its Tailscale side follows files of the state
+/// directory.
+const STUB_ENGINE: &str = r#"
+printf '[DETECT] distribution: Arch Linux (family: arch)\n'
+# As long as the output of a real build.
+printf 'x%.0s\n' {1..150000}
+[[ " $* " == *" --only-phase pam "* ]] && printf '[DONE] pam: already done\n'
+if [[ " $* " == *" --no-enroll "* && " $* " != *" --no-remote "* ]]; then
+    if [[ "$(cat "${STUB_STATE}/ts" 2>/dev/null)" == Running ]]; then
+        touch "${STUB_STATE}/published"
+        mkdir -p "${HOME}/.local/bin"
+        cp "${STUB_FAKES}/soos-remote" "${HOME}/.local/bin/soos-remote"
+        exit "${STUB_PUBLISH_RC:-0}"
+    else
+        echo NeedsLogin > "${STUB_STATE}/ts"
+    fi
+fi
+exit 0
+"#;
+
+const STUB_EXPOSURE: &str = r#"
+case "${1:-}" in
+    detect)
+        printf 'state=%s\ncaps_https=yes\n' "$(cat "${STUB_STATE}/ts" 2>/dev/null || echo absent)"
+        [[ -e "${STUB_STATE}/published" ]] && echo handler=ours || echo handler=none ;;
+    prepare) echo "[INFO]  Sign in to Tailscale"; echo "https://login.tailscale.com/a/SECRETLINK"; echo Running > "${STUB_STATE}/ts" ;;
+esac
+"#;
+
+const STUB_REMOTE: &str = r#"
+case "${1:-}" in
+    phone) echo "QRSECRET"; touch "${STUB_STATE}/passkey" ;;
+    passkeys) if [[ -e "${STUB_STATE}/passkey" ]]; then echo "1  kind=synced"; else echo "No passkey registered."; fi ;;
+esac
+"#;
+
+/// The stock Arch `system-auth` (pambase), the stack the engine activates.
+const STOCK_STACK: &str = "#%PAM-1.0\n\
+auth       required                    pam_faillock.so      preauth\n\
+-auth      [success=2 default=ignore]  pam_systemd_home.so\n\
+auth       [success=1 default=bad]     pam_unix.so          try_first_pass nullok\n\
+auth       [default=die]               pam_faillock.so      authfail\n\
+auth       optional                    pam_permit.so\n\
+auth       required                    pam_env.so\n\
+auth       required                    pam_faillock.so      authsucc\n\
+account    required                    pam_unix.so\n\
+password   required                    pam_unix.so\n\
+session    required                    pam_unix.so\n";
+
+fn screen_harness(tag: &str) -> Harness {
+    let h = Harness::new(&format!("screen_{tag}"));
+    fs::create_dir_all(h.root.join("etc/pam.d")).expect("pam.d");
+    fs::write(h.root.join("etc/pam.d/system-auth"), STOCK_STACK).expect("system-auth");
+    let real = workspace_root().join(SCREEN);
+    assert!(
+        real.is_file(),
+        "./setup.sh must exist at the repository root"
+    );
+    fs::copy(&real, h.repo.join(SCREEN)).expect("copy setup.sh");
+    let header = format!("#!{}\n", bash_path().display());
+    let stub = |body: &str| format!("{header}{STUB_PROLOGUE}{body}");
+    fs::rename(h.stubs.join("sudo"), h.stubs.join("sudo.run")).expect("keep sudo stub");
+    write_exec(
+        &h.stubs.join("sudo"),
+        &format!("{header}{STUB_SUDO_TICKET}"),
+    );
+    write_exec(&h.dir.join("fakes/soos-remote"), &stub(STUB_REMOTE));
+    let path_var = std::env::var_os("PATH").expect("PATH");
+    for tool in ["stty", "setsid"] {
+        let found = std::env::split_paths(&path_var)
+            .map(|d| d.join(tool))
+            .find(|p| is_executable(p))
+            .expect(tool);
+        std::os::unix::fs::symlink(found, h.dir.join("tools").join(tool)).expect("link");
+    }
+    h
+}
+
+/// Replaces the engine and the exposure helper by recorders (phone flow only).
+fn stub_engine(h: &Harness) {
+    let header = format!("#!{}\n", bash_path().display());
+    for (rel, body) in [
+        ("scripts/setup.sh", STUB_ENGINE),
+        ("scripts/setup_exposure.sh", STUB_EXPOSURE),
+    ] {
+        write_exec(&h.repo.join(rel), &format!("{header}{STUB_PROLOGUE}{body}"));
+    }
+}
+
+/// The text a person reads: the bytes without their terminal sequences.
+fn visible(bytes: &[u8]) -> String {
+    let mut out = Vec::new();
+    let mut it = bytes.iter().copied();
+    while let Some(b) = it.next() {
+        if b != 0x1b {
+            out.push(b);
+        } else if it.next() == Some(b'[') {
+            // A CSI sequence ends with a byte of 0x40..=0x7e.
+            let _ = it.find(|b| (0x40..=0x7e).contains(b));
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+struct Screen {
+    child: Child,
+    keys: ChildStdin,
+    seen: Arc<Mutex<Vec<u8>>>,
+    from: usize,
+}
+
+impl Screen {
+    fn start(h: &Harness, args: &[&str]) -> Self {
+        Self::start_with_rows(h, args, 24)
+    }
+
+    fn start_with_rows(h: &Harness, args: &[&str], rows: u16) -> Self {
+        fs::write(&h.log, "").expect("reset log");
+        let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+        let mut line = vec![
+            format!("stty rows {rows} cols 80; exec"),
+            quote(&bash_path().display().to_string()),
+            quote(&h.repo.join(SCREEN).display().to_string()),
+        ];
+        line.extend(h.fake_root_args().iter().map(|a| quote(a)));
+        line.extend(args.iter().map(|a| quote(a)));
+        let mut cmd = Command::new("/usr/bin/script");
+        cmd.args(["-q", "-e", "-c", &line.join(" "), "/dev/null"])
+            .current_dir(&h.dir)
+            .env_clear()
+            .env("TERM", "xterm-256color")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        for (k, v) in &h.env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().expect("script (util-linux) is required");
+        let keys = child.stdin.take().expect("stdin");
+        let mut out = child.stdout.take().expect("stdout");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = out.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                sink.lock().unwrap().extend_from_slice(&buf[..n]);
+            }
+        });
+        Self {
+            child,
+            keys,
+            seen,
+            from: 0,
+        }
+    }
+
+    fn all(&self) -> String {
+        String::from_utf8_lossy(&self.seen.lock().unwrap()).into_owned()
+    }
+
+    /// Waits for `text` after the last match, then sends `key`.
+    fn answer(&mut self, text: &str, key: &str) {
+        let end = Instant::now() + WAIT;
+        loop {
+            {
+                let seen = visible(&self.seen.lock().unwrap());
+                if let Some(at) = seen[self.from..].find(text) {
+                    self.from += at + text.len();
+                    break;
+                }
+            }
+            assert!(
+                Instant::now() < end,
+                "{text:?} never appeared:\n{}",
+                visible(&self.seen.lock().unwrap())
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The question is read after the page is drawn.
+        std::thread::sleep(Duration::from_millis(150));
+        self.keys.write_all(key.as_bytes()).expect("send key");
+        self.keys.flush().expect("flush key");
+    }
+
+    fn finish(mut self) -> (i32, String) {
+        let end = Instant::now() + WAIT;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("wait") {
+                break status;
+            }
+            assert!(Instant::now() < end, "never ended:\n{}", self.all());
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        (status.code().unwrap_or(-1), self.all())
+    }
+}
+
+fn log_file(h: &Harness) -> PathBuf {
+    h.home.join(".local/state/soos/setup.log")
+}
+
+/// Welcome, password, "Later" for the phone, last page.
+fn no_phone(s: &mut Screen) {
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "secret-word\r");
+    s.answer("Add your phone?", ENTER);
+    s.answer("soos is ready", ENTER);
+}
+
+/// SSC1: executable strict bash, no `eval`, the password belongs to `sudo` alone.
+#[test]
+fn test_ssc1_static_rules() {
+    let path = workspace_root().join(SCREEN);
+    let mode = fs::metadata(&path)
+        .expect("./setup.sh")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o111, 0o111, "./setup.sh must be executable");
+    let code: String = read_repo(SCREEN)
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert!(code.contains("set -euo pipefail"));
+    assert!(code.contains("umask 077"));
+    assert!(code.contains("trap '' TSTP"));
+    for banned in [
+        "eval ",
+        "sudo -S",
+        "--stdin",
+        "ASKPASS",
+        "/etc/pam.d",
+        "curl ",
+        "wget ",
+    ] {
+        assert!(
+            !code.contains(banned),
+            "./setup.sh must not contain {banned:?}"
+        );
+    }
+}
+
+/// SSC2: from the first key to the last page in one screen, in the expected order.
+#[test]
+fn test_ssc2_one_screen_from_start_to_ready() {
+    let h = screen_harness("happy");
+    let mut s = Screen::start(&h, &[]);
+    no_phone(&mut s);
+    let (code, screen) = s.finish();
+    assert_eq!(code, 0, "{screen}");
+    assert_eq!(screen.matches(ENTER_SCREEN).count(), 1, "one screen only");
+    assert_eq!(
+        screen.matches(LEAVE_SCREEN).count(),
+        1,
+        "left once, at the end"
+    );
+    for noise in [
+        "[DONE]",
+        "[PLAN]",
+        "[INFO]",
+        "[DETECT]",
+        "Compiling",
+        "secret-word",
+    ] {
+        assert!(
+            !screen.contains(noise),
+            "{noise:?} on the screen:\n{screen}"
+        );
+    }
+    let lines = h.log_lines();
+    let order = [
+        find_line(&lines, &["pacman -S"]),
+        find_line(&lines, &["cargo build --release --locked --workspace"]),
+        find_line(&lines, &["install.sh"]),
+    ];
+    assert!(order.is_sorted(), "{order:?}\n{lines:#?}");
+}
+
+/// SSC3: the log is private and holds the engine output, never the password.
+#[test]
+fn test_ssc3_private_log() {
+    let h = screen_harness("log");
+    let mut s = Screen::start(&h, &[]);
+    no_phone(&mut s);
+    assert_eq!(s.finish().0, 0);
+    let log = fs::read_to_string(log_file(&h)).expect("log");
+    let mode = fs::metadata(log_file(&h)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert!(log.contains("[DONE] build"));
+    assert!(!log.contains("secret-word"), "the password is in the log");
+}
+
+/// SSC4: a log path that is a symbolic link is never written through.
+#[test]
+fn test_ssc4_log_never_follows_a_link() {
+    let h = screen_harness("loglink");
+    let target = h.dir.join("precious");
+    fs::write(&target, "keep").unwrap();
+    fs::create_dir_all(log_file(&h).parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&target, log_file(&h)).unwrap();
+    let mut s = Screen::start(&h, &[]);
+    no_phone(&mut s);
+    assert_eq!(s.finish().0, 0);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+}
+
+/// SSC5: quitting on the first page runs nothing.
+#[test]
+fn test_ssc5_quit_changes_nothing() {
+    let h = screen_harness("quit");
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", "q");
+    let (code, screen) = s.finish();
+    assert_ne!(code, 0);
+    assert!(screen.contains(LEAVE_SCREEN));
+    let lines = h.log_lines();
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("uid=0") || l.contains("cargo")),
+        "{lines:#?}"
+    );
+}
+
+/// SSC6: refused before anything runs: no terminal, SSH, root, an unknown option.
+#[test]
+fn test_ssc6_refusals() {
+    let mut h = screen_harness("refuse");
+    let out = Command::new(bash_path())
+        .arg(h.repo.join(SCREEN))
+        .env_clear()
+        .envs(h.env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(code(&out), 2, "no terminal: {}", text(&out));
+    let (rc, screen) = Screen::start(&h, &["--pam", "off"]).finish();
+    assert_eq!(rc, 2);
+    assert!(screen.contains("scripts/setup.sh"), "{screen}");
+    h.set_env("SSH_CONNECTION", "192.0.2.1 1 192.0.2.2 22");
+    assert_eq!(Screen::start(&h, &[]).finish().0, 2, "SSH");
+    h.env.retain(|(k, _)| k != "SSH_CONNECTION");
+    h.set_env("STUB_AS_ROOT", "1");
+    assert_eq!(Screen::start(&h, &[]).finish().0, 2, "root");
+    assert!(h.log_lines().is_empty(), "{:#?}", h.log_lines());
+}
+
+/// SSC7: a failed build is one sentence and a retry that goes on to the end.
+#[test]
+fn test_ssc7_failure_then_try_again() {
+    let h = screen_harness("retry");
+    let cargo = h.dir.join("fakes/cargo");
+    let real = h.dir.join("fakes/cargo.real");
+    fs::rename(&cargo, &real).unwrap();
+    let flaky = format!(
+        "#!{}\nif [[ ! -e '{m}' ]]; then : > '{m}'; exit 101; fi\nexec '{r}' \"$@\"\n",
+        bash_path().display(),
+        m = h.state.join("failed_once").display(),
+        r = real.display()
+    );
+    write_exec(&cargo, &flaky);
+    write_exec(&h.stubs.join("cargo"), &flaky);
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("could not be built", "");
+    s.answer("Try again", ENTER);
+    s.answer("Add your phone?", ENTER);
+    s.answer("soos is ready", ENTER);
+    let (code, screen) = s.finish();
+    assert_eq!(code, 0, "{screen}");
+    assert_eq!(screen.matches(ENTER_SCREEN).count(), 1);
+}
+
+/// SSC7: a PC that soos refuses is told why, not how many errors there were.
+#[test]
+fn test_ssc7_refused_pc_shows_the_reason() {
+    let h = screen_harness("refused");
+    fs::remove_file(h.stubs.join("systemctl")).expect("no systemctl");
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("This PC is not ready for soos", "");
+    s.answer("systemctl", "q");
+    let (code, screen) = s.finish();
+    assert_ne!(code, 0);
+    assert!(!screen.contains("Preflight failed"), "{screen}");
+}
+
+/// SSC8: a second run goes to the end again, and read-only leftovers of the build cache do not
+/// stop it.
+#[test]
+fn test_ssc8_second_run_resumes() {
+    let h = screen_harness("again");
+    let mut s = Screen::start(&h, &[]);
+    no_phone(&mut s);
+    assert_eq!(s.finish().0, 0);
+    // As the repository's own tests leave it; the engine refuses an unwritable build cache.
+    let leftover = h.repo.join("target/leftover");
+    fs::write(&leftover, "").unwrap();
+    fs::set_permissions(&leftover, fs::Permissions::from_mode(0o444)).unwrap();
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Add your phone?", ENTER);
+    s.answer("soos is ready", ENTER);
+    assert_eq!(s.finish().0, 0);
+}
+
+/// SSC9: soos is ready without a face: nobody is enrolled and no face is checked, but the lock
+/// screen is prepared, so that a face added in the app works at once. `scripts/setup.sh` alone
+/// still wants the face first (SPA6).
+#[test]
+fn test_ssc9_ready_without_a_face() {
+    let h = screen_harness("noface");
+    let mut s = Screen::start(&h, &[]);
+    no_phone(&mut s);
+    let (code, screen) = s.finish();
+    assert_eq!(code, 0, "{screen}");
+    let lines = h.log_lines();
+    assert!(!has_line(&lines, &["soos-enroll"]), "{lines:#?}");
+    assert!(!has_line(&lines, &["test-pam"]), "{lines:#?}");
+    let stack = fs::read_to_string(h.root.join("etc/pam.d/system-auth")).unwrap();
+    assert!(stack.contains("pam_soos.so"), "{stack}");
+    assert!(stack.contains("pam_unix.so"), "the password stays: {stack}");
+}
+
+/// SSC10: a daemon that lacks only its camera is ready, at once on a PC without one, after the
+/// wait and with a warning when a camera does not start; never when anything else is missing. The
+/// installer and the engine both ask so.
+#[test]
+fn test_ssc10_a_pc_without_a_camera_is_ready() {
+    let dir = std::env::temp_dir().join(format!("soos_nocam_{}", std::process::id()));
+    fs::remove_dir_all(&dir).ok();
+    for sub in ["empty", "webcam"] {
+        fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    fs::write(dir.join("webcam/video0"), "").unwrap();
+    fs::write(dir.join("manifest.toml"), "").unwrap();
+    let socket = dir.join("daemon.sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let ready = |dev: Option<&str>, models: bool| {
+        let admin = dir.join("soos-admin");
+        write_exec(
+            &admin,
+            &format!(
+                "#!/bin/sh\necho '{{\"socket_ready\": true, \"camera_ready\": false, \"models_verified\": {models}, \"is_healthy\": false}}'\nexit 1\n"
+            ),
+        );
+        let mut cmd = Command::new(bash_path());
+        cmd.arg(workspace_root().join("scripts/wait_daemon_ready.sh"))
+            .arg("--socket")
+            .arg(&socket)
+            .arg("--manifest")
+            .arg(dir.join("manifest.toml"))
+            .arg("--admin")
+            .arg(&admin)
+            .args(["--timeout", "1"]);
+        if let Some(dev) = dev {
+            cmd.arg("--optional-camera").arg(dir.join(dev));
+        }
+        let out = cmd.output().expect("run");
+        (code(&out) == 0, text(&out).contains("[WARN]"))
+    };
+    assert_eq!(ready(Some("empty"), true), (true, false));
+    assert_eq!(ready(Some("webcam"), true), (true, true), "warned");
+    assert!(!ready(Some("empty"), false).0, "models not verified");
+    assert!(!ready(Some("webcam"), false).0, "models not verified");
+    assert!(!ready(None, true).0, "only on request");
+    fs::remove_dir_all(&dir).ok();
+    for script in ["scripts/setup.sh", "scripts/install.sh"] {
+        assert!(
+            read_repo(script).contains("--optional-camera /dev"),
+            "{script}"
+        );
+    }
+}
+
+/// SSC11: Ctrl-C reaches the engine, restores the terminal and drops the `sudo` ticket.
+#[test]
+fn test_ssc11_ctrl_c_restores_the_terminal() {
+    let h = screen_harness("ctrlc");
+    let slow = format!(
+        "#!{}\necho started >> '{}'\nsleep 30\n",
+        bash_path().display(),
+        h.log.display()
+    );
+    write_exec(&h.dir.join("fakes/cargo"), &slow);
+    write_exec(&h.stubs.join("cargo"), &slow);
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    let begin = Instant::now();
+    while !has_line(&h.log_lines(), &["started"]) {
+        assert!(begin.elapsed() < WAIT, "{}", s.all());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.answer("Build soos", "\x03");
+    s.answer("stopped", "q");
+    let (code, screen) = s.finish();
+    assert_ne!(code, 0);
+    assert!(
+        begin.elapsed() < Duration::from_secs(20),
+        "the build was not stopped"
+    );
+    assert_eq!(screen.matches(LEAVE_SCREEN).count(), 1);
+    assert!(!h.state.join("ticket").exists(), "ticket kept");
+}
+
+/// An installed and enrolled PC whose engine and exposure helper are recorders.
+fn phone_harness(tag: &str) -> Harness {
+    let h = screen_harness(tag);
+    stub_engine(&h);
+    h
+}
+
+/// SSC12: phone flow: Tailscale installed, signed in, companion published, passkey awaited. The
+/// link and the code are shown and never logged; Funnel stays off by default.
+#[test]
+fn test_ssc12_phone_in_the_same_screen() {
+    let h = phone_harness("phone");
+    let mut s = Screen::start_with_rows(&h, &[], 45);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Add your phone?", DOWN);
+    s.answer("Set up", ENTER);
+    s.answer("Where will you use it?", ENTER);
+    s.answer("Sign in", ENTER);
+    s.answer("SECRETLINK", "");
+    s.answer("QRSECRET", "");
+    s.answer("soos is ready", ENTER);
+    let (code, screen) = s.finish();
+    assert_eq!(code, 0, "{screen}");
+    assert_eq!(screen.matches(ENTER_SCREEN).count(), 1);
+    assert!(!screen.contains("[INFO]"), "raw helper lines: {screen}");
+    let log = fs::read_to_string(log_file(&h)).unwrap();
+    assert!(!log.contains("SECRETLINK") && !log.contains("QRSECRET"));
+    let lines = h.log_lines();
+    let sign_in = find_line(
+        &lines,
+        &[
+            "uid=0",
+            "setup_exposure.sh prepare --action login --family arch",
+            "--sign-in yes",
+        ],
+    );
+    let publish = find_line(&lines, &["setup.sh", "--no-enroll", "--funnel off"]);
+    let pair = find_line(&lines, &["soos-remote phone"]);
+    assert!(sign_in < publish && publish < pair, "{lines:#?}");
+    assert!(!has_line(&lines, &["--funnel on"]));
+}
+
+/// SSC13: the engine reports cargo's counter only with `--progress`; the command is unchanged.
+#[test]
+fn test_ssc13_engine_progress_option() {
+    for (h, extra, expected) in [
+        (Harness::new("screen_no_progress"), None, "progress=/"),
+        (
+            screen_harness("progress"),
+            Some("--progress"),
+            "progress=always/80",
+        ),
+    ] {
+        fs::write(h.state.join("ticket"), "").unwrap();
+        let recorder = format!(
+            "#!{}\nprintf 'progress=%s/%s\\n' \"${{CARGO_TERM_PROGRESS_WHEN:-}}\" \"${{CARGO_TERM_PROGRESS_WIDTH:-}}\" >> '{}'\nexec '{}' \"$@\"\n",
+            bash_path().display(),
+            h.log.display(),
+            h.dir.join("fakes/cargo").display()
+        );
+        write_exec(&h.stubs.join("cargo"), &recorder);
+        let mut args = vec!["--yes", "--no-enroll"];
+        args.extend(extra);
+        let out = h.run(&args);
+        assert_eq!(code(&out), 0, "{}", text(&out));
+        let lines = h.log_lines();
+        assert!(lines.iter().any(|l| l == expected), "{extra:?}: {lines:#?}");
+        find_line(&lines, &["cargo build --release --locked --workspace"]);
+    }
+}
+
+/// SSC14: a stale package index is refreshed once, then the install is tried again; a second
+/// failure stops the run.
+#[test]
+fn test_ssc14_stale_package_index_is_refreshed_once() {
+    let h = Harness::new("screen_stale");
+    h.os_release("PRETTY_NAME=\"Ubuntu 24.04\"\nID=ubuntu\nID_LIKE=debian\n");
+    let apt = |fixes: bool| {
+        format!(
+            "#!{}\n{STUB_PROLOGUE}\nif [[ \"$1\" == update ]]; then {} exit 0; fi\n[[ -e \"${{STUB_STATE}}/fresh\" ]] || exit 100\nfor p in \"$@\"; do [[ \"$p\" == -* || \"$p\" == install ]] || touch \"${{STUB_STATE}}/pkg_${{p}}\"; done\n",
+            bash_path().display(),
+            if fixes { "touch \"${STUB_STATE}/fresh\";" } else { "" }
+        )
+    };
+    write_exec(&h.stubs.join("apt-get"), &apt(false));
+    let out = h.run(&["--yes", "--no-enroll"]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    let count = |needle: &str| h.log_lines().iter().filter(|l| l.contains(needle)).count();
+    let installs = count("uid=0 apt-get install");
+    let refreshes = count("uid=0 apt-get update");
+    assert_eq!((installs, refreshes), (2, 1));
+    write_exec(&h.stubs.join("apt-get"), &apt(true));
+    let out = h.run(&["--yes", "--no-enroll"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+}
+
+/// SSC15: a failed Arch package step is never followed by an unasked upgrade.
+#[test]
+fn test_ssc15_arch_is_never_upgraded_without_asking() {
+    let mut h = Harness::new("screen_arch");
+    h.set_env("STUB_PKG_RC", "1");
+    let out = h.run(&["--yes", "--no-enroll"]);
+    assert_eq!(code(&out), 1, "{}", text(&out));
+    assert!(!h.log_lines().iter().any(|l| l.contains("pacman -Sy")));
+}
+
+/// SSC15: the full Arch update runs once, as root, only after its explicit choice; then the
+/// install goes on.
+#[test]
+fn test_ssc15_arch_update_is_an_explicit_choice() {
+    let h = screen_harness("archupdate");
+    let pacman = h.stubs.join("pacman");
+    let real = h.stubs.join("pacman.real");
+    fs::rename(&pacman, &real).unwrap();
+    write_exec(
+        &pacman,
+        &format!(
+            "#!{}\ncase \"$1\" in\n-Syu) echo \"uid=$(id -u) pacman $*\" >> '{log}'; touch '{m}'; exit 0 ;;\n-S) [[ -e '{m}' ]] || exit 1 ;;\nesac\nexec '{r}' \"$@\"\n",
+            bash_path().display(),
+            log = h.log.display(),
+            m = h.state.join("updated").display(),
+            r = real.display()
+        ),
+    );
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Some tools could not be installed", "");
+    assert!(!has_line(&h.log_lines(), &["-Syu"]), "before the choice");
+    s.answer("Update this PC", DOWN);
+    s.answer("Update this PC", ENTER);
+    s.answer("Add your phone?", ENTER);
+    s.answer("soos is ready", ENTER);
+    assert_eq!(s.finish().0, 0);
+    let updates = h
+        .log_lines()
+        .iter()
+        .filter(|l| l.starts_with("uid=0 pacman -Syu"))
+        .count();
+    assert_eq!(updates, 1);
+    find_line(&h.log_lines(), &["uid=0 pacman -Syu --noconfirm"]);
+}
+
+/// SSC16: documentation and traceability.
+#[test]
+fn test_ssc16_docs_adr_matrix_walkthrough() {
+    let readme = read_repo("README.md");
+    let one = readme
+        .find("\n./setup.sh")
+        .expect("README leads with ./setup.sh");
+    assert!(one < readme.find("./scripts/setup.sh").expect("engine in README"));
+    assert!(read_repo("Docs/PACKAGING_AND_PROVISIONING.md").contains("`./setup.sh`"));
+    assert!(read_repo("Docs/SETUP_TUI_CRATE.md").contains("`./setup.sh`"));
+    assert!(read_repo("AI/DECISIONS.md").contains("One Command, One Screen: `./setup.sh`"));
+    let matrix = read_repo("AI/VERIFICATION_MATRIX.md");
+    for n in 1..=28 {
+        assert!(matrix.contains(&format!("| SSC{n} |")), "row SSC{n}");
+    }
+    assert!(workspace_root()
+        .join("AI/walkthroughs/477_setup_single_screen.md")
+        .is_file());
+}
+
+/// SSC17: a PC that waits for its Tailscale identity gets the packages that read it (`jq`), with
+/// Tailscale missing or already there; `--no-remote` installs none of them.
+#[test]
+fn test_ssc17_tailscale_reader_is_installed() {
+    for (tag, tailscale, option, expected) in [
+        ("jq_absent", false, "--no-enroll", true),
+        ("jq_present", true, "--no-enroll", true),
+        ("jq_no_remote", true, "--no-remote", false),
+    ] {
+        let mut h = Harness::new(&format!("screen_{tag}"));
+        let runtime = h.dir.join("runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        h.set_env("XDG_RUNTIME_DIR", &runtime.display().to_string());
+        if !tailscale {
+            fs::remove_file(h.stubs.join("tailscale")).expect("no tailscale");
+        }
+        let out = h.run(&["--yes", "--no-enroll", option]);
+        assert_eq!(code(&out), 0, "{tag}: {}", text(&out));
+        let lines = h.log_lines();
+        assert_eq!(
+            has_line(&lines, &["uid=0 pacman -S --needed", " jq "]),
+            expected,
+            "{tag}: {}\n{lines:#?}",
+            text(&out)
+        );
+    }
+}
+
+/// SSC18: a companion published on the tailnet only (exit 8) still pairs the phone.
+#[test]
+fn test_ssc18_phone_pairs_without_funnel() {
+    let mut h = phone_harness("nofunnel");
+    h.set_env("STUB_PUBLISH_RC", "8");
+    let mut s = Screen::start_with_rows(&h, &[], 45);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Add your phone?", DOWN);
+    s.answer("Set up", ENTER);
+    s.answer("Where will you use it?", DOWN);
+    s.answer("From any browser", ENTER);
+    s.answer("Sign in", ENTER);
+    s.answer("QRSECRET", "");
+    s.answer("through Tailscale only", ENTER);
+    assert_eq!(s.finish().0, 0);
+    find_line(&h.log_lines(), &["setup.sh", "--funnel on"]);
+}
+
+/// SSC19: a `sudo` ticket lost during the build is never asked for under the progress bar; "Try
+/// again" asks for the password and goes on to the end.
+#[test]
+fn test_ssc19_lost_ticket_is_asked_again() {
+    let h = screen_harness("lost");
+    let real = h.dir.join("fakes/cargo");
+    fs::rename(&real, h.dir.join("fakes/cargo.real")).expect("keep cargo");
+    let lossy = format!(
+        "#!{}\n[[ -e '{state}/lost' ]] || {{ rm -f '{state}/ticket'; touch '{state}/lost'; }}\nexec '{}' \"$@\"\n",
+        bash_path().display(),
+        h.dir.join("fakes/cargo.real").display(),
+        state = h.state.display()
+    );
+    write_exec(&real, &lossy);
+    write_exec(&h.stubs.join("cargo"), &lossy);
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Try again", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Add your phone?", ENTER);
+    s.answer("soos is ready", ENTER);
+    assert_eq!(s.finish().0, 0);
+}
+
+/// SSC20: Ctrl-C at a question ends the screen, Ctrl-Z does nothing; leaving the phone question
+/// once soos is ready is not a failure.
+#[test]
+fn test_ssc20_leaving_at_a_question() {
+    let h = screen_harness("leave");
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", "\x03");
+    let (code, screen) = s.finish();
+    assert_eq!(code, 130, "{screen}");
+    assert_eq!(screen.matches(LEAVE_SCREEN).count(), 1);
+    assert!(h.log_lines().iter().all(|l| is_read_only_call(l)));
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Add your phone?", "q");
+    let (code, screen) = s.finish();
+    assert_eq!(code, 0, "{screen}");
+    assert!(!screen.contains("not finished"));
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Add your phone?", "\x1a");
+    std::thread::sleep(Duration::from_millis(300));
+    s.keys.write_all(b"\x03").expect("Ctrl-C after Ctrl-Z");
+    let (code, screen) = s.finish();
+    assert_eq!(code, 0, "{screen}");
+    assert!(!screen.contains("not finished"));
+}
+
+/// SSC21: a lock screen left without soos earlier (`--pam off`) is named, and changed only by an
+/// explicit choice.
+#[test]
+fn test_ssc21_earlier_pam_off_is_a_choice() {
+    let h = screen_harness("pamoff");
+    fs::write(h.state.join("ticket"), "").unwrap();
+    let out = h.run(&["--yes", "--no-remote", "--progress", "--pam", "off"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("out of the lock screen on this PC earlier", "");
+    s.answer("Try again", ENTER);
+    s.answer("Add your phone?", ENTER);
+    s.answer("soos is ready", ENTER);
+    assert_eq!(s.finish().0, 0);
+    find_line(&h.log_lines(), &["--only-phase pam", "--pam on"]);
+}
+
+/// SSC22: the last page opens the app, detached and as the user, with the new group already in
+/// effect; without a desktop there is nothing to open.
+#[test]
+fn test_ssc22_the_last_page_opens_the_app() {
+    let mut h = screen_harness("openapp");
+    let opened = h.state.join("opened");
+    let app = h.root.join("usr/bin/soos");
+    write_exec(
+        &h.stubs.join("sg"),
+        &format!(
+            "#!{}\necho \"$*\" > '{o}.tmp'; mv '{o}.tmp' '{o}'\n",
+            bash_path().display(),
+            o = opened.display()
+        ),
+    );
+    let mut s = Screen::start(&h, &[]);
+    no_phone(&mut s);
+    let (_, screen) = s.finish();
+    assert!(!screen.contains("Open soos"), "no desktop: {screen}");
+    assert!(!opened.exists());
+    h.set_env("WAYLAND_DISPLAY", "wayland-0");
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Add your phone?", ENTER);
+    s.answer("Open soos", ENTER);
+    assert_eq!(s.finish().0, 0);
+    let end = Instant::now() + WAIT;
+    while !opened.exists() {
+        assert!(Instant::now() < end, "the app was not opened");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        fs::read_to_string(&opened).unwrap().trim(),
+        format!("soos -c exec {}", app.display())
+    );
+}
+
+/// SSC23: a ticket that existed before the start is refreshed like a new one.
+#[test]
+fn test_ssc23_existing_ticket_is_kept_alive() {
+    let h = screen_harness("early");
+    fs::write(h.state.join("ticket"), "").unwrap();
+    let screen = fs::read_to_string(h.repo.join(SCREEN)).unwrap();
+    let fast = screen.replace("TICKET_REFRESH_S=50", "TICKET_REFRESH_S=0.1");
+    assert_ne!(fast, screen);
+    fs::write(h.repo.join(SCREEN), fast).unwrap();
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Add your phone?", "");
+    let count = || {
+        fs::read_to_string(h.state.join("refresh"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    let before = count();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(count() > before + 2, "the ticket is not refreshed");
+    s.answer("Quit", "q");
+    assert_eq!(s.finish().0, 0);
+}
+
+/// SSC24: the bar never goes back: the installer's own "Installing" lines come after the build.
+#[test]
+fn test_ssc24_progress_never_goes_back() {
+    let src = read_repo(SCREEN);
+    let functions = &src[..src.find("# --- run ---").expect("run section")];
+    let script = format!(
+        "{functions}\nfor row in '[INFO]  Building: cargo' '[DONE] build: x' '[INFO]  Installing executable binaries...'; do track \"$row\"; echo \"$CURRENT\"; done\n"
+    );
+    // A file, as setup.sh is: it finds its own directory through BASH_SOURCE.
+    let file = std::env::temp_dir().join(format!("soos_track_{}.sh", std::process::id()));
+    fs::write(&file, script).unwrap();
+    let out = Command::new(bash_path()).arg(&file).output().expect("run");
+    fs::remove_file(&file).ok();
+    assert_eq!(text(&out), "2\n3\n3\n", "the steps, and no error");
+    assert!(read_repo("scripts/install.sh").contains("info \"Installing executable binaries..."));
+}
+
+/// SSC25: the Tailscale sign-in can be declined, and soos is still ready.
+#[test]
+fn test_ssc25_sign_in_can_be_skipped() {
+    let h = phone_harness("nosignin");
+    let mut s = Screen::start_with_rows(&h, &[], 45);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Add your phone?", DOWN);
+    s.answer("Set up", ENTER);
+    s.answer("Where will you use it?", ENTER);
+    s.answer("Sign in", DOWN);
+    s.answer("Skip", ENTER);
+    s.answer("soos is ready", ENTER);
+    assert_eq!(s.finish().0, 0);
+    assert!(!has_line(&h.log_lines(), &["prepare --action login"]));
+}
+
+/// A PC whose engine prints `lines` and exits 6 (PAM activation failed) on its first run, then
+/// answers that soos is in the stack.
+fn failed_pam_harness(tag: &str, lines: &str) -> Harness {
+    let h = phone_harness(tag);
+    let engine = format!(
+        "#!{}\n{STUB_PROLOGUE}\nif [[ ! -e '{m}' ]]; then touch '{m}'; printf '%s\\n' {lines}; exit 6; fi\nprintf '[DONE] pam: already done\\n'\n",
+        bash_path().display(),
+        m = h.state.join("pam_failed").display()
+    );
+    write_exec(&h.repo.join("scripts/setup.sh"), &engine);
+    h
+}
+
+/// SSC26: a PAM stack that could not be restored stops everything: the person is told not to log
+/// out, nothing is tried again and the screen never says ready. A restored one is tried again.
+#[test]
+fn test_ssc26_login_at_risk_is_never_passed() {
+    let h = failed_pam_harness(
+        "atrisk",
+        "'[FAIL] pam: the stack is empty' '[ERROR] PAM activation FAILED and the PAM stack could NOT be restored automatically: follow'",
+    );
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Do not log out or restart yet", "");
+    s.answer("the stack is empty", "q");
+    let (code, screen) = s.finish();
+    assert_ne!(code, 0);
+    assert!(!screen.contains("soos is ready"), "{screen}");
+    assert!(screen.contains("Do not log out, restart or"), "{screen}");
+    assert!(!screen.contains("Run ./setup.sh again"), "{screen}");
+    assert!(h.state.join("ticket").exists(), "the repair needs it");
+    let runs = |h: &Harness| {
+        let lines = h.log_lines();
+        lines.iter().filter(|l| l.contains(" setup.sh ")).count()
+    };
+    assert_eq!(runs(&h), 1, "{:#?}", h.log_lines());
+
+    let h = failed_pam_harness(
+        "restored",
+        "'[FAIL] pam: x' '[ERROR] PAM activation FAILED; the PAM stack was restored to its content'",
+    );
+    let mut s = Screen::start(&h, &[]);
+    no_phone(&mut s);
+    assert_eq!(s.finish().0, 0);
+    assert_eq!(runs(&h), 2, "{:#?}", h.log_lines());
+}
+
+/// SSC27: a lock screen skipped after a failure and prepared by the phone's own run counts.
+#[test]
+fn test_ssc27_phone_run_prepares_the_lock_screen_too() {
+    let h = phone_harness("lateready");
+    let path = h.repo.join("scripts/setup.sh");
+    let engine = fs::read_to_string(&path)
+        .unwrap()
+        .replace(
+            "[[ \" $* \" == *\" --only-phase pam \"* ]] && printf '[DONE] pam: already done\\n'",
+            "if [[ \" $* \" == *\" --only-phase pam \"* ]]; then echo '[SKIP] pam: busy'; exit 0; fi\n[[ \" $* \" == *\" --funnel \"* ]] && printf '[DONE] pam: now\\n'",
+        );
+    assert!(engine.contains("pam: busy"));
+    write_exec(&path, &engine);
+    let mut s = Screen::start_with_rows(&h, &[], 45);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("could not be prepared", DOWN);
+    s.answer("Skip", ENTER);
+    s.answer("Add your phone?", DOWN);
+    s.answer("Set up", ENTER);
+    s.answer("Where will you use it?", ENTER);
+    s.answer("Sign in", ENTER);
+    s.answer("soos is ready", ENTER);
+    assert_eq!(s.finish().0, 0);
+}
+
+/// SSC28: Ctrl-C during the PAM edit does not hide a failed restore; after a successful one, or
+/// before the first change, the engine stops as interrupted and raises no alarm. The helper never lets a second signal stop its restore.
+#[test]
+fn test_ssc28_ctrl_c_does_not_hide_a_failed_restore() {
+    // The helper ignores the signal and answers, or dies from it before any change.
+    for (tag, trap, rc, page) in [
+        ("sigbad", "trap '' INT", 4, "Do not log out or restart yet"),
+        ("sigok", "trap '' INT", 1, "stopped"),
+        ("sigearly", "trap - INT", 1, "stopped"),
+    ] {
+        let h = screen_harness(tag);
+        write_exec(
+            &h.repo.join("scripts/pam_activate.sh"),
+            &format!(
+                "#!{}\n{trap}\necho editing >> '{}'\nsleep 1\nprintf 'fail\\tthe disk is full\\n'\nexit {rc}\n",
+                bash_path().display(),
+                h.log.display()
+            ),
+        );
+        let mut s = Screen::start(&h, &[]);
+        s.answer("Enter  Start", ENTER);
+        s.answer("Password:", "x\r");
+        let begin = Instant::now();
+        while !has_line(&h.log_lines(), &["editing"]) {
+            assert!(begin.elapsed() < WAIT, "{}", s.all());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        s.keys.write_all(b"\x03").expect("Ctrl-C");
+        s.answer(page, "q");
+        let (code, screen) = s.finish();
+        assert_ne!(code, 0, "{tag}");
+        assert!(!screen.contains("soos is ready"), "{tag}: {screen}");
+        let alarm = screen.contains("Do not log out");
+        assert_eq!(alarm, tag == "sigbad", "{tag}: {screen}");
+    }
+    let helper = read_repo("scripts/pam_activate.sh");
+    assert!(!helper.contains("trap - HUP"), "a signal must not stop it");
+}

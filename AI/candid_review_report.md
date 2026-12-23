@@ -1,127 +1,88 @@
 # Candid Review Report
 
-- **Date**: 2026-12-24
-- **Target Branch**: `fix/gnome-lock-card-position`
-- **Base (merge-base)**: `de257372`
-- **Reviewed-Diff-Fingerprint**: `191135a15e1f1887fdb77477efa2f46e3ccd4d31af209c88efd51359bc3261b2`
-- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_lockscreen_gnome.md`, `AI/walkthroughs/478_gnome_lock_card_position.md` (new), `Docs/LOCKSCREEN_WIDGET.md`, `packaging/gnome-shell/soos-lockscreen@soos/extension.js`, `tests/invariants/src/lockscreen_gnome_contract.rs`
+- **Date**: 2026-12-23
+- **Target Branch**: `feat/setup-single-screen`
+- **Base (merge-base)**: `bd01204a`
+- **Reviewed-Diff-Fingerprint**: `7a7e7bb9e4f029dd92ea9a36e591c7d98022ac3ea660b7f651c1431542519de4`
+- **Audited Files**: `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_setup_single_screen.md`, `AI/walkthroughs/477_setup_single_screen.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/SETUP_TUI_CRATE.md`, `README.md`, `scripts/install.sh`, `scripts/pam_activate.sh`, `scripts/setup.sh`, `scripts/wait_daemon_ready.sh`, `setup.sh`, `tests/invariants/src/setup_contract.rs`, `tests/invariants/src/setup_screen_contract.rs`
 
 ## 1. Executive Summary
 
-This is a re-review after the branch's single commit was rebased onto `origin/main` at
-`de257372`. The rebase changed only context lines (the fingerprint includes them), so the earlier
-report no longer matched. This review was done again from the raw patch
-(`target/candid_diff.patch`, 203 lines, six files) and the code around each hunk, without relying
-on the earlier verdict.
+Fifth review, on `9697d2c6`: one test fixed after a CI failure on the `ubuntu-26.04` image, a walkthrough renumbered to
+477, and a rebase on `bd01204a` (#912). `setup.sh` and `scripts/` are byte-identical to the approved `f68245a3`. The test
+is stricter than before. No CRITICAL or MAJOR defect was found. The MINOR and the SUGGESTION of the fourth review are
+still open.
 
-The production change is one property, `y_expand: true`, on the `column` actor of `_buildCard()`
-in the GNOME Shell extension, plus a one-line comment. The column is the only child of a frame
-laid out by `Clutter.BinLayout` and constrained to the primary monitor. `BinLayout` applies a
-child's `y_align` only when the child expands on that axis, otherwise it centres it, so the old
-`y_align: START` was ignored and the card was drawn in the middle of the screen. With
-`y_expand: true` the column is placed at its natural height at the top edge, and the 48 px CSS
-`margin-top` of `.soos-lock-card` puts the card below the top panel. The diagnosis matches Clutter's
-allocation rules, and the fix is the smallest one possible. The new contract LKG16, the spec
-amendment, the matrix row, the troubleshooting row and walkthrough 478 are consistent with each
-other and with the code. No finding blocks the merge.
+## 2. Test Changes (mechanical listing)
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
-
-- Test files touched: `tests/invariants/src/lockscreen_gnome_contract.rs` only.
-- Removed or changed checks (`^-` lines with `assert`, `#[test]`, `proptest!`, `should_panic`):
-  **none**. The only removed line in the file is the module doc comment (line 3 of the file):
-  `//! LKG1–LKG8; the remote camera view line of GitHub #763: LKG12–LKG13).` becomes
-  `//! LKG1–LKG8; the remote camera view line of GitHub #763: LKG12–LKG13; the card position: LKG16).`
-  This is a `//!` documentation comment listing the matrix rows that the module covers. It holds
-  no assertion and no code, so changing it cannot weaken any test. It is a legitimate edit that
-  adds the new row to the list, and no existing test was modified, weakened or deleted.
-- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, `tolerance`, `epsilon`): none.
-- Inline test modules (`mod tests`): none touched.
-- Added: `test_lkg16_card_is_anchored_to_the_top_of_the_monitor` (32 lines, appended at the end of
-  the file). It asserts that the frame uses `Clutter.BinLayout`, that `frame.add_child(` occurs
-  exactly once and adds `column`, that the column body has `y_align: Clutter.ActorAlign.START,` and
-  `y_expand: true,`, that `.soos-lock-card` keeps `margin-top:48px`, and that the matrix has an
-  `| LKG16 |` row.
+- Test files touched: `tests/invariants/src/setup_contract.rs` (the child module line) and
+  `tests/invariants/src/setup_screen_contract.rs` (new against `origin/main`).
+- Removed or changed assertions against `origin/main`: none. New `#[ignore]`, `should_panic` or tolerances: none.
+- SSC24 runs the functions of `setup.sh` from a file instead of `bash -c`, and compares stdout and stderr together. The
+  expected steps are unchanged, so it still fails when the bar goes back, and now also on any error message.
+- SSC16 follows the new walkthrough number.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- *Does `y_expand` really change the allocation?* Clutter's `BinLayout` allocates each child the
-  full container box, then `clutter_actor_allocate_align_fill` applies the alignment only on an
-  axis where the actor needs to expand; without it the child is centred. With `y_expand: true` and
-  `y_align: START`, the column keeps its natural height and is placed at y = 0 of the frame. The
-  walkthrough's measurement in a headless GNOME Shell 46.0 (card 791 to 48) agrees. PASS.
-- *Side effects of the expand flag spreading to parents:* `needs_expand` spreads up to `frame`,
-  but `frame` sits in `screenShieldGroup` with its size set by `MonitorConstraint({primary: true})`,
-  so the flag changes nothing there. The frame still covers exactly the primary monitor (walkthrough:
-  0 to 1600 before and after). PASS.
-- *Horizontal axis:* `x_align: CENTER` without `x_expand` falls back to centring, which is the
-  wanted result. The spec amendment says so explicitly. PASS.
-- *Remote view line and shake:* the column still holds `card` then `remoteLabel` (LKG12 asserts
-  this). Only the column moves, and the shake still moves only the card (`column.ease(` stays
-  absent, asserted by the existing LKG12 test). PASS.
-- *Scope:* one property and one comment in production. No new signal, timer, process, file or log
-  line. S1 to S9 of the spec are unaffected. PASS.
-- *Traceability:* LKG16 is a new id (LKG15 was the last), present in the matrix and in spec §6.
-  Walkthrough 478 does not collide with any walkthrough on `origin/main` (number 477 is absent
-  there, presumably taken by another branch; a gap is harmless). Spec section §4.3 "Actor" exists
-  and holds the amendment. PASS.
+- `git diff f68245a3 9697d2c6 -- setup.sh scripts` is empty. PASS.
+- Without #912, the branch differs from the approved one only in SSC24 and in the number 475 changed to 477 (ADR, matrix
+  heading and rows, walkthrough name and title, SSC16). The remaining mentions of 475 belong to #912. PASS.
+- Rebase: against `bd01204a`, `AI/DECISIONS.md` (1 line), `AI/VERIFICATION_MATRIX.md` (33) and `AI/BACKLOG.md` (1) only
+  gain lines; SSC1 to SSC28 appear once each; no conflict marker. PASS.
+- bash 5.3, by reading: `setup.sh` and the changed parts of `scripts/` use no construct known to me to behave differently.
+  The one place that fails when `BASH_SOURCE` is unset, `ROOT_DIR`, is always run from a file. PASS, with the limit below.
 
 ### PAM Concurrency & Deadlines
 
-Not touched: the diff has no Rust production code, nothing under `crates/pam`, the daemon or the
-protocol. The extension's process bridge to `soos-lockstatus` is unchanged. PASS (N/A).
+- No PAM or daemon code changed by this branch. PASS.
 
 ### Panic Safety & Fail-Closed
 
-- The changed JS runs inside `_buildCard()`, which is called inside the existing `try`/`catch` of
-  the session-mode handler; on an exception that handler logs a fixed warning and calls
-  `_stopAll()`, leaving the stock unlock dialog. Adding a constructor property cannot add a new
-  failure path. `y_expand` exists on `Clutter.Actor` for every GNOME version listed in
-  `metadata.json`. PASS.
-- The column stays `reactive: false`, `can_focus: false`, `track_hover: false`: even now that it is
-  allocated at the top, it takes no input and cannot block the password prompt. PASS.
-- The `unwrap`/`expect`/`panic!` in the new test are in test-only code of `soos-invariants`, the
-  pattern used throughout that file. PASS.
+- Unchanged since the approved version. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- *Can LKG16 fail against a plausible wrong implementation?* Yes. Removing `y_expand: true` from
-  the column fails it with the message "a BinLayout child without y_expand is centred". Putting
-  `y_expand` on the card instead of the column also fails it, because the `actor("column")` slice
-  ends at the column's closing `\n        });`. A second child added to the frame fails it through
-  the `frame.add_child(` count. Removing the 48 px margin fails it too.
-- *False pass through the comment?* `js_code()` strips `/* */` comments before `method_body`, so the
-  new comment cannot satisfy the check. The comment's text does not contain `y_expand: true,`
-  anyway. PASS.
-- *Limit:* the contract is static, which is unavoidable because CI has no gnome-shell. The real
-  rendering stays covered by the owner hardware row LKG9 (pending), which the walkthrough states.
-- The one changed line in the existing file is a doc comment, as described in §2. No test was
-  weakened. PASS.
+- Replayed here: the old form prints the unbound `BASH_SOURCE[0]` error and goes on; the new form prints only the steps.
+  The CI log shows an empty stdout but not stderr, so the cause given for the failure is plausible, not proven. The new
+  form does not depend on it.
+- Dependence on this PC: no test of `setup_screen_contract.rs` reads the real `/dev`, group, home, display or camera. They
+  use the harness `PATH`, a fixed `/usr/bin/script`, and the host's `bash`, `stty`, `setsid` and coreutils.
+- Evidence from the failed run on `ubuntu-26.04`: SSC1, SSC11, SSC12, SSC14, SSC15 (the explicit update), SSC16, SSC17 and
+  SSC21 passed there, among them three complete runs through the pseudo-terminal; shards 2 and 3 were green. PASS.
+- Most exposed to another bash or a slow machine: SSC28 (order of a trap and the end of a command substitution), SSC20
+  (Ctrl-Z) and SSC23 (more than two refreshes within one second). No defect found in them. PASS.
 
 ### Memory, Bounds & Secrets
 
-No allocation, file, permission, log line or secret handling changes. The troubleshooting row
-gives no sensitive data. PASS.
+- Unchanged since the approved version. PASS.
 
 ### Supply Chain & Automation
 
-No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change. PASS (N/A).
+- No dependency, workflow or download added. `bash -n` passes on the changed scripts. PASS.
 
 ### English-Only Policy
 
-All added text (JS comment, Rust doc comment and messages, spec, matrix, docs, walkthrough) is in
-English. PASS.
+- PASS.
+
+### Not verified
+
+- No cargo command was run. No bash 5.3 is available here: the statement about it comes from reading only, and the next
+  CI run is the proof. Which of the other screen tests belong to the part of shard 1 that did not run is not known.
+- Ubuntu 26.04 may ship other implementations of `sudo` and coreutils. The tests replace `sudo` with a stub, so the real
+  `sudo -v -p`, `sudo -n -v` and `sudo -k` were not exercised there.
+- The limits of the fourth review still apply: no real `pam-auth-update`, `authselect`, Tailscale, `sg` or camera, and no
+  complete run on a real PC.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `AI/walkthroughs/478_gnome_lock_card_position.md` §8 — the measurement covers
-  GNOME 46 only; the walkthrough already lists GNOME 45 and 47 to 51 as not measured. The `BinLayout`
-  alignment rule has not changed across those versions, so no action is required before the merge.
-  LKG9 on the owner's machine remains the real-shell confirmation.
-
-No CRITICAL, MAJOR or MINOR finding.
+1. **[MINOR]** `scripts/pam_activate.sh:465` — unchanged from the fourth review. After a Ctrl-C during `pam-auth-update` or
+   `authselect`, the helper's answer goes to stderr. If the restore also fails, the page warns but shows "failed (exit 4)"
+   instead of the repair command, which is only in the log. Smallest fix: `exec 3>&1` at the start of the helper and
+   `>&3` on the `printf` lines of `fail`.
+2. **[SUGGESTION]** `scripts/pam_activate.sh:339` — unchanged. Repeated signals during the early `exit 3` can leave an
+   empty `.pam-activate.*` directory. Smallest fix: start `cleanup_work` with `trap '' HUP INT QUIT TERM`.
 
 ## 5. Final Verdict
 

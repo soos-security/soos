@@ -46,6 +46,8 @@
 # =============================================================================
 
 set -euo pipefail
+# Until the restoring traps below, nothing is changed: a signal is a skip.
+trap 'exit 3' HUP INT QUIT TERM
 umask 077
 export LC_ALL=C
 
@@ -454,7 +456,8 @@ restore() {
 
 fail() {
     local reason="$1"
-    trap - HUP INT QUIT TERM
+    # A second Ctrl-C must not stop the restore.
+    trap '' HUP INT QUIT TERM
     if restore; then
         printf 'fail\t%s; the PAM stack was restored to its content before this step\n' "${reason}"
         exit 1
@@ -497,7 +500,7 @@ case "${FAMILY}" in
         # pam-auth-update --package leaves a locally modified stack as it is (exit 0): undo the
         # selection it recorded and skip, nothing else changed.
         if debian_unchanged; then
-            trap - HUP INT QUIT TERM
+            trap '' HUP INT QUIT TERM
             debian_remove || fail "pam-auth-update left the stack unchanged (locally modified?) and its recorded selection could not be removed"
             debian_unchanged || fail "the stack changed while its recorded selection was removed"
             printf 'skip\tpam-auth-update left %s unchanged (a locally modified stack?): activate by hand, Docs/DISTRIBUTION_DEPLOYMENT.md\n' "${TARGET}"
@@ -526,7 +529,7 @@ stack_file_ok "${TARGET}" || fail "${TARGET} is empty or unreadable after the ed
 if [[ "${FAMILY}" == arch ]]; then
     cmp -s -- "${TARGET}" "${WORK}/system-auth.new" || fail "${TARGET} does not hold the edit that was written"
 fi
-trap - HUP INT QUIT TERM
+trap '' HUP INT QUIT TERM
 
 case "${FAMILY}" in
     arch) printf 'done\tpam_soos.so added to %s (backup %s.soos-backup)\n' "${TARGET}" "${TARGET}" ;;
