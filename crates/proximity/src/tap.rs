@@ -393,6 +393,31 @@ impl TapUnlock {
             .is_some_and(|until| now_mono_ms < until)
     }
 
+    /// The monotonic time of the last verified attempt, or of the later external attempt noted
+    /// with [`TapUnlock::note_external_attempt`].
+    #[must_use]
+    pub const fn last_attempt_at(&self) -> Option<u64> {
+        self.last_attempt_mono_ms
+    }
+
+    /// The end of the current or last lockout.
+    #[must_use]
+    pub const fn locked_until(&self) -> Option<u64> {
+        self.locked_until_mono_ms
+    }
+
+    /// An unlock attempt on another path at `at_mono_ms` (a remote unlock permitted by the
+    /// daemon; the shared rate limit of #684, owner decision of 2026-12-23): the last attempt
+    /// becomes the later of the two, so [`TapUnlock::verify`] answers
+    /// [`TapRefusal::RateLimited`] within [`MIN_TAP_ATTEMPT_INTERVAL_MS`] without consuming the
+    /// answer. Never a failure: the lockout is not touched.
+    pub fn note_external_attempt(&mut self, at_mono_ms: u64) {
+        let later = self
+            .last_attempt_mono_ms
+            .map_or(at_mono_ms, |last| last.max(at_mono_ms));
+        self.last_attempt_mono_ms = Some(later);
+    }
+
     /// Forgets every open challenge (the context no longer allows a tap); each is remembered as
     /// withdrawn. Answered nonces, the limiter and the lockout are kept.
     pub fn clear_outstanding(&mut self) {

@@ -86,6 +86,7 @@ mod socket_tests;
 mod tailnet_caller_tests;
 mod tailnet_session_tests;
 mod tap_notice_tests;
+mod unlock_gate_tests;
 mod unlock_permit_ipc_tests;
 mod unlock_permit_server_tests;
 mod websession_suspend_tests;

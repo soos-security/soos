@@ -20,6 +20,14 @@
 //! [`TapNoticeBoard`] when one is wired ([`TapUnlockDriver::with_notice_board`]): `soos-remote`
 //! reads it to send the activity notice (ADR item (15)). The write is one `std` mutex and never
 //! waits for anyone, so the notice can neither delay nor change an unlock.
+//!
+//! When an [`UnlockArbiterBoard`] is wired ([`TapUnlockDriver::with_unlock_arbiter`]), the
+//! rate limit is shared with the remote unlock of `soos-remote` (owner decision of 2026-12-23,
+//! ADR item (16)): under the board's lock, the newest remote permit of the owner's account counts
+//! as an attempt of the tap path, the answer is verified and the tap limiter (last attempt,
+//! lockout) is mirrored; a grant counts as "unlock in flight" until the `UnlockSession` call
+//! returned. The dispatcher answers the companion's permit requests from the board. Both read
+//! `CLOCK_MONOTONIC`.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -29,8 +37,8 @@ use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
 use soos_proximity::{
     ChallengeSignature, DeviceId, DevicePublicKey, IdentityAddress, PairedDevice, PcId,
-    SignatureVerifier, TapContext, TapRefusal, TapUnlock, CHALLENGE_LEN, NONCE_LEN, PC_ID_LEN,
-    RESPONSE_LEN,
+    SignatureVerifier, TapContext, TapRefusal, TapUnlock, CHALLENGE_LEN,
+    MAX_TAP_UNLOCK_IN_FLIGHT_MS, NONCE_LEN, PC_ID_LEN, RESPONSE_LEN,
 };
 use tokio::sync::watch;
 use tracing::{info, warn};
@@ -39,7 +47,9 @@ use super::adapter::BluezError;
 use super::gate::ProximityGate;
 use super::locker::LockFailure;
 use super::tap_notice::TapNoticeBoard;
+use super::unlock_arbiter::UnlockArbiterBoard;
 use crate::config::ProximitySettings;
+use crate::pipeline::current_monotonic_nanos;
 use crate::presence::account::{AccountGuard, AccountState, UserName};
 use crate::presence::logind::{
     LogindSessionState, PresenceLogind, PresenceLogindError, SessionId, ZbusLogind,
@@ -231,6 +241,8 @@ pub struct TapUnlockDriver<T, S> {
     last_issue_mono_ms: Option<u64>,
     /// Where an accepted tap unlock is recorded for the activity notice; `None` records nothing.
     notice: Option<TapNoticeBoard>,
+    /// The rate limit shared with the remote unlock; `None` shares nothing.
+    arbiter: Option<UnlockArbiterBoard>,
 }
 
 /// The owner's candidate session, as seen before the BLE read.
@@ -284,6 +296,7 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
             account_guard,
             last_issue_mono_ms: None,
             notice: None,
+            arbiter: None,
         })
     }
 
@@ -292,6 +305,14 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
     #[must_use]
     pub fn with_notice_board(mut self, board: TapNoticeBoard) -> Self {
         self.notice = Some(board);
+        self
+    }
+
+    /// Shares the rate limit with the remote unlock through `board`, which the dispatcher
+    /// answers `RequestKind::RemoteUnlockGate` from (owner decision of 2026-12-23).
+    #[must_use]
+    pub fn with_unlock_arbiter(mut self, board: UnlockArbiterBoard) -> Self {
+        self.arbiter = Some(board);
         self
     }
 
@@ -314,6 +335,7 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
 
     /// One step at `now_unix_ms` (PC wall clock) and `now_mono_ms` (monotonic).
     pub async fn step(&mut self, now_unix_ms: u64, now_mono_ms: u64) -> TapStep {
+        let started = tokio::time::Instant::now();
         // The context without I/O first: away, lost mode or key mode makes no call at all.
         if let Some(refusal) = self.context(true).refusal() {
             self.tap.clear_outstanding();
@@ -357,16 +379,44 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
         if !answer.is_empty() {
             // Re-read the context: the state may have changed during the calls above.
             let context = self.context(true);
-            match self
-                .tap
-                .verify(&answer, &context, now_unix_ms, now_mono_ms, &P256Verifier)
-            {
+            // The shared rate limit (owner decision of 2026-12-23): with a board, the remote
+            // permits of the owner's account count as attempts of this path, and the verdict is
+            // mirrored for the remote unlock, in one step under the board's lock. A poisoned
+            // board refuses the answer (fail closed).
+            let verdict = match self.arbiter.clone() {
+                Some(board) => board
+                    .with_arbiter(|arbiter| {
+                        arbiter.verify_tap(
+                            &mut self.tap,
+                            session.uid,
+                            &answer,
+                            &context,
+                            now_unix_ms,
+                            now_mono_ms,
+                            &P256Verifier,
+                        )
+                    })
+                    .unwrap_or(Err(TapRefusal::RateLimited)),
+                None => self
+                    .tap
+                    .verify(&answer, &context, now_unix_ms, now_mono_ms, &P256Verifier),
+            };
+            match verdict {
                 Ok(grant) => {
-                    if let Err(refusal) = self.confirm(&session).await {
-                        audit_refusal(refusal);
-                        return TapStep::Refused(refusal);
+                    let step = match self.confirm(&session).await {
+                        Ok(()) => self.unlock(&session, grant.device(), now_unix_ms).await,
+                        Err(refusal) => {
+                            audit_refusal(refusal);
+                            TapStep::Refused(refusal)
+                        }
+                    };
+                    // The unlock is no longer in flight; the shared interval of the account runs
+                    // from now (the step's clock plus the time the calls took).
+                    if let Some(board) = self.arbiter.as_ref() {
+                        let took = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                        board.end_tap_unlock(session.uid, now_mono_ms.saturating_add(took));
                     }
-                    return self.unlock(&session, grant.device(), now_unix_ms).await;
+                    return step;
                 }
                 Err(TapRefusal::Duplicate) => {}
                 Err(refusal) => {
@@ -494,7 +544,6 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
     /// Steps every [`TAP_POLL_INTERVAL_MS`] until `shutdown` turns `true` (or its sender is
     /// dropped).
     pub async fn run(mut self, mut shutdown: watch::Receiver<bool>) {
-        let start = tokio::time::Instant::now();
         let mut ticker = tokio::time::interval(Duration::from_millis(TAP_POLL_INTERVAL_MS));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -509,7 +558,12 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
             if *shutdown.borrow() {
                 break;
             }
-            let now_mono_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            // `CLOCK_MONOTONIC`, the clock of the dispatcher, so the rate limit shared with the
+            // remote unlock compares times of one clock; a failed read skips the step.
+            let Ok(now_mono_ns) = current_monotonic_nanos() else {
+                continue;
+            };
+            let now_mono_ms = now_mono_ns / 1_000_000;
             let Some(now_unix_ms) = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .ok()
@@ -542,6 +596,14 @@ fn audit_refusal(refusal: TapRefusal) {
     }
 }
 
+/// The whole path after a grant (account check, logind re-read, `UnlockSession`) ends well
+/// within the time a granted tap counts as "unlock in flight" for the shared rate limit, even
+/// with a step clock read before the logind listing and the BlueZ read of the step.
+const _: () = assert!(
+    ACCOUNT_CHECK_TIMEOUT_MS + 3 * TAP_LOGIND_TIMEOUT_MS + 2 * TAP_CALL_TIMEOUT_MS
+        < MAX_TAP_UNLOCK_IN_FLIGHT_MS
+);
+
 /// [`RESPONSE_LEN`] is well below [`MAX_TAP_ANSWER_LEN`] (ATT long read limit).
 const _: () = assert!(RESPONSE_LEN <= MAX_TAP_ANSWER_LEN);
 
@@ -552,6 +614,7 @@ impl<T, S> std::fmt::Debug for TapUnlockDriver<T, S> {
             .field("remote_unlock_allowed", &self.remote_unlock_allowed)
             .field("owner_set", &self.owner.is_some())
             .field("notice", &self.notice.is_some())
+            .field("arbiter", &self.arbiter.is_some())
             .finish_non_exhaustive()
     }
 }

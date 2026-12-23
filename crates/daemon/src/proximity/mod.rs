@@ -16,6 +16,8 @@
 //!   by default: built only with `[proximity] tap_unlock = true`).
 //! - [`tap_notice`]: [`TapNoticeBoard`], the record of accepted tap unlocks that `soos-remote`
 //!   reads for the activity notice (GitHub #684; exists only with tap unlock on).
+//! - [`unlock_arbiter`]: [`UnlockArbiterBoard`], the rate limit shared by the tap unlock and the
+//!   remote unlock (GitHub #684, owner decision of 2026-12-23; exists only with tap unlock on).
 //!
 //! Off by default (`[proximity] gate = "off"`, `walk_away_lock = false`): the runner is started
 //! only when one of them is enabled and a phone is paired. The gate only ever refuses; proximity
@@ -33,6 +35,7 @@ pub mod status_file;
 pub mod store;
 pub mod tap_notice;
 pub mod tap_unlock;
+pub mod unlock_arbiter;
 
 pub use adapter::{BluezAdapter, BluezError};
 pub use bluez::ZbusBluez;
@@ -56,6 +59,7 @@ pub use tap_unlock::{
     TapTransport, TapUnlockDriver, MAX_TAP_ANSWER_LEN, TAP_CALL_TIMEOUT_MS, TAP_ISSUE_INTERVAL_MS,
     TAP_LOGIND_TIMEOUT_MS, TAP_POLL_INTERVAL_MS,
 };
+pub use unlock_arbiter::UnlockArbiterBoard;
 
 /// Upper bound of one BlueZ call (connect, discovery start or RSSI read). A caller-supplied
 /// deadline is clamped to it; expiry is an adapter failure, so the state reads `Uncertain`.

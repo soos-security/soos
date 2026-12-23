@@ -1,122 +1,116 @@
 # Plan Evaluation Report
 - **Date**: 2026-12-23
-- **Issue**: GitHub #684 — activity notice of a proximity tap unlock (no backlog id)
-- **Branch**: `feat/tap-unlock-activity-notice`
-- **Base commit**: `5e4c09bd`
-- **Spec**: `AI/architect_spec_tap_unlock_activity_notice.md` as committed in `4b5455e7` (306 lines, SHA-256 `76527d04…`). No `AI/BACKLOG.md` entry: the acceptance lines are sections 1 and 9 of the spec.
-- **Method**: reading and `grep` only; no build and no test was run. Byte counts of section 3 (payload bound) are hand counts and are marked as estimates.
+- **Issue**: Tap unlock and remote unlock share one rate limit, ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone" open point (11)(e) (GitHub #684)
+- **Branch**: `feat/tap-unlock-shared-rate-limit`
+- **Base commit**: `99f0eb33`
+- **Spec**: `AI/architect_spec_tap_unlock_shared_rate_limit.md` (owner decision of 2026-12-23, option A)
 
 ## 1. Coverage Matrix
-| Acceptance line / TDD test | Spec element | Status |
+| Owner rule / acceptance line | Spec element | Status |
 |---|---|---|
-| §1 the owner's subscribed devices receive an activity notice after a tap unlock | §4.3 record, §4.4 answer, §5.1 watch and payload, §5.2 poll and `note_tap_unlock`; PTN7, PTN11 | Covered; best effort only, residuals incomplete (F3) |
-| §1 daemon stays root, `soos-remote` stays a user service, no new listening socket | §2 (existing daemon socket, one new request kind); PTN13 | Covered; shares the per-UID connection budget, not stated (F2) |
-| §1 bounded sizes and rates on both sides | §3 (58 bytes), §4.2 quota, §5.1 intervals, §5.2 timeouts, §6; PTN1, PTN6, PTN8, PTN9, PTN10 | Covered; payload worst case not computed (F7) |
-| §1 notice carries a count, a time and a 32-bit fingerprint; never a key, signature, nonce, address, RSSI or session id | §3 fields, §4.1 `TapNoticeRecord`, §5.1 payload keys; PTN3, PTN9 | Covered; contradicts "counts only" of ADR 2026-11-20 item (3) without amending it (F1) |
-| §1 `tap_unlock = false`: no notice state, one fixed refusal | §4.4 row 1, §4.5; PTN4, PTN12 | Covered |
-| §1 a failed, slow or missing `soos-remote` never blocks or delays an unlock; no error becomes an unlock | §4.3 (record after the call, one `std` mutex), §4.4 (never `Allow`), §5.2 (no logind call); PTN7, PTN12 | Covered |
-| PTN1 kind 7, bound 58 and tight, earlier indices unchanged | §3 | Covered |
-| PTN2 exclusive with `Response`, lock-state and status answers; truncated and trailing refused | §3 | Covered; holds for every byte string (section 3, A1) |
-| PTN3 ledger | §4.1 | Covered |
-| PTN4 tap off: fixed `Deny`/`PolicyRefused` | §4.4, §4.5 | Covered |
-| PTN5 tap on: neutral, then the record; bound; own UID only | §4.4 | Covered |
-| PTN6 quota per peer UID | §4.2 | Covered |
-| PTN7 driver records on unlock and on timeout only | §4.3 | Covered; wording does not name the two refusals after a grant (F4) |
-| PTN8 watch table | §5.1 | Covered; single-step rows only, boundary not named (F4) |
-| PTN9 payload texts, keys, bound, bytes unchanged with an empty tap part | §5.1 | Covered; bound not pinned at the longest host (F7) |
-| PTN10 client: served, not served, non-root peer, silent daemon, unbound answer | §5.2 | Covered; nothing pins that the connection is closed after the answer (F2) |
-| PTN11 server: one notice per served reading, idle cadence, nothing without push | §5.2 | Covered; supervision of the task not specified (F6) |
-| PTN12 static shape | §4.3, §4.4, §4.5 | Covered |
-| PTN13 placement | §5.1 | Covered; verified against SPL20, RMC-S4, PXY13, PXY14 (section 3, A5) |
-| PTN14 docs, ADR item (14), matrix, walkthrough 470 | §10 | Partial: ADR 2026-11-20 item (3) is not in the list (F1) |
-
-No acceptance line is unmapped.
+| A1: one 2 s interval between two `UnlockSession` calls, shared by the tap and remote paths | §3 `UnlockArbiter`, `note_external_attempt`, §4 driver feeds | **PARTIAL**: the recorded tap time can be seconds older than the tap's `UnlockSession`, and the board is read and written in separate steps (Finding 1) |
+| A2: a tap lockout also refuses the remote unlock | §3 tap mirror `locked_until`, §4 `LockedOut` → `Unavailable`/`RateLimited` | OK |
+| A3: a remote caller's failures stay with that caller | §3 last paragraph, §5 (no `fail_unlock` on the new arms) | OK (only an authenticated request that would unlock reaches kind 8, `server.rs:2496-2597`) |
+| A4: new permit kind, "rate limited" and "locked out" answers, no new write surface, fail closed, fallback only for an older daemon | §2 kind 8, §5 client | **PARTIAL**: a new daemon can push the client into the kind-5 fallback (Finding 2) |
+| A5: `tap_unlock = false` leaves the remote unlock exactly as today | §4 handler steps 1-2 (no arbiter → kind-5 answers), §5 | OK with a new daemon. During version skew, see Finding 4 |
+| PTS1-PTS12 | §7 | Mapped. PTS7 relies on a test double that does not match the phone (Finding 3) |
 
 ## 2. Facts Verified Against Code
 | Fact cited by plan | Code location | Actual value | Match |
 |---|---|---|---|
-| `RequestKind` uses 0..=6, 7 is free | `crates/protocol/src/types.rs:59-88` | `LockStateFace = 6` is the last | Yes |
-| Answer bound 1 + 32 + 10 + 10 + 5 = 58, minimum 36 | `types.rs:54` (`[u8; 32]`), postcard varints | `u8` raw, array raw, `u64` ≤ 10, `u32` ≤ 5 | Yes |
-| `Response` holds four varints after the id | `types.rs:263-276` | verdict, reason, issued, expires: 37..55 bytes | Yes |
-| `LockStateResponse` ≤ 13, `LockStateFaceResponse` ≤ 14, `StatusResponse` ≤ 21 | `types.rs:383`, `:475`, `:304-322` | 13, 14, 1 + 4 + 5 + 10 + 1 = 21 | Yes |
-| Strict codec: trailing bytes refused for every type but `Request`/`Event` | `crates/protocol/src/codec.rs:277-286`, `:309-318` | one tag byte tolerated only after `Request` or `Event` | Yes |
-| An older daemon closes the connection on kind 7 | `crates/daemon/src/dispatcher.rs:1182-1203` | decode error → throttled `warn`, connection closed without an answer | Yes (one `warn` per poll, F8) |
-| `SO_PEERCRED` rule: a peer only for its own UID, root for any | `crates/daemon/src/peercred.rs:44-56`, `dispatcher.rs:1671-1695` | `peer.uid == 0 \|\| peer.uid == requested_uid`, else `ProtocolError`/`UidMismatch` | Yes |
-| New step next to `RemoteUnlockPermit`, before the local-session policy, preview and pipeline | `dispatcher.rs:1719-1763` | permit step at 1722, policy at 1728, preview at 1759 | Yes (HWK45 order kept) |
-| Pattern of `SonarBoard` / `SonarIntake` | `crates/daemon/src/sonar_report.rs:48-148` | `Arc<Mutex<_>>` board, `tokio::sync::Mutex<RateLimiter>` with `new_with_capacity` | Yes |
-| One bounded `self.sessions.unlock(` call; `Ok` and `Timeout` recorded | `crates/daemon/src/proximity/tap_unlock.rs:442-465`, `:182-187` | one call site inside `bounded(`; `ZbusLogind::unlock` maps every non-timeout error to `Refused` | Yes |
-| "The rule of an unconfirmed remote unlock, GitHub #612" | `crates/remote/src/server.rs:3095-3096`, `:3159-3162`, `:3182-3195` | a timeout after the call was sent is notified, other errors are not | Yes |
-| `from_settings` signature unchanged, `None` when off | `tap_unlock.rs:252-278` | `if !settings.tap_unlock { return None; }` (pinned by PTU22) | Yes |
-| `soos-remote` "already sends short-lived, bounded requests there (`PreviewFrame`, `LostMode`, `RemoteUnlockPermit`, `daemon_request.rs`)" | `crates/remote/src/daemon_request.rs:1-7`; `Docs/DAEMON.md:225` | `daemon_request.rs` serves `LostMode` and `RemoteUnlockPermit` only, "both are rare and human-paced"; a camera view **holds** one connection for its whole duration | **No** (F2) |
-| Per-UID connection budget of the daemon socket | `crates/admission/src/limits.rs:29` | `DEFAULT_MAX_CONNECTIONS_PER_UID = 2` | **Not cited by the plan** (F2) |
-| Journal follower pinned to `authpriv` | `crates/password-alerts/src/journal.rs:83`, `:119` | `SYSLOG_FACILITY=10` | Yes |
-| `/run/soos` is `0750 root:soos` | `packaging/soos-daemon.service:40`, `crates/daemon/src/socket.rs:105` | `RuntimeDirectoryMode=0750` | Yes |
-| SPL20 pins 45 exports of `push.rs` and two public modules | `tests/invariants/src/crate_split_contract.rs:2058`, `:2184-2194` | `[&str; 45]`; `["offline;", "push;"]` from lines starting with `pub mod ` | Yes |
-| `pub(crate)` items do not count as exports | `crate_split_contract.rs:1829-1858` | only lines starting with `pub ` at column 0 | Yes |
-| Activity notice: tag `soos-activity`, topic `soosactivity`, no event time in `notification` | `crates/push-core/src/push.rs:1662-1664`, `crates/remote/src/lib.rs:775` | `timestamp: None`, `NotificationData::of(None, stamp)` | Yes |
-| "The notice of a Funnel unlock, ADR 2026-11-20" | `AI/DECISIONS.md` ADR 2026-11-20 item (3); `push.rs:1457-1458` | "counts only"; "never a fingerprint, a time or an identity" | **No** for the tap part (F1) |
-| At most one activity notice per 60 s, one attempt per device | `crates/remote/src/lib.rs:777`, `crates/remote/src/push.rs:1145-1204` | `ACTIVITY_PUSH_MIN_INTERVAL_MS = 60_000`; no retry, no carry | Yes |
-| `MAX_PUSH_PLAINTEXT_BYTES` | `crates/web-crypto/src/lib.rs:55` | 1024; host up to `MAX_HOST_LEN = 253` (`crates/companion-identity/src/lib.rs:33`) | Yes; worst case not computed (F7) |
-| "Existing `PhoneGatt` and `Seat` doubles" | `crates/daemon/tests/it/proximity_tap_unlock_tests.rs:70`, `:106` | private structs of that test module | **No**: not reachable from a new module (F5) |
-| Unix clock injected, never read in a new module | `tests/invariants/src/remote_companion_contract.rs:1558-1563` | `SystemTime::now` only in `main.rs` and `server.rs` | Yes (`started_unix_ms` is a parameter) |
-| Crate sizes stay below 20,000 lines (`daemon` ≈ 18,700, `remote` ≈ 17,700) | `find crates/<c>/src -name '*.rs' \| xargs cat \| wc -l` | `daemon` 18,550 and `remote` 17,419 before the change | Yes (margin about 1,300; `AGENTS.md` still says ~17,390 for `daemon`) |
-| Matrix prefix PTN and walkthrough 470 are free | `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/` | no `PTN` row; last walkthrough is 468 | Yes |
+| Tap interval 2 s, lockout 5 tries / 5 min | `crates/proximity/src/tap.rs:50,53,55` | 2_000 / 5 / 300_000 | yes |
+| `verify` order: duplicate, context, lockout, interval | `tap.rs:477-497` | as stated | yes |
+| Remote interval 2 s, pinned equal by PTU21 | `crates/remote/src/lib.rs:171`, `proximity_tap_unlock_contract.rs:59` | 2000 | yes |
+| The permit is the last step before `UnlockSession` | `server.rs:3158-3174` | yes | yes |
+| Kind 5 handler body pinned by HWK45 (contains-checks) | `hwkey_setup_contract.rs:350-359`, `dispatcher.rs:2621` | as stated | yes |
+| Kind 8 step fits between the permit and notice steps (PTN12) | `dispatcher.rs:1736-1747`, `tap_unlock_notice_contract.rs:139-161` | `permit < notice < session policy` | yes |
+| An older daemon closes the connection on an unknown kind without answering | `dispatcher.rs:1196-1212` | yes (decode error closes the connection) | yes |
+| `ExchangeError::Io` covers connect, peer uid, write, EOF and timeout | `crates/remote/src/daemon_request.rs:63-119` | yes, all of these | yes. This is why Finding 2 applies |
+| A new daemon also closes connections unanswered | `dispatcher.rs:938-950` (per-UID cap), `dispatcher.rs:1163-1166,1233` (auth-reserve connection refuses any non-Auth kind) | `DEFAULT_MAX_CONNECTIONS_PER_UID = 2` (`crates/admission/src/limits.rs:29`) | **not covered by the spec** (Finding 2) |
+| Driver clock is `start.elapsed()`, taken once per tick | `crates/daemon/src/proximity/tap_unlock.rs:497,512` | yes | yes |
+| Awaits between the tick clock and `UnlockSession` | `tap_unlock.rs:322-327` (3 s), `347-352` (2 s), `396-423` (0.5 s + 3 s) | up to ~8.5 s | **not covered by the spec** (Finding 1) |
+| `current_monotonic_nanos` exists | `crates/daemon/src/pipeline.rs:157` | `pub fn … -> Result<u64, DaemonError>` | yes |
+| The phone hands out an answer for one read only | ADR item (8), (13)(d), (14)(a) | "served for at most one read" | **contradicts spec §3 "delayed, not lost"** (Finding 3) |
+| SO_PEERCRED rule | `crates/daemon/src/peercred.rs:48` | root or `peer == uid_hint` | yes |
+| PXY21: only wiring files name "proximity" | `proximity_adapter_contract.rs:99-131` | dispatcher and main are wiring files | yes |
+| PTN12: the board is named in exactly 5 files; `board.record(` has 1 call site | `tap_unlock_notice_contract.rs:207-252` | closed lists | Compatible if the new code avoids both strings (Finding 6) |
 
 ## 3. Pillar Analysis
+### Pillar 1: Architecture and threat model
+- Failure scenario 1 (interval): a tap step starts at T (the clock is read once). `seat_lock` and `read_answer` take 1.5 s, and `verify` grants with `now = T`. The spec calls `note_tap(uid, T)`. `confirm` then takes 0.6 s, and `UnlockSession` runs at T+2.1 s. A remote permit at T+2.2 s sees a tap attempt 2.2 s old → `Open` → a second `UnlockSession` 0.1 s after the tap's. **FINDING 1 (MAJOR)**
+- Failure scenario 2 (race): the driver reads `last_remote_permit` = none, a kind-8 `Open` lands, then the driver calls `verify` and `note_tap`. Both paths unlock within milliseconds, because read, verify and write are not one critical section. **FINDING 1 (MAJOR)**
+- Failure scenario 3 (bounded table): `MAX_ARBITER_UIDS = 16` with "the oldest entry goes". Distinct UIDs, for example subordinate UIDs (admitted as one account, `dispatcher.rs:912`, each passing `peer == uid_hint`), can send 16 kind-8 requests within 2 s. That evicts the owner's fresh entry, so a tap within 2 s of the owner's remote unlock passes. **FINDING 5 (MINOR)**
+- UID scoping: the tap mirror is keyed on `candidate.uid` and the remote entries on `uid_hint`, so other accounts are unaffected. PASS.
 
-### Pillar 1 — Architecture & threat model
-- **A1, wire exclusivity (section 3 of the spec).** Failure scenario considered: a refusal `Response` decodes as a record and produces a false notice, or a record decodes as a `Response`. Excluded. A postcard varint is zero or more bytes with the high bit set followed by exactly one byte with it clear. After the 33 fixed bytes, a payload that decodes strictly as `TapUnlockNoticeResponse` therefore holds exactly three bytes with the high bit clear and ends on one; `Response` needs four varints and runs out of input. In the other direction three varints leave at least one byte, which `decode_payload` refuses (`codec.rs:277-286`: only `Request` and `Event` tolerate a tag). The argument does not depend on canonical varints, so it holds for every byte string, not only for honest encodings. The three short answers end at 13, 14 and 21 bytes, below the 36-byte minimum. `PreviewResponse` and the key relay replies are outside the claim; a kind 7 client never receives them from the daemon, which is root-checked before any byte is written (`daemon_request.rs:68-71`).
-- **A3, who reads the record.** Failure scenario considered: another member of the `soos` group reads the owner's tap times. Excluded by step 6 of the dispatcher (`UidMismatch`). The asking UID reads its own record; root reads any. The record holds a count, a wall-clock time and four bytes of a random pairing handle (`crates/proximity/src/device.rs:62-64`: "not a hardware identifier") that the daemon already logs (`tap_unlock.rs:443-448`). No key, signature, nonce, address, RSSI or session id. Unlike `LockState`, no local seat session is required; the reader is a user service, so this is needed. One configuration bit becomes readable by every `soos` group member: a neutral record instead of `Deny`/`PolicyRefused` says that `tap_unlock` is on (F8, information only).
-- **Shared connection budget.** Failure scenario: the owner watches the live camera view from the phone while the desktop app shows its preview. Both hold one connection each (`Docs/REMOTE_COMPANION.md:1319-1332`), which is the whole budget of the UID (`limits.rs:29`). Every poll is then refused at admission, the client sees an I/O error, the spec maps it to `NotServed` and to the 60 s cadence. A tap unlock in that state is notified only after a slot is free again, plus up to 60 s. Nothing is lost (the last reading is kept), but section 6 and section 7 do not state it, and section 2 describes the existing requests as short-lived, which is false for `PreviewFrame`. Second scenario: an implementation that keeps the connection open between polls, or closes it late, holds one of the two slots for up to the daemon's idle timeout out of every 5 s; the lock-screen bridge (one request per connection every 500 ms, `crates/lockstatus/src/lib.rs:43`) and the single-attempt `RemoteUnlockPermit` then fail during a camera view. No PTN test would notice. Result: FINDING (MINOR, F2).
-- **Strength of the notice.** Failure scenario: the session the tap unlocked stops `soos-remote`, or the network is down at that moment (cable pulled before a relay, laptop woken without Wi-Fi). The poll comes up to 5 s after the unlock (60 s after an error), the activity schedule makes one attempt per device with no retry and no carry (`push.rs:1157-1204`), and the pending notice lives in memory only. The notice is then never delivered. The architecture cannot do better (the daemon has no network path), but section 7 lists none of this. Result: FINDING (MINOR, F3).
-- Result: PASS for the boundary and the wire; two MINOR findings.
+### Pillar 2: PAM deadline and concurrency
+- PAM untouched; kind 8 is never sent by PAM; the board is one `std` mutex with no await. PASS. Holding that mutex across the synchronous `verify` call is acceptable (ECDSA verify, no I/O) and is part of the fix for Finding 1.
 
-### Pillar 2 — PAM deadline & concurrency
-- `crates/pam` is not touched and never sends kind 7; `Response::is_allow` is read by the PAM client only.
-- **A2, "never blocks or delays an unlock".** Failure scenario considered: the driver waits for the reader. Excluded: the record is one `std` mutex taken after `self.sessions.unlock(` returned (section 4.3); the dispatcher side holds the same mutex for one read with no await inside; a poisoned lock records nothing. The tap task does not use the socket, so admission limits cannot reach it. A face `Auth` of the lock screen keeps its auth-reserved connection (`limits.rs:55`).
-- **A2, "nothing new is reachable when off".** The spec's own wording (section 1) is accurate and narrower: with `tap_unlock = false` the daemon gains one reachable arm (decode kind 7, fixed refusal, no state read), and `soos-remote` polls once per 60 s whenever push is active, feature on or off. Neither can unlock. Item (14) of the ADR must say this in these words, because item (1) of the same ADR states "no tap unlock code path is reachable".
-- Supervision: `serve` ends when any task of the `supervised` set ends or panics (`server.rs:1454-1461`); the intruder engine is kept outside it on purpose (`server.rs:1450-1451`). The spec does not say where `run_tap_notice` goes. Result: FINDING (MINOR, F6).
-- Result: PASS with one MINOR finding.
+### Pillar 3: Panic safety and fail closed
+- Failure scenario (new daemon pushed into the fallback): `soos-remote` starts. The owner's `soos-lockstatus` and the companion's own notice poller hold the two per-UID connections. The first kind-8 request is admitted on the auth-reserve connection, and the daemon closes it unanswered as non-Auth (`dispatcher.rs:1163`) → `ExchangeError::Io` → "never served" → one kind-5 request a few ms later, once a slot is free → `Allow` with no tap lockout and no shared interval check. The spec describes this residual as "overload". In fact the trigger is the ordinary 2-connection cap of the owner's own account, and a process of the owner's UID can cause it on purpose. **FINDING 2 (MAJOR)**
+- A poisoned lock, a clock failure or a malformed answer all refuse: PASS. `stamp_response` turns an `Allow` without a clock into `Unavailable`, which the client maps to a protocol error: PASS.
 
-### Pillar 3 — Panic safety & fail-closed
-- Failure scenario considered: an error path answers `Allow` or reaches the pipeline. Excluded by the table of section 4.4 (four rows, none `Allow`), by the early return before step 6b, and by PTN4 and PTN12. The client treats every bound `Response`, whatever its verdict, as "not served", and has no unlock capability.
-- A timed-out `UnlockSession` is notified although the session may still be locked: an over-notice, the safe direction, stated in section 7.
-- Result: PASS.
+### Pillar 4: Dependencies
+- No new crate or dependency. `soos-proximity` stays `std`-only (PXY13), `soos-remote` does not take `soos-proximity` (RMC-S4, PTN12 manifest check). PASS.
 
-### Pillar 4 — Dependencies
-- Failure scenario considered: `soos-remote` or `soos-push-core` gains a `soos-proximity` dependency. Excluded: the reader types are redefined in `soos-push-core`; RMC-S4 (`remote_companion_contract.rs:783-865`) and PXY14 (`proximity_crate_contract.rs:173-211`) stay green; the pinned dependency list of `soos-push-core` (`crate_split_contract.rs:2275-2297`) is unchanged; `soos-proximity` keeps an empty `[dependencies]` (PXY13).
-- **A5, placement.** A private `mod tap_notice;` with a crate-root `pub use` leaves SPL20 green: the module set is read from lines starting with `pub mod `, the export list of `push.rs` from lines starting with `pub ` (a `pub(crate)` item is not one). The scans applied to every file of `crates/push-core/src` are: SPL20 (`crate_split_contract.rs:2253-2272`: `tracing`, `tokio`, `std::process`, `Command::new(`, `zbus`, `soos_remote`, `UnixStream`, `UnixListener`, `spawn`, `SystemTime`, `Instant`), LOC-S5 (`remote_locate_contract.rs:419-424`: `Fix`, `latitude`, `longitude`, `locate`), and the family scans (no `.unwrap()`, `.expect(`, `print!(`; no `user-agent`; no `"Unlock"` literal; no `std::net`). None of the names of section 5.1 contains one of them. The same holds for `crates/proximity/src/notice.rs` under PXY13 (`phone_fingerprint` contains `print` but not `print!`). The spec lists only three of these contracts. Result: FINDING (MINOR, F8, a list for the developer; nothing is violated).
-- Crate size: `daemon` 18,550 lines today, about 18,800 after; BL7 threshold 20,000; `dispatcher.rs` 3,167 lines, reopening trigger about 4,000.
-- Result: PASS with one MINOR finding.
+### Pillar 5: Data confidentiality
+- `debug!` only, fixed text, no session id, key or nonce. The 429 answer only reaches a caller who already proved the passkey (`server.rs:2548-2597`). Timing is the same on every kind-8 branch (no I/O). PASS.
 
-### Pillar 5 — Data confidentiality
-- Failure scenario considered: the push text or the hidden payload leaks pairing material. Excluded: the tap part holds a count, a time and eight hex digits; generic previews keep the fixed text. No new log line in the new modules; the dispatcher line is `debug`.
-- The activity notice was specified as "counts only" (ADR 2026-11-20 item (3)) and its type comment says "never a fingerprint, a time or an identity" (`push.rs:1457-1458`). The tap part adds a time and a fingerprint to the visible sentence and to the `soos` object. The values are harmless (both are already in the daemon journal), but the plan reverses a stated property of this notice and amends only the tap ADR. It also sends the notice to every subscribed device, the tapping phone included, where item (11)(a) says "the other paired devices"; section 5.2 gives the reason, the ADR text must carry it. Result: FINDING (MINOR, F1).
-- Payload bound: by hand count the present worst case is about 711 bytes plus the host name, so it fits for every valid host (253). The tap part adds about 182 bytes at saturated values (about 156 at realistic ones): the worst case passes 1024 for a host longer than about 131 characters (about 241 at realistic counts). Then `PlaintextTooLarge` drops the whole merged notice, the intruder alarm and passkey parts included. Not reachable with a `ts.net` name and real counts, but the unconditional bound is gone and the spec does not say so. Result: FINDING (MINOR, F7).
-- Result: PASS with two MINOR findings.
-
-### Pillar 6 — Test integrity
-- **A6, existing tests.** No existing test holds an exhaustive `match` on `RequestKind` (the proptest strategies of `crates/protocol/tests` list variants, they do not match on them). `TapStep`, `ActivityNotice` and `AlarmNotice` are unchanged (the plan adds `TapUnlockNotice` beside them, the approach `AlarmNotice` took, `push.rs:1495-1496`). `Message` is a private enum (`crates/remote/src/push.rs:329`) with no in-source test module. Existing contracts that constrain the developer without being edited: PTU22 (one `self.sessions.unlock(`, `bounded(` within the 120 characters before it, no `expect(`), PTU23 (the tap ADR keeps the needles `activity notice` and `questions 2 and 3`), HWK45 (`.send(RequestKind::RemoteUnlockPermit)` stays in `unlock_permit.rs`, one `.unlock_session(` in `server.rs`), PXY21 (only the wiring files name `proximity`; log sites under `crates/daemon/src/proximity` never contain `device`, `key` or `path`), and `test_ipc_protocol_doc_wire_indices_match_code`, which fails until `Docs/IPC_PROTOCOL.md` has the row for kind 7 (section 10 covers it).
-- Existing test files the plan touches without saying so: one `mod` line in each of `crates/daemon/tests/it/main.rs`, `crates/proximity/tests/it/main.rs` and `crates/remote/tests/it/main.rs` (registration only). The "existing doubles" of section 8 are private, so they are copied or the existing file is edited; the spec must say which. Result: FINDING (MINOR, F5).
-- **A7, power of the test plan.** Record before the unlock call: fails PTN7 (`Refused` and `Unavailable` record nothing) and PTN12 (one record site after the call). Record on a refusal: fails PTN7, provided the two refusals that follow a grant (`account_refused`, `session_changed`) are among the cases; the natural wrong placement is the grant site of `step` (`tap_unlock.rs:346-351`), where the grant, the UID and the time are in scope, and the PTN7 line does not name them. `Allow` when off: fails PTN4 and PTN12. Notice on every poll: fails PTN8 only if the same reading is observed twice after a step that produced a notice, and PTN11 only if it polls at least twice and counts exactly one push; the rows are written as single steps. Boundary `last_unix_ms == started_unix_ms` (a notice, by `>=`) is not named. Result: FINDING (MINOR, F4).
-- **A4, watch table.** Every row was replayed: soos-remote restart (baseline, no duplicate), daemon restart with zero, fewer, equal or more unlocks than before (none, `sequence`, `sequence` by the changed time, the difference: an under-count, never a loss), a replaced ledger slot, saturation. No row is wrong and the state is one reading. Two cases are not in section 7: the baseline compares two wall-clock readings, so a clock stepped back between the start of `soos-remote` and an unlock that precedes its first served poll loses the notice, and a clock stepped back between an unlock and a restart of `soos-remote` repeats it; `last_unix_ms` is the time of the driver tick, up to about 8 s before the call returns. Folded into F3.
-- Process: Phase 2 test files and Phase 4 code for this spec are already in the worktree, uncommitted, before this verdict (F9). They were read as evidence only; the draft tests already cover the two refusals after a grant and the three unlock failures.
-- Result: PASS with three MINOR findings.
+### Pillar 6: Test integrity
+- No existing test edited. `UnlockPermit` gains variants, but no existing test matches on it exhaustively (`unlock_permit_server_tests.rs`, `unlock_permit_ipc_tests.rs` only build values). HWK42 builds the dispatcher without an arbiter (`crates/daemon/tests/it/remote_unlock_permit_tests.rs:87-94`). The new docs row must be `` | `RequestKind::RemoteUnlockGate` | 8 | `` (`protocol_codec_contract.rs:257-268`). PASS.
+- Test power: PTS7 `test_pts7_remote_permit_delays_the_tap` uses `PhoneGatt::read_answer`, which returns the same answer on every read (`crates/daemon/tests/it/remote_unlock_gate_tests.rs:293-295`). The real phone serves an answer once, so the test checks a behaviour the hardware cannot have. **FINDING 3 (MINOR)**
 
 ## 4. Findings
-- **F1 [MINOR]** The tap part breaks "counts only" of ADR 2026-11-20 item (3) (`push.rs:1457-1458` says "never a fingerprint, a time or an identity") and the plan amends only ADR 2026-12-19. — Required plan change: section 10 and PTN14 add an amendment of ADR 2026-11-20 item (3) (the tap part carries the time of the newest tap unlock and the 8-hex fingerprint; the other parts stay counts only) and the matching sentence of `Docs/REMOTE_COMPANION.md`; item (14) states that every subscribed device receives the notice, the tapping phone included, and what stays reachable with `tap_unlock = false` (one refusal arm in the daemon, one poll per 60 s in `soos-remote`); the tap ADR keeps the PTU23 needles.
-- **F2 [MINOR]** The per-UID connection budget (`DEFAULT_MAX_CONNECTIONS_PER_UID = 2`, `crates/admission/src/limits.rs:29`) is not in the plan, and section 2 calls the existing requests short-lived although a camera view holds a connection. — Required plan change: section 5.2 states "one connection per poll, closed as soon as the answer is read, never held between polls" (the rule `Docs/IPC_PROTOCOL.md:545-548` states for the sonar helper); section 6 adds the budget; section 7 adds "with both connections of the UID in use every poll fails and the notice waits"; PTN10 adds a test that the fake daemon sees the connection closed right after its answer; section 10 adds the "Interaction with face unlock" paragraph of `Docs/REMOTE_COMPANION.md` and the module comment of `daemon_request.rs` ("rare and human-paced" is no longer true). Decide and state whether one transport error after a served reading keeps the 5 s cadence or goes to 60 s.
-- **F3 [MINOR]** Section 7 omits four ways the notice is lost or late. — Required plan change: add (a) the notice is best effort: it leaves up to 5 s after the unlock (60 s after an error), by one attempt per device with no retry and no carry, so it is lost when the PC is offline at that moment or when the unlocked session stops `soos-remote` first; (b) a process of the owner's UID can use up the per-UID quota and delay it; (c) the baseline compares wall-clock readings (lost or repeated once after a clock step back, in the two cases of section 3); (d) the time shown is the driver tick, up to about 8 s early. `Docs/PROXIMITY_TAP_UNLOCK.md` states them in its new "Activity notice" section.
-- **F4 [MINOR]** PTN7, PTN8 and PTN11 are worded too loosely to fail against three plausible errors. — Required plan change: PTN7 names `account_refused` and `session_changed` among the cases that record nothing and asserts the same `TapStep` with and without a board; PTN8 is written as sequences (the same reading observed again after a notice gives none; `last_unix_ms == started_unix_ms` gives a notice; a difference above `u32::MAX` saturates); PTN11 polls an unchanged served reading at least twice and counts exactly one push.
-- **F5 [MINOR]** Section 8 relies on doubles that are private to `proximity_tap_unlock_tests.rs` (lines 70 and 106), and the plan does not list its edits to existing test files. — Required plan change: state that the doubles are copied into the new test module and that the only edits to existing test files are the three `mod` lines in the `tests/it/main.rs` files.
-- **F6 [MINOR]** Where `run_tap_notice` runs is not specified. — Required plan change: state whether it joins the `supervised` set (a panic ends `serve` as `TaskPanicked`, like the push dispatcher) or stays outside it (like the intruder engine, `server.rs:1450-1451`), and that it ends with `serve`.
-- **F7 [MINOR]** The payload bound is no longer unconditional and the plan does not compute it. — Required plan change: section 5.1 gives the worst case (estimate: about 893 bytes plus the host name at saturated values, against 1024) and either keeps "not sent" with the limit stated, or drops only the tap sentence when the full text does not fit; PTN9 pins the outcome with a host of `MAX_HOST_LEN` characters.
-- **F8 [MINOR]** The inventory of contracts in section 5.1 is incomplete. — Required plan change: list for the developer the substring scans over `crates/push-core/src` (SPL20 and LOC-S5, section 3), the 120-character `bounded(` window and the `expect(` ban of PTU22, the PXY21 log and wiring rules, and the clock rule R3-1. Information, no change needed: an older daemon logs one throttled `warn` per poll of a newer `soos-remote` (the precedent is the 30 s re-probe of `LockStateFace`); with `tap_unlock = true` and no driver (not paired, or the random source failed, `crates/daemon/src/main.rs:371-449`) the desk serves a neutral record and is polled every 5 s for nothing; any `soos` group member learns whether `tap_unlock` is on; the precedent of #380 and #840 adds the exclusivity assertions of a new answer to `crates/protocol/fuzz/fuzz_targets/decode_lock_state.rs`.
-- **F9 [MINOR]** Tests and production code for this spec exist in the worktree before this gate. — Required plan change: none in the spec; the test files are uncommitted and therefore not yet immutable contracts, so they take the additions of F2, F4 and F7 before they are committed.
+1. **[MAJOR] The shared 2 s interval is not enforced between the tap's `UnlockSession` and a remote permit (rule A1).**
+   - Evidence: `tap_unlock.rs:512` reads the clock once per tick. `verify` runs after up to 5 s of awaits (`:322-356`) and `UnlockSession` after up to 3.5 s more (`:365-369`, `:396-423`). Spec §4 records `note_tap(..., tap.last_attempt_at(), ...)`, which is that stale tick time. The board is read (`last_remote_permit`), then `verify` runs, then the board is written (`note_tap`), in three separate steps, so a kind-8 `Open` can land in between.
+   - Fix:
+     - (a) One board call covers read, verify and write under the same lock, for example `UnlockArbiterBoard::tap_verify(uid, |last_remote| { tap.note_external_attempt(..); tap.verify(..) })` or a guard, with no await inside.
+     - (b) On a grant, the arbiter marks the owner's UID "tap unlock in flight": `remote_permit` answers `RateLimited` while the mark is set. Clear the mark after the `bounded(... self.sessions.unlock(` call returned, with a `note_tap` at a fresh time. Compute that time as `now_mono_ms + step_started.elapsed()` from `tokio::time::Instant`, so paused-time tests stay deterministic.
+     - Place the new code outside the 120-byte window before the `bounded(` call, so PTU22 still holds.
+     - Add tests: a remote permit during `confirm` is refused, and a remote permit 1 s after the tap's `UnlockSession` is refused even when that call ran 3 s after the tick.
+2. **[MAJOR] A new daemon can push the companion into the kind-5 fallback, which skips the tap lockout (rules A2/A4, fail closed).**
+   - Evidence: `dispatcher.rs:938-950` and `:1163-1166` close connections unanswered. The per-UID cap is 2 (`admission/src/limits.rs:29`), and the companion's notice poller already uses one of them (ADR (15)(d)). The client turns every `Io` into a kind-5 fallback until it has seen one served answer (spec §5).
+   - Preferred fix: when an arbiter is wired (`tap_unlock = true`), the daemon also checks the arbiter in the kind-5 step, before `handle_remote_unlock_permit`, and answers `Unavailable`/`RateLimited` for both refusals. Today's kind-5 client maps that answer to `Err(Protocol)`, so the companion answers `503 unavailable`.
+     - This makes the fallback safe whichever daemon answers it, and closes the old-companion skew of Finding 4.
+     - It does not touch HWK42/43 (no arbiter wired) or HWK45 (contains-checks on the handler body; the new code sits in its own step before it, after `if req.kind == RequestKind::RemoteUnlockPermit {`, or in a helper called first).
+     - State it in ADR item (16) as part of option A rule 4 ("fallback to today's behaviour" applies to an older daemon only).
+   - Minimum fix, if the owner refuses kind-5 arbitration: fall back only after a kind-8 retry that also ends in EOF after a full write, never on a connect error, a peer-uid mismatch or a timeout. Restate the residual precisely: the 2-connection cap, the auth-reserve rejection, and a process of the owner's UID can trigger it.
+3. **[MINOR] Spec §3 says a rate-limited honest tap "is delayed, not lost". The phone serves an answer once (ADR (8), (13)(d), (14)(a)), so the next read is empty and the owner must tap again.**
+   - Effect: PTS7's double re-serves the answer, so the test checks behaviour the hardware cannot have.
+   - Fix, either of:
+     - keep the one refused answer in the driver (one 207-byte slot, dropped when its challenge expires or on any context reset) and re-verify it on the next step; or
+     - drop the claim, document "tap again", and make the PTS7 double serve each answer once (empty on later reads), with the grant coming from a second tap on a new challenge.
+4. **[MINOR] Version skew.**
+   - A new daemon with an old, still running user `soos-remote` (user units are not restarted by a package upgrade) sends kind 5 and bypasses option A until the companion restarts.
+   - A daemon downgrade after a served answer makes every remote unlock fail with `Err(Io)` until the companion restarts.
+   - Fix: Finding 2's preferred fix closes the first case. Document both cases in `Docs/REMOTE_COMPANION.md` and ADR item (16).
+5. **[MINOR] Bounded table evicts a fresh entry.**
+   - Fix: on insert, first prune entries older than `MIN_TAP_ATTEMPT_INTERVAL_MS`. If `MAX_ARBITER_UIDS` fresh entries remain, answer `RateLimited` for the new UID (fail closed) and never evict a fresh entry. Add a PTS3 case.
+6. **[MINOR] Hidden pins the developer must respect** (state them in the spec):
+   - `tap_unlock.rs` keeps exactly one `board.record(`, and no other daemon-family file may contain `board.record(` (PTN12, `tap_unlock_notice_contract.rs:207-236`). Name the arbiter calls `note_tap` / `remote_permit`, never `…board.record(`.
+   - The new `unlock_arbiter.rs` must not name `TapNoticeBoard` outside comments (closed list at `:242-251`).
+   - The new dispatcher code must not mention `RequestKind::TapUnlockNotice` in code (count 1, `:157-161`).
+   - `tap_unlock.rs` stays free of `unwrap()` and `expect(` (PTU22).
+   - `Docs/IPC_PROTOCOL.md` needs the exact row `` | `RequestKind::RemoteUnlockGate` | 8 | ``.
+7. **[MINOR] The fallback can double the exchange time:** kind 8 plus kind 5 can take 2 × 750 ms, inside a 2 s `UNLOCK_FLOW_DEADLINE_MS` that also covers the snapshot read (`remote/src/lib.rs:173-178`).
+   - The outcome is still a refusal (503), but state it.
+   - Prefer Finding 2's retry rule, so a timeout never triggers the fallback.
 
-## 5. Verdict
-No CRITICAL and no MAJOR finding. The design holds on the points attacked: the wire answer is exclusive with the four other answers for every byte string, the handler never answers `Allow`, the record is written after the single bounded unlock call and cannot delay it, nothing secret is in the record, every row of the watch table is correct and bounded, and the placement leaves SPL20, RMC-S4, PXY13, PXY14, PTU22 and HWK45 green without an edit. No existing test is changed beyond three registration lines.
+## 5. Verdict (first pass)
+REVISION_REQUIRED (superseded by section 6).
 
-The nine MINOR findings are required amendments, not options: F1 (ADR 2026-11-20), F2 (connection budget and its test) and F3 (residuals) change what the documents and one test must say, and are folded into the spec and the PTN rows before the contract tests are committed.
+## 6. Re-evaluation of Revision 1 (spec section 9 and the working-tree code, read only)
+| Finding | Resolution checked in code | Status |
+|---|---|---|
+| 1 | `crates/proximity/src/arbiter.rs` `verify_tap`: the remote read, `TapUnlock::verify` and the mirror run in one call. `tap_unlock.rs` runs it under `UnlockArbiterBoard::with_arbiter`, with no await inside, and a poisoned lock gives `RateLimited`. A grant sets the in-flight mark, and `remote_permit` refuses for up to `MAX_TAP_UNLOCK_IN_FLIGHT_MS` = 15 000. A `const` assert checks the post-grant path (13 500 ms) against it. `end_tap_unlock(uid, now + started.elapsed())` runs after `confirm`/`unlock` on both arms. The PTU22 window before `bounded(` is untouched, and no `unwrap()`/`expect(` was added. Tests: `test_pts7_unlock_in_flight_refuses_the_remote_unlock`, `test_pts4_verify_tap_and_unlock_in_flight` | Resolved |
+| 2, 4 | `dispatcher.rs` `shared_unlock_limit` is applied by `handle_remote_unlock_permit` after the key-mode decision, when a board exists, and by `handle_remote_unlock_gate`. Without a board, both kinds answer as before (HWK42 wires no board). The HWK45 needles are kept (`if self.key_mode.allows_remote_unlock() {`, `Verdict::Deny`, `.send(RequestKind::RemoteUnlockPermit)`, the `Permitted` mapping, the `main.rs` substring). An older companion maps `Deny`/`RateLimited` and `Unavailable`/`RateLimited` to `Protocol`, so it answers 503 (fail closed). No existing HWK43 case uses those pairs (`unlock_permit_ipc_tests.rs:152-215`) | Resolved |
+| 2, 7 | `daemon_request.rs` adds `ExchangeError::Closed`: a 0-byte first read after a full write. Other callers map it to `Io` (`lost_mode.rs`, `tap_notice.rs`). `unlock_permit.rs` `gate()` falls back only on `Closed`. There is no sticky flag, and both kinds share `permit_of` | Resolved |
+| 3 | Spec §9.4. The PTS7 test now empties the answer after the refused read and grants on a second tap | Resolved |
+| 5 | `remote_permit` prunes entries older than the interval and refuses a new account when 16 fresh entries remain. Stated as a residual | Resolved |
+| 6 | Spec §9.6 lists the pins. The driver keeps one `board.record(` and the new module does not name `TapNoticeBoard` | Resolved |
+
+Remaining notes (MINOR, none blocking):
+- **R1, stale docs:** the doc comment of `handle_remote_unlock_permit` (`dispatcher.rs`, "Read-only: no attempt") is now false when tap unlock is on (a permit records an attempt). The same applies to the `RemoteUnlockPermit` doc in `crates/protocol/src/types.rs` and the HWK42/HWK43 wording in `Docs/DAEMON.md` and `Docs/IPC_PROTOCOL.md`. Update the prose and keep the HWK45 needles.
+- **R2, formatting:** two long `use` lines (`tap_unlock.rs` `soos_proximity::{…MAX_TAP_UNLOCK_IN_FLIGHT_MS…}`, `daemon/src/main.rs` `…UnlockArbiterBoard…`) and the `.with_tap_gate()` chain in `remote/src/main.rs` are not rustfmt-clean. Run `cargo fmt --all` before the gate. HWK45 needs the substring `.with_unlock_permit(Arc::new(DaemonUnlockPermitClient::new(`, and rustfmt keeps it.
+- **R3, kind-8 recording:** a kind-8 request that is recorded `Open` but whose reply is lost (the connection fails after the daemon answers) leaves the next fallback or retry `RateLimited` for 2 s. This fails closed; state it in the residuals.
 
 VALIDATION_VERDICT: APPROVED
