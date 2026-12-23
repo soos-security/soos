@@ -85,6 +85,13 @@ pub enum RequestKind {
     /// to decode it and closes the connection; the bridge then asks with `LockState` (no
     /// signal).
     LockStateFace = 6,
+    /// The newest accepted proximity tap unlocks of `uid_hint` (GitHub #684, ADR 2026-12-19
+    /// "Proximity Tap Unlock: Signed Challenge From the Paired Phone" item (15)): `soos-remote`
+    /// polls it to send the activity notice. Read-only, same `SO_PEERCRED` rule as `Auth`,
+    /// answered with a [`TapUnlockNoticeResponse`], or with a refusal [`Response`] (`Deny` /
+    /// `PolicyRefused`) when `[proximity] tap_unlock` is off. A daemon older than this change
+    /// fails to decode it and closes the connection; the companion then asks less often.
+    TapUnlockNotice = 7,
 }
 
 /// Telemetry event notified by the PAM module to the daemon (best-effort).
@@ -503,6 +510,50 @@ impl LockStateFaceResponse {
     #[must_use]
     pub fn is_current(&self) -> bool {
         self.version == CURRENT_VERSION
+    }
+}
+
+/// Largest encoded [`TapUnlockNoticeResponse`] payload: `version` (1) + `request_id` (32) +
+/// `sequence` and `last_unix_ms` (`u64` varints, at most 10 each) + `phone` (`u32` varint, at
+/// most 5).
+pub const TAP_UNLOCK_NOTICE_RESPONSE_MAX_PAYLOAD: usize = 58;
+
+/// Answer to `RequestKind::TapUnlockNotice` (bounded by
+/// [`TAP_UNLOCK_NOTICE_RESPONSE_MAX_PAYLOAD`]; GitHub #684).
+///
+/// What the daemon tells `soos-remote` about the accepted proximity tap unlocks of the asking
+/// UID: a count, the time of the newest one and a short fingerprint of the paired phone. It
+/// carries no key, signature, nonce, address, signal strength or session id. Bound to the
+/// request like a [`Response`]. After the version byte and the request id it holds exactly three
+/// varints where a [`Response`] holds four, so the two never decode as each other (strict
+/// codec); it is longer than every lock-state and status answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TapUnlockNoticeResponse {
+    /// Protocol version.
+    pub version: u8,
+    /// Identifier of the request this answers.
+    pub request_id: RequestId,
+    /// Accepted tap unlocks of the UID since the daemon started; `0` when there was none. It
+    /// restarts when the daemon restarts: a lower value starts a new epoch.
+    pub sequence: u64,
+    /// PC wall clock (Unix milliseconds) of the newest one; `0` when `sequence` is `0`.
+    pub last_unix_ms: u64,
+    /// First four bytes (big endian) of the paired phone's random device id, the eight hex
+    /// digits the daemon logs for an accepted tap; `0` when `sequence` is `0`.
+    pub phone: u32,
+}
+
+impl TapUnlockNoticeResponse {
+    /// Whether the response carries [`CURRENT_VERSION`].
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.version == CURRENT_VERSION
+    }
+
+    /// Whether the response answers the request `request_id`.
+    #[must_use]
+    pub fn matches_request(&self, request_id: &RequestId) -> bool {
+        self.request_id == *request_id
     }
 }
 

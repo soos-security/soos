@@ -822,7 +822,7 @@ over the Internet** (an accepted `POST /api/unlock` through Funnel; a tailnet un
 notified). The text is fixed: "Activity on your PC — A passkey was added", "… PC unlocked over
 the Internet" (counts when several events are merged), or "Update from your PC — Open soos for
 details" with `push_previews = "generic"`. It carries counts only, never a fingerprint, a time or
-an identity. The first notice goes out at once, then at most one per minute (events in between
+an identity (the one exception is the proximity tap unlock part described below). The first notice goes out at once, then at most one per minute (events in between
 are merged); one attempt per device, no retry, outside the 20-per-hour alert budget. A Funnel
 login and a camera view send **no** notice (camera: owner decision of 2026-10-07; both are owner
 questions of #478).
@@ -835,6 +835,26 @@ intruder alarms triggered, but the PC could not ring"). The encrypted payload ga
 `intruder_alarms` and `intruder_alarms_silent` only when one of them is not zero
 (`PAYLOAD_VERSION` stays 1). With `push_previews = "generic"` the notice keeps "Update from your PC —
 Open soos for details" and never names the alarm.
+
+A **proximity tap unlock** (GitHub #684, `Docs/PROXIMITY_TAP_UNLOCK.md` section 2, off by default
+on the PC) adds one sentence after the intruder alarm sentences: "PC unlocked by a tap on the
+paired phone a1b2c3d4 at 2026-12-22 14:05 UTC" ("{n} tap unlocks from the paired phone a1b2c3d4,
+the last at …" when several are merged). Unlike the other parts of the activity notice it carries
+a time (the UTC minute of the newest tap unlock on the PC clock) and a fingerprint (the eight hex
+digits of the paired phone's device id that the daemon logs); the encrypted payload gains
+`tap_unlocks`, `tap_last_unix_ms` and `tap_phone` only when a tap unlock is reported, and the
+notification still has no event time of its own. The daemon unlocks, so `soos-remote` learns of
+it by asking: while Web Push is active it sends the daemon one bounded request
+(`RequestKind::TapUnlockNotice`, own uid, root peer required, connect 250 ms, exchange 500 ms,
+one connection per request, closed once the answer is read) every 5 s while the daemon serves it
+and every 60 s otherwise; a request that fails after a served one is retried every 5 s, at most
+12 times in a row. It reports each accepted tap unlock once. A tap unlock made while
+`soos-remote` is stopped is not reported later. Every subscribed device gets the notice, the
+paired phone included when it is subscribed. The tap part adds at most 182 bytes to the payload:
+with a host name of at most 131 bytes the notice always fits the 1024-byte body; with the longest
+one (253) it fits while every merged count is below 100. A notice that would not fit is sent
+without the tap sentence, then without the tap part, so a tap unlock never costs the other parts
+(`Docs/PROXIMITY_TAP_UNLOCK.md` lists the limits).
 
 **Setup** (owner steps, nothing is enabled by `scripts/install_remote.sh`; `scripts/setup.sh` of section 4 does steps 1–3 for you):
 

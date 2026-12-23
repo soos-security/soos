@@ -4693,6 +4693,13 @@ mod proximity_pairing_contract;
 #[cfg(test)]
 mod proximity_tap_unlock_contract;
 
+/// Activity notice of a proximity tap unlock (GitHub #684, ADR 2026-12-19 "Proximity Tap Unlock:
+/// Signed Challenge From the Paired Phone" item (15), rows PTN12-PTN14): the read-only daemon
+/// request behind `tap_unlock`, the record written after `UnlockSession`, the companion poll
+/// without logind access, the placement under the closed lists, docs, ADR and matrix.
+#[cfg(test)]
+mod tap_unlock_notice_contract;
+
 /// `soos-admin remote serve-check` wiring (security review 2026-11-10, PWEB-01, GitHub #586,
 /// row TSV10): printed by setup after the Serve/Funnel command, documented, NixOS path rewrite.
 #[cfg(test)]

@@ -1,10 +1,13 @@
 //! One short-lived, bounded request to the daemon socket, shared by the lost-mode arming
-//! ([`crate::lost_mode`]) and the remote unlock permit ([`crate::unlock_permit`]).
+//! ([`crate::lost_mode`]), the remote unlock permit ([`crate::unlock_permit`]) and the tap
+//! unlock notice ([`crate::tap_notice`]).
 //!
-//! One connection per request (both are rare and human-paced). The daemon peer must have the
+//! One connection per request, closed when the reply is read: the first two are rare and
+//! human-paced, the notice is polled every few seconds at most. The daemon peer must have the
 //! expected uid (root in production), checked before any byte is written; connect and the
-//! exchange each have their own bound; the reply must be a framed `Response` bound to the
-//! request and fresh. No logging here (the server writes the audit lines).
+//! exchange each have their own bound. `send` returns a framed `Response` bound to the request
+//! and fresh; `exchange` returns the raw frame for a kind with an answer type of its own, and
+//! its caller checks the binding. No logging here (the server writes the audit lines).
 
 use std::path::Path;
 use std::time::Duration;
@@ -45,6 +48,17 @@ pub(crate) struct DaemonRequest<'a> {
 impl DaemonRequest<'_> {
     /// Sends one `kind` request and returns the fresh reply bound to it.
     pub(crate) async fn send(&self, kind: RequestKind) -> Result<Response, ExchangeError> {
+        let (buf, request_id) = self.exchange(kind).await?;
+        bound_fresh_reply(&buf, &request_id)
+    }
+
+    /// Sends one `kind` request and returns the reply frame (length prefix included, at most
+    /// `MAX_MESSAGE_SIZE`) and the request id, for a kind that is not always answered with a
+    /// `Response`. The caller decodes the frame and checks its binding to the id.
+    pub(crate) async fn exchange(
+        &self,
+        kind: RequestKind,
+    ) -> Result<(Vec<u8>, RequestId), ExchangeError> {
         let mut request_id: RequestId = [0u8; REQUEST_ID_LEN];
         (self.random)(&mut request_id).map_err(|_| ExchangeError::Io)?;
         let request = Request {
@@ -103,7 +117,7 @@ impl DaemonRequest<'_> {
         let buf = timeout(Duration::from_millis(self.io_timeout_ms), io)
             .await
             .map_err(|_| ExchangeError::Io)??;
-        bound_fresh_reply(&buf, &request_id)
+        Ok((buf, request_id))
     }
 }
 
@@ -120,7 +134,10 @@ fn monotonic_now_ns() -> u64 {
 }
 
 /// Decodes a framed reply that must be bound to the request and fresh.
-fn bound_fresh_reply(buf: &[u8], request_id: &RequestId) -> Result<Response, ExchangeError> {
+pub(crate) fn bound_fresh_reply(
+    buf: &[u8],
+    request_id: &RequestId,
+) -> Result<Response, ExchangeError> {
     let response = decode::<Response>(buf).map_err(|_| ExchangeError::Protocol)?;
     if !response.matches_request(request_id) {
         return Err(ExchangeError::Protocol);

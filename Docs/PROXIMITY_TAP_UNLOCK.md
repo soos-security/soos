@@ -1,7 +1,8 @@
 # Proximity Tap Unlock (GitHub #684)
 
-Unlock the locked PC with a tap on the paired phone. The PC side and the Android app side are
-built (section 3, "The app"); hardware validation and the activity notice are open (section 6).
+Unlock the locked PC with a tap on the paired phone. The PC side, the Android app side (section 3,
+"The app") and the activity notice (section 2, "Activity notice") are built; hardware validation
+and a rate limit shared with the remote unlock are open (section 6).
 Decision record in `AI/DECISIONS.md`:
 ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone". Proximity alone never unlocks: a grant needs three things at
 once, the owner's explicit tap on the phone (intent), a signature of the paired phone's key over
@@ -114,9 +115,71 @@ the whole cache. The extra read runs inside the driver's 2 s call bound, which s
 
 Every accepted tap leaves one `info` line naming an 8-hex-digit fingerprint of the paired phone's
 random device id (`phone_id`); every refused answer one line naming the refusal. No nonce, key,
-signature, Bluetooth address or session id is logged. The activity notice to the other paired
-devices (like the Funnel unlock notice of `soos-remote`) is **not delivered yet**: it needs a
-channel from the daemon to `soos-remote` (open point of the ADR).
+signature, Bluetooth address or session id is logged. The owner's other devices are told through
+`soos-remote` (next section).
+
+### Activity notice
+
+After a tap unlock, the devices subscribed to the Web Push notifications of `soos-remote`
+(`Docs/REMOTE_COMPANION.md` section 2d) receive the activity notice **"PC unlocked by a tap on the
+paired phone a1b2c3d4 at 2026-12-22 14:05 UTC"**. The eight hex digits are the fingerprint of the
+paired phone's device id, the one the daemon logs; the time is the UTC minute of the unlock on the
+PC clock. Several tap unlocks merged into one notice read "3 tap unlocks from the paired phone
+a1b2c3d4, the last at 2026-12-22 14:05 UTC". With `push_previews = "generic"` the notice keeps
+"Update from your PC — Open soos for details". It follows the schedule of the other activity
+notices: the first at once, then at most one per minute, one attempt per device.
+
+How it gets there. The daemon is root and has no push path; `soos-remote` runs as the owner and
+has one. `soos-remote` therefore asks the daemon on its existing socket, with the request kind
+`RequestKind::TapUnlockNotice` (`Docs/IPC_PROTOCOL.md` section 18):
+
+- The daemon keeps **one record**: the number of accepted tap unlocks of the owner's account
+  since it started, the time of the newest one and the phone fingerprint. The tap driver writes
+  it only after the `UnlockSession` call returned (also after a call that timed out, because
+  logind may still have run it). Writing never waits for anyone, so a slow, stopped or absent
+  `soos-remote` cannot delay or change an unlock.
+- A peer reads the record of **its own account only** (the `SO_PEERCRED` rule of the socket; root
+  may read any), at most 2 answers per second per account. The answer is at most 58 bytes and
+  holds the three values above: no key, signature, nonce, Bluetooth address, signal strength or
+  session id.
+- With `tap_unlock = false` (the default) the record does not exist and the daemon answers the
+  request with one fixed refusal.
+- `soos-remote` asks only while its Web Push is active, with one connection per request, closed
+  as soon as the answer is read: every 5 s while the daemon serves the record, every 60 s after
+  a refusal (tap unlock off) or while the daemon never answered (an older daemon, no daemon). A
+  request that fails after the daemon served the record is retried every 5 s, at most 12 times
+  in a row, then every 60 s. It reports each accepted tap unlock once, never again for an
+  unchanged record. This path only reads: it cannot unlock anything.
+
+Limits, stated plainly:
+
+- The notice is best effort. It leaves up to 5 s after the unlock, with one attempt per device
+  and no retry. A device that stays offline longer than the push service keeps the message does
+  not get it.
+- Every subscribed device gets the notice, the paired phone included when it is subscribed:
+  nothing links a Bluetooth pairing to a push subscription.
+- A tap unlock made while `soos-remote` is not running is not notified later (nothing is stored
+  on disk), and the daemon forgets its record when it restarts.
+- The daemon admits two connections per account at once. While both are in use (for example a
+  lock-screen bridge and a camera view of `soos-remote`), the requests fail and the notice waits
+  for a free connection. Such a request is closed, unanswered, on the extra connection the
+  daemon keeps for one face authentication of the account, and the daemon logs `Non-Auth message
+  on the auth-reserved connection; closing connection` at `warn` (rate-limited): that line is
+  this poll, not an attack. A face authentication of the same account that starts in those few
+  milliseconds falls back to the password. Another process of the owner's account can also use
+  up the 2 answers per second.
+- If the PC clock is set back between the start of `soos-remote` and a tap unlock, the first
+  record `soos-remote` reads can look older than its own start and is then not notified.
+- After a timed-out `UnlockSession` the notice is sent although the session may still be locked.
+- The time shown is when the daemon accepted the tap, up to about 8 s before the unlock itself.
+- With a host name longer than 131 bytes, a notice that merges very many events of every kind
+  can exceed the 1024-byte push body (with the longest valid host name, 253 bytes, from 100
+  events of every kind in one notice). The notice is then sent without the tap sentence, its
+  three fields staying in the encrypted payload, and without the tap part when even that does
+  not fit: a tap unlock never costs the other parts of the notice. In both cases the notification
+  the owner sees does not mention the tap unlock (no client shows the three fields), and nothing
+  records that the sentence was left out; the daemon's log line of the accepted tap remains.
+- Any process running as the owner can read the owner's record (count, time, fingerprint).
 
 ## 3. The phone contract
 
@@ -261,8 +324,9 @@ unlock needs a deliberate action on the phone, not a reflex on a ringing notific
 
 ## 6. Not built yet
 
-- **The activity notice** to the other paired devices (section 2).
 - **Hardware validation**: BlueZ `Device1.Connect`, `WriteValue` and `ReadValue` against a real
   phone, within the 2 s call bound; the app's prompt, `BiometricPrompt` and StrongBox behaviour
-  on Android 12, 13 and 14+ (the app is built and tested in CI only, #735 shell).
+  on Android 12, 13 and 14+ (the app is built and tested in CI only, #735 shell); the path of the
+  activity notice from a real tap to a real phone (section 2; tested with doubles only).
+- **A rate limit shared with the remote unlock** (section 2, "Rate limit").
 - **Wear OS** (owner question 2 of #684): not built.

@@ -22,5 +22,6 @@ mod gate_tests;
 mod machine_tests;
 mod record_tests;
 mod status_tests;
+mod tap_notice_tests;
 mod tap_tests;
 mod walk_away_tests;

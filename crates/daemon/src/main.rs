@@ -30,7 +30,7 @@ use soos_daemon::presence::{DEFAULT_DRM_SYSFS_DIR, DEFAULT_KILL_SWITCH_DIR};
 use soos_daemon::proximity::gate::load_pairing_record;
 use soos_daemon::proximity::{
     remove_status, supervise_runner, write_status, PairingStore, ProximityGate, ProximityMonitor,
-    ProximityRunner, TapUnlockDriver, ZbusBluez, BLUEZ_CALL_TIMEOUT_MS,
+    ProximityRunner, TapNoticeBoard, TapUnlockDriver, ZbusBluez, BLUEZ_CALL_TIMEOUT_MS,
 };
 use soos_daemon::sd_notify::{self, NotifyOutcome};
 use soos_daemon::shutdown::{
@@ -262,6 +262,12 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     if let Some(ref gate) = proximity_gate {
         dispatcher_builder = dispatcher_builder.with_proximity_gate(gate.clone());
     }
+    // Activity notice of a tap unlock (GitHub #684): the record `soos-remote` polls exists only
+    // with `[proximity] tap_unlock = true`; off, the request kind is answered with a refusal.
+    let tap_notice = proximity_settings.tap_unlock.then(TapNoticeBoard::new);
+    if let Some(ref board) = tap_notice {
+        dispatcher_builder = dispatcher_builder.with_tap_notice_board(board.clone());
+    }
     // Unlock with a physical security key (GitHub #817, `[hwkey] mode`, off by default): the
     // dispatcher runs the PIN blind relay only behind a mode other than `off`.
     if config.hwkey.mode != soos_hwkey::KeyMode::Off {
@@ -400,6 +406,11 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                     config.hwkey.mode.allows_remote_unlock(),
                     Arc::new(SystemAccountGuard::new()),
                 );
+                // An accepted tap unlock is written to the board the dispatcher answers from.
+                let tap_driver = match (tap_driver, tap_notice.clone()) {
+                    (Some(driver), Some(board)) => Some(driver.with_notice_board(board)),
+                    (driver, _) => driver,
+                };
                 let runner_task = tokio::spawn(runner.run(stop_rx.clone()));
                 let runner_abort = runner_task.abort_handle();
                 let tap_abort = match tap_driver {

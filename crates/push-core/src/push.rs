@@ -1524,11 +1524,11 @@ struct ActivityPayload<'a> {
     web_push: u32,
     mutable: bool,
     notification: NotificationText<'a>,
-    soos: PayloadActivity,
+    soos: PayloadActivity<'a>,
 }
 
 #[derive(Serialize)]
-struct PayloadActivity {
+struct PayloadActivity<'a> {
     v: u32,
     kind: &'static str,
     passkeys_added: u32,
@@ -1541,6 +1541,28 @@ struct PayloadActivity {
     intruder_alarms: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     intruder_alarms_silent: Option<u32>,
+    /// Present iff the notice has a tap unlock part (GitHub #684), so a notice without one
+    /// keeps the exact bytes of before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tap_unlocks: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tap_last_unix_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tap_phone: Option<&'a str>,
+}
+
+/// The proximity tap unlock part of an activity payload (GitHub #684), built by
+/// `crate::tap_notice`: the sentence of the detailed preview and the three `soos` fields.
+pub(crate) struct ActivityTapPart {
+    /// The sentence, placed after the intruder alarm sentences; `None` leaves it out (the
+    /// fields stay), for a notice that would not fit the plaintext bound with it.
+    pub(crate) sentence: Option<String>,
+    /// `soos.tap_unlocks`.
+    pub(crate) unlocks: u32,
+    /// `soos.tap_last_unix_ms`.
+    pub(crate) last_unix_ms: u64,
+    /// `soos.tap_phone`: eight lowercase hex digits.
+    pub(crate) phone: String,
 }
 
 /// The fixed-vocabulary sentences of the intruder alarm counts (GitHub #743, spec §1b.8): rang,
@@ -1617,7 +1639,7 @@ pub fn activity_payload_with(
     previews: PushPreviews,
     rp_id: &str,
 ) -> Result<Vec<u8>, WebPushError> {
-    render_activity(notice, alarm, previews, rp_id, None)
+    render_activity(notice, alarm, None, previews, rp_id, None)
 }
 
 /// [`activity_payload_with`] stamped with the message's sequence number and receipt tag
@@ -1632,12 +1654,16 @@ pub fn activity_payload_stamped(
     rp_id: &str,
     stamp: &PushStamp,
 ) -> Result<Vec<u8>, WebPushError> {
-    render_activity(notice, alarm, previews, rp_id, Some(stamp))
+    render_activity(notice, alarm, None, previews, rp_id, Some(stamp))
 }
 
-fn render_activity(
+/// The one renderer of the activity payload. `tap` (GitHub #684, `crate::tap_notice`) adds its
+/// sentence after the alarm sentences and its three fields to the `soos` object; `None` keeps
+/// the exact bytes of an activity notice without a tap unlock.
+pub(crate) fn render_activity(
     notice: &ActivityNotice,
     alarm: &AlarmNotice,
+    tap: Option<&ActivityTapPart>,
     previews: PushPreviews,
     rp_id: &str,
     stamp: Option<&PushStamp>,
@@ -1646,6 +1672,7 @@ fn render_activity(
         PushPreviews::Generic => ("Update from your PC", "Open soos for details".to_string()),
         PushPreviews::Detailed => {
             let mut parts = alarm_sentences(alarm);
+            parts.extend(tap.and_then(|tap| tap.sentence.clone()));
             parts.extend(activity_sentences(notice));
             ("Activity on your PC", parts.join("; "))
         }
@@ -1672,6 +1699,9 @@ fn render_activity(
             funnel_rings: notice.funnel_rings,
             intruder_alarms: with_alarm.then_some(alarm.alarms),
             intruder_alarms_silent: with_alarm.then_some(alarm.silent),
+            tap_unlocks: tap.map(|tap| tap.unlocks),
+            tap_last_unix_ms: tap.map(|tap| tap.last_unix_ms),
+            tap_phone: tap.map(|tap| tap.phone.as_str()),
         },
     })
 }

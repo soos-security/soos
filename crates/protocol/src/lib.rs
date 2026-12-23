@@ -66,7 +66,8 @@ pub use sonar::{
 };
 pub use types::{
     Event, EventKind, LockStateFaceResponse, LockStateResponse, LockWidgetState, ReasonClass,
-    Request, RequestKind, Response, ResponseFreshnessError, StatusResponse, Verdict,
-    CURRENT_VERSION, LOCK_STATE_FACE_RESPONSE_MAX_PAYLOAD, LOCK_STATE_RESPONSE_MAX_PAYLOAD,
-    MAX_MESSAGE_SIZE, MAX_RESPONSE_FUTURE_SKEW_NS, MAX_SERVICE_LEN, REQUEST_ID_LEN,
+    Request, RequestKind, Response, ResponseFreshnessError, StatusResponse,
+    TapUnlockNoticeResponse, Verdict, CURRENT_VERSION, LOCK_STATE_FACE_RESPONSE_MAX_PAYLOAD,
+    LOCK_STATE_RESPONSE_MAX_PAYLOAD, MAX_MESSAGE_SIZE, MAX_RESPONSE_FUTURE_SKEW_NS,
+    MAX_SERVICE_LEN, REQUEST_ID_LEN, TAP_UNLOCK_NOTICE_RESPONSE_MAX_PAYLOAD,
 };

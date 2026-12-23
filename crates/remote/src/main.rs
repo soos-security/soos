@@ -81,6 +81,7 @@ use soos_remote::ring::RingSettings;
 use soos_remote::server::{serve, ServerState};
 use soos_remote::sessions_revoke::request_revoke_all;
 use soos_remote::socket::{bind_listener, prepare_socket_dir, SocketError};
+use soos_remote::tap_notice::DaemonTapNoticeClient;
 use soos_remote::unlock_permit::DaemonUnlockPermitClient;
 use soos_remote::{
     CAMERA_DAEMON_SOCKET_PATH, EXIT_CONFIG, EXIT_RUNTIME, KILL_SWITCH_PATH, MAX_PASSKEYS,
@@ -799,6 +800,12 @@ async fn run(
             uid,
         )))
         .with_unlock_permit(Arc::new(DaemonUnlockPermitClient::new(
+            PathBuf::from(CAMERA_DAEMON_SOCKET_PATH),
+            uid,
+        )))
+        // GitHub #684: the activity notice of a proximity tap unlock. Polled only when Web Push
+        // is active; the daemon answers a refusal unless `[proximity] tap_unlock` is on.
+        .with_tap_notice(Arc::new(DaemonTapNoticeClient::new(
             PathBuf::from(CAMERA_DAEMON_SOCKET_PATH),
             uid,
         )));

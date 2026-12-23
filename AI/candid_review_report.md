@@ -1,143 +1,181 @@
 # Candid Review Report
 
-- **Date**: 2026-12-23 (fourth round, after the rebase on `c0a90f74`, PR #902; round 1,
-  fingerprint `ddb4453c…7265`, ended in CHANGES_REQUESTED; rounds 2 and 3, fingerprints
-  `7e7fca3c…29de` and `dc2f9c29…0929`, were APPROVED)
-- **Target Branch**: `feat/phone-pairing-first-try`
-- **Base (merge-base)**: `c0a90f74`
-- **Reviewed-Diff-Fingerprint**: `db3e6646cf04185ac2228030f44fda1d25d1bc4cab3fe9e952a9e079f3cc629e`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`,
-  `AI/architect_spec_phone_pairing_first_try.md` (new),
-  `AI/walkthroughs/469_phone_pairing_first_try.md` (new), `Docs/REMOTE_COMPANION.md`,
-  `android/app/build.gradle.kts`, `android/app/src/main/AndroidManifest.xml`,
-  `android/app/src/main/java/org/soos/remote/{Launcher,LinkActivity}.kt`,
-  `android/app/src/main/java/org/soos/remote/{Pairing,PairingScreen,ScanActivity}.kt` (new),
-  `android/app/src/test/java/org/soos/remote/PairingTest.kt` (new),
-  `android/gradle/libs.versions.toml`, `android/gradle/verification-metadata.xml`,
-  `crates/remote/assets/app.js`, `crates/remote/assets/index.html`, `scripts/android_build.sh`,
-  `tests/invariants/src/android_pairing_scan_contract.rs` (new),
-  `tests/invariants/src/android_twa_contract.rs`, `tests/invariants/src/lib.rs`,
-  `tests/invariants/src/remote_pairing_landing_contract.rs` (new)
-
-No cargo, Gradle or nix build or test was run for this review (shared build lock). The review is
-a reading of the frozen patch, of the code it lands in and of what PR #902 changed on `main`.
-The library checks and JVM shell runs of rounds 1 and 2 still apply: `Pairing.kt` and
-`PairingTest.kt` have the blob ids reviewed then.
-
-What this round covers:
-
-- The rebase. The rebased commit `1225b3f5` differs from the pre-rebase head `bc10ceca` only in
-  `AI/DECISIONS.md` and `AI/VERIFICATION_MATRIX.md`, by the lines of #902. Its code and test
-  files have the blob ids of round 3.
-- Five uncommitted edits on top: `LinkActivity.kt` (one branch), the matching needle of the PPF7
-  contract, one spec sentence, matrix row PPF10, one walkthrough paragraph.
+- **Date**: 2026-12-23
+- **Target Branch**: `feat/tap-unlock-activity-notice`
+- **Base (merge-base)**: `6292a81c`
+- **Reviewed-Diff-Fingerprint**: `6470dc0a086dc3940b58d29f1328675d86c00b2da28ced6c6dc7d10aae02f5e9`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`,
+  `AI/MOCK_STRATEGY.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_tap_unlock_activity_notice.md` (new),
+  `AI/walkthroughs/470_tap_unlock_activity_notice.md` (new), `Docs/DAEMON.md`, `Docs/IPC_PROTOCOL.md`,
+  `Docs/PROXIMITY_CRATE.md`, `Docs/PROXIMITY_TAP_UNLOCK.md`, `Docs/PUSH_CORE_CRATE.md`, `Docs/REMOTE_COMPANION.md`,
+  `crates/daemon/src/dispatcher.rs`, `crates/daemon/src/main.rs`, `crates/daemon/src/proximity/mod.rs`,
+  `crates/daemon/src/proximity/tap_notice.rs` (new), `crates/daemon/src/proximity/tap_unlock.rs`,
+  `crates/daemon/tests/it/main.rs`, `crates/daemon/tests/it/tap_unlock_notice_tests.rs` (new),
+  `crates/protocol/src/lib.rs`, `crates/protocol/src/types.rs`, `crates/protocol/tests/tap_unlock_notice_tests.rs` (new),
+  `crates/proximity/src/lib.rs`, `crates/proximity/src/notice.rs` (new), `crates/proximity/tests/it/main.rs`,
+  `crates/proximity/tests/it/tap_notice_tests.rs` (new), `crates/push-core/src/lib.rs`, `crates/push-core/src/push.rs`,
+  `crates/push-core/src/tap_notice.rs` (new), `crates/remote/src/daemon_request.rs`, `crates/remote/src/lib.rs`,
+  `crates/remote/src/main.rs`, `crates/remote/src/push.rs`, `crates/remote/src/server.rs`,
+  `crates/remote/src/tap_notice.rs` (new), `crates/remote/tests/it/main.rs`,
+  `crates/remote/tests/it/tap_notice_tests.rs` (new), `tests/invariants/src/lib.rs`,
+  `tests/invariants/src/tap_unlock_notice_contract.rs` (new)
 
 ## 1. Executive Summary
 
-The change implements the owner decisions of 2026-12-22 for GitHub #899: an in-app QR scan
-(camera2, ZXing core 3.5.4, both polarities), a typed PC address, a one-shot in-memory
-carry-over of the scanned enrollment code, and the "Open in the soos app" card on every
-`#enroll=` landing with a fixed line over Funnel.
+This is the fourth review of the branch. The three earlier ones (fingerprints `cdcf00c3…2f430`,
+`7cbc543c…e39b3`, `9bba8c1f…5066b`) approved the change. Since the third, `main` moved to `6292a81c` (#903, the
+phone app pairing) and was merged into the branch (merge commit `0cfd32c9`), so the earlier fingerprint no longer
+bound anything.
 
-The rebase on #902 is clean. #902 touched the proximity sources, their two JVM tests,
-`android_tap_unlock_contract.rs`, two proximity documents and the registers; none of these files
-is changed by this branch except the two registers, which keep both sides. I found no bad
-interaction between the two changes.
+The change is the activity notice of a proximity tap unlock (GitHub #684): the root daemon keeps one record
+(count, time, 32-bit fingerprint of the phone's random device id), written by the tap driver after its single
+`UnlockSession` call returned; the read-only request kind `RequestKind::TapUnlockNotice` (wire index 7) answers it
+with `TapUnlockNoticeResponse`; `soos-remote` polls it and adds a tap part to the Web Push activity notice. Off by
+default (`[proximity] tap_unlock = false`).
 
-The three suggestions of round 3 are applied as described. No CRITICAL or MAJOR finding. One
-MINOR finding is carried over and needs the owner (no in-tree browser case for the Funnel
-landing). It does not block the push.
+How the delta was established: I kept the patch of the third review (5,659 lines) and compared it with the new
+frozen patch (5,660 lines) section by section. Same 39 files. **36 sections are byte-identical, hunk line numbers
+included.** Three differ:
+
+- `tests/invariants/src/lib.rs`: the hunk position only (line 4680 becomes 4693, #903 registered two modules
+  above it); the added lines are identical.
+- `AI/VERIFICATION_MATRIX.md`: the hunk position only (line 4496 becomes 4514, #903 added its rows above); the
+  content is identical.
+- `AI/walkthroughs/470_tap_unlock_activity_notice.md`: two sentences (the merge of #903 in section 7, the suite
+  count after it in section 8).
+
+**Every Rust section is byte-identical to the third review except the line number of that one hunk in
+`tests/invariants/src/lib.rs`.** No production or test logic moved, and nothing else moved either.
+
+Result: the merge is clean on both sides, and it produced no new finding. The one MINOR process point stands;
+two suggestions remain. No CRITICAL or MAJOR finding.
+
+Limit of this review: I ran no build and no test (task constraint). The test results cited are the author's
+(walkthrough section 8).
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-Against the new `main` the listing is the same as before. The mechanical grep for removed check
-lines has one hit, the ADR line of `AI/DECISIONS.md` (its text contains "assert"); the new line
-is the old line plus this change's amendment as a suffix. The patch has 48 removed lines, the
-same ones as in rounds 2 and 3. The only changes to tests that exist on `main` are the four
-authorized migrations in `tests/invariants/src/android_twa_contract.rs` (59 insertions, 16
-deletions, the blob of round 1):
+Against the new merge-base `6292a81c` (the frozen patch):
 
-| Change | Authorized | At least as strict |
-|---|---|---|
-| `PERMISSIONS` 9 to 10 (`android.permission.CAMERA`), two added assertions | migration 1 | yes |
-| `LIBRARIES` 3 to 4 (`com.google.zxing:core`) | migration 2 | yes |
-| `test_atw2_kotlin_sources_are_four_small_files`: group `PAIRING_KOTLIN_FILES`, three required files, under 600 lines; shell under 400 and proximity under 1,200 unchanged | migration 3 | yes |
-| `test_atw2_manifest_components_are_the_shell_and_the_heartbeat`: `.ScanActivity`, not exported, no filter | migration 4 | yes |
+- Existing test files edited: `crates/daemon/tests/it/main.rs`, `crates/proximity/tests/it/main.rs`,
+  `crates/remote/tests/it/main.rs` (one added `mod` line each), `tests/invariants/src/lib.rs` (7 added lines: a doc
+  comment, `#[cfg(test)]`, the `mod` line). No line removed from a test file: the 49 removed lines of the patch
+  are in production and document files, as in the third review.
+- New test files: `crates/daemon/tests/it/tap_unlock_notice_tests.rs`,
+  `crates/protocol/tests/tap_unlock_notice_tests.rs`, `crates/proximity/tests/it/tap_notice_tests.rs`,
+  `crates/remote/tests/it/tap_notice_tests.rs`, `tests/invariants/src/tap_unlock_notice_contract.rs`.
+- Removed or changed checks: one hit, patch line 31, the prose of the ADR entry of 2026-11-20 in
+  `AI/DECISIONS.md` (it contains "an existing-passkey assertion"). Not a test. **No existing assertion changed or
+  was removed.**
+- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, `tolerance`, `epsilon`): none. Inline test
+  modules: none.
+- The test files that #903 added or changed (`android_pairing_scan_contract.rs`,
+  `remote_pairing_landing_contract.rs`, `android_twa_contract.rs`) are not in the diff: the tree holds them as
+  they are on `main`.
 
-This branch does not touch the tests #902 added or changed (`android_tap_unlock_contract.rs`,
-`ProximityTapTest.kt`, `ProximityTest.kt`). No `#[ignore]`, `@Ignore`, `should_panic` or
-tolerance was added.
-
-Edit of this round to the change's own new tests (none exists on `main`): the PPF7 needle for
-an empty scan result is now `resultCode == RESULT_OK -> unpaired(null)`. It follows the code
-change below and pins it exactly.
+Inside the branch since the third review: no test file changed.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Three Kotlin groups after #902, counted in the tree: shell 389 lines (cap under 400),
-  proximity 1,173 (cap under 1,200), pairing 591 (cap under 600); 12 main sources, which is
-  4 + 5 + 3. The migrated ATW2 test holds. PASS.
-- Tests of #902 that could meet this change: PTA11 pins the test names of `ProximityTapTest.kt`
-  and `ProximityTest.kt` only and does not walk the JVM test directory, so `PairingTest.kt` is
-  not concerned. PTA12 reads the five proximity sources by name. PTA13 reads the tap unlock ADR
-  entry and counts the rows PTA11 to PTA13. None walks every Kotlin main source. PASS.
-- Contracts of this change that walk every Kotlin main source, read against the proximity files
-  as #902 left them: no `.origin = `, `soos-remote`, `#enroll=`, `camera2`, `permission.CAMERA`,
-  ZXing name, `PendingEnroll`, `ScanHandOff` or start of the scan screen in them. PASS.
-- Registers: `AI/DECISIONS.md` holds item (14) of the tap unlock ADR once and this change's
-  amendment once. `AI/VERIFICATION_MATRIX.md` holds rows PTA11 to PTA13 once each and rows PPF1
-  to PPF13. PASS.
-- `LinkActivity.kt:62`: a `RESULT_OK` whose text is gone now shows the plain unpaired screen. The
-  scan screen sets `RESULT_OK` only for a text `fromQr` accepts and only one scan screen runs at
-  a time, so this branch is reached only when the hand-off is empty (a process restart between
-  the scan and its result). Nothing is stored. An invalid QR code is still answered on the scan
-  screen with the fixed message. PASS.
-- Everything else (parsers, polarity, hand-off, permission flow, size cap, camera lifecycle,
-  launcher, web page, Playwright spec by reading): unchanged since the round that passed it.
-  PASS.
+Merge, tried to find a casualty on either side:
+
+- Something of #903 lost. The frozen patch is the difference between `6292a81c` and the tree. For the four
+  files both sides touched (`AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `Docs/REMOTE_COMPANION.md`,
+  `tests/invariants/src/lib.rs`) it holds this branch's hunks and nothing else, so no line of #903 was dropped or
+  altered there; 18 other files of #903 (Android, the web app assets, its script, spec, walkthrough and three
+  contracts) are absent from the patch, so the tree holds them unchanged. Its two remaining files are the
+  review-report singletons, which are outside the fingerprint and keep this branch's versions. Spot checks on
+  the tree: both module registrations of #903 are in `tests/invariants/src/lib.rs` (`:615`, `:621`),
+  section 2o of `Docs/REMOTE_COMPANION.md` and the PPF rows of the matrix are present. PASS.
+- Something of this branch lost. The hunks of those four files are identical to the third review: ADR
+  2026-12-19 item (15) (one occurrence), the amendment of ADR 2026-11-20 naming item (15) (one occurrence), rows
+  PTN1–PTN14 (14 rows), the tap paragraph of section 2d (`Docs/REMOTE_COMPANION.md:839`), the registration of
+  `tap_unlock_notice_contract` (`tests/invariants/src/lib.rs:4701`). PASS.
+- Conflict markers: none in any file under `AI`, `Docs`, `crates`, `tests` or `.agents`. PASS.
+- Both sides pass alone and fail together. The contracts #903 added read section 2o of
+  `Docs/REMOTE_COMPANION.md`, the ADR of 2026-12-11 on the Android app and the rows PPF1–PPF12; this branch
+  changes section 2d, the ADRs of 2026-11-20 and 2026-12-19 and adds the PTN rows. The family scans of
+  `android_twa_contract.rs` forbid tokens (`get_login_creds`, `apk-key-hash` and six others) that no companion
+  source contains (checked with a search). In the other direction, the contracts of this branch read no file that #903 changed
+  apart from the three shared documents, whose pinned passages are intact. No overlap found. PASS.
+
+Unchanged logic (byte-identical sections), conclusions of the earlier reviews kept:
+
+- Dispatcher handler (`crates/daemon/src/dispatcher.rs:2658`): never `Allow`; only the own UID's record; no
+  unlock, no board write; with tap unlock off only the fixed `Deny`/`PolicyRefused` before any state is read.
+- Driver (`crates/daemon/src/proximity/tap_unlock.rs:460`): one `board.record(` site, after the bounded
+  `UnlockSession` call returned with success or a timeout; one `std` mutex, no await; `TapStep` values unchanged.
+- Wire: three varints after the 33 fixed bytes where a `Response` has four; no frame decodes as both under the
+  strict codec.
+- Companion: bounded client, root peer checked before any write, answers bound to the request id, an error is a
+  failed poll and never a notice, minimum delay 5 s; `send` = `exchange` + `bound_fresh_reply`.
+- Size-bound fallback `render_with_tap` (`crates/push-core/src/tap_notice.rs:224-248`): only
+  `PlaintextTooLarge` falls through, a fitting payload is returned unchanged, every exit passes the 1024-byte
+  check.
+- Pending tuple of `PushRuntime`: merged and taken under one lock.
+
+All PASS.
 
 ### PAM Concurrency & Deadlines
 
-Not applicable: no change under `crates/pam` or the daemon.
+- No file of `crates/pam` in the diff; PTN12 asserts that no PAM source names the kind. PASS.
 
 ### Panic Safety & Fail-Closed
 
-No new failure path in this round. PASS.
+- No production line changed since the third review; no `unwrap()`, `expect(`, `panic!`, indexing or `unsafe`
+  in the new code; no path from an error to `Allow` or to an unlock. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- Section 2: only the four authorized migrations touch tests of `main`. PASS.
-- The page behaviour on the Funnel sign-in screen has no in-tree browser case. FINDING 1
-  (MINOR, carried over, owner decision).
-- The author's local invariant run on the rebased tree covers the `android_` and `remote_`
-  modules, and the green CI run is the one of the pre-rebase head. The reading above found no
-  interaction with #902, but CI on the rebased head is the reference for the other modules.
-  Note 2.
+- See section 2: nothing weakened, and no test file of this branch changed since the third review. The new
+  tests still fail against the wrong implementations listed in the earlier reviews (a record before the unlock
+  call or on a refusal, a record served with tap unlock off or to another UID, no quota, a notice per poll,
+  changed bytes without a tap part, an unbound answer, a pending part erased by another).
 
 ### Memory, Bounds & Secrets
 
-Unchanged since round 3: the scanned text and the code stay in the process until the browser
-opens the address; no frame above 1280 x 960; the app's luma array is zeroed on close. #902 does
-not touch the pairing path. PASS.
+- No bound, field or log line changed. The record, the wire and the payload carry a count, a time and four bytes
+  of the random device id only. PASS.
 
 ### Supply Chain & Automation
 
-Unchanged since round 1; #902 changed neither the catalog, the verification metadata, the
-manifest nor `scripts/android_build.sh`. PASS.
+- This branch changes no `Cargo.toml`, `Cargo.lock`, `deny.toml`, `.github/`, `scripts/` or hook. #903 changed
+  `scripts/android_build.sh` and the Android Gradle files on `main`; they are outside this diff. PASS.
 
 ### English-Only Policy
 
-All added text is English. PASS.
+- The two added sentences of the walkthrough are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-1. **[MINOR]** `tests/browser/specs/pairing.spec.mjs` — carried over: no in-tree case shows the
-   link and the Funnel line on the Funnel sign-in screen. It needs the owner's authorization and
-   is listed in walkthrough 469 §8. Not blocking.
-2. **[SUGGESTION]** Process: let CI finish on the rebased head before the merge, because the
-   local invariant run covered only the `android_` and `remote_` modules.
+Status of the earlier findings (unchanged since the third review):
+
+| Review | Finding | Status |
+|---|---|---|
+| 1 | Findings 1, 2, 3 (a wrong comment, a wrong sentence in `Docs/IPC_PROTOCOL.md`, a stale module comment) | Resolved |
+| 1 | Finding 4 (no test of the three-part pending tuple) | Resolved for `note_tap_unlock` and `note_activity`; `note_alarm` remains (suggestion 1) |
+| 1 | Finding 5 (a tap part could make the whole notice undeliverable) | Resolved |
+| 1 | Finding 6 (only per-crate runs recorded) | Resolved in part (finding below) |
+| 2 | Suggestion: say what the two size fallbacks mean for the owner | Done (`Docs/PROXIMITY_TAP_UNLOCK.md:179-181`) |
+| 2 | Suggestions: `note_alarm` test, fuzz target | Not done |
+
+Open items:
+
+- **[MINOR]** `AI/walkthroughs/470_tap_unlock_activity_notice.md:176` — the workspace-wide gate of `AGENTS.md`
+  ("Fast Build and Test Loop": `cargo clippy --workspace`, `cargo test --workspace`, `cargo deny`) has not run
+  anywhere. The walkthrough records the whole `soos-invariants` suite after the merge (1552 passed; 124
+  shell-harness contracts that cannot run on this host) and the reasons. The CI quality jobs are therefore the
+  only full gate: the pull request must be merged only with all of them green, and a clippy-only failure from
+  the newer CI toolchain (1.98.1 against 1.95 locally) is possible.
+
+Suggestions:
+
+1. **[SUGGESTION]** `crates/remote/src/push.rs:512-524` — `note_alarm` keeping a held tap part (and
+   `note_tap_unlock` keeping a held `AlarmNotice`) has no test; the code is correct.
+2. **[SUGGESTION]** `crates/protocol/fuzz` — a fuzz target for `TapUnlockNoticeResponse` when the nightly
+   toolchain is available (walkthrough section 9).
 
 ## 5. Final Verdict
 

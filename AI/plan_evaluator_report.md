@@ -1,111 +1,122 @@
 # Plan Evaluation Report
-- **Date**: 2026-12-22
-- **Issue**: GitHub #899 — feat(android): make phone app pairing work on the first try (GitHub-only, no backlog id; web and Android parts)
-- **Branch**: `feat/phone-pairing-first-try`
-- **Base commit**: `0ee19f87` (the branch was later rebased on `5e4c09bd`)
-- **Spec**: `AI/architect_spec_phone_pairing_first_try.md` (owner decisions OD-1..OD-5 of 2026-12-22 are binding and are not re-debated here)
-- **Evaluator**: written by the delivering agent, not by a separate one. The independent evaluator
-  sub-agent was stopped by the session coordinator (usage limit) before it wrote anything, so this
-  report has no second pair of eyes; the candid review (Phase 5) is the independent check.
+- **Date**: 2026-12-23
+- **Issue**: GitHub #684 — activity notice of a proximity tap unlock (no backlog id)
+- **Branch**: `feat/tap-unlock-activity-notice`
+- **Base commit**: `5e4c09bd`
+- **Spec**: `AI/architect_spec_tap_unlock_activity_notice.md` as committed in `4b5455e7` (306 lines, SHA-256 `76527d04…`). No `AI/BACKLOG.md` entry: the acceptance lines are sections 1 and 9 of the spec.
+- **Method**: reading and `grep` only; no build and no test was run. Byte counts of section 3 (payload bound) are hand counts and are marked as estimates.
 
 ## 1. Coverage Matrix
-| Acceptance line (issue #899 and owner decisions) | Spec element | Status |
+| Acceptance line / TDD test | Spec element | Status |
 |---|---|---|
-| A fresh install pairs with only the phone camera and one tap, over Funnel or over the tailnet | §4 Web (card on every landing), §4 Scan screen, PPF1, PPF4, PPF9, PPF10 | Covered statically and by JVM tests; no committed browser test (F5) |
-| "Browser test plus a JVM test of the unpaired-screen text" | PPF7 (`PairingTest`), PPF1–PPF3 (Rust static) | JVM part covered; browser part run out of tree only (F5) |
-| Passkey registration stays refused on the Funnel path (existing tests unchanged) | §1 "No server change" | Covered: no file under `crates/remote/src` changes |
-| Docs updated (pairing section) | PPF12 | Covered |
-| OD-1 app scans, `CAMERA` on tap, ZXing core, camera2 only, QR still works in the camera app | §2, §3 `QrFrame`, §4 Scan screen | Covered; lint needs the feature tags (F2) |
-| OD-2 typed address through `OriginPolicy` | §3 `PairingInput.fromTyped` | Covered |
-| OD-3 link on every `#enroll=` landing; no automatic prompt | §4 Web | Covered; the link also shows inside the app after the carry-over (F4) |
-| OD-4 GUI untouched; command named as today's way | §3 `PairingText` | Covered |
-| OD-5 four migrations, nothing else | §2 | Covered; one stale assertion message stays (F6) |
+| §1 the owner's subscribed devices receive an activity notice after a tap unlock | §4.3 record, §4.4 answer, §5.1 watch and payload, §5.2 poll and `note_tap_unlock`; PTN7, PTN11 | Covered; best effort only, residuals incomplete (F3) |
+| §1 daemon stays root, `soos-remote` stays a user service, no new listening socket | §2 (existing daemon socket, one new request kind); PTN13 | Covered; shares the per-UID connection budget, not stated (F2) |
+| §1 bounded sizes and rates on both sides | §3 (58 bytes), §4.2 quota, §5.1 intervals, §5.2 timeouts, §6; PTN1, PTN6, PTN8, PTN9, PTN10 | Covered; payload worst case not computed (F7) |
+| §1 notice carries a count, a time and a 32-bit fingerprint; never a key, signature, nonce, address, RSSI or session id | §3 fields, §4.1 `TapNoticeRecord`, §5.1 payload keys; PTN3, PTN9 | Covered; contradicts "counts only" of ADR 2026-11-20 item (3) without amending it (F1) |
+| §1 `tap_unlock = false`: no notice state, one fixed refusal | §4.4 row 1, §4.5; PTN4, PTN12 | Covered |
+| §1 a failed, slow or missing `soos-remote` never blocks or delays an unlock; no error becomes an unlock | §4.3 (record after the call, one `std` mutex), §4.4 (never `Allow`), §5.2 (no logind call); PTN7, PTN12 | Covered |
+| PTN1 kind 7, bound 58 and tight, earlier indices unchanged | §3 | Covered |
+| PTN2 exclusive with `Response`, lock-state and status answers; truncated and trailing refused | §3 | Covered; holds for every byte string (section 3, A1) |
+| PTN3 ledger | §4.1 | Covered |
+| PTN4 tap off: fixed `Deny`/`PolicyRefused` | §4.4, §4.5 | Covered |
+| PTN5 tap on: neutral, then the record; bound; own UID only | §4.4 | Covered |
+| PTN6 quota per peer UID | §4.2 | Covered |
+| PTN7 driver records on unlock and on timeout only | §4.3 | Covered; wording does not name the two refusals after a grant (F4) |
+| PTN8 watch table | §5.1 | Covered; single-step rows only, boundary not named (F4) |
+| PTN9 payload texts, keys, bound, bytes unchanged with an empty tap part | §5.1 | Covered; bound not pinned at the longest host (F7) |
+| PTN10 client: served, not served, non-root peer, silent daemon, unbound answer | §5.2 | Covered; nothing pins that the connection is closed after the answer (F2) |
+| PTN11 server: one notice per served reading, idle cadence, nothing without push | §5.2 | Covered; supervision of the task not specified (F6) |
+| PTN12 static shape | §4.3, §4.4, §4.5 | Covered |
+| PTN13 placement | §5.1 | Covered; verified against SPL20, RMC-S4, PXY13, PXY14 (section 3, A5) |
+| PTN14 docs, ADR item (14), matrix, walkthrough 470 | §10 | Partial: ADR 2026-11-20 item (3) is not in the list (F1) |
+
+No acceptance line is unmapped.
 
 ## 2. Facts Verified Against Code
 | Fact cited by plan | Code location | Actual value | Match |
 |---|---|---|---|
-| `OriginPolicy` accepts at most 261 characters; a link at most 19 + 783 | `LinkActivity.kt` `MAX_INPUT = MAX_HOST + 8`, `MAX_LINK = 3 * MAX_INPUT`, `LINK` | 261; 802 | Yes (`MAX_TYPED`, `MAX_QR`) |
-| Web code pattern `[0-9A-Za-z-]{1,16}` | `app.js` `ENROLL_FRAGMENT_PATTERN` | `/^#enroll=[0-9A-Za-z-]{1,16}$/` | Yes |
-| QR printed by the PC | `crates/remote/src/phone.rs` | `https://<rp_id>/#enroll=<XXXXX-XXXXX>` | Yes |
-| Shell Kotlin lines stay under 400 | `wc -l` of the four shell files | 345 before the change | Room for about 50 lines; the unpaired views go to the new group |
-| `getLaunchingUrl` is read once per launch | `javap` of `LauncherActivity` 2.6.2 | one call site, in `launchTwa()` | Yes |
-| Start-up branch pinned by RAP-S5 | `remote_auto_sign_in_contract.rs` | `if(readEnrollLanding()){tourOffered=true;autoSignInOnLanding=false;}` | Kept as is |
-| One `intent://` text in `app.js` | `test_atw3_app_js_pairing_constants` | count must be 1 | Kept: one element, one builder |
-| Bench locators | `tests/browser/specs/pairing.spec.mjs` | `getByRole("link", { name })`, `getByText(hint)` in strict mode | One link element and a Funnel line that does not contain the hint |
-| ZXing core has no runtime dependency | `core-3.5.4.pom` | JUnit, test scope only | Yes |
-| ZXing 3.6.0 release date | Maven Central listing | 2026-12-19 23:50 | Three days old; by analogy with the 7-day wait of `.github/dependabot.yml` (GitHub Actions and npm only): 3.5.4 pinned |
+| `RequestKind` uses 0..=6, 7 is free | `crates/protocol/src/types.rs:59-88` | `LockStateFace = 6` is the last | Yes |
+| Answer bound 1 + 32 + 10 + 10 + 5 = 58, minimum 36 | `types.rs:54` (`[u8; 32]`), postcard varints | `u8` raw, array raw, `u64` ≤ 10, `u32` ≤ 5 | Yes |
+| `Response` holds four varints after the id | `types.rs:263-276` | verdict, reason, issued, expires: 37..55 bytes | Yes |
+| `LockStateResponse` ≤ 13, `LockStateFaceResponse` ≤ 14, `StatusResponse` ≤ 21 | `types.rs:383`, `:475`, `:304-322` | 13, 14, 1 + 4 + 5 + 10 + 1 = 21 | Yes |
+| Strict codec: trailing bytes refused for every type but `Request`/`Event` | `crates/protocol/src/codec.rs:277-286`, `:309-318` | one tag byte tolerated only after `Request` or `Event` | Yes |
+| An older daemon closes the connection on kind 7 | `crates/daemon/src/dispatcher.rs:1182-1203` | decode error → throttled `warn`, connection closed without an answer | Yes (one `warn` per poll, F8) |
+| `SO_PEERCRED` rule: a peer only for its own UID, root for any | `crates/daemon/src/peercred.rs:44-56`, `dispatcher.rs:1671-1695` | `peer.uid == 0 \|\| peer.uid == requested_uid`, else `ProtocolError`/`UidMismatch` | Yes |
+| New step next to `RemoteUnlockPermit`, before the local-session policy, preview and pipeline | `dispatcher.rs:1719-1763` | permit step at 1722, policy at 1728, preview at 1759 | Yes (HWK45 order kept) |
+| Pattern of `SonarBoard` / `SonarIntake` | `crates/daemon/src/sonar_report.rs:48-148` | `Arc<Mutex<_>>` board, `tokio::sync::Mutex<RateLimiter>` with `new_with_capacity` | Yes |
+| One bounded `self.sessions.unlock(` call; `Ok` and `Timeout` recorded | `crates/daemon/src/proximity/tap_unlock.rs:442-465`, `:182-187` | one call site inside `bounded(`; `ZbusLogind::unlock` maps every non-timeout error to `Refused` | Yes |
+| "The rule of an unconfirmed remote unlock, GitHub #612" | `crates/remote/src/server.rs:3095-3096`, `:3159-3162`, `:3182-3195` | a timeout after the call was sent is notified, other errors are not | Yes |
+| `from_settings` signature unchanged, `None` when off | `tap_unlock.rs:252-278` | `if !settings.tap_unlock { return None; }` (pinned by PTU22) | Yes |
+| `soos-remote` "already sends short-lived, bounded requests there (`PreviewFrame`, `LostMode`, `RemoteUnlockPermit`, `daemon_request.rs`)" | `crates/remote/src/daemon_request.rs:1-7`; `Docs/DAEMON.md:225` | `daemon_request.rs` serves `LostMode` and `RemoteUnlockPermit` only, "both are rare and human-paced"; a camera view **holds** one connection for its whole duration | **No** (F2) |
+| Per-UID connection budget of the daemon socket | `crates/admission/src/limits.rs:29` | `DEFAULT_MAX_CONNECTIONS_PER_UID = 2` | **Not cited by the plan** (F2) |
+| Journal follower pinned to `authpriv` | `crates/password-alerts/src/journal.rs:83`, `:119` | `SYSLOG_FACILITY=10` | Yes |
+| `/run/soos` is `0750 root:soos` | `packaging/soos-daemon.service:40`, `crates/daemon/src/socket.rs:105` | `RuntimeDirectoryMode=0750` | Yes |
+| SPL20 pins 45 exports of `push.rs` and two public modules | `tests/invariants/src/crate_split_contract.rs:2058`, `:2184-2194` | `[&str; 45]`; `["offline;", "push;"]` from lines starting with `pub mod ` | Yes |
+| `pub(crate)` items do not count as exports | `crate_split_contract.rs:1829-1858` | only lines starting with `pub ` at column 0 | Yes |
+| Activity notice: tag `soos-activity`, topic `soosactivity`, no event time in `notification` | `crates/push-core/src/push.rs:1662-1664`, `crates/remote/src/lib.rs:775` | `timestamp: None`, `NotificationData::of(None, stamp)` | Yes |
+| "The notice of a Funnel unlock, ADR 2026-11-20" | `AI/DECISIONS.md` ADR 2026-11-20 item (3); `push.rs:1457-1458` | "counts only"; "never a fingerprint, a time or an identity" | **No** for the tap part (F1) |
+| At most one activity notice per 60 s, one attempt per device | `crates/remote/src/lib.rs:777`, `crates/remote/src/push.rs:1145-1204` | `ACTIVITY_PUSH_MIN_INTERVAL_MS = 60_000`; no retry, no carry | Yes |
+| `MAX_PUSH_PLAINTEXT_BYTES` | `crates/web-crypto/src/lib.rs:55` | 1024; host up to `MAX_HOST_LEN = 253` (`crates/companion-identity/src/lib.rs:33`) | Yes; worst case not computed (F7) |
+| "Existing `PhoneGatt` and `Seat` doubles" | `crates/daemon/tests/it/proximity_tap_unlock_tests.rs:70`, `:106` | private structs of that test module | **No**: not reachable from a new module (F5) |
+| Unix clock injected, never read in a new module | `tests/invariants/src/remote_companion_contract.rs:1558-1563` | `SystemTime::now` only in `main.rs` and `server.rs` | Yes (`started_unix_ms` is a parameter) |
+| Crate sizes stay below 20,000 lines (`daemon` ≈ 18,700, `remote` ≈ 17,700) | `find crates/<c>/src -name '*.rs' \| xargs cat \| wc -l` | `daemon` 18,550 and `remote` 17,419 before the change | Yes (margin about 1,300; `AGENTS.md` still says ~17,390 for `daemon`) |
+| Matrix prefix PTN and walkthrough 470 are free | `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/` | no `PTN` row; last walkthrough is 468 | Yes |
 
 ## 3. Pillar Analysis
-### Pillar 1 — Architecture and threat model
-- Failure scenario: a hostile QR code names the user's own PC with an attacker's code. The app
-  shows the real host, the user taps Pair, the page opens with that code pre-filled. Result: the
-  PC refuses a code it did not issue; the same QR code scanned with the camera app does exactly
-  this today. PASS.
-- Failure scenario: another app starts the exported `Launcher` between the Pair tap and the app's
-  own start. Result: the app itself opens the validated origin with the code; the caller receives
-  nothing. PASS.
-- Failure scenario: another app forges a scan result. Result: only the activity started for the
-  result can answer, `ScanActivity` is not exported, and the text is parsed again and confirmed by
-  the user. PASS.
-### Pillar 2 — Deadlines and concurrency
-- No PAM or daemon code changes. Camera: a camera that opens after the screen left the front must
-  be closed (the spec confines camera state to one thread that ends only when no open is pending).
-  FINDING F1 (minor): the frame must go back to the camera before it is decoded.
-### Pillar 3 — Panic safety and fail-closed
-- Failure scenario: ZXing throws an unchecked exception on a damaged code. Result: `QrFrame.decode`
-  catches `ReaderException` and `RuntimeException` and returns "no code". PASS.
-- Failure scenario: the camera permission is revoked while the screen is open. Result: Android
-  ends the process; a `SecurityException` at open is a camera failure. PASS.
+
+### Pillar 1 — Architecture & threat model
+- **A1, wire exclusivity (section 3 of the spec).** Failure scenario considered: a refusal `Response` decodes as a record and produces a false notice, or a record decodes as a `Response`. Excluded. A postcard varint is zero or more bytes with the high bit set followed by exactly one byte with it clear. After the 33 fixed bytes, a payload that decodes strictly as `TapUnlockNoticeResponse` therefore holds exactly three bytes with the high bit clear and ends on one; `Response` needs four varints and runs out of input. In the other direction three varints leave at least one byte, which `decode_payload` refuses (`codec.rs:277-286`: only `Request` and `Event` tolerate a tag). The argument does not depend on canonical varints, so it holds for every byte string, not only for honest encodings. The three short answers end at 13, 14 and 21 bytes, below the 36-byte minimum. `PreviewResponse` and the key relay replies are outside the claim; a kind 7 client never receives them from the daemon, which is root-checked before any byte is written (`daemon_request.rs:68-71`).
+- **A3, who reads the record.** Failure scenario considered: another member of the `soos` group reads the owner's tap times. Excluded by step 6 of the dispatcher (`UidMismatch`). The asking UID reads its own record; root reads any. The record holds a count, a wall-clock time and four bytes of a random pairing handle (`crates/proximity/src/device.rs:62-64`: "not a hardware identifier") that the daemon already logs (`tap_unlock.rs:443-448`). No key, signature, nonce, address, RSSI or session id. Unlike `LockState`, no local seat session is required; the reader is a user service, so this is needed. One configuration bit becomes readable by every `soos` group member: a neutral record instead of `Deny`/`PolicyRefused` says that `tap_unlock` is on (F8, information only).
+- **Shared connection budget.** Failure scenario: the owner watches the live camera view from the phone while the desktop app shows its preview. Both hold one connection each (`Docs/REMOTE_COMPANION.md:1319-1332`), which is the whole budget of the UID (`limits.rs:29`). Every poll is then refused at admission, the client sees an I/O error, the spec maps it to `NotServed` and to the 60 s cadence. A tap unlock in that state is notified only after a slot is free again, plus up to 60 s. Nothing is lost (the last reading is kept), but section 6 and section 7 do not state it, and section 2 describes the existing requests as short-lived, which is false for `PreviewFrame`. Second scenario: an implementation that keeps the connection open between polls, or closes it late, holds one of the two slots for up to the daemon's idle timeout out of every 5 s; the lock-screen bridge (one request per connection every 500 ms, `crates/lockstatus/src/lib.rs:43`) and the single-attempt `RemoteUnlockPermit` then fail during a camera view. No PTN test would notice. Result: FINDING (MINOR, F2).
+- **Strength of the notice.** Failure scenario: the session the tap unlocked stops `soos-remote`, or the network is down at that moment (cable pulled before a relay, laptop woken without Wi-Fi). The poll comes up to 5 s after the unlock (60 s after an error), the activity schedule makes one attempt per device with no retry and no carry (`push.rs:1157-1204`), and the pending notice lives in memory only. The notice is then never delivered. The architecture cannot do better (the daemon has no network path), but section 7 lists none of this. Result: FINDING (MINOR, F3).
+- Result: PASS for the boundary and the wire; two MINOR findings.
+
+### Pillar 2 — PAM deadline & concurrency
+- `crates/pam` is not touched and never sends kind 7; `Response::is_allow` is read by the PAM client only.
+- **A2, "never blocks or delays an unlock".** Failure scenario considered: the driver waits for the reader. Excluded: the record is one `std` mutex taken after `self.sessions.unlock(` returned (section 4.3); the dispatcher side holds the same mutex for one read with no await inside; a poisoned lock records nothing. The tap task does not use the socket, so admission limits cannot reach it. A face `Auth` of the lock screen keeps its auth-reserved connection (`limits.rs:55`).
+- **A2, "nothing new is reachable when off".** The spec's own wording (section 1) is accurate and narrower: with `tap_unlock = false` the daemon gains one reachable arm (decode kind 7, fixed refusal, no state read), and `soos-remote` polls once per 60 s whenever push is active, feature on or off. Neither can unlock. Item (14) of the ADR must say this in these words, because item (1) of the same ADR states "no tap unlock code path is reachable".
+- Supervision: `serve` ends when any task of the `supervised` set ends or panics (`server.rs:1454-1461`); the intruder engine is kept outside it on purpose (`server.rs:1450-1451`). The spec does not say where `run_tap_notice` goes. Result: FINDING (MINOR, F6).
+- Result: PASS with one MINOR finding.
+
+### Pillar 3 — Panic safety & fail-closed
+- Failure scenario considered: an error path answers `Allow` or reaches the pipeline. Excluded by the table of section 4.4 (four rows, none `Allow`), by the early return before step 6b, and by PTN4 and PTN12. The client treats every bound `Response`, whatever its verdict, as "not served", and has no unlock capability.
+- A timed-out `UnlockSession` is notified although the session may still be locked: an over-notice, the safe direction, stated in section 7.
+- Result: PASS.
+
 ### Pillar 4 — Dependencies
-- One new library, pure Java, no transitive runtime dependency, exact pin, three checksums.
-  FINDING F3 (minor, decision recorded): 3.5.4 instead of the three-day-old 3.6.0.
+- Failure scenario considered: `soos-remote` or `soos-push-core` gains a `soos-proximity` dependency. Excluded: the reader types are redefined in `soos-push-core`; RMC-S4 (`remote_companion_contract.rs:783-865`) and PXY14 (`proximity_crate_contract.rs:173-211`) stay green; the pinned dependency list of `soos-push-core` (`crate_split_contract.rs:2275-2297`) is unchanged; `soos-proximity` keeps an empty `[dependencies]` (PXY13).
+- **A5, placement.** A private `mod tap_notice;` with a crate-root `pub use` leaves SPL20 green: the module set is read from lines starting with `pub mod `, the export list of `push.rs` from lines starting with `pub ` (a `pub(crate)` item is not one). The scans applied to every file of `crates/push-core/src` are: SPL20 (`crate_split_contract.rs:2253-2272`: `tracing`, `tokio`, `std::process`, `Command::new(`, `zbus`, `soos_remote`, `UnixStream`, `UnixListener`, `spawn`, `SystemTime`, `Instant`), LOC-S5 (`remote_locate_contract.rs:419-424`: `Fix`, `latitude`, `longitude`, `locate`), and the family scans (no `.unwrap()`, `.expect(`, `print!(`; no `user-agent`; no `"Unlock"` literal; no `std::net`). None of the names of section 5.1 contains one of them. The same holds for `crates/proximity/src/notice.rs` under PXY13 (`phone_fingerprint` contains `print` but not `print!`). The spec lists only three of these contracts. Result: FINDING (MINOR, F8, a list for the developer; nothing is violated).
+- Crate size: `daemon` 18,550 lines today, about 18,800 after; BL7 threshold 20,000; `dispatcher.rs` 3,167 lines, reopening trigger about 4,000.
+- Result: PASS with one MINOR finding.
+
 ### Pillar 5 — Data confidentiality
-- Failure scenario: the enrollment code is written to disk through a saved-state bundle. Result:
-  the spec keeps the pending target through `onRetainNonConfigurationInstance` only and forbids
-  `onSaveInstanceState`. PASS.
-- Failure scenario: a frame is kept. Result: one luma array, overwritten per frame, zeroed on
-  close; preview template only. PASS.
+- Failure scenario considered: the push text or the hidden payload leaks pairing material. Excluded: the tap part holds a count, a time and eight hex digits; generic previews keep the fixed text. No new log line in the new modules; the dispatcher line is `debug`.
+- The activity notice was specified as "counts only" (ADR 2026-11-20 item (3)) and its type comment says "never a fingerprint, a time or an identity" (`push.rs:1457-1458`). The tap part adds a time and a fingerprint to the visible sentence and to the `soos` object. The values are harmless (both are already in the daemon journal), but the plan reverses a stated property of this notice and amends only the tap ADR. It also sends the notice to every subscribed device, the tapping phone included, where item (11)(a) says "the other paired devices"; section 5.2 gives the reason, the ADR text must carry it. Result: FINDING (MINOR, F1).
+- Payload bound: by hand count the present worst case is about 711 bytes plus the host name, so it fits for every valid host (253). The tap part adds about 182 bytes at saturated values (about 156 at realistic ones): the worst case passes 1024 for a host longer than about 131 characters (about 241 at realistic counts). Then `PlaintextTooLarge` drops the whole merged notice, the intruder alarm and passkey parts included. Not reachable with a `ts.net` name and real counts, but the unconditional bound is gone and the spec does not say so. Result: FINDING (MINOR, F7).
+- Result: PASS with two MINOR findings.
+
 ### Pillar 6 — Test integrity
-- Only the four authorized migrations change `android_twa_contract.rs`. FINDING F6 (minor).
-- Power of the new tests: `PairingTest` refuses about forty hostile payloads and decodes a real QR
-  frame produced by ZXing's own writer; a parser that accepted any `https` host, a code of 17
-  characters or a bare host would fail it. The static web tests compare whole squashed functions,
-  so a link placed back in the enrollment card or a second builder fails them. FINDING F5.
+- **A6, existing tests.** No existing test holds an exhaustive `match` on `RequestKind` (the proptest strategies of `crates/protocol/tests` list variants, they do not match on them). `TapStep`, `ActivityNotice` and `AlarmNotice` are unchanged (the plan adds `TapUnlockNotice` beside them, the approach `AlarmNotice` took, `push.rs:1495-1496`). `Message` is a private enum (`crates/remote/src/push.rs:329`) with no in-source test module. Existing contracts that constrain the developer without being edited: PTU22 (one `self.sessions.unlock(`, `bounded(` within the 120 characters before it, no `expect(`), PTU23 (the tap ADR keeps the needles `activity notice` and `questions 2 and 3`), HWK45 (`.send(RequestKind::RemoteUnlockPermit)` stays in `unlock_permit.rs`, one `.unlock_session(` in `server.rs`), PXY21 (only the wiring files name `proximity`; log sites under `crates/daemon/src/proximity` never contain `device`, `key` or `path`), and `test_ipc_protocol_doc_wire_indices_match_code`, which fails until `Docs/IPC_PROTOCOL.md` has the row for kind 7 (section 10 covers it).
+- Existing test files the plan touches without saying so: one `mod` line in each of `crates/daemon/tests/it/main.rs`, `crates/proximity/tests/it/main.rs` and `crates/remote/tests/it/main.rs` (registration only). The "existing doubles" of section 8 are private, so they are copied or the existing file is edited; the spec must say which. Result: FINDING (MINOR, F5).
+- **A7, power of the test plan.** Record before the unlock call: fails PTN7 (`Refused` and `Unavailable` record nothing) and PTN12 (one record site after the call). Record on a refusal: fails PTN7, provided the two refusals that follow a grant (`account_refused`, `session_changed`) are among the cases; the natural wrong placement is the grant site of `step` (`tap_unlock.rs:346-351`), where the grant, the UID and the time are in scope, and the PTN7 line does not name them. `Allow` when off: fails PTN4 and PTN12. Notice on every poll: fails PTN8 only if the same reading is observed twice after a step that produced a notice, and PTN11 only if it polls at least twice and counts exactly one push; the rows are written as single steps. Boundary `last_unix_ms == started_unix_ms` (a notice, by `>=`) is not named. Result: FINDING (MINOR, F4).
+- **A4, watch table.** Every row was replayed: soos-remote restart (baseline, no duplicate), daemon restart with zero, fewer, equal or more unlocks than before (none, `sequence`, `sequence` by the changed time, the difference: an under-count, never a loss), a replaced ledger slot, saturation. No row is wrong and the state is one reading. Two cases are not in section 7: the baseline compares two wall-clock readings, so a clock stepped back between the start of `soos-remote` and an unlock that precedes its first served poll loses the notice, and a clock stepped back between an unlock and a restart of `soos-remote` repeats it; `last_unix_ms` is the time of the driver tick, up to about 8 s before the call returns. Folded into F3.
+- Process: Phase 2 test files and Phase 4 code for this spec are already in the worktree, uncommitted, before this verdict (F9). They were read as evidence only; the draft tests already cover the two refusals after a grant and the three unlock failures.
+- Result: PASS with three MINOR findings.
 
 ## 4. Findings
-- **[MINOR] F1** The frame reader has two buffers; decoding while one is held can stall the preview.
-  Required change: copy the luma plane, close the image, then decode. Applied in the spec's
-  implementation (`ScanActivity.onFrame`) and pinned by PPF10.
-- **[MINOR] F2** Android lint reports a camera permission without an optional
-  `<uses-feature>` as an error. Required change: declare `android.hardware.camera` and
-  `android.hardware.camera.autofocus` with `required="false"`. No existing test forbids the tag.
-- **[MINOR] F3** "Latest stable" ZXing is 3.6.0, published three days ago. The repository waits
-  seven days for its automated updates (GitHub Actions, npm); the same caution is applied here. Decision: pin 3.5.4, state it in the ADR, bump later.
-- **[MINOR] F4** After the carry-over the page is an `#enroll=` landing inside the app, so it also
-  shows "Open in the soos app". Harmless (the link reopens the pairing screen) but odd. Hiding it
-  needs a signal that cannot be verified without a device (`document.referrer`); left as a
-  follow-up and stated in the walkthrough.
-- **[MINOR] F5** No committed browser test: RPW-S3 pins the bench's spec list and titles and the
-  existing spec files are not edited. The behaviour is covered by static tests and by extra bench
-  cases run out of tree, as for #893.
-- **[MINOR] F6** `test_pxa2_manifest_permissions_are_exactly_the_allowlist` keeps its assertion
-  message "the nine permissions" (it compares against the shared `PERMISSIONS`, now ten). The
-  message is not one of the four authorized edits; it is reported to the owner, not changed.
-- **[MINOR] F7** The scan screen cannot be run on a device here (no emulator; the connected phone
-  must not be used). The decoding path is JVM-tested end to end; the preview is locked to portrait
-  with a tested crop so the untested part is small. The owner's first scan is the hardware check.
-- **[MAJOR, fixed in the spec] F8** The first version of the spec gave the new card an id
-  (`section#pairing`). `remote_brand_contract::test_rmc_s50_ui_contract_ids_labels_and_attributes_are_kept`
-  and `remote_motion_contract::test_rmo_s12_csp_assets_ids_and_labels_unchanged` pin the exact id set
-  of the page, and they are not among the authorized migrations. This evaluation missed it; the
-  first full run of the invariants found it. Required change, applied: the card has a class and no
-  id (`section.pairing`, selected with `querySelector`, like the ring and intruder cards).
-- **[MINOR, fixed] F9** The matrix prefix `PFT` was already used by three PAM rows. The rows of this
-  change are `PPF1`–`PPF13`.
+- **F1 [MINOR]** The tap part breaks "counts only" of ADR 2026-11-20 item (3) (`push.rs:1457-1458` says "never a fingerprint, a time or an identity") and the plan amends only ADR 2026-12-19. — Required plan change: section 10 and PTN14 add an amendment of ADR 2026-11-20 item (3) (the tap part carries the time of the newest tap unlock and the 8-hex fingerprint; the other parts stay counts only) and the matching sentence of `Docs/REMOTE_COMPANION.md`; item (14) states that every subscribed device receives the notice, the tapping phone included, and what stays reachable with `tap_unlock = false` (one refusal arm in the daemon, one poll per 60 s in `soos-remote`); the tap ADR keeps the PTU23 needles.
+- **F2 [MINOR]** The per-UID connection budget (`DEFAULT_MAX_CONNECTIONS_PER_UID = 2`, `crates/admission/src/limits.rs:29`) is not in the plan, and section 2 calls the existing requests short-lived although a camera view holds a connection. — Required plan change: section 5.2 states "one connection per poll, closed as soon as the answer is read, never held between polls" (the rule `Docs/IPC_PROTOCOL.md:545-548` states for the sonar helper); section 6 adds the budget; section 7 adds "with both connections of the UID in use every poll fails and the notice waits"; PTN10 adds a test that the fake daemon sees the connection closed right after its answer; section 10 adds the "Interaction with face unlock" paragraph of `Docs/REMOTE_COMPANION.md` and the module comment of `daemon_request.rs` ("rare and human-paced" is no longer true). Decide and state whether one transport error after a served reading keeps the 5 s cadence or goes to 60 s.
+- **F3 [MINOR]** Section 7 omits four ways the notice is lost or late. — Required plan change: add (a) the notice is best effort: it leaves up to 5 s after the unlock (60 s after an error), by one attempt per device with no retry and no carry, so it is lost when the PC is offline at that moment or when the unlocked session stops `soos-remote` first; (b) a process of the owner's UID can use up the per-UID quota and delay it; (c) the baseline compares wall-clock readings (lost or repeated once after a clock step back, in the two cases of section 3); (d) the time shown is the driver tick, up to about 8 s early. `Docs/PROXIMITY_TAP_UNLOCK.md` states them in its new "Activity notice" section.
+- **F4 [MINOR]** PTN7, PTN8 and PTN11 are worded too loosely to fail against three plausible errors. — Required plan change: PTN7 names `account_refused` and `session_changed` among the cases that record nothing and asserts the same `TapStep` with and without a board; PTN8 is written as sequences (the same reading observed again after a notice gives none; `last_unix_ms == started_unix_ms` gives a notice; a difference above `u32::MAX` saturates); PTN11 polls an unchanged served reading at least twice and counts exactly one push.
+- **F5 [MINOR]** Section 8 relies on doubles that are private to `proximity_tap_unlock_tests.rs` (lines 70 and 106), and the plan does not list its edits to existing test files. — Required plan change: state that the doubles are copied into the new test module and that the only edits to existing test files are the three `mod` lines in the `tests/it/main.rs` files.
+- **F6 [MINOR]** Where `run_tap_notice` runs is not specified. — Required plan change: state whether it joins the `supervised` set (a panic ends `serve` as `TaskPanicked`, like the push dispatcher) or stays outside it (like the intruder engine, `server.rs:1450-1451`), and that it ends with `serve`.
+- **F7 [MINOR]** The payload bound is no longer unconditional and the plan does not compute it. — Required plan change: section 5.1 gives the worst case (estimate: about 893 bytes plus the host name at saturated values, against 1024) and either keeps "not sent" with the limit stated, or drops only the tap sentence when the full text does not fit; PTN9 pins the outcome with a host of `MAX_HOST_LEN` characters.
+- **F8 [MINOR]** The inventory of contracts in section 5.1 is incomplete. — Required plan change: list for the developer the substring scans over `crates/push-core/src` (SPL20 and LOC-S5, section 3), the 120-character `bounded(` window and the `expect(` ban of PTU22, the PXY21 log and wiring rules, and the clock rule R3-1. Information, no change needed: an older daemon logs one throttled `warn` per poll of a newer `soos-remote` (the precedent is the 30 s re-probe of `LockStateFace`); with `tap_unlock = true` and no driver (not paired, or the random source failed, `crates/daemon/src/main.rs:371-449`) the desk serves a neutral record and is polled every 5 s for nothing; any `soos` group member learns whether `tap_unlock` is on; the precedent of #380 and #840 adds the exclusivity assertions of a new answer to `crates/protocol/fuzz/fuzz_targets/decode_lock_state.rs`.
+- **F9 [MINOR]** Tests and production code for this spec exist in the worktree before this gate. — Required plan change: none in the spec; the test files are uncommitted and therefore not yet immutable contracts, so they take the additions of F2, F4 and F7 before they are committed.
 
 ## 5. Verdict
-First pass: no critical or major finding seen; F1 and F2 applied before the tests were frozen.
-Re-evaluation after the first full invariant run: F8 (major) was real and is fixed in the spec, the
-page and the new tests; RMC-S50 and RMO-S12 pass unchanged. No open critical or major finding.
+No CRITICAL and no MAJOR finding. The design holds on the points attacked: the wire answer is exclusive with the four other answers for every byte string, the handler never answers `Allow`, the record is written after the single bounded unlock call and cannot delay it, nothing secret is in the record, every row of the watch table is correct and bounded, and the placement leaves SPL20, RMC-S4, PXY13, PXY14, PTU22 and HWK45 green without an edit. No existing test is changed beyond three registration lines.
+
+The nine MINOR findings are required amendments, not options: F1 (ADR 2026-11-20), F2 (connection budget and its test) and F3 (residuals) change what the documents and one test must say, and are folded into the spec and the PTN rows before the contract tests are committed.
 
 VALIDATION_VERDICT: APPROVED
