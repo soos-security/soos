@@ -8,6 +8,9 @@
 //! - [`monitor`]: [`ProximityMonitor`], which runs every adapter call under a deadline and feeds
 //!   the pure `soos_proximity::ProximityMachine` (a call past its deadline gives `Uncertain`);
 //! - [`store`]: [`PairingStore`], the root-owned `0600` record under [`PROXIMITY_DIR`];
+//! - [`gatt_link`]: [`keep_link`], the GATT profile application that makes BlueZ keep an LE-only
+//!   link to the phone while tap unlock runs (GitHub #917; the daemon never calls
+//!   `Device1.Connect`);
 //! - [`gate`]: [`ProximityGate`], the shared handle the dispatcher and the presence worker ask;
 //! - [`locker`]: [`SessionLocker`], the walk-away lock action (logind `LockSession`);
 //! - [`runner`]: [`ProximityRunner`], the polling task that feeds the gate and the walk-away lock;
@@ -28,6 +31,7 @@
 pub mod adapter;
 pub mod bluez;
 pub mod gate;
+pub mod gatt_link;
 pub mod locker;
 pub mod monitor;
 pub mod runner;
@@ -40,6 +44,7 @@ pub mod unlock_arbiter;
 pub use adapter::{BluezAdapter, BluezError};
 pub use bluez::ZbusBluez;
 pub use gate::{ProximityGate, GATE_STALE_AFTER_MS};
+pub use gatt_link::keep_link;
 pub use locker::{LockFailure, SessionLocker};
 pub use monitor::{health_of, ProximityMonitor, UNAVAILABLE_AFTER_FAILURES};
 pub use runner::{

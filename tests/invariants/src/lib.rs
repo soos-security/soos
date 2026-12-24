@@ -4698,6 +4698,13 @@ mod proximity_adapter_contract;
 #[cfg(test)]
 mod proximity_pairing_contract;
 
+/// LE-only proximity link through a BlueZ GATT profile (GitHub #917, ADR 2026-12-24 "LE-Only
+/// Proximity Link Through a BlueZ GATT Profile", rows PLE4-PLE8, PLE12-PLE14): the daemon never
+/// calls `Device1.Connect`; one static GATT profile application, answered for BlueZ only; the
+/// pairing client's guarded connect; the pure module `soos_proximity::gatt_profile`; docs, ADR.
+#[cfg(test)]
+mod proximity_le_link_contract;
+
 /// Tap to unlock with the paired phone (GitHub #684, ADR 2026-12-19 "Proximity Tap Unlock: Signed
 /// Challenge From the Paired Phone", rows PTU21-PTU23): rate limit equal to the remote unlock,
 /// bounded calls, one `UnlockSession` site, off by default, phone contract and relay residual

@@ -12,6 +12,9 @@
 //!   the daemon's `PairingStore`); v2 adds the calibrated thresholds.
 //! - [`calibration`]: per-phone `Near` / `Away` thresholds from desk samples at pairing.
 //! - [`gatt`]: the phone contract (service and public-key characteristic UUIDs).
+//! - [`gatt_profile`]: the BlueZ GATT profile application of the LE-only link of #917: the static
+//!   dispatch table of the one exported `org.bluez.GattProfile1` object and the bounded
+//!   re-registration schedule ([`gatt_profile::Registrar`]).
 //! - [`gate`]: the proximity gate decision of #683 ([`decide`]); Bluetooth off, missing or broken
 //!   ignores the gate (owner decision of 2026-12-12).
 //! - [`walk_away`]: [`WalkAwayTimer`], the one-shot walk-away lock timer of #683.
@@ -24,6 +27,9 @@
 //! - [`arbiter`]: [`UnlockArbiter`], the rate limit shared by the tap unlock and the remote
 //!   unlock of #684 (owner decision of 2026-12-23, option A): one 2 s interval per account for
 //!   both paths, and a tap lockout that also refuses the remote unlock.
+//! - [`link`]: [`link_step`], the LE link decision of the tap path (#917): the link is used only
+//!   when BlueZ reports it up; the daemon never calls `Device1.Connect` (it would bring up the
+//!   phone's classic profiles), BlueZ's LE auto-connect brings it back.
 //! - [`status`]: the canonical text form of the daemon's runtime status record, and the display
 //!   labels `soos-admin` and `soos-gui` show for it.
 //!
@@ -41,6 +47,8 @@ pub mod device;
 pub mod filter;
 pub mod gate;
 pub mod gatt;
+pub mod gatt_profile;
+pub mod link;
 pub mod machine;
 pub mod notice;
 pub mod record;
@@ -76,6 +84,7 @@ pub use gatt::{
     PROXIMITY_KEY_CHARACTERISTIC_UUID, PROXIMITY_SERVICE_UUID, TAP_CHALLENGE_CHARACTERISTIC_UUID,
     TAP_RESPONSE_CHARACTERISTIC_UUID,
 };
+pub use link::{link_step, LinkStep};
 pub use machine::{ProximityMachine, ProximityState, Transition, TransitionCause};
 pub use notice::{phone_fingerprint, TapNoticeLedger, TapNoticeRecord};
 pub use record::{

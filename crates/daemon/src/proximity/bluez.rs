@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use soos_proximity::IdentityAddress;
+use soos_proximity::{link_step, IdentityAddress, LinkStep};
 use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 use super::adapter::{BluezAdapter, BluezError};
@@ -393,8 +393,6 @@ impl BluezAdapter for ZbusBluez {
 
 /// GATT characteristic interface of BlueZ (tap unlock, GitHub #684).
 const GATT_CHARACTERISTIC_IFACE: &str = "org.bluez.GattCharacteristic1";
-/// BlueZ errors of `Device1.Connect` meaning "already connected".
-const ALREADY_CONNECTED: &str = "org.bluez.Error.AlreadyConnected";
 
 /// The one characteristic with `uuid` under `device` (`<device>/serviceXXXX/charYYYY`); none or
 /// several is `None`.
@@ -420,8 +418,9 @@ fn find_characteristic(objects: &Objects, device: &str, uuid: &str) -> Option<St
 }
 
 impl ZbusBluez {
-    /// Connects the bonded phone (BlueZ keeps the encrypted link) and resolves the tap
-    /// characteristic `uuid` under it. Every call is bounded by [`BLUEZ_CALL_TIMEOUT_MS`].
+    /// Checks that BlueZ reports the bonded phone connected (it keeps the encrypted LE link up
+    /// through the GATT profile, GitHub #917; nothing is connected from here) and resolves the
+    /// tap characteristic `uuid` under it. Every call is bounded by [`BLUEZ_CALL_TIMEOUT_MS`].
     async fn tap_characteristic(
         &self,
         address: &IdentityAddress,
@@ -431,10 +430,22 @@ impl ZbusBluez {
         let Some(device) = self.device_object(address).await? else {
             return Err(BluezError::Call);
         };
-        match self.call(&device, DEVICE_IFACE, "Connect", &()).await {
-            Ok(_) => {}
-            Err(CallFailure::Method(name)) if name == ALREADY_CONNECTED => {}
-            Err(failure) => return Err(Self::adapter_failure(failure)),
+        // GitHub #917: never `Device1.Connect` (it brings up the phone's classic profiles); the
+        // GATT profile of `gatt_link` makes BlueZ auto-connect the phone over LE.
+        let get = self.call(
+            &device,
+            PROPERTIES_IFACE,
+            "Get",
+            &(DEVICE_IFACE, "Connected"),
+        );
+        let reply = get.await.map_err(Self::adapter_failure)?;
+        let connected = reply
+            .body()
+            .deserialize::<OwnedVariant>()
+            .ok()
+            .and_then(|value| bool::try_from(&*value).ok());
+        if link_step(connected) == LinkStep::Wait {
+            return Err(BluezError::Call);
         }
         let cached = self.tap_paths.lock().await.get(&device, uuid);
         if let Some(path) = cached {

@@ -554,9 +554,16 @@ async fn read_characteristic_async(
 ) -> Result<Vec<u8>, PairingError> {
     let connection = open(limit).await?;
     let path = device.object_path();
-    call(&connection, path, DEVICE_IFACE, "Connect", &(), limit)
+    // GitHub #917: `Device1.Connect` on an up link makes BlueZ connect the phone's classic
+    // profiles (BlueZ 5.86 `dev_connect()`); it runs only when BlueZ reports it not connected.
+    let connected = get_property(&connection, path, DEVICE_IFACE, "Connected")
         .await
         .map_err(device_failure)?;
+    if bool_of(&connected) == Some(false) {
+        call(&connection, path, DEVICE_IFACE, "Connect", &(), limit)
+            .await
+            .map_err(device_failure)?;
+    }
     loop {
         let resolved = get_property(&connection, path, DEVICE_IFACE, "ServicesResolved")
             .await
