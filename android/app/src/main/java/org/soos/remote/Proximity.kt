@@ -63,6 +63,13 @@ object ProximityPermissions {
         if (sdk >= NOTIFICATIONS_SDK) listOf("android.permission.POST_NOTIFICATIONS") else emptyList()
 }
 
+/** Whether a broadcast resumes the token (GitHub #913): the owner left it on and nothing it needs is missing. */
+object TokenResume {
+    val ACTIONS = setOf("android.intent.action.BOOT_COMPLETED", "android.intent.action.MY_PACKAGE_REPLACED")
+    fun wanted(action: String?, choice: Boolean?, granted: Boolean, bluetooth: Boolean, screenLock: Boolean) =
+        action in ACTIONS && choice == true && granted && bluetooth && screenLock
+}
+
 enum class ProximityState { STOPPED, STARTING, RUNNING }
 
 /** [NO_SCREEN_LOCK]: the phone has no secure screen lock, which the signing key of #684 needs. */
@@ -72,7 +79,7 @@ enum class ProximityEvent { USER_START, USER_STOP, ADVERTISING_STARTED, START_FA
 enum class ProximityAction { NONE, START, STOP }
 
 /**
- * The start/stop rule of the service: only the user starts it; any stop event stops it from
+ * The start/stop rule of the service: only the owner's choice starts it (#913); any stop event stops it from
  * starting or running; anything else changes nothing (a second start, a late advertising
  * callback after a stop). [stoppedBy] is the event of the last stop, for the screen.
  */

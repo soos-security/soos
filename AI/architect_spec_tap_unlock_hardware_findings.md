@@ -7,12 +7,12 @@ key. Everything worked end to end; five findings are fixed here, in two pull req
 
 - **PR B, PC side** (branch `fix/tap-unlock-pc-findings`): findings 3, 4 and 5, plus the hardware
   evidence in `AI/VERIFICATION_MATRIX.md`. Matrix rows PTH1–PTH4 (evidence) and THF1–THF4.
-- **PR A, Android app** (branch `fix/android-tap-unlock-findings`): findings 1 and 2. Matrix rows
-  THF5–THF9.
+- **PR A, Android app** (branch `fix/android-tap-unlock-findings`): findings 1 and 2 and the
+  owner's steady-notification addition (section 3.6). Matrix rows THF5–THF10.
 
 ADR 2026-12-19 "Proximity Tap Unlock: Signed Challenge From the Paired Phone" gains item (17)
-(PR B) and item (18) (PR A), with the owner decisions of 2026-12-23. Walkthroughs: the next free
-numbers at push time (476 and 477 today).
+(PR B) and item (18) (PR A), with the owner decisions of 2026-12-23. Walkthroughs: 476 (PR B,
+merged as #914) and 479 (PR A; 477 and 478 are taken by other open pull requests).
 
 ## 1. Owner decisions of 2026-12-23 (binding)
 
@@ -29,7 +29,7 @@ numbers at push time (476 and 477 today).
    `android_twa_contract::test_atw2_manifest_components_are_the_shell_and_the_heartbeat`, limited
    to allowing exactly that receiver with its expected attributes. No new permission
    (`RECEIVE_BOOT_COMPLETED` is already declared), dependency or activity. The Kotlin file lists
-   and line caps are unchanged.
+   are unchanged; the proximity line cap is raised later by the owner (section 3.6).
 5. PC side: fixed texts per class of BlueZ bond error; no false warning for the two tap keys;
    `proximity status` without root says the state is unknown.
 
@@ -121,7 +121,7 @@ root store with a loose mode is `Untrusted` for a user, the `Unreadable` label c
 
 ### 2.4 Hardware evidence (`AI/VERIFICATION_MATRIX.md`)
 
-New rows in the tap unlock component, status "Done (owner, 2026-12-23), GitHub
+New rows in the tap unlock component, status "Done (owner, 2026-12-23, GitHub
 #913)", covering only what the run showed:
 
 - PTH1 pairing: `sudo soos-admin proximity pair` bonded with the six-digit numeric comparison,
@@ -280,7 +280,7 @@ no `setContentView` in `onCreate`, the sent text, no auto-cancel); THF6 resume r
 receiver checks every condition, uses `startToken`, `Store.token` written by the switch and the
 service only); THF7 manifest receiver (exactly one, unexported, two actions, no `directBootAware`,
 no new permission); THF8 JVM test names of `ProximityResumeTest.kt` pinned; THF9 docs, ADR item
-(18), walkthrough.
+(18), walkthrough; THF10 the steady notification (section 3.6).
 
 ### 3.6 Owner addition of 2026-12-23: one steady notification (authorized, in PR A)
 

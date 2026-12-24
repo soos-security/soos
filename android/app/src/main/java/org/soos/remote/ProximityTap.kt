@@ -130,6 +130,51 @@ object DerSignature {
     private fun pad(value: ByteArray): ByteArray = ByteArray(HALF - value.size) + value
 }
 
+/** What [TapNoticeRule] asks of the notification: post it, keep it, remove it, or nothing. */
+enum class TapNoticeStep { POST, KEEP, CANCEL, NONE }
+
+/**
+ * The one steady "Unlock <PC name>?" notification (GitHub #913): the PC writes a challenge every
+ * 2 s, so the notification is posted once per central while challenges keep coming, never posted
+ * again for a later challenge of the same central, and removed only [GRACE_MS] after the last
+ * live moment, on [clear] (a sent answer, a stop, a failure), or replaced for another central.
+ */
+class TapNoticeRule {
+    private var shown: Any? = null
+    private var lastLive = 0L
+
+    /** Whether this process posted the notification and has not removed it yet. */
+    val showing: Boolean get() = shown != null
+
+    /** [source]: the central whose challenge is live until [until] at [now], or `null` for none. */
+    fun at(source: Any?, until: Long, now: Long): TapNoticeStep {
+        if (source != null) {
+            lastLive = maxOf(until, now)
+            if (shown == source) return TapNoticeStep.KEEP
+            shown = source
+            return TapNoticeStep.POST
+        }
+        return when {
+            shown == null -> TapNoticeStep.NONE
+            now - lastLive < GRACE_MS -> TapNoticeStep.KEEP
+            else -> clear()
+        }
+    }
+
+    fun clear(): TapNoticeStep {
+        if (shown == null) return TapNoticeStep.NONE
+        shown = null
+        return TapNoticeStep.CANCEL
+    }
+
+    /** The next check: the end of the live challenge, else the end of the grace period. */
+    fun delay(now: Long): Long = (if (now < lastLive) lastLive - now else lastLive + GRACE_MS - now).coerceAtLeast(1)
+
+    companion object {
+        const val GRACE_MS = 8_000L
+    }
+}
+
 /** The name in "Unlock <PC name>?": the first label of the paired origin's host, else "your PC". */
 object TapLabel {
     const val FALLBACK = "your PC"
@@ -146,6 +191,7 @@ object TapLabel {
     }
 
     fun title(origin: String?): String = "Unlock ${pcName(origin)}?"
+    fun sent(origin: String?): String = "Unlock sent to ${pcName(origin)}."
 }
 
 /** A challenge the phone holds: alive until [expiresAt] on the phone's monotonic clock. */

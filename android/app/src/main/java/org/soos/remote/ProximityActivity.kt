@@ -2,7 +2,10 @@ package org.soos.remote
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.KeyguardManager
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -10,6 +13,24 @@ import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+
+/** The one start of the token, for the switch and [ProximityResume]; `false` when Android refuses it. */
+internal fun startToken(context: Context): Boolean = try {
+    context.startForegroundService(Intent(context, ProximityService::class.java).setAction(ProximityService.ACTION_START))
+    true
+} catch (_: RuntimeException) { false }
+
+/** Resumes the token after an update or a reboot when the owner left it on (GitHub #913); one try. */
+class ProximityResume : BroadcastReceiver() {
+    @SuppressLint("MissingPermission") // The adapter state needs no permission on Android 12+.
+    override fun onReceive(context: Context, intent: Intent) {
+        val granted = ProximityPermissions.required(Build.VERSION.SDK_INT)
+            ?.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED } == true
+        val bluetooth = context.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
+        val secure = context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+        if (TokenResume.wanted(intent.action, Store(context).token, granted, bluetooth, secure)) startToken(context)
+    }
+}
 
 /**
  * The owner's switch of the proximity token (GitHub #682): one button turns [ProximityService] on
@@ -83,11 +104,7 @@ class ProximityActivity : Activity() {
             note = BLUETOOTH_TEXT
             return render()
         }
-        try {
-            startForegroundService(Intent(this, ProximityService::class.java).setAction(ProximityService.ACTION_START))
-        } catch (_: RuntimeException) {
-            note = FAILED_TEXT
-        }
+        if (startToken(this)) Store(this).token = true else note = FAILED_TEXT
         render()
     }
 

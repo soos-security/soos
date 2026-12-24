@@ -139,10 +139,21 @@ or background-location permission is needed: the phone only advertises and serve
    token starts and makes the v2 key, so a phone paired before #684 must be paired again
    (`sudo soos-admin proximity pair`).
 2. **Foreground service** `ProximityService`, `foregroundServiceType="connectedDevice"`, not
-   exported, started only by the owner from the app ("Use this phone as a proximity token") and
+   exported, started by the owner from the app ("Use this phone as a proximity token") and
    stoppable from its notification or the switch ("Stop using this phone"). It is never restarted
-   by the system (`START_NOT_STICKY`) or at boot, and it stops when Bluetooth turns off (the PC
-   then sees the phone as gone). If the typed `startForeground` is refused, it falls back to the
+   by the system after it stops (`START_NOT_STICKY`), and it stops when Bluetooth turns off (the PC
+   then sees the phone as gone). **Resume after an update or a reboot** (GitHub #913): the app
+   stores the owner's last choice (`on` after a successful start from the switch, `off` after the
+   owner's Stop from the switch or the notification). The unexported receiver `ProximityResume`
+   receives `MY_PACKAGE_REPLACED` (the app was updated) and `BOOT_COMPLETED` (after the first unlock
+   since the reboot) and starts the token once only when the stored choice is `on`, every required
+   permission is granted, Bluetooth is on and the phone has a secure screen lock (the pure rule
+   `TokenResume.wanted`, tested by `ProximityResumeTest`). A first install of this version has no
+   stored choice and resumes nothing until the owner turns the token on once. A start Android
+   refuses (`ForegroundServiceStartNotAllowedException`, or a `SecurityException` from the typed
+   start on Android 14 and later) fails quietly: no retry, no alarm, no message. A stop the owner
+   did not ask for (Bluetooth off, no screen lock, a refused start) keeps the choice `on`, so the
+   token resumes at the next update or reboot once the need is met again. If the typed `startForeground` is refused, it falls back to the
    plain call below Android 14; on Android 14 and later no such fallback exists (the plain call
    checks the same prerequisites), so it stops at once. The first Keystore key is created on a
    background thread; the GATT server opens once it is ready.

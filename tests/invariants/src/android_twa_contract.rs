@@ -87,8 +87,9 @@ pub(crate) const PROXIMITY_KOTLIN_FILES: [&str; 5] = [
 ];
 
 /// Upper bound (exclusive) of the proximity token's Kotlin main lines (600 for the three files
-/// of #682; the tap unlock of #684 adds its two files and two characteristics).
-const MAX_PROXIMITY_KOTLIN_LINES: usize = 1_200;
+/// of #682; the tap unlock of #684 adds its two files and two characteristics; 1,300 since the
+/// findings of the first real-hardware run, GitHub #913, owner decision of 2026-12-23).
+const MAX_PROXIMITY_KOTLIN_LINES: usize = 1_300;
 
 /// The Kotlin sources of the pairing scan, exactly (GitHub #899, owner decision of 2026-12-22):
 /// the pure rules, the unpaired screen and the scan screen; pinned by
@@ -382,7 +383,8 @@ fn test_atw2_manifest_permissions_are_exactly_eight() {
 /// non-exported `connectedDevice` foreground `ProximityService` (PXA3), and since GitHub #684 the
 /// non-exported, filterless `ProximityTapActivity` of the tap unlock (PTA7), and since GitHub
 /// #899 the non-exported, filterless `ScanActivity` of the pairing scan (PPF9), which add no
-/// exported component and no launcher entry.
+/// exported component and no launcher entry; since GitHub #913 exactly one non-exported receiver,
+/// `ProximityResume`, for `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED` (THF7).
 #[test]
 fn test_atw2_manifest_components_are_the_shell_and_the_heartbeat() {
     let xml = manifest();
@@ -421,13 +423,27 @@ fn test_atw2_manifest_components_are_the_shell_and_the_heartbeat() {
             "{unexported} has no filter"
         );
     }
-    for tag in [
-        "receiver",
-        "provider",
-        "activity-alias",
-        "uses-library",
-        "property",
-    ] {
+    // Exactly one receiver since GitHub #913 (owner authorization of 2026-12-23): the
+    // unexported `ProximityResume` for the two system broadcasts that resume the token.
+    let receivers = elements(&xml, "receiver");
+    assert_eq!(
+        receivers.len(),
+        1,
+        "{MANIFEST} declares exactly one <receiver>"
+    );
+    let (receiver_head, receiver) = &receivers[0];
+    assert_eq!(
+        attr(receiver_head, "android:name").as_deref(),
+        Some(".ProximityResume")
+    );
+    assert_eq!(
+        attr(receiver_head, "android:exported").as_deref(),
+        Some("false")
+    );
+    assert_eq!(receiver.matches("<action ").count(), 2);
+    assert!(receiver.contains("android.intent.action.BOOT_COMPLETED"));
+    assert!(receiver.contains("android.intent.action.MY_PACKAGE_REPLACED"));
+    for tag in ["provider", "activity-alias", "uses-library", "property"] {
         assert!(
             elements(&xml, tag).is_empty(),
             "{MANIFEST} declares no <{tag}>"
