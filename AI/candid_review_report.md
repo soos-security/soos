@@ -1,127 +1,144 @@
 # Candid Review Report
 
 - **Date**: 2026-12-24
-- **Target Branch**: `fix/gnome-lock-card-position`
-- **Base (merge-base)**: `de257372`
-- **Reviewed-Diff-Fingerprint**: `191135a15e1f1887fdb77477efa2f46e3ccd4d31af209c88efd51359bc3261b2`
-- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_lockscreen_gnome.md`, `AI/walkthroughs/478_gnome_lock_card_position.md` (new), `Docs/LOCKSCREEN_WIDGET.md`, `packaging/gnome-shell/soos-lockscreen@soos/extension.js`, `tests/invariants/src/lockscreen_gnome_contract.rs`
+- **Target Branch**: `feat/setup-single-screen`
+- **Base (merge-base)**: `ee8c17b3`
+- **Reviewed-Diff-Fingerprint**: `7ec0a4a9c01030cb20d4ef55650e67773b9d5270c45ff86750e57e8f7bff01a1`
+- **Audited Files**: `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_setup_single_screen.md`, `AI/walkthroughs/477_setup_single_screen.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/SETUP_TUI_CRATE.md`, `README.md`, `scripts/install.sh`, `scripts/pam_activate.sh`, `scripts/setup.sh`, `scripts/setup_logo.awk`, `scripts/wait_daemon_ready.sh`, `setup.sh`, `tests/docker/pam_rollback_test.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/setup_contract.rs`, `tests/invariants/src/setup_screen_contract.rs`
 
 ## 1. Executive Summary
 
-This is a re-review after the branch's single commit was rebased onto `origin/main` at
-`de257372`. The rebase changed only context lines (the fingerprint includes them), so the earlier
-report no longer matched. This review was done again from the raw patch
-(`target/candid_diff.patch`, 203 lines, six files) and the code around each hunk, without relying
-on the earlier verdict.
+Re-review after a rebase. The five commits of GitHub #901 (`6e91a36b` to `4e6d9875`) were rebased onto `origin/main`
+`ee8c17b3`; the only conflicts were the two per-PR report singletons. The two `main` commits in between (#914, #916) touch
+no file of this change set except `tests/invariants/src/lib.rs` (a disjoint hunk). The fingerprint changed because the
+review diff includes context lines; the added and removed lines are the same as in the tree approved before.
 
-The production change is one property, `y_expand: true`, on the `column` actor of `_buildCard()`
-in the GNOME Shell extension, plus a one-line comment. The column is the only child of a frame
-laid out by `Clutter.BinLayout` and constrained to the primary monitor. `BinLayout` applies a
-child's `y_align` only when the child expands on that axis, otherwise it centres it, so the old
-`y_align: START` was ignored and the card was drawn in the middle of the screen. With
-`y_expand: true` the column is placed at its natural height at the top edge, and the 48 px CSS
-`margin-top` of `.soos-lock-card` puts the card below the top panel. The diagnosis matches Clutter's
-allocation rules, and the fix is the smallest one possible. The new contract LKG16, the spec
-amendment, the matrix row, the troubleshooting row and walkthrough 478 are consistent with each
-other and with the code. No finding blocks the merge.
+This review was done from the raw patch, with fresh eyes, before reading the previous report. The whole of `setup.sh`
+(the new screen, 1,186 lines), the hunks of `scripts/setup.sh`, `scripts/pam_activate.sh`,
+`scripts/wait_daemon_ready.sh`, `scripts/install.sh`, `scripts/setup_logo.awk`, the Docker and invariant test changes and
+the ADR text were read, with the surrounding code of each hunk (escalation, signal traps, `phase_pam`, the template lookup
+of `crates/daemon/src/dispatcher.rs`, the companion pairing and Tailscale sign-in gating, the status JSON fields of
+`crates/admin-cli/src/status.rs`).
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
+No CRITICAL or MAJOR defect was found. Two MINOR findings and two suggestions are listed in section 4; none affects the
+fail-safe behaviour of the PAM stack.
 
-- Test files touched: `tests/invariants/src/lockscreen_gnome_contract.rs` only.
-- Removed or changed checks (`^-` lines with `assert`, `#[test]`, `proptest!`, `should_panic`):
-  **none**. The only removed line in the file is the module doc comment (line 3 of the file):
-  `//! LKG1–LKG8; the remote camera view line of GitHub #763: LKG12–LKG13).` becomes
-  `//! LKG1–LKG8; the remote camera view line of GitHub #763: LKG12–LKG13; the card position: LKG16).`
-  This is a `//!` documentation comment listing the matrix rows that the module covers. It holds
-  no assertion and no code, so changing it cannot weaken any test. It is a legitimate edit that
-  adds the new row to the list, and no existing test was modified, weakened or deleted.
-- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, `tolerance`, `epsilon`): none.
-- Inline test modules (`mod tests`): none touched.
-- Added: `test_lkg16_card_is_anchored_to_the_top_of_the_monitor` (32 lines, appended at the end of
-  the file). It asserts that the frame uses `Clutter.BinLayout`, that `frame.add_child(` occurs
-  exactly once and adds `column`, that the column body has `y_align: Clutter.ActorAlign.START,` and
-  `y_expand: true,`, that `.soos-lock-card` keeps `margin-top:48px`, and that the matrix has an
-  `| LKG16 |` row.
+## 2. Test Changes (mechanical listing)
+
+Test files touched by the patch:
+
+- `tests/docker/pam_rollback_test.sh`: additions only (+18). New scenario D8 runs `scripts/pam_activate.sh` with the real
+  `pam-auth-update`, checks password login, uninstalls, and checks the baseline state again. No existing line changed.
+- `tests/invariants/src/lib.rs`: one added line, `"scripts/pam_activate.sh"` in the list of strings the Docker rollback
+  harness must contain. A stricter contract, nothing removed.
+- `tests/invariants/src/setup_contract.rs` (+37 −1): the **one removed line** is a doc comment of the stub
+  `STUB_PAM_AUTH_UPDATE`:
+  `/// pam_unix argument (badunix), or writes nothing like on a locally modified stack (refuse);`
+  It is replaced by two comment lines that also describe the two new stub modes (`real`, `badunix_usefirst`). It is not an
+  assertion, `#[test]`, or test logic: the stub body only gains two lines, and every existing `PAU_MODE` branch is
+  unchanged. `test_spa10_debian_enable_rollback_and_refusal` keeps all its earlier assertions and gains six table cases
+  (three accepted `try_first_pass` shapes, three refused: a lost `nullok`, an added `use_first_pass`, a doubled
+  `try_first_pass`) plus one `use_first_pass` refusal. **Legitimate change, no weakening.** The relaxation it covers is the
+  amendment of ADR 2026-12-18 recorded in `AI/DECISIONS.md` and matrix row SPA10, which is extended, not reduced.
+- `tests/invariants/src/setup_screen_contract.rs`: new file (SSC1–SSC34), child module of `setup_contract`.
+
+Mechanical greps over `target/candid_diff.patch`: no removed line containing `assert`, `#[test]`, `proptest!` or
+`#[should_panic]`; no added `#[ignore]`, `#[cfg(any())]`, `should_panic`, tolerance or epsilon; no `mod tests` change. The
+only other removed lines are in docs (one ADR paragraph amended, matrix row SPA10 extended, README and packaging text) and
+in production scripts (reviewed below).
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- *Does `y_expand` really change the allocation?* Clutter's `BinLayout` allocates each child the
-  full container box, then `clutter_actor_allocate_align_fill` applies the alignment only on an
-  axis where the actor needs to expand; without it the child is centred. With `y_expand: true` and
-  `y_align: START`, the column keeps its natural height and is placed at y = 0 of the frame. The
-  walkthrough's measurement in a headless GNOME Shell 46.0 (card 791 to 48) agrees. PASS.
-- *Side effects of the expand flag spreading to parents:* `needs_expand` spreads up to `frame`,
-  but `frame` sits in `screenShieldGroup` with its size set by `MonitorConstraint({primary: true})`,
-  so the flag changes nothing there. The frame still covers exactly the primary monitor (walkthrough:
-  0 to 1600 before and after). PASS.
-- *Horizontal axis:* `x_align: CENTER` without `x_expand` falls back to centring, which is the
-  wanted result. The spec amendment says so explicitly. PASS.
-- *Remote view line and shake:* the column still holds `card` then `remoteLabel` (LKG12 asserts
-  this). Only the column moves, and the shake still moves only the card (`column.ease(` stays
-  absent, asserted by the existing LKG12 test). PASS.
-- *Scope:* one property and one comment in production. No new signal, timer, process, file or log
-  line. S1 to S9 of the spec are unaffected. PASS.
-- *Traceability:* LKG16 is a new id (LKG15 was the last), present in the matrix and in spec §6.
-  Walkthrough 478 does not collide with any walkthrough on `origin/main` (number 477 is absent
-  there, presumably taken by another branch; a gap is harmless). Spec section §4.3 "Actor" exists
-  and holds the amendment. PASS.
+- `setup.sh` is a front end only: every change goes through `scripts/setup.sh --yes --progress` or
+  `scripts/setup_exposure.sh`; no PAM path, PAM tool, `eval`, `sudo -S` or download in it. PASS.
+- Debian post-check relaxation (`scripts/pam_activate.sh:532`): tried `found nullok` → `found nullok try_first_pass`
+  (accepted), empty args → `found try_first_pass` (accepted, `${UNIX_BEFORE% }` strips the trailing space of
+  `printf 'found %s'`), `nullok` → `try_first_pass` (refused), an added `use_first_pass` (refused), a doubled
+  `try_first_pass` (refused, only the first is removed), and the same shape on Arch or Fedora (refused, family-gated).
+  `try_first_pass` still prompts when no earlier module set a password, and `pam_soos.so` never sets one. PASS.
+- `phase_pam` without a face template under `--progress` (`scripts/setup.sh:5298`): verified in
+  `crates/daemon/src/dispatcher.rs` (step 8d) that a missing template answers `Unavailable` before any camera wake, so
+  the module falls back to the password at once. Owner decision recorded in ADR 2026-12-23 item (4). PASS, see MINOR 1
+  on the coupling of this rule to a progress flag.
+- `wait_daemon_ready.sh --optional-camera`: the status JSON has exactly three health booleans (`socket_ready`,
+  `camera_ready`, `models_verified`); the new rule needs the first and last true and only the camera false, on an exit 1
+  attempt. The end-of-wait branch reads the last attempt (`rc`, `report` of the final loop iteration), never an older
+  answer. Tried: models not verified (not ready), socket not ready (not ready), a `video*` node present (waits the full
+  timeout, then ready with a warning). PASS, see MINOR 2 for `install.sh`.
+- Package step: one `apt-get update` / `dnf makecache --refresh` and one retry on debian/fedora, bounded apt lock wait,
+  never on Arch; `trap 'exit 130' INT` prevents a retry after Ctrl-C and is cleared on success. In the user half no
+  earlier INT trap exists there, so `trap - INT` loses nothing. PASS.
+- Rebase: `AI/walkthroughs/477_setup_single_screen.md` keeps a unique number next to `main`'s 478. PASS.
 
 ### PAM Concurrency & Deadlines
 
-Not touched: the diff has no Rust production code, nothing under `crates/pam`, the daemon or the
-protocol. The extension's process bridge to `soos-lockstatus` is unchanged. PASS (N/A).
+No change to `crates/pam`, the IPC, or `timeout_ms`. The added PAM-stack path (no template) returns before the camera, so
+it adds no latency to `login`, `sudo` or a locker. PASS.
 
 ### Panic Safety & Fail-Closed
 
-- The changed JS runs inside `_buildCard()`, which is called inside the existing `try`/`catch` of
-  the session-mode handler; on an exception that handler logs a fixed warning and calls
-  `_stopAll()`, leaving the stock unlock dialog. Adding a constructor property cannot add a new
-  failure path. `y_expand` exists on `Clutter.Actor` for every GNOME version listed in
-  `metadata.json`. PASS.
-- The column stays `reactive: false`, `can_focus: false`, `track_hover: false`: even now that it is
-  allocated at the top, it takes no input and cannot block the password prompt. PASS.
-- The `unwrap`/`expect`/`panic!` in the new test are in test-only code of `soos-invariants`, the
-  pattern used throughout that file. PASS.
+No Rust production code changes. For the shell fail-safe paths:
+
+- `pam_activate.sh`: `trap 'exit 3' HUP INT QUIT TERM` until the restoring traps; `fail` and the Debian unchanged-stack
+  path now ignore further signals (`trap ''`) so a second Ctrl-C cannot stop the restore. PASS.
+- `scripts/setup.sh:5316`: signals are deferred while the helper runs (`PAM_EDITING`), the helper is `exec`ed in the
+  command substitution, and only exits 0–3, or a signal exit with no output (before the first change), count as a proven
+  state; anything else sets `PAM_RESTORE_OK=false` and ignores later signals. Tried: helper killed with SIGKILL after an
+  edit (137 → not restored, alarm raised), Ctrl-C before the first change (exit 3, no alarm), Ctrl-C after the edit
+  (helper restores, exit 1, run continues with the deferred signal handled). Conservative in every case. PASS.
+- `setup.sh`: a failed restore marker leads to `login_at_risk` (no retry, never ready, sudo ticket kept for the repair).
+  PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- *Can LKG16 fail against a plausible wrong implementation?* Yes. Removing `y_expand: true` from
-  the column fails it with the message "a BinLayout child without y_expand is centred". Putting
-  `y_expand` on the card instead of the column also fails it, because the `actor("column")` slice
-  ends at the column's closing `\n        });`. A second child added to the frame fails it through
-  the `frame.add_child(` count. Removing the 48 px margin fails it too.
-- *False pass through the comment?* `js_code()` strips `/* */` comments before `method_body`, so the
-  new comment cannot satisfy the check. The comment's text does not contain `y_expand: true,`
-  anyway. PASS.
-- *Limit:* the contract is static, which is unavoidable because CI has no gnome-shell. The real
-  rendering stays covered by the owner hardware row LKG9 (pending), which the walkthrough states.
-- The one changed line in the existing file is a doc comment, as described in §2. No test was
-  weakened. PASS.
+See section 2: the one removed line is a comment; every existing assertion stays; new cases include refusals that a
+plausible wrong implementation (strip every `try_first_pass`, or accept `use_first_pass`) would fail. D8 exercises the real
+tool in CI. PASS.
 
 ### Memory, Bounds & Secrets
 
-No allocation, file, permission, log line or secret handling changes. The troubleshooting row
-gives no sensitive data. PASS.
+- Log: `rm -f` then a `noclobber` create under `umask 077` (0600; a link at the path is removed, never followed).
+- `sudo -v -p` reads the password itself; `get_password` never sees it. The prompt string holds no `%` escape.
+- The Tailscale login link and pairing code: the engine runs with `--yes` and its stdout in the log, so
+  `TS_SIGN_IN=yes` (needs `-t 1`) and `show_phone_pairing` (needs `INTERACTIVE`, false under `--yes`) never print them to
+  the log; the screen sends them straight to the terminal.
+- Log text shown on the screen passes `plain_text` (printable ASCII only, backslashes replaced), so a log line cannot
+  inject terminal sequences; the painter's buffer is capped at `MAX_REST`.
+- No personal path, user name or credential in the patch. PASS.
 
 ### Supply Chain & Automation
 
-No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change. PASS (N/A).
+No `Cargo.*`, `deny.toml` or `.github/` change. `setup_logo.awk` is plain awk, no new tool. The full Arch upgrade
+(`pacman -Syu`) runs only after an explicit choice. The kept `sudo` ticket during the build is the accepted risk of ADR
+2026-12-23 item (6); see SUGGESTION 1. `bash -n` passes on every changed shell file; `shellcheck` is not installed on this
+machine (not run locally, it runs in CI). `setup_logo.awk` produces `16 * rows + 3 * (rows + 2)` lines for `rows=1`. PASS.
 
 ### English-Only Policy
 
-All added text (JS comment, Rust doc comment and messages, spec, matrix, docs, walkthrough) is in
-English. PASS.
+All code, comments, user-facing strings, docs, matrix rows, ADR text and walkthrough are English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `AI/walkthroughs/478_gnome_lock_card_position.md` §8 — the measurement covers
-  GNOME 46 only; the walkthrough already lists GNOME 45 and 47 to 51 as not measured. The `BinLayout`
-  alignment rule has not changed across those versions, so no action is required before the merge.
-  LKG9 on the owner's machine remains the real-shell confirmation.
+1. **[MINOR]** `scripts/setup.sh:5298` — the internal `--progress` flag carries three meanings: cargo's progress counter,
+   `sudo -n`/`doas -n` escalation, and the relaxed `pam` precondition (no face template needed). A display option that
+   silently changes a PAM precondition is easy to misuse later. Fail-safe as it stands (no template → `Unavailable` →
+   password), documented in `--help` and ADR 2026-12-23 item (4). Suggested follow-up: a separate internal flag for the
+   precondition. No change required for this PR.
+2. **[MINOR]** `scripts/install.sh:1518` — `--optional-camera /dev` is passed unconditionally, so a standalone
+   `scripts/install.sh` now ends with exit 0 and a warning where a daemon whose camera fails to start used to give exit 70.
+   The ADR describes the rule through `wait_daemon_ready.sh` but does not name the `install.sh` exit-code change. Fail-safe
+   (no camera → face never succeeds → password). Suggested: one sentence in `Docs/PACKAGING_AND_PROVISIONING.md` or the ADR.
+3. **[SUGGESTION]** `setup.sh:819` — the ADR justifies the kept `sudo` ticket during the build by the code being linked into
+   the root daemon anyway; build scripts and proc-macros of build dependencies are not all linked there. The real
+   mitigation is the pinned `Cargo.lock` plus `cargo deny`. Wording only.
+4. **[SUGGESTION]** carried over from the previous review and still true: `VTE_VERSION` inherited by a non-VTE terminal
+   only affects the logo's look (`setup.sh:179`); repeated signals during the early `exit 3` of `pam_activate.sh` can leave
+   an empty `.pam-activate.*` directory.
 
-No CRITICAL, MAJOR or MINOR finding.
+Not verified locally: the invariant suite (`cargo test -p soos-invariants setup`) and the Docker PAM matrix (D8) were not
+run in this re-review; they ran green in CI on the pre-rebase tree and CI runs them again on this one.
 
 ## 5. Final Verdict
 

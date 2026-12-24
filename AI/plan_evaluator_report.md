@@ -1,35 +1,26 @@
-# Plan Evaluation Report
-- **Date**: 2026-12-24
-- **Issue**: the GNOME lock-screen card is drawn in the middle of the screen (owner report of 2026-12-24; no backlog id, no GitHub issue)
-- **Branch**: `fix/gnome-lock-card-position`
-- **Base commit**: `bd01204a`
-- **Spec evaluated**: `AI/architect_spec_lockscreen_gnome.md` section 4.3, amendment 2026-12-24
-- **Evaluator**: the main session, not an independent agent; the independent pass is the candid review.
+# Plan Evaluation — One Command, One Screen (`./setup.sh`)
 
-## 1. Coverage Matrix
-| Acceptance line | Spec element | Status |
-|---|---|---|
-| LKG9: the card shows at the top centre of the primary monitor | `y_expand: true` on the frame's child | Covered; LKG16 pins it, LKG9 stays an owner hardware check |
-| Spec 4.3: below the top panel, above the clock and prompt stack | 48 px `margin-top` of `.soos-lock-card` | Covered by LKG16 |
-| S1 to S9: no unlock path, no input, no new process | one layout property only | Covered by LKG3 to LKG7, unchanged |
+- **Issue**: GitHub #901 — **Branch**: `feat/setup-single-screen`
+- **Plan**: `AI/architect_spec_setup_single_screen.md`
+- **Evaluated by**: the session that wrote the plan, against the code. The independent check is the candid review.
 
-## 2. Facts Verified
-| Fact cited by plan | Evidence | Actual value | Match |
+## 1. Findings
+
+| # | Severity | Finding | Resolution |
 |---|---|---|---|
-| The card is centred today | isolated headless GNOME Shell 46.0, 2560x1600 | card at y = 791; column 743 to 857, centre 800 | Yes |
-| `y_expand: true` moves it to the top | same measurement | column at y = 0, card at y = 48 | Yes |
-| The panel is above the card | `panelBox` | 0 to 32 | Yes |
-| GNOME's prompt stack is below the card | `UnlockDialogLayout.vfunc_allocate` (GNOME 46) | starts at a third of the height at most: 533 of 1600; card ends at 114, remote view line at 160 | Yes |
+| F1 | MAJOR | A Rust screen cannot open before Rust is installed | The whole screen is bash; section 1 of the spec lists the refused options |
+| F2 | MAJOR | `scripts/setup.sh` exits 0 on `[SKIP] pam`, so its exit code does not prove that the lock screen is prepared | The screen checks the `[DONE] pam` marker (SSC9, SSC21) |
+| F2b | MAJOR | Owner decision after the first real run: no face in the setup. The app does not activate the PAM profile, and a PC without a camera was never "healthy" | The `pam` phase runs without a template for this screen; `wait_daemon_ready.sh --optional-camera` accepts a PC without a camera (SSC9, SSC10) |
+| F3 | MAJOR | The engine takes the desk session only with a terminal on its standard input (GitHub #624) | The engine keeps the terminal on standard input; only its output goes to the log |
+| F4 | MAJOR | The Tailscale link and the pairing code must never be in a log | They go straight to the terminal (SSC12) |
+| F5 | MINOR | A stale package index is the most common first failure on a new PC | One refresh and one retry on debian and fedora, never on Arch (SSC14, SSC15) |
+| F6 | MINOR | A `sudo` ticket kept alive during a build is reachable by build scripts | Accepted and recorded in the ADR, item (6); dropped on every exit |
 
-## 3. Pillar Analysis
-- **Architecture and threat model**: the moved column could catch the pointer. Excluded: the frame, the column and the card are all `reactive: false` (LKG3). PASS.
-- **PAM deadline, panic safety, dependencies, confidentiality**: no Rust production code, PAM, daemon, IPC, dependency or logging change. PASS.
-- **Layout side effects**: `y_expand` propagates to the frame, whose allocation is fixed by its `MonitorConstraint`; measured unchanged at 0,0 2560x1600, with one and with two monitors. PASS.
-- **Test integrity**: LKG16 is new and fails on the current file; no existing test changes. PASS.
+## 2. Alignment
 
-## 4. Findings
-- **[MINOR]** LKG16 is static, because CI has no gnome-shell: it pins the property, not the pixels. Accepted, as for LKG1 to LKG13; the walkthrough records the measured positions.
-- **[MINOR]** The measurement covers GNOME 46 only, while `shell-version` lists 45 to 51. Accepted: `y_expand` is a stock `Clutter.Actor` property.
+No change to PAM code, IPC, the daemon, the edit made by the PAM activation script (only its signal handling) or the privilege split of the engine. The daemon still
+owns the camera; the enrollment moves to the app. No new dependency.
 
-## 5. Verdict
+No CRITICAL or MAJOR finding remains open.
+
 VALIDATION_VERDICT: APPROVED

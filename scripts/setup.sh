@@ -261,6 +261,9 @@ LOCK_WIDGET=""
 PAM_OPT=""
 SKIP_PACKAGES=false
 REINSTALL=false
+# --progress (GitHub #901), set by ./setup.sh: cargo's counter for its progress bar; also read by
+# the escalation and the pam phase.
+CARGO_PROGRESS=()
 # --only-phase (GitHub #707 third slice, #707.8): one phase retried alone; allow-list in the
 # parser (spec AI/architect_spec_setup_phase_model.md).
 ONLY_PHASE=""
@@ -503,6 +506,9 @@ app override included, are not); without them it is left as it is:
   --tailscale-key <FILE>, --tailscale-expose <funnel|serve>, --tailscale-recover <yes|no>
                            Internal: the Tailscale decisions of the user half for
                            --system-phase
+  --progress               Internal: for ./setup.sh: cargo reports its done/total counter,
+                           root is never asked for under the progress bar, and the pam step
+                           needs no face template (the soos app adds the face later)
   --system-phase           Internal: root half, run by the user half through sudo
   --artifact-dir <DIR>     Internal: release artifacts for --system-phase
   --local-seat <yes|no>    Internal: local-seat verdict of the user half for
@@ -726,6 +732,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --skip-packages)
             SKIP_PACKAGES=true
+            shift
+            ;;
+        --progress)
+            CARGO_PROGRESS=(env CARGO_TERM_PROGRESS_WHEN=always CARGO_TERM_PROGRESS_WIDTH=80)
             shift
             ;;
         --reinstall)
@@ -1255,17 +1265,21 @@ detect_family() {
 
 PKG_MANAGER=""
 PKG_INSTALL_CMD=()
+PKG_REFRESH_CMD=()
 PKG_REFRESH_HINT=""
 set_package_manager() {
     case "${FAMILY}" in
         debian)
             PKG_MANAGER="apt-get"
-            PKG_INSTALL_CMD=(env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends)
+            # apt waits for another package run (a new Ubuntu updates itself at start-up).
+            PKG_INSTALL_CMD=(env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -oDPkg::Lock::Timeout=600)
+            PKG_REFRESH_CMD=(env DEBIAN_FRONTEND=noninteractive apt-get update -oDPkg::Lock::Timeout=600)
             PKG_REFRESH_HINT="sudo apt-get update"
             ;;
         fedora)
             PKG_MANAGER="dnf"
             PKG_INSTALL_CMD=(dnf install -y)
+            PKG_REFRESH_CMD=(dnf makecache --refresh)
             PKG_REFRESH_HINT="sudo dnf makecache"
             ;;
         arch)
@@ -3868,6 +3882,11 @@ fail_and_rollback() {
 # shellcheck disable=SC2329 # Invoked by the HUP/INT/QUIT/TERM traps.
 on_signal() {
     local rc="$1"
+    # The PAM helper gets the signal too and restores the stack: its verdict comes first.
+    if [[ "${PAM_EDITING}" == true ]]; then
+        PAM_SIGNAL="${rc}"
+        return 0
+    fi
     trap - HUP INT QUIT TERM
     if [[ "${ROLLBACK_ARMED}" == true ]]; then
         rollback_journal
@@ -5143,6 +5162,7 @@ daemon_ready() {
         --socket "${RUNSTATEDIR}/soos/daemon.sock" \
         --manifest "${MODELS_DIR}/manifest.toml" \
         --admin "${ADMIN_BIN}" \
+        --optional-camera /dev \
         --timeout "${READY_TIMEOUT_S}"
 }
 
@@ -5244,6 +5264,8 @@ PAM_ACTIVATED_NOW=false
 PAM_SKIP_REASON=""
 PAM_FAIL_REASON=""
 PAM_RESTORE_OK=true
+PAM_EDITING=false
+PAM_SIGNAL=""
 pam_skip() {
     PAM_SKIP_REASON="$1"
     printf '[SKIP] pam: %s\n' "$1"
@@ -5271,7 +5293,9 @@ phase_pam() {
     esac
     if [[ "${DAEMON_HEALTHY}" != true ]]; then
         pam_skip "the daemon is not healthy"
-    elif [[ -z "${TARGET_UID}" || ! -e "$(template_path)" ]]; then
+    # ./setup.sh prepares the stack before the soos app adds a face (owner decision of
+    # 2026-12-23): without a template soos-daemon refuses at once, with no camera wake.
+    elif [[ -z "${TARGET_UID}" || ( ! -e "$(template_path)" && ${#CARGO_PROGRESS[@]} -eq 0 ) ]]; then
         pam_skip "${TARGET_USER} has no face template yet (enroll first: $(enroll_command), then: sudo ./scripts/setup.sh --only-phase pam --user ${TARGET_USER})"
     elif [[ ! -f "${PAM_DIR}/pam_soos.so" ]]; then
         pam_skip "pam_soos.so is not installed in ${PAM_DIR}"
@@ -5282,7 +5306,19 @@ phase_pam() {
     fi
     [[ -z "${PAM_SKIP_REASON}" ]] || return 0
     info "Activating the ${FAMILY} PAM profile (snapshot first; the stack is restored on any failure; the password prompt stays)"
-    out="$(bash "${PAM_HELPER}" --family "${FAMILY}" --sysconfdir "${SYSCONFDIR}" --localstatedir "${LOCALSTATEDIR}")" || rc=$?
+    PAM_EDITING=true
+    # exec: no shell in between that a signal could stop before the helper has answered.
+    out="$(exec bash "${PAM_HELPER}" --family "${FAMILY}" --sysconfdir "${SYSCONFDIR}" --localstatedir "${LOCALSTATEDIR}")" || rc=$?
+    PAM_EDITING=false
+    # A signal that ends the helper with no answer came before its first change. Any other end
+    # (4, or a killed helper) proves no restore, and nothing may hide it from now on.
+    case "${rc}:${out}" in
+        [0-3]:*|129:|130:|131:|143:) [[ -z "${PAM_SIGNAL}" ]] || on_signal "${PAM_SIGNAL}" ;;
+        *)
+            PAM_RESTORE_OK=false
+            trap '' HUP INT QUIT TERM
+            ;;
+    esac
     out="${out##*$'\n'}"
     verdict="${out%%$'\t'*}"
     text=""
@@ -5300,7 +5336,6 @@ phase_pam() {
             pam_skip "${text}"
             ;;
         *)
-            [[ "${rc}" -eq 4 ]] && PAM_RESTORE_OK=false
             PAM_FAIL_REASON="${text:-scripts/pam_activate.sh failed (exit ${rc})}"
             printf '[FAIL] pam: %s\n' "${PAM_FAIL_REASON}"
             probe_pam_stack
@@ -5594,6 +5629,13 @@ if [[ "${IS_ROOT}" != true ]] && phase_escalates; then
     elif [[ "${DRY_RUN}" != true ]]; then
         preflight_fail "Root is needed for the system phase, but neither sudo nor doas was found: run this script as root with --user <name>."
     fi
+    # The progress bar would hide a password question: fail, and ./setup.sh asks again.
+    if [[ ${#CARGO_PROGRESS[@]} -gt 0 ]]; then
+        case "${ESCALATE[0]:-}" in
+            sudo) ESCALATE=(sudo -n --) ;;
+            doas) ESCALATE=(doas -n --) ;;
+        esac
+    fi
 fi
 if [[ "${DRY_RUN}" != true && "${ASSUME_YES}" != true && ! ( -t 0 && -t 1 ) ]]; then
     preflight_fail "Not running on a terminal: pass --yes to run non-interactively (or --dry-run to only print the plan)."
@@ -5648,6 +5690,12 @@ if [[ "${PREFLIGHT_ERRORS}" -eq 0 && ( -z "${ONLY_PHASE}" || "${ONLY_PHASE}" == 
     if [[ "${COMPANION_RUN}" == true || -n "${TSD_STATE}" ]]; then
         decide_exposure
         decide_recovery
+    fi
+    # A companion that still waits for its Tailscale identity: the next run reads it with jq
+    # (GitHub #901).
+    if [[ "${COMPANION_RUN}" != true && -n "${FAMILY}" && -z "${ONLY_PHASE}" ]] \
+        && [[ -n "${TS_SETUP}" || "${TSD_STATE}" == unavailable ]]; then
+        detect_packages companion
     fi
 fi
 # --only-phase companion: the outputs of the earlier phases it needs (read-only).
@@ -6471,6 +6519,7 @@ if phase_root_only; then
         --local-seat "${SEAT_ARG}" --distro "${FAMILY}" --pam-dir "${PAM_DIR}"
         --prefix "${PREFIX}" --sysconfdir "${SYSCONFDIR}" --localstatedir "${LOCALSTATEDIR}"
         --runstatedir "${RUNSTATEDIR}")
+    [[ ${#CARGO_PROGRESS[@]} -gt 0 ]] && SYSTEM_ARGS+=(--progress)
     [[ "${ENROLL_OTHER_USER}" == true ]] && SYSTEM_ARGS+=(--enroll-other-user)
     [[ -n "${PRESENCE}" ]] && SYSTEM_ARGS+=(--presence "${PRESENCE}")
     [[ -n "${ABSENCE_LOCK}" ]] && SYSTEM_ARGS+=(--absence-lock "${ABSENCE_LOCK}")
@@ -6494,11 +6543,24 @@ fi
 # --- packages (root; never removed by a rollback) ---
 if [[ ${#MISSING_PACKAGES[@]} -gt 0 && "${SKIP_PACKAGES}" != true ]]; then
     info "Installing missing packages: ${PKG_COMMAND}"
-    if ! as_root "${PKG_INSTALL_CMD[@]}" "${MISSING_PACKAGES[@]}"; then
+    # A package manager stopped by Ctrl-C can exit like a failed one: never try again then.
+    trap 'exit 130' INT
+    installed=true
+    as_root "${PKG_INSTALL_CMD[@]}" "${MISSING_PACKAGES[@]}" || installed=false
+    # A stale index is refreshed once (GitHub #901); never on Arch, where a refresh without a
+    # full upgrade is not supported.
+    if [[ "${installed}" != true && ${#PKG_REFRESH_CMD[@]} -gt 0 ]]; then
+        info "Refreshing the package index, then trying again"
+        if as_root "${PKG_REFRESH_CMD[@]}" && as_root "${PKG_INSTALL_CMD[@]}" "${MISSING_PACKAGES[@]}"; then
+            installed=true
+        fi
+    fi
+    if [[ "${installed}" != true ]]; then
         printf '[FAIL] packages\n'
         error "The package install failed; nothing else was changed. If the package index is stale, refresh it first (${PKG_REFRESH_HINT}) and re-run setup."
         exit "${EXIT_FAILURE}"
     fi
+    trap - INT
     printf '[DONE] packages: installed %s (kept on any later failure)\n' "${MISSING_PACKAGES[*]}"
 fi
 # Every tool of the requested package groups resolves now, or the run stops before the build
@@ -6525,7 +6587,7 @@ fi
 
 # --- build (build user, never root; explicit PATH, no login shell) ---
 info "Building: cargo build --release --locked --workspace (as ${BUILD_USER})"
-if ! (cd "${WORKSPACE_ROOT}" && as_build_user CARGO_TARGET_DIR="${TARGET_DIR}" SOOS_BINDIR="${PREFIX}/bin" \
+if ! (cd "${WORKSPACE_ROOT}" && as_build_user CARGO_TARGET_DIR="${TARGET_DIR}" SOOS_BINDIR="${PREFIX}/bin" "${CARGO_PROGRESS[@]}" \
         cargo build --release --locked --workspace); then
     printf '[FAIL] build\n'
     error "The release build failed; nothing was installed."
@@ -6565,6 +6627,7 @@ SYSTEM_ARGS=(--system-phase --yes --user "${TARGET_USER}" --artifact-dir "${ARTI
     --local-seat "${SEAT_ARG}" --distro "${FAMILY}" --pam-dir "${PAM_DIR}"
     --prefix "${PREFIX}" --sysconfdir "${SYSCONFDIR}" --localstatedir "${LOCALSTATEDIR}"
     --runstatedir "${RUNSTATEDIR}")
+[[ ${#CARGO_PROGRESS[@]} -gt 0 ]] && SYSTEM_ARGS+=(--progress)
 [[ -n "${PRESENCE}" ]] && SYSTEM_ARGS+=(--presence "${PRESENCE}")
 [[ -n "${ABSENCE_LOCK}" ]] && SYSTEM_ARGS+=(--absence-lock "${ABSENCE_LOCK}")
 [[ -n "${ABSENCE_LOCK_DELAY}" ]] && SYSTEM_ARGS+=(--absence-lock-delay "${ABSENCE_LOCK_DELAY}")
