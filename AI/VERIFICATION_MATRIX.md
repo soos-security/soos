@@ -2483,7 +2483,7 @@ Test evidence for the refusal of `RequestKind::LockState` on the auth-reserved c
 
 ## Component: `lockscreen-gnome` (GitHub #405, PR 4 of #352, `feat/lockscreen-gnome`, walkthrough 215)
 
-GNOME Shell system extension `soos-lockscreen@soos` (`packaging/gnome-shell/soos-lockscreen@soos/`; ADR 2026-10-17 "GNOME Shell Lock-Screen Extension", spec `AI/architect_spec_lockscreen_gnome.md`, `Docs/LOCKSCREEN_WIDGET.md` §11). CI has no gnome-shell: rows LKG1–LKG8 and LKG12–LKG13 (remote camera view line, GitHub #763) are static contracts; the behaviour on a real shell is the owner's hardware rows LKG9–LKG10 and LKG14. GitHub-only issue: no backlog id, branch not registered in `scripts/sync_issue.py`.
+GNOME Shell system extension `soos-lockscreen@soos` (`packaging/gnome-shell/soos-lockscreen@soos/`; ADR 2026-10-17 "GNOME Shell Lock-Screen Extension", spec `AI/architect_spec_lockscreen_gnome.md`, `Docs/LOCKSCREEN_WIDGET.md` §11). CI has no gnome-shell: rows LKG1–LKG8, LKG12–LKG13 (remote camera view line, GitHub #763) and LKG16 (card position) are static contracts; the behaviour on a real shell is the owner's hardware rows LKG9–LKG10 and LKG14. GitHub-only issue: no backlog id, branch not registered in `scripts/sync_issue.py`.
 
 | # | Criterion | Test Method | Status |
 |---|---|---|---|
@@ -2502,6 +2502,7 @@ GNOME Shell system extension `soos-lockscreen@soos` (`packaging/gnome-shell/soos
 | LKG13 | GitHub #763: the extension's own `parseLine` run under `node` (skipped without `node`) returns the view with `remoteView` for the valid four-key lines (an `awaiting_intent` line included since 2026-12-19, GitHub #680) and `null` for a three-key line, a five-key line, a numeric, string or null flag, a wrong state, a negative sequence, a non-boolean `available`, truncated JSON, an array and `null` | `soos-invariants::lockscreen_gnome_contract::test_lkg13_parse_line_behaviour_with_node_when_available` | ✅ Verified |
 | LKG14 | Owner hardware (Ubuntu GNOME): while `soos-remote` shows the camera on a locked session, the amber "Remote camera view" line shows below the card on the lock screen and the unlock dialog within about one poll interval, stays still while the card shakes, and disappears within about 5 s after the view ends; with an older `soos-lockstatus` the card stays Idle and the stock unlock dialog is unchanged | Manual check on the owner's Ubuntu host (`Docs/LOCKSCREEN_WIDGET.md` §11) | ⬜ Pending (owner hardware check) |
 | LKG15 | Owner hardware (Ubuntu GNOME, GitHub #680): with `[presence] presence_intent = "double_blink"` and the eye-state model installed, a presence scan on the locked session shows "Blink twice to unlock" with a bright ring and the turning star (never "Scanning"), then Idle or Not recognized | Manual check on the owner's machine | ⬜ Pending (hardware) |
+| LKG16 | The card is anchored to the top of the primary monitor: the frame's only child, the column, sets `y_expand: true` with `y_align START` (`Clutter.BinLayout` centres a child that does not expand), and `.soos-lock-card` keeps its 48 px top margin, below the top panel | `soos-invariants::lockscreen_gnome_contract::test_lkg16_card_is_anchored_to_the_top_of_the_monitor` | ✅ Verified |
 ---
 
 ## Component: `remote-offline-alerts` (GitHub #376, tier 1 of #359 Part B, `feat/remote-offline-alerts`, walkthrough 202)

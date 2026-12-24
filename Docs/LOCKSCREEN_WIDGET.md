@@ -442,6 +442,7 @@ over 260 ms; the card fades in over 180 ms when the screen locks.
 | State `ERROR` | `journalctl --user -b -g soos-lockscreen` (or `journalctl -b /usr/bin/gnome-shell`); the stock lock screen is unchanged |
 | Card always idle | `soos-lockstatus` missing from `/usr/bin` and `/usr/local/bin`, not root-owned, or writable by group or others (one warning per lock in the journal); `soos-lockstatus --watch --remote-view` fails with a usage error (a `soos-lockstatus` older than the extension: update both); otherwise as in §9 |
 | No card at all | kill switch `/etc/soos/lockwidget.disable` present; extension disabled for this user |
+| Card in the middle of the screen, under the clock | an installed extension older than 2026-12-24: update soos, then log out and back in (the running shell keeps the old copy) |
 
 ## 12. Intruder alarm vignette (quickshell)
 

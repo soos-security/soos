@@ -1,6 +1,6 @@
 //! GNOME Shell lock-screen extension contract (GitHub #405, PR 4 of #352; ADR 2026-10-17
 //! "GNOME Shell Lock-Screen Extension"; spec `AI/architect_spec_lockscreen_gnome.md`; matrix
-//! LKG1–LKG8; the remote camera view line of GitHub #763: LKG12–LKG13).
+//! LKG1–LKG8; the remote camera view line of GitHub #763: LKG12–LKG13; the card position: LKG16).
 //!
 //! CI has no gnome-shell, so the extension under `packaging/gnome-shell/soos-lockscreen@soos/` is
 //! checked statically:
@@ -736,4 +736,36 @@ console.log(JSON.stringify(cases.map(parseLine)));
          {\"state\":\"awaiting_intent\",\"available\":true,\"sequence\":4,\"remoteView\":false},\
          null,null,null,null,null,null,null,null,null,null,null]"
     );
+}
+
+/// LKG16: `Clutter.BinLayout` centres a child that does not expand and ignores its `y_align`, so
+/// the only child of the frame must expand vertically to reach the top edge; otherwise the card
+/// is drawn in the middle of the screen, where GNOME puts the clock and the password prompt.
+#[test]
+fn test_lkg16_card_is_anchored_to_the_top_of_the_monitor() {
+    let build = method_body(&js_code(), "_buildCard");
+    let actor = |name: &str| -> String {
+        let start = build
+            .find(&format!("const {name} = new St.Widget({{"))
+            .unwrap_or_else(|| panic!("actor {name}"));
+        let body = &build[start..];
+        body[..body.find("\n        });").expect("actor end")].to_string()
+    };
+    assert!(actor("frame").contains("layout_manager: new Clutter.BinLayout()"));
+    assert_eq!(build.matches("frame.add_child(").count(), 1);
+    assert!(build.contains("frame.add_child(column);"));
+    let column = actor("column");
+    assert!(column.contains("y_align: Clutter.ActorAlign.START,"));
+    assert!(
+        column.contains("y_expand: true,"),
+        "a BinLayout child without y_expand is centred, whatever its y_align"
+    );
+    let css = compact(&ext("stylesheet.css"));
+    let card = &css[css.find(".soos-lock-card{").expect("card rule")..];
+    let card = &card[..card.find('}').unwrap()];
+    assert!(
+        card.contains("margin-top:48px"),
+        "below the top panel: {card}"
+    );
+    assert!(read("AI/VERIFICATION_MATRIX.md").contains("| LKG16 |"));
 }

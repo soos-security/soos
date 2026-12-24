@@ -126,7 +126,16 @@ top-centre (`x_align CENTER`, `y_align START`, `margin-top` in CSS) inside a non
 shell's own unlock dialog box uses (`unlockDialog.js` in 51.1), so the card sits on the primary
 monitor and never between two monitors of the stage-wide shield group —, itself the last child of
 the shield group: below the top panel, above the centred clock and prompt stack (GNOME's unlock layout
-keeps the top tenth of the height free). **Owner to confirm** the position. Children:
+keeps the top tenth of the height free). **Owner to confirm** the position.
+**Amendment 2026-12-24 (card position).** `Clutter.BinLayout` honours a child's `y_align` only when
+the child also expands on that axis (`y_expand: true`); otherwise it centres the child. The direct
+child of the frame (the card's column since GitHub #763) must therefore set `y_expand: true`:
+`y_align START` then puts it, at its natural height, at the top edge, and the 48 px CSS `margin-top`
+puts the card below the top panel (32 px on GNOME 46). Without it the card was drawn
+in the middle of the screen. `x_align CENTER` needs no `x_expand`: centring is the fallback. No
+other property, signal, process or file changes (S1 to S9 hold as they are). Contract: LKG16.
+
+Children:
 
 - ring: `St.Widget` (style class `soos-lock-ring` plus `soos-idle` / `soos-scanning` /
   `soos-not-recognized`), CSS circle with a 3 px border; inside it the star:
@@ -202,6 +211,7 @@ shell (owner hardware row LKG9).
 | LKG9 | owner hardware (Ubuntu GNOME): the actor shows on the lock screen and the unlock dialog; Scanning / Not recognized follow PAM and presence scans; reduced motion honoured | Pending |
 | LKG10 | owner hardware: an extension exception, `gnome-extensions disable` and the kill switch each leave the stock unlock dialog and password unlock working | Pending |
 | LKG11 | CI and the PAM Docker matrix green (PAM, daemon, protocol unchanged) | Pending (first CI run on the pull request) |
+| LKG16 | the frame's child expands vertically (`y_expand: true` with `y_align START`) and the card keeps its 48 px top margin, so the card is at the top centre and not in the middle (amendment 2026-12-24) | `test_lkg16_*` |
 
 ## 7. Owner to confirm (defaults assumed)
 
