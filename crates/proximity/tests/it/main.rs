@@ -20,6 +20,8 @@ mod config_tests;
 mod device_tests;
 mod filter_tests;
 mod gate_tests;
+mod gatt_profile_tests;
+mod link_tests;
 mod machine_tests;
 mod record_tests;
 mod status_tests;

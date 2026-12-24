@@ -120,7 +120,8 @@ Second slice of #682, ADR 2026-12-12 "BLE Proximity Adapter Seam and Pairing Sto
 | Item | Role |
 |---|---|
 | `BluezAdapter` | Trait: `connect`, `start_discovery(address)` (LE discovery filtered on the bonded identity address), `device_rssi(address)` (`Ok(None)` = no reading). |
-| `ZbusBluez` | Production backend: `org.bluez` on the pinned system bus address, adapter `hci0`, every round trip under the zbus `method_timeout` and an explicit timeout; no object server, name or signal match. |
+| `ZbusBluez` | Production backend: `org.bluez` on the pinned system bus address, adapter `hci0`, every round trip under the zbus `method_timeout` and an explicit timeout; no object server, name or signal match. It never connects the phone (GitHub #917): the tap path uses the link only when BlueZ reports it up. |
+| `keep_link` (`gatt_link.rs`) | GitHub #917: while tap unlock runs, one dedicated connection registers the GATT profile application of `soos_proximity::gatt_profile` with BlueZ (LE-only auto-connect of the bonded phone) and answers its two static objects for the owner of `org.bluez` only, by hand on a `MessageStream`; no object server, well-known name or signal match. See "GATT profile application" below. |
 | `ProximityMonitor` | Runs every adapter call under its deadline (clamped to `10..=500` ms, `BLUEZ_CALL_TIMEOUT_MS`) and feeds `ProximityMachine`. A call past its deadline or any `BluezError` gives `Uncertain` at once. Logs only the transition (state names and cause). |
 | `PairingStore` | One record `device` in `/var/lib/soos/proximity/` (`0700` directory, `0600` record, owned by the daemon's user). Symlinks refused (`symlink_metadata`, `O_NOFOLLOW`), foreign owner or loose mode refused, size bounded; atomic save (`create_new` temporary file, `sync_all`, `rename`, directory sync), nothing left on failure. |
 
@@ -243,3 +244,41 @@ service, so the gate and the walk-away lock stay inactive on real hardware (no r
 `IGNORED (no phone paired)`). `scripts/uninstall.sh --purge-data` already removes
 `/var/lib/soos`, the store included; the status file lives under `/run/soos` and is removed at
 daemon stop.
+
+## GATT profile application (GitHub #917)
+
+ADR 2026-12-24 "LE-Only Proximity Link Through a BlueZ GATT Profile". The daemon never calls
+`org.bluez.Device1.Connect`: on a dual-mode phone that call brings up the classic profiles (BlueZ
+5.86 `dev_connect()`). While tap unlock runs (`[proximity] tap_unlock = true` with a paired
+phone), `keep_link` registers one application with `org.bluez.GattManager1` on `hci0`; BlueZ marks
+the bonded phone for kernel auto-connect, which is LE only.
+
+Pure part, `soos_proximity::gatt_profile`:
+
+| Path | Interface | Content |
+|---|---|---|
+| `/org/soos/gatt` (`APP_ROOT_PATH`) | `org.freedesktop.DBus.ObjectManager` | `GetManagedObjects` returns the one profile object |
+| `/org/soos/gatt/profile0` (`PROFILE_PATH`) | `org.bluez.GattProfile1` | read-only `UUIDs` = the soos proximity service UUID; `Release` is acknowledged |
+
+- `dispatch(&Call, sender_is_bluez)`: constant answers (`ManagedObjects`, `ProfileProperties`,
+  `ProfileUuids`, `Released`); a fixed standard error for anything else (`UnknownObject`,
+  `UnknownInterface`, `UnknownMethod`, `UnknownProperty`, `PropertyReadOnly` for every `Set`);
+  `AccessDenied` for every call from a sender other than the current owner of `org.bluez`. No
+  address, key or identity is exported: the UUID is public (the phone advertises it).
+- `Registrar`: `RegisterApplication` again every 15 s (`org.bluez.Error.AlreadyExists` = still
+  registered; success = BlueZ had lost it: a `bluetooth.service` restart or a replugged adapter);
+  after a failure 1, 2, 4, 8, 16, 32 s, then one attempt per 60 s; four fixed log lines
+  ("Proximity link: ..."), once per change.
+
+Adapter rules: the serving task starts before the first registration, never answers a signal, a
+return or a call flagged "no reply expected", parses arguments only for BlueZ and only from bodies
+of at most 1,024 bytes, and sends each reply under 500 ms; at shutdown one bounded
+`UnregisterApplication`, then the connection closes (BlueZ also drops the application then).
+Under the stock bus policies only root processes can call the objects, and BlueZ's own `Release`
+is refused by the bus (the daemon does not rely on it).
+
+Residuals: unregistering does not clear BlueZ's auto-connect flag (`device_remove_profile` leaves
+it), so after `tap_unlock = false`, a daemon stop or an uninstall the kernel keeps reconnecting the
+phone over LE until `bluetooth.service` restarts or the phone is unpaired (LE only, no classic
+profile); a manual Disconnect in a desktop panel turns auto-connect off until BlueZ or the daemon
+restarts; after a replugged adapter, re-registration can take up to 60 s (the backoff).

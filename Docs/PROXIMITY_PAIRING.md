@@ -92,6 +92,36 @@ never signal the daemon: a live reload would add a signal handler or an IPC verb
 gate's inputs at run time, a new privileged path for a rare action. A restart is root-only already
 and re-runs every start-up check of the store.
 
+## After pairing: phone calls and media audio (GitHub #917)
+
+The bond covers both Bluetooth transports. A Linux desktop's audio and OBEX stack (not soos)
+announces classic services for the PC: hands-free unit, audio sink, A/V remote control, phonebook
+access client and message notification server, often with a device class that makes the phone show
+the PC like a car kit (Android may even offer Android Auto). soos uses only the LE link
+(`Docs/PROXIMITY_TAP_UNLOCK.md` "The Bluetooth link: LE only": the daemon never connects the
+phone, BlueZ auto-connects it over LE) and needs none of these services, but the phone may open
+them itself, and anything that asks BlueZ to connect the phone over classic Bluetooth (a desktop
+Bluetooth panel, soos before #917) brings them up. Switch them off once, on the phone:
+
+1. Open **Settings → Connected devices** (on some phones **Settings → Bluetooth**).
+2. Tap the gear next to the PC's entry.
+3. Switch off **Phone calls**, **Media audio**, **Contact sharing** and **Message access**
+   (vendors may label them "Calls", "Media", "Contacts", "Text messages"). Keep the PC paired:
+   do not tap "Forget".
+4. If the phone offers to set the PC up for Android Auto, decline.
+
+Nothing changes on the PC. The proximity token and tap unlock keep working: they use the LE link,
+which these switches do not touch. Confirmed on the owner's hardware on 2026-12-24: with these
+switches off, two locks in a row gave no desktop prompt and no classic connection in the
+`bluetoothd` journal. Tap unlock after the phone left and came back is not yet verified with them
+off (the case the daemon's GATT profile of #917 is meant to fix).
+
+**Why not mark the phone `Trusted` on the PC.** A desktop may show an authorization prompt when
+the phone opens a classic service, and `bluetoothctl trust` silences it. It is not the recommended
+fix: `Trusted` makes BlueZ accept every service of the phone without asking, so the phone may route
+call or media audio to the PC and become a media-key input device that a locked PC honours. The
+prompt is the symptom; the phone settings above remove its cause.
+
 ## The phone contract (Android side)
 
 Built in the Android app (ADR 2026-12-12 "Android Proximity Token Service", spec

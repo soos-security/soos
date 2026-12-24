@@ -32,9 +32,9 @@ use soos_daemon::presence::worker::PresenceWorker;
 use soos_daemon::presence::{DEFAULT_DRM_SYSFS_DIR, DEFAULT_KILL_SWITCH_DIR};
 use soos_daemon::proximity::gate::load_pairing_record;
 use soos_daemon::proximity::{
-    remove_status, supervise_runner, write_status, PairingStore, ProximityGate, ProximityMonitor,
-    ProximityRunner, TapNoticeBoard, TapUnlockDriver, UnlockArbiterBoard, ZbusBluez,
-    BLUEZ_CALL_TIMEOUT_MS,
+    keep_link, remove_status, supervise_runner, write_status, PairingStore, ProximityGate,
+    ProximityMonitor, ProximityRunner, TapNoticeBoard, TapUnlockDriver, UnlockArbiterBoard,
+    ZbusBluez, BLUEZ_CALL_TIMEOUT_MS,
 };
 use soos_daemon::sd_notify::{self, NotifyOutcome};
 use soos_daemon::shutdown::{
@@ -43,6 +43,7 @@ use soos_daemon::shutdown::{
 };
 use soos_daemon::socket::bind_socket;
 use soos_daemon::sonar_report::SonarBoard;
+use soos_proximity::PROXIMITY_SERVICE_UUID;
 
 /// Poll interval of the camera health transition logger.
 const CAMERA_HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -485,7 +486,13 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                             );
                         }
                         info!("Proximity tap unlock started");
-                        Some(tokio::spawn(driver.run(stop_rx.clone())).abort_handle())
+                        // GitHub #917: BlueZ keeps the LE link through a GATT profile; the
+                        // daemon never calls `Device1.Connect`.
+                        let link = keep_link(PROXIMITY_SERVICE_UUID, stop_rx.clone());
+                        Some((
+                            tokio::spawn(driver.run(stop_rx.clone())).abort_handle(),
+                            tokio::spawn(link),
+                        ))
                     }
                     None if proximity_settings.tap_unlock => {
                         error!("Proximity tap unlock not started: the random source failed");
@@ -703,9 +710,18 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             abort.abort();
             runner_abort.abort();
         }
-        // The tap task holds no state worth a graceful stop: aborted after the stop signal.
-        if let Some(tap_abort) = tap_abort {
+        // The tap task holds no state worth a graceful stop: aborted after the stop signal. The
+        // link task tries one bounded unregister within the stop budget, then is aborted; closing
+        // its connection makes BlueZ drop the GATT profile anyway.
+        if let Some((tap_abort, link)) = tap_abort {
             tap_abort.abort();
+            let link_abort = link.abort_handle();
+            if tokio::time::timeout(PROXIMITY_STOP_BUDGET, link)
+                .await
+                .is_err()
+            {
+                link_abort.abort();
+            }
         }
     }
     if proximity_gate.is_some() {

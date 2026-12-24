@@ -4095,6 +4095,7 @@ name = "soos-daemon"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "futures-core",
  "getrandom 0.4.3",
  "jpeg-encoder",
  "libc",

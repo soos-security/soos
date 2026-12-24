@@ -59,6 +59,9 @@ toml = { workspace = true }
 clap = { workspace = true }
 sha2 = { workspace = true }
 zbus = { workspace = true }
+# GitHub #917: the `Stream` trait of the GATT profile's message stream (already in the lock file
+# through the BlueZ pairing client crate).
+futures-core = "0.3"
 
 [dev-dependencies]
 soos-test-fixtures = { workspace = true }

@@ -150,6 +150,79 @@ resolved again from `GetManagedObjects`. A transport failure or timeout drops th
 the whole cache. The extra read runs inside the driver's 2 s call bound, which still caps the step
 (a step over it is a failed read, no unlock).
 
+### The Bluetooth link: LE only (GitHub #917)
+
+The daemon needs only the LE GATT link to the phone, and it **never calls
+`org.bluez.Device1.Connect`**. While tap unlock runs it registers one GATT profile application with
+BlueZ (`org.bluez.GattManager1.RegisterApplication` on `hci0`): an object manager at
+`/org/soos/gatt` and one `org.bluez.GattProfile1` object at `/org/soos/gatt/profile0` whose
+read-only `UUIDs` lists the soos proximity service. BlueZ then marks the bonded phone for kernel
+auto-connect, and the kernel reconnects it **over LE only** whenever it sees it advertise
+(`Docs/PROXIMITY_CRATE.md` "GATT profile application"). Before each challenge write and answer read the tap path reads
+`Device1.Connected` (one bounded `Properties.Get`): connected, it uses the link; not connected or
+unknown, the step fails and the next challenge (2 s later) tries again. Nothing else is connected
+from soos.
+
+Why: `Device1.Connect` is BlueZ's "connect everything" call. In BlueZ 5.86 (`src/device.c`,
+`dev_connect()`, lines 2816–2830) a call made while the LE link of a dual-mode phone is up picks
+the BR/EDR bearer and connects every classic profile (A2DP, HFP, AVRCP), and a call made while
+nothing is connected follows `select_conn_bearer()` (lines 2660–2706), which ties and picks BR/EDR
+for a phone whose LE advertisements do not say "BR/EDR not supported" (`src/adapter.c` lines
+7418–7422). The bond made by `soos-admin proximity pair` covers both transports, so the phone
+accepted the classic profiles: it became a media-key input device of the PC at every lock, and,
+because it is not `Trusted`, BlueZ asked the desktop's Bluetooth agent to authorize each service.
+On one desktop that agent opened a keyboard-grabbing panel under the lock screen, and the lock
+screen lost the keyboard. Before this change the daemon called `Connect` before every GATT call,
+every 2 s while locked.
+
+Lifecycle: the registration is re-checked every 15 s (`AlreadyExists` = still registered), so a
+`bluetooth.service` restart is repaired within about 15 s and a replugged adapter within 60 s at
+most (the retry backoff); an adapter power cycle and a suspend keep the kernel's auto-connect
+entry. At shutdown the daemon unregisters, and
+BlueZ drops the application anyway when the daemon's connection closes. Fixed log lines:
+"Proximity link: GATT profile registered with BlueZ (LE auto-connect)", "... registered again",
+"... registration failed; retrying with backoff", "... registration recovered".
+
+What is left:
+
+- A manual **Disconnect** of the phone in a desktop Bluetooth panel switches BlueZ's auto-connect
+  off for that untrusted device until something calls `Device1.Connect` (`src/device.c` lines
+  2316–2325). soos never does: tap unlock then waits until `bluetooth.service` or `soos-daemon`
+  restarts (both register the profile again, which re-arms auto-connect), or until the phone is
+  connected from the desktop panel.
+- Unregistering does not clear BlueZ's auto-connect flag: after `tap_unlock = false`, a daemon stop
+  or an uninstall the kernel keeps reconnecting the phone over LE (never classic) until
+  `bluetooth.service` restarts or the phone is unpaired.
+- `soos-admin proximity pair` disconnects the phone after reading its key, which turns BlueZ's
+  auto-connect off for the untrusted phone; the `systemctl restart soos-daemon` that pairing
+  already requires registers the profile again and re-arms it.
+- A classic link that the phone opens itself also sets `Connected`; the GATT call then fails and
+  the step is retried until the LE link is up.
+- The phone-side setting of `Docs/PROXIMITY_PAIRING.md` "After pairing: phone calls and media
+  audio" stays recommended: with **Phone calls**, **Media audio**, **Contact sharing** and
+  **Message access** switched off for the PC entry (and any Android Auto offer declined), the phone no longer
+  accepts or opens those classic services with the PC. It was confirmed on the owner's hardware on
+  2026-12-24 (two locks, no desktop prompt, no classic connection in the `bluetoothd` journal).
+  Tap unlock after the phone left and came back is **not yet verified** with those functions off:
+  it is the case the GATT profile is meant to fix. Do not mark the phone `Trusted` on the PC to
+  silence a desktop prompt: `Trusted` makes BlueZ accept every service without asking, so the
+  phone can route call and media audio to the PC and act as a media remote of a locked PC.
+
+Hardware check (the owner; `journalctl` lines are read with the usual journal permissions): with
+`tap_unlock = true` and the phone paired, after each of (a) a lock, (b) the phone taken out of
+range for 2 minutes and brought back while locked, (c) `systemctl restart bluetooth` while locked,
+(d) a suspend and resume, (e) one hour unlocked with the phone on the desk (the link held: no
+walk-away lock, no prompt), and, if available, (f) the same with an LE-only phone:
+
+```sh
+journalctl -u bluetooth --since "-5 min" | grep -E "btd_service_connect|reconnect_timeout|Hands-Free unit"
+journalctl -k --since "-5 min" | grep "(AVRCP)"
+journalctl -u soos-daemon --since "-5 min" | grep "Proximity link"
+```
+
+The first two must print nothing; the third shows "registered" once at start (and "registered
+again" after (c)); a tap on the phone must unlock in each case.
+
 ### Logs and audit
 
 Every accepted tap leaves one `info` line naming an 8-hex-digit fingerprint of the paired phone's
