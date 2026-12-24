@@ -51,6 +51,7 @@ mod network_lock_shell_tests;
 mod network_lock_status_tests;
 mod pam_success_done_tests;
 mod presence_intent_status_tests;
+mod proximity_findings_913_tests;
 mod proximity_pair_tests;
 mod proximity_status_tests;
 mod redact_shapes_tests;

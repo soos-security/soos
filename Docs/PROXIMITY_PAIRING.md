@@ -46,6 +46,30 @@ Refusals worth knowing:
 - **Signal too weak at the desk** (median below −82 dBm): move the phone closer to the PC's
   adapter.
 
+**When the bond itself fails** (GitHub #913), the error names the class of the BlueZ failure and
+a `[HINT]` line says what to try; neither carries an address or any device data:
+
+| Error after `Pairing failed, nothing was stored: Bluetooth:` | What to try (the `[HINT]` line, shortened) |
+|---|---|
+| `bonding failed: authentication failed` | On the phone, remove any old pairing with this PC in the Bluetooth settings, then run `sudo soos-admin proximity pair` again and compare the code on both screens. |
+| `bonding failed: the connection attempt failed` | Keep the phone unlocked next to the PC with the proximity token on, then run the command again. |
+| `bonding failed: the Bluetooth adapter is not ready` | Turn Bluetooth on on the PC (`bluetoothctl power on`), wait a few seconds, then run the command again. |
+| `bonding failed: another pairing is already in progress` | Wait for the other pairing to end, or cancel it on the phone, then run the command again. |
+| `bonding failed` (any other BlueZ error) | Run the command again with the phone unlocked next to the PC; if it fails again, turn Bluetooth off and on on both devices first. |
+
+On the first real-hardware run (2026-12-23) one attempt failed with the plain `bonding failed`
+(the phone showed no pairing request, the link went up and down) and the next one worked with no
+change: a single retry is the first thing to try.
+
+## Checking the pairing
+
+`soos-admin proximity status` is read-only and reports `Pairing: not paired`, `paired` (with the
+random device id) or `INVALID (the daemon refuses this store)` for a store the daemon would
+refuse (wrong owner, mode, type, a symlink or a malformed record). The installed store
+`/var/lib/soos/proximity` is root-only (`0700`): run by a user, the command cannot look inside
+and reports `Pairing: unknown (permission denied; run as root)`, like its `Monitor:` line,
+never `INVALID` (GitHub #913). Run it with `sudo` for the full answer.
+
 ## Unpairing
 
 ```sh

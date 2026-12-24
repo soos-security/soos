@@ -127,6 +127,18 @@ pub enum PairError {
     Store(WriteError),
 }
 
+impl PairError {
+    /// What the owner can try, for a failed bond (GitHub #913): the fixed advice of its class
+    /// ([`PairingError::advice`]); `None` for every other refusal.
+    #[must_use]
+    pub const fn advice(self) -> Option<&'static str> {
+        match self {
+            Self::Bluez(error) => error.advice(),
+            _ => None,
+        }
+    }
+}
+
 /// A successful pairing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairOutcome {

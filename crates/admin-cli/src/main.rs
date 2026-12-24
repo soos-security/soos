@@ -632,6 +632,9 @@ fn run_proximity_pair(dir: &std::path::Path) {
         Ok(outcome) => print!("{}", outcome.summary()),
         Err(err) => {
             eprintln!("[ERROR] Pairing failed, nothing was stored: {err}");
+            if let Some(advice) = err.advice() {
+                eprintln!("[HINT] {advice}");
+            }
             std::process::exit(1);
         }
     }

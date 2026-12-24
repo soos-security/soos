@@ -524,7 +524,8 @@ pub const MAX_RATE_LIMIT_ATTEMPTS_PER_MINUTE: u32 = 120;
 pub const MIN_RATE_LIMIT_TRACKED_UIDS: usize = 64;
 
 /// Keys every `daemon.toml` table accepts (GitHub #522, DRUN-04). Kept in step with the
-/// `*ConfigFile` structs below; `[camera]` is checked by its own parser. A key outside this
+/// `*ConfigFile` structs below (pinned by `soos-invariants::daemon_known_keys_contract`, GitHub
+/// #913); `[camera]` is checked by its own parser. A key outside this
 /// schema is reported as a warning naming the key path, never its value.
 const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
     (
@@ -556,7 +557,13 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
     ),
     (
         "proximity",
-        &["gate", "walk_away_lock", "walk_away_delay_s"],
+        &[
+            "gate",
+            "walk_away_lock",
+            "walk_away_delay_s",
+            "tap_unlock",
+            "tap_unlock_user",
+        ],
     ),
     (
         "presence",
@@ -659,6 +666,7 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
             "max_cooldown_secs",
             "decay_secs",
             "max_tracked_uids",
+            "password_required_vetoes",
         ],
     ),
 ];
