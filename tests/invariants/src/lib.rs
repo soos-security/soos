@@ -612,6 +612,12 @@ mod android_proximity_contract;
 #[cfg(all(test, unix))]
 mod android_tap_unlock_contract;
 
+/// Phone findings of the first real-hardware run of the tap unlock (GitHub #913, THF5–THF10): the
+/// transparent tap screen, the token's resume after an update or a reboot, the one receiver and
+/// one steady notification per PC.
+#[cfg(all(test, unix))]
+mod android_tap_findings_contract;
+
 /// Pairing scan of the Android app (GitHub #899, ADR 2026-12-11 "Android App as a Trusted Web
 /// Activity Shell With a One-QR Install" amendment of 2026-12-22, rows PPF4-PPF12): one `CAMERA`
 /// permission, an unexported camera2 scan screen that keeps no frame, QR codes only through the

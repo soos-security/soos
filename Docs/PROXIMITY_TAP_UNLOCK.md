@@ -275,21 +275,44 @@ the proximity token needs one."
   clock), never from the PC's clock; a new challenge replaces the old one as the live challenge.
 - **Prompt.** While a challenge is live the app shows the notification **"Unlock <PC name>?"**
   (`<PC name>` is the first label of the paired `soos-remote` origin's host, else "your PC"). It
-  times out with the challenge, is removed when none is left, uses a silent low-importance channel
-  (no sound, no pop-up: a prompt that buzzes every 2 s would train the owner to tap by habit), and
-  is private on the phone's lock screen. Its only action, **Unlock**, opens the unexported
-  `ProximityTapActivity`.
+  uses a silent low-importance channel (no sound, no pop-up: a prompt that buzzes every 2 s would
+  train the owner to tap by habit), and is private on the phone's lock screen. Its only action,
+  **Unlock**, opens the unexported `ProximityTapActivity`.
+- **One steady notification per PC** (GitHub #913). The PC writes a new challenge about every
+  2 s, each living at most 5 s. The app posts the notification once for a PC and never posts it
+  again while that PC's challenges keep coming (no flashing always-on display, no re-sorting).
+  It has no timeout and shows no time. It is removed only after a grace period of 8 s
+  (`TapNoticeRule.GRACE_MS`) with no live challenge, after a successful unlock, when the token
+  stops, or when the challenge comes from another PC (which posts that PC's notification). A tap
+  during the grace period, with no live challenge, signs nothing and fails quietly. The rule is
+  the pure `TapNoticeRule` in `ProximityTap.kt`, tested by `TapNoticeRuleTest` (JVM). The rule
+  lives in memory: a notification left by an app process that was killed or crashed is removed
+  by the first tap on it (no live challenge, and the rule of the new process shows nothing). A
+  notification the owner swipes away is not posted again while that PC's challenges keep coming;
+  it comes back only at the first challenge after a pause of at least the grace period (for
+  example once the phone has left and come back, or after the PC was unlocked another way and
+  locked again). Known limit, kept on purpose: a delete intent would need a second receiver.
 - **Confirmation.** The activity asks for the owner's fingerprint (strong biometric) or device
   credential with the framework `BiometricPrompt` (`BIOMETRIC_STRONG | DEVICE_CREDENTIAL`,
   confirmation required, permission `USE_BIOMETRIC`), with the signing key's `Signature` as its
   crypto object. Only `onAuthenticationSucceeded` signs, and only the challenge that is live at
   that moment and came from the same central as the one shown; a cancelled prompt, an error or an
-  expired challenge signs nothing. A missing or unusable key shows the "pair this phone once
-  more" text. If the Keystore or the prompt fails in an unexpected way while the signer is
-  prepared (a `RuntimeException`, for example a `ProviderException` of a StrongBox), the activity
-  does not crash: nothing is signed, the exchange is cleared (the live challenge, a stored answer,
-  a long read in progress, the long writes; the links keep their MTU), the notification is
-  removed and the screen shows "Not unlocked: signing failed."
+  expired challenge signs nothing. If the Keystore or the prompt fails in an unexpected way while
+  the signer is prepared (a `RuntimeException`, for example a `ProviderException` of a StrongBox),
+  the activity does not crash: nothing is signed, the exchange is cleared (the live challenge, a
+  stored answer, a long read in progress, the long writes; the links keep their MTU) and the
+  notification is removed.
+- **Only the fingerprint sheet** (GitHub #913). `ProximityTapActivity` is transparent (theme
+  `Theme.Soos.Tap`: translucent, no background, no dim, no animation) and sets no content view,
+  so a tap shows the system fingerprint sheet over whatever was on screen, and nothing else. On
+  success the notification is removed at once and a small label **"Unlock sent to <PC name>."**
+  shows at the bottom of the screen for 1.5 s, then the activity finishes. A missing or unusable
+  key shows the "pair this phone once more" text the same way, the one outcome the owner must act
+  on. Every other outcome fails quietly: a cancelled or failed authentication, an expired
+  challenge, Android below 12 and an unexpected failure finish at once with no page. Since the
+  first real-hardware run, the earlier "Not unlocked: signing failed." text is no longer shown
+  (ADR item (18)). After a cancelled or failed prompt the notification stays (it is no longer
+  auto-cancelled), so the owner can tap again.
 - **Key.** The Keystore key `soos-proximity-v2` (P-256, `PURPOSE_SIGN`, SHA-256, StrongBox when
   present, else the TEE) requires user authentication for **every** use
   (`setUserAuthenticationRequired(true)`, `setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG

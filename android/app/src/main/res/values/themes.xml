@@ -7,4 +7,13 @@
         <item name="android:navigationBarColor">@color/soos_pale</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
+
+    <!-- The tap unlock window (GitHub #913): transparent, no title, no dim and no animation, so the
+         owner sees only the system fingerprint sheet and then one short line. -->
+    <style name="Theme.Soos.Tap" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

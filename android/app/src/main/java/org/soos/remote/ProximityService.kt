@@ -77,7 +77,8 @@ class ProximityService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_START) start() else handle(ProximityEvent.USER_STOP)
+        // A stop the owner asked for (the switch, the notification) is the owner's choice (GitHub #913).
+        if (intent?.action == ACTION_START) start() else handle(ProximityEvent.USER_STOP).also { Store(this).token = false }
         return START_NOT_STICKY
     }
 
@@ -240,14 +241,17 @@ class ProximityService : Service() {
         listener?.invoke()
     }
 
-    /** Main thread: shows the tap notification while a challenge is live, removes it after. */
+    /** Main thread: one steady tap notification while challenges keep coming (GitHub #913). */
     private fun tapChanged() {
         main.removeCallbacks(tapExpiry)
         val now = SystemClock.elapsedRealtime()
         val live = tap.live(now)
-        if (live == null || machine.state == ProximityState.STOPPED) return TapNotice.cancel(this)
-        TapNotice.show(this, TapLabel.title(Store(this).origin), live.expiresAt - now)
-        main.postDelayed(tapExpiry, live.expiresAt - now)
+        val rule = TapNotice.rule
+        val step = if (machine.state == ProximityState.STOPPED) rule.clear()
+            else rule.at(live?.source, live?.expiresAt ?: now, now)
+        if (step == TapNoticeStep.POST) TapNotice.show(this, TapLabel.title(Store(this).origin))
+        if (step == TapNoticeStep.CANCEL) TapNotice.cancel(this)
+        if (step == TapNoticeStep.POST || step == TapNoticeStep.KEEP) main.postDelayed(tapExpiry, rule.delay(now))
     }
 
     private val tapExpiry = Runnable { tapChanged() }

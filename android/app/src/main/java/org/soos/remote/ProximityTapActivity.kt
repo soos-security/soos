@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.hardware.biometrics.BiometricManager.Authenticators
 import android.hardware.biometrics.BiometricPrompt
@@ -14,7 +15,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.SystemClock
-import android.widget.LinearLayout
+import android.view.Gravity
+import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.annotation.RequiresApi
 import java.security.GeneralSecurityException
@@ -29,26 +31,23 @@ import java.security.Signature
  * device credential through the framework `BiometricPrompt` with the signing key as its crypto
  * object (the key needs that authentication for every use), then signs the live challenge of
  * the same central and hands the answer to [ProximityService.tap]. Without the tap and a
- * successful authentication nothing is ever signed. Nothing is logged.
+ * successful authentication nothing is ever signed. Nothing is logged. Transparent (#913).
  */
 class ProximityTapActivity : Activity() {
     private val cancel = CancellationSignal()
-    private lateinit var status: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = (24 * resources.displayMetrics.density).toInt()
-            setPadding(pad, pad, pad, pad)
-            filterTouchesWhenObscured = true
-        }
-        status = TextView(this).apply { textSize = 18f }
-        layout.addView(status)
-        setContentView(layout)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return done(EXPIRED_TEXT)
-        val live = ProximityService.tap.live(SystemClock.elapsedRealtime()) ?: return done(EXPIRED_TEXT)
+        val live = ProximityService.tap.live(SystemClock.elapsedRealtime()) ?: return stale()
         prompt(live.source, TapLabel.title(Store(this).origin))
+    }
+
+    // No live challenge. A notification the rule does not know outlived its process (killed or
+    // crashed): remove it. One the rule shows is in its grace period: keep it.
+    private fun stale() {
+        if (!TapNotice.rule.showing) TapNotice.cancel(this)
+        done(EXPIRED_TEXT)
     }
 
     override fun onDestroy() {
@@ -60,7 +59,6 @@ class ProximityTapActivity : Activity() {
     private fun prompt(source: Any, title: String) {
         try {
             val signer = TapKey.signer()
-            status.text = title
             BiometricPrompt.Builder(this)
                 .setTitle(title)
                 .setSubtitle(PROMPT_SUBTITLE)
@@ -85,7 +83,7 @@ class ProximityTapActivity : Activity() {
             done(sign(signer, source))
         }
 
-        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = done(CANCELLED_TEXT)
+        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = finish()
     }
 
     /** Signs the live challenge of [source], if there still is one; returns the text to show. */
@@ -109,17 +107,27 @@ class ProximityTapActivity : Activity() {
         }
     }
 
-    private fun done(text: String) {
-        status.text = text
-        status.postDelayed({ finish() }, CLOSE_DELAY_MS)
+    /** Finishes at once, quietly, unless the answer was sent or the key is missing (GitHub #913). */
+    private fun done(outcome: String) {
+        if (outcome != SENT_TEXT && outcome != KEY_TEXT) return finish()
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val line = TextView(this).apply {
+            text = if (outcome == SENT_TEXT) TapLabel.sent(Store(context).origin) else outcome
+            filterTouchesWhenObscured = true
+            setTextColor(android.graphics.Color.WHITE); setPadding(pad, pad / 2, pad, pad / 2)
+            background = GradientDrawable().apply { setColor(LINE_BACKGROUND); cornerRadius = pad.toFloat() }
+        }
+        val place = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        setContentView(FrameLayout(this).apply { addView(line, place.apply { bottomMargin = 6 * pad }) })
+        line.postDelayed({ finish() }, CLOSE_DELAY_MS)
     }
 
     private companion object {
         const val CLOSE_DELAY_MS = 1_500L
         const val PROMPT_SUBTITLE = "soos tap unlock: only confirm if you are at your PC."
-        const val SENT_TEXT = "Unlock sent to your PC."
+        const val LINE_BACKGROUND = 0xE6202124.toInt()
+        const val SENT_TEXT = "Unlock sent." // Shown as TapLabel.sent(origin).
         const val EXPIRED_TEXT = "The unlock request expired."
-        const val CANCELLED_TEXT = "Not unlocked."
         const val FAILED_TEXT = "Not unlocked: signing failed."
         const val KEY_TEXT = "Not unlocked: this phone's key is missing. Turn the proximity token on " +
             "again and pair this phone once more with sudo soos-admin proximity pair."
@@ -150,16 +158,17 @@ private object TapKey {
 }
 
 /**
- * The "Unlock <PC name>?" notification: shown only while a live challenge exists (it times out
- * with the challenge and is cancelled when none is left), silent (a low-importance channel, so a
- * prompt never trains the owner to tap by habit), private on the lock screen, and its only
- * action opens [ProximityTapActivity] through an immutable intent.
+ * The "Unlock <PC name>?" notification: one steady notification while challenges keep coming,
+ * posted and removed by [rule] (GitHub #913), silent (a low-importance channel, so a prompt never
+ * trains the owner to tap by habit), private on the lock screen, with a fixed time it does not
+ * show; its only action opens [ProximityTapActivity] through an immutable intent.
  */
 object TapNotice {
     private const val CHANNEL = "tap_unlock"
     private const val NOTIFICATION_ID = 3
+    val rule = TapNoticeRule()
 
-    fun show(context: Context, title: String, remainingMs: Long) {
+    fun show(context: Context, title: String) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (!manager.areNotificationsEnabled()) return
         manager.createNotificationChannel(
@@ -177,8 +186,8 @@ object TapNotice {
             .addAction(Notification.Action.Builder(icon, "Unlock", open).build())
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setOnlyAlertOnce(true)
-            .setAutoCancel(true)
-            .setTimeoutAfter(remainingMs)
+            .setWhen(0)
+            .setShowWhen(false)
             .build()
         try {
             manager.notify(NOTIFICATION_ID, note)
@@ -188,6 +197,7 @@ object TapNotice {
     }
 
     fun cancel(context: Context) {
+        rule.clear()
         context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
     }
 }

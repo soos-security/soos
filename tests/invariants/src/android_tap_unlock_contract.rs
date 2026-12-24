@@ -230,7 +230,8 @@ fn test_pta7_gatt_routing() {
 
 /// PTA8: nothing is signed without the owner's tap and a successful authentication: the signer
 /// is the prompt's crypto object, `sign()` runs only from `onAuthenticationSucceeded`, and only
-/// over the live challenge of the same central.
+/// over the live challenge of the same central. The notification is one steady notification per
+/// PC (GitHub #913, owner decision of 2026-12-23; was: removed at each challenge's expiry).
 #[test]
 fn test_pta8_sign_only_after_tap_and_authentication() {
     let activity = kotlin_main(TAP_ACTIVITY_KT);
@@ -246,7 +247,7 @@ fn test_pta8_sign_only_after_tap_and_authentication() {
         "PendingIntent.FLAG_IMMUTABLE",
         "NotificationManager.IMPORTANCE_LOW",
         "Notification.VISIBILITY_PRIVATE",
-        ".setTimeoutAfter(remainingMs)",
+        ".setShowWhen(false)",
         "private object TapKey",
     ] {
         assert!(
@@ -282,12 +283,16 @@ fn test_pta8_sign_only_after_tap_and_authentication() {
             "{TAP_ACTIVITY_KT} must not use {forbidden}"
         );
     }
-    // The notification exists only while a challenge is live.
+    // One steady notification per PC (GitHub #913, owner decision of 2026-12-23): posted once
+    // while challenges keep coming, removed 8 s after the last live one, on a sent answer, on a
+    // stop or replaced for another PC; signing still needs the challenge live at that moment.
     let service = kotlin_main(SERVICE_KT);
-    assert!(service.contains(
-        "if (live == null || machine.state == ProximityState.STOPPED) return TapNotice.cancel(this)"
-    ));
-    assert!(service.contains("main.postDelayed(tapExpiry, live.expiresAt - now)"));
+    assert!(
+        service.contains("val step = if (machine.state == ProximityState.STOPPED) rule.clear()")
+    );
+    assert!(service.contains("else rule.at(live?.source, live?.expiresAt ?: now, now)"));
+    assert!(service.contains("main.postDelayed(tapExpiry, rule.delay(now))"));
+    assert!(kotlin_main("ProximityTap.kt").contains("const val GRACE_MS = 8_000L"));
 }
 
 /// PTA9: the JVM test covers the parser, the encoder, the DER conversion and the machine.

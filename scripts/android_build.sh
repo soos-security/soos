@@ -55,7 +55,8 @@ readonly MAX_VERSION_PART=99
 # The only permissions the merged manifest may request: the four of the
 # heartbeat (ACCESS_NETWORK_STATE for the validated-network check, INTERNET for
 # the probe, POST_NOTIFICATIONS for its runtime-prompted alerts,
-# RECEIVE_BOOT_COMPLETED for the persisted job; no receiver is declared), the
+# RECEIVE_BOOT_COMPLETED for the persisted job and, since GitHub #913, the
+# proximity token's resume receiver), the
 # four of the proximity token approved by the owner on GitHub #682
 # (BLUETOOTH_ADVERTISE for the advertising, BLUETOOTH_CONNECT for the GATT
 # server, FOREGROUND_SERVICE and FOREGROUND_SERVICE_CONNECTED_DEVICE for its
