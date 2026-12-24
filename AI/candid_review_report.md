@@ -1,101 +1,127 @@
 # Candid Review Report
 
-- **Date**: 2026-12-23
-- **Target Branch**: `fix/tap-unlock-pc-findings`
-- **Base (merge-base)**: `bd01204a`
-- **Reviewed-Diff-Fingerprint**: `c44a2e651e963fc7d8c911bee75ed62fe06083487c755bce36fb11cdb0bf938e`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_tap_unlock_hardware_findings.md`, `AI/walkthroughs/476_tap_unlock_pc_findings.md`, `Docs/BLUEZ_PAIRING_CRATE.md`, `Docs/PROXIMITY_PAIRING.md`, `Docs/PROXIMITY_TAP_UNLOCK.md`, `crates/admin-cli/src/main.rs`, `crates/admin-cli/src/proximity.rs`, `crates/admin-cli/src/proximity_pair.rs`, `crates/admin-cli/tests/it/main.rs`, `crates/admin-cli/tests/it/proximity_findings_913_tests.rs`, `crates/bluez-pairing/src/lib.rs`, `crates/bluez-pairing/src/zbus_client.rs`, `crates/bluez-pairing/tests/bond_error_tests.rs`, `crates/daemon/src/config.rs`, `crates/daemon/tests/it/config_known_keys_913_tests.rs`, `crates/daemon/tests/it/main.rs`, `tests/invariants/src/daemon_known_keys_contract.rs`, `tests/invariants/src/lib.rs`
+- **Date**: 2026-12-24
+- **Target Branch**: `fix/gnome-lock-card-position`
+- **Base (merge-base)**: `de257372`
+- **Reviewed-Diff-Fingerprint**: `191135a15e1f1887fdb77477efa2f46e3ccd4d31af209c88efd51359bc3261b2`
+- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_lockscreen_gnome.md`, `AI/walkthroughs/478_gnome_lock_card_position.md` (new), `Docs/LOCKSCREEN_WIDGET.md`, `packaging/gnome-shell/soos-lockscreen@soos/extension.js`, `tests/invariants/src/lockscreen_gnome_contract.rs`
 
 ## 1. Executive Summary
 
-The PC side of GitHub #913 (findings 3, 4 and 5) plus docs. Three small, well-scoped production
-changes: (a) a pure `bond_error` mapping of exact BlueZ `Pair` error names to four new
-payload-free `PairingError` variants and a fixed `advice` sentence printed as a `[HINT]` line;
-(b) three missing keys added to the daemon's unknown-key warning table, plus a static invariant
-that compares every `*ConfigFile` struct with the table both ways; (c) a pure
-`store_dir_verdict` that reports the root-only proximity store as "unknown, run as root" to a
-non-root caller instead of `INVALID`. No PAM, IPC, unlock, or authorization path is touched. The
-spec's Android sections (3.x) were judged as documentation only. No CRITICAL or MAJOR finding.
+This is a re-review after the branch's single commit was rebased onto `origin/main` at
+`de257372`. The rebase changed only context lines (the fingerprint includes them), so the earlier
+report no longer matched. This review was done again from the raw patch
+(`target/candid_diff.patch`, 203 lines, six files) and the code around each hunk, without relying
+on the earlier verdict.
 
-## 2. Test Changes
+The production change is one property, `y_expand: true`, on the `column` actor of `_buildCard()`
+in the GNOME Shell extension, plus a one-line comment. The column is the only child of a frame
+laid out by `Clutter.BinLayout` and constrained to the primary monitor. `BinLayout` applies a
+child's `y_align` only when the child expands on that axis, otherwise it centres it, so the old
+`y_align: START` was ignored and the card was drawn in the middle of the screen. With
+`y_expand: true` the column is placed at its natural height at the top edge, and the 48 px CSS
+`margin-top` of `.soos-lock-card` puts the card below the top panel. The diagnosis matches Clutter's
+allocation rules, and the fix is the smallest one possible. The new contract LKG16, the spec
+amendment, the matrix row, the troubleshooting row and walkthrough 478 are consistent with each
+other and with the code. No finding blocks the merge.
 
-Mechanical listing from the frozen patch:
-- Test files touched: four new files (`bond_error_tests.rs`, `proximity_findings_913_tests.rs`,
-  `config_known_keys_913_tests.rs`, `daemon_known_keys_contract.rs`) and two module
-  registrations (`crates/admin-cli/tests/it/main.rs`, `crates/daemon/tests/it/main.rs`,
-  `tests/invariants/src/lib.rs`), additions only.
-- Removed/changed checks (`^-` with assert/test): one hit only, the replaced ADR line in
-  `AI/DECISIONS.md` (prose containing "assert"); no test assertion is removed or changed.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerance): none.
-- Inline `mod tests` changes: none.
-Existing contracts checked against the change: PXY39 still finds `REJECTED` and `from_bluez`
-in `zbus_client.rs` (the removed const was `REJECTED_ERRORS`; the agent reply const `REJECTED`
-remains) and the lib.rs/print/log bans hold; PXY39 admin-store needles (`symlink_metadata`,
-`0o700`, ...) remain in `proximity.rs`.
+## 2. Test Changes (mechanical listing from step 3, with justification per change)
+
+- Test files touched: `tests/invariants/src/lockscreen_gnome_contract.rs` only.
+- Removed or changed checks (`^-` lines with `assert`, `#[test]`, `proptest!`, `should_panic`):
+  **none**. The only removed line in the file is the module doc comment (line 3 of the file):
+  `//! LKG1–LKG8; the remote camera view line of GitHub #763: LKG12–LKG13).` becomes
+  `//! LKG1–LKG8; the remote camera view line of GitHub #763: LKG12–LKG13; the card position: LKG16).`
+  This is a `//!` documentation comment listing the matrix rows that the module covers. It holds
+  no assertion and no code, so changing it cannot weaken any test. It is a legitimate edit that
+  adds the new row to the list, and no existing test was modified, weakened or deleted.
+- New escape hatches (`#[ignore]`, `#[cfg(any())]`, `should_panic`, `tolerance`, `epsilon`): none.
+- Inline test modules (`mod tests`): none touched.
+- Added: `test_lkg16_card_is_anchored_to_the_top_of_the_monitor` (32 lines, appended at the end of
+  the file). It asserts that the frame uses `Clutter.BinLayout`, that `frame.add_child(` occurs
+  exactly once and adds `column`, that the column body has `y_align: Clutter.ActorAlign.START,` and
+  `y_expand: true,`, that `.soos-lock-card` keeps `margin-top:48px`, and that the matrix has an
+  `| LKG16 |` row.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- `bond_error`: the `state.refused` arm still comes first in `bond_async`, so an owner refusal
-  is never reclassified; the three pre-existing mappings are moved verbatim (Rejected set,
-  `AlreadyExists`, `AuthenticationTimeout`); exact string match only; `None` name still
-  `BusUnavailable`. Tried: case variants, trailing space, empty, bare suffix -> `BondFailed`
-  (covered by tests). PASS.
-- `store_dir_verdict`: compared with the old `trusted()` (owner == euid and mode == 0700). For
-  every (owner, mode, euid) where the old code trusted, the new one trusts; the only change is
-  root-owned 0700 seen by a non-root euid -> `Denied` instead of `Untrusted`. Root caller on a
-  user-owned or loose store stays `Untrusted`. `Denied` in the write path maps to
-  `Io(PermissionDenied)` instead of `Untrusted`, still a refusal. A non-directory stays
-  `Untrusted` (type check first). Never maps a refused store to "paired". PASS.
-- Known keys: simulated the invariant's parser against the working-tree `config.rs` (structs,
-  table entries, forbidden `rename/alias/flatten` in bodies and attributes, table coverage):
-  all 14 tables match both ways; the table set equals the mapping plus `pipeline.thresholds`.
-  `[proximity]` keeps `deny_unknown_fields`. PASS.
-- Daemon crate `src/` is 19,440 lines (verified), under the BL7 threshold. PASS.
+
+- *Does `y_expand` really change the allocation?* Clutter's `BinLayout` allocates each child the
+  full container box, then `clutter_actor_allocate_align_fill` applies the alignment only on an
+  axis where the actor needs to expand; without it the child is centred. With `y_expand: true` and
+  `y_align: START`, the column keeps its natural height and is placed at y = 0 of the frame. The
+  walkthrough's measurement in a headless GNOME Shell 46.0 (card 791 to 48) agrees. PASS.
+- *Side effects of the expand flag spreading to parents:* `needs_expand` spreads up to `frame`,
+  but `frame` sits in `screenShieldGroup` with its size set by `MonitorConstraint({primary: true})`,
+  so the flag changes nothing there. The frame still covers exactly the primary monitor (walkthrough:
+  0 to 1600 before and after). PASS.
+- *Horizontal axis:* `x_align: CENTER` without `x_expand` falls back to centring, which is the
+  wanted result. The spec amendment says so explicitly. PASS.
+- *Remote view line and shake:* the column still holds `card` then `remoteLabel` (LKG12 asserts
+  this). Only the column moves, and the shake still moves only the card (`column.ease(` stays
+  absent, asserted by the existing LKG12 test). PASS.
+- *Scope:* one property and one comment in production. No new signal, timer, process, file or log
+  line. S1 to S9 of the spec are unaffected. PASS.
+- *Traceability:* LKG16 is a new id (LKG15 was the last), present in the matrix and in spec §6.
+  Walkthrough 478 does not collide with any walkthrough on `origin/main` (number 477 is absent
+  there, presumably taken by another branch; a gap is harmless). Spec section §4.3 "Actor" exists
+  and holds the amendment. PASS.
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` untouched; no new blocking call; the bond path keeps its existing bounded
-  timeouts. PASS (not applicable).
+
+Not touched: the diff has no Rust production code, nothing under `crates/pam`, the daemon or the
+protocol. The extension's process bridge to `soos-lockstatus` is unchanged. PASS (N/A).
 
 ### Panic Safety & Fail-Closed
-- New production code is `const fn` matches and one `?` on a pure verdict; no unwrap, expect,
-  indexing or panic. No path reaches `Allow`/`PAM_SUCCESS`. PASS.
+
+- The changed JS runs inside `_buildCard()`, which is called inside the existing `try`/`catch` of
+  the session-mode handler; on an exception that handler logs a fixed warning and calls
+  `_stopAll()`, leaving the stock unlock dialog. Adding a constructor property cannot add a new
+  failure path. `y_expand` exists on `Clutter.Actor` for every GNOME version listed in
+  `metadata.json`. PASS.
+- The column stays `reactive: false`, `can_focus: false`, `track_hover: false`: even now that it is
+  allocated at the top, it takes no input and cannot block the password prompt. PASS.
+- The `unwrap`/`expect`/`panic!` in the new test are in test-only code of `soos-invariants`, the
+  pattern used throughout that file. PASS.
 
 ### Test Integrity & Anti-Weakening
-- New tests can fail against plausible wrong implementations: a prefix/case-insensitive
-  mapping, an advice for non-bond errors, a verdict returning `Denied` for root's loose store or
-  for another non-root owner, a label containing `INVALID`, a known-key table drifting either
-  way. No existing test is modified. PASS.
+
+- *Can LKG16 fail against a plausible wrong implementation?* Yes. Removing `y_expand: true` from
+  the column fails it with the message "a BinLayout child without y_expand is centred". Putting
+  `y_expand` on the card instead of the column also fails it, because the `actor("column")` slice
+  ends at the column's closing `\n        });`. A second child added to the frame fails it through
+  the `frame.add_child(` count. Removing the 48 px margin fails it too.
+- *False pass through the comment?* `js_code()` strips `/* */` comments before `method_body`, so the
+  new comment cannot satisfy the check. The comment's text does not contain `y_expand: true,`
+  anyway. PASS.
+- *Limit:* the contract is static, which is unavoidable because CI has no gnome-shell. The real
+  rendering stays covered by the owner hardware row LKG9 (pending), which the walkthrough states.
+- The one changed line in the existing file is a doc comment, as described in §2. No test was
+  weakened. PASS.
 
 ### Memory, Bounds & Secrets
-- Every new text and advice is a `&'static str` on payload-free variants: no address, object
-  path or bus message can enter; the test also scans for address shapes. No new allocation on
-  untrusted input. PASS.
+
+No allocation, file, permission, log line or secret handling changes. The troubleshooting row
+gives no sensitive data. PASS.
 
 ### Supply Chain & Automation
-- No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or hook change; the new
-  `crates/bluez-pairing/tests/bond_error_tests.rs` needs no dev-dependency. PASS.
+
+No `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/` change. PASS (N/A).
 
 ### English-Only Policy
-- All code, comments, docs and walkthrough are English. PASS.
+
+All added text (JS comment, Rust doc comment and messages, spec, matrix, docs, walkthrough) is in
+English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-Re-review after the author applied findings 1-4 of the previous review (fingerprint
-`247c923d...`). The full diff was re-read; the delta against the previous patch touches only
-docs: ADR item (17) now says the phone side "follows in its own pull request as item (18)"
-(previous finding 1 resolved); `Docs/PROXIMITY_TAP_UNLOCK.md` section 6 now lists walking away
-and `unpair` (finding 2 resolved); the pairing table header says "shortened" (finding 3
-resolved); spec 2.4 uses the matrix status "Done (owner, 2026-12-23)" (finding 4 resolved). No
-code or test changed since the previous review.
+- **[SUGGESTION]** `AI/walkthroughs/478_gnome_lock_card_position.md` §8 — the measurement covers
+  GNOME 46 only; the walkthrough already lists GNOME 45 and 47 to 51 as not measured. The `BinLayout`
+  alignment rule has not changed across those versions, so no action is required before the merge.
+  LKG9 on the owner's machine remains the real-shell confirmation.
 
-1. **[SUGGESTION]** `AI/architect_spec_tap_unlock_hardware_findings.md` section 2.4: the status
-   now reads `"Done (owner, 2026-12-23), GitHub #913)"` with an unbalanced closing parenthesis;
-   drop the trailing `)` or write `(owner, 2026-12-23; GitHub #913)`.
-2. **[SUGGESTION]** (carried over, for the Android PR) spec section 3 raises the Kotlin line cap
-   1,200 -> 1,300 and migrates PTA8 needles under the owner's approval of 2026-12-23; that PR's
-   review must confirm ADR item (18) records the approval and each PTA8 needle is replaced, not
-   dropped.
+No CRITICAL, MAJOR or MINOR finding.
 
 ## 5. Final Verdict
 

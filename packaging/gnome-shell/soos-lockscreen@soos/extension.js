@@ -313,6 +313,8 @@ export default class SoosLockscreenExtension extends Extension {
             can_focus: false,
             track_hover: false,
             x_align: Clutter.ActorAlign.CENTER,
+            /* Without y_expand, Clutter.BinLayout ignores y_align and centres the column. */
+            y_expand: true,
             y_align: Clutter.ActorAlign.START,
             layout_manager: new Clutter.BoxLayout({
                 orientation: Clutter.Orientation.VERTICAL,
