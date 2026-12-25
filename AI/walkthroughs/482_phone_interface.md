@@ -82,6 +82,10 @@ A fourth review looked for every value that the page reads once and does not fol
 - A position of yesterday said "today", "The PC did not confirm the unlock" stayed on an open PC, "Signed out" was said
   when the PC had not answered, "Unlock" and "Arm the alarm" came back too early (PHI7, PHI8).
 
+The fifth review approved the page and left three small points, corrected as well: "Unlock" comes back after 5 s when no
+answer ever comes; the camera is asked one question at a time, so that a slow network does not fill with them; the page
+says "A camera view is already open on the PC." because it cannot know whose view it is (PHI7).
+
 ## 3. Contracts that changed
 
 The list was approved with GitHub #921 (section 12). The rows marked "added" were found while building, on 2026-12-25:
@@ -123,7 +127,7 @@ nothing is drawn but the line "Updated … ago", once a second.
 The defects of the independent reviews were played on the page of before, where they showed, then on the corrected page,
 where they do not.
 
-Ninety-two ways to break `app.js`, `scene.js`, `style.css` and `index.html` were tried one by one: a test fails for
+Ninety-four ways to break `app.js`, `scene.js`, `style.css` and `index.html` were tried one by one: a test fails for
 each of them. Six went unnoticed at first and gave four more rules (PHI7, PHI8, RBR-S8).
 
 | Measure | Before | Now | Budget of #921 |
@@ -135,8 +139,9 @@ each of them. Six went unnoticed at first and gave four more rules (PHI7, PHI8, 
 ## 5. Limits and what is left
 
 - Not seen on a real iPhone nor on a real Android phone: PHI12, by the owner. The passkey of the tests is a stand-in.
-- The browser bench (`tests/browser`, Chromium, Firefox and WebKit) could not run on this machine, which has no
-  Playwright: the CI job "Browser" runs it. It never blocks, so its log has to be read.
+- The browser bench (`tests/browser`, Chromium, Firefox and WebKit) cannot run on this machine, which has no Playwright:
+  the CI job "Browser" runs it. It never blocks, so its log has to be read. First run on the new page: 57 of 58 tests
+  pass in each engine. The last one expected a sentence of the page of before; its text is corrected (RPW5).
 - The two pictures of the README show the old page. They are made with an installed Chrome
   (`scripts/capture_readme_web.sh`), which this machine does not have: #921.5.
 - The letters are those of the system. Geist has to be downloaded and served by the PC: a question to the owner.

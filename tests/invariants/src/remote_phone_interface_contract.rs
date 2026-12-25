@@ -694,9 +694,9 @@ fn test_phi8_what_was_missed_is_asked_again() {
     }
 }
 
-/// PHI7: the page never says that another device watches because of the view that just ended here,
-/// and a view that is open elsewhere is followed while Live is on screen. Nothing is asked once the
-/// camera is idle, nor under a hidden page.
+/// PHI7: the page never offers less because of the view that just ended here, and a view that is
+/// open elsewhere is followed while Live is on screen, one question at a time: a slow network never
+/// fills with them. Nothing is asked once the camera is idle, nor under a hidden page.
 #[test]
 fn test_phi7_the_camera_of_the_pc_is_followed() {
     let code = app();
@@ -707,10 +707,15 @@ fn test_phi7_the_camera_of_the_pc_is_followed() {
     assert_eq!(
         function(&code, "followCamera"),
         "functionfollowCamera(){if(shownPanel===\"live\"&&document.visibilityState===\"visible\"&&\
-         cameraController===null&&cameraNow!==null&&cameraNow.enabled===true&&\
-         cameraNow.state!==\"idle\"){fetchCamera();}}"
+         cameraController===null&&cameraNow!==null&&cameraNow!==cameraAsked&&\
+         cameraNow.enabled===true&&\
+         cameraNow.state!==\"idle\"){cameraAsked=cameraNow;fetchCamera();}}"
     );
     assert_eq!(code.matches("followCamera();").count(), 1);
+    assert!(
+        code.contains("\nconst CAMERA_BUSY_TEXT = \"A camera view is already open on the PC.\";\n"),
+        "the page cannot know whose view it is"
+    );
     let tick = function(&code, "renderUpdated");
     assert!(
         tick.find("if(!answering){").expect("a silent PC first")
@@ -834,6 +839,10 @@ fn test_phi7_a_button_comes_back_once_the_pc_answered() {
         !code.contains("|| check !== null;"),
         "a check stops no other button"
     );
+    // An unlock whose answer never comes: the button comes back with "The PC did not confirm".
+    assert!(function(&code, "requestUnlock").contains(
+        "if(unlockRequestedAt!==0){running.delete(\"unlock\");unlockRequestedAt=0;syncPending();"
+    ));
     let start = function(&code, "startCameraView");
     assert!(
         start.contains("constlasts=cameraNow.max_view_s;"),

@@ -332,7 +332,7 @@ The logo, 138 x 17 px, 4 px below the safe area. Under it a line as wide as the 
 | The PC is unlocked and refuses it | "The PC is unlocked" / "The camera view works only while the PC is locked, so nobody is watched at their desk." | "Lock the PC" |
 | Off | "Off on this PC. It can be turned on in soos on the PC, in Settings." | none |
 | Not reachable from here | "The camera view works only on your own network." | none |
-| Busy | "The camera view is already open on another device." | none |
+| Busy | "A camera view is already open on the PC." | none |
 | Browser that cannot show it | `CAMERA_UNSUPPORTED_TEXT` | none |
 | No session, no answer | "Nobody is signed in on the PC." / "The PC does not answer." | off |
 

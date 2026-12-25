@@ -147,7 +147,7 @@ test.describe("without push", () => {
     await fulfillJson(page, "/api/push", ACTIVE_PUSH_VIEW);
     await openApp(page, app);
     await openTab(page, "settings");
-    await expect(page.locator("#push-state")).toHaveText("No device receives notifications yet");
+    await expect(page.locator("#push-state")).toHaveText("Know at once when someone tries a password on your PC.");
     await expect(page.locator("#push-enable")).toBeVisible();
     await expect(page.locator("#push-enable")).toHaveText("Turn on notifications");
   });

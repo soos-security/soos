@@ -884,7 +884,7 @@ const PLACES = {
   intruder: ["protect", intruderSection],
 };
 
-// Shows a place and gives it the focus; nothing is pressed or changed.
+// Shows a place and gives it the focus.
 function showPlace(name) {
   const place = PLACES[name];
   const arrive = function () {
@@ -1530,7 +1530,7 @@ function markTab(name, count) {
   setText(mark.querySelector(".mark-count"), String(Math.min(count, 99)));
 }
 
-// The tile of PC, the mark of the tab, the answer of Activity and the thread.
+// The tile of PC, the mark of the tab, the answer and the thread.
 function renderAttempts() {
   const count = attemptsToSee();
   const unseen = unseenText();
@@ -1915,6 +1915,7 @@ function requestUnlock() {
             unlockConfirmTimer = setTimeout(function () {
               unlockConfirmTimer = null;
               if (unlockRequestedAt !== 0) {
+                running.delete("unlock");
                 unlockRequestedAt = 0;
                 syncPending();
                 setText(feedbackNode, "The PC did not confirm the unlock.");
@@ -2022,7 +2023,7 @@ function requestLostMode() {
 
 const LOCATE_PATH = "/api/locate";
 const LOCATE_OPTIONS_PATH = "/api/auth/locate/options";
-// Navigation targets that the owner taps, never fetched by the page (no request, no tile); the
+// Navigation targets that the owner taps, never fetched by the page; the
 // only https URLs of this block.
 const LOCATE_APPLE_MAPS_URL = "https://maps.apple.com/";
 const LOCATE_GOOGLE_MAPS_URL = "https://www.google.com/maps/search/";
@@ -2703,7 +2704,7 @@ function lastPushText(view) {
   return "The push service accepted the last notification; not yet confirmed by the phone (last delivered to the phone at " + at + ")";
 }
 
-// The first line of the card, and nothing more than what is known.
+// The first line of the card.
 function pushStateText(view, unsupported) {
   const caps = browserCapabilities();
   if (view === null) {
@@ -3027,7 +3028,7 @@ const CAMERA_LIVE_TEXT = "The camera light of the PC is on. Nothing is recorded.
 const CAMERA_TAILNET_TEXT = "The camera view works only on your own network.";
 // The PC may need 2 s to end a view that a slow phone reads.
 const CAMERA_FREE_MS = 3000;
-const CAMERA_BUSY_TEXT = "The camera view is already open on another device.";
+const CAMERA_BUSY_TEXT = "A camera view is already open on the PC.";
 const CAMERA_UNLOCKED_TEXT =
   "The camera view works only while the PC is locked, so nobody is watched at their desk.";
 const CAMERA_UNSUPPORTED_TEXT =
@@ -3124,7 +3125,7 @@ function withViewTransition(apply) {
   }
 }
 
-// The full-screen classes of the current `cameraFull` flag (the View Transition callback).
+// The full-screen classes of the current `cameraFull` flag.
 function applyCameraFull() {
   cameraStage.classList.toggle("camera-full", cameraFull);
   document.documentElement.classList.toggle("camera-lock", cameraFull);
@@ -3281,16 +3282,20 @@ function renderCamera(view) {
   startButton.disabled = passkeyRefusal() !== null || running.has("cameraView");
 }
 
-// A view that is open elsewhere, or that the PC has not ended yet, is asked for again each second.
+// A view that is open elsewhere, or not ended yet, is asked for again a second after each answer.
+let cameraAsked = null;
+
 function followCamera() {
   if (
     shownPanel === "live" &&
     document.visibilityState === "visible" &&
     cameraController === null &&
     cameraNow !== null &&
+    cameraNow !== cameraAsked &&
     cameraNow.enabled === true &&
     cameraNow.state !== "idle"
   ) {
+    cameraAsked = cameraNow;
     fetchCamera();
   }
 }
