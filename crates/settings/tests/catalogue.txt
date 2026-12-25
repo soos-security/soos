@@ -1,0 +1,1136 @@
+== Unlocking
+How this PC recognizes you. Your password always keeps working.
+
+-- Face
+
+Face unlock. Checks your face when you unlock the screen.
+  name: flag.disabled
+  control: switch, On
+  stored: no file /etc/soos/disabled
+  kind: administrator, with Save
+  needs: ServiceRuns (can be turned on before)
+  asks, TurnedOffWhile("presence.absence_lock"): Turn off Face unlock? This also stops locking this PC when you leave the camera.
+  more: When it is off, these stop too: unlocking on arrival, locking when you leave the camera, the security key, unlocking and the camera view from the phone, the ring, the intruder alarm and the pictures of intruders.
+  more: soos checks your face with the camera when you unlock the screen. It is off for sudo, su and polkit unless you turn it on with [auth] elevation = "allow" in /etc/soos/daemon.toml. Your password always remains accepted as a fallback, and a failed or unavailable check never blocks it. A per-service switch (/etc/soos/<service>.disable) can still turn it off for one service.
+  more: Off: soos stops checking faces everywhere; presence auto-unlock, phone unlock and the phone camera view stop too, so only passwords unlock this PC.
+  found with: disable stop everything biometric recognition login sign in
+
+On the GNOME lock screen. Off: GNOME asks for the password; the other uses of your face stay as they are.
+  name: flag.gdm.disable
+  control: switch, On
+  stored: no file /etc/soos/gdm.disable
+  kind: administrator, with Save
+  only with: GdmUsed
+  needs: flag.disabled on
+  needs: GdmCallsSoos (can be turned on before)
+  needs: ServiceRuns (can be turned on before)
+  more: After a restart the first sign-in always asks for the password, because face unlock needs an open session.
+  found with: gdm login screen sign in greeter
+
+Use my face for administrator actions. For sudo and su, and on some systems for the administrator password window. Your face is then enough to change every setting of this page, and a program could use it while you simply sit here. Off is safer.
+  name: auth.elevation
+  control: switch, Off
+  stored: daemon.toml, auth.elevation = "allow" | "deny"
+  kind: administrator, with Save
+  needs: flag.disabled on
+  needs: ServiceRuns (can be turned on before)
+  protects less: On
+  asks, TurnedOn: Use your face for administrator actions? Your face is then enough to change every setting of this page, and a program could use it while you simply sit here.
+  says: [saving] Confirm with your face or your password.
+  found with: root admin polkit pkexec terminal elevation privilege
+
+-- On arrival
+
+Unlock when I arrive. Opens your session when you come back, without a key press. The room must be lit, and the camera must first have seen you leave. It does not ask for a second factor, such as a security key or a code. Leave it off if your lock screen relies on one.
+  name: arrival
+  control: switch
+  buttons: Show
+  stored: the flag file, the settings of the service and the choice of this account
+  kind: administrator, with Save
+  needs: flag.disabled on
+  needs: hwkey.mode is off or fallback
+  needs: presence.presence_intent off, or EyeModel (can be turned on before)
+  needs: ServiceRuns (can be turned on before)
+  protects less: On
+  asks, TurnedOffWhile("presence.absence_lock"): Turn off Unlock when I arrive? This also stops locking this PC when you leave the camera.
+  says: [not read] Not known for your account
+  says: [the flag file is there] Also remove /etc/soos/presence.disable.
+  more: While your session is locked, soos-daemon looks for your face every few seconds and unlocks the session when it is verified, without a keypress. It unlocks only after the camera has seen the room empty in good light, and only for an account that turned it on (soos-enroll presence on; accounts enrolled before this option existed keep it, newer ones start with it off). The PC then opens whenever you are in front of it, even if you did not mean to use it. Presence does not run your lock screen's own authentication modules, a second factor included (a security key, a one-time code): none is asked for, so keep presence off if your lock screen relies on one. Presence unlock stops if an administrator arms lost mode.
+  more: Off: the session stays locked until you unlock it yourself; face unlock at a prompt keeps working.
+  found with: presence automatic auto-unlock hands-free come back
+
+I must look at the screen. Being in front of the camera is not enough.
+  name: presence.attention
+  control: switch, Off
+  stored: daemon.toml, presence.attention = "head" | "off"
+  kind: administrator, with Save
+  needs: flag.disabled on
+  needs: arrival on
+  needs: hwkey.mode is off or fallback
+  needs: ServiceRuns (can be turned on before)
+  protects less: Off
+  more: sudo soos-enroll presence calibrate-attention measures the angles for your camera; the angles up and down stay in the file.
+  command: Run this command in a terminal. It measures the angles for your camera.
+    : sudo soos-enroll presence calibrate-attention
+  found with: attention gaze head presence
+
+For how long. Looking away starts the count again.
+  name: presence.attention_dwell_ms
+  control: stepper, 0.3 s to 3 s, step 0.1 s, 1 s
+  stored: daemon.toml, presence.attention_dwell_ms = 1000
+  kind: administrator, with Save
+  needs: flag.disabled on
+  needs: arrival on
+  needs: presence.attention on
+  protects less: Lower
+  found with: attention look at the screen time dwell seconds
+
+Accepted angle to the side. Wider suits a camera placed beside the screen.
+  name: presence.attention_max_yaw_deg
+  control: stepper, 5 ° to 45 °, step 5 °, 20 °
+  stored: daemon.toml, presence.attention_max_yaw_deg = 20
+  kind: administrator, with Save
+  needs: flag.disabled on
+  needs: arrival on
+  needs: presence.attention on
+  protects less: Higher
+  found with: attention look at the screen head yaw degrees
+
+I must blink twice. Two deliberate blinks confirm that you want to unlock.
+  name: presence.presence_intent
+  control: switch, Off
+  stored: daemon.toml, presence.presence_intent = "double_blink" | "none"
+  kind: administrator, with Save
+  needs: flag.disabled on
+  needs: arrival on
+  needs: EyeModel
+  needs: hwkey.mode is off or fallback
+  needs: ServiceRuns (can be turned on before)
+  protects less: Off
+  found with: intent eyes gesture wink presence
+
+Distance. How far from the camera you can be recognized.
+  name: presence.min_face_ratio
+  control: segments, Near / Normal / Far / Any, Normal
+  stored: daemon.toml, presence.min_face_ratio = 0.18 | 0.10 | 0.06 | 0.00
+  kind: administrator, with Save
+  needs: flag.disabled on
+  needs: arrival on
+  protects less: Lower
+  more: sudo soos-enroll presence calibrate-distance measures your seat.
+  command: Run this command in a terminal. It measures your seat.
+    : sudo soos-enroll presence calibrate-distance
+  found with: range near far face size presence
+
+Look for me every. Shorter opens sooner, longer uses less power. Lock when I leave the camera uses it too.
+  name: presence.scan_interval_ms
+  control: stepper, 1 s to 60 s, step 1 s, 2 s
+  stored: daemon.toml, presence.scan_interval_ms = 2000
+  kind: administrator, with Save
+  needs: flag.disabled on
+  needs: arrival on
+  protects less: Higher
+  found with: scan interval presence battery speed seconds
+
+== Auto-lock
+Locks this PC when you walk away.
+
+-- Camera
+
+Lock when I leave the camera. The camera stays on while the session is open, so video calls cannot use it. Closing the lid locks. Poor light or a second person can lock too.
+  name: presence.absence_lock
+  control: switch, Off
+  stored: daemon.toml, presence.absence_lock = "on" | "off"
+  kind: administrator, with Save
+  needs: flag.disabled on
+  needs: arrival on
+  needs: ServiceRuns (can be turned on before)
+  also off: presence.sonar_enabled
+  protects less: Off
+  command: Run these commands in a terminal.
+    : sudo soos-admin absence-lock on
+    : sudo systemctl restart soos-daemon
+  command: Run these commands in a terminal. They also turn off Ultrasonic sensing.
+    : sudo soos-admin sonar off
+    : sudo soos-admin absence-lock off
+    : sudo systemctl restart soos-daemon
+  found with: absence away automatic leave walk presence maximum security
+
+Wait before locking. Long enough to pick up something from the floor.
+  name: presence.absence_lock_delay_s
+  control: stepper, 3 s to 120 s, step 1 s, 8 s
+  stored: daemon.toml, presence.absence_lock_delay_s = 8
+  kind: administrator, with Save
+  needs: presence.absence_lock on
+  protects less: Higher
+  command: Run these commands in a terminal, with the number of seconds.
+    : sudo soos-admin absence-lock on --delay-s <seconds>
+    : sudo systemctl restart soos-daemon
+  found with: delay absence camera leave seconds
+
+Ultrasonic sensing (Experimental). The speaker and microphone notice that you are still there. It never unlocks and never locks by itself. Some young people and most pets hear these tones.
+  name: presence.sonar_enabled
+  control: switch, Off
+  stored: daemon.toml, presence.sonar_enabled = true | false
+  kind: administrator, with Save
+  needs: flag.disabled on
+  needs: arrival on
+  needs: presence.absence_lock on
+  needs: SonarReady (can be turned on before)
+  needs: ServiceRuns (can be turned on before)
+  protects less: On
+  asks, TurnedOn: Turn on Ultrasonic sensing? The sound cannot tell who is there. If someone takes your place, this PC can stay open until the next check with the camera. Some young people and most pets hear these tones.
+  command: Run these commands in a terminal.
+    : sudo soos-admin sonar on
+    : sudo systemctl restart soos-daemon
+  command: Run these commands in a terminal, the last one without sudo.
+    : sudo soos-admin sonar off
+    : sudo systemctl restart soos-daemon
+    : systemctl --user disable --now soos-sonar-helper.service
+  found with: sonar sound ultrasound speaker microphone echo
+
+Check with the camera at least every. Even when the sound says you are there.
+  name: presence.sonar_max_unconfirmed_s
+  control: stepper, 10 s to 300 s, step 10 s, 60 s
+  stored: daemon.toml, presence.sonar_max_unconfirmed_s = 60
+  kind: administrator, with Save
+  needs: presence.absence_lock on
+  needs: presence.sonar_enabled on
+  protects less: Higher
+  command: Run these commands in a terminal, with the number of seconds.
+    : sudo soos-admin sonar on --max-unconfirmed-s <seconds>
+    : sudo systemctl restart soos-daemon
+  found with: sonar ultrasonic confirm seconds
+
+-- What I carry
+
+Lock when my phone leaves. Uses the Bluetooth signal of your paired phone.
+  name: proximity.walk_away_lock
+  control: switch, Off
+  stored: daemon.toml, proximity.walk_away_lock = true | false
+  kind: administrator, with Save
+  needs: PhonePaired
+  needs: BluetoothWorks (can be turned on before)
+  needs: ServiceRuns (can be turned on before)
+  protects less: Off
+  found with: proximity walk away nearby
+
+Wait before locking. Added to the 10 to 15 seconds soos needs to notice that the phone has left.
+  name: proximity.walk_away_delay_s
+  control: stepper, 10 s to 600 s, step 10 s, 30 s
+  stored: daemon.toml, proximity.walk_away_delay_s = 30
+  kind: administrator, with Save
+  needs: proximity.walk_away_lock on
+  protects less: Higher
+  found with: delay proximity bluetooth walk away
+
+Lock when my security key is unplugged. Works with a registered FIDO2 key, not with a plain USB stick.
+  name: hwkey.lock_on_removal
+  control: switch, Off
+  stored: daemon.toml, hwkey.lock_on_removal = true | false
+  kind: administrator, with Save
+  needs: ServiceRuns (can be turned on before)
+  needs: KeyArmed (can be turned on before)
+  protects less: Off
+  found with: removal unplug yubikey hardware token
+
+== Phone
+Lock and unlock this PC from your phone.
+
+-- Linked phones
+
+Phone companion. The page of this PC on your phone.
+  name: unit.soos-remote
+  control: switch
+  stored: soos-remote.service
+  kind: own, at once
+  needs: CompanionInstalled
+  needs: CompanionAllowed
+  more: A small service in your user session shows the lock state of this PC on your phone and lets you lock it remotely. It listens only on a local socket that Tailscale publishes to devices of your tailnet.
+  more: Off: the service is stopped and disabled; the phone page is unreachable.
+  command: Run as your own user (not root):
+    : systemctl --user enable --now soos-remote.service
+  command: Run as your own user (not root):
+    : systemctl --user disable --now soos-remote.service
+  found with: remote service web page mobile iphone android tailscale
+
+Phone {n}. Linked on {date}, {fingerprint}, {place}
+  name: phones.linked
+  buttons: Unlink
+  stored: soos-remote passkeys list
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  says: [no phone] No phone linked. Scan a code with your phone. It takes a minute.
+  says: [one device] on this phone only
+  says: [synced] synced with a cloud account
+  found with: passkey linked phones unlink remove
+
+Notification devices. The phones and browsers that receive the alerts.
+  name: phones.notifications
+  buttons: Remove
+  stored: soos-remote push list
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  found with: push subscription alert
+
+Sign out every phone. Ends every Internet session. The phones stay linked.
+  name: phones.sign_out
+  buttons: Sign out
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  found with: log out revoke sessions
+
+Link another phone. Up to four. For this step the phone needs the Tailscale app, signed in to your account.
+  name: phones.link
+  buttons: Show the code
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  found with: add pair qr code passkey
+
+Reach this PC from anywhere. Over the Internet, without the VPN app on the phone. Needs Tailscale Funnel.
+  name: remote.allow_funnel
+  control: switch, Off
+  buttons: Set up
+  stored: remote.toml, allow_funnel = true | false
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  also off: remote.camera_view_funnel, remote.locate_funnel
+  protects less: On
+  asks, TurnedOn: Reach this PC from the Internet The page of your phone becomes reachable without the VPN app. Whoever holds a passkey of this PC can then sign in from the Internet. Run these commands, then come back.
+  more: Tailscale Funnel makes the phone page reachable from the Internet without the VPN app on the phone. Every action still needs your passkey, but the page is then exposed beyond your tailnet.
+  more: Off: requests from the Internet are refused with 403, so only devices signed in to your tailnet can use the page; the public Funnel listener stays published until you run tailscale funnel --https=443 off on this PC.
+  more: It needs `rp_id` and the Tailscale Funnel policy of your tailnet.
+  command: Nothing else may use port 443: it would become public too.
+    : tailscale serve status
+  command: Then publish the page, and check it.
+    : tailscale funnel --bg unix:$XDG_RUNTIME_DIR/soos-remote/remote.sock
+    : tailscale funnel status
+  command: The public address stays published until you run:
+    : tailscale funnel --https=443 off
+    : # if tailscale serve status no longer lists the companion socket:
+    : tailscale serve --bg unix:$XDG_RUNTIME_DIR/soos-remote/remote.sock
+  found with: remote access outside home public
+
+-- Lock and unlock
+
+Lock from my phone. Lets you lock this PC at any time.
+  name: remote.allow_lock
+  control: switch, On
+  stored: remote.toml, allow_lock = true | false
+  kind: own, at once
+  needs: unit.soos-remote on
+  protects less: Off
+  found with: remote lock
+
+Lock over the Internet. Also when the VPN app is off on the phone.
+  name: remote.allow_lock_funnel
+  control: switch, On
+  stored: remote.toml, allow_lock_funnel = true | false
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: remote.allow_lock on
+  needs: remote.allow_funnel on
+  protects less: On
+  asks, TurnedOn: Lock this PC over the Internet? Whoever signs in to the phone page from the Internet can then lock this PC. It never unlocks it.
+  found with: funnel remote outside home
+
+Unlock from my phone. Every unlock asks for your passkey on the phone.
+  name: remote.allow_unlock
+  control: switch, Off
+  stored: remote.toml, allow_unlock = true | false
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: flag.disabled on
+  needs: hwkey.mode is off or fallback
+  needs: ServiceRuns (can be turned on before)
+  protects less: On
+  asks, TurnedOn: Unlock this PC from your phone? Whoever holds your phone and can use its passkey can then open this PC, without being in front of it.
+  more: Locking from the phone is always available while the companion runs. Unlocking from the phone additionally needs a passkey check (Face ID, fingerprint or screen lock) every time, and is refused while a security key mode requires the key.
+  more: Off: the phone can still lock this PC, never unlock it.
+  more: It needs `rp_id` and a registered passkey.
+  found with: remote open
+
+Accept only passkeys that never leave one device. Most phones copy their passkeys to your cloud account: such a phone can then no longer unlock this PC or open its camera.
+  name: remote.device_bound_actions
+  control: menu, Never / To unlock / For the camera / For both, Never
+  stored: remote.toml, device_bound_actions = [] | ["unlock"] | ["camera"] | ["unlock", "camera"]
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  protects less: in this order: both, unlock or camera, none
+  asks, OnWithout(PasskeyStaysOnPhone): Accept only passkeys that never leave one device? None of your linked phones would be accepted. Continue?
+  found with: device-bound synced icloud google hardware
+
+-- Phone nearby
+
+Bluetooth pairing. Not known: soos follows the phone only while one of these options is on
+  name: phones.nearby
+  buttons: Pair, Unpair, Show
+  stored: /run/soos/proximity-status
+  kind: administrator, at once
+  says: [near] Paired and near
+  says: [not detected] Paired, not detected
+  says: [away] Paired and away
+  says: [not paired] Not paired
+  says: [not valid] The pairing is not valid. Pair the phone again.
+  says: [starting] Bluetooth is starting
+  says: [off] Bluetooth is off
+  says: [no adapter] No Bluetooth adapter
+  says: [error] Bluetooth error
+  command: On the phone, hold the soos icon, open Proximity token and tap Use this phone as a proximity token. Then run these commands and compare the code on both screens.
+    : sudo soos-admin proximity pair
+    : sudo systemctl restart soos-daemon
+  found with: proximity token unpair phone nearby
+
+My phone must be near to unlock. With the phone away, soos does not use your face. If Bluetooth is off on this PC, this check is skipped.
+  name: proximity.gate
+  control: menu, Never / On arrival only / Every face unlock, Never
+  stored: daemon.toml, proximity.gate = "off" | "presence_only" | "face_and_presence"
+  kind: administrator, with Save
+  needs: PhonePaired
+  needs: BluetoothWorks (can be turned on before)
+  needs: ServiceRuns (can be turned on before)
+  protects less: in this order: face_and_presence, presence_only, off
+  found with: proximity second factor bluetooth
+
+Unlock with a tap on my phone. When this PC is locked and the paired phone is near, the phone asks to unlock it, and you confirm on the phone. Never confirm a request you did not expect: special radio equipment could relay the signal from farther away.
+  name: proximity.tap_unlock
+  control: switch, Off
+  stored: daemon.toml
+  kind: administrator, with Save
+  needs: PhonePaired
+  needs: hwkey.mode is off or fallback
+  needs: BluetoothWorks (can be turned on before)
+  needs: ServiceRuns (can be turned on before)
+  protects less: On
+  asks, TurnedOn: Unlock with a tap on your phone? Whoever holds your paired phone near this PC, and can open the phone, can then unlock this PC. Never confirm a request you did not expect: special radio equipment could relay the signal from farther away.
+  more: It needs the soos app on Android 12 or later.
+  command: As root, set `tap_unlock = true` and `tap_unlock_user = "<account>"` under [proximity] in /etc/soos/daemon.toml, then run:
+    : sudo systemctl restart soos-daemon.service
+  found with: proximity bluetooth android
+
+== Alerts and view
+What your phone can see and hear about this PC.
+
+-- Alerts
+
+Show wrong passwords. Of the last 24 hours: when, where, whose account (yours, root or another) and how many times. Never the text that was typed.
+  name: remote.password_alerts
+  control: switch, Off
+  stored: remote.toml, password_alerts = true | false
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: JournalReadable (can be turned on before)
+  needs: LockScreenWatched (can be turned on before)
+  also off: remote.push_notifications, remote.offline_alerts, remote.intruder_alarm
+  protects less: Off
+  found with: failed attempts alerts history log
+
+Notify my phone. A few seconds after a wrong password, while you are signed in to this PC. Allow notifications on the phone page too.
+  name: remote.push_notifications
+  control: switch, Off
+  stored: remote.toml, push_notifications = true | false
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: remote.password_alerts on
+  needs: PushSender (can be turned on before)
+  also off: remote.offline_alerts
+  protects less: On
+  asks, TurnedOn: Notify your phone? Whoever sees the screen of your phone can then read when, where and how many times a wrong password was typed on this PC. The text that was typed is never sent.
+  more: Failed password attempts on this PC are pushed to your phone as notifications. Alerts carry the time, source, account and count, never the typed text.
+  more: Off: no notification is sent; alerts remain visible on the phone page.
+  more: It needs `password_alerts = true`, `rp_id` and the soos-push-sender system service.
+  found with: push notification alert message
+
+Text of the notification. Detailed says where and how many times. Generic only says that there is a security alert.
+  name: remote.push_previews
+  control: segments, Detailed / Generic, Detailed
+  stored: remote.toml, push_previews = "detailed" | "generic"
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: remote.push_notifications on
+  protects less: in this order: generic, detailed
+  found with: push preview privacy
+
+Tell me when this PC is back online. With how long it was away.
+  name: remote.offline_alerts
+  control: switch, Off
+  stored: remote.toml, offline_alerts = true | false
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: remote.push_notifications on
+  needs: PushSender (can be turned on before)
+  more: Your phone is told when this PC comes back online after being offline, with how long it was away. It uses the push alerts, so those must stay on.
+  more: Off: no offline history is recorded and no back-online notification is sent; push alerts keep working.
+  more: It needs `push_notifications = true` (soos-remote refuses offline alerts without push alerts).
+  found with: offline network connection notification
+
+-- Live camera
+
+See the camera from my phone. Each view asks for your passkey. Nothing is recorded.
+  name: remote.camera_view
+  control: switch, Off
+  stored: remote.toml, camera_view = true | false
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: flag.disabled on
+  needs: preview.allowed_uids on (can be turned on before)
+  needs: preview.remote_view on (can be turned on before)
+  needs: ServiceRuns (can be turned on before)
+  also off: remote.camera_view_funnel, preview.remote_view
+  protects less: On
+  asks, TurnedOn: See the camera from your phone? Whoever holds your phone and can use its passkey can then see through the camera of this PC. Nothing is recorded.
+  more: You can watch the PC camera live from the phone, for a limited time and after a passkey check per view. Nothing is recorded or stored.
+  more: Off: the phone can no longer open the camera of this PC.
+  more: It needs `rp_id`, and [preview] of /etc/soos/daemon.toml must allow your uid and `remote_view` (administrator change).
+  command: As root, set `enabled = true`, `remote_view = true` and your uid in `allowed_uids` under [preview] in /etc/soos/daemon.toml, then run:
+    : sudo systemctl restart soos-daemon.service
+  found with: live view video webcam watch
+
+Also while I am using this PC. Otherwise only when it is locked.
+  name: remote.camera_view_unlocked
+  control: switch, Off
+  stored: remote.toml, camera_view_unlocked = true | false
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: remote.camera_view on
+  protects less: On
+  asks, TurnedOn: See the camera while you use this PC? Whoever holds your phone and can use its passkey can then see you while you use this PC, not only while it is locked.
+  found with: camera live view unlocked
+
+See it over the Internet. Also when the VPN app is off on the phone.
+  name: remote.camera_view_funnel
+  control: switch, Off
+  stored: remote.toml, camera_view_funnel = true | false
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: remote.camera_view on
+  needs: remote.allow_funnel on
+  protects less: On
+  asks, TurnedOn: See the camera over the Internet? Whoever holds a passkey of this PC can then see through its camera from anywhere, without the VPN app.
+  found with: camera live view funnel remote
+
+Longest view. Then the picture stops by itself.
+  name: remote.camera_max_view_s
+  control: stepper, 10 s to 300 s, step 10 s, 120 s
+  stored: remote.toml, camera_max_view_s = 120
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: remote.camera_view on
+  protects less: Higher
+  found with: camera live time limit seconds
+
+Pictures per second. Fewer uses less data.
+  name: remote.camera_fps
+  control: stepper, 1 to 10, step 1, 5
+  stored: remote.toml, camera_fps = 5
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: remote.camera_view on
+  found with: camera live fps frame rate
+
+Picture size. Width in pixels.
+  name: remote.camera_width
+  control: segments, 320 / 640, 640
+  stored: remote.toml, camera_width = 320 | 640
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: remote.camera_view on
+  found with: camera live resolution
+
+Picture quality. Higher is sharper and heavier.
+  name: remote.camera_quality
+  control: slider, 50 to 85, step 1, 70
+  stored: remote.toml, camera_quality = 70
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: remote.camera_view on
+  found with: camera live jpeg compression data
+
+-- Find this PC
+
+Make it ring. You choose the volume and the time on the phone.
+  name: remote.ring
+  control: switch, Off
+  stored: remote.toml, ring = true | false
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: flag.disabled on
+  also off: remote.intruder_alarm
+  found with: sound find lost alarm
+
+Show where it is. Only when you ask from the phone. This PC then sends the addresses of the Wi-Fi networks around it to the location service of your system.
+  name: remote.locate
+  control: switch, Off
+  stored: remote.toml, locate = "on_request" | "off"
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: LocationAllowed (can be turned on before)
+  also off: remote.locate_funnel
+  command: As root, add these lines to /etc/geoclue/geoclue.conf, with your own uid (id -u). Then run the last line as a command.
+    : [soos-remote]
+    : allowed=true
+    : system=true
+    : users=<your uid>
+    : sudo systemctl restart geoclue
+  found with: locate location position gps find lost geoclue
+
+Find it over the Internet. Also when the VPN app is off on the phone.
+  name: remote.locate_funnel
+  control: switch, Off
+  stored: remote.toml, locate_funnel = true | false
+  kind: own, at once
+  needs: unit.soos-remote on
+  needs: remote.rp_id on
+  needs: remote.locate on
+  needs: remote.allow_funnel on
+  protects less: On
+  asks, TurnedOn: Find this PC over the Internet? Whoever holds a passkey of this PC can then ask where it is from anywhere, without the VPN app.
+  found with: locate location position funnel lost
+
+Show the battery of this PC. On the phone page.
+  name: remote.battery_status
+  control: switch, On
+  stored: remote.toml, battery_status = true | false
+  kind: own, at once
+  needs: unit.soos-remote on
+  found with: charge power level
+
+== Security key
+Use a FIDO2 key with your face, or in its place.
+
+-- When to ask for the key
+
+When to ask for the key. Unlocking on arrival, by tap and from the phone stop while the key is required.
+  name: hwkey.mode
+  control: cards, Never Your face alone unlocks this PC. / Backup The key takes over when the camera is not available. / Key and face Both are needed. The strongest choice. / Key only Your face is not used to unlock., Never
+  stored: daemon.toml, hwkey.mode = "off" | "fallback" | "key_and_face" | "key_only"
+  kind: administrator, with Save
+  needs: flag.disabled on (for key_and_face, key_only)
+  needs: KeyRegistered (for key_and_face, key_only)
+  needs: KeyAccess (for key_and_face, key_only)
+  needs: KeyLoginLine (for key_and_face, key_only)
+  needs: ServiceRuns (can be turned on before)
+  also off: hwkey.plain_stick
+  stays with: key_and_face
+  protects less: in this order: key_and_face, key_only, off, fallback
+  says: [something is missing] Until this is done, only your password would unlock this PC.
+  command: Run this command in the folder of soos, with off, fallback, key_and_face or key_only in place of <mode>. It also lets the service read the key.
+    : ./scripts/setup.sh --only-phase presence --key-unlock <mode>
+  found with: yubikey fido2 hardware token usb second factor never backup key and face key only
+
+-- Registered keys
+
+Your security keys. The list is protected.
+  name: keys.list
+  buttons: Show my keys
+  stored: soos-admin --format json key list
+  kind: administrator, at once
+  found with: yubikey fido2 registered
+
+{key}. {account}, {kind}
+  name: keys.one
+  buttons: Remove
+  stored: soos-admin --format json key list
+  kind: administrator, at once
+  says: [key] security key
+  says: [stick] USB stick
+  says: [active] Active
+  says: [copied] A copy of this stick was used. Register it again.
+  found with: revoke remove delete registered security key usb stick
+
+Add a key. Up to eight for each account. Keep a second one in a safe place.
+  name: keys.add
+  buttons: Add a key
+  kind: a command to copy
+  command: Run this command in a terminal, type the PIN of the key, then touch the key when it blinks.
+    : sudo soos-admin key enroll --user <account> --label <name>
+  found with: register enroll security key yubikey fido2 pin
+
+-- Plain USB stick
+
+Accept a plain USB stick. Weaker than a security key, because a stick can be copied. Only with Key and face.
+  name: hwkey.plain_stick
+  control: switch, Off
+  stored: daemon.toml, hwkey.plain_stick = true | false
+  kind: administrator, with Save
+  needs: hwkey.mode is key_and_face
+  needs: StickAccess (can be turned on before)
+  needs: ServiceRuns (can be turned on before)
+  protects less: On
+  asks, TurnedOn: Accept a plain USB stick? Whoever copies the stick can then use the copy in its place. Your face is still needed.
+  command: Run this command in a terminal. It registers the stick.
+    : sudo soos-admin key enroll-stick --user <account> --label usb --uuid <filesystem UUID> --accept-copy-risk
+  command: Run this command in the folder of soos. It accepts the stick with your face, and lets the service read it.
+    : ./scripts/setup.sh --only-phase presence --key-unlock key_and_face --key-plain-stick on
+  command: Run this command in the folder of soos.
+    : ./scripts/setup.sh --only-phase presence --key-unlock key_and_face --key-plain-stick off
+  found with: flash drive key file
+
+== Protection
+What happens when someone else tries.
+
+-- Intruder alarm
+
+Arm the alarm. After several wrong passwords on the lock screen, this PC rings at full volume for 30 seconds. Some lock screens also flash red until you unlock this PC or turn the alarm off. It never unlocks this PC.
+  name: alarm.armed
+  control: switch, Off
+  stored: the state file of soos-intruder
+  kind: own, at once
+  needs: AlarmOnLockScreen
+  needs: unit.soos-remote on
+  needs: remote.password_alerts on
+  needs: remote.ring on
+  needs: remote.intruder_alarm on
+  needs: flag.disabled on
+  needs: LockScreenWatched (can be turned on before)
+  protects less: Off
+  asks, TurnedOn: Arm the alarm? When the alarm goes off, the lights and some lock screens flash red quickly. This can be dangerous for people sensitive to flashing light.
+  says: [not valid] The saved setting could not be read; it is treated as off
+  says: [not saved] Could not save the setting.
+  found with: siren sound thief burglar intruder flash
+
+Wrong passwords before it rings. It is changed on the phone, with a passkey.
+  name: alarm.threshold
+  control: shown, 1 to 10, step 1, 3
+  stored: the file of soos-intruder, else intruder_alarm_threshold, alarm.threshold
+  kind: information
+  says: [phone] Set from the phone
+  says: [file] From the settings file
+  says: [default] Default
+  says: [not valid] The value saved from the phone could not be read
+  found with: alarm intruder number attempts
+
+-- Loss and theft
+
+Lost mode. Only the password opens this PC, until an administrator ends it.
+  name: latch.lost-mode
+  control: switch, Off
+  buttons: Turn on now, End lost mode
+  stored: soos-admin lost-mode status
+  kind: administrator, at once
+  protects less: Off
+  asks, TurnedOn: Turn on lost mode? Every open session of this PC locks now, for every account. After that only the password opens it, even after a restart, until an administrator ends it. Your phone can still ring this PC, lock it and find it.
+  asks, TurnedOff: End lost mode? Your face, your phone and your key work again at once.
+  says: [on] Lost mode is on.
+  says: [the service is paused] The service must run to end it.
+  found with: stolen theft lost lock everything arm
+
+Turn it on by itself. When soos has not seen you sign in for this long, sleep included. A password typed in swaylock or hyprlock and an unlock from the phone do not count.
+  name: lost_mode.auto_arm_after_hours
+  control: menu, Never / After 1 day / After 3 days / After 7 days / After 30 days, Never
+  stored: daemon.toml, lost_mode.auto_arm_after_hours = 0 | 24 | 72 | 168 | 720
+  kind: administrator, with Save
+  needs: flag.disabled on
+  needs: flag.gdm.disable on (can be turned on before)
+  needs: ServiceRuns (can be turned on before)
+  protects less: Later
+  found with: lost mode automatic dead man days
+
+Say it on the lock screen. While lost mode is on, shows "Lost mode: password only" and your contact. Not on GNOME and KDE yet.
+  name: lost_mode.lock_screen_sign
+  control: switch, Off
+  stored: daemon.toml, lost_mode.lock_screen_sign = true | false
+  kind: administrator, with Save
+  needs: SignOnLockScreen (can be turned on before)
+  needs: ServiceRuns (can be turned on before)
+  command: For hyprlock, add these lines to its settings file.
+    : label {
+    :     monitor =
+    :     text = cmd[update:2000] soos-lockstatus --lost-mode
+    :     color = rgb(e02424)
+    :     font_size = 20
+    :     position = 0, 60
+    :     halign = center
+    :     valign = bottom
+    : }
+  command: For quickshell, copy the parts A and B of section 16.3 of Docs/LOCKSCREEN_WIDGET.md. They show the output of this command.
+    : soos-lockstatus --lost-mode
+  found with: lost mode message sign stolen
+
+Your contact. For whoever finds it.
+  name: lost_mode.lock_screen_contact
+  control: field, 64 characters, "Phone number or e-mail"
+  stored: daemon.toml, lost_mode.lock_screen_contact = ""
+  kind: administrator, with Save
+  needs: lost_mode.lock_screen_sign on
+  found with: lost mode owner phone number mail found reward
+
+Protect the Wi-Fi connection. Changing or disconnecting a network asks for the administrator password, also for cable and VPN connections. Airplane mode is not covered.
+  name: rule.network-lock
+  control: switch, Off
+  stored: the polkit rule of soos-admin network-lock
+  kind: administrator, with Save
+  needs: NetworkManager
+  protects less: Off
+  asks, TurnedOff: Turn off Protect the Wi-Fi connection? Any local user can change the Wi-Fi again without a password; the optional airplane-mode lock is removed as well.
+  says: [airplane mode] Airplane mode is protected too.
+  more: Changing or disconnecting the Wi-Fi of this PC asks for an administrator password, so whoever holds the PC cannot cut it off the network to silence the phone companion. Connecting to known networks keeps working.
+  more: Off: any local user can change the Wi-Fi again without a password; the optional airplane-mode lock is removed as well.
+  command: Keeps the airplane-mode lock; leave out --rfkill to remove it.
+    : sudo soos-admin network-lock install --rfkill
+  command: Without the airplane-mode lock:
+    : sudo soos-admin network-lock install
+  found with: network lock wifi wireless ethernet disconnect polkit airplane rfkill
+
+-- Pictures of intruders
+
+Keep pictures of intruders. After a refused photo or screen, and after a wrong password if the camera was on just before. Encrypted on this PC. soos cannot show them yet.
+  name: pipeline.evidence.enabled
+  control: switch, Off
+  stored: daemon.toml, pipeline.evidence.enabled = true | false
+  kind: administrator, with Save
+  needs: flag.disabled on
+  needs: ServiceRuns (can be turned on before)
+  protects less: Off
+  found with: evidence snapshot photo thief camera record
+
+Delete pictures after. Older pictures are erased by themselves.
+  name: pipeline.evidence.retention_days
+  control: stepper, 1 day to 90 days, step 1 day, 7 days
+  stored: daemon.toml, pipeline.evidence.retention_days = 7
+  kind: administrator, with Save
+  needs: pipeline.evidence.enabled on
+  protects less: Lower
+  found with: evidence intruder retention days keep
+
+Pictures per day at most. For each account.
+  name: pipeline.evidence.daily_cap_per_uid
+  control: stepper, 1 to 50, step 1, 10
+  stored: daemon.toml, pipeline.evidence.daily_cap_per_uid = 10
+  kind: administrator, with Save
+  needs: pipeline.evidence.enabled on
+  protects less: Lower
+  found with: evidence intruder limit
+
+-- Repeated attempts
+
+Face checks per minute. For each account.
+  name: pipeline.rate_limit.max_attempts
+  control: stepper, 6 to 120, step 2, 40
+  stored: daemon.toml, pipeline.rate_limit.max_attempts = 40
+  kind: administrator, with Save
+  protects less: Higher
+  found with: rate limit attempts tries brute force
+
+Refused photos before a pause. A photo or a screen shown to the camera.
+  name: pipeline.face_backoff.free_vetoes
+  control: stepper, 0 to 10, step 1, 3
+  stored: daemon.toml, pipeline.face_backoff.free_vetoes = 3
+  kind: administrator, with Save
+  protects less: Higher
+  found with: backoff spoof attempts
+
+First pause. Then longer each time, up to 15 minutes.
+  name: pipeline.face_backoff.base_cooldown_secs
+  control: stepper, 10 s to 900 s, step 10 s, 30 s
+  stored: daemon.toml, pipeline.face_backoff.base_cooldown_secs = 30
+  kind: administrator, with Save
+  protects less: Lower
+  found with: backoff cooldown wait seconds
+
+Refused photos before the password. All refused photos count. Then your face is refused until your password is accepted at a login or sudo prompt; a password typed in swaylock or hyprlock does not count.
+  name: pipeline.face_backoff.password_required_vetoes
+  control: stepper, 1 to 20, step 1, 7
+  stored: daemon.toml, pipeline.face_backoff.password_required_vetoes = 7
+  kind: administrator, with Save
+  protects less: Higher
+  found with: backoff lockout spoof attempts
+
+== Camera
+Which camera soos uses, and how strict it is.
+
+-- Device
+
+Camera. Automatic picks the best sensor of this PC.
+  name: pipeline.camera_device
+  control: menu, Automatic, Automatic
+  buttons: Which one is infrared?
+  stored: daemon.toml, pipeline.camera_device = "auto"
+  kind: administrator, with Save
+  found with: webcam device video sensor
+
+Preferred sensor. Infrared can also work in low light, if your camera turns its own infrared light on. Used when Camera is Automatic.
+  name: pipeline.sensor_preference
+  control: segments, Infrared / Color / Any, Infrared
+  stored: daemon.toml, pipeline.sensor_preference = "prefer_ir" | "prefer_rgb" | "any"
+  kind: administrator, with Save
+  needs: pipeline.camera_device is auto
+  protects less: in this order: prefer_ir, any, prefer_rgb
+  found with: infrared ir rgb colour color camera dark
+
+Turn the camera off after. Without any request.
+  name: pipeline.idle_timeout_secs
+  control: stepper, 5 s to 120 s, step 5 s, 10 s
+  stored: daemon.toml, pipeline.idle_timeout_secs = 10
+  kind: administrator, with Save
+  needs: presence.absence_lock off
+  says: [never] Never. The camera and its light stay on.
+  found with: standby sleep idle light led seconds
+
+Camera view for this account. Every program of your account, this app included, can then see the camera while the service is running. The view from the phone needs it too.
+  name: preview.allowed_uids
+  control: switch, Off
+  stored: daemon.toml
+  kind: administrator, with Save
+  needs: ServiceRuns (can be turned on before)
+  protects less: On
+  asks, TurnedOn: Let your programs see the camera? Every program of your account, this app included, can then see the camera while the service is running.
+  asks, TurnedOffWhile("remote.camera_view"): Turn off Camera view for this account? Your phone will not see the camera any more.
+  command: As root, set `enabled = true` and your uid in `allowed_uids` under [preview] in /etc/soos/daemon.toml, then run:
+    : sudo systemctl restart soos-daemon.service
+  found with: preview live picture access
+
+-- Strictness
+
+Recognition. Higher refuses more look-alikes, and may refuse you more often.
+  name: pipeline.thresholds.match_threshold
+  control: slider, 0.40 to 1.00, step 0.01, 0.50
+  stored: daemon.toml, pipeline.thresholds.match_threshold = 0.50
+  kind: administrator, with Save
+  protects less: Lower
+  found with: threshold score match face strict security
+
+Liveness. Higher refuses more photos and screens. With an infrared camera, soos never goes below 0.95.
+  name: pipeline.thresholds.pad_threshold
+  control: slider, 0.50 to 1.00, step 0.01, 0.85
+  stored: daemon.toml, pipeline.thresholds.pad_threshold = 0.85
+  kind: administrator, with Save
+  protects less: Lower
+  found with: threshold score spoof photo screen mask strict security
+
+Recommended values. Recognition 0.50 and liveness 0.85.
+  name: thresholds.recommended
+  buttons: Restore
+  kind: administrator, with Save
+  found with: default reset threshold
+
+== Lock screen
+What shows and lights up while this PC is locked.
+
+-- On the screen
+
+Scan status. A small card on the GNOME and KDE lock screens, for every account.
+  name: flag.lockwidget.disable
+  control: switch, On
+  stored: no file /etc/soos/lockwidget.disable
+  kind: administrator, with Save
+  needs: CardOnLockScreen (can be turned on before)
+  says: [GNOME] On GNOME, also turn on the soos extension.
+  says: [KDE] On KDE, also choose the soos lock screen wallpaper.
+  says: [the cards keep the notice] The notice of a remote camera view always stays.
+  found with: widget card extension wallpaper face
+
+Animated eyes. They follow the scan. Only on a quickshell lock screen.
+  name: lock-eyes.enabled
+  control: switch, Off
+  stored: lock-eyes.toml, enabled = true | false
+  kind: own, at once
+  needs: Quickshell (can be turned on before)
+  says: [not valid] The settings file is not valid. Turning the eyes on writes it again.
+  says: [not saved] Could not save the setting of the eyes.
+  found with: mascot companion animation
+
+Detail of the eyes. Number of dots across.
+  name: lock-eyes.density
+  control: segments, 124 / 160 / 200, 124
+  stored: lock-eyes.toml, density = 124 | 160 | 200
+  kind: own, at once
+  needs: lock-eyes.enabled on
+  found with: animated density resolution
+
+-- Lights during an alarm
+
+Flash the lights of this PC. When the intruder alarm goes off: the RGB devices connected through OpenRGB, and the keyboard light.
+  name: unit.soos-lights
+  control: switch, Off
+  stored: soos-lights.service
+  kind: own, at once
+  needs: alarm.armed on
+  asks, TurnedOn: Flash the lights of this PC? When the alarm goes off, the lights and some lock screens flash red quickly. This can be dangerous for people sensitive to flashing light.
+  found with: rgb openrgb led strobe siren
+
+Keyboard backlight. Automatic uses it, except when OpenRGB already lights this keyboard.
+  name: lights.keyboard_backlight.mode
+  control: segments, Automatic / On / Off, Automatic
+  stored: lights.toml, keyboard_backlight.mode = "auto" | "on" | "off"
+  kind: own, at once
+  needs: unit.soos-lights on
+  found with: alarm lights keys led
+
+Pattern of the keyboard light. The other lights and the lock screen still flash.
+  name: lights.keyboard_backlight.pattern
+  control: segments, Flash / Pulse / Steady, Flash
+  stored: lights.toml, keyboard_backlight.pattern = "strobe" | "pulse" | "steady"
+  kind: own, at once
+  needs: unit.soos-lights on
+  more: To pulse once per second instead, SOOS_REDUCE_MOTION=1 in a drop-in of soos-lights.service and in the environment of your lock screen.
+  command: Save these lines in ~/.config/systemd/user/soos-lights.service.d/reduce-motion.conf, then run the last two as commands.
+    : [Service]
+    : Environment=SOOS_REDUCE_MOTION=1
+    : systemctl --user daemon-reload
+    : systemctl --user restart soos-lights.service
+  command: Add this line to the script that starts your lock screen.
+    : export SOOS_REDUCE_MOTION=1
+  found with: alarm lights strobe flashing epilepsy photosensitive slow
+
+== This app
+How this window looks and moves.
+
+-- Motion
+
+Opening animation. Plays when soos starts. A click or a key skips it.
+  name: app.opening_animation
+  control: switch, On
+  buttons: Play now
+  stored: gui-preferences.json
+  kind: own, at once
+  found with: start splash intro logo
+
+Reduce motion. Replaces movements with a plain change.
+  name: app.reduce_motion
+  control: segments, Same as system / On / Off, Same as system
+  stored: gui-preferences.json
+  kind: own, at once
+  says: [command line] Set by the command line
+  found with: accessibility animation movement calm
+
+-- Live page
+
+Shown at start. The last choice made on the Live page; the first time, the face box and the landmarks.
+  name: app.shown_at_start
+  buttons: Open Live
+  stored: gui-preferences.json
+  kind: own, at once
+  found with: layers overlay picture mesh
+
+== Advanced
+You can leave these as they are.
+
+-- Performance
+
+Processor threads. For recognition. More is faster and warmer.
+  name: pipeline.inference_intra_threads
+  control: stepper, 1 to 16, step 1, Automatic
+  stored: daemon.toml, pipeline.inference_intra_threads
+  kind: administrator, with Save
+  says: [Automatic] the number of cores, at most 4
+  found with: cpu cores performance speed heat
+
+Time allowed for a request. With a security key, at least 5000, here and in the login files. More than 5000 does not help an unlock.
+  name: dispatcher.connection_timeout_ms
+  control: stepper, 500 ms to 10000 ms, step 500 ms, 2500 ms
+  stored: daemon.toml, dispatcher.connection_timeout_ms = 2500
+  kind: administrator, with Save
+  found with: timeout connection wait milliseconds
+
+Requests at the same time. For the whole PC.
+  name: dispatcher.max_concurrent_connections
+  control: stepper, 3 to 32, step 1, 8
+  stored: daemon.toml, dispatcher.max_concurrent_connections = 8
+  kind: administrator, with Save
+  found with: concurrent connections limit
+
+-- Encryption
+
+Tie the key to this PC. Protects a copied disk, not a stolen PC that still starts. If the TPM chip is cleared or the mainboard is replaced, every profile is lost and must be enrolled again.
+  name: keys.seal
+  buttons: Set up
+  kind: a command to copy
+  command: Run these commands in a terminal.
+    : sudo systemctl stop soos-daemon
+    : sudo soos-enroll keys seal --tpm2
+    : sudo systemctl start soos-daemon
+  command: To go back, run these commands in a terminal.
+    : sudo systemctl stop soos-daemon
+    : sudo soos-enroll keys unseal
+    : sudo systemctl start soos-daemon
+  found with: tpm seal encryption master profiles
+
+New encryption key. Encrypts every profile again.
+  name: keys.rekey
+  buttons: Set up
+  kind: a command to copy
+  command: Run these commands in a terminal.
+    : sudo systemctl stop soos-daemon
+    : sudo soos-enroll rekey
+    : sudo systemctl start soos-daemon
+  found with: rekey rotate master profiles
+
+-- Support
+
+Detail of the log. What soos writes in the system journal.
+  name: log_level
+  control: segments, Problems only / Normal, Normal
+  stored: daemon.toml, log_level = "warn" | "info"
+  kind: administrator, with Save
+  found with: journal debug messages support
+
+Configuration file. /etc/soos/daemon.toml holds the remaining technical options.
+  name: config.check
+  buttons: Check
+  kind: information
+  found with: settings file validate support
+
+== About
+Recognition runs on this PC. No picture of your face is sent to be recognized.
+
+-- soos
+
+Version (AGPL-3.0). {version}
+  name: about.version
+  kind: information
+  found with: release number licence license
+
+Models. Detection SCRFD, recognition SFace, liveness MiniFASNet.
+  name: about.models
+  stored: models/manifest.toml
+  kind: information
+  says: [checked when soos started] Verified
+  found with: ai neural network onnx
+
+Profiles. Encrypted with AES-256-GCM in the system store.
+  name: about.profiles
+  buttons: Open
+  kind: information
+  found with: faces accounts templates people
+
+-- Help
+
+Guided tour. What soos does, in four steps.
+  name: about.tour
+  buttons: Start
+  kind: information
+  found with: welcome introduction first steps
+
+Documentation. Installation, security and troubleshooting.
+  name: about.documentation
+  buttons: Open
+  kind: information
+  found with: manual guide website github
+
+Diagnostic report. A text file without names, pictures or passwords.
+  name: about.report
+  buttons: Save
+  kind: information
+  found with: support bug problem debug
+

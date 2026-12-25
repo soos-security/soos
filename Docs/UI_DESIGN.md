@@ -53,7 +53,7 @@ them.
 | `LINE_ACTIVE` | `#0A9A29` | status line under the logo: the service runs |
 | `LINE_PAUSED` | `#FFB020` | status line: the service is paused |
 | `SWITCH_OFF`, `SWITCH_EDGE` | `#C3CBE0`, `#5B6B8A` | track and edge of a switch that is off |
-| `FIELD` | `#F4F6FF` | fill of a text field |
+| `FIELD` | `#EDF1FF` at 88 % | fill of a text field |
 | `DARK` | `#101820` at 95 % | dark strips: sentence over the picture, notice, message, unsaved changes |
 | `DOT_BAD`, `DOT_WATCH`, `MARK_DONE` | `#FF7EA2`, `#FFC24A`, `#7FE0A8` | marks on a dark strip |
 | `SCORE_LABEL` | `#0B2A66` | name of the number of the score tile |

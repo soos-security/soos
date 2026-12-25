@@ -1,0 +1,39 @@
+### accepted: nothing but what must be there
+
+### accepted: every default
+[keyboard_backlight]
+mode = "auto"
+pattern = "strobe"
+
+### accepted: keyboard_backlight.mode = "auto"
+[keyboard_backlight]
+mode = "auto"
+
+### accepted: keyboard_backlight.mode = "on"
+[keyboard_backlight]
+mode = "on"
+
+### accepted: keyboard_backlight.mode = "off"
+[keyboard_backlight]
+mode = "off"
+
+### refused: keyboard_backlight.mode = "OFF"
+[keyboard_backlight]
+mode = "OFF"
+
+### accepted: keyboard_backlight.pattern = "strobe"
+[keyboard_backlight]
+pattern = "strobe"
+
+### accepted: keyboard_backlight.pattern = "pulse"
+[keyboard_backlight]
+pattern = "pulse"
+
+### accepted: keyboard_backlight.pattern = "steady"
+[keyboard_backlight]
+pattern = "steady"
+
+### refused: keyboard_backlight.pattern = "STEADY"
+[keyboard_backlight]
+pattern = "STEADY"
+

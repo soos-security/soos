@@ -3439,6 +3439,15 @@ fn test_pfp1_presence_read_path_matches_the_daemon() {
         "setup.sh and soos-admin agree"
     );
 
+    // GitHub #920: the Settings page of the desktop app names the same file.
+    let page = read_repo("crates/settings/src/sections/unlocking.rs");
+    assert!(
+        page.contains(&format!(
+            "const ARRIVAL_FLAG_FILE: &str = \"{PRESENCE_READ_FLAG_PATH}\";"
+        )),
+        "setup.sh and soos-settings agree"
+    );
+
     // Every shipped source naming the flag is a known reader (daemon, GUI) or the installer
     // scripts; a new reader must make setup.sh learn its read path.
     let known = [
@@ -3450,6 +3459,7 @@ fn test_pfp1_presence_read_path_matches_the_daemon() {
         "crates/daemon/src/presence/worker.rs",
         "crates/gui/src/feature_control.rs",
         "crates/gui/src/onboarding.rs",
+        "crates/settings/src/sections/unlocking.rs",
         "scripts/setup.sh",
         "scripts/uninstall.sh",
     ];

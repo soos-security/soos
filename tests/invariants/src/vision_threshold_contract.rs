@@ -21,13 +21,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Production crates that build an ORT face detector or PAD detector (the daemon with every
-/// crate extracted from it, GitHub #671).
-const BINARY_CRATES: [&str; 5] = [
+/// crate extracted from it, GitHub #671), and the catalogue of the Settings page, which repeats
+/// both thresholds as whole hundredths (GitHub #920).
+const BINARY_CRATES: [&str; 6] = [
     "crates/daemon/src",
     "crates/admission/src",
     "crates/presence-core/src",
     "crates/gui/src",
     "crates/enrollment-cli/src",
+    "crates/settings/src",
 ];
 
 /// Detector / PAD construction calls whose arguments must carry no numeric literal.
