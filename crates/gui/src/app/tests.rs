@@ -115,7 +115,8 @@ fn test_dui74_a_known_warning_ends_the_start_up_at_once() {
         }),
         ("The camera view could not start", no_camera),
         ("The service could not be paused.", |app| {
-            app.failure = Some("The service could not be paused.".to_owned());
+            let text = "The service could not be paused.".to_owned();
+            app.failure = Some(Failure::of(text, Some(Ask::Pause)));
         }),
     ];
     for (words, set) in cases {
@@ -132,4 +133,29 @@ fn test_dui74_a_known_warning_ends_the_start_up_at_once() {
             assert_eq!(window.app.reveal.phase(), RevealPhase::Finished, "{words}");
         }
     }
+}
+
+/// DUI37: the notice of a failure stays until it is closed or the same action succeeds: the success
+/// of another one does not hide it.
+#[test]
+fn test_dui37_only_its_own_action_removes_the_notice_of_a_failure() {
+    let mut app = Window::new().app;
+    let shown = |app: &SoosApp| app.failure.as_ref().map(|failure| failure.text.clone());
+
+    app.note_asked(Ask::Delete(1001));
+    app.note_result(Err("the profile could not be deleted".to_owned()), "");
+    let deleted = shown(&app);
+    assert!(deleted.is_some());
+    app.note_asked(Ask::Pause);
+    app.note_result(Ok(()), "Service paused");
+    assert_eq!(shown(&app), deleted);
+    app.note_asked(Ask::Delete(1001));
+    app.note_result(Ok(()), "Profile of alice deleted");
+    assert_eq!(shown(&app), None);
+
+    // One that speaks of no action is only closed.
+    app.failure = Some(Failure::of("Not available here.".to_owned(), None));
+    app.asked = None;
+    app.note_result(Ok(()), "Service paused");
+    assert!(shown(&app).is_some());
 }

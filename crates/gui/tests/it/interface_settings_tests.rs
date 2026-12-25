@@ -38,6 +38,7 @@ struct Settings {
     busy: bool,
     preferences: Preferences,
     forced: bool,
+    reduced: bool,
     state: State,
 }
 
@@ -51,6 +52,7 @@ impl Settings {
             busy: false,
             preferences: Preferences::default(),
             forced: false,
+            reduced: false,
             state: State::default(),
         };
         settings.draw();
@@ -80,6 +82,7 @@ impl Settings {
             busy: self.busy,
             preferences: self.preferences,
             motion_forced: self.forced,
+            motion_reduced: self.reduced,
             models_verified: true,
         };
         let state = &mut self.state;
@@ -290,6 +293,14 @@ fn test_dui65_the_rows_of_this_app() {
     settings.forced = true;
     settings.draw();
     assert!(settings.bench.says("Set by the command line"));
+
+    // Where nothing moves there is nothing to play, and the row says so.
+    settings.reduced = true;
+    settings.draw();
+    assert!(!settings.bench.says("Play now"));
+    assert!(settings
+        .bench
+        .says("Reduce motion is on: the opening does not play"));
 }
 
 /// DUI66: the search finds rows of every section, says when there is none, and Escape empties it.
@@ -523,5 +534,35 @@ fn test_dui110_one_step_is_copied_at_a_time() {
             assert_eq!(asked, Some(answers.len() + step));
         }
         assert_eq!(bench.click("Check again", &mut ask), Some(1));
+    }
+}
+
+/// A question gives the keyboard to its first answer when it opens, also in the place of another
+/// dialog, and takes it from nobody afterwards.
+#[test]
+fn test_dui110_a_question_after_another_dialog_has_the_keyboard() {
+    let answers = [(Kind::Quiet, "Cancel"), (Kind::Primary, "Try again")];
+    let question = Question {
+        title: "Nothing was changed".to_owned(),
+        answers: &answers,
+        ..Question::default()
+    };
+    for waited in [false, true] {
+        let mut bench = Bench::new(DESIGN, MotionPrefs::REDUCED);
+        while waited && !bench.says("Waiting for your password") {
+            bench.show(|page| dialogs::waiting(page.ui.ctx(), page.grid.unit, true));
+        }
+        let mut ask = |page: &mut Page<'_>| dialogs::ask(page.ui.ctx(), page.grid.unit, &question);
+        for _ in 0..3 {
+            bench.show(&mut ask);
+        }
+        assert_eq!(
+            bench.key(Key::Enter, &mut ask),
+            Some(0),
+            "in its place: {waited}"
+        );
+        bench.key(Key::Tab, &mut ask);
+        bench.show(&mut ask);
+        assert_eq!(bench.key(Key::Enter, &mut ask), Some(1), "the choice stays");
     }
 }

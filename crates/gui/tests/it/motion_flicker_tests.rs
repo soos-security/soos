@@ -293,22 +293,35 @@ fn test_gmo21_flickering_score_tile_reaches_full_opacity() {
     );
 }
 
-/// GMO21: a photo shown to the camera is refused at full strength on that same frame.
+/// GMO21: a photo shown to the camera is refused at full strength on that same frame, whether the
+/// face is compared with a profile or not, and whatever was in front of the camera before.
 #[test]
 fn test_gmo21_a_refusal_never_fades_in() {
-    let mut bench = Bench::new(DESIGN, MotionPrefs::FULL);
-    let (mut score, mut head) = (Score::default(), Head::default());
-    let card = card(&Absence::NotStarted);
-    let live = frame(1);
-    let mut photo = frame(1);
-    photo.pad_live = false;
-    photo.sequence += 1;
-    let with = Comparison::With {
+    let compared = Comparison::With {
         name: "alice",
         score: Some(0.9),
         threshold: 0.5,
     };
-    for shown in [&live; 60].into_iter().chain([&photo]) {
+    let alone = Comparison::Nothing { why: "" };
+    for (with, said) in [(compared, "Refused"), (alone, "Not a live face")] {
+        for before in [frame(1), frame(0)] {
+            refusal_at_full_strength(&before, with, said);
+        }
+    }
+}
+
+fn refusal_at_full_strength(
+    before: &soos_gui::state::LatestFrameData,
+    with: Comparison<'_>,
+    said: &str,
+) {
+    let mut bench = Bench::new(DESIGN, MotionPrefs::FULL);
+    let (mut score, mut head) = (Score::default(), Head::default());
+    let card = card(&Absence::NotStarted);
+    let mut photo = frame(1);
+    photo.pad_live = false;
+    photo.sequence += 1;
+    for shown in [before; 60].into_iter().chain([&photo]) {
         let view = View {
             feed: Feed {
                 picture: Some((shown, egui::TextureId::default())),
@@ -327,9 +340,9 @@ fn test_gmo21_a_refusal_never_fades_in() {
     }
     let refused = text_shapes(bench.shapes())
         .into_iter()
-        .find(|(text, _)| text == "Refused")
-        .expect("the refusal is said on that frame");
-    assert_eq!(refused.1.opacity_factor, 1.0);
+        .find(|(text, _)| text == said)
+        .unwrap_or_else(|| panic!("{said} is said on that frame"));
+    assert_eq!(refused.1.opacity_factor, 1.0, "{said}");
 }
 
 // ---------------------------------------------------------------------------------------------

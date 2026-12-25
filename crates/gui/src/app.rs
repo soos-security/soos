@@ -103,6 +103,19 @@ impl AppTab {
     }
 }
 
+/// The notice of an action that failed.
+struct Failure {
+    text: String,
+    /// The action it speaks of, when it is one: the same action, done, removes the notice.
+    ask: Option<Ask>,
+}
+
+impl Failure {
+    const fn of(text: String, ask: Option<Ask>) -> Self {
+        Self { text, ask }
+    }
+}
+
 /// The primary SOOS GUI application state.
 pub struct SoosApp {
     current_tab: AppTab,
@@ -149,8 +162,8 @@ pub struct SoosApp {
     pending_save: Option<EnrollmentTarget>,
     /// Whether the pending direct store write replaces a listed template (audit record).
     pending_store_replaced: bool,
-    /// The cause of the last action that failed; stays until it is closed or an action succeeds.
-    failure: Option<String>,
+    /// The last action that failed; stays until it is closed or the same action succeeds.
+    failure: Option<Failure>,
     /// The short message of the last action that succeeded.
     message: Message,
     /// The question on screen.
@@ -555,7 +568,7 @@ impl SoosApp {
         let uids = match store.list_enrolled() {
             Ok(uids) => uids,
             Err(e) => {
-                self.failure = Some(sentence(&e.to_string()));
+                self.failure = Some(Failure::of(sentence(&e.to_string()), None));
                 return false;
             }
         };
@@ -601,16 +614,18 @@ impl SoosApp {
         {
             self.compare_with(Some(uid));
         }
-        self.failure = match names.as_slice() {
-            // What could not be read before can be read now. Another failure stays.
-            [] => self.failure.take().filter(|_| !failed_before),
-            [name] => Some(format!("The profile of {name} could not be read.")),
-            all => Some(format!(
-                "The profiles of {} could not be read.",
-                all.join(", ")
-            )),
+        let unread = match names.as_slice() {
+            // What could not be read before can be read now.
+            [] => {
+                self.failure
+                    .take_if(|failure| failed_before && failure.ask.is_none());
+                return true;
+            }
+            [name] => format!("The profile of {name} could not be read."),
+            all => format!("The profiles of {} could not be read.", all.join(", ")),
         };
-        names.is_empty()
+        self.failure = Some(Failure::of(unread, None));
+        false
     }
 
     /// Submits a privileged action to the `TaskRunner`. Every submission goes through here so
@@ -632,8 +647,23 @@ impl SoosApp {
     /// Submits a privileged action; a runner that is busy is reported, never waited for.
     fn submit_privileged(&mut self, action: PrivilegedAction) {
         if let Err(cause) = self.submit_task(action) {
-            self.failure = Some(sentence(&cause));
+            self.failure = Some(Failure::of(sentence(&cause), self.asked.clone()));
         }
+    }
+
+    /// Remembers what was asked, for "Try again" and for the notice of a failure. While another
+    /// action runs this one is about to be refused, and the running one stays the one asked for.
+    fn note_asked(&mut self, ask: Ask) {
+        if !self.prompt_open() && !self.feature_runner.is_changing() {
+            self.asked = Some(ask);
+        }
+    }
+
+    /// Removes the notice of a failure of `ask`, which has now succeeded. Another one stays until it
+    /// is closed.
+    fn forget_failure(&mut self, ask: Option<&Ask>) {
+        self.failure
+            .take_if(|failure| ask.is_some() && failure.ask.as_ref() == ask);
     }
 
     /// Whether an administrator prompt is open, whichever part of the app opened it.
@@ -645,7 +675,8 @@ impl SoosApp {
     fn note_result(&mut self, result: Result<(), String>, done: impl Into<String>) {
         match result {
             Ok(()) => {
-                self.failure = None;
+                let asked = self.asked.clone();
+                self.forget_failure(asked.as_ref());
                 self.message.say(done);
             }
             Err(cause) if [PASSWORD_NOT_GIVEN, NOT_ALLOWED].contains(&cause.as_str()) => {
@@ -653,7 +684,7 @@ impl SoosApp {
             }
             Err(cause) => {
                 tracing::warn!("an administrator action failed");
-                self.failure = Some(sentence(&cause));
+                self.failure = Some(Failure::of(sentence(&cause), self.asked.clone()));
             }
         }
     }
@@ -955,7 +986,7 @@ impl SoosApp {
         if self.store.uses_polkit() {
             self.submit_privileged(PrivilegedAction::DeleteTemplate { uid });
         } else if let Err(cause) = self.submit_store_task(StoreTask::Delete { uid }) {
-            self.failure = Some(sentence(&cause));
+            self.failure = Some(Failure::of(sentence(&cause), self.asked.clone()));
         }
     }
 
@@ -980,7 +1011,8 @@ impl SoosApp {
         self.profiles.selected_uid = uid.filter(|_| template.is_some());
         if let (Some(uid), None) = (uid, self.profiles.selected_uid) {
             let name = self.profiles.name(uid);
-            self.failure = Some(format!("The profile of {name} could not be read."));
+            let text = format!("The profile of {name} could not be read.");
+            self.failure = Some(Failure::of(text, None));
         }
     }
 
@@ -1028,7 +1060,7 @@ impl SoosApp {
             // Developer mode is never silent (GitHub #156).
             warn(banner.clone(), None);
         }
-        if let Some(cause) = &self.failure {
+        if let Some(Failure { text: cause, .. }) = &self.failure {
             notices.push(Notice {
                 failed: true,
                 text: cause.clone(),
@@ -1271,7 +1303,7 @@ impl SoosApp {
                 self.current_tab = tab;
             }
             Ask::Pause | Ask::Resume | Ask::ListProfiles | Ask::Delete(_) | Ask::Save => {
-                self.asked = Some(ask.clone());
+                self.note_asked(ask.clone());
                 match ask {
                     Ask::Pause => self.submit_privileged(PrivilegedAction::PauseDaemon),
                     Ask::Resume => self.submit_privileged(PrivilegedAction::ResumeDaemon),
@@ -1294,7 +1326,10 @@ impl SoosApp {
                 self.current_tab = AppTab::LiveInspection;
             }
             Ask::CloseFailure => self.failure = None,
-            Ask::Disarm => self.submit_feature(FeatureAction::SetIntruderAlarm(false)),
+            Ask::Disarm => {
+                self.note_asked(Ask::Disarm);
+                self.submit_feature(FeatureAction::SetIntruderAlarm(false));
+            }
             Ask::Layer(layer) => {
                 self.look.layers.toggle(layer);
                 self.prefer(Preferences {
@@ -1478,7 +1513,7 @@ impl SoosApp {
         let view = TourView {
             reading: self.reading.as_ref(),
             busy: self.changes_wait(),
-            failure: self.failure.as_deref(),
+            failure: self.failure.as_ref().map(|f| f.text.as_str()),
         };
         let unit = Unit::new(ctx.content_rect().size());
         let Some(event) = show_tour(ctx, unit, &self.tour, &view) else {

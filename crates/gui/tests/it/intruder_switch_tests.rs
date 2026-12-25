@@ -354,7 +354,7 @@ fn runtime_dir(body: &str) -> tempfile::TempDir {
 fn test_ita34_probe_in_live_signal_gives_flashing_and_subtitle() {
     assert_eq!(
         SUBTITLE_FLASHING,
-        "The alarm went off: the lock screen flashes until you disarm it here or from your phone, or unlock the PC. Disarming never unlocks the PC."
+        "The alarm went off. The lock screen flashes until you disarm it here or from your phone, or unlock this PC. Disarming never unlocks this PC."
     );
     let (d, toml) = config_dir("intruder_alarm = true\n");
     write_state(

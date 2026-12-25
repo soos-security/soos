@@ -1203,7 +1203,7 @@ Source of truth: `crates/presence-core/src/sonar.rs` (`SonarScheduler`, pure),
   `sonar_enabled = true` without the absence lock); it reads `daemon.toml` only, never anything of
   the owner's session (`systemctl --user status soos-sonar-helper` as the owner shows the helper,
   whose calibration refusals are printed by `soos-sonar-helper --calibrate` and in the user
-  journal). The GUI telemetry card shows a read-only `Sonar:` row while it is on.
+  journal). The analysis tile of Live in the app shows a read-only "Ultrasonic sensing" row while it is on.
 - **Turning it on (GitHub #819 PR 4).** Experimental, off by default; some young people and most
   pets can hear the 18-21 kHz tones. `sudo soos-admin sonar on [--max-unconfirmed-s N]` (refused
   unless `absence_lock = "on"`, the startup rule; the bound is checked against `10..=300`, the

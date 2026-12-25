@@ -76,7 +76,7 @@ the same thing now.
 | GMO9 | no `Spinner` in two files; "Waiting for authorization..." visible | no `Spinner` in any source; the sentence of the dialog and the star visible, full and reduced motion |
 | GMO11 | the pill slides between tabs | the pill fades in at its place in 0.2 s, nowhere else, goes on from what is on screen when interrupted, at once with reduced motion |
 | GMO13 | the star tile turns when the daemon is paused | the line under the logo tells a confirmed state, whole on its first frame |
-| GMO21 | a stat tile that flickers is whole within `T_SHORT` | the same for the score tile, and a refusal never fades |
+| GMO21 | a stat tile that flickers is whole within `T_SHORT` | the same for the score tile, and a refusal never fades, compared with a profile or not |
 | GMO22 (added) | camera problems whole on their first frame, title in `WARN_TEXT` or `DANGER` | the same on the new card, for every error kind, title in the colour of a title |
 | BRV2, BRV6 | V17 to 9.5 s, switch of the header last | V17 to 8.0 s, then "Orgue" to 10.0 s, status line last; frame counts 590 to 610 and 630 |
 | GLP2, GLP3, GLP6 | the list is asked for once, when the tab opens | only by a click, one question per click, never again by itself |
@@ -85,10 +85,11 @@ the same thing now.
 | OBT1, OBT14-OBT16 | `FEATURES.len() + 2` = 11 pages, an overview reopened by "Features" | 4 pages in order, saturating at both ends, reopened by Settings; the same assertions on `interface/tour.rs` |
 | GDP2 (`test_550_every_tour_page_...`) | the note of a paused feature names the header | the exact note on the three rows that need the service, and "Not known for your account" where the state is unknown |
 | BRV5, BRV6 (tour in the harness) | fields of the old `TourView` | fields of the new one, same assertions |
-| ITA17, ITA34 (part), ITA70 | constants and `threshold_line` of the old row | the row of Settings from the files: off, armed, kill switch, unreadable, root; the same seven cases of the threshold |
+| ITA17, ITA34 (part), ITA70 | constants and `threshold_line` of the old row; the old sentence of the alarm that went off | the row of Settings from the files: off, armed, kill switch, unreadable, root; the same seven cases of the threshold; the sentence of Annex B, as exact |
 | LEY5, review 6 of #840 | constants of the old row, `row_detail` | `file_refused` and the exact words of the row; the switch works without quickshell |
 | PTR-S5, CWD1 | "Features" in the phone tour and the setup | "Settings" |
-| Paths of the crate split (IA1b, AFC7, CWD2, LEY, polkit, presence, PTR) | `crates/gui/src/...` | `crates/gui-onboarding/src/...`, both crates scanned where a rule covers the app |
+| Paths of the crate split (IA1b, AFC7, CWD2, LEY, polkit, presence, PTR) | `crates/gui/src/...` | `crates/gui-onboarding/src/...`, both crates scanned where a rule covers the app (GPA6, the restart check), each place proven to hold sources |
+| Rules of the interface thread (OBT, GLP6, `test_app_ui_code_spawns_no_process`), LEF10 | `app.rs`; the first level of each `src` | the same, and `app/settings_page.rs` and every page of `interface/`; every level |
 | PFP1 | closed list of the files that name `presence.disable` | the catalogue added |
 | `gcv_review_tests` | two invented times in a frame; the message of two faces contains "one face" | the fields that remain; the message is exactly "Only one person at a time" |
 | `store_task_tests` (added) | the message of a busy store contains "another soos operation is using the template store" and "try again" | exactly "Another soos operation is using the profiles. Try again." |

@@ -39,7 +39,7 @@ use crate::onboarding::{read_user_file_bounded, read_user_file_bounded_if};
 /// The refusal when `soos` runs as root (the row is shown disabled with it).
 pub const ROOT_REFUSAL: &str = "Run soos as your own user to arm the intruder alarm.";
 /// The notice while the alarm is armed and the lock screen flashes (spec §2b.5).
-pub const SUBTITLE_FLASHING: &str = "The alarm went off: the lock screen flashes until you disarm it here or from your phone, or unlock the PC. Disarming never unlocks the PC.";
+pub const SUBTITLE_FLASHING: &str = "The alarm went off. The lock screen flashes until you disarm it here or from your phone, or unlock this PC. Disarming never unlocks this PC.";
 /// The message of a failed write.
 pub const WRITE_FAILED: &str = "Could not save the setting.";
 

@@ -23,6 +23,7 @@ pub mod bindir;
 pub mod page_bench;
 /// What the app reads about a PC.
 pub mod reading;
+pub mod sources;
 pub mod stamps;
 
 use std::time::{Duration, Instant};

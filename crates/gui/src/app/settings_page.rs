@@ -2,7 +2,7 @@
 
 use eframe::egui;
 
-use super::{sentence, Dialog, SoosApp};
+use super::{sentence, Dialog, Failure, SoosApp};
 use crate::feature_control::{FeatureAction, FeatureOutcome, FeatureRunnerError};
 use crate::interface::controls::Kind;
 use crate::interface::dialogs::{self, Question};
@@ -38,6 +38,7 @@ impl SoosApp {
             busy: self.changes_wait(),
             preferences: self.preferences,
             motion_forced: self.motion.is_forced(),
+            motion_reduced: crate::motion::prefs(page.ui.ctx()).reduced,
             models_verified: self.models_verified,
         };
         settings::show(page, &view, &mut self.look.settings)
@@ -118,9 +119,8 @@ impl SoosApp {
     pub(super) fn submit_feature(&mut self, action: FeatureAction) {
         if self.tasks.is_busy() || self.feature_runner.is_changing() {
             self.also_off = None;
-            self.failure = Some(sentence(
-                "another operation is in progress; try again in a moment",
-            ));
+            let text = sentence("another operation is in progress; try again in a moment");
+            self.failure = Some(Failure::of(text, self.asked.clone()));
             return;
         }
         match self.feature_runner.submit(action) {
@@ -129,7 +129,7 @@ impl SoosApp {
             Err(FeatureRunnerError::Busy) => self.waiting_action = Some(action),
             Err(e) => {
                 self.also_off = None;
-                self.failure = Some(sentence(&e.to_string()));
+                self.failure = Some(Failure::of(sentence(&e.to_string()), self.asked.clone()));
             }
         }
     }
@@ -141,7 +141,7 @@ impl SoosApp {
         };
         match reading.turn(entry, on) {
             Turn::Show(sheet) => self.dialog = Some(Dialog::Commands(sheet)),
-            Turn::No(why) => self.failure = Some(why.to_owned()),
+            Turn::No(why) => self.failure = Some(Failure::of(why.to_owned(), None)),
             Turn::Do(action) => {
                 if let Some((title, text)) = reading.question(entry, on).filter(|_| !sure) {
                     let title = title.to_owned();
@@ -154,7 +154,7 @@ impl SoosApp {
                     return;
                 }
                 self.also_off = reading.also_off(action);
-                self.asked = Some(Ask::Turn(name, on));
+                self.note_asked(Ask::Turn(name, on));
                 self.submit_feature(action);
             }
         }
@@ -221,11 +221,9 @@ impl SoosApp {
         }
     }
 
-    /// Plays the start-up again, unless nothing moves.
+    /// Plays the start-up again. The page does not offer it while nothing moves.
     pub(super) fn play_opening(&mut self, ctx: &egui::Context) {
         if crate::motion::prefs(ctx).reduced {
-            self.message
-                .say("Reduce motion is on: the opening does not play");
             return;
         }
         self.opening_asked = true;

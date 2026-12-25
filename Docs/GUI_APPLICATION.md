@@ -219,7 +219,7 @@ reads its local store in process at start-up (no prompt).
   has a template, so it always asks first ("Save the profile of <name>?"), and only **Save profile**
   in the question writes it (`profiles_load::save_needs_confirmation`). With a list, the #547 rule
   above is unchanged. No extra Polkit prompt is needed to decide.
-- Until the list is loaded, the live verification combo on Live Model Diagnostic shows no profile.
+- Until the list is loaded, "Compare with" on Live offers no profile and says why.
 
 ### Dedicated polkit actions (GitHub #758, GUI-08, part B)
 
@@ -290,13 +290,13 @@ is shown only while that frame is on screen.
 
 ## 1d. Live Verification Reference (GitHub #278 / #298)
 
-Selecting a profile in the live-verification panel calls `worker::select_match_reference` with
+Choosing a profile under "Compare with" on Live calls `worker::select_match_reference` with
 the stored template (or `None` when the store lookup fails or finds nothing):
 
 - only a template of the loaded embedding model (`template_matches_model`: same id, same
   dimension) becomes the match reference;
 - a foreign template (for example a pre-SFace `arcface_w600k_mbf` 512-D one) clears the reference
-  and shows "Re-enrollment required: this template was enrolled with model '<id>' (<n>-D)";
+  and the score tile says "Enroll again" with the name of the person;
 - a failed or empty lookup clears the reference and the note;
 - in every case the score computed against the previous reference is withdrawn in the same
   critical section that installs the new reference. The worker publishes scores through
@@ -455,8 +455,8 @@ unchanged.
   files and never calls the service; the phone card and the audit line show it.
 - **Flashing** (GitHub #743 part 2b): while armed and the runtime alarm signal file
   `$XDG_RUNTIME_DIR/soos-intruder-alarm.json` is live (signal v2, `Docs/LOCKSCREEN_WIDGET.md` §12.1),
-  a notice says "The alarm went off: the lock screen flashes until you disarm it here or from your
-  phone, or unlock the PC. Disarming never unlocks the PC." on every page (`app::tests`).
+  a notice says "The alarm went off. The lock screen flashes until you disarm it here or from your
+  phone, or unlock this PC. Disarming never unlocks this PC." on every page (`app::tests`).
   `probe_intruder_in` reads the file at each feature refresh (never per
   frame) with a bounded read (at most 257 bytes, no symbolic link followed, a regular file owned by
   the GUI user and not group- or other-writable), and only from an absolute `XDG_RUNTIME_DIR` that is a
@@ -525,46 +525,42 @@ person at an unlocked PC sees it too (a view of an unlocked session needs
 ## 1g. Proximity State Rows (GitHub #682)
 
 While the daemon publishes `/run/soos/proximity-status` (the proximity gate or the walk-away lock
-is enabled; `Docs/PROXIMITY_CRATE.md` "Runtime status"), the Live Inspection telemetry card shows
-two rows under "Inference Time":
+is enabled; `Docs/PROXIMITY_CRATE.md` "Runtime status"), the analysis tile of Live shows two rows,
+each with a note under the pointer:
 
-- **Proximity Phone:** `paired, near (Bluetooth working)` (the phone state is `near`,
-  `not detected` or `away`; Bluetooth `starting`, `working`, `off`, `no adapter` or `errors`),
-  `not paired`, or `INVALID pairing` (red).
-- **Proximity Gate:** `open` (green), `IGNORED: Bluetooth off`, `IGNORED: no Bluetooth adapter`,
-  `IGNORED: Bluetooth errors`, `IGNORED: no phone paired` (amber: face and presence work without
-  the phone), `closed: phone away`, `closed: phone not detected`, `closed: pairing invalid` (red),
-  or `off`.
+- **Nearby phone:** `Near`, `Not detected`, `Away`, `Not paired`, `Bluetooth is off`, `No Bluetooth
+  adapter`, `Bluetooth error`, or `Pairing not valid` (red).
+- **Phone needed to unlock:** `Yes, phone near` (green), `Yes, phone away`, `Yes, phone not detected`,
+  `Yes, pairing not valid` (red), `Ignored: Bluetooth is off`, `Ignored: no Bluetooth adapter`,
+  `Ignored: Bluetooth error`, `Ignored: no phone paired` (amber, "Your face unlocks without the
+  phone."), or `No`.
 
 Without the file (the feature is off, or the daemon is stopped) no proximity row is shown. A user
 outside the socket group cannot open `/run/soos` (`0750 root:soos`) or the file (`root:soos
 0640`): the read fails with `EACCES`, which the GUI treats like a missing file, so that user sees
 no proximity row at all (the feature cannot be told apart from absent there; `soos-admin status`
 says "permission denied"). A file that is not a valid record, a symlink or a FIFO shows
-`unknown (invalid status)`. The module
+`Not known` in both rows. The module
 (`proximity_status`) rereads the file at most every 2 s on the UI thread: one read of at most
 257 bytes from tmpfs, `O_NOFOLLOW | O_NONBLOCK`, regular files only. The labels come from
-`soos-proximity`; no row ever shows the Bluetooth address, the key or a signal value. The README
+`crates/gui/src/proximity_status.rs`; no row ever shows the Bluetooth address, the key or a signal value. The README
 capture never reads the file (`ProximityPoll::disabled`).
 
 ## 1h. Security Key Rows (GitHub #817)
 
 While a security key unlock mode or the lock on removal is set, or the daemon publishes
-`/run/soos/hwkey-status`, the Live Inspection telemetry card shows two rows under the proximity
-rows:
+`/run/soos/hwkey-status`, the analysis tile of Live shows two rows under those of the phone:
 
-- **Key Unlock:** `[hwkey] mode` of `/etc/soos/daemon.toml`: `off`, `key only (face not used to
-  unlock; no presence unlock)`, `key and face (no presence unlock)`, `fallback (key when the camera is unavailable)` (green while a mode is
-  set), or `unknown` (unreadable file, invalid TOML, a value this version does not name).
-- **Key Removal Lock:** the daemon's live state when it publishes one: `on, armed (key present)`
-  (green), `on, armed (key removed: locking)` (red), `on, disarmed (no enrolled key verified
-  yet)` or `on, key state unknown (never locks)` (amber); otherwise the configured
-  `lock_on_removal`: `off`, `unknown`, or, while it is on, `unknown (no status: soos-daemon
-  stopped?)`, `unknown (no access)` or `unknown (invalid status)`.
+- **Security key:** `[hwkey] mode` of `/etc/soos/daemon.toml`: `Off`, `Key only`, `Key and face`,
+  `Backup` (the key takes over when the camera is not available; green while a mode is set), or
+  `Not known` (unreadable file, invalid TOML, a value this version does not name).
+- **Lock when the key is unplugged:** the daemon's live state when it publishes one: `On, key present`
+  (green), `On, no key` (red), `On, no key used yet` or `On, key not readable` (amber); otherwise the
+  configured `lock_on_removal`: `Off`, or `Not known` with the reason in its note.
 
 With both settings off and no status file, no key row is shown. The daemon writes the status file
 `root:soos 0640` (the group of `/run/soos`), so the socket group reads it; a user outside that
-group cannot open `/run/soos` and sees `unknown (no access)` while the lock on removal is on. The
+group cannot open `/run/soos` and sees `Not known` while the lock on removal is on. The
 module (`hwkey_status`)
 depends on neither `soos-hwkey` nor `soos-admin-cli`: it maps the four mode names and the one-line
 record to display enums and validates nothing (soos-daemon refuses a bad setting at start). It
@@ -666,7 +662,7 @@ Failure paths without a daemon or camera (oversized, zero-length and truncated p
 daemon without camera, `EACCES` socket, direct-mode `EACCES` / `EBUSY`) are covered by
 `crates/gui/tests/it/ipc_camera_failure_tests.rs` (matrix CHT5–CHT6, GitHub #198).
 Interface: rows GUX1–GUX13, `crates/gui/tests/it/theme_tests.rs` and
-`crates/gui/tests/it/brand_layout_tests.rs`, and rows DUI30–DUI109 (§5.5). Frame pacing and stable card ids: rows GFP1–GFP3,
+`crates/gui/tests/it/brand_layout_tests.rs`, and rows DUI30–DUI116 (§5.5). Frame pacing and stable card ids: rows GFP1–GFP3,
 `crates/gui/tests/it/ipc_preview_cadence_tests.rs`, `crates/gui/tests/it/worker_pacing_tests.rs` and
 `crates/gui/tests/it/card_id_stability_tests.rs`.
 Core-dump protection: rows GND1–GND3, `crates/gui/tests/process_guard_tests.rs`.
@@ -731,7 +727,7 @@ replaces the old switch of the header:
 | any, administrator prompt open | "Waiting for the administrator password." | none |
 
 The action goes through `submit_privileged` and is followed by `request_refresh()`. A success is said by a short
-message at the bottom of the window; a failure stays as a notice at the top until it is closed or the action succeeds.
+message at the bottom of the window; a failure stays as a notice at the top until it is closed or the same action succeeds (DUI37).
 While an administrator prompt is open for more than 0.4 s a dialog says so. It has no "Cancel": the app cannot close the
 window of the system.
 
@@ -823,4 +819,4 @@ is built without `accesskit`, so no screen reader hears them yet.
 
 The pages are tested without a window: `crates/gui/tests/common/page_bench.rs` draws a page, moves the pointer, types,
 and reads the texts and the `Ask`. With `SOOS_PAGE_PICTURES=<folder>` it also writes what was drawn as PNG files. Matrix
-rows DUI30 to DUI109.
+rows DUI30 to DUI116.

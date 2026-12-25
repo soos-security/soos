@@ -11,6 +11,7 @@
 )]
 
 use crate::common;
+use crate::common::sources::{sources, INTERFACE_THREAD};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -158,6 +159,11 @@ fn test_obt_every_task_submission_goes_through_submit_task() {
         1,
         "TaskRunner::submit must be called only from submit_task"
     );
+    let calls: usize = sources(&INTERFACE_THREAD)
+        .iter()
+        .map(|(_, text)| text.matches("tasks.submit(").count())
+        .sum();
+    assert_eq!(calls, 1, "nor from a page");
     let wrapper = app.find("fn submit_task(").expect("submit_task exists");
     let call = app.find("self.tasks.submit(").unwrap();
     let next_fn = app[wrapper + 1..]

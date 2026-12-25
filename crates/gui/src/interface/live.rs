@@ -571,6 +571,7 @@ fn score_fade(ui: &Ui, said: &Verdict<'_>) -> f32 {
     let subject = match said {
         // A refusal is a warning: it does not wait.
         Verdict::Nothing("Refused", _) => return 1.0,
+        Verdict::Live(reading) if !reading.accepted => return 1.0,
         Verdict::Nothing(title, _) => title,
         Verdict::Match { name, .. } => name,
         Verdict::Live(_) => "Liveness",

@@ -21,6 +21,7 @@
 )]
 
 use crate::common;
+use crate::common::sources::{sources, APP};
 
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
@@ -115,33 +116,18 @@ fn test_obt_system_flag_commands_are_fixed_pkexec_vectors() {
 /// `pkexec` argument vector names a soos program.
 #[test]
 fn test_gpa6_no_gui_path_runs_coreutils_under_pkexec() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = vec![src];
-    let mut scanned = 0;
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension() == Some(OsStr::new("rs")) {
-                let text = std::fs::read_to_string(&path).unwrap();
-                scanned += 1;
-                for needle in [
-                    "/usr/bin/touch",
-                    "/usr/bin/rm",
-                    "TOUCH_PROGRAM",
-                    "RM_PROGRAM",
-                ] {
-                    assert!(
-                        !text.contains(needle),
-                        "{} still names {needle}",
-                        path.display()
-                    );
-                }
-            }
+    let sources = sources(&APP);
+    assert!(sources.len() > 10, "the GUI sources were scanned");
+    for (path, text) in &sources {
+        for needle in [
+            "/usr/bin/touch",
+            "/usr/bin/rm",
+            "TOUCH_PROGRAM",
+            "RM_PROGRAM",
+        ] {
+            assert!(!text.contains(needle), "{path} still names {needle}");
         }
     }
-    assert!(scanned > 10, "the GUI sources were scanned");
     for flag in [SystemFlag::Global, SystemFlag::Presence] {
         for present in [true, false] {
             let (program, args) = system_flag_command(flag, present);

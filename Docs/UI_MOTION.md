@@ -389,7 +389,7 @@ the cubic out curve.
 ## 13. The new interface of `soos-gui` (ADR 2026-12-25)
 
 ADR "[2026-12-25] New Interface of the soos App" in `AI/DECISIONS.md` (GitHub #920); the look is in
-`Docs/UI_DESIGN.md`; prototype `Docs/prototypes/desktop_interface_prototype.html`; matrix DUI1 to DUI109. The drawings
+`Docs/UI_DESIGN.md`; prototype `Docs/prototypes/desktop_interface_prototype.html`; matrix DUI1 to DUI116. The drawings
 are in `soos-scene` (`Docs/SCENE_CRATE.md`), the shell in `crates/gui/src/interface/`.
 
 ### 13.1 What stays above everything

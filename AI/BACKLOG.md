@@ -2219,8 +2219,8 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 - [x] **#920.1** — rules and foundations: ADR, `Docs/UI_DESIGN.md`, `Docs/UI_MOTION.md` section 13, prototype, architect spec and plan evaluation, crate `soos-scene` (DUI1–DUI27)
 - [x] **#920.2** — shell and Live: cascade, glass, tabs, service menu, notices, change of page, picture with its layers, analysis, score, avatar, every state of the camera (DUI30–DUI48)
 - [x] **#920.3** — Enrollment with one pipe per sample, and Profiles read only on request (DUI80–DUI99)
-- [x] **#920.4** — Settings (crate `soos-settings`, eleven sections, search, every value that was read) and the tour of four pages (DUI50–DUI69, DUI100–DUI106, DUI108, DUI109)
+- [x] **#920.4** — Settings (crate `soos-settings`, eleven sections, search, every value that was read) and the tour of four pages (DUI50–DUI69, DUI100–DUI106, DUI110)
 - [x] **#920.5** — start-up "Orgue", its preference and "Play now" (DUI70–DUI74)
 - [ ] **#920.6** — one Save, one administrator password for the settings of root (separate pull request, security audit first)
 - [ ] **#920.7** — phone tile: state, battery, pairing code shown in the app (separate pull request; needs the battery of GitHub #921)
-- [ ] **#920.8** — finish: README pictures, documentation, measures after, removal of every drawing function that nothing uses, the owner's check on real hardware
+- [ ] **#920.8** — finish: README pictures, documentation, measures after with the budget met or accepted by the owner (DUI108), removal of every drawing function that nothing uses, the owner's check on real hardware (DUI109)

@@ -878,14 +878,18 @@ fn shown_id() -> Id {
     Id::new("soos_dialog_shown")
 }
 
-/// Notes that a dialog is drawn in this pass. Returns whether it just opened.
-fn dialog_opens(ctx: &Context) -> bool {
+/// Notes that the dialog `name` is drawn in this pass. Returns whether it just opened, also in the
+/// place of another one.
+fn dialog_opens(ctx: &Context, name: &str) -> bool {
+    let drawn = Id::new(("soos_dialog_drawn", name));
     let (pass, focused) = (ctx.cumulative_pass_nr(), ctx.memory(|m| m.focused()));
     ctx.data_mut(|d| {
         let before = d.get_temp::<Shown>(shown_id());
         let origin = before.map_or(focused, |shown| shown.origin);
         d.insert_temp(shown_id(), Shown { origin, pass });
-        before.is_none()
+        let last = d.get_temp::<u64>(drawn);
+        d.insert_temp(drawn, pass);
+        last.is_none_or(|last| last.saturating_add(1) < pass)
     })
 }
 
@@ -913,7 +917,7 @@ pub fn dialog<R>(
     width: f32,
     add: impl FnOnce(&mut Ui, bool) -> R,
 ) -> (R, bool) {
-    let opens = dialog_opens(ctx);
+    let opens = dialog_opens(ctx, name);
     let modal = egui::Modal::new(Id::new(("soos_dialog", name)))
         .frame(sheet(unit, unit.px(48.0)))
         .backdrop_color(Color32::from_rgba_premultiplied(4, 9, 27, 115))

@@ -475,8 +475,8 @@ cargo deny --locked check
 | 2 — AI reviewer report | `scripts/candid_subagent.sh` | `save.sh`, pre-push, CI `lint` (pull requests) |
 
 Layer 1 checks the diff for `unsafe` in the business crates (`BUSINESS_CRATES`), removal of
-`#![forbid(unsafe_code)]` (a deleted file is accepted only when every root of its crate, and every crate
-root that the branch adds, still declares it), panics/prints in PAM production code, async runtimes in `crates/pam`,
+`#![forbid(unsafe_code)]` (a deleted file is accepted only when every root of its crate, and every root
+of each crate that gains a file, still declares it), panics/prints in PAM production code, async runtimes in `crates/pam`,
 banned crates, shell syntax and the English-only policy.
 
 Layer 1 lexing rules (GitHub #242, walkthrough 129):

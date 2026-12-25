@@ -479,8 +479,8 @@ pub fn done(action: FeatureAction) -> String {
             feature.map_or_else(String::new, |(name, _)| row(name, false))
         }
         FeatureAction::SetNetworkLock { installed } => of(Feature::WifiLock, installed),
-        FeatureAction::SetIntruderAlarm(true) => "The alarm is armed".to_owned(),
-        FeatureAction::SetIntruderAlarm(false) => "The alarm is off".to_owned(),
+        FeatureAction::SetIntruderAlarm(true) => "Alarm armed".to_owned(),
+        FeatureAction::SetIntruderAlarm(false) => "Alarm disarmed".to_owned(),
         FeatureAction::SetLockEyes(on) => row(EYES, on),
     }
 }

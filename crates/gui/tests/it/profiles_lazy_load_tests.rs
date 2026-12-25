@@ -13,6 +13,7 @@
     reason = "Contractual test suite utilizes direct assertions"
 )]
 
+use crate::common::sources::{sources, INTERFACE_THREAD};
 use soos_gui::profiles_load::{save_needs_confirmation, ProfilesLoadGate};
 
 /// Text of `SoosApp::new`, from its signature to the next method.
@@ -151,6 +152,11 @@ fn test_glp6_app_wires_the_gate_and_the_unknown_list_confirmation() {
         1,
         "nothing else asks for the list"
     );
+    let asked: usize = sources(&INTERFACE_THREAD)
+        .iter()
+        .map(|(_, text)| text.matches("PrivilegedAction::ListProfiles").count())
+        .sum();
+    assert_eq!(asked, 1, "no page either");
     assert!(
         method("    fn carry_out(&mut self")
             .contains("Ask::ListProfiles => self.refresh_profiles()"),

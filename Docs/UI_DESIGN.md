@@ -3,7 +3,7 @@
 Normative look of the desktop app (`soos`, package `soos-gui`, `crates/gui`) since ADR "[2026-12-25] New Interface
 of the soos App" in `AI/DECISIONS.md` (GitHub #904, #920). Architect spec: `AI/architect_spec_desktop_interface.md`.
 Motion: `Docs/UI_MOTION.md`, section 13. Approved prototype: `Docs/prototypes/desktop_interface_prototype.html` (open
-it in any browser; no network request). Contracts: matrix rows `DUI1` to `DUI109`.
+it in any browser; no network request). Contracts: matrix rows `DUI1` to `DUI116`.
 
 The phone page of `soos-remote` follows the same direction; its own values and rules are added here by GitHub #921.
 

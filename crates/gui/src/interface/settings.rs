@@ -72,6 +72,8 @@ pub struct View<'a> {
     pub preferences: Preferences,
     /// The command line or the environment decides whether things move.
     pub motion_forced: bool,
+    /// Nothing moves, by choice or by the system: the start-up has nothing to play.
+    pub motion_reduced: bool,
     /// The models were checked when the app started.
     pub models_verified: bool,
 }

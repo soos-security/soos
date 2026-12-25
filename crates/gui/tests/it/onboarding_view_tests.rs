@@ -10,6 +10,7 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
+use crate::common::sources::{sources, INTERFACE_THREAD};
 use eframe::egui;
 use soos_gui::interface::grid::Unit;
 use soos_gui::interface::tour::{show_tour, TourEvent, TourView};
@@ -186,7 +187,10 @@ fn test_obt_view_code_performs_no_io() {
 #[test]
 fn test_obt_app_ui_code_still_spawns_no_process() {
     let src = include_str!("../../src/app.rs");
-    assert!(!src.contains("Command::new"));
+    for (path, text) in sources(&INTERFACE_THREAD) {
+        assert!(!text.contains("Command::new"), "{path}");
+        assert!(!text.contains("std::process"), "{path}");
+    }
     assert!(
         src.contains("FeatureRunner"),
         "app.rs must use the background FeatureRunner"
