@@ -382,7 +382,6 @@ pub fn capture_app(
         tour: Tour::closed(),
         tour_store: None,
         features: FeatureSnapshot::unknown(),
-        features_loaded: true,
         feature_runner: FeatureRunner::new(Arc::new(NoFeatureExecutor), Arc::new(|| {})),
         waiting_action: None,
         also_off: None,

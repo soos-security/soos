@@ -21,6 +21,8 @@ pub mod bindir;
 
 /// One page of the interface without a window.
 pub mod page_bench;
+/// What the app reads about a PC.
+pub mod reading;
 pub mod stamps;
 
 use std::time::{Duration, Instant};

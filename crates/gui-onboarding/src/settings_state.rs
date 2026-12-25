@@ -485,6 +485,15 @@ fn turns(entry: &Entry) -> bool {
 }
 
 impl Reading {
+    /// Follows the state of the service, which `features` carries.
+    pub fn observe(&mut self, features: FeatureSnapshot) {
+        self.features = features;
+        match features.daemon_running {
+            Some(runs) => self.known.facts.insert(Fact::ServiceRuns, runs),
+            None => self.known.facts.remove(&Fact::ServiceRuns),
+        };
+    }
+
     /// What `entry` shows and offers now.
     #[must_use]
     pub fn row(&self, entry: &'static Entry) -> Row {

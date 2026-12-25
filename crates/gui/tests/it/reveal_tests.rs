@@ -32,11 +32,12 @@ use soos_gui::app::AppTab;
 use soos_gui::brand;
 use soos_gui::daemon_control::DaemonState;
 use soos_gui::interface::grid::Grid;
+use soos_gui::interface::grid::Unit;
 use soos_gui::interface::shell::{self, Page, Shared, Veil};
 use soos_gui::interface::stage::Stage;
+use soos_gui::interface::tour::{show_tour, TourEvent, TourView};
 use soos_gui::motion::{MotionControl, MotionPrefs};
-use soos_gui::onboarding::{FeatureSnapshot, Tour};
-use soos_gui::onboarding_view::{show_tour, TourEvent, TourView};
+use soos_gui::onboarding::Tour;
 use soos_gui::reveal::{wordmark_union_mask, RevealDriver, RevealPhase, SPLASH_LIGHT};
 use soos_gui::theme;
 
@@ -59,7 +60,6 @@ struct Harness {
     minimized: bool,
     with_tour: bool,
     tour: Tour,
-    snapshot: FeatureSnapshot,
     /// Clicks the app button received.
     clicks: usize,
     /// Events the tour window emitted.
@@ -71,8 +71,11 @@ struct Harness {
 
 impl Harness {
     fn new(with_tour: bool) -> Self {
+        let ctx = egui::Context::default();
+        // The fonts of the app, which the tour uses.
+        theme::apply(&ctx);
         Self {
-            ctx: egui::Context::default(),
+            ctx,
             driver: RevealDriver::new(),
             frame: 0,
             window: WINDOW,
@@ -83,7 +86,6 @@ impl Harness {
             } else {
                 Tour::closed()
             },
-            snapshot: FeatureSnapshot::unknown(),
             clicks: 0,
             tour_events: Vec::new(),
             leaked: 0,
@@ -119,7 +121,6 @@ impl Harness {
             driver,
             with_tour,
             tour,
-            snapshot,
             clicks,
             tour_events,
             leaked,
@@ -149,12 +150,12 @@ impl Harness {
             });
             if *with_tour {
                 let view = TourView {
-                    snapshot,
-                    loaded: true,
+                    reading: None,
                     busy: false,
-                    message: None,
+                    failure: None,
                 };
-                tour_events.extend(show_tour(&ctx, tour, &view));
+                let unit = Unit::new(ctx.content_rect().size());
+                tour_events.extend(show_tour(&ctx, unit, tour, &view));
             }
             driver.paint(&ctx);
         })
@@ -939,7 +940,6 @@ impl Harness {
             driver,
             with_tour,
             tour,
-            snapshot,
             clicks,
             tour_events,
             leaked,
@@ -969,12 +969,12 @@ impl Harness {
             });
             if *with_tour {
                 let view = TourView {
-                    snapshot,
-                    loaded: true,
+                    reading: None,
                     busy: false,
-                    message: None,
+                    failure: None,
                 };
-                tour_events.extend(show_tour(&ctx, tour, &view));
+                let unit = Unit::new(ctx.content_rect().size());
+                tour_events.extend(show_tour(&ctx, unit, tour, &view));
             }
             driver.paint(&ctx);
         })

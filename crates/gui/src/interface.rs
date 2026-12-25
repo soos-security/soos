@@ -17,6 +17,7 @@ pub mod profiles;
 pub mod settings;
 pub mod shell;
 pub mod stage;
+pub mod tour;
 
 use crate::app::AppTab;
 use crate::preferences::Preferences;

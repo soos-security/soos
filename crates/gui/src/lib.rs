@@ -24,7 +24,6 @@ pub mod ipc_camera;
 pub mod local_time;
 pub mod logging;
 pub mod motion;
-pub mod onboarding_view;
 pub mod overlay;
 pub mod process_guard;
 pub mod profiles_load;
@@ -37,7 +36,6 @@ pub mod store_mode;
 pub mod store_tasks;
 pub mod theme;
 pub mod thresholds;
-pub mod widgets;
 pub mod worker;
 
 pub use app::SoosApp;

@@ -167,7 +167,7 @@ const RESTART: &str = "systemctl --user restart soos-remote.service";
 
 /// How the "where" lines name the desktop app (GitHub #832 PR 4: was `soos-gui`; "the soos
 /// app" alone would be ambiguous on the phone, where the Android app is also "the soos app").
-const APP: &str = "Features in the soos desktop app";
+const APP: &str = "Settings in the soos desktop app";
 
 /// The features shared with the `soos-gui` tour (their wording is the GUI's, GUI order).
 const SHARED_TITLES: [&str; 6] = [

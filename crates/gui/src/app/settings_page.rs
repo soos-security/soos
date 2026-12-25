@@ -1,10 +1,8 @@
 //! What the window does for its Settings page and for its own preferences (GitHub #920).
 
 use eframe::egui;
-use soos_settings::Fact;
 
 use super::{sentence, Dialog, SoosApp};
-use crate::daemon_control::DaemonState;
 use crate::feature_control::{FeatureAction, FeatureOutcome, FeatureRunnerError};
 use crate::interface::controls::Kind;
 use crate::interface::dialogs::{self, Question};
@@ -33,19 +31,7 @@ pub(super) fn own_preferences() -> (Option<PreferencesStore>, Preferences) {
 impl SoosApp {
     /// Draws the Settings page.
     pub(super) fn settings_page(&mut self, page: &mut Page<'_>) -> Option<Ask> {
-        let runs = match self.daemon_state() {
-            DaemonState::Active => Some(true),
-            DaemonState::Inactive => Some(false),
-            DaemonState::Unknown => None,
-        };
         let service = self.service();
-        if let Some(reading) = &mut self.reading {
-            // The state of the service moves by itself, without a new reading.
-            match runs {
-                Some(runs) => reading.known.facts.insert(Fact::ServiceRuns, runs),
-                None => reading.known.facts.remove(&Fact::ServiceRuns),
-            };
-        }
         let view = settings::View {
             reading: self.reading.as_ref(),
             service,
@@ -85,7 +71,6 @@ impl SoosApp {
             match outcome {
                 FeatureOutcome::Refreshed(snapshot) => {
                     self.features = snapshot;
-                    self.features_loaded = true;
                     self.reader.read(snapshot);
                 }
                 FeatureOutcome::Applied { action, result } => {

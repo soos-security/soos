@@ -63,7 +63,7 @@ fn units(text: &str) -> Vec<String> {
 /// How `setup.sh` names the desktop app where it explains its switches (GitHub #832 PR 4: was
 /// `soos-gui (Features)`; the program is `soos`, and "the soos app" alone would be ambiguous
 /// next to the Android app).
-const GUI_SWITCHES: &str = "the soos desktop app (Features";
+const GUI_SWITCHES: &str = "the soos desktop app (Settings";
 
 /// Whether a unit says every companion feature can be turned off in the desktop app
 /// ("every feature" and the app, by its current name or the deprecated alias `soos-gui`, in
@@ -267,7 +267,7 @@ fn test_cwd_detector_helpers() {
         "Every feature below is on by default"
     ));
     assert!(claims_every_feature_has_gui_switch(
-        "Every feature can be turned off later in the soos desktop app (Features)"
+        "Every feature can be turned off later in the soos desktop app (Settings)"
     ));
     assert!(!claims_every_feature_has_gui_switch(
         "Every feature except the failed-password alerts has a switch in the soos desktop app"

@@ -48,6 +48,7 @@ use crate::interface::profiles;
 use crate::interface::settings;
 use crate::interface::shell::{self, Fondu, Message, Notice, Page, Service, Shared, Veil};
 use crate::interface::stage::Stage;
+use crate::interface::tour::{show_tour, TourEvent, TourView};
 use crate::interface::Ask;
 use crate::intruder_switch::{IntruderSnapshot, SUBTITLE_FLASHING};
 use crate::local_time::{Zone, ZONE_FILE};
@@ -55,7 +56,6 @@ use crate::motion::{self, portal::PortalReader, MotionControl, MotionPrefs};
 use crate::onboarding::{
     should_show_tour, tour_state_path, FeatureSnapshot, Tour, TourLoad, TourStore,
 };
-use crate::onboarding_view::{show_tour, TourEvent, TourView};
 use crate::preferences::{Preferences, PreferencesStore};
 use crate::privileged::{
     PkexecExecutor, PrivilegedAction, PrivilegedOutcome, TaskRunner, PASSWORD_NOT_GIVEN,
@@ -168,7 +168,6 @@ pub struct SoosApp {
     tour: Tour,
     tour_store: Option<TourStore>,
     features: FeatureSnapshot,
-    features_loaded: bool,
     feature_runner: FeatureRunner,
     /// A refresh was requested while the feature runner was busy.
     refresh_pending: bool,
@@ -387,7 +386,6 @@ impl SoosApp {
             tour,
             tour_store,
             features: FeatureSnapshot::unknown(),
-            features_loaded: false,
             feature_runner,
             refresh_pending: false,
             waiting_action: None,
@@ -1426,31 +1424,44 @@ impl SoosApp {
         }
     }
 
-    /// Renders the tour (when open) and applies its events.
+    /// Renders the tour (when open) and does what it asks for. A question or a command to copy
+    /// takes its place; it comes back afterwards.
     fn render_tour(&mut self, ctx: &egui::Context) {
-        if !self.tour.is_open() {
+        if !self.tour.is_open() || self.dialog.is_some() {
             return;
         }
-        // Face unlock, presence and the camera view show "Paused" while the daemon is
-        // stopped (GitHub #550, GUI-05).
-        let snapshot = self.features.with_daemon_state(self.daemon_state());
         let view = TourView {
-            snapshot: &snapshot,
-            loaded: self.features_loaded,
-            busy: self.prompt_open(),
-            message: self.failure.as_deref().map(|cause| (cause, true)),
+            reading: self.reading.as_ref(),
+            busy: self.prompt_open() || self.feature_runner.is_changing(),
+            failure: self.failure.as_deref(),
         };
-        for event in show_tour(ctx, &self.tour, &view) {
-            match event {
-                TourEvent::Next => self.tour.next(),
-                TourEvent::Back => self.tour.back(),
-                TourEvent::Restart => self.tour.restart(),
-                TourEvent::Close => {
-                    self.tour.close();
-                    self.persist_tour_seen();
+        let unit = Unit::new(ctx.content_rect().size());
+        let Some(event) = show_tour(ctx, unit, &self.tour, &view) else {
+            return;
+        };
+        match event {
+            TourEvent::Next => self.tour.next(),
+            TourEvent::Back => self.tour.back(),
+            TourEvent::Turn(name, on) => self.turn(name, on, false),
+            TourEvent::Close | TourEvent::Enroll => {
+                self.tour.close();
+                self.persist_tour_seen();
+                if event == TourEvent::Enroll {
+                    self.current_tab = AppTab::GuidedEnrollment;
                 }
-                TourEvent::Apply(action) => self.submit_feature(action),
             }
+        }
+    }
+
+    /// Gives the state of the service to the last reading: it moves by itself, without a new
+    /// reading.
+    fn observe_service(&mut self) {
+        let Some(reading) = &self.reading else {
+            return;
+        };
+        let features = reading.features.with_daemon_state(self.daemon_state());
+        if let Some(reading) = &mut self.reading {
+            reading.observe(features);
         }
     }
 
@@ -1478,6 +1489,7 @@ impl eframe::App for SoosApp {
         self.handle_task_outcomes();
         self.handle_store_task_outcomes();
         self.handle_feature_outcomes();
+        self.observe_service();
         self.follow_focus(ctx);
         self.handle_close_request(ctx);
     }

@@ -28,7 +28,7 @@ waits on I/O it does not own.
 | `systemctl show --property=ActiveState --value soos-daemon.service` | `soos-gui-daemon-monitor` | `daemon_control` |
 | `pkexec` (pause/resume daemon, list/import/delete templates) | `soos-gui-privileged` | `privileged` |
 | Camera-source probing, switching and device release | `soos-gui-camera-source` | `camera_source` |
-| Feature probes and switches of the onboarding tour (`pkexec`, `systemctl --user`, `remote.toml` edit) | `soos-gui-features` | `feature_control` |
+| Feature probes and switches of Settings and of the tour (`pkexec`, `systemctl --user`, `remote.toml` edit) | `soos-gui-features` | `feature_control` |
 | Tour state write (`gui-tour.json`) | `soos-gui-tour-state` | `onboarding` |
 | Remote camera view flag (`LockState` through the `soos-lockstatus` poller) | `soos-gui-remote-view` | `remote_view` |
 
@@ -307,16 +307,17 @@ the stored template (or `None` when the store lookup fails or finds nothing):
 
 ## 1e. First-Run Tour and Feature Switches (GitHub #379, PR 1 of #363)
 
-On the first launch for a user, `soos-gui` opens a tour window (`egui::Modal`, brand modal frame)
-that explains every soos feature, shows its current state and offers its on/off control. The
-installer turns every feature on (owner decision on #362) except remote unlock and the camera view
-over Funnel, which it asks about (GitHub #480); the tour is where the user learns
-what each one does and can turn it off. The tour can be skipped, and the **Features** button in
-the header band reopens it at any time on its overview page (every feature with its switch, and
-"Replay the tour").
+On the first launch of a new version of the tour, the app opens it over the window
+(`crates/gui/src/interface/tour.rs`): four pages that say what soos is, show what is on with its
+switches, and lead to Enrollment and to the phone. The installer turns every feature on (owner
+decision on #362) except remote unlock and the camera view over Funnel, which it asks about (GitHub
+#480); the tour is where the user learns that and can turn a feature off. It can be skipped, and
+Settings, About, "Guided tour" opens it again. The long explanation of each feature, what turning it
+off changes and its commands are behind "More" and "Show command" on its row in Settings (matrix
+DUI67); the texts themselves stay in `onboarding::Feature`, shared with the phone page.
 
 - **Per-user state**: `$XDG_CONFIG_HOME/soos/gui-tour.json` (else `~/.config/soos/gui-tour.json`),
-  `{"version":1,"seen":true}`, mode 0600 in a 0700 directory, written atomically (temporary file,
+  `{"version":2,"seen":true}`, mode 0600 in a 0700 directory, written atomically (temporary file,
   `fsync`, rename) on the `soos-gui-tour-state` thread when the tour is closed. Reading is bounded
   (`MAX_TOUR_STATE_BYTES` = 4096), non-blocking (`O_NONBLOCK`, a FIFO is refused by `fstat`) and
   never follows a symbolic link (`O_NOFOLLOW`). A missing, malformed or oversized file shows the
@@ -324,10 +325,10 @@ the header band reopens it at any time on its overview page (every feature with 
   automatically. Nothing is written, and the tour is not shown automatically, when the deepest
   existing entry of the path belongs to another user (a root session that kept the user's
   `HOME`). Raising `TOUR_VERSION` shows the tour again after new features.
-- **Pages**: introduction, one page per feature (face unlock, presence auto-unlock, phone
-  companion, remote lock and unlock, Internet access, push alerts, live camera view, Wi-Fi lock,
-  offline alerts), overview. Plain English, no exclamation marks, no emoji (pinned by
-  `onboarding_feature_tests.rs`).
+- **Pages** (`TourPage`): "Welcome to soos"; "What is on", with eight switches that show the same
+  states and make the same changes as their rows in Settings; "Enroll your face"; "Add your phone".
+  Plain English, no exclamation marks, no emoji (matrix DUI100, `onboarding_feature_tests.rs`). A
+  question or a command to copy takes the place of the tour, which comes back afterwards.
 - **State shown** (`FeatureSnapshot`, probed on the `soos-gui-features` thread, never written):
   the flag files `/etc/soos/disabled` and `/etc/soos/presence.disable` (any entry counts, the
   daemon's rule), `[presence] enabled` and `[preview]` of `/etc/soos/daemon.toml` (through the
@@ -338,8 +339,8 @@ the header band reopens it at any time on its overview page (every feature with 
   The daemon run state is not probed again: the app feeds the state of its `DaemonMonitor`
   (`FeatureSnapshot::with_daemon_state`, field `daemon_running`). Face unlock, presence
   auto-unlock and the live camera view, which `soos-daemon` provides, show "Paused" instead of
-  "On" while the daemon is known to be stopped (paused from the header, failed or not started),
-  with a note pointing to the header switch; a feature turned off stays "Off", an unknown run
+  "On" while the daemon is known to be stopped (paused from this app, failed or not started);
+  a feature turned off stays "Off", an unknown run
   state changes nothing, and the switch of a paused feature still turns it off
   (`FeatureState::configured_on`; GitHub #550, GUI-05).
 - **Switches** (`onboarding::toggle_route`):
@@ -364,9 +365,8 @@ the header band reopens it at any time on its overview page (every feature with 
 
   Internet access off sets `allow_funnel = false`, so every Funnel request is refused with
   `403`, but Tailscale keeps the public Funnel listener published and the request head is still
-  read and parsed before that refusal. The GUI never runs `tailscale`: when Internet access is off,
-  the tour shows `onboarding::FUNNEL_LISTENER_OFF_COMMANDS` (`Feature::off_follow_up`) in a
-  copyable block, `tailscale funnel --https=443 off` and the `tailscale serve --bg unix:...`
+  read and parsed before that refusal. The GUI never runs `tailscale`: "More" on the row "Reach this
+  PC from anywhere" says so and gives `onboarding::FUNNEL_LISTENER_OFF_COMMANDS`, `tailscale funnel --https=443 off` and the `tailscale serve --bg unix:...`
   command that restores the tailnet-only handler (security review 2026-11-10, GitHub #480 GUI-03).
 
   The GUI process never writes a root-owned file: root changes run under `pkexec` (Polkit
@@ -415,14 +415,14 @@ the header band reopens it at any time on its overview page (every feature with 
   refuses to run the companion when the user manager's environment differs from its own; the
   GUI reading the effective path from the unit was left to GUI-04 (#549, owner decision of
   2026-12-10, #533 Q3 a).
-- **Motion**: no animation yet. The page content is keyed by `Tour::generation`, the hook the
-  motion system of #358 / #377 will use; reduced-motion preferences are therefore respected.
+- **Motion**: a page fades in when it changes (`Tour::generation`); with reduced motion it is there
+  at once. A failure is never faded.
 
 ### Intruder alarm switch (GitHub #743)
 
 `crates/gui-onboarding/src/intruder_switch.rs`, spec `AI/architect_spec_intruder_alarm.md` §1b.9, matrix ITA17,
-user-facing description `Docs/REMOTE_COMPANION.md` section 2n. An **Intruder alarm** row with a switch
-is shown above the tab content only while `intruder_alarm = true` in `remote.toml`; the GUI never turns
+user-facing description `Docs/REMOTE_COMPANION.md` section 2n. The row **Arm the alarm** of Settings,
+Protection has a switch that works only while `intruder_alarm = true` in `remote.toml`; the GUI never turns
 that key on or off, and `RemoteKeys`, `FeatureSnapshot`, `REMOTE_KEY_NAMES` and `RemoteSwitch` are
 unchanged.
 
@@ -468,9 +468,9 @@ unchanged.
 ### Lock-screen eyes switch (GitHub #840)
 
 `crates/gui-onboarding/src/lock_eyes_switch.rs`, spec `AI/architect_spec_lock_eyes.md` §3.4, matrix LEY5,
-user-facing description `Docs/LOCKSCREEN_WIDGET.md` section 14, crate `Docs/LOCK_EYES_CRATE.md`. A
-**Lock-screen eyes** row with a switch is shown above the tab content, under the intruder alarm row,
-once the first feature refresh has probed the setting. Owner ruling of 2026-12-14: this switch and
+user-facing description `Docs/LOCKSCREEN_WIDGET.md` section 14, crate `Docs/LOCK_EYES_CRATE.md`. The
+row **Lock-screen eyes** of Settings, Lock screen has the switch, once the first feature refresh has
+probed the setting. Owner ruling of 2026-12-14: this switch and
 the file are the only toggles of the eyes.
 
 - **File**: `lock-eyes.toml` next to `remote.toml` (the same rule as `soos_lock_eyes::setting_path`;
@@ -796,9 +796,10 @@ frame on, under it, exactly as without it, so a state is never late.
 - **Budget**: `REVEAL_HARD_CAP_S` (12 s of visible time) ends it on a slow machine; while the window is minimised or
   covered it pauses. Once it is over there is no overlay, no texture of it and no repaint request left (BRV6).
 
-**Reduced motion** (`MotionPrefs`), in this order: the preference "Reduce motion" of the page Settings;
-`soos --reduce-motion`; `SOOS_REDUCE_MOTION=1`
+**Reduced motion** (`MotionPrefs`), in this order: `soos --reduce-motion`; `SOOS_REDUCE_MOTION=1`
 (reduce) or `=0` (full motion, overriding the desktop; any other value or more than 8 bytes is ignored);
+the choice "Reduce motion" of the page Settings (`gui-preferences.json`,
+[`GUI_ONBOARDING_CRATE.md`](GUI_ONBOARDING_CRATE.md) section 4);
 the XDG desktop portal (`org.freedesktop.portal.Settings.ReadOne`, fallback `Read`, for
 `org.freedesktop.appearance` `reduced-motion`, then `org.gnome.desktop.interface` `enable-animations`),
 read once at start-up by one background thread with its own current-thread Tokio runtime and one zbus

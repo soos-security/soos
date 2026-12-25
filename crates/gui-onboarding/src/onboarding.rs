@@ -3,10 +3,10 @@
 //! This module is pure except [`TourStore`]: it holds the tour page machine, the feature
 //! catalogue and its wording, the mapping from probed facts ([`FeatureSnapshot`]) to the state
 //! shown for each feature, and the route of every on/off request ([`toggle_route`]). Probing and
-//! applying live in [`crate::feature_control`]; rendering lives in [`crate::onboarding_view`].
+//! applying live in [`crate::feature_control`]; `soos_gui::interface::tour` draws the pages.
 //!
 //! The tour opens on the first launch only (per-user state file `gui-tour.json` next to
-//! `remote.toml`), can be skipped, and can be reopened at any time from the header.
+//! `remote.toml`), can be skipped, and can be reopened at any time from Settings, About.
 
 #![forbid(unsafe_code)]
 
@@ -20,7 +20,7 @@ use crate::daemon_control::DaemonState;
 use crate::feature_control::{FeatureAction, RemoteSwitch, SystemFlag};
 
 /// Version of the tour content. Raising it shows the tour again to users who saw an older one.
-pub const TOUR_VERSION: u32 = 1;
+pub const TOUR_VERSION: u32 = 2;
 
 /// Largest state file read; a larger file is treated as "not seen" and rewritten on close.
 pub const MAX_TOUR_STATE_BYTES: u64 = 4096;
@@ -606,16 +606,26 @@ pub fn toggle_route(snapshot: &FeatureSnapshot, feature: Feature, turn_on: bool)
 /// A page of the tour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TourPage {
-    /// Introduction.
-    Intro,
-    /// One feature.
-    Feature(Feature),
-    /// Every feature with its control.
-    Overview,
+    /// What soos is.
+    Welcome,
+    /// What is on, with its switches.
+    Switches,
+    /// The way to Enrollment.
+    Enroll,
+    /// What the phone adds.
+    Phone,
 }
 
-/// Number of pages: the introduction, one per feature and the overview.
-pub const TOUR_PAGE_COUNT: usize = FEATURES.len() + 2;
+/// The pages, in order.
+const TOUR_PAGES: [TourPage; TOUR_PAGE_COUNT] = [
+    TourPage::Welcome,
+    TourPage::Switches,
+    TourPage::Enroll,
+    TourPage::Phone,
+];
+
+/// Number of pages.
+pub const TOUR_PAGE_COUNT: usize = 4;
 
 /// Open state and current page of the tour.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -635,7 +645,7 @@ impl Tour {
         }
     }
 
-    /// A tour shown on its introduction (first launch).
+    /// A tour shown on its first page (first launch).
     pub fn first_run() -> Self {
         Self {
             open: true,
@@ -656,13 +666,10 @@ impl Tour {
 
     /// Current page.
     pub fn page(&self) -> TourPage {
-        match self.index {
-            0 => TourPage::Intro,
-            i => match FEATURES.get(i.saturating_sub(1)) {
-                Some(feature) => TourPage::Feature(*feature),
-                None => TourPage::Overview,
-            },
-        }
+        TOUR_PAGES
+            .get(self.index)
+            .copied()
+            .unwrap_or(TourPage::Phone)
     }
 
     /// Motion hook (#377): changes on every page or visibility change.
@@ -678,7 +685,7 @@ impl Tour {
         }
     }
 
-    /// Next page; stays on the overview.
+    /// Next page; stays on the last one.
     pub fn next(&mut self) {
         let index = self
             .index
@@ -687,19 +694,14 @@ impl Tour {
         self.set(self.open, index);
     }
 
-    /// Previous page; stays on the introduction.
+    /// Previous page; stays on the first one.
     pub fn back(&mut self) {
         self.set(self.open, self.index.saturating_sub(1));
     }
 
-    /// Opens the tour on its introduction.
+    /// Opens the tour on its first page.
     pub fn restart(&mut self) {
         self.set(true, 0);
-    }
-
-    /// Opens the tour on the overview (header "Features" button).
-    pub fn open_overview(&mut self) {
-        self.set(true, TOUR_PAGE_COUNT.saturating_sub(1));
     }
 
     /// Closes the tour (skip, done or Escape).
