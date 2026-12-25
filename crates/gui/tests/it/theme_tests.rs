@@ -88,7 +88,7 @@ fn test_gux3_metrics_follow_reference_and_minimum_window() {
     assert!(column >= 250.0, "{column}");
 
     let (u, ..) = measures(6000.0, 4000.0);
-    assert_eq!(u, 0.62, "the scale never exceeds the largest one");
+    assert_eq!(u, 1.0, "the scale never exceeds the size of the design");
 }
 
 /// What the service menu knows when nothing but the state was read.

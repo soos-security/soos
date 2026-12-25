@@ -1081,12 +1081,17 @@ impl SoosApp {
         notices
     }
 
+    /// Whether the window has something to say that does not wait.
+    fn warns(&self, notices: &[Notice]) -> bool {
+        !notices.is_empty() || self.camera_has_problem()
+    }
+
     /// Draws the window: the cascade, the page (two of them while they cross), the bar, the
     /// notices. Returns what the person asked for.
     fn draw(&mut self, ui: &mut egui::Ui, frame: Option<&LatestFrameData>) -> Option<Ask> {
         let window = ui.max_rect();
         let notices = self.render_notices();
-        if !notices.is_empty() || self.camera_has_problem() {
+        if self.warns(&notices) {
             // A warning does not wait for the end of the start-up.
             self.reveal.end();
         }

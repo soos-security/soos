@@ -62,6 +62,9 @@ pub(super) fn shown(view: &View<'_>, entry: &'static Entry) -> Row {
         "app.opening_animation" if view.motion_reduced => quiet(Says::Note(
             "Reduce motion is on: the opening does not play".to_owned(),
         )),
+        "app.opening_animation" if view.warned => quiet(Says::Note(
+            "A notice is on screen: the opening does not play".to_owned(),
+        )),
         "app.reduce_motion" if view.motion_forced => quiet(Says::Note(
             entry.note("command line").unwrap_or_default().to_owned(),
         )),
@@ -115,7 +118,7 @@ fn parts(line: &Line, view: &View<'_>) -> Vec<Part> {
             };
             let on = preferences.opening_animation;
             let mut parts = vec![Part::Switch(on, true, Ask::Prefer(to))];
-            if !view.motion_reduced {
+            if !(view.motion_reduced || view.warned) {
                 parts.push(Part::Button("Play now", Ask::PlayOpening));
             }
             return parts;

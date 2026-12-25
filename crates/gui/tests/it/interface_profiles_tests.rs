@@ -865,12 +865,16 @@ fn test_dui98_nothing_overlaps_or_leaves_its_tile() {
         [900.0, 1400.0],
         DESIGN,
         [2560.0, 1440.0],
+        [3440.0, 1400.0],
+        [3840.0, 2160.0],
     ] {
         for (name, people, shown) in &states {
             for (readable, developer) in [(false, false), (true, true)] {
                 let mut page = Profiles::new(size, people.clone());
                 (page.readable, page.developer, page.shown) = (readable, developer, *shown);
                 page.draw();
+                // What a glyph keeps free on its two sides grows with the letters.
+                let sides = page.grid().unit.line(4.0);
                 if size[0] < DESIGN[0] && size[1] < DESIGN[1] * 1.1 && readable == developer {
                     let store = if developer { "-dev" } else { "" };
                     page.bench
@@ -886,7 +890,7 @@ fn test_dui98_nothing_overlaps_or_leaves_its_tile() {
                             "{size:?} {name}: {said:?} leaves tile {index}: {place:?} {tile:?}"
                         );
                         assert!(
-                            !said.contains(' ') || place.width() + 2.0 >= page.longest_word(said),
+                            !said.contains(' ') || place.width() + sides >= page.longest_word(said),
                             "{size:?} {name}: a word of {said:?} is broken"
                         );
                         for (other, there) in &words[at + 1..] {

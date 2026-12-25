@@ -11,9 +11,11 @@
 
 use eframe::egui::{self, pos2, vec2, FontFamily, FontId, Pos2, Rect};
 
+/// Width of the design frame.
+const FRAME: f32 = 2559.0;
 /// Margin left and right of the tiles, in design pixels.
 const MARGIN: f32 = 71.4;
-/// Width of the right column, and of the list of the settings.
+/// Width of the right column, of the list of the settings and of a pair of tabs.
 const COLUMN: f32 = 715.0;
 /// Gap between two tiles.
 pub const GUTTER: f32 = 23.1;
@@ -42,9 +44,9 @@ pub struct Unit {
 impl Unit {
     /// The unit of a window of `size` points.
     pub fn new(size: egui::Vec2) -> Self {
-        let fit = (size.x / 2559.0).min(size.y / 1240.0);
+        let fit = (size.x / FRAME).min(size.y / 1240.0);
         let u = if fit.is_finite() {
-            fit.clamp(0.40, 0.62)
+            fit.clamp(0.40, 1.0)
         } else {
             0.5
         };
@@ -177,11 +179,12 @@ impl Grid {
         )
     }
 
-    /// The pill of tab `index` (0 to 3): two on the left, two on the right of the notch.
+    /// The pill of tab `index` (0 to 3): two on the left, two on the right of the notch. A pair is as
+    /// wide as the column under it, or as the notch lets it be.
     pub fn tab(&self, index: usize) -> Rect {
         let px = |v: f32| self.unit.px(v);
         let free = self.notch().min.x - self.body.min.x - 2.0 * px(GUTTER);
-        let width = px(345.9).min(free / 2.0).max(0.0);
+        let width = ((self.column() - px(GUTTER)).min(free) / 2.0).max(0.0);
         let left = match index {
             0 => self.body.min.x,
             1 => self.body.min.x + width + px(GUTTER),
@@ -192,14 +195,16 @@ impl Grid {
         Rect::from_min_size(pos2(left, top), vec2(width, px(39.0)))
     }
 
-    /// Left edge of the right column.
+    /// Width of the right column and of the list of the settings: their share of the design frame, in
+    /// a window that is wider than it too.
     fn column(&self) -> f32 {
-        self.body.max.x - self.unit.px(COLUMN)
+        let share = COLUMN / (FRAME - 2.0 * MARGIN);
+        self.unit.px(COLUMN).max(self.body.width() * share)
     }
 
     /// The large tile on the left of the right column.
     fn main(&self) -> Rect {
-        let right = self.column() - self.unit.px(GUTTER);
+        let right = self.body.max.x - self.column() - self.unit.px(GUTTER);
         Rect::from_min_max(self.body.min, pos2(right, self.body.max.y))
     }
 
@@ -222,7 +227,7 @@ impl Grid {
                 (top + height).min(self.body.max.y)
             };
             *slot = Some(Rect::from_min_max(
-                pos2(self.column(), top),
+                pos2(self.body.max.x - self.column(), top),
                 pos2(self.body.max.x, bottom),
             ));
             top = (bottom + gap).min(self.body.max.y);
@@ -261,7 +266,7 @@ impl Grid {
 
     /// Settings: list of the sections, page.
     pub fn settings(&self) -> Tiles {
-        let right = self.body.min.x + self.unit.px(COLUMN);
+        let right = self.body.min.x + self.column();
         let list = Rect::from_min_max(self.body.min, pos2(right, self.body.max.y));
         let page = Rect::from_min_max(
             pos2(right + self.unit.px(GUTTER), self.body.min.y),

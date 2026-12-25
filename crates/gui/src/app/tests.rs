@@ -172,6 +172,28 @@ fn test_dui74_a_known_warning_ends_the_start_up_at_once() {
     }
 }
 
+/// DUI73: while a notice is on screen the opening would end at once, so "This app" does not offer to
+/// play it, and says why.
+#[test]
+fn test_dui73_the_opening_is_not_offered_while_a_notice_is_on_screen() {
+    for warned in [false, true] {
+        let mut window = Window::new();
+        window.app.store_banner = warned.then(|| "Developer store".to_owned());
+        window.app.reveal.end();
+        for words in ["Settings", "This app"] {
+            window.click(words);
+            for _ in 0..60 {
+                window.draw();
+            }
+        }
+        let said = window.draw();
+        let says = |words: &str| said.iter().any(|text| text == words);
+        assert_eq!(says("Play now"), !warned, "{said:?}");
+        let why = "A notice is on screen: the opening does not play";
+        assert_eq!(says(why), warned, "{said:?}");
+    }
+}
+
 /// DUI74, as GMO22 for the cards of the camera: every notice is at full strength, its words and its
 /// panel, on the first frame that knows it: at rest, in the middle of a change of page, and on the
 /// frame that ends the start-up.

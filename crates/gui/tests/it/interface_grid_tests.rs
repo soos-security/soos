@@ -11,8 +11,9 @@
 use eframe::egui::{pos2, vec2, Rect};
 use soos_gui::interface::grid::{Grid, Tiles, Unit, GUTTER};
 
-/// The windows a person can have: the smallest one, usual ones, low, tall, wide and 4K.
-const WINDOWS: [[f32; 2]; 10] = [
+/// The windows a person can have: the smallest one, usual ones, low, tall, wide and 4K; the last but
+/// one is a maximised window on a screen of 2560 x 1600.
+const WINDOWS: [[f32; 2]; 12] = [
     [900.0, 600.0],
     [1120.0, 780.0],
     [1280.0, 725.0],
@@ -22,6 +23,8 @@ const WINDOWS: [[f32; 2]; 10] = [
     [900.0, 1400.0],
     [1920.0, 1080.0],
     [2560.0, 1440.0],
+    [3440.0, 1400.0],
+    [2560.0, 1536.0],
     [3840.0, 2160.0],
 ];
 
@@ -41,10 +44,18 @@ fn pages(grid: &Grid) -> [(&'static str, Tiles); 4] {
     ]
 }
 
+/// At half its size (a screen at two pixels a point) and at its own size (one pixel a point).
 #[test]
 fn test_dui30_the_design_frame_gives_the_design_places() {
-    let grid = grid([2559.0 / 2.0, 1449.0 / 2.0], 0.0);
-    assert!((grid.unit.u - 0.5).abs() < 1e-4);
+    for scale in [0.5, 1.0] {
+        the_design_places(scale);
+    }
+}
+
+fn the_design_places(scale: f32) {
+    let grid = grid([2559.0 * scale, 1449.0 * scale], 0.0);
+    assert!((grid.unit.u - scale).abs() < 1e-4);
+    assert!((grid.unit.text - scale).abs() < 1e-4);
     let expected: [&[[f32; 4]]; 4] = [
         &[
             [71.4, 122.0, 1678.0, 1274.0],
@@ -67,7 +78,8 @@ fn test_dui30_the_design_frame_gives_the_design_places() {
     for ((page, tiles), wanted) in pages(&grid).into_iter().zip(expected) {
         assert_eq!(tiles.iter().count(), wanted.len(), "{page}");
         for (tile, [x, y, w, h]) in tiles.iter().zip(wanted) {
-            let wanted = Rect::from_min_size(pos2(x * 0.5, y * 0.5), vec2(w * 0.5, h * 0.5));
+            let wanted =
+                Rect::from_min_size(pos2(x * scale, y * scale), vec2(w * scale, h * scale));
             assert!(
                 (tile.min - wanted.min).length() < 0.2 && (tile.max - wanted.max).length() < 0.2,
                 "{page}: {tile:?} instead of {wanted:?}"
@@ -82,8 +94,49 @@ fn test_dui30_the_design_frame_gives_the_design_places() {
     );
     for (index, x) in [71.4, 440.4, 1772.6, 2141.7].into_iter().enumerate() {
         let tab = grid.tab(index);
-        assert!((tab.min.x - x * 0.5).abs() < 0.2, "tab {index}: {tab:?}");
-        assert!((tab.width() - 345.9 * 0.5).abs() < 0.2);
+        assert!((tab.min.x - x * scale).abs() < 0.2, "tab {index}: {tab:?}");
+        assert!((tab.width() - 345.9 * scale).abs() < 0.2);
+    }
+}
+
+/// The interface follows the window: the tabs take most of the bar on each side of the notch, and
+/// each pair ends where the column under it ends, on the largest screen as on the smallest one.
+#[test]
+fn test_dui31_tabs_and_columns_follow_the_width_of_the_window() {
+    for size in WINDOWS {
+        let grid = grid(size, 0.0);
+        let [first, second, third, last] = [0, 1, 2, 3].map(|index| grid.tab(index));
+        for (pair, side) in [
+            (
+                second.max.x - first.min.x,
+                grid.notch().min.x - grid.body.min.x,
+            ),
+            (
+                last.max.x - third.min.x,
+                grid.body.max.x - grid.notch().max.x,
+            ),
+        ] {
+            assert!(pair >= 0.7 * side, "{size:?}: {pair} of {side}");
+        }
+        let share = 715.0 / (2559.0 - 2.0 * 71.4);
+        let (column, list) = (grid.live(6).get(1), grid.settings().get(0));
+        for width in [column.width(), list.width()] {
+            assert!(
+                width >= share * grid.body.width() - 0.1,
+                "{size:?}: {width}"
+            );
+        }
+        // In a narrow window the notch leaves less room than a column.
+        if size[0] >= 2559.0 * grid.unit.u - 0.01 {
+            assert!(
+                (second.max.x - list.max.x).abs() < 0.1,
+                "{size:?}: {second:?} {list:?}"
+            );
+            assert!(
+                (third.min.x - column.min.x).abs() < 0.1,
+                "{size:?}: {third:?} {column:?}"
+            );
+        }
     }
 }
 
@@ -166,7 +219,7 @@ fn test_dui32_units_are_bounded_for_any_window() {
         [1e9, 1e9],
     ] {
         let unit = Unit::new(vec2(size[0], size[1]));
-        assert!((0.40..=0.62).contains(&unit.u), "{size:?}: {unit:?}");
+        assert!((0.40..=1.0).contains(&unit.u), "{size:?}: {unit:?}");
         assert!(unit.text >= unit.u && unit.text >= 0.46);
     }
     // The smallest letters of the design (24) stay readable in the smallest window.

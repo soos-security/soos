@@ -23,15 +23,16 @@ request, a progress that is not real, a tile inside a tile.
 
 ## 2. Units
 
-The design frame is 2559 x 1449 pixels, a maximised window of 1280 x 725 points at two pixels per point. One design
-pixel is `u` points (`interface/grid.rs`, `Unit`):
+The design frame is 2559 x 1449 pixels: a maximised window on a screen of 2560 x 1600, which has 1280 x 725 points at
+two pixels per point and 2559 x 1449 points at one. One design pixel is `u` points (`interface/grid.rs`, `Unit`):
 
 ```
-u    = clamp(min(width / 2559, height / 1240), 0.40, 0.62)      places and sizes
+u    = clamp(min(width / 2559, height / 1240), 0.40, 1.0)       places and sizes
 text = max(u, 0.46)                                              letters, and the lines that carry them
 ```
 
-So the letters stay readable in the smallest window (900 x 600 points) and nothing becomes huge on a very large one.
+So the letters stay readable in the smallest window (900 x 600 points), and the interface follows the window up to its
+own size: on a larger screen nothing is enlarged, the columns and the tabs get wider (section 5).
 
 ## 3. Colours
 
@@ -88,8 +89,9 @@ Values in design pixels (`interface/grid.rs`; matrix `DUI30` to `DUI32`).
 | Profiles | list; on the right details 739, faces on this PC 511.9 |
 | Settings | list of the sections 715, page |
 
-In a window that is not the design frame, margins, gaps and columns keep their size and the left tile takes the
-difference. The heights of the right column follow the window, but never go under what their lines need: the avatar
+In a window wider than the design frame, margins and gaps keep their size; the right column, the list of the settings
+and each pair of tabs keep their share of the width (715 of 2416.2), so that a pair always ends where the column under
+it ends. In a narrow window the notch makes the tabs shorter. The heights of the right column follow the window, but never go under what their lines need: the avatar
 gets shorter first, then leaves under 250 design pixels. Notices take their own row above the tiles, which get shorter;
 nothing is covered. The picture of the camera is always whole, never cut and never stretched.
 

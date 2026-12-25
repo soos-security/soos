@@ -267,7 +267,15 @@ fn test_dui105_keyboard() {
 /// DUI106: in every window each word stays in the tour, and two texts never lie on each other.
 #[test]
 fn test_dui106_every_size() {
-    for size in [[900.0, 600.0], [1120.0, 780.0], DESIGN, [1920.0, 1080.0]] {
+    for size in [
+        [900.0, 600.0],
+        [1120.0, 780.0],
+        DESIGN,
+        [1920.0, 1080.0],
+        [2560.0, 1536.0],
+        [3440.0, 1400.0],
+        [3840.0, 2160.0],
+    ] {
         for page in 0..TOUR_PAGE_COUNT {
             let mut shown = Shown::new(size, page);
             shown.failure = Some("The phone companion did not start again.");

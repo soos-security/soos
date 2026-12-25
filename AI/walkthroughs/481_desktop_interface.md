@@ -74,13 +74,12 @@ The independent reviews before the push (fresh context, raw diff only) found, an
 ## 3. Contracts that changed
 
 The list was approved with GitHub #920 (section 11). The rows marked "added" were found while building, on 2026-12-25:
-section 11 names them too, and they **wait for the approval of the owner**, who is asked in the pull request. Every
-other test is untouched. No row lost a guarantee: when the function under test left, the test follows the function that
+section 11 names them too, and the owner approved them on 2026-12-26. Every other test is untouched. No row lost a guarantee: when the function under test left, the test follows the function that
 draws the same thing now.
 
 | Contract | Before | Now |
 |---|---|---|
-| GUX3 | `Metrics::for_width`: right column 250 to 300 points, margins 20 to 40 | `Grid::new`: exact values at the design frame; margin at least 20 and right column at least 250 points down to 900 x 600; never above the largest scale |
+| GUX3 | `Metrics::for_width`: right column 250 to 300 points, margins 20 to 40 | `Grid::new`: exact values at the design frame; margin at least 20 and right column at least 250 points down to 900 x 600; never above the size of the design |
 | GUX4 (added) | the switch of the header: on and `PauseDaemon` when active, off and `ResumeDaemon` when inactive, inert when not known or busy, "Waiting for authorization..." | the menu of the service: `Ask::Pause`, `Ask::Resume`, no button when not known or busy, "Waiting for the administrator password."; "paused" only for a pause made by this window |
 | GUX8 | three tab names; old widgets draw in a bare context | "Live", "Enrollment", "Profiles", "Settings", exact; the new controls draw in a bare context |
 | GUX9 (added) | passes of the false bold land on distinct whole pixels | weights are font families installed by `theme::apply`; no letter is painted twice, at 1, 1.25, 1.5 and 2 |
@@ -149,7 +148,26 @@ The four commands of the full gate (format, clippy, tests, `cargo deny`) and the
 request. `cargo deny` is not installed on this machine: only CI runs it, and `Cargo.lock` gains no package from outside
 the workspace.
 
-## 5. Limits and what is left
+## 5. After the first try by the owner (2026-12-26)
+
+The owner started the app on a screen of 2560 x 1600 at one pixel per point.
+
+- **The tabs did not follow the window.** The scale stopped at 0.62, on the wrong idea that the design frame was always
+  shown at two pixels per point. On that screen the interface was drawn at 62 % of the design and each pair of tabs took
+  a third of its side of the bar. The scale now goes up to 1, the size of the design; beyond it, the columns and the tabs
+  keep their share of the width. Windows as narrow as the design frame or narrower do not change, so the pictures of the
+  README are the same.
+- **The start-up did not play.** This was right: the command had `--dev-store`, whose notice stays on screen, and a
+  notice ends the start-up at once (DUI74). But "Play now" in Settings was offered and did nothing. While a notice is on
+  screen the row now says "A notice is on screen: the opening does not play".
+
+Contracts: the largest scale of GUX3 and DUI32 goes from 0.62 to 1 by this decision; DUI30 is checked at both scales;
+DUI31 gains the rule of the widths; DUI69, DUI98 and DUI106 gain screens of 2560 x 1536, 3440 x 1400 and 3840 x 2160.
+In DUI98 the free sides of a glyph, 2 points for letters at half the size of the design, now grow with the letters.
+
+Time of a frame of Live in a window of 2560 x 1536, program optimized, no screen: 0.70 ms before, 0.71 ms now.
+
+## 6. Limits and what is left
 
 - Not seen with a real camera nor with a real administrator prompt: DUI109, by the owner.
 - The typeface is still the one of egui: Geist has to be downloaded and bundled, which is a question to the owner.

@@ -39,6 +39,7 @@ struct Settings {
     preferences: Preferences,
     forced: bool,
     reduced: bool,
+    warned: bool,
     state: State,
 }
 
@@ -53,6 +54,7 @@ impl Settings {
             preferences: Preferences::default(),
             forced: false,
             reduced: false,
+            warned: false,
             state: State::default(),
         };
         settings.draw();
@@ -83,6 +85,7 @@ impl Settings {
             preferences: self.preferences,
             motion_forced: self.forced,
             motion_reduced: self.reduced,
+            warned: self.warned,
             models_verified: true,
         };
         let state = &mut self.state;
@@ -316,7 +319,16 @@ fn test_dui65_the_rows_of_this_app() {
     settings.draw();
     assert!(settings.bench.says("Set by the command line"));
 
+    // A warning ends the opening at once: the page does not offer what would not play.
+    settings.warned = true;
+    settings.draw();
+    assert!(!settings.bench.says("Play now"));
+    assert!(settings
+        .bench
+        .says("A notice is on screen: the opening does not play"));
+
     // Where nothing moves there is nothing to play, and the row says so.
+    settings.warned = false;
     settings.reduced = true;
     settings.draw();
     assert!(!settings.bench.says("Play now"));
@@ -449,7 +461,15 @@ fn test_dui68_keyboard() {
 /// texts never lie on each other.
 #[test]
 fn test_dui69_every_size() {
-    for size in [[900.0, 600.0], [1120.0, 780.0], DESIGN, [1920.0, 1080.0]] {
+    for size in [
+        [900.0, 600.0],
+        [1120.0, 780.0],
+        DESIGN,
+        [1920.0, 1080.0],
+        [2560.0, 1536.0],
+        [3440.0, 1400.0],
+        [3840.0, 2160.0],
+    ] {
         let mut settings = Settings::new(size, MotionPrefs::REDUCED);
         settings.reading = Some(reading("[presence]\nenabled = false\n", REMOTE));
         for section in &SECTIONS {

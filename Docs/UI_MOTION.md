@@ -462,7 +462,8 @@ replaced, in `soos-gui`, by:
   whole from the first frame of the page, and the status line has its colour.
 - Everything of section 12.1 stays: once per launch, any click or key skips it and is not given to the page, reduced
   motion never starts it, 12 s of visible time at most, no texture left behind. "Play now" in Settings plays it again
-  and is the only way to see it twice; the preference "Opening animation" turns it off.
+  and is the only way to see it twice; while a notice is on screen it would end at once, so the row says that instead
+  of the button. The preference "Opening animation" turns it off.
 - The first-run tour waits for its end.
 
 ### 13.4 Repaint budget
