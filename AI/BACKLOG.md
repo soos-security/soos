@@ -2205,3 +2205,19 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 - [ ] **#840.B2** — the behaviour library, soos-state reactions and the clock and field extras (LEY34–LEY41)
 - [ ] **#840.B3** — pointer games and the notch paw swipe (LEY42–LEY45)
 - [ ] **#840.C** — giant LED wall mode and its safeguards (LEY46–LEY56)
+
+## New Interface of the Phone Page (GitHub #904)
+
+### GitHub #921 — feat(remote): new interface of the phone app (umbrella #904)
+
+> **Branch**: `feat/remote-interface-rework` (#921.1); one branch of its own for each other part
+> **Spec**: `AI/architect_spec_phone_interface.md`
+> **ADR**: 2026-12-25 "New Interface of the Phone Page"
+> **VERIFICATION_MATRIX**: PHI1–PHI12; migrated rows BRV8–BRV11, RMC, RMO, RXB, PTR, LOC, PPF, ITA, RPW
+> **Status**: owner's go-ahead of 2026-12-25; in progress on its branch (draft pull request until the owner has used it).
+
+- [x] **#921.1** — the page: five tabs, sheets, light and dark, start-up, monitor, reach, corners by style sheet, buttons of the map apps, thread of the attempts and offline periods, the three yes-or-no fields for a signed-in phone (PHI1–PHI11)
+- [ ] **#921.2** — Activity: crate `soos-activity`, record of the daemon, `GET /api/activity`, methods, "since", lost mode (separate pull request, security audit first)
+- [ ] **#921.3** — map drawn from data that the PC downloads: decoder, protocol, sandboxed service, setting (separate pull request, security audit first)
+- [ ] **#921.4** — corner of the screen given by the Android app, battery of the phone for the desktop app
+- [ ] **#921.5** — finish: README pictures, measures after, the owner's check on an iPhone and on an Android phone (PHI12)

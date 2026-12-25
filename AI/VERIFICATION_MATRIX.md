@@ -5222,3 +5222,23 @@ Contract migrations of this component: M3 (harness copies the helper), M6 and M7
 | PLE13 | The pure GATT profile module in `soos-proximity` holds the paths, the BlueZ-only dispatch and the bounded registrar; only the daemon uses it; documented | `soos-invariants::proximity_le_link_contract::test_ple13_pure_gatt_profile_module` | ✅ Verified |
 | PLE14 | The link is kept only while tap unlock runs: `keep_link` spawned once in the tap driver branch and joined at shutdown | `soos-invariants::proximity_le_link_contract::test_ple14_link_only_with_tap_unlock` | ✅ Verified |
 | PLE15 | Hardware: after a lock, a phone return, a `bluetooth.service` restart, a suspend and resume, one hour unlocked (no false walk-away), and with an LE-only phone if available: no classic profile connection, no `(AVRCP)` input device, a working tap unlock | Manual check by the owner (`Docs/PROXIMITY_TAP_UNLOCK.md` "The Bluetooth link: LE only") | ⏳ Owner hardware check |
+
+## Component: new interface of the phone page (GitHub #921, umbrella #904; branch `feat/remote-interface-rework`, walkthrough 482; ADR 2026-12-25 "New Interface of the Phone Page"; spec `AI/architect_spec_phone_interface.md`; `Docs/REMOTE_COMPANION.md` section 2e, `Docs/UI_MOTION.md` section 14)
+
+The start-up of the page is in the migrated rows BRV8 to BRV11, its movements in RMO1 to RMO13, its colours and their
+contrast in RMC76 to RMC88. The browser bench (RPW1 to RPW5) plays the page in Chromium, Firefox and WebKit.
+
+| # | Criterion | Evidence | Status |
+|---|---|---|---|
+| PHI1 | A caller with a web session learns which actions are open to it (`lock`, `locate`, `camera_while_unlocked`), for the network of its request | `crates/remote/tests/it/phone_interface_tests.rs` (`test_phi1_a_signed_in_caller_learns_which_actions_are_open`) | ✅ Verified |
+| PHI2 | Without a web session the answer is the one of before, on the own network too | `crates/remote/tests/it/phone_interface_tests.rs` (`test_phi2_without_a_session_nothing_new_is_said`) | ✅ Verified |
+| PHI3 | What the answer says is what the action does | `crates/remote/tests/it/phone_interface_tests.rs` (`test_phi3_the_answer_is_what_the_action_does`) | ✅ Verified |
+| PHI4 | The first load weighs 260,000 bytes at most and is made of the six files of the page | `soos-invariants::remote_phone_interface_contract::test_phi4_first_load_stays_within_the_budget` | ✅ Verified |
+| PHI5 | One sheet asks before a protected action: a new press only, 0.5 s after it opened, never a held key; "Cancel" stops the passkey check and a late answer sends nothing | `soos-invariants::remote_phone_interface_contract::test_phi5_a_question_is_answered_by_a_new_press_only`, `soos-invariants::remote_phone_interface_contract::test_phi5_cancel_never_comes_too_late` | ✅ Verified |
+| PHI6 | The bar takes the corner of the phone: the table of the iPhones, the average, and one checked number of the address | `soos-invariants::remote_phone_interface_contract::test_phi6_the_bar_takes_the_corner_of_the_phone`, `soos-invariants::remote_phone_interface_contract::test_phi6_the_corner_of_an_address_is_a_checked_number` | ✅ Verified |
+| PHI7 | Five tabs and their panels; a function that is off keeps its place and says why | `soos-invariants::remote_phone_interface_contract::test_phi7_five_tabs_and_their_panels`, `soos-invariants::remote_phone_interface_contract::test_phi7_a_function_that_is_off_keeps_its_place` | ✅ Verified |
+| PHI8 | Nothing old is shown as current, and the page tries again by itself | `soos-invariants::remote_phone_interface_contract::test_phi8_nothing_old_is_shown_as_current` | ✅ Verified |
+| PHI9 | The thread of Activity holds real records only, and always an attempt that was not looked at | `soos-invariants::remote_phone_interface_contract::test_phi9_the_thread_shows_real_records` | ✅ Verified |
+| PHI10 | One request of each kind at load, and a text for every refusal | `soos-invariants::remote_phone_interface_contract::test_phi10_one_load_and_a_text_for_each_refusal` | ✅ Verified |
+| PHI11 | ADR, spec, motion chapter, guide of the page, prototype, matrix and walkthrough agree with the page | `soos-invariants::remote_phone_interface_contract::test_phi11_the_documents_follow_the_page` | ✅ Verified |
+| PHI12 | Hardware: every screen and action on an iPhone (home-screen app) and on an Android phone, light and dark, back gesture included; the bar follows the corners of the screen | Manual check by the owner | ⬜ Pending (owner hardware check) |

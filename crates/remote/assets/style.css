@@ -1,6 +1,6 @@
 /*
  * soos remote: the phone page (GitHub #921, spec AI/architect_spec_phone_interface.md; look
- * Docs/UI_DESIGN.md, movements Docs/UI_MOTION.md section 14). The palette and the motion tokens
+ * Docs/REMOTE_COMPANION.md section 2e, movements Docs/UI_MOTION.md section 14). The palette and the motion tokens
  * mirror crates/gui/src/theme.rs (same names in kebab case, same values). Rules use the roles
  * below, never a colour of their own. Light is the default; the one dark block changes roles
  * only. Every change that needs script (curtain, change of page, opening of a row) is in scene.js.

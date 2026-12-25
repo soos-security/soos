@@ -2603,6 +2603,9 @@ fn test_rmc_s54_system_fonts_and_fixed_asset_set() {
 
 /// Test 74 (RMC87): the page design is documented in `Docs/REMOTE_COMPANION.md` §2e, the ADR
 /// exists and the tester contract is recorded.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the button "Unlock now"
+/// is now "Unlock the PC"; every other word is kept.
 #[test]
 fn test_rmc_s55_brand_is_documented() {
     let doc = read(REMOTE_DOC);
@@ -2620,7 +2623,7 @@ fn test_rmc_s55_brand_is_documented() {
         "#E59BDC",
         "crates/gui/src/theme.rs",
         "prefers-color-scheme",
-        "Unlock now",
+        "Unlock the PC",
         "apple-touch-icon.png",
         "rsvg-convert",
     ] {

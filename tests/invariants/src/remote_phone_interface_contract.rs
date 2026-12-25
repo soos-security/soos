@@ -34,7 +34,7 @@ const SCENE_JS: &str = "crates/remote/assets/scene.js";
 const INDEX: &str = "crates/remote/assets/index.html";
 
 /// What a browser loads before the page can be used, and the limit of the whole in bytes
-/// (#921 section 10: 260 kB without a font; 224 kB before).
+/// (#921 section 10: 260 kB without a font; 225 kB before).
 const FIRST_LOAD: [&str; 6] = [
     "index.html",
     "style.css",
@@ -472,4 +472,102 @@ fn test_phi10_one_load_and_a_text_for_each_refusal() {
         "showLogin(access.session===true||access.mode===\"funnel\"?SESSION_ENDED_TEXT:NEEDS_SESSION_TEXT);"
     ));
     assert!(function(&code, "locateFailed").contains("locate_tailnet_only:LOCATE_TAILNET_TEXT,"));
+}
+
+/// PHI11: the documents tell the page that exists: one decision that says what does not move, the
+/// spec with its two annexes, the tokens of the phone in the motion chapter, the page of the
+/// companion without a word of the old screens, a prototype that asks the network for nothing.
+#[test]
+fn test_phi11_the_documents_follow_the_page() {
+    let decisions = read("AI/DECISIONS.md");
+    let adr = decisions
+        .lines()
+        .find(|line| line.contains("**[2026-12-25] New Interface of the Phone Page"))
+        .expect("the decision is one line of AI/DECISIONS.md");
+    for needle in [
+        "Content Security Policy is the same byte for byte",
+        "opens no Internet socket",
+        "nothing is optimistic",
+        "no request leaves before its button",
+        "anybody else gets the answer of before",
+        "AbortController",
+        "260,000 bytes",
+    ] {
+        assert!(adr.contains(needle), "the decision says: {needle}");
+    }
+    let spec = read("AI/architect_spec_phone_interface.md");
+    for heading in ["## 2. What must not change", "# Annex A", "# Annex B"] {
+        assert!(spec.contains(heading), "{heading}");
+    }
+
+    // The tokens of the phone are written once, with the value of the style sheet.
+    let motion = read("Docs/UI_MOTION.md");
+    let chapter = motion
+        .split("\n## ")
+        .find(|part| part.starts_with("14. The phone page"))
+        .expect("the motion chapter of the phone");
+    let css = read("crates/remote/assets/style.css");
+    for token in [
+        "--t-choice",
+        "--t-line",
+        "--t-padlock",
+        "--t-waiting",
+        "--ease-phone",
+    ] {
+        let start = format!("  {token}: ");
+        let value = css
+            .lines()
+            .find_map(|line| line.strip_prefix(start.as_str()))
+            .unwrap_or_else(|| panic!("{token} is a token"))
+            .trim_end_matches(';');
+        let row = format!("| `{token}` | `{value}` |");
+        assert!(chapter.contains(&row), "Docs/UI_MOTION.md 14.4: {row}");
+    }
+
+    let guide = read("Docs/REMOTE_COMPANION.md");
+    for old in [
+        "reveal.js",
+        "Unlock now",
+        "Start camera view",
+        "Skip tour",
+        "Enable notifications",
+        "*Acknowledge*",
+    ] {
+        assert!(!guide.contains(old), "the guide still says {old:?}");
+    }
+    let html = read(INDEX);
+    for word in [
+        "Unlock the PC",
+        "Start the view",
+        "Discover soos",
+        "Turn on notifications",
+    ] {
+        assert!(
+            html.contains(word) && guide.contains(word),
+            "{word:?} is on the page and in its guide"
+        );
+    }
+
+    let prototype = read("Docs/prototypes/phone_app_prototype.html");
+    for request in [
+        "http://",
+        "https://",
+        "fetch(",
+        "XMLHttpRequest",
+        "<link",
+        "@import",
+    ] {
+        assert!(!prototype.contains(request), "the prototype has {request}");
+    }
+
+    let matrix = read("AI/VERIFICATION_MATRIX.md");
+    for id in 1..=12 {
+        assert!(
+            matrix.contains(&format!("| PHI{id} |")),
+            "matrix row PHI{id}"
+        );
+    }
+    assert!(workspace_root()
+        .join("AI/walkthroughs/482_phone_interface.md")
+        .is_file());
 }

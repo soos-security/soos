@@ -1680,6 +1680,9 @@ fn test_ptr_s9_no_inline_style_animation_or_markup_change() {
 // ---------------------------------------------------------------------------------------------
 
 /// PTR-S10 (PTR10): ADR, matrix rows, operator documentation and walkthrough.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the button "Skip tour"
+/// is now "Skip"; every other word is kept.
 #[test]
 fn test_ptr_s10_documentation_adr_matrix_and_walkthrough() {
     let decisions = read(DECISIONS);
@@ -1699,7 +1702,7 @@ fn test_ptr_s10_documentation_adr_matrix_and_walkthrough() {
     for needle in [
         TOUR_KEY,
         "Feature tour",
-        "Skip tour",
+        "\"Skip\"",
         "private",
         "soos desktop app",
     ] {
