@@ -10,8 +10,8 @@
 
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, Pos2, Rect, Sense, TextureId, Ui, Vec2, WidgetInfo,
-    WidgetType,
+    self, pos2, vec2, Align, Align2, Color32, Id, Pos2, Rect, Sense, TextureId, Ui, Vec2,
+    WidgetInfo, WidgetType,
 };
 
 use super::camera::Card;
@@ -20,7 +20,7 @@ use super::grid::Unit;
 use super::shell::Page;
 use super::{icons, Ask};
 use crate::state::LatestFrameData;
-use crate::theme;
+use crate::{motion, theme};
 
 /// The whole of a texture.
 pub const WHOLE: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
@@ -132,9 +132,14 @@ fn message(page: &mut Page<'_>, inner: Rect, feed: &Feed<'_>) -> Option<Ask> {
         );
         message_words(ui, unit, inner, feed)
     };
-    // A problem is at full strength on its first frame; the rest may arrive.
+    let id = Id::new("soos_camera_card");
+    let title = id.with(card.title.as_ref()).value();
+    let fade = motion::fade_in_on_change(page.ui.ctx(), id, title, theme::T_SHORT);
+    // A problem is at full strength on its first frame, and so is a card with a way out. Only a
+    // camera on its way fades in.
+    let fade = if card.settings { 1.0 } else { fade };
     if card.calm {
-        page.over(paint)
+        page.over(|ui, unit| motion::with_opacity(ui, fade, |ui| paint(ui, unit)))
     } else {
         page.warning(paint)
     }

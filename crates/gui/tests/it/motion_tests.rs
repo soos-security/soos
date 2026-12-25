@@ -34,10 +34,12 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use eframe::egui::{self, pos2, vec2, Color32, Id, Rect};
+use soos_gui::app::AppTab;
 use soos_gui::args::GuiArgs;
 use soos_gui::daemon_control::DaemonState;
-use soos_gui::header::{self, DaemonSwitch};
-use soos_gui::interface::grid::Unit;
+use soos_gui::interface::dialogs;
+use soos_gui::interface::grid::{Grid, Unit};
+use soos_gui::interface::shell::{self, Service, TABS};
 use soos_gui::motion::portal::{
     interpret, PortalReader, PortalReadings, SettingValue, SettingsBus,
 };
@@ -817,6 +819,35 @@ fn test_gmo6_animation_time_follows_prefs_and_default_is_reduced() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The bar of the window
+// ---------------------------------------------------------------------------------------------
+
+/// The window of these tests, and its grid.
+fn grid() -> Grid {
+    Grid::new(
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 725.0)),
+        0.0,
+    )
+}
+
+/// The service in `state` and nothing else that was read.
+fn service(state: DaemonState, busy: bool) -> Service {
+    Service {
+        state,
+        busy,
+        paused_here: false,
+        off: None,
+        lost: None,
+        absence_lock: None,
+    }
+}
+
+fn bar(ui: &mut egui::Ui, open: AppTab, service: &Service) {
+    let asked = shell::bar(ui, &grid(), open, service, None);
+    assert_eq!(asked, None, "nothing is asked for without a click");
+}
+
+// ---------------------------------------------------------------------------------------------
 // GMO7 — repaint budget
 // ---------------------------------------------------------------------------------------------
 
@@ -913,27 +944,36 @@ fn test_gmo7_pending_star_angle_quarter_turn_per_period() {
     }
 }
 
-/// GMO7: widgets at rest request nothing; the busy daemon panel only the ambient repaint.
+/// GMO7: the bar at rest requests nothing, whatever the state of the service; while an
+/// administrator prompt is open, the dialog that says so requests only the ambient repaint.
 #[test]
-fn test_gmo7_daemon_panel_repaint_budget() {
+fn test_gmo7_bar_and_waiting_dialog_repaint_budget() {
+    for state in [
+        DaemonState::Active,
+        DaemonState::Inactive,
+        DaemonState::Unknown,
+    ] {
+        let ctx = ctx_with(MotionPrefs::FULL);
+        let idle = service(state, false);
+        for _ in 0..10 {
+            let _ = pass(&ctx, 1.0 / 60.0, |ui| {
+                bar(ui, AppTab::LiveInspection, &idle)
+            });
+        }
+        for frame in 0..120 {
+            let delay = pass(&ctx, 1.0 / 60.0, |ui| {
+                bar(ui, AppTab::LiveInspection, &idle)
+            });
+            assert_eq!(delay, Duration::MAX, "{state:?}: idle frame {frame}");
+        }
+    }
     let ctx = ctx_with(MotionPrefs::FULL);
-    let panel = Rect::from_min_size(pos2(600.0, 0.0), vec2(260.0, 41.0));
-    let idle = DaemonSwitch::new(DaemonState::Active, false);
-    for _ in 0..10 {
-        let _ = pass(&ctx, 1.0 / 60.0, |ui| {
-            let _ = header::daemon_panel(ui, panel, &idle);
+    let mut delay = Duration::MAX;
+    for _ in 0..90 {
+        delay = pass(&ctx, 1.0 / 60.0, |ui| {
+            dialogs::waiting(ui.ctx(), grid().unit, true)
         });
     }
-    for frame in 0..120 {
-        let delay = pass(&ctx, 1.0 / 60.0, |ui| {
-            let _ = header::daemon_panel(ui, panel, &idle);
-        });
-        assert_eq!(delay, Duration::MAX, "idle frame {frame}");
-    }
-    let busy = DaemonSwitch::new(DaemonState::Active, true);
-    let delay = pass(&ctx, 1.0 / 60.0, |ui| {
-        let _ = header::daemon_panel(ui, panel, &busy);
-    });
     assert!(is_ambient_repaint(delay), "{delay:?}");
 }
 
@@ -1040,33 +1080,45 @@ fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
         .collect()
 }
 
-/// GMO9: no `egui::Spinner` remains in the header and the camera status card; the pending
-/// daemon panel paints the star and keeps "Waiting for authorization..." visible.
+/// GMO9: no `egui::Spinner` remains in the app; while an administrator prompt is open the dialog
+/// paints the star and keeps its sentence visible, and the service menu offers nothing.
 #[test]
 fn test_gmo9_spinners_replaced_and_authorization_text_visible() {
-    for (name, src) in [
-        ("header.rs", include_str!("../../src/header.rs")),
-        (
-            "camera_status.rs",
-            include_str!("../../src/camera_status.rs"),
-        ),
-    ] {
-        assert!(!src.contains("Spinner"), "{name} still uses egui::Spinner");
+    let mut folders = vec![std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src"
+    ))];
+    let mut read = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let src = std::fs::read_to_string(&path).unwrap();
+                assert!(!src.contains("Spinner"), "{path:?} uses egui::Spinner");
+                read += 1;
+            }
+        }
     }
+    assert!(read > 40, "the sources were read");
     for prefs in [MotionPrefs::FULL, MotionPrefs::REDUCED] {
         let ctx = ctx_with(prefs);
-        let panel = Rect::from_min_size(pos2(600.0, 0.0), vec2(260.0, 41.0));
-        let busy = DaemonSwitch::new(DaemonState::Inactive, true);
-        let shapes = pass_shapes(&ctx, |ui| {
-            assert!(header::daemon_panel(ui, panel, &busy).is_none());
-        });
-        assert!(
-            texts(&shapes)
-                .iter()
-                .any(|t| t == "Waiting for authorization..."),
-            "{prefs:?}: {:?}",
-            texts(&shapes)
-        );
+        let mut shapes = Vec::new();
+        for _ in 0..90 {
+            shapes = pass_shapes(&ctx, |ui| dialogs::waiting(ui.ctx(), grid().unit, true));
+        }
+        for text in [
+            "Waiting for your password",
+            "Your system is asking for the administrator password in its own window. To cancel, \
+             close that window.",
+        ] {
+            assert!(
+                texts(&shapes).iter().any(|t| t == text),
+                "{prefs:?}: {:?}",
+                texts(&shapes)
+            );
+        }
         let star_meshes = shapes
             .iter()
             .filter(|c| match &c.shape {
@@ -1077,6 +1129,9 @@ fn test_gmo9_spinners_replaced_and_authorization_text_visible() {
             .count();
         assert!(star_meshes >= 1, "{prefs:?}: the pending star is painted");
     }
+    let (_, sentence, button) = service(DaemonState::Inactive, true).words();
+    assert_eq!(sentence, Some("Waiting for the administrator password."));
+    assert_eq!(button, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1123,41 +1178,64 @@ fn test_gmo10_motion_module_has_no_panic_path_or_allocation() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// GMO11 — tab pill
+// GMO11 — tabs
 // ---------------------------------------------------------------------------------------------
 
-/// GMO11 (G3): the tab pill appears at its target, slides to a newly active tab over `T_MEDIUM`
-/// with the standard easing, follows its own tab at once when only the rectangle moves (window
-/// resize), and is at the new target at once under reduced motion.
+/// GMO11 (N3): the pill of the opened tab fades in at its place over 0.2 s while the old one fades
+/// out at its own; nothing slides. First sight is at rest, a tab opened in the middle of a fade goes
+/// on from what is on screen, and under reduced motion the change is done at once.
 #[test]
-fn test_gmo11_tab_pill_slides_between_tabs() {
-    let a = Rect::from_min_max(pos2(200.0, 0.0), pos2(420.0, 44.0));
-    let b = Rect::from_min_max(pos2(420.0, 0.0), pos2(600.0, 44.0));
+fn test_gmo11_the_pill_of_the_open_tab_fades_in_at_its_place() {
+    let running = service(DaemonState::Active, false);
+    // Opacity of the pill of each tab, and nothing pale anywhere else in the bar.
+    let pills = |ctx: &egui::Context, open: usize| -> [u8; 4] {
+        let shapes = pass_shapes(ctx, |ui| bar(ui, TABS[open].0, &running));
+        let mut alpha = [0; 4];
+        for clipped in &shapes {
+            let egui::Shape::Rect(shape) = &clipped.shape else {
+                continue;
+            };
+            // The pale of a pill at that opacity, give or take the rounding; the veil under the
+            // pointer is white and the bar is blue.
+            let pale = theme::PALE.gamma_multiply(f32::from(shape.fill.a()) / 255.0);
+            let near = |a: u8, b: u8| a.abs_diff(b) <= 1;
+            if near(shape.fill.r(), pale.r())
+                && near(shape.fill.b(), pale.b())
+                && shape.fill.a() > 0
+                && shape.rect.height() > 15.0
+            {
+                let tab = (0..4).find(|i| shape.rect == grid().tab(*i));
+                alpha[tab.expect("a pill stands at the place of its tab")] = shape.fill.a();
+            }
+        }
+        alpha
+    };
     let ctx = ctx_with(MotionPrefs::FULL);
-    let mut shown = Rect::NOTHING;
-    let _ = pass(&ctx, 1.0 / 60.0, |ui| shown = header::tab_pill(ui, a, 0));
-    assert_eq!(shown, a, "first sight is at rest");
-    let _ = pass(&ctx, 1.0 / 60.0, |ui| shown = header::tab_pill(ui, b, 1));
-    assert!(shown.min.x > a.min.x && shown.min.x < b.min.x, "{shown:?}");
-    assert!(shown.max.x > a.max.x && shown.max.x < b.max.x, "{shown:?}");
-    for _ in 0..30 {
-        let _ = pass(&ctx, 1.0 / 60.0, |ui| shown = header::tab_pill(ui, b, 1));
+    assert_eq!(pills(&ctx, 0), [255, 0, 0, 0], "first sight is at rest");
+    let mut before = pills(&ctx, 3);
+    assert!((1..255).contains(&before[3]) && (1..255).contains(&before[0]));
+    for frame in 1..=12 {
+        let now = pills(&ctx, 3);
+        assert!(now[3] >= before[3] && now[0] <= before[0], "frame {frame}");
+        assert_eq!([now[1], now[2]], [0, 0], "no pill travels over them");
+        before = now;
     }
-    assert_eq!(shown, b);
-    let resized = b.translate(vec2(-37.0, 0.0));
-    let _ = pass(&ctx, 1.0 / 60.0, |ui| {
-        shown = header::tab_pill(ui, resized, 1)
-    });
-    assert_eq!(shown, resized, "the same tab is followed at once");
+    assert_eq!(before, [0, 0, 0, 255], "done within 0.2 s");
+
+    // Interrupted: it goes on from where it was, without a jump.
+    let _ = pills(&ctx, 1);
+    let half = pills(&ctx, 1);
+    let back = pills(&ctx, 3);
+    assert!(half[1] > 0 && back[1] > 0 && back[1] < 255);
+    assert!(half[3].abs_diff(back[3]) < 110, "{half:?} {back:?}");
+    for _ in 0..13 {
+        let _ = pills(&ctx, 3);
+    }
+    assert_eq!(pills(&ctx, 3), [0, 0, 0, 255]);
 
     let reduced = ctx_with(MotionPrefs::REDUCED);
-    let _ = pass(&reduced, 1.0 / 60.0, |ui| {
-        shown = header::tab_pill(ui, a, 0)
-    });
-    let _ = pass(&reduced, 1.0 / 60.0, |ui| {
-        shown = header::tab_pill(ui, b, 1)
-    });
-    assert_eq!(shown, b);
+    assert_eq!(pills(&reduced, 0), [255, 0, 0, 0]);
+    assert_eq!(pills(&reduced, 3), [0, 0, 0, 255]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1246,11 +1324,11 @@ fn test_gmo12_fade_in_on_change() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// GMO13 — star turn
+// GMO13 — star turn, and the state of the service
 // ---------------------------------------------------------------------------------------------
 
 /// GMO13 (G8): the star at angle 0 paints exactly the unrotated mark; a turned star paints a
-/// rotated mesh; the star tile springs to 45° on a confirmed paused daemon.
+/// rotated mesh.
 #[test]
 fn test_gmo13_star_turn_and_rotation_at_rest() {
     let ctx = ctx_with(MotionPrefs::FULL);
@@ -1269,20 +1347,36 @@ fn test_gmo13_star_turn_and_rotation_at_rest() {
         .iter()
         .any(|c| matches!(c.shape, egui::Shape::Mesh(_))));
     assert_ne!(plain, turned);
+}
 
-    let _ = pass(&ctx, 1.0 / 60.0, |ui| {
-        soos_gui::widgets::star_tile_turned(ui, rect, false)
-    });
-    assert_eq!(soos_gui::widgets::star_turn_degrees(&ctx), 0.0);
-    for _ in 0..40 {
-        let _ = pass(&ctx, 1.0 / 60.0, |ui| {
-            soos_gui::widgets::star_tile_turned(ui, rect, true)
-        });
+/// GMO13 (G8): the line under the logo tells a confirmed state, whole, on the first frame that
+/// knows it: amber only when the service is known to be stopped, green only when it is known to run,
+/// neither when nothing was read.
+#[test]
+fn test_gmo13_the_status_line_tells_a_confirmed_state_at_once() {
+    let ctx = ctx_with(MotionPrefs::FULL);
+    let width = |shapes: &[egui::epaint::ClippedShape], color: Color32| -> f32 {
+        let line = |c: &egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::Rect(r) if r.fill == color => r.rect.width(),
+            _ => 0.0,
+        };
+        shapes.iter().map(line).fold(0.0, f32::max)
+    };
+    let whole = grid().unit.px(343.0);
+    use DaemonState::{Active, Inactive, Unknown};
+    for state in [Unknown, Active, Inactive, Unknown, Inactive, Active] {
+        let known = service(state, false);
+        let shapes = pass_shapes(&ctx, |ui| bar(ui, AppTab::LiveInspection, &known));
+        let (green, amber) = (
+            width(&shapes, theme::LINE_ACTIVE),
+            width(&shapes, theme::LINE_PAUSED),
+        );
+        match state {
+            Active => assert!(green >= whole && amber == 0.0, "{green} {amber}"),
+            Inactive => assert!(amber >= whole && green == 0.0, "{green} {amber}"),
+            Unknown => assert!(green == 0.0 && amber == 0.0, "{green} {amber}"),
+        }
     }
-    assert_eq!(
-        soos_gui::widgets::star_turn_degrees(&ctx),
-        theme::STAR_TURN_DEG
-    );
 }
 
 // ---------------------------------------------------------------------------------------------

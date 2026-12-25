@@ -208,13 +208,27 @@ done
 UNSAFE_HITS=$(echo "$RAW_DIFF" | grep -E '^\+[^+].*\bunsafe\b' || true)
 FORBIDDEN_UNSAFE=$(git diff "$MERGE_BASE" -- "${BUSINESS_PATHS[@]}" 2>/dev/null | grep -E '^\+[^+].*\bunsafe\b' | grep -vE '^\+\s*//' || true)
 # A removed attribute only counts if the file no longer declares it (moves/reformatting are fine).
+# A deleted file counts too, unless every root of its crate still forbids unsafe code in all its modules.
+still_forbids_unsafe() {
+    local file="$1" src="${1%%/src/*}/src" root verdict=1
+    if [[ -e "$file" ]]; then
+        grep -qE '^[[:space:]]*#!\[forbid\(unsafe_code\)\]' "$file"
+        return
+    fi
+    for root in "$src/lib.rs" "$src/main.rs"; do
+        [[ -e "$root" ]] || continue
+        grep -qE '^[[:space:]]*#!\[forbid\(unsafe_code\)\]' "$root" || return 1
+        verdict=0
+    done
+    return "$verdict"
+}
 REMOVED_FORBID=""
 while IFS= read -r rs_file; do
     [[ -z "$rs_file" ]] && continue
     # Capture first: 'grep -q' closing the pipe early would make pipefail report 141 on large diffs.
     rs_diff="$(git diff "$MERGE_BASE" -- "$rs_file" 2>/dev/null || true)"
     if grep -E '^-[^-]*#!\[forbid\(unsafe_code\)\]' <<< "$rs_diff" >/dev/null \
-        && ! grep -qE '^[[:space:]]*#!\[forbid\(unsafe_code\)\]' "$rs_file" 2>/dev/null; then
+        && ! still_forbids_unsafe "$rs_file"; then
         REMOVED_FORBID="${REMOVED_FORBID}${rs_file}"$'\n'
     fi
 done < <(git diff --name-only "$MERGE_BASE" -- '*.rs' 2>/dev/null || true)

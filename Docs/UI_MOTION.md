@@ -418,6 +418,19 @@ are in `soos-scene` (`Docs/SCENE_CRATE.md`), the shell in `crates/gui/src/interf
 | N8 | Pipes of the enrolment | one pipe stands up per sample the session holds, on a spring; four samples that come together stand up 0.09 s apart |
 | N9 | Avatar | follows the measured pose with `1 - exp(-16 dt)`; its eyes do not move |
 
+How the rows of section 7 stand in the new interface:
+
+| Row | Now |
+|---|---|
+| G2 | the knob of every switch rides the spring and the colour of its track crosses in `T_SHORT` (`interface/controls.rs`). The switch of the bar became the menu of the service; while an administrator prompt is open, a dialog says so beside the pending star (`interface/dialogs.rs`) |
+| G3 | replaced by N3 |
+| G4 | the cards arrive with N2. The words of the score fade in over `T_SHORT` when the tile begins to speak of something else (another person, no face), with `motion::fade_in_on_stable_change`, so a face that comes and goes at the rate of the camera never leaves them faint. "Refused" is a warning: it never fades |
+| G5 | a notice stands at once and leaves at once (13.1, rule 2) |
+| G6 | replaced by N8 |
+| G7 | unchanged, but for the pending star, which the card (`interface/feed.rs`) does not draw: it fades in over `T_SHORT` only for a camera on its way; a problem, and a card with a way out, stand whole on their first frame |
+| G8 | the star tile is gone; the state of the service is the colour of the line under the logo, written whole on the first frame that knows it |
+| G9, G10 | unchanged |
+
 Rows N1 and N6 are the two exceptions to section 1, principle 1 ("nothing moves while the user is idle"), and to row
 G5 ("nothing auto-dismisses"). Gradients, glass and the soft shadow of a tile are the exception to principle 2; the
 other prohibitions of that principle stay: no neon, no emoji, no confetti, no parallax, no particle, no animation

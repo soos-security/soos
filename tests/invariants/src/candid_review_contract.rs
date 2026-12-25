@@ -244,6 +244,68 @@ fn test_fil_candid_still_flags_french_comments() {
     );
 }
 
+const FORBID: &str = "#![forbid(unsafe_code)]\n";
+const PLAIN: &str = "pub fn f() {}\n";
+
+/// A repository with a library and one module, both forbidding unsafe code.
+fn guarded_repo(tag: &str) -> ScratchRepo {
+    let module = format!("{FORBID}{PLAIN}");
+    let library = format!("{FORBID}pub mod old;\n");
+    let files = [
+        ("crates/gui/src/lib.rs", library.as_str()),
+        ("crates/gui/src/old.rs", module.as_str()),
+    ];
+    let repo = ScratchRepo::new(tag, &files);
+    repo.git(&["checkout", "-q", "-b", "feat/x"]);
+    repo
+}
+
+/// Dropping the attribute from a file that stays is a violation.
+#[test]
+fn test_fil_candid_flags_a_dropped_forbid_attribute() {
+    let repo = guarded_repo("forbid_dropped");
+    repo.write("crates/gui/src/old.rs", PLAIN);
+    repo.commit("feat: drop it");
+    let (ok, output) = repo.candid_review();
+    assert!(!ok, "a dropped attribute must fail the gate: {output}");
+    assert!(output.contains("crates/gui/src/old.rs"), "{output}");
+}
+
+/// A deleted file takes its attribute with it. The root of its crate still covers every module, so
+/// nothing is lost.
+#[test]
+fn test_fil_candid_accepts_a_deleted_file_of_a_guarded_crate() {
+    let repo = guarded_repo("forbid_deleted");
+    repo.git(&["rm", "-q", "crates/gui/src/old.rs"]);
+    repo.write("crates/gui/src/lib.rs", &format!("{FORBID}{PLAIN}"));
+    repo.commit("feat: delete the module");
+    let (ok, output) = repo.candid_review();
+    assert!(ok, "{output}");
+}
+
+/// Moving the code to a file without the attribute, in a crate whose root lost it too, is a
+/// violation: the deleted file does not hide it. The same holds when no root can be found.
+#[test]
+fn test_fil_candid_flags_a_deleted_file_when_its_crate_is_not_guarded() {
+    let repo = guarded_repo("forbid_moved");
+    repo.git(&["rm", "-q", "crates/gui/src/old.rs"]);
+    repo.write("crates/gui/src/new.rs", PLAIN);
+    repo.write("crates/gui/src/lib.rs", "pub mod new;\n");
+    repo.commit("feat: move the module");
+    let (ok, output) = repo.candid_review();
+    assert!(!ok, "{output}");
+    for file in ["crates/gui/src/lib.rs", "crates/gui/src/old.rs"] {
+        assert!(output.contains(file), "{file}: {output}");
+    }
+
+    let repo = guarded_repo("forbid_rootless");
+    repo.git(&["rm", "-q", "-r", "crates/gui/src"]);
+    repo.write("crates/gui/README.md", "gone\n");
+    repo.commit("feat: remove the crate");
+    let (ok, output) = repo.candid_review();
+    assert!(!ok, "{output}");
+}
+
 #[test]
 fn test_fil_candid_ignores_upstream_commits_after_branch_point() {
     let base = "pub fn authenticate() -> i32 {\n    lookup().unwrap()\n}\n";

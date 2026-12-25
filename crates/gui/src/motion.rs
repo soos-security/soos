@@ -533,13 +533,6 @@ pub fn spring_value(ctx: &egui::Context, id: Id, target: f32) -> f32 {
     value
 }
 
-/// The current value of the spring of widget `id`, without stepping it (`None` before its
-/// first use).
-pub fn spring_peek(ctx: &egui::Context, id: Id) -> Option<f32> {
-    ctx.data(|d| d.get_temp::<SpringSlot>(id))
-        .map(|slot| slot.spring.value())
-}
-
 #[derive(Debug, Clone, Copy)]
 struct TweenSlot {
     tween: Tween,

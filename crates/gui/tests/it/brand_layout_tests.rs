@@ -1,11 +1,11 @@
 //! Brand redesign layout and rendering-helper contracts (VERIFICATION_MATRIX GUX9..GUX13).
 //!
-//! - GUX9: faux-bold passes land on distinct whole physical pixels at any scale.
-//! - GUX10: the brand progress bar paints no fill at 0 % and keeps its label readable.
-//! - GUX11: the right column shrinks the stat tile before the card scrolls; the Profiles
-//!   column always ends level with the main card.
-//! - GUX12: the real brand geometry (header chrome, `Metrics::split_columns`, centered video
-//!   fit) keeps the CLP4 / GARP3 minimum canvas sizes, developer banner included.
+//! - GUX9: a weight is a font family, and no letter is drawn twice to look bold.
+//! - GUX10: the progress of an enrolment has no pipe at zero and one per sample after that.
+//! - GUX11: the right column shrinks, then drops its decoration, before a function loses its
+//!   place; every column ends level with the main tile.
+//! - GUX12: the real geometry of the window (`interface::grid`) keeps the CLP4 / GARP3 minimum
+//!   canvas sizes, developer notice included.
 //! - GUX13: the brand path mapping never panics on an inverted or non-finite rectangle.
 //! - DSK6: the application id is a valid reverse-DNS id (GitHub #361).
 
@@ -19,113 +19,168 @@
     reason = "Contractual integration tests use assertions, indexing and exact float checks"
 )]
 
-use eframe::egui::{pos2, vec2, Rect};
-use soos_gui::{brand, theme, widgets};
+use eframe::egui::epaint::Shape;
+use eframe::egui::{self, pos2, vec2, FontFamily, Rect};
+use soos_gui::daemon_control::DaemonState;
+use soos_gui::interface::grid::{Grid, MEDIUM};
+use soos_gui::interface::shell::{self, Service};
+use soos_gui::{brand, theme};
+use soos_scene::{Pipes, Stage};
 
-/// Height allowance of the developer-store banner plus its gap (two wrapped lines).
+/// Height allowance of the developer-store notice plus its gap (two wrapped lines).
 const DEV_BANNER_ALLOWANCE: f32 = 80.0;
 
-fn page_main_area(window_w: f32, window_h: f32) -> Rect {
+/// The windows of a person: the smallest one, usual ones, a flat one, a tall one.
+const WINDOWS: [(f32, f32); 7] = [
+    (900.0, 600.0),
+    (1120.0, 780.0),
+    (1280.0, 725.0),
+    (1512.0, 982.0),
+    (1800.0, 700.0),
+    (1080.0, 1920.0),
+    (2560.0, 1440.0),
+];
+
+fn grid(window_w: f32, window_h: f32, notices: f32) -> Grid {
     let full = Rect::from_min_size(pos2(0.0, 0.0), vec2(window_w, window_h));
-    let metrics = theme::Metrics::for_width(window_w);
-    let mut content = theme::content_rect(full, &metrics);
-    content.min.y += DEV_BANNER_ALLOWANCE;
-    metrics.split_columns(content).0
+    Grid::new(full, notices)
 }
 
+/// The picture of the Live page (or of Enrollment) under the developer notice, and its tile.
+fn picture(window: (f32, f32), enroll: bool, aspect: f32) -> (Rect, Rect) {
+    let grid = grid(window.0, window.1, DEV_BANNER_ALLOWANCE);
+    let tiles = if enroll { grid.enroll(6) } else { grid.live(6) };
+    (grid.picture(tiles.get(0), aspect), tiles.get(0))
+}
+
+/// GUX9: the weight of a title comes from its font family, never from drawing it twice a pixel
+/// apart, so it is the same wherever the text lands on screen.
 #[test]
-fn test_gux9_faux_bold_offsets_are_whole_distinct_pixels() {
-    for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
-        for (passes, step) in [(2_u8, 0.4_f32), (2, 0.6), (6, 0.6), (6, 1.8)] {
-            let offsets = theme::faux_bold_offsets(passes, step, ppp);
-            assert!(
-                offsets.len() >= 2,
-                "{passes} passes at {step} must stay bold"
-            );
-            assert_eq!(offsets[0], 0.0);
-            for pair in offsets.windows(2) {
-                assert!(pair[1] > pair[0], "offsets must be strictly increasing");
+fn test_gux9_weights_are_font_families_and_no_letter_is_drawn_twice() {
+    let service = Service {
+        state: DaemonState::Active,
+        busy: false,
+        paused_here: false,
+        off: None,
+        lost: None,
+        absence_lock: None,
+    };
+    let open = soos_gui::app::AppTab::LiveInspection;
+    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.set_pixels_per_point(scale);
+        let mut last = Vec::new();
+        for _ in 0..3 {
+            let output = ctx.run_ui(Default::default(), |ui| {
+                shell::bar(ui, &grid(1280.0, 725.0, 0.0), open, &service, None);
+            });
+            last = output.shapes;
+        }
+        let mut texts = Vec::new();
+        for clipped in &last {
+            if let Shape::Text(text) = &clipped.shape {
+                for section in &text.galley.job.sections {
+                    let known = [
+                        FontFamily::Proportional,
+                        FontFamily::Monospace,
+                        FontFamily::Name(MEDIUM.into()),
+                    ];
+                    assert!(known.contains(&section.format.font_id.family));
+                }
+                texts.push((text.galley.text().to_owned(), text.pos));
             }
-            for o in &offsets {
-                let px = o * ppp;
+        }
+        assert!(texts.len() >= 4, "the four tabs are written");
+        for (i, (text, at)) in texts.iter().enumerate() {
+            for (other, there) in texts.iter().skip(i + 1) {
                 assert!(
-                    (px - px.round()).abs() < 1e-4,
-                    "offset {o} not on the pixel grid"
+                    text != other || at.distance(*there) > 4.0,
+                    "{text:?} is drawn twice at {at:?}"
                 );
             }
         }
     }
-    assert_eq!(theme::faux_bold_offsets(0, 0.5, 1.0), vec![0.0]);
-    assert_eq!(
-        theme::faux_bold_offsets(2, f32::NAN, f32::NAN),
-        vec![0.0, 1.0]
-    );
 }
 
+/// GUX10: the progress of an enrolment claims nothing at zero, and after that exactly the samples
+/// that were taken: one pipe stands for each, sixteen at most.
 #[test]
-fn test_gux10_progress_bar_has_no_fill_at_zero_and_a_readable_label() {
-    assert_eq!(widgets::progress_fill_width(0.0, 200.0, 18.0), 0.0);
-    assert_eq!(widgets::progress_fill_width(f32::NAN, 200.0, 18.0), 0.0);
-    assert_eq!(widgets::progress_fill_width(-1.0, 200.0, 18.0), 0.0);
-    assert_eq!(widgets::progress_fill_width(0.01, 200.0, 18.0), 18.0);
-    assert_eq!(widgets::progress_fill_width(0.5, 200.0, 18.0), 100.0);
-    assert_eq!(widgets::progress_fill_width(2.0, 200.0, 18.0), 200.0);
-    assert_eq!(
-        widgets::progress_label_placement(0.0, 24.0),
-        widgets::ProgressLabel::TrackEnd
-    );
-    assert_eq!(
-        widgets::progress_label_placement(30.0, 24.0),
-        widgets::ProgressLabel::TrackEnd
-    );
-    assert_eq!(
-        widgets::progress_label_placement(100.0, 24.0),
-        widgets::ProgressLabel::InsideFill
-    );
+fn test_gux10_progress_has_no_pipe_at_zero_and_one_per_sample() {
+    let heights = |stage| {
+        let mut pipes = Pipes::new();
+        pipes.step(stage, f32::NAN, 1.0 / 60.0, true);
+        *pipes.heights()
+    };
+    assert_eq!(heights(Stage::Idle), [0.0; 16]);
+    for taken in [0_u8, 1, 4, 5, 15, 16, 17, 255] {
+        let heights = heights(Stage::Running { taken });
+        let standing = heights.iter().filter(|h| **h > 0.2).count();
+        assert_eq!(standing, usize::from(taken.min(16)), "{taken}");
+        // The ones that wait stay low, so none can be taken for a sample.
+        let waiting = heights.iter().filter(|h| **h <= 0.2);
+        assert!(waiting.clone().all(|h| *h < 0.075), "{taken}: {heights:?}");
+    }
 }
 
+/// GUX11: when the window gets lower, the decoration shrinks to its least size, then leaves; the
+/// analysis keeps the lines it needs and the score never leaves. The column always ends at the
+/// bottom of the page.
 #[test]
-fn test_gux11_column_stack_shrinks_the_stat_tile_before_the_card_scrolls() {
-    let column = Rect::from_min_size(pos2(0.0, 0.0), vec2(250.0, 600.0));
-    // Plenty of room: square stat tile, star tile shown.
-    let tall = Rect::from_min_size(pos2(0.0, 0.0), vec2(250.0, 900.0));
-    let (card, stat, star) = widgets::column_stack(tall, 14.0, 300.0);
-    assert!(star.is_some());
-    assert_eq!(stat.unwrap().height(), 250.0);
-    assert!(card.height() >= 300.0);
-    // Card needs 400: the stat tile gives up height (600 - 400 - 14 = 186), no star.
-    let (card, stat, star) = widgets::column_stack(column, 14.0, 400.0);
-    assert!(star.is_none());
-    assert_eq!(stat.unwrap().height(), 186.0);
-    assert!(card.height() >= 400.0);
-    // Card needs more than the column can give: stat tile at its 140-point floor.
-    let (_, stat, _) = widgets::column_stack(column, 14.0, 900.0);
-    assert_eq!(stat.unwrap().height(), widgets::STAT_TILE_MIN);
-    // Stack always ends at the column bottom.
-    let (_, stat, _) = widgets::column_stack(column, 14.0, 400.0);
-    assert!((stat.unwrap().max.y - column.max.y).abs() < 0.01);
+fn test_gux11_the_column_shrinks_its_decoration_before_a_function_loses_its_place() {
+    for (rows, width) in [(6_u8, 1280.0), (11, 1280.0), (6, 2560.0), (11, 900.0)] {
+        let mut height = 1600.0;
+        let mut left = false;
+        let (mut with, mut without) = (0, 0);
+        while height >= 600.0 {
+            // Under three notices: the lowest place a page is ever given.
+            let grid = grid(width, height, 140.0);
+            let tiles = grid.live(usize::from(rows));
+            let need = grid.unit.px(68.0 + 58.0) + grid.unit.line(44.0) * f32::from(rows);
+            let room = grid.body.height() * 0.6;
+            assert!(tiles.get(1).height() >= need.min(room) - 0.01, "{height}");
+            assert!(tiles.all[2].is_some(), "the score never leaves");
+            let last = if let Some(avatar) = tiles.all[3] {
+                assert!(!left, "a decoration that left does not come back lower");
+                assert!(avatar.height() >= grid.unit.px(250.0) - 0.01);
+                with += 1;
+                avatar
+            } else {
+                left = true;
+                without += 1;
+                tiles.get(2)
+            };
+            assert!((last.max.y - grid.body.max.y).abs() < 0.01, "{height}");
+            height -= 20.0;
+        }
+        assert!(with > 0, "{width}: a high window shows the avatar");
+        assert!(rows == 6 || without > 0, "{width}: a low one does not");
+    }
 }
 
 #[test]
 fn test_gux11_profiles_column_ends_level_with_the_main_card() {
-    // Tall column: square stat tile and a star tile filling the rest.
-    let (stat, star) = widgets::profiles_column(800.0, 259.0, 14.0);
-    assert_eq!(stat, 259.0);
-    assert_eq!(stat + 14.0 + star.unwrap(), 800.0);
-    // Short column: the stat tile stretches over the whole height.
-    let (stat, star) = widgets::profiles_column(330.0, 250.0, 14.0);
-    assert!(star.is_none());
-    assert_eq!(stat, 330.0);
+    let mut seen = [false; 2];
+    for (w, h) in WINDOWS {
+        for notices in [0.0, DEV_BANNER_ALLOWANCE, 240.0] {
+            let tiles = grid(w, h, notices).profiles();
+            let last = tiles.iter().last().unwrap();
+            assert!((last.max.y - tiles.get(0).max.y).abs() < 0.01, "{w}x{h}");
+            seen[usize::from(tiles.all[2].is_some())] = true;
+        }
+    }
+    // No room for both: the details take the whole height. Otherwise the faces stand under them.
+    assert_eq!(seen, [true, true]);
 }
 
 #[test]
 fn test_gux12_live_canvas_keeps_clp4_minimums_with_the_dev_banner() {
-    let live = theme::fit_video(page_main_area(1120.0, 780.0), 4.0 / 3.0);
+    let (live, _) = picture((1120.0, 780.0), false, 4.0 / 3.0);
     assert!(
         live.width() >= 500.0 && live.height() >= 350.0,
         "1120x780: {live:?}"
     );
-    let small = theme::fit_video(page_main_area(900.0, 600.0), 4.0 / 3.0);
+    let (small, _) = picture((900.0, 600.0), false, 4.0 / 3.0);
     assert!(
         small.width() >= 450.0 && small.height() >= 300.0,
         "900x600: {small:?}"
@@ -134,27 +189,24 @@ fn test_gux12_live_canvas_keeps_clp4_minimums_with_the_dev_banner() {
 
 #[test]
 fn test_gux12_enrollment_canvas_keeps_garp3_minimums_with_the_dev_banner() {
-    for (w, h) in [(1120.0, 780.0), (900.0, 600.0)] {
-        let canvas = theme::fit_video(page_main_area(w, h), 16.0 / 9.0);
+    for window in [(1120.0, 780.0), (900.0, 600.0)] {
+        let (canvas, _) = picture(window, true, 16.0 / 9.0);
         assert!(
             canvas.width() >= 450.0 && canvas.height() >= 250.0,
-            "{w}x{h}: {canvas:?}"
+            "{window:?}: {canvas:?}"
         );
     }
 }
 
 #[test]
 fn test_gux12_video_is_centered_in_the_main_area_and_never_overflows() {
-    for (w, h) in [
-        (900.0, 600.0),
-        (1120.0, 780.0),
-        (1512.0, 982.0),
-        (1800.0, 700.0),
-    ] {
-        let main = page_main_area(w, h);
-        let video = theme::fit_video(main, 4.0 / 3.0);
-        assert!((video.center().x - main.center().x).abs() < 0.01);
-        assert!(main.expand(0.01).contains_rect(video), "{w}x{h}");
+    for window in WINDOWS {
+        for aspect in [4.0 / 3.0, 16.0 / 9.0, 9.0 / 16.0] {
+            let (video, tile) = picture(window, false, aspect);
+            assert!((video.center() - tile.center()).length() < 0.01);
+            assert!(tile.contains_rect(video), "{window:?}");
+            assert!((video.aspect_ratio() - aspect).abs() < 1e-3, "{window:?}");
+        }
     }
     // Degenerate aspect falls back to 4:3 instead of producing NaN.
     let main = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
@@ -176,18 +228,23 @@ fn test_gux13_brand_paths_tolerate_inverted_and_non_finite_rects() {
     assert!(brand::star_paths(nan).is_empty());
 }
 
+/// GUX11: the form of Enrollment and the details of Profiles need 150 + 500 design pixels. When the
+/// column has no room for both, the decoration gives them its whole place.
 #[test]
-fn test_gux11_card_first_stack_drops_the_tiles_before_the_card_scrolls() {
-    let column = Rect::from_min_size(pos2(0.0, 0.0), vec2(250.0, 600.0));
-    // 600 < 500 + 140 + 14: the card takes the whole column.
-    let (card, stat, star) = widgets::column_stack_card_first(column, 14.0, 500.0);
-    assert_eq!(card, column);
-    assert!(stat.is_none() && star.is_none());
-    // Room for the card and a shrunk stat tile: same as column_stack.
-    assert_eq!(
-        widgets::column_stack_card_first(column, 14.0, 400.0),
-        widgets::column_stack(column, 14.0, 400.0)
-    );
+fn test_gux11_a_form_takes_the_whole_column_before_it_scrolls() {
+    let mut seen = [false; 2];
+    for ((w, h), notices) in WINDOWS.into_iter().flat_map(|w| [(w, 0.0), (w, 240.0)]) {
+        let grid = grid(w, h, notices);
+        let need = grid.unit.px(150.0) + grid.unit.line(500.0);
+        for tiles in [grid.enroll(6), grid.profiles()] {
+            let form = tiles.get(1);
+            let decorated = tiles.all[2].is_some();
+            assert!(form.height() >= need.min(grid.body.height()) - 0.01);
+            assert!(decorated || (form.max.y - grid.body.max.y).abs() < 0.01);
+            seen[usize::from(decorated)] = true;
+        }
+    }
+    assert_eq!(seen, [true, true]);
 }
 
 /// DSK6 (GitHub #361): the app id is a reverse-DNS id that Wayland, X11, the desktop entry

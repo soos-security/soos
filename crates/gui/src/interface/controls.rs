@@ -367,9 +367,11 @@ pub fn switch(
     let id = ui.id().with(("switch", name));
     let response = ui.interact(rect, id, sense(enabled));
     let target = if on == Some(true) { 1.0 } else { 0.0 };
+    // The knob rides the spring, the colour of the track crosses (`Docs/UI_MOTION.md`, G2).
+    let knob = motion::spring_value(ui.ctx(), id.with("knob"), target);
     let t = motion::tween_value(
         ui.ctx(),
-        id.with("knob"),
+        id.with("track"),
         target,
         theme::T_SHORT,
         theme::EASE_STANDARD,
@@ -387,7 +389,7 @@ pub fn switch(
         if on.is_some() {
             let radius = unit.px(17.5);
             let left = rect.min.x + unit.px(5.5) + radius;
-            let center = pos2(left + unit.px(38.0) * t, rect.center().y);
+            let center = pos2(left + unit.px(38.0) * knob, rect.center().y);
             ui.painter()
                 .circle_filled(center + vec2(0.0, unit.px(2.0)), radius, theme::SHADOW);
             ui.painter().circle_filled(center, radius, theme::WHITE);

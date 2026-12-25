@@ -227,50 +227,6 @@ pub const AMBIENT_REPAINT_MS: u64 = 33;
 /// Overall deadline of the one-time XDG portal read of the reduced-motion preference.
 pub const PORTAL_READ_DEADLINE_MS: u64 = 200;
 
-/// Responsive layout metrics derived from the window width.
-///
-/// The reference mockup is 1512 points wide; narrower windows scale the paddings down to the
-/// 900-point minimum window without ever shrinking the right column below 250 points.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Metrics {
-    /// Scale factor relative to the 1512-point reference, in `[0.6, 1.0]`.
-    pub k: f32,
-    /// Body padding on the left, right, top and bottom.
-    pub pad: f32,
-    /// Gap between the main area (video) and the right column.
-    pub gap_main: f32,
-    /// Width of the right column (cards and tiles).
-    pub col_w: f32,
-    /// Gap between stacked cards.
-    pub gap_card: f32,
-    /// Height of the header band.
-    pub header_h: f32,
-}
-
-impl Metrics {
-    /// Computes the metrics for a window `width` points wide.
-    pub fn for_width(width: f32) -> Self {
-        let k = (width / 1512.0).clamp(0.6, 1.0);
-        Self {
-            k,
-            pad: (40.0 * k).max(20.0),
-            gap_main: (40.0 * k).max(20.0),
-            col_w: (259.0 * k).clamp(250.0, 300.0),
-            gap_card: GAP_CARD,
-            header_h: HEADER_H,
-        }
-    }
-
-    /// Splits `content` into the main area (left) and the right column.
-    pub fn split_columns(&self, content: Rect) -> (Rect, Rect) {
-        let col_left = (content.max.x - self.col_w).max(content.min.x);
-        let main_right = (col_left - self.gap_main).max(content.min.x);
-        let main = Rect::from_min_max(content.min, Pos2::new(main_right, content.max.y));
-        let column = Rect::from_min_max(Pos2::new(col_left, content.min.y), content.max);
-        (main, column)
-    }
-}
-
 /// Builds the brand egui [`Visuals`] (light theme, pale body, ink text, blue selection).
 pub fn visuals() -> Visuals {
     let mut v = Visuals::light();
@@ -491,23 +447,6 @@ pub fn wrap_words(
         lines.push(current);
     }
     lines
-}
-
-/// Body content rectangle under the header band for a window covering `full`.
-///
-/// Shared by the header renderer and the layout contract tests: left, right and bottom
-/// paddings of `metrics.pad`, and `0.75 * pad` below the band.
-pub fn content_rect(full: Rect, metrics: &Metrics) -> Rect {
-    Rect::from_min_max(
-        Pos2::new(
-            full.min.x + metrics.pad,
-            full.min.y + metrics.header_h + metrics.pad * 0.75,
-        ),
-        Pos2::new(
-            (full.max.x - metrics.pad).max(full.min.x + metrics.pad),
-            (full.max.y - metrics.pad).max(full.min.y + metrics.header_h),
-        ),
-    )
 }
 
 /// Largest rectangle of `aspect` (width / height) inside `main`, centered horizontally and

@@ -135,12 +135,16 @@ impl Glass {
     }
 }
 
+/// Radius of the corners of `rect`: a small tile cannot be rounder than itself.
+fn corner(rect: Rect, unit: Unit) -> f32 {
+    unit.px(RADIUS)
+        .min(rect.width() / 2.0)
+        .min(rect.height() / 2.0)
+}
+
 /// Points round `rect` at `offset` design pixels from its edge, clockwise from the top left.
 fn outline(rect: Rect, unit: Unit, offset: f32) -> impl Iterator<Item = Pos2> {
-    let radius = unit
-        .px(RADIUS)
-        .min(rect.width() / 2.0)
-        .min(rect.height() / 2.0);
+    let radius = corner(rect, unit);
     let reach = (radius + unit.px(offset)).max(0.0);
     let inner = rect.shrink(radius);
     [
@@ -194,12 +198,13 @@ fn shadow(rect: Rect, unit: Unit, arrival: Arrival, light: f32, to_light: Vec2) 
     let carried = (arrival.text / arrival.glass.max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
     let strength = arrival.glass * (0.19 + 0.10 * light) * (0.45 + 0.55 * carried);
     let center = rect.center() - to_light.normalized() * unit.px(12.0 * light);
-    let straight = rect.size() / 2.0 - Vec2::splat(unit.px(RADIUS));
+    let radius = corner(rect, unit);
+    let straight = rect.size() / 2.0 - Vec2::splat(radius);
     ring(rect, unit, SHADOW.into_iter(), |row, p| {
         if row == last {
             return Color32::TRANSPARENT;
         }
-        let away = ((p - center).abs() - straight).max(Vec2::ZERO).length() - unit.px(RADIUS);
+        let away = ((p - center).abs() - straight).max(Vec2::ZERO).length() - radius;
         let e = away.max(0.0) / unit.px(26.0 + 4.0 * light);
         Color32::from_black_alpha((strength * (-0.9 * e * e - 0.55 * e).exp() * 255.0).round() as u8)
     })

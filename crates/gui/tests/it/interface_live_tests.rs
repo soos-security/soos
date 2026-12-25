@@ -31,7 +31,7 @@ use zeroize::Zeroizing;
 use crate::page_bench::{Bench, DESIGN};
 
 /// A frame with `faces` faces; one alone is judged live with 0.97 of 0.85.
-fn frame(faces: u8) -> LatestFrameData {
+pub fn frame(faces: u8) -> LatestFrameData {
     let face = |x: f32| FaceDetection::new(BoundingBox::new(x, 40.0, x + 60.0, 130.0), 0.981);
     LatestFrameData {
         rgb: Zeroizing::new([190, 200, 214].repeat(320 * 180)),

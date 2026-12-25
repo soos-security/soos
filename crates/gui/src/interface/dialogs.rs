@@ -1,15 +1,18 @@
 //! The questions the window asks: a title, what it means, and the answers. The words are final
 //! (`Docs/UI_DESIGN.md`); the answer that changes nothing always comes first and takes the keyboard.
 
-use eframe::egui::{Context, Id, Label, RichText, Ui};
+use eframe::egui::{Context, Id, Label, RichText, Sense, Ui, Vec2};
 
 use super::controls::Kind;
 use super::grid::Unit;
 use super::shell::{self, DIALOG_W};
-use crate::theme;
+use crate::{brand, motion, theme};
 
 /// How long an administrator prompt may stay open before the window says that it waits.
 const WAITING_AFTER_S: f64 = 0.4;
+
+const WAITING: &str = "Your system is asking for the administrator password in its own window. To \
+                       cancel, close that window.";
 
 /// One question.
 #[derive(Clone, Debug, Default)]
@@ -41,8 +44,8 @@ pub fn ask(ctx: &Context, unit: Unit, question: &Question<'_>) -> Option<usize> 
         if let Some(cause) = question.cause {
             cause_line(ui, unit, cause);
         }
-        if let Some(waiting) = question.waiting {
-            shell::words(ui, unit, waiting, 27.0);
+        if let Some(text) = question.waiting {
+            waiting_line(ui, unit, text);
         }
         if question.answers.is_empty() {
             return None;
@@ -70,6 +73,17 @@ fn cause_line(ui: &mut Ui, unit: Unit, cause: &str) {
     );
 }
 
+/// What the app waits for, beside the star of the brand, which turns meanwhile.
+fn waiting_line(ui: &mut Ui, unit: Unit, text: &str) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = unit.px(40.0);
+        let (star, _) = ui.allocate_exact_size(Vec2::splat(unit.line(54.0)), Sense::hover());
+        let angle = motion::pending_star_rotation(ui.ctx());
+        brand::paint_star_rotated(ui, star, theme::BLUE, angle);
+        ui.vertical(|ui| shell::words(ui, unit, text, 27.0));
+    });
+}
+
 /// Says that the system asks for the administrator password in its own window, while it does. The
 /// app can only wait, so nothing here offers to cancel.
 pub fn waiting(ctx: &Context, unit: Unit, open: bool) {
@@ -85,15 +99,8 @@ pub fn waiting(ctx: &Context, unit: Unit, open: bool) {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
         return;
     }
-    let _ = ask(
-        ctx,
-        unit,
-        &Question {
-            title: "Waiting for your password".to_string(),
-            text: "Your system is asking for the administrator password in its own window. To \
-                   cancel, close that window."
-                .to_string(),
-            ..Question::default()
-        },
-    );
+    let _ = shell::dialog(ctx, unit, "waiting", DIALOG_W, |ui, _| {
+        shell::heading(ui, unit, "Waiting for your password", 40.0);
+        waiting_line(ui, unit, WAITING);
+    });
 }

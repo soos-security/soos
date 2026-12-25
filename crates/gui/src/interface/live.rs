@@ -9,8 +9,8 @@
 
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, Rect, Sense, Stroke, StrokeKind, TextureId, Ui, Vec2,
-    WidgetInfo, WidgetType,
+    self, pos2, vec2, Align, Align2, Color32, Id, Rect, Sense, Stroke, StrokeKind, TextureId, Ui,
+    Vec2, WidgetInfo, WidgetType,
 };
 use soos_enrollment_cli::service::EnrolledUserSummary;
 use soos_scene::{Horizon, Reading};
@@ -257,7 +257,10 @@ pub fn show(
         analysis(ui, unit, tiles.get(1), view)
     });
     page.tile(tiles.get(2), |ui, unit| {
-        score_tile(ui, unit, tiles.get(2), &said, score);
+        let fade = score_fade(ui, &said);
+        motion::with_opacity(ui, fade, |ui| {
+            score_tile(ui, unit, tiles.get(2), &said, score);
+        });
     });
     if let Some(tile) = tiles.all.get(3).copied().flatten() {
         head::show(page, tile, view.frame(), head, 1.0);
@@ -526,6 +529,20 @@ fn compare(ui: &mut Ui, unit: Unit, head: Rect, view: &View<'_>) -> Option<Ask> 
 // ---------------------------------------------------------------------------------------------
 // Score
 // ---------------------------------------------------------------------------------------------
+
+/// Opacity of what the tile says: it fades in when the tile begins to speak of something else, never
+/// when a face comes and goes at the rate of the camera (`Docs/UI_MOTION.md`, G4).
+fn score_fade(ui: &Ui, said: &Verdict<'_>) -> f32 {
+    let subject = match said {
+        // A refusal is a warning: it does not wait.
+        Verdict::Nothing("Refused", _) => return 1.0,
+        Verdict::Nothing(title, _) => title,
+        Verdict::Match { name, .. } => name,
+        Verdict::Live(_) => "Liveness",
+    };
+    let id = Id::new("soos_score");
+    motion::fade_in_on_stable_change(ui.ctx(), id, id.with(subject).value(), theme::T_SHORT)
+}
 
 fn score_tile(ui: &mut Ui, unit: Unit, tile: Rect, said: &Verdict<'_>, score: &mut Score) {
     let inner = tile.shrink(unit.px(11.4));
