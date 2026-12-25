@@ -484,7 +484,9 @@ fn test_rng_f5_web_app_card_slider_buttons_and_fixed_strings() {
         );
     }
     assert!(!card.contains(" style="), "no inline style (CSP)");
-    let note = "With headphones plugged into the PC, the ring plays in the headphones.";
+    // Owner-approved contract migration (2026-12-25, GitHub #921 section 12); before: "With
+    // headphones plugged into the PC, the ring plays in the headphones."
+    let note = "With headphones plugged in, the PC rings in the headphones.";
     assert!(
         index.contains(note) || app.contains(note),
         "fixed note: {note}"

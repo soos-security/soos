@@ -1048,13 +1048,16 @@ fn test_atw5_no_apk_key_hash_origin_left() {
 /// release (the fallback of the intent link, read by the Playwright bench through `appText`),
 /// the fixed link and hint texts, the package of the intent and `history.replaceState`; the
 /// intent link carries no code (the bench `pairing.spec.mjs` pins the exact `href`).
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: the hint
+/// "Connect Tailscale on this phone, then scan again" set by the script. Now: the sentence of the
+/// screen "Link this phone" over the Internet, in the markup.
 #[test]
 fn test_atw3_app_js_pairing_constants() {
     let app = read(APP_JS);
     for needle in [
         "const ANDROID_APK_URL = \"https://github.com/soos-security/soos/releases/latest/download/soos-android.apk\";",
         "Open in the soos app",
-        "Connect Tailscale on this phone, then scan again",
         "intent://pair?origin=",
         "#Intent;scheme=soos;package=org.soos.remote;S.browser_fallback_url=",
         "history.replaceState(",
@@ -1062,6 +1065,11 @@ fn test_atw3_app_js_pairing_constants() {
     ] {
         assert!(app.contains(needle), "{APP_JS} needs {needle}");
     }
+    let index = read("crates/remote/assets/index.html");
+    assert!(
+        index.contains("connect Tailscale on it, with Tailscale DNS on, then scan the code again."),
+        "the page says how to link the phone"
+    );
     assert_eq!(
         app.matches("intent://").count(),
         1,

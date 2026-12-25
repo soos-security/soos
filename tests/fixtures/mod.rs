@@ -312,8 +312,8 @@ pub mod readme_web {
     /// Read and write timeout of a connection.
     pub const FIXTURE_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
-    /// The files of `crates/remote/assets` (`/` serves `index.html`), `reveal.js` (the start-up
-    /// brand reveal, GitHub #709 PR 3) included.
+    /// The files of `crates/remote/assets` (`/` serves `index.html`), `scene.js` (the drawings and
+    /// the start-up, GitHub #709 PR 3, #921) included.
     pub const ASSET_NAMES: [&str; 12] = [
         "app.js",
         "apple-touch-icon.png",
@@ -324,7 +324,7 @@ pub mod readme_web {
         "icon.svg",
         "index.html",
         "manifest.webmanifest",
-        "reveal.js",
+        "scene.js",
         "style.css",
         "sw.js",
     ];

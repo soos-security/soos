@@ -795,6 +795,8 @@ const PINNED_MANDATORY_HEADERS: &str =
     X-Frame-Options: DENY\\r\\n\\
     Connection: close\\r\\n\";";
 
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the words "Start camera
+/// view" and "Stop camera view" of the script are "Start the view" and "Stop the view" of the markup.
 #[test]
 fn test_rlc_s6_page_reads_the_stream_into_a_canvas() {
     let http = read("crates/companion-http/src/http.rs");
@@ -822,8 +824,6 @@ fn test_rlc_s6_page_reads_the_stream_into_a_canvas() {
         "drawImage(",
         "AbortController",
         "CAMERA_MAX_PART_BYTES = 524288",
-        "Start camera view",
-        "Stop camera view",
         "pagehide",
     ] {
         assert!(
@@ -844,6 +844,13 @@ fn test_rlc_s6_page_reads_the_stream_into_a_canvas() {
         );
     }
     let index = read("crates/remote/assets/index.html");
+    for button in [
+        "</svg>Start the view</button>",
+        "<button class=\"camera-stop\" type=\"button\" hidden>Stop the view</button>",
+        "<button class=\"camera-halt primary\" type=\"button\">Stop</button>",
+    ] {
+        assert!(index.contains(button), "index.html has {button}");
+    }
     assert!(
         !index.contains("id=\"camera"),
         "index.html gains no camera id (spec S-3, runtime-built card)"
@@ -1144,6 +1151,13 @@ fn test_rlc_s10_no_decoder_and_no_device_access_in_remote() {
 /// through a CSS class only (owner correction 2026-10-07: two modes, not four rotations),
 /// always leaves full screen when
 /// the view ends, and shows no cooldown anywhere (migration M13).
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: "Portrait" was
+/// the picture turned by 90 degrees, also in the card, by the class `camera-portrait`; the card was
+/// built by the script. Now (Annex A): "Portrait" is the picture as the camera takes it, without a
+/// class, and "Landscape" the picture turned for a phone held sideways, in full screen only, by the
+/// class `camera-landscape`; the card and "Exit full screen" are in the markup. Two modes only, no
+/// inline style, as before.
 #[test]
 fn test_rlc_page_fullscreen_rotate_and_no_cooldown() {
     let app = read("crates/remote/assets/app.js");
@@ -1155,14 +1169,14 @@ fn test_rlc_page_fullscreen_rotate_and_no_cooldown() {
         "fullscreenchange",
         "webkitfullscreenchange",
         "\"Escape\"",
-        "\"Exit full screen\"",
         "\"Portrait\"",
         "\"Landscape\"",
         "\"Switch to portrait mode\"",
         "\"Switch to landscape mode\"",
         "\"aria-label\"",
         "\"camera-full\"",
-        "\"camera-portrait\"",
+        "\"camera-landscape\"",
+        "cameraLandscape ? \"Portrait\" : \"Landscape\"",
         "classList",
         "function enterCameraFullscreen(",
         "function exitCameraFullscreen(",
@@ -1204,13 +1218,15 @@ fn test_rlc_page_fullscreen_rotate_and_no_cooldown() {
         block_from(&app, end_at).contains("exitCameraFullscreen("),
         "every end of the view (stop, max duration, error, pagehide) leaves full screen"
     );
-    let canvas_at = app
-        .find("function buildCameraCard(")
-        .expect("app.js defines buildCameraCard");
-    let card = block_from(&app, canvas_at);
     assert!(
-        card.contains("toggleCameraFullscreen"),
+        app.contains("\ncameraCanvas.addEventListener(\"click\", toggleCameraFullscreen);\n"),
         "a tap on the live image toggles full screen"
+    );
+    assert!(
+        read("crates/remote/assets/index.html").contains(
+            "<button class=\"camera-exit\" type=\"button\" aria-label=\"Exit full screen\" hidden>"
+        ),
+        "the way out of the full screen"
     );
 
     let css = read("crates/remote/assets/style.css");
@@ -1219,7 +1235,7 @@ fn test_rlc_page_fullscreen_rotate_and_no_cooldown() {
         ".camera-full",
         "position: fixed",
         "object-fit: contain",
-        ".camera-portrait",
+        ".camera-landscape",
         "rotate(90deg)",
     ] {
         assert!(

@@ -40,6 +40,7 @@ use crate::remote_companion_contract::{exists, read, workspace_root};
 const INDEX: &str = "crates/remote/assets/index.html";
 const STYLE: &str = "crates/remote/assets/style.css";
 const APP_JS: &str = "crates/remote/assets/app.js";
+const SCENE_JS: &str = "crates/remote/assets/scene.js";
 const ICON: &str = "crates/remote/assets/icon.svg";
 const TOUCH_ICON: &str = "crates/remote/assets/apple-touch-icon.png";
 const MANIFEST: &str = "crates/remote/assets/manifest.webmanifest";
@@ -96,112 +97,105 @@ const METRICS: [(&str, &str, u64); 6] = [
     ("--gap-card", "GAP_CARD", 14),
 ];
 
-/// `(css token, a, b, n percent, expected value)`: `mix(a, b, n)` (spec §2.2b).
-const DARK_TINTS: [(&str, &str, &str, u32, u32); 14] = [
-    ("--ink-2", "--ink", "--pale", 5, 0x1B232B),
-    ("--ink-3", "--ink", "--pale", 10, 0x262E36),
-    ("--ink-4", "--ink", "--pale", 16, 0x333B44),
-    ("--ink-line", "--ink", "--pale", 22, 0x414851),
-    ("--pale-muted", "--pale", "--ink", 30, 0xABB0BC),
-    ("--pale-weak", "--pale", "--ink", 50, 0x7F8590),
-    ("--blue-edge", "--blue", "--pale", 30, 0x477ACF),
-    ("--blue-soft", "--blue", "--pale", 55, 0x82A5E0),
-    ("--danger-soft", "--danger", "--pale", 45, 0xE28599),
-    ("--danger-bg-dark", "--ink", "--danger", 18, 0x341C27),
-    ("--success-soft", "--success", "--pale", 45, 0x81D093),
-    ("--success-bg-dark", "--ink", "--success", 16, 0x143124),
-    ("--warn-soft", "--warn", "--pale", 35, 0xF2BB60),
-    ("--warn-bg-dark", "--ink", "--warn", 16, 0x352D1D),
+/// `(role, light value, dark value)`: every colour of the phone page (GitHub #921 section 3 and
+/// annex B section 1), either a palette token or one literal, `#RRGGBB` or `#RRGGBBAA`.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the 55 roles of the
+/// flat page and its 14 `mix()` tints of the dark theme are replaced by the roles of the glass
+/// page. Before: a role was exactly `var(--palette)` or `var(--tint)`. Now: a role is exactly the
+/// value pinned here, in both themes, and no other literal exists in `style.css`.
+const ROLES: [(&str, &str, &str); 54] = [
+    ("--band", "var(--blue)", "#00317F"),
+    ("--on-band", "var(--pale)", "var(--pale)"),
+    ("--card", "#EDF1FFCF", "#101820C9"),
+    ("--card-border", "#FFFFFF80", "#FFFFFF1F"),
+    ("--card-shadow", "#0047BB24", "#0047BB24"),
+    ("--sheet", "var(--pale)", "#18222E"),
+    ("--text", "var(--ink)", "var(--pale)"),
+    ("--text-muted", "#2B3950", "#C0CAE0"),
+    ("--accent", "var(--blue)", "#A9C4FF"),
+    ("--bad", "#9B2947", "#FF9DB4"),
+    ("--good", "#0F5A34", "#7FE0A4"),
+    ("--watch", "#7A4300", "#FFCF87"),
+    ("--divider", "#0047BB26", "#EDF1FF24"),
+    ("--primary", "var(--blue)", "#2362D6"),
+    ("--on-primary", "var(--white)", "var(--white)"),
+    ("--danger-fill", "#9B2947", "#9B2947"),
+    ("--second-bg", "#FFFFFF66", "#FFFFFF14"),
+    ("--second-border", "#0047BB6B", "#A9C4FF6B"),
+    ("--choice-bg", "#FFFFFF40", "#FFFFFF0D"),
+    ("--choice-border", "#0047BB57", "#A9C4FF57"),
+    ("--banner-info-bg", "#0047BB14", "#FFFFFF14"),
+    ("--banner-danger-bg", "#E3D9E9CC", "#FF9DB424"),
+    ("--banner-warn-bg", "#C477001F", "#FFCF8724"),
+    ("--input-bg", "#FFFFFF99", "#FFFFFF14"),
+    ("--input-border", "#0047BBA6", "#A9C4FF99"),
+    ("--placeholder", "#2B3950", "#C0CAE0"),
+    ("--focus", "var(--blue)", "#A9C4FF"),
+    ("--focus-gap", "var(--white)", "var(--white)"),
+    ("--link-wait", "#EDF1FF87", "#EDF1FF87"),
+    ("--link-off", "#EDF1FF54", "#EDF1FF54"),
+    ("--link-on", "#3DDC84", "#3DDC84"),
+    ("--link-lost", "#FF8FA8", "#FF8FA8"),
+    ("--monitor", "var(--ink)", "#05080D"),
+    ("--monitor-edge", "#00000000", "#FFFFFF2E"),
+    ("--monitor-foot", "var(--ink)", "#8A93A3"),
+    ("--padlock-bg", "var(--pale)", "var(--pale)"),
+    ("--padlock-fg", "var(--blue)", "var(--blue)"),
+    ("--battery-edge", "#0047BB80", "#A9C4FF80"),
+    (
+        "--battery-fill",
+        "linear-gradient(90deg, #0047BB, #7A6BD6 60%, #E59BDC)",
+        "linear-gradient(90deg, #0047BB, #7A6BD6 60%, #E59BDC)",
+    ),
+    ("--track", "#0047BB2E", "#A9C4FF2E"),
+    ("--bell", "var(--blue)", "#2461D8"),
+    ("--off-line", "#2B395099", "#C0CAE099"),
+    ("--count-bg", "#9B2947", "#9B2947"),
+    ("--on-count", "var(--white)", "var(--white)"),
+    ("--count-ring", "var(--pale)", "#18222E"),
+    ("--tab-mark", "var(--blue)", "var(--blue)"),
+    ("--bar-shadow", "#0047BB38", "#0047BB38"),
+    ("--sheet-shadow", "#0A1C5566", "#0A1C5566"),
+    ("--message", "#0C1B45F2", "#0C1B45F2"),
+    ("--on-message", "var(--white)", "var(--white)"),
+    ("--camera", "#060B14", "#060B14"),
+    ("--camera-label", "#0C1B45C7", "#0C1B45C7"),
+    ("--on-camera", "var(--white)", "var(--white)"),
+    ("--veil", "#0A143880", "#0A143880"),
 ];
 
-/// `(role, light value token, dark value token)` (spec §2.3).
-const ROLES: [(&str, &str, &str); 55] = [
-    ("--page", "--pale", "--ink"),
-    ("--band", "--blue", "--blue"),
-    ("--on-band", "--pale", "--pale"),
-    ("--card", "--pale", "--ink-2"),
-    ("--card-border", "--blue", "--blue-edge"),
-    ("--text", "--ink", "--pale"),
-    ("--text-muted", "--ink-muted", "--pale-muted"),
-    ("--text-disabled", "--ink-weak", "--pale-weak"),
-    ("--link", "--blue", "--blue-soft"),
-    ("--table", "--pale-2", "--ink-3"),
-    ("--divider", "--line", "--ink-line"),
-    ("--tile", "--blue", "--blue"),
-    ("--on-tile", "--pale", "--pale"),
-    ("--strip", "--pale", "--ink-2"),
-    ("--on-strip", "--ink", "--pale"),
-    ("--primary", "--blue", "--blue"),
-    ("--on-primary", "--pale", "--pale"),
-    ("--primary-hover", "--blue-hover", "--blue-hover"),
-    ("--primary-pressed", "--blue-pressed", "--blue-pressed"),
-    ("--secondary-fg", "--blue", "--blue-soft"),
-    ("--secondary-hover", "--pale-3", "--ink-3"),
-    ("--secondary-pressed", "--pale-4", "--ink-4"),
-    ("--danger-fill", "--danger", "--danger"),
-    ("--danger-fill-hover", "--danger-hover", "--danger-hover"),
-    ("--on-danger", "--white", "--white"),
-    ("--danger-fg", "--danger-text", "--danger-soft"),
-    ("--danger-outline-hover", "--danger-bg", "--danger-bg-dark"),
-    ("--disabled-fill", "--line", "--ink-4"),
-    ("--disabled-fg", "--ink-weak", "--pale-weak"),
-    ("--input-bg", "--white", "--ink"),
-    ("--input-border", "--ink-weak", "--pale-weak"),
-    ("--placeholder", "--ink-muted", "--pale-muted"),
-    ("--focus", "--blue", "--blue-soft"),
-    ("--focus-on-blue", "--pink", "--pink"),
-    ("--banner-info-bg", "--pale-2", "--ink-3"),
-    ("--banner-info-border", "--line", "--ink-line"),
-    ("--banner-info-fg", "--ink", "--pale"),
-    ("--banner-info-icon", "--blue", "--blue-soft"),
-    ("--banner-success-bg", "--success-bg", "--success-bg-dark"),
-    ("--banner-success-border", "--success", "--success-soft"),
-    ("--banner-success-fg", "--success-text", "--success-soft"),
-    ("--banner-success-icon", "--success-text", "--success-soft"),
-    ("--banner-warn-bg", "--warn-bg", "--warn-bg-dark"),
-    ("--banner-warn-border", "--warn-border", "--warn-soft"),
-    ("--banner-warn-fg", "--warn-text", "--warn-soft"),
-    ("--banner-warn-icon", "--warn-text", "--warn-soft"),
-    ("--banner-danger-bg", "--danger-bg", "--danger-bg-dark"),
-    ("--banner-danger-border", "--danger", "--danger-soft"),
-    ("--banner-danger-fg", "--danger-text", "--danger-soft"),
-    ("--banner-danger-icon", "--danger-text", "--danger-soft"),
-    ("--dot-locked", "--success-text", "--success"),
-    ("--dot-unlocked", "--warn-text", "--warn"),
-    ("--dot-alarm", "--danger-text", "--danger-soft"),
-    ("--dot-idle", "--ink-weak", "--pale-weak"),
-    ("--star", "--pink", "--pink"),
-];
-
-/// Scale tokens of spec §2.4 (allowed inside color-bearing properties, e.g. widths).
-const SCALE: [&str; 27] = [
+/// The measure and text tokens that a colour-bearing property may name (widths, corners).
+const SCALE: [&str; 13] = [
     "--font",
     "--font-mono",
-    "--f-display",
-    "--f-display-long",
-    "--f-title",
-    "--f-section",
-    "--f-body",
-    "--f-button",
-    "--f-small",
-    "--f-caption",
-    "--f-code",
     "--r-body",
     "--r-card",
     "--r-table",
-    "--r-banner",
     "--r-input",
-    "--r-pill",
     "--stroke-card",
-    "--stroke-thin",
-    "--gap-card",
-    "--pad-card",
-    "--gap-item",
-    "--gutter",
-    "--band-h",
-    "--strip-h",
-    "--touch",
-    "--t-fast",
+    "--r-tile",
+    "--r-bar",
+    "--r-sheet",
+    "--r-follow",
+    "--r-mark",
+    "--u",
+];
+
+/// The colours of the cascade, `scene.js` `DAY` and `NIGHT`: the three stops of a strip from its
+/// top, and the opacity in percent of the white hairline. A tile of glass can lie over any point
+/// of them, so the contrast test takes the worst one.
+const CASCADE: [([u32; 3], u32, &str); 2] = [
+    (
+        [0x0047BB, 0xE59BDC, 0xEDF1FF],
+        16,
+        r##"const DAY = ["#0047BB", "#E59BDC", "#EDF1FF", "rgba(255, 255, 255, 0.16)"];"##,
+    ),
+    (
+        [0x00317F, 0x4D3563, 0x1B2430],
+        9,
+        r##"const NIGHT = ["#00317F", "#4D3563", "#1B2430", "rgba(255, 255, 255, 0.09)"];"##,
+    ),
 ];
 
 /// The six `d` strings of the owner's `text_logo.svg` (equal to `brand.rs` `WORDMARK`).
@@ -259,8 +253,13 @@ pub const R_INPUT: u8 = 10;
 pub const STROKE_CARD: f32 = 2.0;
 ";
 
-/// `(id, tag)`: the 29 ids of the page (spec §5), each exactly once on that tag.
-const PAGE_IDS: [(&str, &str); 30] = [
+/// `(id, tag)`: the 29 ids that `app.js` reads and the three that name a sheet for a screen
+/// reader, each exactly once on that tag. The signs of the page are the `<symbol>` of [`SIGNS`].
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): `alerts-summary` is the
+/// title of the Activity page (`p` before); `alerts-history` is gone, the thread has one list for
+/// each day.
+const PAGE_IDS: [(&str, &str); 32] = [
     ("login", "section"),
     ("status-card", "section"),
     ("alerts", "section"),
@@ -271,14 +270,13 @@ const PAGE_IDS: [(&str, &str); 30] = [
     ("activity", "p"),
     ("updated", "p"),
     ("feedback", "p"),
-    ("alerts-summary", "p"),
+    ("alerts-summary", "h2"),
     ("alerts-coverage", "p"),
     ("alerts-feedback", "p"),
     ("push-state", "p"),
     ("push-hint", "p"),
     ("push-feedback", "p"),
     ("enroll-feedback", "p"),
-    ("alerts-history", "ul"),
     ("push-devices", "ul"),
     ("login-button", "button"),
     ("lock", "button"),
@@ -291,34 +289,51 @@ const PAGE_IDS: [(&str, &str); 30] = [
     ("push-disable", "button"),
     ("enroll-button", "button"),
     ("enroll-code", "input"),
+    ("sheet-title", "h2"),
+    ("sheet-text", "p"),
+    ("tour-title", "h2"),
 ];
 
-/// `(button id, exact label)`.
-const BUTTON_LABELS: [(&str, &str); 10] = [
-    ("login-button", "Sign in with your passkey"),
-    ("lock", "Lock now"),
-    ("unlock", "Unlock now"),
-    ("logout", "Sign out"),
-    ("lost-mode", "Lost mode"),
-    ("alerts-ack", "Acknowledge"),
-    ("push-enable", "Enable notifications"),
-    ("push-test", "Send test notification"),
-    ("push-disable", "Disable notifications"),
-    ("enroll-button", "Add this device's passkey"),
+/// The ids that no script reads (`aria-labelledby`, `aria-describedby`).
+const NAMING_IDS: [&str; 3] = ["sheet-title", "sheet-text", "tour-title"];
+
+/// The signs of the page: `<symbol id="i-...">`, drawn by `<use href="#i-..."/>` only.
+const SIGNS: [&str; 21] = [
+    "pc", "live", "protect", "activity", "settings", "lock", "open", "bell", "pin", "siren",
+    "alert", "key", "camera", "phone", "out", "info", "chevron", "expand", "turn", "close", "bolt",
 ];
 
-const INITIALLY_HIDDEN: [&str; 11] = [
-    "login",
+/// `(button id, exact label, main button)`.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the words of Annex A.
+/// Before: `secondary` was the class that marked the less important button; now `primary` marks
+/// the main one. "Sign out" is a row with a title and its line.
+const BUTTON_LABELS: [(&str, &str, bool); 10] = [
+    ("login-button", "Sign in with your passkey", true),
+    ("lock", "Lock now", true),
+    ("unlock", "Unlock the PC", true),
+    ("logout", "Sign out Your passkey opens it again", false),
+    ("lost-mode", "Turn on lost mode", true),
+    ("alerts-ack", "It was me", false),
+    ("push-enable", "Turn on notifications", true),
+    ("push-test", "Send a test", false),
+    ("push-disable", "Turn off", false),
+    ("enroll-button", "Create my passkey", true),
+];
+
+/// Hidden until the PC has said that they apply.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the cards keep their
+/// place and say what is off, so the sections leave this list; `lock` and `unlock` enter it (one
+/// button at a time, never both).
+const INITIALLY_HIDDEN: [&str; 7] = [
     "logout",
-    "alerts",
-    "alerts-coverage",
+    "lock",
+    "unlock",
     "alerts-ack",
-    "push",
-    "push-hint",
     "push-enable",
     "push-test",
     "push-disable",
-    "enroll",
 ];
 
 const FEEDBACK_IDS: [&str; 5] = [
@@ -329,7 +344,17 @@ const FEEDBACK_IDS: [&str; 5] = [
     "enroll-feedback",
 ];
 
-const PUSH_HINT_INNER: &str = "Not yours? Run <code>soos-remote push list</code> and <code>push remove N</code> on the PC, and, if a passkey is not yours either, <code>soos-remote passkeys remove N</code>.";
+/// The answer of each action that has no id, read aloud too.
+const FEEDBACK_CLASSES: [&str; 6] = [
+    "camera-feedback",
+    "ring-feedback",
+    "ring-output",
+    "locate-feedback",
+    "intruder-feedback",
+    "lost-feedback",
+];
+
+const PUSH_HINT_INNER: &str = "One you do not know? Remove it on the PC, in Settings, Phone, or with <code>soos-remote push remove N</code>.";
 
 const ENROLL_CODE_ATTRIBUTES: [(&str, &str); 8] = [
     ("type", "text"),
@@ -342,11 +367,11 @@ const ENROLL_CODE_ATTRIBUTES: [(&str, &str); 8] = [
     ("aria-label", "Enrollment code"),
 ];
 
-/// The fixed web asset set: eleven files plus `reveal.js` (GitHub #709 PR 3, ADR 2026-12-07).
+/// The fixed web asset set: twelve files. `scene.js` replaces `reveal.js` (GitHub #921).
 const ASSET_FILES: [&str; 12] = [
     "index.html",
     "app.js",
-    "reveal.js",
+    "scene.js",
     "style.css",
     "sw.js",
     "manifest.webmanifest",
@@ -400,6 +425,44 @@ fn parse_hex6(value: &str) -> Option<u32> {
         return None;
     }
     u32::from_str_radix(digits, 16).ok()
+}
+
+/// `#RRGGBB` or `#RRGGBBAA`: the colour and its opacity from 0 to 255.
+fn parse_hex_alpha(value: &str) -> Option<(u32, u32)> {
+    match value.len() {
+        7 => parse_hex6(value).map(|rgb| (rgb, 255)),
+        9 => {
+            let alpha = u32::from_str_radix(value.get(7..)?, 16).ok()?;
+            parse_hex6(value.get(..7)?).map(|rgb| (rgb, alpha))
+        }
+        _ => None,
+    }
+}
+
+/// The opaque colour seen where `top`, with its opacity, lies over `under` (rounded half up).
+fn over(top: (u32, u32), under: u32) -> u32 {
+    let (rgb, alpha) = top;
+    let channel = |shift: u32| {
+        let t = (rgb >> shift) & 0xFF;
+        let u = (under >> shift) & 0xFF;
+        ((t * alpha + u * (255 - alpha) + 127) / 255) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
+/// Every colour that the cascade can show under a tile: 100 steps along the two gradients of a
+/// strip, each also under the hairline. The sky behind runs between the first two stops.
+fn cascade_colors(dark: bool) -> Vec<u32> {
+    let (stops, hairline, _) = &CASCADE[usize::from(dark)];
+    let mut out = Vec::new();
+    for step in 0..=100 {
+        for pair in stops.windows(2) {
+            let color = mix(pair[0], pair[1], step);
+            out.push(color);
+            out.push(mix(color, 0xFFFFFF, *hairline));
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -797,24 +860,18 @@ const NON_COLOR_KEYWORDS: [&str; 36] = [
 ];
 
 /// The token-by-token rule of spec §2.1 for a color-bearing property outside the token blocks:
-/// every `var()` is a role or a scale token, never a palette or tint name; every other word is
-/// a length, a number or a non-color keyword; `linear-gradient(` only in `html`, exactly.
-fn check_color_value(selectors: &[String], prop: &str, value: &str) -> Result<(), String> {
+/// every `var()` is a role or a measure, never a palette name; every other word is a length, a
+/// number or a non-color keyword; no gradient (the one of the page is the value of a role).
+fn check_color_value(prop: &str, value: &str) -> Result<(), String> {
     let roles: BTreeSet<&str> = ROLES.iter().map(|r| r.0).collect();
     let scale: BTreeSet<&str> = SCALE.iter().copied().collect();
-    if value.contains("linear-gradient(") {
-        let expected = "linear-gradient(var(--band) 50%, var(--page) 50%)";
-        if selectors == ["html"] && value == expected {
-            return Ok(());
-        }
-        return Err(format!(
-            "`{prop}: {value}`: linear-gradient is allowed only in `html` as `{expected}`"
-        ));
+    if value.contains("gradient(") {
+        return Err(format!("`{prop}: {value}`: no gradient outside a role"));
     }
     for name in var_refs(value)? {
         if !roles.contains(name.as_str()) && !scale.contains(name.as_str()) {
             return Err(format!(
-                "`{prop}: {value}`: var({name}) is neither a role (§2.3) nor a scale token (§2.4)"
+                "`{prop}: {value}`: var({name}) is neither a role nor a measure"
             ));
         }
     }
@@ -1065,6 +1122,21 @@ fn inner_html<'a>(html: &'a str, tag: &Tag) -> &'a str {
     &html[tag.end..end]
 }
 
+/// The words of a piece of markup, without its tags, single-spaced.
+fn text_of(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    normalize_ws(&out)
+}
+
 /// The whole `<svg …>…</svg>` segments of `html`.
 fn svg_segments(html: &str) -> Vec<(usize, &str)> {
     let mut out = Vec::new();
@@ -1251,25 +1323,23 @@ fn test_rmc_brand_helper_mix_contrast_and_color_rule_self_test() {
     let r = contrast(0xFFFFFF, 0xD92D45);
     assert!((4.75..=4.77).contains(&r), "white/danger ratio {r}");
 
-    let sel = vec![".card".to_string()];
-    assert!(check_color_value(
-        &sel,
-        "border",
-        "var(--stroke-card) solid var(--card-border)"
-    )
-    .is_ok());
-    assert!(check_color_value(&sel, "color", "var(--blue)").is_err());
-    assert!(check_color_value(
-        &sel,
-        "box-shadow",
-        "inset 0 0 0 var(--stroke-card) var(--ink-2)"
-    )
-    .is_err());
-    assert!(check_color_value(&sel, "color", "red").is_err());
-    assert!(check_color_value(&sel, "color", "var(--text, red)").is_err());
-    let grad = "linear-gradient(var(--band) 50%, var(--page) 50%)";
-    assert!(check_color_value(&["html".to_string()], "background", grad).is_ok());
-    assert!(check_color_value(&sel, "background", grad).is_err());
+    assert!(check_color_value("border", "var(--stroke-card) solid var(--card-border)").is_ok());
+    assert!(check_color_value("color", "var(--blue)").is_err());
+    assert!(check_color_value("box-shadow", "inset 0 0 0 var(--stroke-card) var(--ink)").is_err());
+    assert!(check_color_value("color", "red").is_err());
+    assert!(check_color_value("color", "var(--text, red)").is_err());
+    let grad = "linear-gradient(var(--band) 50%, var(--card) 50%)";
+    assert!(check_color_value("background", grad).is_err());
+
+    assert_eq!(parse_hex_alpha("#0047BB"), Some((0x0047BB, 255)));
+    assert_eq!(parse_hex_alpha("#0047BB80"), Some((0x0047BB, 128)));
+    assert_eq!(parse_hex_alpha("#0047BB8"), None);
+    assert_eq!(parse_hex_alpha("#0047BBXX"), None);
+    assert_eq!(over((0x123456, 255), 0xFFFFFF), 0x123456);
+    assert_eq!(over((0x123456, 0), 0xEDF1FF), 0xEDF1FF);
+    assert_eq!(over((0x000000, 51), 0xFFFFFF), 0xCCCCCC);
+    assert_eq!(cascade_colors(false).len(), 404);
+    assert!(cascade_colors(true).contains(&0x4D3563));
 
     assert_eq!(
         hex_literals("a { --x: #0047BB; } #feedback #abc, &#39;"),
@@ -1417,69 +1487,48 @@ fn test_rmc_s44_brand_tokens_match_the_gui_theme() {
 // Test 64 – RMC-S45
 // ---------------------------------------------------------------------------------------------
 
-/// Test 64 (RMC77): every color in `style.css` is a palette token or a recomputable dark tint;
-/// no functional or named color; components use role and scale tokens only; the page and the
-/// icon carry no other color literal.
+/// Test 64 (RMC77): every color in `style.css` is a palette token or the pinned value of a role;
+/// no functional or named color; components use roles and measures only; the page and the icon
+/// carry no other color literal.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: a literal was
+/// a palette token or a `mix()` tint, `linear-gradient(` stood in `html` only, `index.html`
+/// carried `#0047BB` only. Now: a literal is a palette token or stands in a role whose whole
+/// value RMC-S46 pins, the one gradient is the role `--battery-fill`, `index.html` also carries
+/// `#00317F`, the band of the dark theme.
 #[test]
 fn test_rmc_s45_style_colors_come_from_the_palette_only() {
     let css = read(STYLE);
     let stripped = strip_css_comments(&css);
     let rules = css_rules();
     let palette: BTreeMap<&str, u32> = PALETTE.iter().map(|p| (p.0, p.2)).collect();
-    let tints: BTreeSet<&str> = DARK_TINTS.iter().map(|t| t.0).collect();
     let roles: BTreeSet<&str> = ROLES.iter().map(|r| r.0).collect();
 
-    // Tints: declared once, recomputed in integer arithmetic from the pinned palette.
-    for (name, a, b, n, expected) in DARK_TINTS {
-        let computed = mix(palette[a], palette[b], n);
-        assert_eq!(
-            computed, expected,
-            "pinned tint {name} disagrees with mix({a}, {b}, {n})"
-        );
-        let decls: Vec<&(String, String)> = rules
-            .iter()
-            .filter(|r| r.is_top_root())
-            .flat_map(|r| r.decls.iter())
-            .filter(|d| d.0 == name)
-            .collect();
-        let anywhere = rules
-            .iter()
-            .flat_map(|r| r.decls.iter())
-            .filter(|d| d.0 == name)
-            .count();
-        assert_eq!(
-            decls.len(),
-            1,
-            "{name} declared once in a top-level :root block"
-        );
-        assert_eq!(anywhere, 1, "{name} declared exactly once in style.css");
-        assert_eq!(
-            decls[0].1,
-            format!("#{computed:06X}"),
-            "{name} = mix({a}, {b}, {n})"
-        );
-    }
-
-    // Hex literals only as the full value of a palette or tint declaration.
-    let mut hex_decls = 0usize;
+    // Hex literals only as the value of a palette token or of a role.
+    let mut hex_seen = 0usize;
     for rule in &rules {
         for (prop, value) in &rule.decls {
-            if hex_literals(value).is_empty() {
+            let found = hex_literals(value).len();
+            if found == 0 {
                 continue;
             }
-            hex_decls += 1;
+            hex_seen += found;
+            let is_palette = rule.is_top_root()
+                && palette.contains_key(prop.as_str())
+                && parse_hex6(value).is_some();
+            let is_role = rule.selectors.iter().any(|s| s == ":root")
+                && roles.contains(prop.as_str())
+                && (parse_hex_alpha(value).is_some() || prop == "--battery-fill");
             assert!(
-                rule.is_top_root()
-                    && (palette.contains_key(prop.as_str()) || tints.contains(prop.as_str()))
-                    && parse_hex6(value).is_some(),
-                "hex literal outside a palette/tint token: `{}` {{ {prop}: {value} }}",
+                is_palette || is_role,
+                "hex literal outside a palette token or a role: `{}` {{ {prop}: {value} }}",
                 rule.selectors.join(", ")
             );
         }
     }
     assert_eq!(
         hex_literals(&stripped).len(),
-        hex_decls,
+        hex_seen,
         "every hex literal of style.css must be the value of a token declaration"
     );
     let funcs = color_functions_in(&stripped);
@@ -1490,6 +1539,7 @@ fn test_rmc_s45_style_colors_come_from_the_palette_only() {
 
     for rule in &rules {
         let sel = rule.selectors.join(", ");
+        let is_root = rule.selectors.iter().any(|s| s == ":root");
         for (prop, value) in &rule.decls {
             let named = named_colors_in(value);
             assert!(
@@ -1498,16 +1548,15 @@ fn test_rmc_s45_style_colors_come_from_the_palette_only() {
             );
             let refs = var_refs(value).unwrap_or_else(|e| panic!("`{sel}`: {e}"));
             for name in &refs {
-                if palette.contains_key(name.as_str()) || tints.contains(name.as_str()) {
+                if palette.contains_key(name.as_str()) {
                     assert!(
-                        rule.selectors == [":root"] && roles.contains(prop.as_str()),
-                        "palette/tint {name} used outside a role declaration: `{sel} {{ {prop}: {value} }}`"
+                        is_root && roles.contains(prop.as_str()),
+                        "palette {name} used outside a role declaration: `{sel} {{ {prop}: {value} }}`"
                     );
                 }
             }
-            if rule.selectors != [":root"] && is_color_property(prop) {
-                check_color_value(&rule.selectors, prop, value)
-                    .unwrap_or_else(|e| panic!("`{sel}`: {e}"));
+            if !is_root && is_color_property(prop) {
+                check_color_value(prop, value).unwrap_or_else(|e| panic!("`{sel}`: {e}"));
             }
         }
     }
@@ -1515,8 +1564,8 @@ fn test_rmc_s45_style_colors_come_from_the_palette_only() {
     let html = read(INDEX);
     let html_hex = hex_literals(&html);
     assert!(
-        html_hex.iter().all(|h| h == "#0047BB"),
-        "index.html may only carry #0047BB (theme-color): {html_hex:?}"
+        html_hex.iter().all(|h| h == "#0047BB" || h == "#00317F"),
+        "index.html may only carry the two theme-color values: {html_hex:?}"
     );
     let icon_hex: BTreeSet<String> = hex_literals(&read(ICON)).into_iter().collect();
     let allowed: BTreeSet<String> = ["#EDF1FF".to_string(), "#0047BB".to_string()].into();
@@ -1531,18 +1580,34 @@ fn test_rmc_s45_style_colors_come_from_the_palette_only() {
 // ---------------------------------------------------------------------------------------------
 
 /// Test 65 (RMC78): light roles in `:root`, one dark block with every differing role.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): same rule, with the
+/// roles of the glass page. Before: `var(--token)` of the palette or of a tint. Now: the exact
+/// value of [`ROLES`]. `--veil` is also declared on `::backdrop`, which does not inherit from the
+/// page in every browser.
 #[test]
 fn test_rmc_s46_light_default_and_dark_variant() {
     let rules = css_rules();
     let top = top_root_decls(&rules);
+    let veil: Vec<(String, String)> = rules
+        .iter()
+        .filter(|r| r.media.is_none() && r.selectors == [":root", "::backdrop"])
+        .flat_map(|r| r.decls.clone())
+        .collect();
+    assert_eq!(veil.len(), 1, "::backdrop gets one role, the veil");
     for (role, light, _) in ROLES {
-        let found: Vec<&String> = top.iter().filter(|d| d.0 == role).map(|d| &d.1).collect();
+        let found: Vec<&String> = top
+            .iter()
+            .chain(&veil)
+            .filter(|d| d.0 == role)
+            .map(|d| &d.1)
+            .collect();
         assert_eq!(
             found.len(),
             1,
             "light :root must define {role} exactly once"
         );
-        assert_eq!(found[0], &format!("var({light})"), "light {role}");
+        assert_eq!(found[0], light, "light {role}");
     }
     assert!(
         top.iter()
@@ -1568,11 +1633,11 @@ fn test_rmc_s46_light_default_and_dark_variant() {
         if light != dark_value {
             assert_eq!(
                 found.first().map(|s| s.as_str()),
-                Some(format!("var({dark_value})").as_str()),
-                "dark {role} must be var({dark_value})"
+                Some(dark_value),
+                "dark {role} must be {dark_value}"
             );
         } else if let Some(v) = found.first() {
-            assert_eq!(*v, &format!("var({dark_value})"), "dark {role}");
+            assert_eq!(*v, dark_value, "dark {role}");
         }
     }
     let html = read(INDEX);
@@ -1586,8 +1651,13 @@ fn test_rmc_s46_light_default_and_dark_variant() {
 // Test 66 – RMC-S47
 // ---------------------------------------------------------------------------------------------
 
-fn resolve_theme(rules: &[Rule], dark: bool) -> BTreeMap<String, u32> {
-    let top = top_root_decls(rules);
+/// The colour and opacity of every role in one theme, read from `style.css`.
+fn resolve_theme(rules: &[Rule], dark: bool) -> BTreeMap<String, (u32, u32)> {
+    let top: Vec<(String, String)> = rules
+        .iter()
+        .filter(|r| r.media.is_none() && r.selectors.iter().any(|s| s == ":root"))
+        .flat_map(|r| r.decls.clone())
+        .collect();
     let base: BTreeMap<&str, u32> = top
         .iter()
         .filter_map(|(p, v)| parse_hex6(v).map(|h| (p.as_str(), h)))
@@ -1595,169 +1665,169 @@ fn resolve_theme(rules: &[Rule], dark: bool) -> BTreeMap<String, u32> {
     let dark_decls = dark_root_decls(rules);
     let mut out = BTreeMap::new();
     for (role, _, _) in ROLES {
+        if role == "--battery-fill" {
+            continue;
+        }
         let light_v = top.iter().find(|d| d.0 == role).map(|d| d.1.clone());
         let dark_v = dark_decls.iter().find(|d| d.0 == role).map(|d| d.1.clone());
         let value = if dark { dark_v.or(light_v) } else { light_v }
             .unwrap_or_else(|| panic!("role {role} is not defined"));
-        let refs = var_refs(&value).unwrap();
-        assert!(
-            refs.len() == 1 && value == format!("var({})", refs[0]),
-            "role {role} must be exactly var(--token), got `{value}`"
-        );
-        let hex = base.get(refs[0].as_str()).unwrap_or_else(|| {
-            panic!("role {role} refers to {} which is no palette/tint", refs[0])
+        let color = parse_hex_alpha(&value).unwrap_or_else(|| {
+            let refs = var_refs(&value).unwrap();
+            assert!(
+                refs.len() == 1 && value == format!("var({})", refs[0]),
+                "role {role} must be one literal or exactly var(--token), got `{value}`"
+            );
+            let hex = base
+                .get(refs[0].as_str())
+                .unwrap_or_else(|| panic!("role {role} refers to {} which is no color", refs[0]));
+            (*hex, 255)
         });
-        out.insert(role.to_string(), *hex);
+        out.insert(role.to_string(), color);
     }
     out
 }
 
 /// `(selector spellings, property, value)`: selector-to-role bindings (round 2, F5).
-const BINDINGS: [(&[&str], &str, &str); 17] = [
-    (&[".band", "header.band"], "background", "var(--band)"),
-    (&[".stat-tile"], "background", "var(--tile)"),
-    (&[".stat-tile"], "color", "var(--on-tile)"),
-    (&[".stat-strip"], "background", "var(--strip)"),
-    (&[".stat-strip"], "color", "var(--on-strip)"),
-    (&["button"], "background", "var(--primary)"),
-    (&["button"], "color", "var(--on-primary)"),
-    (&["button.secondary"], "color", "var(--secondary-fg)"),
-    (
-        &["button.secondary.danger", "button.danger.secondary"],
-        "color",
-        "var(--danger-fg)",
-    ),
-    (
-        &[
-            ".alerts-summary",
-            ".alerts-summary.banner",
-            ".banner.alerts-summary",
-            "#alerts-summary",
-        ],
-        "background",
-        "var(--banner-info-bg)",
-    ),
-    (
-        &[
-            ".alerts-summary",
-            ".alerts-summary.banner",
-            ".banner.alerts-summary",
-            "#alerts-summary",
-        ],
-        "color",
-        "var(--banner-info-fg)",
-    ),
-    (
-        &[
-            ".alerts-attention .alerts-summary",
-            "#alerts.alerts-attention .alerts-summary",
-            ".alerts.alerts-attention .alerts-summary",
-        ],
-        "background",
-        "var(--banner-danger-bg)",
-    ),
-    (
-        &[
-            ".alerts-attention .alerts-summary",
-            "#alerts.alerts-attention .alerts-summary",
-            ".alerts.alerts-attention .alerts-summary",
-        ],
-        "color",
-        "var(--banner-danger-fg)",
-    ),
-    (
-        &[".banner-warn", ".banner.banner-warn"],
-        "background",
-        "var(--banner-warn-bg)",
-    ),
-    (
-        &[".banner-warn", ".banner.banner-warn"],
-        "color",
-        "var(--banner-warn-fg)",
-    ),
-    (&["footer a"], "color", "var(--link)"),
-    (&[".card"], "background", "var(--card)"),
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the 17 bindings of the
+/// flat page become the 32 of the glass page. They cover the same objects: header, cards, status,
+/// buttons, banners, links, plus the ones that are new (monitor, tab bar, sheet, message, camera).
+const BINDINGS: [(&[&str], &str, &str); 32] = [
+    (&["html"], "background", "var(--band)"),
+    (&[".wordmark"], "fill", "var(--on-band)"),
+    (&["body"], "color", "var(--text)"),
+    (&[".card::before"], "background", "var(--card)"),
+    (&["h2"], "color", "var(--accent)"),
+    (&["a"], "color", "var(--accent)"),
+    (&[".state"], "color", "var(--accent)"),
+    (&[".detail"], "color", "var(--text-muted)"),
+    (&[".feedback"], "color", "var(--text-muted)"),
+    (&[".row-title"], "color", "var(--text)"),
+    (&[".row-line"], "color", "var(--text-muted)"),
+    (&[".is-bad"], "color", "var(--bad)"),
+    (&["button"], "background", "var(--second-bg)"),
+    (&["button"], "color", "var(--accent)"),
+    (&["button.primary"], "background", "var(--primary)"),
+    (&["button.primary"], "color", "var(--on-primary)"),
+    (&["button.danger"], "background", "var(--danger-fill)"),
+    (&[".banner"], "background", "var(--banner-info-bg)"),
+    (&[".banner-bad"], "background", "var(--banner-danger-bg)"),
+    (&[".banner-bad"], "color", "var(--bad)"),
+    (&[".banner-watch"], "background", "var(--banner-warn-bg)"),
+    (&[".banner-watch"], "color", "var(--watch)"),
+    (&["input"], "background", "var(--input-bg)"),
+    (&["input"], "color", "var(--text)"),
+    (&["input::placeholder"], "color", "var(--placeholder)"),
+    (&[".tabs"], "background", "var(--sheet)"),
+    (&[".tabs button"], "color", "var(--text-muted)"),
+    (&[".sheet"], "background", "var(--sheet)"),
+    (&[".said"], "background", "var(--message)"),
+    (&[".said"], "color", "var(--on-message)"),
+    (&[".camera-left"], "background", "var(--camera-label)"),
+    (&[".camera-left"], "color", "var(--on-camera)"),
 ];
 
 /// Test 66 (RMC79): WCAG AA text contrast (4.5:1) and 3:1 control boundaries in both themes,
 /// computed from the declared tokens, plus the bindings that make those pairs the real ones.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: opaque pairs,
+/// one background each. Now the tiles are glass, so each pair is computed over **every** colour
+/// that the cascade can show behind them ([`cascade_colors`], read from `scene.js`) and the worst
+/// one must pass. The thresholds are the same.
 #[test]
 fn test_rmc_s47_text_contrast_meets_wcag_aa() {
     let rules = css_rules();
-    let text_pairs: Vec<(String, Vec<&str>)> = {
-        let mut v: Vec<(String, Vec<&str>)> = vec![
-            (
-                "--text".into(),
-                vec!["--page", "--card", "--table", "--input-bg"],
-            ),
-            ("--text-muted".into(), vec!["--page", "--card", "--table"]),
-            ("--link".into(), vec!["--page", "--card"]),
-            ("--on-band".into(), vec!["--band"]),
-            ("--on-tile".into(), vec!["--tile"]),
-            ("--on-strip".into(), vec!["--strip"]),
-            (
-                "--on-primary".into(),
-                vec!["--primary", "--primary-hover", "--primary-pressed"],
-            ),
-            (
-                "--secondary-fg".into(),
-                vec!["--card", "--secondary-hover", "--secondary-pressed"],
-            ),
-            (
-                "--on-danger".into(),
-                vec!["--danger-fill", "--danger-fill-hover"],
-            ),
-            (
-                "--danger-fg".into(),
-                vec!["--card", "--danger-outline-hover"],
-            ),
-            ("--placeholder".into(), vec!["--input-bg"]),
-        ];
-        for k in ["info", "success", "warn", "danger"] {
-            v.push((format!("--banner-{k}-fg"), vec![]));
-        }
-        v
-    };
+    let scene = read(SCENE_JS);
+    for (_, _, line) in CASCADE {
+        assert!(scene.contains(line), "scene.js paints the cascade: {line}");
+    }
     for dark in [false, true] {
         let theme = resolve_theme(&rules, dark);
         let scheme = if dark { "dark" } else { "light" };
-        let check = |fg: &str, bg: &str, min: f64| {
-            let r = contrast(theme[fg], theme[bg]);
-            assert!(
-                r >= min,
-                "{scheme}: {fg} on {bg} is {r:.2}:1, below {min}:1"
-            );
+        let check = |fg: &str, bg_name: &str, under: &[u32], min: f64| {
+            for bg in under {
+                let r = contrast(over(theme[fg], *bg), *bg);
+                assert!(
+                    r >= min,
+                    "{scheme}: {fg} on {bg_name} is {r:.2}:1 over #{bg:06X}, below {min}:1"
+                );
+            }
         };
-        for (fg, bgs) in &text_pairs {
-            if let Some(kind) = fg
-                .strip_prefix("--banner-")
-                .and_then(|s| s.strip_suffix("-fg"))
-            {
-                check(fg, &format!("--banner-{kind}-bg"), 4.5);
+        // A layer over every colour of the layers below it.
+        let layer = |name: &str, below: &[u32]| -> Vec<u32> {
+            below.iter().map(|b| over(theme[name], *b)).collect()
+        };
+        let sky = cascade_colors(dark);
+        assert_eq!(
+            theme["--sheet"].1, 255,
+            "a sheet and the tab bar are opaque"
+        );
+        let sheet = layer("--sheet", &[0]);
+        let glass = layer("--card", &sky);
+        for (name, surface) in [("glass", &glass), ("a sheet", &sheet)] {
+            for fg in [
+                "--text",
+                "--text-muted",
+                "--accent",
+                "--bad",
+                "--good",
+                "--watch",
+            ] {
+                check(fg, name, surface, 4.5);
             }
-            for bg in bgs {
-                check(fg, bg, 4.5);
+            let second = layer("--second-bg", surface);
+            check("--accent", "a second button", &second, 4.5);
+            let choice = layer("--choice-bg", surface);
+            check("--accent", "a choice", &choice, 4.5);
+            check("--text-muted", "a choice", &choice, 4.5);
+            for (bg, fgs) in [
+                ("--banner-info-bg", ["--text", "--text-muted"]),
+                ("--banner-warn-bg", ["--watch", "--text"]),
+                ("--banner-danger-bg", ["--bad", "--text"]),
+            ] {
+                for fg in fgs {
+                    check(fg, bg, &layer(bg, surface), 4.5);
+                }
             }
+            let field = layer("--input-bg", surface);
+            check("--text", "the code field", &field, 4.5);
+            check("--placeholder", "the code field", &field, 4.5);
+            check("--input-border", "the code field", &field, 3.0);
+            check("--focus", name, surface, 3.0);
         }
-        check("--input-border", "--input-bg", 3.0);
-        check("--focus", "--page", 3.0);
-        check("--focus", "--card", 3.0);
-        for dot in [
-            "--dot-locked",
-            "--dot-unlocked",
-            "--dot-alarm",
-            "--dot-idle",
+        for (fg, bg, min) in [
+            ("--on-primary", "--primary", 4.5),
+            ("--on-primary", "--danger-fill", 4.5),
+            ("--on-primary", "--tab-mark", 4.5),
+            ("--on-count", "--count-bg", 4.5),
+            ("--on-band", "--band", 4.5),
+            ("--padlock-fg", "--padlock-bg", 3.0),
+            ("--on-primary", "--bell", 3.0),
+            ("--link-wait", "--band", 3.0),
+            ("--link-on", "--band", 3.0),
+            ("--link-lost", "--band", 3.0),
         ] {
-            check(dot, "--strip", 3.0);
+            assert_eq!(theme[bg].1, 255, "{bg} is opaque");
+            check(fg, bg, &[theme[bg].0], min);
         }
-        check("--secondary-fg", "--card", 3.0);
-        check("--danger-fg", "--card", 3.0);
-        for k in ["info", "success", "warn", "danger"] {
-            check(
-                &format!("--banner-{k}-bg"),
-                &format!("--banner-{k}-icon"),
-                3.0,
+        // The focus ring has two colours side by side: on a coloured surface one of them shows.
+        for bg in ["--tab-mark", "--band", "--primary", "--danger-fill"] {
+            let seen = contrast(theme["--focus"].0, theme[bg].0)
+                .max(contrast(theme["--focus-gap"].0, theme[bg].0));
+            assert!(
+                seen >= 3.0,
+                "{scheme}: the focus ring on {bg} is {seen:.2}:1"
             );
+        }
+        // Labels over a picture: the worst picture is white under a dark label.
+        for (fg, bg) in [
+            ("--on-message", "--message"),
+            ("--on-camera", "--camera-label"),
+        ] {
+            let mut under = sky.clone();
+            under.extend([0x000000, 0xFFFFFF]);
+            check(fg, bg, &layer(bg, &under), 4.5);
         }
     }
 
@@ -1792,7 +1862,7 @@ fn test_rmc_s47_text_contrast_meets_wcag_aa() {
             if p != "color" {
                 continue;
             }
-            for fill_only in ["--danger-fill", "--dot-unlocked", "--dot-locked", "--star"] {
+            for fill_only in ["--danger-fill", "--link-on", "--track", "--off-line"] {
                 assert!(
                     !var_refs(v)
                         .unwrap_or_default()
@@ -1918,9 +1988,12 @@ fn test_rmc_s48_mobile_frame_focus_touch_motion() {
 
 /// Test 68 (RMC81): CSP-clean markup and styles: no inline style, script, handler or
 /// `data:`/`blob:`/`javascript:` URL; inline SVGs take their colors from `style.css`. Exactly two
-/// external classic scripts (GitHub #709 PR 3, architect spec 3.1 and 3.7): `reveal.js` as the first
-/// child of `<body>`, so the start-up brand reveal covers the page before anything paints, and
-/// `app.js` after it, unchanged.
+/// external classic scripts: `scene.js` as the first child of `<body>`, so the curtain covers the
+/// page before anything paints, and `app.js` last.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: `reveal.js` was
+/// the first script and no SVG had an `href`. Now: `scene.js`; an SVG may hold
+/// `<use href="#i-name"/>` with a name of [`SIGNS`], a sign of this same page, and nothing else.
 #[test]
 fn test_rmc_s49_no_inline_style_script_or_data_uri() {
     let html = read(INDEX);
@@ -1953,18 +2026,18 @@ fn test_rmc_s49_no_inline_style_script_or_data_uri() {
             "each <script> is a classic external script with `src` only (no defer, async, type, inline)"
         );
     }
-    let reveal_tag = r#"<script src="reveal.js"></script>"#;
+    let scene_tag = r#"<script src="scene.js"></script>"#;
     let body_open = lower.find("<body").expect("<body>");
     let body_end = body_open + html[body_open..].find('>').expect("end of <body>") + 1;
     assert!(
-        html[body_end..].trim_start().starts_with(reveal_tag),
-        "the first child of <body> is {reveal_tag}"
+        html[body_end..].trim_start().starts_with(scene_tag),
+        "the first child of <body> is {scene_tag}"
     );
-    let reveal_at = html.find(reveal_tag).expect("reveal.js tag");
+    let scene_at = html.find(scene_tag).expect("scene.js tag");
     let app_at = html
         .find(r#"<script src="app.js"></script>"#)
         .expect("app.js tag");
-    assert!(reveal_at < app_at, "reveal.js loads before app.js");
+    assert!(scene_at < app_at, "scene.js loads before app.js");
     assert!(
         html[app_at..]
             .trim_start_matches(r#"<script src="app.js"></script>"#)
@@ -1978,7 +2051,16 @@ fn test_rmc_s49_no_inline_style_script_or_data_uri() {
             "index.html must not contain `{scheme}`"
         );
     }
+    let mut drawn: BTreeSet<&str> = BTreeSet::new();
     for (_, svg) in svg_segments(&html) {
+        for name in SIGNS {
+            if svg.contains(&format!("<use href=\"#i-{name}\"/>")) {
+                drawn.insert(name);
+            }
+        }
+        let svg = SIGNS.iter().fold(svg.to_string(), |text, name| {
+            text.replace(&format!("<use href=\"#i-{name}\"/>"), "")
+        });
         for needle in [
             "fill=",
             "stroke=",
@@ -1996,6 +2078,11 @@ fn test_rmc_s49_no_inline_style_script_or_data_uri() {
             );
         }
     }
+    assert_eq!(
+        drawn,
+        SIGNS.into_iter().collect(),
+        "every sign of the page is drawn somewhere"
+    );
     let css = strip_css_comments(&read(STYLE)).to_ascii_lowercase();
     for needle in ["url(", "@import", "@font-face", "expression("] {
         assert!(
@@ -2022,7 +2109,13 @@ fn test_rmc_s49_no_inline_style_script_or_data_uri() {
 // ---------------------------------------------------------------------------------------------
 
 /// Test 69 (RMC82): every id, label and initial attribute `app.js` and the docs rely on is
-/// kept; no push switch (D11). Regression guard: passes on the page before the redesign too.
+/// kept; no push switch (D11).
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): same checks with the new
+/// ids, words and first states. Before: `<main aria-live="polite">` and two cards were live
+/// regions as a whole, so a phone read every rewritten line. Now: each answer is its own
+/// `role="status"`, all of them listed; `Confirm`-like headings and sentences are those of
+/// Annex A; the enrolment button waits for a whole code.
 #[test]
 fn test_rmc_s50_ui_contract_ids_labels_and_attributes_are_kept() {
     let html = read(INDEX);
@@ -2041,8 +2134,19 @@ fn test_rmc_s50_ui_contract_ids_labels_and_attributes_are_kept() {
         assert_eq!(found.len(), 1, "id `{id}` must appear exactly once");
         assert_eq!(*found[0], tag, "id `{id}` must stay on <{tag}>");
     }
-    for (id, _) in &ids {
-        assert!(expected.contains(id), "unexpected id `{id}` in index.html");
+    let signs: BTreeSet<String> = SIGNS.iter().map(|s| format!("i-{s}")).collect();
+    for (id, tag) in &ids {
+        assert!(
+            expected.contains(id) || (signs.contains(*id) && *tag == "symbol"),
+            "unexpected id `{id}` on <{tag}> in index.html"
+        );
+    }
+    for sign in &signs {
+        assert_eq!(
+            ids.iter().filter(|(i, _)| i == sign).count(),
+            1,
+            "sign `{sign}` drawn once"
+        );
     }
     let app = read(APP_JS);
     let used: BTreeSet<&str> = app
@@ -2052,14 +2156,20 @@ fn test_rmc_s50_ui_contract_ids_labels_and_attributes_are_kept() {
             rest.find('"').map(|e| &rest[..e])
         })
         .collect();
+    let read_by_script: BTreeSet<&str> = expected
+        .iter()
+        .copied()
+        .filter(|id| !NAMING_IDS.contains(id))
+        .collect();
     assert_eq!(
-        used, expected,
+        used, read_by_script,
         "app.js getElementById set equals the 29 page ids"
     );
 
-    for (id, label) in BUTTON_LABELS {
+    for (id, label, main) in BUTTON_LABELS {
         let t = tag_by_id(&tags, id).unwrap();
-        assert_eq!(inner_html(&html, t), label, "label of #{id}");
+        assert_eq!(text_of(inner_html(&html, t)), label, "label of #{id}");
+        assert_eq!(t.classes().contains(&"primary"), main, "#{id} main button");
     }
     for t in tags.iter().filter(|t| t.name == "button") {
         assert_eq!(
@@ -2075,12 +2185,14 @@ fn test_rmc_s50_ui_contract_ids_labels_and_attributes_are_kept() {
             "#{id} hidden"
         );
     }
-    assert_eq!(
-        tag_by_id(&tags, "status-card").unwrap().attr("hidden"),
-        None,
-        "#status-card visible"
-    );
-    for id in ["lock", "unlock"] {
+    for id in ["login", "status-card", "alerts", "push", "enroll"] {
+        assert_eq!(
+            tag_by_id(&tags, id).unwrap().attr("hidden"),
+            None,
+            "#{id} keeps its place in its page"
+        );
+    }
+    for id in ["lock", "unlock", "lost-mode", "enroll-button"] {
         assert_eq!(
             tag_by_id(&tags, id).unwrap().attr("disabled"),
             Some(None),
@@ -2094,15 +2206,18 @@ fn test_rmc_s50_ui_contract_ids_labels_and_attributes_are_kept() {
             "#{id} role"
         );
     }
-    let main = tags.iter().find(|t| t.name == "main").expect("<main>");
-    assert_eq!(main.value("aria-live"), Some("polite"), "main aria-live");
-    for id in ["alerts", "push"] {
-        assert_eq!(
-            tag_by_id(&tags, id).unwrap().value("aria-live"),
-            Some("polite"),
-            "#{id} aria-live"
-        );
+    for class in FEEDBACK_CLASSES {
+        let found: Vec<&Tag> = tags
+            .iter()
+            .filter(|t| t.classes().contains(&class))
+            .collect();
+        assert_eq!(found.len(), 1, ".{class} once");
+        assert_eq!(found[0].value("role"), Some("status"), ".{class} role");
     }
+    assert!(
+        tags.iter().all(|t| t.attr("aria-live").is_none()),
+        "no whole region is read again at each rewrite"
+    );
     let state = tag_by_id(&tags, "state").unwrap();
     assert_eq!(
         state.value("class"),
@@ -2115,23 +2230,19 @@ fn test_rmc_s50_ui_contract_ids_labels_and_attributes_are_kept() {
         "#state data-state"
     );
     assert_eq!(inner_html(&html, state), "Connecting", "#state text");
-    assert!(
-        tag_by_id(&tags, "unlock")
-            .unwrap()
-            .classes()
-            .contains(&"secondary"),
-        "#unlock keeps the class secondary"
-    );
+    assert_eq!(state.value("role"), Some("status"), "#state is read aloud");
     for h2 in [
-        "<h2>Failed passwords on the PC</h2>",
+        "<h2 id=\"alerts-summary\">Connecting</h2>",
         "<h2>Notifications</h2>",
-        "<h2>Add a passkey</h2>",
+        "<h2>Passkeys</h2>",
+        "<h2>Link this phone</h2>",
     ] {
         assert!(html.contains(h2), "kept heading {h2}");
     }
     for sentence in [
-        "Sign in with your passkey to reach this PC over the internet.",
-        "Run <code>soos-remote enroll-code</code> on the PC, then type the code.",
+        "Your passkey opens the way to your PC.",
+        "The code comes from your PC. It works once, for five minutes.",
+        "Or run <code>soos-remote enroll-code</code>.",
     ] {
         assert!(html.contains(sentence), "kept sentence `{sentence}`");
     }
@@ -2175,8 +2286,12 @@ fn test_rmc_s50_ui_contract_ids_labels_and_attributes_are_kept() {
 // Test 70 – RMC-S51
 // ---------------------------------------------------------------------------------------------
 
-/// Test 70 (RMC83): the blue header band carries the inline SOOS wordmark and the accessible
-/// name `soos remote`.
+/// Test 70 (RMC83): the header carries the inline SOOS wordmark and the accessible name
+/// `soos remote`.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: `.band` was painted
+/// `var(--band)`. Now: nothing is drawn behind the logo, the page itself is painted
+/// `var(--band)` under the cascade, and the logo keeps its colour.
 #[test]
 fn test_rmc_s51_header_band_carries_the_wordmark() {
     let html = read(INDEX);
@@ -2240,25 +2355,40 @@ fn test_rmc_s51_header_band_carries_the_wordmark() {
         .flat_map(|r| r.decls.iter())
         .any(|(p, v)| p == "fill" && v == "var(--on-band)");
     assert!(fill_ok, ".wordmark fill must be var(--on-band)");
-    let band_ok = rules
+    for rule in rules.iter().filter(|r| {
+        r.selectors
+            .iter()
+            .any(|s| has_class_selector(s, "band") || has_class_selector(s, "brand"))
+    }) {
+        for (p, v) in &rule.decls {
+            assert!(
+                !p.starts_with("background") && p != "box-shadow" && !p.starts_with("mask"),
+                "nothing is drawn behind the logo: `{} {{ {p}: {v} }}`",
+                rule.selectors.join(", ")
+            );
+        }
+    }
+    let page_ok = rules
         .iter()
-        .filter(|r| r.has_selector(&[".band", "header.band"]))
+        .filter(|r| r.has_selector(&["html"]))
         .flat_map(|r| r.decls.iter())
-        .any(|(p, v)| (p == "background" || p == "background-color") && v == "var(--band)");
-    assert!(band_ok, ".band background must be var(--band)");
+        .any(|(p, v)| p == "background" && v == "var(--band)");
+    assert!(
+        page_ok,
+        "the page is painted var(--band) before the cascade"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
 // Test 71 – RMC-S52
 // ---------------------------------------------------------------------------------------------
 
-/// The tag that opens right before `at` (the enclosing element of an inline SVG).
-fn previous_open_tag(html: &str, at: usize) -> Option<Tag> {
-    open_tags(&html[..at]).pop()
-}
-
-/// Test 71 (RMC84): `icon.svg` is the owner's star mark; the inline tile stars are the two
-/// `STAR_SPIKES`; the touch icon is an opaque 180 x 180 RGB PNG with only IHDR/IDAT/IEND.
+/// Test 71 (RMC84): `icon.svg` is the owner's star mark; the page carries no copy of it; the touch
+/// icon is an opaque 180 x 180 RGB PNG with only IHDR/IDAT/IEND.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: two stars in the
+/// page, on the status tile and on the sign-in tile, each checked. Now: the mark is in the icons
+/// only, and a star that would come back in the page is refused.
 #[test]
 fn test_rmc_s52_icons_are_the_brand_mark() {
     let icon = read(ICON);
@@ -2280,31 +2410,10 @@ fn test_rmc_s52_icons_are_the_brand_mark() {
     );
 
     let html = read(INDEX);
-    let stars: Vec<(usize, &str)> = svg_segments(&html)
-        .into_iter()
-        .filter(|(_, s)| open_tags(s)[0].value("viewbox") == Some("0 0 508 508"))
-        .collect();
-    assert!(stars.len() >= 2, "a stat-tile star and a login-tile star");
-    let mut stat_star = false;
-    let mut login_star = false;
-    for (at, s) in &stars {
-        let tag = &open_tags(s)[0];
-        assert_eq!(
-            sorted(path_ds(s)),
-            sorted_strs(&STAR_SPIKE_PATHS),
-            "star spikes"
-        );
-        let parent = previous_open_tag(&html, *at);
-        let hidden = tag.value("aria-hidden") == Some("true")
-            || parent
-                .as_ref()
-                .is_some_and(|p| p.value("aria-hidden") == Some("true"));
-        assert!(hidden, "decorative star svg must be aria-hidden");
-        stat_star |= tag.classes().contains(&"stat-star");
-        login_star |= parent.is_some_and(|p| p.classes().contains(&"login-tile"));
+    for d in ICON_PATHS.iter().chain(&STAR_SPIKE_PATHS) {
+        assert!(!html.contains(d), "no star in the page: {d}");
     }
-    assert!(stat_star, "the status tile carries an svg.stat-star");
-    assert!(login_star, "the login tile carries a star svg");
+    assert!(!html.contains("0 0 508 508"), "no star in the page");
     assert!(
         html.contains(r#"<link rel="icon" href="icon.svg" type="image/svg+xml">"#),
         "icon link keeps type image/svg+xml"
@@ -2348,7 +2457,10 @@ fn compact_json(text: &str) -> String {
     out
 }
 
-/// Test 72 (RMC85): manifest and meta colors from the palette; the rest of the manifest kept.
+/// Test 72 (RMC85): manifest and meta colors from the page; the rest of the manifest kept.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: one colour of the
+/// browser, `#0047BB`. Now: one for each theme, the band of [`ROLES`].
 #[test]
 fn test_rmc_s53_manifest_and_meta_colors() {
     let manifest = compact_json(&read(MANIFEST));
@@ -2415,13 +2527,17 @@ fn test_rmc_s53_manifest_and_meta_colors() {
     let html = read(INDEX);
     assert_eq!(
         html.matches(r#"name="theme-color""#).count(),
-        1,
-        "one theme-color meta"
+        2,
+        "two theme-color metas"
     );
-    assert!(
-        html.contains(r##"<meta name="theme-color" content="#0047BB">"##),
-        "theme-color #0047BB"
-    );
+    let band = ROLES.iter().find(|r| r.0 == "--band").unwrap();
+    assert_eq!(*band, ("--band", "var(--blue)", "#00317F"));
+    for (scheme, color) in [("light", "#0047BB"), ("dark", band.2)] {
+        let meta = format!(
+            r#"<meta name="theme-color" content="{color}" media="(prefers-color-scheme: {scheme})">"#
+        );
+        assert!(html.contains(&meta), "{scheme} theme-color {color}");
+    }
     assert!(
         html.contains(
             r#"<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">"#
@@ -2435,7 +2551,8 @@ fn test_rmc_s53_manifest_and_meta_colors() {
 // ---------------------------------------------------------------------------------------------
 
 /// Test 73 (RMC86): the system font stack only and the fixed twelve-file asset set (amended by
-/// ADR 2026-10-09 Android and ADR 2026-12-07, which adds `reveal.js`).
+/// ADR 2026-10-09 Android, ADR 2026-12-07 and ADR 2026-12-25, where `scene.js` replaces
+/// `reveal.js`).
 #[test]
 fn test_rmc_s54_system_fonts_and_fixed_asset_set() {
     let rules = css_rules();

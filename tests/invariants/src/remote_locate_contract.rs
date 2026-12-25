@@ -60,6 +60,9 @@ const ADR_TITLE: &str =
 /// block, a navigation target the owner taps, never fetched by the page.
 pub(crate) const APPLE_MAPS_URL_CONSTANT: &str =
     "const LOCATE_APPLE_MAPS_URL = \"https://maps.apple.com/\";";
+/// The Google Maps link base of the second maps button (GitHub #921), the other navigation target.
+pub(crate) const GOOGLE_MAPS_URL_CONSTANT: &str =
+    "const LOCATE_GOOGLE_MAPS_URL = \"https://www.google.com/maps/search/\";";
 
 /// Production code (comments stripped, trailing test module removed) of `rel`.
 fn code_of(rel: &str) -> String {
@@ -439,6 +442,11 @@ fn test_loc_s6_geoclue_only_when_on_request() {
 
 /// LOC-S7: the web app: the locate block loads nothing, stores nothing and builds the maps
 /// link only in the tap handler; the page has no href or source for it.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: one maps button,
+/// shown by the answer. Now: three ways out, in a block of the markup that only an answer shows: the
+/// maps of the phone, Google Maps, and "Copy". One function builds every address, on the tap, from
+/// the position in memory; one line writes to the clipboard, on the tap. Every ban is unchanged.
 #[test]
 fn test_loc_s7_web_app_no_third_party_and_link_on_tap() {
     let (outside, block) = split_locate_block(&read(APP_JS));
@@ -446,7 +454,11 @@ fn test_loc_s7_web_app_no_third_party_and_link_on_tap() {
     // Apple Maps universal link constant (LOC-S10) is exempted once; every other ban still
     // covers the whole block.
     assert_eq!(block.matches(APPLE_MAPS_URL_CONSTANT).count(), 1);
-    let checked = block.replacen(APPLE_MAPS_URL_CONSTANT, "", 1);
+    assert_eq!(block.matches(GOOGLE_MAPS_URL_CONSTANT).count(), 1);
+    let checked =
+        block
+            .replacen(APPLE_MAPS_URL_CONSTANT, "", 1)
+            .replacen(GOOGLE_MAPS_URL_CONSTANT, "", 1);
     for forbidden in [
         "http://",
         "https://",
@@ -481,23 +493,63 @@ fn test_loc_s7_web_app_no_third_party_and_link_on_tap() {
     );
     assert!(!outside.contains("/api/locate"));
     assert_eq!(block.matches("\"geo:\"").count(), 1);
-    let tap = block_after(&block, "function openLocateInMaps() {");
+    let tap = block_after(&block, "function openLocateInMaps(event) {");
     assert!(
         tap.contains("\"geo:\""),
         "the link is built in the tap handler"
     );
     assert!(tap.contains("window.location.assign("));
     assert_eq!(block.matches("window.location.assign(").count(), 1);
-    assert!(block.contains("locateMapsButton.addEventListener(\"click\", openLocateInMaps);"));
+    for button in ["locateMapsButton", "locateGoogleButton"] {
+        assert!(block.contains(&format!(
+            "{button}.addEventListener(\"click\", openLocateInMaps);"
+        )));
+    }
     assert_eq!(
         block.matches("openLocateInMaps").count(),
-        2,
-        "defined once, wired once"
+        3,
+        "defined once, wired twice"
     );
-    // The maps button appears only after an answered request.
-    assert_eq!(block.matches("locateMapsButton.hidden = false").count(), 1);
+    // "Copy": the text on screen, on the tap, and nothing by itself.
+    let copy = block_after(&block, "function copyLocatePosition() {");
+    assert!(copy.contains("if (locatePosition === null) {"));
+    assert!(copy.contains("navigator.clipboard.writeText(locatePositionNode.textContent)"));
+    assert_eq!(read(APP_JS).matches("clipboard.").count(), 1);
+    assert!(block.contains("locateCopyButton.addEventListener(\"click\", copyLocatePosition);"));
+    assert_eq!(block.matches("copyLocatePosition").count(), 2);
+    // The position and its three buttons appear only after an answered request.
+    assert_eq!(block.matches("locateAnswer.hidden = false").count(), 1);
     let shown = block_after(&block, "function showLocatePosition(body) {");
-    assert!(shown.contains("locateMapsButton.hidden = false"));
+    assert!(shown.contains("locateAnswer.hidden = false"));
+    // It is erased by the next request, a refusal, the end of the session and the end of the page.
+    let clear = block_after(&block, "function clearLocatePosition() {");
+    for needle in [
+        "locatePosition = null;",
+        "setText(locatePositionNode, \" \");",
+        "setText(locatePrecision, \" \");",
+        "locateAnswer.hidden = true;",
+    ] {
+        assert!(clear.contains(needle), "clearLocatePosition: {needle}");
+    }
+    assert!(block_after(&block, "function showLocateBefore() {").contains("clearLocatePosition();"));
+    for eraser in [
+        "function requestLocate() {",
+        "function locateFailed(status, result) {",
+    ] {
+        assert!(
+            block_after(&block, eraser).contains("showLocateBefore();"),
+            "{eraser}"
+        );
+    }
+    for eraser in [
+        "function forgetAnswers() {",
+        "window.addEventListener(\"pagehide\", function () {",
+    ] {
+        assert!(
+            block_after(&outside, eraser).contains("showLocateBefore();"),
+            "{eraser}"
+        );
+    }
     assert_eq!(block.matches("showLocatePosition(").count(), 2);
     assert!(block.contains("outcome.status === 200 && outcome.result === \"located\""));
     // The two locate paths are only ever posted with their action words.
@@ -505,13 +557,27 @@ fn test_loc_s7_web_app_no_third_party_and_link_on_tap() {
     assert!(block.contains("postJson(LOCATE_PATH, \"locate\", assertionBody(credential))"));
     let index = read(INDEX);
     let at = index
-        .find("<section class=\"card locate\" hidden")
-        .expect("locate card, hidden");
-    let section = &index[at..at + index[at..].find("</section>").unwrap()];
+        .find("<section class=\"card locate fold\">")
+        .expect("locate card, folded");
+    // The icons are symbols of the page itself (`#i-…`), not addresses.
+    let section =
+        index[at..at + index[at..].find("</section>").unwrap()].replace("<use href=\"#i-", "");
     for forbidden in ["href", "src=", "http", "<a ", "<img", "<iframe"] {
         assert!(!section.contains(forbidden), "locate card: {forbidden}");
     }
-    assert!(section.contains("<button class=\"locate-maps secondary\" type=\"button\" hidden>"));
+    let answer = section
+        .find("<div class=\"locate-answer\" hidden>")
+        .expect("the answer, hidden until there is one");
+    for button in [
+        "<button class=\"locate-copy\" type=\"button\">",
+        "<button class=\"locate-maps primary\" type=\"button\">",
+        "<button class=\"locate-google primary\" type=\"button\">",
+    ] {
+        assert!(
+            section.find(button).is_some_and(|at| at > answer),
+            "{button}"
+        );
+    }
     assert!(
         !read(SW_JS).contains("locate"),
         "the service worker never sees a position"
@@ -609,6 +675,9 @@ fn test_loc_s9_answer_wiped_and_funnel_opt_in() {
 /// `homeScreen` feature probe (no User-Agent, RXB-S6); every other platform keeps `geo:`. Both
 /// links are built from the position in memory, six decimals, and go through the one
 /// `window.location.assign(`.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): Google Maps has its own
+/// button, with its own link base; the choice between Apple Maps and `geo:` is unchanged.
 #[test]
 fn test_loc_s10_apple_maps_universal_link_on_ios() {
     let app = read(APP_JS);
@@ -626,13 +695,19 @@ fn test_loc_s10_apple_maps_universal_link_on_ios() {
         2,
         "defined once, used once"
     );
-    let tap = block_after(&block, "function openLocateInMaps() {");
+    assert_eq!(app.matches("google.com").count(), 1, "one Google Maps URL");
+    assert_eq!(block.matches("LOCATE_GOOGLE_MAPS_URL").count(), 2);
+    let tap = block_after(&block, "function openLocateInMaps(event) {");
     for needle in [
         "if (locatePosition === null) {",
-        "const point = locatePosition.lat.toFixed(6) + \",\" + locatePosition.lon.toFixed(6);",
-        "const link = browserCapabilities().homeScreen",
+        "const lat = locatePosition.lat.toFixed(6);",
+        "const lon = locatePosition.lon.toFixed(6);",
+        "const point = lat + \",\" + lon;",
+        "let link = browserCapabilities().homeScreen",
         "? LOCATE_APPLE_MAPS_URL + \"?ll=\" + point + \"&q=\" + point",
         ": \"geo:\" + point + \"?q=\" + point;",
+        "if (event.currentTarget === locateGoogleButton) {",
+        "link = LOCATE_GOOGLE_MAPS_URL + \"?api=1&query=\" + lat + \"%2C\" + lon;",
         "window.location.assign(link);",
     ] {
         assert!(tap.contains(needle), "tap handler: {needle}");

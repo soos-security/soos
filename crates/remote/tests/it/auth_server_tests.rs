@@ -425,7 +425,10 @@ async fn test_rmc_funnel_login_issues_a_host_cookie_session() {
         json_keys(&state),
         vec![
             "authenticated",
+            "camera_while_unlocked",
             "enrollment",
+            "locate",
+            "lock",
             "mode",
             "passkeys",
             "unlock_enabled"

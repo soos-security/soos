@@ -89,15 +89,30 @@ fn test_rpv_log_filter_is_fixed_in_code() {
 
 /// RPV9 (PPHN-02): the page names the purpose before every passkey prompt (sign in, unlock,
 /// camera view, enrollment) instead of the generic text alone.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: one line
+/// "purpose. generic text" under each button. Now: the sheet, whose title is the purpose and whose
+/// text is the generic one, for every ceremony; only the automatic sign-in, which has no sheet, keeps
+/// its line.
 #[test]
 fn test_rpv_page_names_the_purpose_of_every_passkey_prompt() {
     let app = read(APP_JS);
     assert!(
-        app.contains("const PASSKEY_PROMPTS = {"),
-        "one table of prompts"
+        app.contains("const PASSKEY_PROMPTS = {") && app.contains("const PASSKEY_TITLES = {"),
+        "the tables of prompts"
     );
-    for purpose in ["login:", "unlock:", "cameraView:", "enroll:"] {
-        assert!(app.contains(purpose), "PASSKEY_PROMPTS names {purpose}");
+    for purpose in [
+        "login:",
+        "unlock:",
+        "cameraView:",
+        "enroll:",
+        "ring:",
+        "locate:",
+        "lostMode:",
+        "intruderDisarm:",
+        "intruderThreshold:",
+    ] {
+        assert!(app.contains(purpose), "PASSKEY_TITLES names {purpose}");
     }
     for text in [
         "Sign in to soos",
@@ -109,9 +124,10 @@ fn test_rpv_page_names_the_purpose_of_every_passkey_prompt() {
     }
     for use_site in [
         "PASSKEY_PROMPTS.login",
-        "PASSKEY_PROMPTS.unlock",
-        "PASSKEY_PROMPTS.cameraView",
-        "PASSKEY_PROMPTS.enroll",
+        "openQuestionSheet(PASSKEY_TITLES[purpose], PASSKEY_PROMPT_TEXT, moves);",
+        "waitForPasskey(asked.purpose);",
+        "waitForPasskey(\"login\");",
+        "waitForPasskey(\"enroll\");",
     ] {
         assert!(app.contains(use_site), "app.js shows {use_site}");
     }
@@ -121,20 +137,41 @@ fn test_rpv_page_names_the_purpose_of_every_passkey_prompt() {
         !app.contains(", PASSKEY_PROMPT_TEXT)"),
         "no prompt without its purpose"
     );
+    assert_eq!(
+        app.matches("PASSKEY_PROMPT_TEXT").count(),
+        3,
+        "defined, the line of the automatic sign-in, and the sheet"
+    );
 }
 
 /// RPV5, RPV9: the page lists the passkeys from `/api/passkeys` in a card built by `app.js`
 /// (like the camera card: no element id, so the pinned id set of `index.html` is unchanged),
 /// filled through `setText`, with the hint to remove an unknown passkey on the PC.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: the card
+/// built by the script. Now: the card and the hint in the markup, without an id; the rows are still
+/// built from the answer of the PC, through `setText`.
 #[test]
 fn test_rpv_page_lists_the_passkeys() {
     let app = read(APP_JS);
     assert!(app.contains("const PASSKEYS_PATH = \"/api/passkeys\";"));
-    assert!(app.contains("function buildPasskeysCard("));
-    assert!(app.contains("function renderPasskeys("));
-    assert!(app.contains("soos-remote passkeys remove"));
+    assert!(app.contains("const passkeysSection = document.querySelector(\"section.passkeys\");"));
+    let render = &app[app
+        .find("function renderPasskeys(")
+        .expect("renderPasskeys fills the card")..];
+    let render = &render[..render.find("\n}\n").expect("end of renderPasskeys")];
+    assert_eq!(
+        render.matches("setText(").count(),
+        3,
+        "the summary, the name and the line of a passkey: {render}"
+    );
+    assert!(render.contains("passkeysHint.hidden = passkeys.length === 0;"));
     let index = read(INDEX);
-    assert!(!index.contains("passkey-list"), "no new id in index.html");
+    assert!(index.contains("<section class=\"card passkeys\">"));
+    assert!(index.contains(
+        "passkeys-hint\" hidden>One you do not know? Remove it on the PC, in Settings, Phone, or with <code>soos-remote passkeys remove N</code>."
+    ));
+    assert!(!index.contains("id=\"passkey"), "no new id in index.html");
 }
 
 /// RPV4: the service worker shows an activity notice under its own tag; it still has no

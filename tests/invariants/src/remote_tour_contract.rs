@@ -10,10 +10,10 @@
 //! - PTR-S3 every access sits inside one `try`/`catch`, so a blocked storage reads as "not
 //!   seen" and the tour stays dismissable without an error;
 //! - PTR-S4 no other storage API anywhere in the page, and no request or DOM access in the block;
-//! - PTR-S5 the tour text is fixed English, with the `soos-gui` tour's wording for the shared
-//!   features and the exact off keys and their dependants;
+//! - PTR-S5 the text of the tour and of the guide is fixed English, with the `soos-gui` wording for
+//!   the shared features and the exact off keys and their dependants;
 //! - PTR-S6 the tour reads no server or user data, makes no request and switches nothing;
-//! - PTR-S7 first run after sign-in, replay from the footer, dismissal and in-page links;
+//! - PTR-S7 first run after sign-in, replay from Settings, dismissal and in-page links;
 //! - PTR-S8 brand and motion tokens, reduced motion;
 //! - PTR-S9 no inline style, script animation or markup change;
 //! - PTR-S10 ADR, matrix rows, operator documentation and walkthrough.
@@ -30,8 +30,6 @@
     clippy::arithmetic_side_effects,
     reason = "Architectural invariant test runner utilizes direct assertions, panics, and indexing"
 )]
-
-use std::collections::BTreeSet;
 
 use crate::remote_companion_contract::{
     app_without_tour_storage, read, sw_checked_for, TOUR_STORAGE_BEGIN, TOUR_STORAGE_END,
@@ -71,22 +69,47 @@ function tourStorage(markSeen) {
 }
 "#;
 
-/// The functions of the tour (spec §5); each exists exactly once.
-const TOUR_FUNCTIONS: [&str; 11] = [
-    "buildTourCard",
-    "tourTarget",
-    "shownOnPage",
+/// The functions of the tour; each exists exactly once.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: one card built by
+/// the script, eleven functions, nine features. Now: a sheet of the markup with four pages, and the
+/// nine features in "What each function does", a second sheet of the markup.
+const TOUR_FUNCTIONS: [&str; 5] = [
     "renderTour",
     "openTour",
     "closeTour",
     "tourNext",
-    "tourBack",
-    "showTourTarget",
     "offerTour",
-    "tourKeydown",
 ];
 
-/// The steps in order: title, in-page target, substrings the "where" line must carry.
+/// What the guide runs: it opens, closes, and leads to a place of the page.
+const GUIDE_FUNCTIONS: [&str; 4] = ["closeGuide", "showFrom", "showPlace", "toggleFold"];
+
+/// The four pages: monitor, title, text.
+const PAGES: [(&str, &str, &str); 4] = [
+    (
+        "locked",
+        "Your PC, in your pocket",
+        "See if it is locked, and lock it with one tap. This guide changes no setting.",
+    ),
+    (
+        "unlocked",
+        "Unlock it from anywhere",
+        "Your passkey is asked every time. With a security key or lost mode on, the phone cannot unlock.",
+    ),
+    (
+        "unlocked",
+        "Find it, protect it",
+        "Make it ring, ask where it is, arm the alarm, or turn on lost mode.",
+    ),
+    (
+        "locked",
+        "You decide",
+        "A message when someone tries a password. Each function can be turned off on the PC, in Settings, Phone.",
+    ),
+];
+
+/// The guide in order: title, in-page target, substrings the "where" line must carry.
 const STEPS: [(&str, &str, &[&str]); 9] = [
     (
         "Phone companion",
@@ -137,7 +160,7 @@ const STEPS: [(&str, &str, &[&str]); 9] = [
         "Push alerts",
         "push",
         &[
-            "Disable notifications",
+            "Turn off, under Notifications in Settings",
             APP,
             "push_notifications = false",
             "offline_alerts = false",
@@ -179,35 +202,13 @@ const SHARED_TITLES: [&str; 6] = [
     "Offline alerts",
 ];
 
-/// The fixed labels and texts of the tour outside `TOUR_STEPS`.
-const TOUR_LABELS: [(&str, &str); 7] = [
-    ("TOUR_NEXT_LABEL", "Next"),
-    ("TOUR_DONE_LABEL", "Done"),
-    ("TOUR_BACK_LABEL", "Back"),
-    ("TOUR_SKIP_LABEL", "Skip tour"),
-    ("TOUR_SHOW_LABEL", "Show it on this page"),
-    ("TOUR_REPLAY_LABEL", "Feature tour"),
-    ("TOUR_REGION_LABEL", "Feature tour"),
-];
-const TOUR_INTRO: [&str; 3] = ["TOUR_INTRO_TITLE", "TOUR_INTRO_TEXT", "TOUR_INTRO_NOTE"];
-
-/// The only second arguments of `setText` inside the tour functions (spec §4).
-const TOUR_SET_TEXT_ARGS: [&str; 15] = [
-    "TOUR_INTRO_TITLE",
-    "TOUR_INTRO_TEXT",
-    "TOUR_INTRO_NOTE",
-    "TOUR_SHOW_LABEL",
-    "TOUR_BACK_LABEL",
-    "TOUR_SKIP_LABEL",
-    "TOUR_REPLAY_LABEL",
-    "TOUR_NEXT_LABEL",
-    "step.title",
+/// The only second arguments of `setText` inside the tour functions.
+const TOUR_SET_TEXT_ARGS: [&str; 5] = [
+    "near ? TOUR_UNLOCK_NEAR_TITLE : step.title",
     "step.text",
-    "step.off",
-    "step.where",
-    "\" \"",
-    "index === TOUR_STEPS.length ? TOUR_DONE_LABEL : TOUR_NEXT_LABEL",
-    "\"Step \" + (index + 1) + \" of \" + total",
+    "\"Page \" + (tourIndex + 1) + \" of \" + TOUR_STEPS.length",
+    "last ? \"Start\" : \"Next\"",
+    "last ? \"Close\" : \"Skip\"",
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -583,6 +584,54 @@ fn field<'a>(step: &'a Step, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("step field `{name}`: {step:?}"))
 }
 
+/// The rows of "What each function does", each as title, text, off, where, target ("" without a
+/// button).
+fn guide_steps(index: &str) -> Vec<Step> {
+    let from = index
+        .find("<dialog class=\"sheet guide\"")
+        .expect("the guide");
+    let guide = &index[from..from + index[from..].find("</dialog>").expect("closed")];
+    let between = |row: &str, open: &str, close: &str| -> String {
+        let at = row
+            .find(open)
+            .unwrap_or_else(|| panic!("`{open}` in {row}"))
+            + open.len();
+        row[at..at + row[at..].find(close).expect("closed")].to_string()
+    };
+    guide
+        .split("<details name=\"guide\">")
+        .skip(1)
+        .map(|row| {
+            let row = &row[..row.find("</details>").expect("closed row")];
+            let target = if row.contains("data-show=") {
+                assert_eq!(row.matches("<button").count(), 1);
+                assert!(row.contains("\">Show it</button>"));
+                between(row, "<button type=\"button\" data-show=\"", "\"")
+            } else {
+                assert!(!row.contains("<button"));
+                String::new()
+            };
+            assert_eq!(row.matches("<p").count(), 3, "three paragraphs: {row}");
+            vec![
+                (
+                    "title".to_string(),
+                    between(row, "<span class=\"row-title\">", "</span>"),
+                ),
+                ("text".to_string(), between(row, "<p>", "</p>")),
+                (
+                    "off".to_string(),
+                    between(row, "<p class=\"detail\">", "</p>"),
+                ),
+                (
+                    "where".to_string(),
+                    between(row, "<p class=\"banner small\">", "</p>"),
+                ),
+                ("target".to_string(), target),
+            ]
+        })
+        .collect()
+}
+
 /// Plain English text the page may show: printable ASCII without markup, escape or emphasis.
 fn plain_text(text: &str) -> bool {
     !text.is_empty()
@@ -939,6 +988,10 @@ fn test_ptr_s2_only_one_key_and_one_fixed_value() {
 /// PTR-S3 (PTR3): every access is inside one `try`/`catch` that answers "not seen", the card
 /// is hidden before the flag is written, and the tour opens on "not seen": a blocked storage
 /// shows the tour as unseen and dismissable without an error.
+///
+/// Names migrated with PTR-S5 to PTR-S9 (2026-12-25, GitHub #921 section 12): the tour is a sheet of
+/// the markup, so `buildTourCard`, `tourBack` and `tourKeydown` are gone. Escape, the back gesture
+/// and a tap outside reach `closeTour` through the one helper of both reading sheets.
 #[test]
 fn test_ptr_s3_every_access_is_guarded_and_blocked_storage_stays_dismissable() {
     let app = app();
@@ -979,15 +1032,12 @@ fn test_ptr_s3_every_access_is_guarded_and_blocked_storage_stays_dismissable() {
     );
     let close = function_body(&outside, &omask, "closeTour");
     let hide = close
-        .find(".section.hidden = true;")
-        .expect("closeTour hides the card");
+        .find("closeSheet(tourSheet);")
+        .expect("closeTour hides the sheet");
     let write = close
         .find("tourStorage(true);")
         .expect("closeTour remembers the tour");
-    assert!(
-        hide < write,
-        "the card is hidden before the flag is written"
-    );
+    assert!(hide < write, "the sheet leaves before the flag is written");
     assert_eq!(
         squash(&close[write..]),
         "tourStorage(true);",
@@ -1001,30 +1051,33 @@ fn test_ptr_s3_every_access_is_guarded_and_blocked_storage_stays_dismissable() {
     for name in [
         "openTour",
         "renderTour",
-        "buildTourCard",
         "tourNext",
-        "tourBack",
+        "closeSheet",
+        "leaveSheetWith",
     ] {
         assert!(
             !function_body(&outside, &omask, name).contains("tourStorage"),
             "{name} never touches the storage"
         );
     }
-    // Dismissal never depends on the storage: Skip, Done and Escape all reach closeTour.
+    // Dismissal never depends on the storage: Skip, Start and Escape all reach closeTour.
     let next = function_body(&outside, &omask, "tourNext");
     assert!(
-        squash(next).contains("if(tourIndex>=TOUR_STEPS.length){closeTour();return;}"),
-        "Done closes the tour: {next}"
+        squash(next).contains("if(tourIndex===TOUR_STEPS.length-1){closeTour();return;}"),
+        "Start closes the tour: {next}"
     );
-    let build = function_body(&outside, &omask, "buildTourCard");
+    let (_, top) = top_level_statements(&outside, &omask);
     assert!(
-        squash(build).contains("skipButton.addEventListener(\"click\",closeTour);"),
+        top.contains("tourSkipButton.addEventListener(\"click\", closeTour);"),
         "Skip closes the tour"
     );
-    let key = function_body(&outside, &omask, "tourKeydown");
+    assert!(top.contains("leaveSheetWith(tourSheet, closeTour);"));
+    let leave = squash(function_body(&outside, &omask, "leaveSheetWith"));
     assert!(
-        key.contains("\"Escape\"") && key.contains("closeTour();"),
-        "Escape closes the tour"
+        leave.contains(
+            "sheet.addEventListener(\"cancel\",function(event){event.preventDefault();close();});"
+        ),
+        "Escape closes the tour: {leave}"
     );
 }
 
@@ -1099,23 +1152,34 @@ fn test_ptr_s4_no_other_storage_api() {
 
 /// PTR-S5 (PTR5): fixed English text; the shared features keep the `soos-gui` wording in the
 /// GUI order; every "where" line names the exact off path and the dependent keys.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: nine pages of the
+/// tour, in the script. Now: the same nine texts, "Off:" and "where" lines, word for word, in the
+/// guide of the markup; and the four pages of the tour, exact.
 #[test]
 fn test_ptr_s5_tour_text_is_fixed_english_with_the_gui_wording() {
     let app = app();
-    let steps = tour_steps(&app);
-    assert_eq!(steps.len(), STEPS.len(), "nine feature steps");
+    let pages = tour_steps(&app);
+    assert_eq!(pages.len(), PAGES.len(), "four pages");
+    for (page, (state, title, text)) in pages.iter().zip(PAGES) {
+        let names: Vec<&str> = page.iter().map(|(f, _)| f.as_str()).collect();
+        assert_eq!(names, ["state", "title", "text"], "{title}");
+        assert_eq!(field(page, "state"), state, "{title}");
+        assert_eq!(field(page, "title"), title);
+        assert_eq!(field(page, "text"), text, "{title}");
+        assert!(plain_text(title) && plain_text(text), "{title}");
+    }
+    assert_eq!(
+        js_const_string(&app, "TOUR_UNLOCK_NEAR_TITLE"),
+        "Unlock it from your phone"
+    );
+
+    let steps = guide_steps(&read(INDEX));
+    assert_eq!(steps.len(), STEPS.len(), "nine features");
     let titles: Vec<&str> = steps.iter().map(|s| field(s, "title")).collect();
     let expected: Vec<&str> = STEPS.iter().map(|s| s.0).collect();
-    assert_eq!(titles, expected, "the steps, in order");
-    let fields: BTreeSet<&str> = ["off", "target", "text", "title", "where"].into();
+    assert_eq!(titles, expected, "the features, in order");
     for (step, (title, target, needles)) in steps.iter().zip(STEPS) {
-        let names: Vec<&str> = step.iter().map(|(f, _)| f.as_str()).collect();
-        assert_eq!(names.len(), 5, "{title}: five fields");
-        assert_eq!(
-            names.iter().copied().collect::<BTreeSet<_>>(),
-            fields,
-            "{title}: title, text, off, where, target"
-        );
         assert_eq!(field(step, "target"), target, "{title}: target");
         for name in ["title", "text", "off", "where"] {
             let value = field(step, name);
@@ -1191,23 +1255,11 @@ fn test_ptr_s5_tour_text_is_fixed_english_with_the_gui_wording() {
     let failed = field(&steps[5], "text");
     assert!(failed.contains("never the typed text"), "{failed}");
 
-    for (name, value) in TOUR_LABELS {
-        assert_eq!(js_const_string(&app, name), value, "{name}");
-    }
-    for name in TOUR_INTRO {
-        let value = js_const_string(&app, name);
-        assert!(plain_text(&value), "{name} is plain English: {value:?}");
-    }
-    assert_eq!(js_const_string(&app, "TOUR_INTRO_TITLE"), "Welcome to soos");
-    let note = js_const_string(&app, "TOUR_INTRO_NOTE");
-    assert!(
-        note.contains("only remembers that you closed the tour") && note.contains("Feature tour"),
-        "the introduction says what is remembered and how to reopen: {note}"
-    );
-    assert!(
-        js_const_string(&app, "TOUR_INTRO_TEXT").contains("changes no setting"),
-        "the introduction says the tour switches nothing"
-    );
+    // What is remembered, and how to read the tour again.
+    let note = "This browser only remembers that you closed the tour, nothing else. You can reopen it at any time with Discover soos, in Settings.";
+    assert!(plain_text(note));
+    assert!(read(INDEX).contains(&format!("<p class=\"detail small guide-note\">{note}</p>")));
+    assert!(read(INDEX).contains("<span class=\"row-title\">Discover soos</span>"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1216,12 +1268,17 @@ fn test_ptr_s5_tour_text_is_fixed_english_with_the_gui_wording() {
 
 /// PTR-S6 (PTR6): the tour reads no server or user data, makes no request, shows fixed text
 /// only and switches nothing.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the same bans on the
+/// functions of the sheet and of the guide. One word of the PC is read, `access.mode`, to choose
+/// between two fixed titles: on a PC that the Internet cannot reach, the page does not promise
+/// "from anywhere".
 #[test]
 fn test_ptr_s6_tour_reads_no_data_requests_nothing_and_switches_nothing() {
     let app = app();
     let mask = mask_of(&app);
     let mut set_text_calls = 0usize;
-    for name in TOUR_FUNCTIONS {
+    for name in TOUR_FUNCTIONS.into_iter().chain(GUIDE_FUNCTIONS) {
         let text = function_text(&app, &mask, name);
         let code = strip_js_comments(text);
         for forbidden in [
@@ -1247,6 +1304,7 @@ fn test_ptr_s6_tour_reads_no_data_requests_nothing_and_switches_nothing() {
             "navigator",
             "Date",
             "document.cookie",
+            "createElement",
             "textContent",
             "innerHTML",
             "outerHTML",
@@ -1288,17 +1346,31 @@ fn test_ptr_s6_tour_reads_no_data_requests_nothing_and_switches_nothing() {
             set_text_calls += 1;
         }
     }
-    assert!(set_text_calls >= 12, "tour setText calls: {set_text_calls}");
-    let show = strip_js_comments(function_body(&app, &mask, "showTourTarget"));
-    assert!(show.contains(".focus()"), "the link only moves the focus");
+    assert_eq!(set_text_calls, TOUR_SET_TEXT_ARGS.len());
+    let show = strip_js_comments(function_body(&app, &mask, "showPlace"));
     assert!(
-        show.contains("closeTour();"),
-        "following a link closes the tour"
+        show.contains(".focus({ preventScroll: true });"),
+        "the link only shows a place and moves the focus: {show}"
+    );
+    assert!(
+        function_body(&app, &mask, "showFrom").contains("guideSheet.close();"),
+        "following a link closes the guide"
     );
     let render = function_body(&app, &mask, "renderTour");
     assert!(
-        render.contains("const step = TOUR_STEPS[index - 1];"),
-        "steps come from TOUR_STEPS only"
+        render.contains("const step = TOUR_STEPS[tourIndex];"),
+        "pages come from TOUR_STEPS only"
+    );
+    let read: Vec<&str> = TOUR_FUNCTIONS
+        .iter()
+        .flat_map(|name| function_body(&app, &mask, name).lines())
+        .filter(|line| line.contains("access."))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        read,
+        ["const near = tourIndex === 1 && access.mode !== \"funnel\";"],
+        "the only word of the PC"
     );
 }
 
@@ -1307,8 +1379,12 @@ fn test_ptr_s6_tour_reads_no_data_requests_nothing_and_switches_nothing() {
 // ---------------------------------------------------------------------------------------------
 
 /// PTR-S7 (PTR7): the first-run tour is offered once per page after sign-in (tailnet page or
-/// Funnel session), never on the sign-in screen; Feature tour replays it; links target only
-/// visible cards of the page.
+/// Funnel session), never on the sign-in screen; "Discover soos" replays it; the links of the guide
+/// lead to places of the page only.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: a card of the page,
+/// with links that showed only for a visible card. Now: a sheet, so nothing under it can be pressed;
+/// every place exists in the markup, and a function that is off says so at its place.
 #[test]
 fn test_ptr_s7_first_run_offer_replay_and_links() {
     let app = app();
@@ -1322,85 +1398,90 @@ fn test_ptr_s7_first_run_offer_replay_and_links() {
         1,
         "offered from showApp only"
     );
-    assert!(!function_body(&app, &mask, "showLogin").contains("Tour"));
+    let login = function_body(&app, &mask, "showLogin");
+    assert!(!login.contains("Tour"));
+    for sheet in ["tourSheet.close();", "guideSheet.close();"] {
+        assert!(login.contains(sheet), "never over the sign-in screen");
+    }
     assert!(app.contains("let tourOffered = false;"));
     let offer = squash(function_body(&app, &mask, "offerTour"));
     assert!(
         offer.starts_with("if(tourOffered){return;}tourOffered=true;"),
         "offered once per page lifetime: {offer}"
     );
-
-    let build = squash(function_body(&app, &mask, "buildTourCard"));
-    for needle in [
-        "if(tour!==null){returntour;}",
-        "section.className=\"cardtour\";",
-        "section.hidden=true;",
-        "section.setAttribute(\"aria-label\",TOUR_REGION_LABEL);",
-        "loginSection.parentNode.insertBefore(section,loginSection);",
-        "document.querySelector(\"footer\")",
-        "replayButton.addEventListener(\"click\",openTour);",
-        "nextButton.addEventListener(\"click\",tourNext);",
-        "backButton.addEventListener(\"click\",tourBack);",
-        "showButton.addEventListener(\"click\",showTourTarget);",
-        "skipButton.addEventListener(\"click\",closeTour);",
-    ] {
-        assert!(build.contains(needle), "buildTourCard: `{needle}`");
-    }
-    assert_eq!(
-        build.matches(".type=\"button\";").count(),
-        5,
-        "five type=button buttons"
-    );
-    let (_, top) = top_level_statements(&app, &mask);
     assert!(
-        top.contains("buildTourCard();"),
-        "the card and button exist from load"
+        offer.contains("scene.afterCurtain(function(){if(signedOut||questionSheet.open){return;}"),
+        "after the start-up, never over the sign-in screen nor over a question: {offer}"
     );
-    assert!(top.contains("document.addEventListener(\"keydown\", tourKeydown);"));
 
-    let target = squash(function_body(&app, &mask, "tourTarget"));
-    for (name, node) in [
-        ("status", "statusCard"),
-        ("logout", "logoutButton"),
-        ("alerts", "alertsSection"),
-        ("push", "pushSection"),
-        ("offline", "offlineSection"),
-        ("camera", "camera.section"),
+    let index = read(INDEX);
+    let from = index
+        .find("<dialog class=\"sheet tour\" aria-labelledby=\"tour-title\">")
+        .expect("the sheet of the tour");
+    let sheet = &index[from..from + index[from..].find("</dialog>").expect("closed")];
+    for needle in [
+        "<p class=\"tour-dots\" aria-hidden=\"true\"><i></i><i></i><i></i><i></i></p>",
+        "<p class=\"tour-step visually-hidden\"></p>",
+        "<h2 id=\"tour-title\" tabindex=\"-1\"></h2>",
+        "<p class=\"tour-text detail\"></p>",
+        "<button class=\"tour-next primary\" type=\"button\">Next</button>",
+        "<button class=\"tour-skip quiet\" type=\"button\">Skip</button>",
+    ] {
+        assert!(sheet.contains(needle), "the sheet: `{needle}`");
+    }
+    assert_eq!(sheet.matches("<button").count(), 2, "two buttons");
+    assert!(index.contains("<button class=\"row tour-replay\" type=\"button\">"));
+    assert!(index.contains("<button class=\"row guide-open\" type=\"button\">"));
+    let (_, top) = top_level_statements(&app, &mask);
+    for needle in [
+        "document.querySelector(\".tour-replay\").addEventListener(\"click\", openTour);",
+        "tourNextButton.addEventListener(\"click\", tourNext);",
+        "tourSkipButton.addEventListener(\"click\", closeTour);",
+        "leaveSheetWith(tourSheet, closeTour);",
+        "leaveSheetWith(guideSheet, closeGuide);",
+    ] {
+        assert!(top.contains(needle), "wired at load: `{needle}`");
+    }
+
+    let places = squash(&app[app.find("const PLACES = {").expect("the places")..]);
+    let places = &places[..places.find("};").expect("closed")];
+    for (name, tab, node) in [
+        ("status", "pc", "statusCard"),
+        ("logout", "settings", "logoutButton"),
+        ("alerts", "activity", "alertsSection"),
+        ("push", "settings", "pushSection"),
+        ("offline", "activity", "threadSection"),
+        (
+            "camera",
+            "live",
+            "document.querySelector(\"section.viewer\")",
+        ),
+        ("ring", "protect", "ringSection"),
+        ("intruder", "protect", "intruderSection"),
     ] {
         assert!(
-            target.contains(&format!("name===\"{name}\"")) && target.contains(node),
-            "tourTarget maps {name} to {node}"
+            places.contains(&format!("{name}:[\"{tab}\",{node}]")),
+            "{name} leads to {node}: {places}"
         );
     }
-    assert!(
-        target.contains("shownOnPage(node)"),
-        "only a visible card is a target"
-    );
-    let shown = squash(function_body(&app, &mask, "shownOnPage"));
-    assert!(
-        shown.contains(".hidden===true") && shown.contains("document.body"),
-        "visibility walks every ancestor: {shown}"
-    );
-    let key = squash(function_body(&app, &mask, "tourKeydown"));
-    assert!(
-        key.contains("!cameraFull") && key.contains("!tour.section.hidden"),
-        "Escape closes an open tour only, never under a camera full screen: {key}"
-    );
+    assert_eq!(places.matches(":[").count(), 8, "no other place: {places}");
+    // Every link of the page names one of them.
+    for (at, _) in index.match_indices("data-show=\"") {
+        let name = index[at + "data-show=\"".len()..]
+            .split('"')
+            .next()
+            .unwrap();
+        assert!(places.contains(&format!("{name}:[")), "the place {name}");
+    }
     let open = squash(function_body(&app, &mask, "openTour"));
-    assert!(
-        open.contains("tourIndex=0;")
-            && open.contains("renderTour();")
-            && open.contains("section.hidden=false;")
-            && open.contains(".title.focus();"),
-        "openTour starts on the introduction and moves the focus to its title: {open}"
+    assert_eq!(
+        open, "tourIndex=0;renderTour();openSheet(tourSheet);tourTitle.focus();",
+        "openTour starts on the first page and moves the focus to its title"
     );
-    let render = squash(function_body(&app, &mask, "renderTour"));
     assert!(
-        render.contains("showButton.hidden=tourTarget(step.target)===null;"),
-        "the link shows only for a visible target"
+        squash(function_body(&app, &mask, "openSheet")).contains("sheet.showModal();"),
+        "a modal sheet: nothing under it can be pressed, and the browser gives it Escape"
     );
-    assert!(render.contains("backButton.hidden=index===0;"));
-    assert!(render.contains("skipButton.hidden=index===TOUR_STEPS.length;"));
 }
 
 /// The top-level statements of `app.js` (function bodies removed) and the function names.
@@ -1436,7 +1517,12 @@ fn top_level_statements(app: &str, mask: &str) -> (Vec<String>, String) {
 // ---------------------------------------------------------------------------------------------
 
 /// PTR-S8 (PTR8): the tour uses the brand role tokens and the motion tokens of
-/// `Docs/UI_MOTION.md` (W4 card entry), and reduced motion still removes every transition.
+/// `Docs/UI_MOTION.md`, and reduced motion still removes every transition.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: the card came in by
+/// a transition of its own, with an entry state. Now: it is a sheet, which `scene.js` brings in like
+/// every other one (RMO-S9 pins its times and that reduced motion gives none), so no rule of the
+/// tour moves by itself. The tokens, the roles and the ban on literals are unchanged.
 #[test]
 fn test_ptr_s8_style_uses_brand_and_motion_tokens() {
     let css = read(STYLE);
@@ -1452,30 +1538,14 @@ fn test_ptr_s8_style_uses_brand_and_motion_tokens() {
         let found = clean[at..].split(';').next().unwrap().trim();
         assert_eq!(found, value, "{token} has the Docs/UI_MOTION.md value");
     }
-    // `.tour` twice: the base rule and its `@starting-style` entry state.
-    let tour: Vec<String> = css_rule_bodies(&css, ".tour")
-        .into_iter()
-        .filter(|body| css_value(body, "transition").is_some())
-        .collect();
-    assert_eq!(tour.len(), 1, "one .tour rule with the transition");
-    assert_eq!(
-        css_rule_bodies(&css, ".tour").len(),
-        2,
-        "base rule and entry state"
-    );
-    assert_eq!(
-        css_value(&tour[0], "transition").as_deref(),
-        Some("opacity var(--t-medium) var(--ease-enter), transform var(--t-medium) var(--ease-enter)"),
-        "the card enters with the W4 tokens"
-    );
-    let starting = css_at_block(&css, "@starting-style");
-    let entry = css_rule_bodies(&starting, ".tour");
-    assert_eq!(entry.len(), 1, "one .tour entry state");
-    assert_eq!(css_value(&entry[0], "opacity").as_deref(), Some("0"));
-    assert_eq!(
-        css_value(&entry[0], "transform").as_deref(),
-        Some("translateY(var(--rise))")
-    );
+    let app = app();
+    let mask = mask_of(&app);
+    for (name, mover) in [
+        ("openSheet", "scene.sheetIn(sheet);"),
+        ("closeSheet", "scene.sheetOut(sheet,"),
+    ] {
+        assert!(function_body(&app, &mask, name).contains(mover), "{name}");
+    }
     let reduce = css_at_block(&css, "@media (prefers-reduced-motion: reduce)");
     let all = css_rule_bodies(&reduce, "*, *::before, *::after");
     assert_eq!(
@@ -1486,19 +1556,22 @@ fn test_ptr_s8_style_uses_brand_and_motion_tokens() {
     assert_eq!(
         css_value(&all[0], "transition").as_deref(),
         Some("none !important"),
-        "reduced motion removes every transition, the tour entry included"
+        "reduced motion removes every transition"
     );
-    for (selector, body) in [
-        (".tour", tour[0].clone()),
-        (".tour-step", one(&css, ".tour-step")),
-        (".tour-text", one(&css, ".tour-text")),
-        (".tour-nav", one(&css, ".tour-nav")),
-        (".tour-nav button", one(&css, ".tour-nav button")),
-        (
-            "footer button.tour-replay",
-            one(&css, "footer button.tour-replay"),
-        ),
+    for selector in [
+        ".sheet",
+        ".sheet::backdrop",
+        ".sheet-body",
+        ".sheet h2",
+        ".tour-dots",
+        ".tour-dots i",
+        ".tour-dots i.is-on",
+        ".tour .monitor",
+        ".tour-text",
+        ".guide details",
+        ".guide-note",
     ] {
+        let body = one(&css, selector);
         assert!(!body.contains('#'), "{selector}: no colour literal");
         assert!(
             !body.contains("rgb") && !body.contains("hsl"),
@@ -1509,6 +1582,10 @@ fn test_ptr_s8_style_uses_brand_and_motion_tokens() {
             .filter_map(|d| d.split_once(':'))
             .map(|(p, v)| (p.trim(), v.trim()))
         {
+            assert!(
+                !property.starts_with("transition") && !property.starts_with("animation"),
+                "{selector}: moved by scene.js only"
+            );
             if property.contains("color") || property == "background" {
                 assert!(
                     value.starts_with("var(--") || value == "transparent",
@@ -1527,30 +1604,16 @@ fn test_ptr_s8_style_uses_brand_and_motion_tokens() {
             );
         }
     }
-    let replay = one(&css, "footer button.tour-replay");
-    assert_eq!(css_value(&replay, "color").as_deref(), Some("var(--link)"));
-    assert_eq!(
-        css_value(&replay, "background").as_deref(),
-        Some("transparent")
+    // The title of a sheet takes the focus to be read: the ring shows for a keyboard, as elsewhere.
+    let quiet = one(
+        &css,
+        "h2:focus:not(:focus-visible), .card:focus:not(:focus-visible)",
     );
-    assert!(
-        css_value(&replay, "min-height").is_none(),
-        "the replay button keeps the 48 px button touch height"
-    );
-    let hover = css_at_block(&css, "@media (hover: hover)");
+    assert_eq!(css_value(&quiet, "outline").as_deref(), Some("none"));
     assert_eq!(
-        css_rule_bodies(&hover, "footer button.tour-replay:hover:not(:disabled)").len(),
+        clean.matches("outline: none").count(),
         1,
-        "the hover background stays transparent"
-    );
-    assert!(
-        css_rule_bodies(
-            &css,
-            "button:focus-visible, a:focus-visible, input:focus-visible, .tour h2:focus-visible"
-        )
-        .len()
-            == 1,
-        "the tour title gets the brand focus ring"
+        "no other ring of focus is removed"
     );
 }
 
@@ -1564,8 +1627,11 @@ fn one(css: &str, selector: &str) -> String {
 // PTR-S9
 // ---------------------------------------------------------------------------------------------
 
-/// PTR-S9 (PTR9): the tour adds no inline style, script animation, markup or new origin; the
-/// card is built at run time like the camera and offline cards.
+/// PTR-S9 (PTR9): the tour adds no inline style, script animation or new origin.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: built at run time,
+/// so the markup did not know it. Now: in the markup, with one id for its accessible name, and no
+/// function of the tour creates an element or sets an attribute.
 #[test]
 fn test_ptr_s9_no_inline_style_animation_or_markup_change() {
     let app = app();
@@ -1589,43 +1655,24 @@ fn test_ptr_s9_no_inline_style_animation_or_markup_change() {
             "app.js must not contain {forbidden}"
         );
     }
-    let index = read(INDEX).to_ascii_lowercase();
-    assert!(
-        !index.contains("tour"),
-        "index.html is unchanged: the tour is built by app.js"
+    let index = read(INDEX);
+    assert_eq!(
+        index.matches("id=\"tour").count(),
+        1,
+        "one id, the name of the sheet"
     );
+    assert!(index.contains("aria-labelledby=\"tour-title\""));
     let mask = mask_of(&app);
-    let build = function_body(&app, &mask, "buildTourCard");
-    let created: BTreeSet<String> = call_arguments(build, "document.createElement")
-        .into_iter()
-        .map(|args| args.join(","))
-        .collect();
-    let allowed: BTreeSet<String> = ["\"section\"", "\"p\"", "\"h2\"", "\"div\"", "\"button\""]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-    assert!(
-        created.is_subset(&allowed) && created.len() == allowed.len(),
-        "the card uses section, p, h2, div and button only: {created:?}"
-    );
-    for attribute in call_arguments(build, "setAttribute") {
-        assert_eq!(
-            attribute,
-            vec![
-                "\"aria-label\"".to_string(),
-                "TOUR_REGION_LABEL".to_string()
-            ],
-            "the only attribute set is the region label"
-        );
+    for name in TOUR_FUNCTIONS {
+        let body = function_body(&app, &mask, name);
+        for forbidden in ["createElement", "setAttribute", "appendChild", "cloneNode"] {
+            assert!(!body.contains(forbidden), "{name}: {forbidden}");
+        }
     }
-    let show = function_body(&app, &mask, "showTourTarget");
-    for attribute in call_arguments(show, "setAttribute") {
-        assert_eq!(
-            attribute,
-            vec!["\"tabindex\"".to_string(), "\"-1\"".to_string()],
-            "a target only becomes programmatically focusable"
-        );
-    }
+    // A place only becomes focusable by the script; it never joins the order of the Tab key.
+    let show = function_body(&app, &mask, "showPlace");
+    assert_eq!(show.matches("tabIndex").count(), 1);
+    assert!(show.contains(".tabIndex = -1;"));
 }
 
 // ---------------------------------------------------------------------------------------------

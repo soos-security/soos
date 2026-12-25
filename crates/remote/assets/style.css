@@ -1,9 +1,9 @@
 /*
- * soos remote: phone page in the soos brand (ADR "soos Brand Direction Applied to the
- * `soos-remote` Web App"). The palette tokens mirror crates/gui/src/theme.rs (same names in
- * kebab case, same values), so the phone page and the desktop GUI read as one product.
- * Light is the brand default; the dark variant follows prefers-color-scheme and is built from
- * the same palette. Components only use role tokens (light block and dark block below).
+ * soos remote: the phone page (GitHub #921, spec AI/architect_spec_phone_interface.md; look
+ * Docs/UI_DESIGN.md, movements Docs/UI_MOTION.md section 14). The palette and the motion tokens
+ * mirror crates/gui/src/theme.rs (same names in kebab case, same values). Rules use the roles
+ * below, never a colour of their own. Light is the default; the one dark block changes roles
+ * only. Every change that needs script (curtain, change of page, opening of a row) is in scene.js.
  */
 
 /* Palette: identical to crates/gui/src/theme.rs. */
@@ -35,53 +35,48 @@
   --warn-text: #8A4B00;
 }
 
-/* Dark tints (web only): mix(a, b, n) = (a * (100 - n) + b * n + 50) / 100 per sRGB channel. */
-:root {
-  --ink-2: #1B232B; /* mix(INK, PALE, 5) */
-  --ink-3: #262E36; /* mix(INK, PALE, 10) */
-  --ink-4: #333B44; /* mix(INK, PALE, 16) */
-  --ink-line: #414851; /* mix(INK, PALE, 22) */
-  --pale-muted: #ABB0BC; /* mix(PALE, INK, 30) */
-  --pale-weak: #7F8590; /* mix(PALE, INK, 50) */
-  --blue-edge: #477ACF; /* mix(BLUE, PALE, 30) */
-  --blue-soft: #82A5E0; /* mix(BLUE, PALE, 55) */
-  --danger-soft: #E28599; /* mix(DANGER, PALE, 45) */
-  --danger-bg-dark: #341C27; /* mix(INK, DANGER, 18) */
-  --success-soft: #81D093; /* mix(SUCCESS, PALE, 45) */
-  --success-bg-dark: #143124; /* mix(INK, SUCCESS, 16) */
-  --warn-soft: #F2BB60; /* mix(WARN, PALE, 35) */
-  --warn-bg-dark: #352D1D; /* mix(INK, WARN, 16) */
-}
-
-/* Scale: typography, radii and strokes (GUI names and values), spacing, motion. */
+/* Measures. A size of text follows the size that the person chose in the system: --u is one CSS
+ * pixel of the design at the usual size (see the iPhone rule below the tokens). */
 :root {
   color-scheme: light dark;
+  --u: 0.0625rem;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --f-display: clamp(48px, 16vw, 64px);
-  --f-display-long: clamp(32px, 11vw, 44px);
-  --f-title: 20px;
-  --f-section: 17px;
-  --f-body: 16px;
-  --f-button: 17px;
-  --f-small: 13px;
-  --f-caption: 12px;
-  --f-code: 18px;
+  --f-state: calc(40 * var(--u));
+  --f-headline: calc(24 * var(--u));
+  --f-figure: calc(22 * var(--u));
+  --f-title: calc(21 * var(--u));
+  --f-button: calc(16 * var(--u));
+  --f-row: calc(15.5 * var(--u));
+  --f-body: calc(15 * var(--u));
+  --f-small: calc(14 * var(--u));
+  --f-tab: min(calc(12.5 * var(--u)), 16px);
+  --f-mark: 12px;
   --r-body: 20px;
   --r-card: 20px;
   --r-table: 14px;
-  --r-banner: 12px;
   --r-input: 10px;
-  --r-pill: 999px;
   --stroke-card: 2px;
-  --stroke-thin: 1px;
   --gap-card: 14px;
-  --pad-card: 20px;
-  --gap-item: 8px;
-  --gutter: max(16px, env(safe-area-inset-left), env(safe-area-inset-right));
-  --band-h: 56px;
-  --strip-h: 44px;
+  /* The phone: corners of 12.5, 17.5 and 26 px, tiles 16 px from the edges and 10 px apart. */
+  --r-tile: 12.5px;
+  --r-bar: 17.5px;
+  --r-sheet: 26px;
+  --edge: 16px;
+  --gap: 10px;
   --touch: 48px;
+  --tap: 44px;
+  --column: 480px;
+  --side: max(var(--edge), env(safe-area-inset-left), env(safe-area-inset-right), calc((100vw - var(--column)) / 2));
+  --under-logo: calc(env(safe-area-inset-top) + 52px);
+  --bar-gap: max(16px, calc(env(safe-area-inset-bottom) - 18px));
+  --bar-h: 70px;
+  /* The corner of the screen (spec section 7): the bar takes it minus its distance to the edge. */
+  --phone: 0px;
+  --iphone: 0px;
+  --screen-radius: var(--phone);
+  --r-follow: max(var(--r-bar), calc(var(--screen-radius) - 16px));
+  --r-mark: max(var(--r-tile), calc(var(--r-follow) - 5px));
   /*
    * Motion tokens (Docs/UI_MOTION.md section 2, mirrored by name and value by the GUI theme):
    * durations, exits at 0.7 x the entry, the stagger step and the pending quarter turn, three
@@ -106,6 +101,12 @@
   --star-turn: 45deg;
   /* The spring (section 3): this fallback, replaced by linear() where the engine has it. */
   --ease-spring: cubic-bezier(0.37, 0.73, 0.1, 1.15);
+  /* The phone page only (Docs/UI_MOTION.md section 14). */
+  --t-choice: 200ms;
+  --t-line: 300ms;
+  --t-padlock: 250ms;
+  --t-waiting: 1300ms;
+  --ease-phone: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /*
@@ -119,130 +120,208 @@
   }
 }
 
-/*
- * Roles, light (brand default). --focus-on-blue is reserved for a future focusable element on
- * the blue band or a blue tile; nothing focusable sits there today.
- */
+/* Roles, light. The transparent values are the only ones of the page. */
 :root {
-  --page: var(--pale);
   --band: var(--blue);
   --on-band: var(--pale);
-  --card: var(--pale);
-  --card-border: var(--blue);
+  --card: #EDF1FFCF;
+  --card-border: #FFFFFF80;
+  --card-shadow: #0047BB24;
+  --sheet: var(--pale);
   --text: var(--ink);
-  --text-muted: var(--ink-muted);
-  --text-disabled: var(--ink-weak);
-  --link: var(--blue);
-  --table: var(--pale-2);
-  --divider: var(--line);
-  --tile: var(--blue);
-  --on-tile: var(--pale);
-  --strip: var(--pale);
-  --on-strip: var(--ink);
+  --text-muted: #2B3950;
+  --accent: var(--blue);
+  --bad: #9B2947;
+  --good: #0F5A34;
+  --watch: #7A4300;
+  --divider: #0047BB26;
   --primary: var(--blue);
-  --on-primary: var(--pale);
-  --primary-hover: var(--blue-hover);
-  --primary-pressed: var(--blue-pressed);
-  --secondary-fg: var(--blue);
-  --secondary-hover: var(--pale-3);
-  --secondary-pressed: var(--pale-4);
-  --danger-fill: var(--danger);
-  --danger-fill-hover: var(--danger-hover);
-  --on-danger: var(--white);
-  --danger-fg: var(--danger-text);
-  --danger-outline-hover: var(--danger-bg);
-  --disabled-fill: var(--line);
-  --disabled-fg: var(--ink-weak);
-  --input-bg: var(--white);
-  --input-border: var(--ink-weak);
-  --placeholder: var(--ink-muted);
+  --on-primary: var(--white);
+  --danger-fill: #9B2947;
+  --second-bg: #FFFFFF66;
+  --second-border: #0047BB6B;
+  --choice-bg: #FFFFFF40;
+  --choice-border: #0047BB57;
+  --banner-info-bg: #0047BB14;
+  --banner-danger-bg: #E3D9E9CC;
+  --banner-warn-bg: #C477001F;
+  --input-bg: #FFFFFF99;
+  --input-border: #0047BBA6;
+  --placeholder: #2B3950;
   --focus: var(--blue);
-  --focus-on-blue: var(--pink);
-  --banner-info-bg: var(--pale-2);
-  --banner-info-border: var(--line);
-  --banner-info-fg: var(--ink);
-  --banner-info-icon: var(--blue);
-  --banner-success-bg: var(--success-bg);
-  --banner-success-border: var(--success);
-  --banner-success-fg: var(--success-text);
-  --banner-success-icon: var(--success-text);
-  --banner-warn-bg: var(--warn-bg);
-  --banner-warn-border: var(--warn-border);
-  --banner-warn-fg: var(--warn-text);
-  --banner-warn-icon: var(--warn-text);
-  --banner-danger-bg: var(--danger-bg);
-  --banner-danger-border: var(--danger);
-  --banner-danger-fg: var(--danger-text);
-  --banner-danger-icon: var(--danger-text);
-  --dot-locked: var(--success-text);
-  --dot-unlocked: var(--warn-text);
-  --dot-alarm: var(--danger-text);
-  --dot-idle: var(--ink-weak);
-  --star: var(--pink);
+  --focus-gap: var(--white);
+  --link-wait: #EDF1FF87;
+  --link-off: #EDF1FF54;
+  --link-on: #3DDC84;
+  --link-lost: #FF8FA8;
+  --monitor: var(--ink);
+  --monitor-edge: #00000000;
+  --monitor-foot: var(--ink);
+  --padlock-bg: var(--pale);
+  --padlock-fg: var(--blue);
+  --battery-edge: #0047BB80;
+  --battery-fill: linear-gradient(90deg, #0047BB, #7A6BD6 60%, #E59BDC);
+  --track: #0047BB2E;
+  --bell: var(--blue);
+  --off-line: #2B395099;
+  --count-bg: #9B2947;
+  --on-count: var(--white);
+  --count-ring: var(--pale);
+  --tab-mark: var(--blue);
+  --bar-shadow: #0047BB38;
+  --sheet-shadow: #0A1C5566;
+  --message: #0C1B45F2;
+  --on-message: var(--white);
+  --camera: #060B14;
+  --camera-label: #0C1B45C7;
+  --on-camera: var(--white);
 }
 
-/* Roles, dark: ink body, same blue band and tiles. */
+/* The veil under a sheet: a backdrop does not take the roles of the page in every browser. */
+:root,
+::backdrop {
+  --veil: #0A143880;
+}
+
+/* Roles, dark. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --page: var(--ink);
-    --card: var(--ink-2);
-    --card-border: var(--blue-edge);
+    --band: #00317F;
+    --card: #101820C9;
+    --card-border: #FFFFFF1F;
+    --sheet: #18222E;
     --text: var(--pale);
-    --text-muted: var(--pale-muted);
-    --text-disabled: var(--pale-weak);
-    --link: var(--blue-soft);
-    --table: var(--ink-3);
-    --divider: var(--ink-line);
-    --strip: var(--ink-2);
-    --on-strip: var(--pale);
-    --secondary-fg: var(--blue-soft);
-    --secondary-hover: var(--ink-3);
-    --secondary-pressed: var(--ink-4);
-    --danger-fg: var(--danger-soft);
-    --danger-outline-hover: var(--danger-bg-dark);
-    --disabled-fill: var(--ink-4);
-    --disabled-fg: var(--pale-weak);
-    --input-bg: var(--ink);
-    --input-border: var(--pale-weak);
-    --placeholder: var(--pale-muted);
-    --focus: var(--blue-soft);
-    --banner-info-bg: var(--ink-3);
-    --banner-info-border: var(--ink-line);
-    --banner-info-fg: var(--pale);
-    --banner-info-icon: var(--blue-soft);
-    --banner-success-bg: var(--success-bg-dark);
-    --banner-success-border: var(--success-soft);
-    --banner-success-fg: var(--success-soft);
-    --banner-success-icon: var(--success-soft);
-    --banner-warn-bg: var(--warn-bg-dark);
-    --banner-warn-border: var(--warn-soft);
-    --banner-warn-fg: var(--warn-soft);
-    --banner-warn-icon: var(--warn-soft);
-    --banner-danger-bg: var(--danger-bg-dark);
-    --banner-danger-border: var(--danger-soft);
-    --banner-danger-fg: var(--danger-soft);
-    --banner-danger-icon: var(--danger-soft);
-    --dot-locked: var(--success);
-    --dot-unlocked: var(--warn);
-    --dot-alarm: var(--danger-soft);
-    --dot-idle: var(--pale-weak);
+    --text-muted: #C0CAE0;
+    --accent: #A9C4FF;
+    --bad: #FF9DB4;
+    --good: #7FE0A4;
+    --watch: #FFCF87;
+    --divider: #EDF1FF24;
+    --primary: #2362D6;
+    --second-bg: #FFFFFF14;
+    --second-border: #A9C4FF6B;
+    --choice-bg: #FFFFFF0D;
+    --choice-border: #A9C4FF57;
+    --banner-info-bg: #FFFFFF14;
+    --banner-danger-bg: #FF9DB424;
+    --banner-warn-bg: #FFCF8724;
+    --input-bg: #FFFFFF14;
+    --input-border: #A9C4FF99;
+    --placeholder: #C0CAE0;
+    --focus: #A9C4FF;
+    --monitor: #05080D;
+    --monitor-edge: #FFFFFF2E;
+    --monitor-foot: #8A93A3;
+    --battery-edge: #A9C4FF80;
+    --track: #A9C4FF2E;
+    --bell: #2461D8;
+    --off-line: #C0CAE099;
+    --count-ring: #18222E;
+  }
+}
+
+/*
+ * iPhone and iPad: the root takes the text size of the system (17 px at the usual one). Only
+ * there: the same font keyword is 13 px on a Mac.
+ */
+@supports (font: -apple-system-body) and (-webkit-touch-callout: none) {
+  html {
+    font: -apple-system-body;
   }
 
-  /*
-   * The header pill stays pale with ink text in both themes, like the brand lockups: --on-band
-   * is pale in both themes and --page is the ink body in this block (the two-class selector
-   * outranks the base `.band-pill` rule declared later in the file).
-   */
-  .band-row .band-pill {
-    color: var(--page);
+  :root {
+    --u: calc(1rem / 17);
   }
+}
 
-  /*
-   * The full-screen camera stage stays in the brand ink in both themes: --text is ink in
-   * the light block, --page is ink here (three classes outrank the later base rule).
-   */
-  .camera .camera-stage.camera-full {
-    background: var(--page);
+/*
+ * The corner of the screen. No web page can read it. In the home-screen app held upright, an
+ * iPhone is known by the size of its screen and any other phone gets an average; a browser tab, a
+ * tablet or a computer has no corner to follow. The soos app for Android gives the exact one
+ * (scene.js writes --screen-radius on the root, which wins over these rules).
+ */
+@media (display-mode: standalone) and (orientation: portrait) and (max-width: 500px) {
+  :root {
+    --phone: 40px;
+    --iphone: 55px;
+  }
+}
+
+@media (display-mode: standalone) and (orientation: portrait) and (device-width: 375px) and (device-height: 812px) {
+  :root {
+    --iphone: 41px;
+  }
+}
+
+@media (display-mode: standalone) and (orientation: portrait) and (device-width: 414px) and (device-height: 896px) {
+  :root {
+    --iphone: 40px;
+  }
+}
+
+@media (display-mode: standalone) and (orientation: portrait) and (device-width: 390px) and (device-height: 844px) {
+  :root {
+    --iphone: 47px;
+  }
+}
+
+@media (display-mode: standalone) and (orientation: portrait) and (device-width: 428px) and (device-height: 926px) {
+  :root {
+    --iphone: 53px;
+  }
+}
+
+@media (display-mode: standalone) and (orientation: portrait) and (device-width: 393px) and (device-height: 852px) {
+  :root {
+    --iphone: 55px;
+  }
+}
+
+@media (display-mode: standalone) and (orientation: portrait) and (device-width: 430px) and (device-height: 932px) {
+  :root {
+    --iphone: 55px;
+  }
+}
+
+@media (display-mode: standalone) and (orientation: portrait) and (device-width: 402px) and (device-height: 874px) {
+  :root {
+    --iphone: 62px;
+  }
+}
+
+@media (display-mode: standalone) and (orientation: portrait) and (device-width: 440px) and (device-height: 956px) {
+  :root {
+    --iphone: 62px;
+  }
+}
+
+@media (display-mode: standalone) and (orientation: portrait) and (device-width: 420px) and (device-height: 912px) {
+  :root {
+    --iphone: 62px;
+  }
+}
+
+@media (display-mode: standalone) and (orientation: portrait) and (device-width: 320px) and (device-height: 568px) {
+  :root {
+    --iphone: 0px;
+  }
+}
+
+@media (display-mode: standalone) and (orientation: portrait) and (device-width: 375px) and (device-height: 667px) {
+  :root {
+    --iphone: 0px;
+  }
+}
+
+@media (display-mode: standalone) and (orientation: portrait) and (device-width: 414px) and (device-height: 736px) {
+  :root {
+    --iphone: 0px;
+  }
+}
+
+@supports (-webkit-touch-callout: none) {
+  :root {
+    --screen-radius: var(--iphone);
   }
 }
 
@@ -251,6 +330,7 @@
 *::before,
 *::after {
   box-sizing: border-box;
+  min-width: 0;
 }
 
 [hidden] {
@@ -258,16 +338,15 @@
 }
 
 html {
-  background: linear-gradient(var(--band) 50%, var(--page) 50%);
+  height: 100%;
+  background: var(--band);
 }
 
 body {
+  height: 100vh;
+  height: 100dvh;
   margin: 0;
-  min-height: 100vh;
-  min-height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  background: var(--band);
+  overflow: hidden;
   color: var(--text);
   font-family: var(--font);
   font-size: var(--f-body);
@@ -275,822 +354,963 @@ body {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 p,
 h1,
 h2,
-ul {
+ul,
+ol {
   margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-/* Header band with the SOOS wordmark. */
-.band {
-  flex: 0 0 auto;
-  background: var(--band);
-  color: var(--on-band);
-  padding-top: env(safe-area-inset-top);
+h2 {
+  color: var(--accent);
+  font-size: var(--f-title);
+  font-weight: 500;
+  line-height: 1.286;
+  letter-spacing: -0.01em;
 }
 
-.band-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  max-width: 480px;
-  height: var(--band-h);
-  margin: 0 auto;
-  padding: 0 var(--gutter);
+/* Commands, fingerprints, coordinates and codes can be selected. */
+code,
+.locate-position,
+.passkeys-list .row-line,
+.banner,
+input {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
-.brand {
-  display: flex;
-  align-items: center;
-  line-height: 0;
-}
-
-.wordmark {
-  display: block;
-  height: 18px;
-  width: auto;
-  fill: var(--on-band);
-}
-
-.band-pill {
-  padding: 6px 12px;
-  border-radius: var(--r-pill);
-  background: var(--on-band);
-  color: var(--text);
-  font-size: var(--f-caption);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  line-height: 1.2;
-  text-transform: uppercase;
+code {
+  font-family: var(--font-mono);
+  font-size: 0.93em;
+  overflow-wrap: anywhere;
 }
 
 .visually-hidden {
   position: absolute;
   width: 1px;
   height: 1px;
-  margin: -1px;
-  padding: 0;
   overflow: hidden;
-  clip: rect(0 0 0 0);
   clip-path: inset(50%);
   white-space: nowrap;
-  border: 0;
 }
 
-/* Pale body cut out of the band (rounded top corners on blue, like the GUI). */
-main.page {
-  flex: 1 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--gap-card);
+.symbols {
+  position: absolute;
+}
+
+.icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cascade {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
   width: 100%;
-  max-width: 480px;
-  margin: -1px auto 0;
-  padding: 20px var(--gutter) 24px;
-  border-radius: var(--r-body) var(--r-body) 0 0;
-  background: var(--page);
-}
-
-.status {
-  display: flex;
-  flex-direction: column;
-  gap: var(--gap-card);
-}
-
-/* Card: pale (dark: ink) with the 2 px brand border. */
-.card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: var(--pad-card);
-  border: var(--stroke-card) solid var(--card-border);
-  border-radius: var(--r-card);
-  background: var(--card);
-  color: var(--text);
-  text-align: left;
+  height: 100%;
 }
 
 /*
- * W4: the sections revealed from [hidden] (sign-in, alerts, notifications, enrollment, camera)
- * rise in with a fade; their entry state is in the @starting-style block at the end. No rest
- * transform: it would make the card the containing block of the full-screen camera stage.
- * Hiding is instant (display: none, no discrete transition).
+ * The curtain (scene.js): nothing of the page is there before its turn, and no press reaches a
+ * control until the gesture that skipped it is over.
  */
-.card.login,
-.card.alerts,
-.card.push,
-.card.enroll,
-.card.camera {
-  transition: opacity var(--t-medium) var(--ease-enter), transform var(--t-medium) var(--ease-enter);
+html[data-curtain] body > * {
+  pointer-events: none;
 }
 
-.card h2 {
-  color: var(--text);
-  font-size: var(--f-title);
-  font-weight: 700;
-  line-height: 1.25;
+html[data-curtain="shut"] .band,
+html[data-curtain="shut"] .page,
+html[data-curtain="shut"] .tabs,
+html[data-curtain="up"] .page,
+html[data-curtain="up"] .tabs {
+  opacity: 0;
+}
+
+/* Header: the logo straight on the cascade, and the line of the link with the PC. */
+.band {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 4px);
+  left: 0;
+  right: 0;
+  z-index: 4;
+  height: 27px;
+  pointer-events: none;
+}
+
+.brand {
+  width: 138px;
+  height: 17px;
+  margin: 0 auto;
+}
+
+.wordmark {
+  display: block;
+  width: 138px;
+  height: 17px;
+  fill: var(--on-band);
+}
+
+.link-line {
+  display: block;
+  width: 138px;
+  height: 2.5px;
+  margin: 6px auto 0;
+  border-radius: 2px;
+  background: var(--link-off);
+  transform-origin: left;
+  transition: background-color var(--t-line) var(--ease-standard);
+}
+
+.link-line[data-state="wait"] {
+  background: var(--link-wait);
+}
+
+.link-line[data-state="on"] {
+  background: var(--link-on);
+}
+
+.link-line[data-state="lost"] {
+  background: var(--link-lost);
+}
+
+/* The tiles scroll inside a frame with rounded corners, so nothing slides under the logo. */
+.page {
+  position: absolute;
+  inset: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  padding: var(--under-logo) var(--side) calc(var(--bar-gap) + var(--bar-h) + var(--gap));
+  scroll-padding: var(--under-logo) 0 calc(var(--bar-gap) + var(--bar-h) + var(--gap));
+  clip-path: inset(var(--under-logo) var(--side) calc(var(--bar-gap) + var(--bar-h) + var(--gap)) round var(--r-tile));
+}
+
+.page::-webkit-scrollbar {
+  display: none;
+}
+
+.page.is-alone {
+  padding-bottom: var(--bar-gap);
+  clip-path: inset(var(--under-logo) var(--side) 0 round var(--r-tile) var(--r-tile) 0 0);
+}
+
+.panel {
+  display: none;
+}
+
+.panel.is-open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.is-alone .panel.is-open {
+  min-height: 100%;
+  justify-content: center;
+}
+
+/* A tile. Its glass is a layer of its own, so that a change of page moves the glass alone. */
+.card {
+  position: relative;
+  z-index: 0;
+  padding: 16px;
+}
+
+.card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: var(--r-tile);
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--card-border), 0 8px 26px var(--card-shadow);
 }
 
 .detail {
   color: var(--text-muted);
-  font-size: var(--f-body);
 }
 
-.hint {
+.small {
   font-size: var(--f-small);
+  line-height: 1.357;
 }
 
-/* Status: big blue stat tile with a pale caption strip, the state word and the pink star. */
-/*
- * The star sits in the bottom-right corner, below the state word: the detail lines under the
- * word plus the bottom padding (at least 8 + 22 + 18 + 38 = 86 px, the 6 px and 8 px margins
- * collapse) are taller than the star and its offset (60 + 16 = 76 px), so the star stays at
- * least 10 px under the word, whatever the width or the number of detail lines.
- */
-.stat-tile {
-  position: relative;
-  min-height: 196px;
-  padding-bottom: 38px;
-  overflow: hidden;
-  border-radius: var(--r-card);
-  background: var(--tile);
-  color: var(--on-tile);
+.is-bad {
+  color: var(--bad);
 }
 
-.stat-strip {
+/* Buttons. */
+button {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  height: var(--strip-h);
-  margin: var(--stroke-card);
-  padding: 0 18px;
-  border-radius: calc(var(--r-card) - var(--stroke-card)) calc(var(--r-card) - var(--stroke-card)) 0 0;
-  background: var(--strip);
-  color: var(--on-strip);
-  font-size: var(--f-caption);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.stat-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: var(--r-pill);
-  background: var(--dot-idle);
-  transition: background-color var(--t-medium) var(--ease-standard), box-shadow var(--t-medium) var(--ease-standard);
-}
-
-.stat-tile:has(.state-locked) .stat-dot {
-  background: var(--dot-locked);
-}
-
-.stat-tile:has(.state-unlocked) .stat-dot {
-  background: var(--banner-warn-border);
-  box-shadow: inset 0 0 0 var(--stroke-card) var(--dot-unlocked);
-}
-
-.stat-tile:has(.state-unavailable) .stat-dot,
-.stat-tile:has(.state-unreachable) .stat-dot {
-  background: var(--dot-alarm);
-}
-
-.state {
-  margin: 20px 20px 6px;
-  color: var(--on-tile);
-  font-size: var(--f-display-long);
-  font-weight: 800;
-  line-height: 1;
-  letter-spacing: -0.02em;
-  overflow-wrap: anywhere;
-}
-
-.state-locked,
-.state-unlocked {
-  font-size: var(--f-display);
-}
-
-.state-unknown,
-.state-unreachable {
-  opacity: 0.7;
-}
-
-/*
- * W1: the state word re-enters when its state class changes. One keyframe name per class:
- * render() rewrites the class every second, and an identical class keeps the same animation,
- * so a poll replays nothing. Each keyframe only sets the start; the end is the element's own
- * opacity (1, or 0.7 for the two muted states).
- */
-.state-locked {
-  animation: soos-state-locked var(--t-medium) var(--ease-enter);
-}
-
-.state-unlocked {
-  animation: soos-state-unlocked var(--t-medium) var(--ease-enter);
-}
-
-.state-no_session {
-  animation: soos-state-no-session var(--t-medium) var(--ease-enter);
-}
-
-.state-unavailable {
-  animation: soos-state-unavailable var(--t-medium) var(--ease-enter);
-}
-
-.state-unreachable {
-  animation: soos-state-unreachable var(--t-medium) var(--ease-enter);
-}
-
-.state-unknown {
-  animation: soos-state-unknown var(--t-medium) var(--ease-enter);
-}
-
-@keyframes soos-state-locked {
-  from {
-    opacity: 0.4;
-    translate: 0 4px;
-  }
-}
-
-@keyframes soos-state-unlocked {
-  from {
-    opacity: 0.4;
-    translate: 0 4px;
-  }
-}
-
-@keyframes soos-state-no-session {
-  from {
-    opacity: 0.4;
-    translate: 0 4px;
-  }
-}
-
-@keyframes soos-state-unavailable {
-  from {
-    opacity: 0.4;
-    translate: 0 4px;
-  }
-}
-
-@keyframes soos-state-unreachable {
-  from {
-    opacity: 0.4;
-    translate: 0 4px;
-  }
-}
-
-@keyframes soos-state-unknown {
-  from {
-    opacity: 0.4;
-    translate: 0 4px;
-  }
-}
-
-.stat-tile .detail {
-  padding: 0 92px 0 20px;
-  color: var(--on-tile);
-  font-variant-numeric: tabular-nums;
-}
-
-#activity {
-  margin-top: 8px;
-  opacity: 0.9;
-}
-
-#updated {
-  font-size: var(--f-small);
-  opacity: 0.8;
-}
-
-.stat-star {
-  position: absolute;
-  right: 18px;
-  bottom: 16px;
-  width: 60px;
-  height: 60px;
-  fill: var(--star);
-  transform-origin: center;
-  transition: rotate var(--t-spring) var(--ease-spring);
-}
-
-/*
- * The signature move (Docs/UI_MOTION.md section 5): the star turns 45 degrees, on the spring,
- * only in the confirmed state that lowers protection. The angle uses `rotate` and the pending
- * loop `transform`, so the two compose.
- */
-.stat-tile[data-state="unlocked"] .stat-star {
-  rotate: var(--star-turn);
-}
-
-/* While a lock or unlock request waits for its answer: a calm quarter turn per --t-pending. */
-.stat-tile.is-pending .stat-star {
-  animation: soos-pending-turn var(--t-pending) var(--ease-standard) infinite;
-}
-
-@keyframes soos-pending-turn {
-  from {
-    transform: rotate(0deg);
-  }
-
-  to {
-    transform: rotate(90deg);
-  }
-}
-
-/* Buttons: blue pill primary, outline secondary, danger outline for Unlock now. */
-button {
-  display: block;
+  justify-content: center;
+  gap: 9px;
   width: 100%;
   min-height: var(--touch);
   margin: 0;
-  padding: 12px 20px;
-  border: 0;
-  border-radius: var(--r-pill);
-  background: var(--primary);
-  color: var(--on-primary);
+  padding: 8px 14px;
+  border: 1px solid var(--second-border);
+  border-radius: var(--r-tile);
+  background: var(--second-bg);
+  color: var(--accent);
   font-family: var(--font);
   font-size: var(--f-button);
-  font-weight: 600;
-  line-height: 1.2;
+  font-weight: 500;
+  line-height: 1.25;
   cursor: pointer;
   touch-action: manipulation;
-  transition: background-color var(--t-fast) var(--ease-standard), color var(--t-fast) var(--ease-standard), box-shadow var(--t-fast) var(--ease-standard), transform var(--t-spring) var(--ease-spring);
+  transition: transform var(--t-fast) var(--ease-standard), opacity var(--t-short) var(--ease-standard);
 }
 
-/* W2: press-in in --t-fast (this rule's transition), release on the spring (the base rule's). */
 button:active:not(:disabled) {
-  background: var(--primary-pressed);
-  transform: scale(var(--press-scale));
-  transition: background-color var(--t-fast) var(--ease-standard), transform var(--t-fast) var(--ease-standard);
+  transform: scale(0.975);
 }
 
-/*
- * The pending star after the label of Lock now / Unlock now: the star mark scaled to 16 px,
- * drawn in the text colour and placed at the right padding edge, so the centred label never
- * moves. It turns only while the request is pending (at most the 5 s confirmation window).
- */
+button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+button.primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+button.danger {
+  border-color: var(--danger-fill);
+  background: var(--danger-fill);
+}
+
+button.quiet {
+  border-color: transparent;
+  background: none;
+}
+
+.card > button,
+.fold-on > button,
+.locate-before > button,
+.lost-before > button,
+.enroll-form > button,
+.enroll-internet > button,
+.sheet-body > button {
+  min-height: 52px;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+summary:focus-visible,
+.camera-canvas:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--focus-gap);
+}
+
+/* The page of a sheet or of the tour takes the focus to be read, not to be pressed. */
+h2:focus:not(:focus-visible),
+.card:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.pair {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: var(--gap);
+}
+
+a {
+  color: var(--accent);
+  font-weight: 500;
+  text-underline-offset: 3px;
+}
+
+/* Vertical rhythm of a tile. */
+.card button + button,
+.detail ~ button,
+.fold-on > * + *,
+.lost-before > * + *,
+.lost-after > * + *,
+.card > .pair,
+.card > h2 + .detail,
+.card > .detail + .detail,
+.locate-answer > * + * {
+  margin-top: 12px;
+}
+
+.card > h2 + .detail {
+  margin-top: 4px;
+}
+
+.pair > button + button,
+.actions > button + button {
+  margin-top: 0;
+}
+
+/* The line of a function under its button. An empty one takes no room. */
+.feedback,
+.at-rest {
+  margin-top: 12px;
+  color: var(--text-muted);
+  font-size: var(--f-small);
+  line-height: 1.357;
+  text-align: center;
+}
+
+.is-empty,
+.feedback:not(.is-empty) + .at-rest {
+  display: none;
+}
+
+.banner {
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--banner-info-bg);
+}
+
+.banner-bad {
+  background: var(--banner-danger-bg);
+  color: var(--bad);
+}
+
+.banner-watch {
+  background: var(--banner-warn-bg);
+  color: var(--watch);
+}
+
+/* Waiting: a short bar goes back and forth, under a button that was pressed or in a sheet. */
+.waiting,
+button.is-pending::before {
+  display: block;
+  width: 132px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--track);
+}
+
+.waiting {
+  position: relative;
+  margin: 20px auto 4px;
+}
+
+.waiting::after,
+button.is-pending::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 44px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: soos-waiting var(--t-waiting) var(--ease-standard) infinite alternate;
+}
+
 button.is-pending {
   position: relative;
 }
 
-button.is-pending::after {
+button.is-pending::before {
   content: "";
   position: absolute;
-  top: 50%;
-  right: 20px;
-  width: 16px;
-  height: 16px;
-  margin-top: -8px;
-  background: currentColor;
-  clip-path: path("M8 0C8 4.418 11.582 8 16 8L8 8ZM0 8C4.418 8 8 11.582 8 16V8H0Z");
-  animation: soos-pending-turn var(--t-pending) var(--ease-standard) infinite;
+  top: calc(100% + 5px);
+  left: calc(50% - 66px);
 }
 
-button.secondary {
-  background: transparent;
-  box-shadow: inset 0 0 0 var(--stroke-card) var(--secondary-fg);
-  color: var(--secondary-fg);
+button.is-pending::after {
+  top: calc(100% + 5px);
+  left: calc(50% - 66px);
 }
 
-button.secondary:active:not(:disabled) {
-  background: var(--secondary-pressed);
-}
-
-button.secondary.danger {
-  box-shadow: inset 0 0 0 var(--stroke-card) var(--danger-fg);
-  color: var(--danger-fg);
-}
-
-button.secondary.danger:active:not(:disabled) {
-  background: var(--danger-outline-hover);
-}
-
-button.danger:not(.secondary) {
-  background: var(--danger-fill);
-  color: var(--on-danger);
-}
-
-@media (hover: hover) {
-  button:hover:not(:disabled) {
-    background: var(--primary-hover);
-  }
-
-  button.secondary:hover:not(:disabled) {
-    background: var(--secondary-hover);
-  }
-
-  button.secondary.danger:hover:not(:disabled) {
-    background: var(--danger-outline-hover);
-  }
-
-  button.danger:not(.secondary):hover:not(:disabled) {
-    background: var(--danger-fill-hover);
-  }
-
-  footer button.tour-replay:hover:not(:disabled) {
-    background: transparent;
+@keyframes soos-waiting {
+  to {
+    transform: translateX(88px);
   }
 }
 
-button:disabled {
-  background: var(--disabled-fill);
-  box-shadow: none;
-  color: var(--disabled-fg);
-  cursor: default;
-  transform: none;
+/* The PC: a dark frame with the bands of its lock screen inside. */
+.status,
+.login,
+.enroll {
+  padding: 7px 7px 16px;
 }
 
-button.secondary:disabled,
-button.secondary.danger:disabled {
-  background: transparent;
-  box-shadow: inset 0 0 0 var(--stroke-card) var(--divider);
-  color: var(--disabled-fg);
-}
-
-/* Banners: info by default, danger when attempts wait for acknowledgement, warn for coverage. */
-.banner {
+.monitor {
   position: relative;
-  padding: 12px 14px 12px 44px;
-  border: var(--stroke-thin) solid var(--banner-info-border);
-  border-radius: var(--r-banner);
-  background: var(--banner-info-bg);
-  color: var(--banner-info-fg);
-  font-size: var(--f-section);
-  font-weight: 600;
-  line-height: 1.35;
-  transition: background-color var(--t-medium) var(--ease-standard), border-color var(--t-medium) var(--ease-standard), color var(--t-medium) var(--ease-standard), opacity var(--t-short) var(--ease-enter), transform var(--t-short) var(--ease-enter);
+  margin: 7px 7px 17px;
+  padding: 5px;
+  border-radius: var(--r-tile);
+  background: var(--monitor);
+  box-shadow: 0 0 0 1px var(--monitor-edge);
 }
 
-.banner::before {
-  content: "i";
-  content: "i" / "";
+.monitor::before,
+.monitor::after {
+  content: "";
   position: absolute;
-  top: 13px;
-  left: 14px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--r-pill);
-  background: var(--banner-info-icon);
-  color: var(--banner-info-bg);
-  font-size: var(--f-small);
-  font-weight: 700;
-  line-height: 1;
-  transition: background-color var(--t-medium) var(--ease-standard), color var(--t-medium) var(--ease-standard);
+  top: 100%;
+  left: calc(50% - 27px);
+  width: 54px;
+  height: 13px;
+  background: var(--monitor-foot);
 }
 
-.alerts-summary {
-  background: var(--banner-info-bg);
-  color: var(--banner-info-fg);
+.monitor::after {
+  top: calc(100% + 13px);
+  left: calc(50% - 62px);
+  width: 124px;
+  height: 4px;
+  border-radius: 2px;
 }
 
-.alerts-attention .alerts-summary {
-  border-color: var(--banner-danger-border);
-  background: var(--banner-danger-bg);
-  color: var(--banner-danger-fg);
-  animation: soos-nudge var(--t-medium) var(--ease-standard) 2;
+.screen {
+  position: relative;
+  aspect-ratio: 16 / 9.4;
+  overflow: hidden;
+  border-radius: 8px;
 }
 
-/* GitHub #563: acknowledged attempts stay listed for 24 h, muted. */
-.alerts-acknowledged li {
-  color: var(--text-muted);
-}
-
-/* W5: when attempts wait for acknowledgement, the summary nudges twice (never in a loop). */
-@keyframes soos-nudge {
-  25% {
-    translate: -3px 0;
-  }
-
-  75% {
-    translate: 3px 0;
-  }
-}
-
-.alerts-attention .alerts-summary::before {
-  content: "!";
-  content: "!" / "";
-  background: var(--banner-danger-icon);
-  color: var(--banner-danger-bg);
-}
-
-.banner-warn {
-  border-color: var(--banner-warn-border);
-  background: var(--banner-warn-bg);
-  color: var(--banner-warn-fg);
-}
-
-.banner-warn::before {
-  content: "!";
-  content: "!" / "";
-  background: var(--banner-warn-icon);
-  color: var(--banner-warn-bg);
-}
-
-.banner-success {
-  border-color: var(--banner-success-border);
-  background: var(--banner-success-bg);
-  color: var(--banner-success-fg);
-}
-
-.banner-success::before {
-  background: var(--banner-success-icon);
-  color: var(--banner-success-bg);
-}
-
-/* Inner table (alert history, push devices). */
-.table {
-  padding: 4px 14px;
-  border-radius: var(--r-table);
-  background: var(--table);
-  list-style: none;
-  font-variant-numeric: tabular-nums;
-}
-
-.table:empty {
-  display: none;
-}
-
-.table li {
-  display: flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 10px 0;
-  border-bottom: var(--stroke-thin) solid var(--divider);
-  color: var(--text);
-  font-size: var(--f-body);
-}
-
-.table li:last-child {
-  border-bottom: 0;
-}
-
-/*
- * W6: on the first render after its card appears (app.js sets stagger-once for that render
- * only), a list fades up item by item, --t-stagger apart; the stagger stops at the sixth item
- * and later items enter with it (at most 150 ms of delay).
- */
-.stagger-once li {
-  animation: soos-rise-in var(--t-medium) var(--ease-enter) backwards;
-}
-
-.stagger-once li:nth-child(2) {
-  animation-delay: var(--t-stagger);
-}
-
-.stagger-once li:nth-child(3) {
-  animation-delay: calc(var(--t-stagger) * 2);
-}
-
-.stagger-once li:nth-child(4) {
-  animation-delay: calc(var(--t-stagger) * 3);
-}
-
-.stagger-once li:nth-child(5) {
-  animation-delay: calc(var(--t-stagger) * 4);
-}
-
-.stagger-once li:nth-child(n+6) {
-  animation-delay: calc(var(--t-stagger) * 5);
-}
-
-@keyframes soos-rise-in {
-  from {
-    opacity: 0;
-    translate: 0 var(--rise);
-  }
-}
-
-/* W7: a notification button that appears (Enable, Send test, Disable) fades in; no switch. */
-.push button {
-  transition: background-color var(--t-fast) var(--ease-standard), color var(--t-fast) var(--ease-standard), box-shadow var(--t-fast) var(--ease-standard), transform var(--t-spring) var(--ease-spring), opacity var(--t-short) var(--ease-enter);
-}
-
-/* Intruder alarm (GitHub #743): the firing banner above the state, the reason line below it. */
-.intruder .intruder-banner {
-  margin: 0 0 12px;
-}
-
-.intruder .intruder-reason {
-  margin-top: 6px;
-}
-
-/* The phone-set threshold (GitHub #839): the select and its save button on one wrapping row. */
-.intruder .intruder-threshold-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 12px;
-  margin-top: 12px;
-}
-
-.intruder .intruder-threshold-label {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  color: var(--text);
-  font-size: var(--f-body);
-  font-weight: 600;
-}
-
-.intruder .intruder-threshold {
-  min-height: 44px;
-}
-
-/* Find my PC (GitHub #678): the volume slider and the duration select. */
-.ring label {
-  display: block;
-  margin: 12px 0 6px;
-  color: var(--text);
-  font-size: var(--f-body);
-  font-weight: 600;
-}
-
-.ring input[type="range"] {
-  display: block;
+.bands {
+  position: absolute;
+  inset: 0;
   width: 100%;
-  min-height: 44px;
-  margin: 0;
+  height: 100%;
+  pointer-events: none;
 }
 
-.ring select {
-  display: block;
-  width: 100%;
-  min-height: 52px;
-  margin: 0 0 12px;
-  padding: 10px 14px;
-  border: var(--stroke-card) solid var(--input-border);
-  border-radius: var(--r-input);
-  background: var(--input-bg);
-  color: var(--text);
-  font-size: var(--f-body);
+.padlock {
+  position: absolute;
+  top: calc(50% - 23px);
+  left: calc(50% - 23px);
+  width: 46px;
+  height: 46px;
+  padding: 12px;
+  border-radius: var(--r-tile);
+  background: var(--padlock-bg);
+  color: var(--padlock-fg);
+  opacity: 0;
+  transform: scale(0.7);
+  transition: opacity var(--t-line) var(--ease-standard), transform var(--t-line) var(--ease-phone);
 }
 
-/* Enrollment code input. */
-#enroll-code {
-  display: block;
-  width: 100%;
-  min-height: 52px;
-  margin: 0;
-  padding: 10px 14px;
-  border: var(--stroke-card) solid var(--input-border);
-  border-radius: var(--r-input);
-  background: var(--input-bg);
-  color: var(--text);
-  font-family: var(--font-mono);
-  font-size: var(--f-code);
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-align: center;
-  text-transform: uppercase;
-  /* W9: the border colour eases; the focus ring (outline) appears at once. */
-  transition: border-color var(--t-fast) var(--ease-standard);
-}
-
-#enroll-code::placeholder {
-  color: var(--placeholder);
+[data-state="locked"] > .padlock,
+[data-state="locked"] > .screen > .padlock {
   opacity: 1;
+  transform: none;
+  transition-delay: var(--t-padlock);
 }
 
-#enroll-code:focus {
-  border-color: var(--focus);
+.status-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 9px 0;
 }
 
-code {
-  padding: 1px 5px;
-  border-radius: 6px;
-  background: var(--table);
-  color: var(--text);
-  font-family: var(--font-mono);
-  font-size: 0.9em;
+.status {
+  padding-bottom: 15px;
+}
+
+.state {
+  color: var(--accent);
+  font-size: var(--f-state);
+  font-weight: 500;
+  line-height: 1.1;
+  letter-spacing: -0.045em;
   overflow-wrap: anywhere;
 }
 
-/*
- * Feedback lines keep their reserved line (no jump when a message appears) but sit close to
- * the control above; when one is the last visible element of a card it eats into the bottom
- * padding, so an empty line does not make the card bottom-heavy.
- */
-.feedback {
-  min-height: 1.25em;
-  margin: -8px 0 -6px;
-  line-height: 1.25;
+/* The battery of the PC. scene.js moves the level. */
+.battery {
+  flex: none;
+  max-width: 55%;
+  text-align: right;
+}
+
+.battery-figure {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+}
+
+.battery-figure b {
+  color: var(--accent);
+  font-size: var(--f-figure);
+  font-weight: 500;
+  line-height: 1.18;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.battery-figure small {
+  font-size: var(--f-small);
+  letter-spacing: 0;
+}
+
+.battery-cell {
+  --level: 0;
+  position: relative;
+  width: 50px;
+  height: 24px;
+  margin-right: 4px;
+  padding: 2.5px;
+  border: 1.5px solid var(--battery-edge);
+  border-radius: 8px;
+}
+
+.battery-cell::before {
+  content: "";
+  display: block;
+  width: calc(100% * var(--level));
+  height: 100%;
+  border-radius: 4.5px;
+  background: var(--battery-fill) 0 / 43px;
+}
+
+.battery-cell::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: -5px;
+  width: 3px;
+  height: 9px;
+  border-radius: 0 2px 2px 0;
+  background: var(--battery-edge);
+}
+
+.battery-bolt {
+  position: absolute;
+  top: 3.5px;
+  left: 16px;
+  width: 14px;
+  height: 14px;
+  fill: var(--on-primary);
+  stroke: none;
+  opacity: 0;
+}
+
+.battery.is-charging .battery-bolt {
+  opacity: 1;
+}
+
+.battery.is-low b,
+.battery.is-low .battery-word {
+  color: var(--bad);
+}
+
+.battery.is-low .battery-cell::before {
+  background: var(--danger-fill);
+}
+
+.battery.is-unknown .battery-figure {
+  display: none;
+}
+
+/* Rows: a sign, a title and its line, an arrow when it opens something. */
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-height: 58px;
+  padding: 9px 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+
+.row + .row {
+  margin-top: 0;
+  border-top: 1px solid var(--divider);
+}
+
+.row > .icon {
+  color: var(--accent);
+}
+
+.row-text {
+  flex: 1;
+  display: block;
+}
+
+.row-title {
+  display: block;
+  color: var(--text);
+  font-size: var(--f-row);
+  font-weight: 500;
+  line-height: 1.355;
+  letter-spacing: 0;
+}
+
+.row-title.is-bad,
+.row-line.is-bad,
+.row-line.is-hot {
+  color: var(--bad);
+}
+
+.row-line.is-good {
+  color: var(--good);
+}
+
+.row-line {
+  display: block;
   color: var(--text-muted);
   font-size: var(--f-small);
+  font-weight: 400;
+  line-height: 1.357;
+  font-variant-numeric: tabular-nums;
 }
 
-.card > .feedback:last-child {
-  margin-bottom: -16px;
+.row-line.is-hot::before,
+.row-line.is-good::before,
+.push-last.is-good::before,
+.camera-left::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 1.5px;
 }
 
-/* Its own rule: an engine without :has() drops only this one (fallback at the end). */
-.card > .feedback:has(+ [hidden]:last-child) {
-  margin-bottom: -16px;
+.row > .chevron {
+  width: 18px;
+  height: 18px;
+  opacity: 0.6;
+  transition: transform var(--t-line) var(--ease-standard);
 }
 
-/* Funnel login: star tile above the sign-in card content. */
-.login-tile {
+.attempts,
+.fold {
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+
+.when-alert,
+.attempts.is-alert .when-quiet {
+  display: none;
+}
+
+.attempts.is-alert .when-alert {
+  display: block;
+}
+
+.attempts.is-alert .attempts-title {
+  color: var(--bad);
+}
+
+/* The four functions of Protect, one open at a time. */
+.fold-body {
+  display: none;
+  margin: 0 -5px;
+  padding: 0 5px 9px;
+  overflow: hidden;
+}
+
+.fold.is-open > .fold-body {
+  display: block;
+}
+
+.fold-on > .locate-answer {
+  margin-top: 0;
+}
+
+.fold.is-open .chevron,
+details[open] .chevron {
+  transform: rotate(90deg);
+}
+
+.ring-level {
+  display: flex;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The reach: thirteen arcs over a real range field. */
+.reach {
+  position: relative;
+  height: 96px;
+  border-radius: 8px;
+}
+
+.reach-arcs {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.reach-bell {
+  position: absolute;
+  top: 26px;
+  left: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  align-self: center;
-  width: 96px;
-  height: 96px;
-  margin-bottom: 4px;
-  border-radius: var(--r-card);
-  background: var(--tile);
+  width: 44px;
+  height: 44px;
+  border-radius: 22px;
+  background: var(--bell);
+  color: var(--on-primary);
 }
 
-.login-tile .star {
-  width: 56px;
-  height: 56px;
-  fill: var(--star);
+.reach input {
+  position: absolute;
+  inset: 0 0 0 52px;
+  width: calc(100% - 52px);
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  touch-action: pan-y;
 }
 
-/* Footer: on the page color, same width as the body. */
-footer {
-  flex: 0 0 auto;
-  width: 100%;
-  max-width: 480px;
-  margin: 0 auto;
-  padding: 0 var(--gutter) calc(12px + env(safe-area-inset-bottom));
-  background: var(--page);
+.reach:has(:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.choices,
+.stepper {
+  display: flex;
+  border: 1px solid var(--choice-border);
+  border-radius: 13px;
+  background: var(--choice-bg);
+}
+
+.choices {
+  gap: 2px;
+  padding: 3px;
+}
+
+.choices button,
+.stepper button {
+  min-height: var(--tap);
+  padding: 0 2px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--text-muted);
   font-size: var(--f-small);
+  transition: background-color var(--t-choice) var(--ease-standard), color var(--t-choice) var(--ease-standard);
+}
+
+.card .choices button,
+.card .stepper button {
+  margin-top: 0;
+}
+
+.choices button[aria-pressed="true"] {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.ring-state {
+  color: var(--text-muted);
+  font-size: var(--f-small);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper {
+  flex: none;
+  align-items: center;
+}
+
+.stepper button {
+  width: 46px;
+  min-height: 46px;
+  color: var(--accent);
+  font-size: var(--f-figure);
+}
+
+.stepper output {
+  min-width: 26px;
+  font-size: calc(18 * var(--u));
+  font-weight: 500;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.intruder-threshold-row,
+.locate-place {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.locate-position {
+  display: block;
+  font-size: calc(17 * var(--u));
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.locate-precision {
+  display: block;
+}
+
+.locate-copy {
+  flex: none;
+  width: auto;
+}
+
+/* Activity: the answer over the bands of the PC, then the thread of the day. */
+.answer {
+  padding: 7px;
+}
+
+.hero {
+  position: relative;
+  height: 112px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--monitor);
+}
+
+.answer-text {
+  padding: 14px 9px 9px;
+}
+
+.answer-text h2 {
+  font-size: var(--f-headline);
+  line-height: 1.25;
+}
+
+.answer.is-alert h2 {
+  color: var(--bad);
+}
+
+.answer-text .detail {
+  margin-top: 3px;
+}
+
+.answer-text .pair {
+  margin-top: 12px;
+}
+
+.day + .day {
+  margin-top: 12px;
+}
+
+.lines {
+  margin-top: 8px;
+}
+
+.line {
+  --grow: 0px;
+  display: flex;
+  gap: 12px;
+  min-height: calc(58px + var(--grow));
+}
+
+.line time {
+  flex: none;
+  width: calc(40 * var(--u));
+  padding-top: 4px;
+  color: var(--text-muted);
+  font-size: var(--f-small);
+  font-weight: 500;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.line-mark {
+  position: relative;
+  flex: none;
+  width: 22px;
+}
+
+.line[data-kind="off"] .line-mark::before {
+  content: "";
+  position: absolute;
+  inset: 3px auto 3px 9.5px;
+  border-left: 3px dotted var(--off-line);
+}
+
+.line-count,
+.mark {
+  min-width: 17px;
+  height: 17px;
+  border-radius: 9px;
+  background: var(--count-bg);
+  color: var(--on-count);
+  font-size: var(--f-mark);
+  font-weight: 600;
+  line-height: 17px;
   text-align: center;
 }
 
-footer a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 0 12px;
-  color: var(--link);
-  text-decoration: underline;
+.line-count {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  line-height: 22px;
+  box-shadow: 0 0 0 2px var(--count-ring);
 }
 
-/* Focus: a visible ring for keyboard focus, none for pointer focus. */
-button:focus-visible,
-a:focus-visible,
-input:focus-visible,
-.tour h2:focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 3px;
+.line-text {
+  flex: 1;
+  padding: 3px 0 12px;
 }
 
-:focus:not(:focus-visible) {
-  outline: none;
+.line-text b {
+  display: block;
+  font-size: var(--f-row);
+  font-weight: 500;
+  line-height: 1.355;
 }
 
-/*
- * Reduced motion (Docs/UI_MOTION.md section 8): every animation and transition is removed, so
- * entries, the star angle, the pending star, the nudge and the stagger resolve at once; app.js
- * skips the View Transition too.
- */
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    transition: none !important;
-    animation: none !important;
-  }
-
-  button:active:not(:disabled) {
-    transform: none;
-  }
+.line-text .detail {
+  display: block;
 }
 
-/*
- * Live camera view (ADR 2026-10-07): layout only, the card is built by app.js. The stage
- * is a size container: the canvas fills it with object-fit: contain. Two modes: landscape
- * (the image as captured) and portrait, where the canvas box takes the container's height x
- * width before a 90 degree rotation, so the turned image still fits. In the card the stage
- * is 4:3 (3:4 in portrait); a tap puts
- * it in full screen as a fixed overlay in the brand ink, inside the safe areas.
- */
+.line[data-kind="attempt"] b {
+  color: var(--bad);
+}
+
+/* Camera. */
+.camera {
+  padding: 7px;
+}
+
 .camera-stage {
   position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  aspect-ratio: 4 / 3;
-  margin: 12px 0;
+  aspect-ratio: 480 / 362;
   overflow: hidden;
-  border-radius: var(--r-table);
+  border-radius: 10px;
+  background: var(--camera);
   container-type: size;
   view-transition-name: camera-stage;
-}
-
-.camera-stage.camera-portrait {
-  aspect-ratio: 3 / 4;
-  max-height: 70vh;
 }
 
 .camera-canvas {
@@ -1105,24 +1325,39 @@ input:focus-visible,
   touch-action: manipulation;
 }
 
-.camera-stage.camera-portrait .camera-canvas {
-  width: 100cqh;
-  height: 100cqw;
-  transform: rotate(90deg);
-}
-
-.camera-tools {
+.camera-left {
   position: absolute;
-  top: 8px;
-  right: 8px;
-  display: flex;
-  gap: var(--gap-item);
+  top: 10px;
+  left: 10px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  background: var(--camera-label);
+  color: var(--on-camera);
+  font-size: var(--f-small);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
-button.camera-tool {
-  width: auto;
-  min-width: var(--touch);
-  padding: 8px 16px;
+.camera-left::before {
+  color: var(--link-lost);
+}
+
+button.camera-expand,
+button.camera-exit {
+  position: absolute;
+  right: 9px;
+  bottom: 9px;
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: var(--camera-label);
+  color: var(--on-camera);
+}
+
+.camera-bar {
+  display: none;
 }
 
 .camera-stage.camera-full {
@@ -1133,30 +1368,55 @@ button.camera-tool {
   height: auto;
   max-height: none;
   aspect-ratio: auto;
-  margin: 0;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   border-radius: 0;
-  background: var(--text);
 }
 
 .camera-stage.camera-full .camera-canvas {
   cursor: zoom-out;
 }
 
-.camera-stage.camera-full .camera-tools {
-  top: calc(8px + env(safe-area-inset-top));
-  right: calc(8px + env(safe-area-inset-right));
+.camera-stage.camera-full .camera-expand {
+  display: none;
 }
 
-html.camera-lock,
-html.camera-lock body {
+.camera-stage.camera-full .camera-left {
+  top: calc(12px + env(safe-area-inset-top));
+  left: 16px;
+}
+
+.camera-stage.camera-full .camera-exit {
+  top: calc(12px + env(safe-area-inset-top));
+  right: 16px;
+  bottom: auto;
+}
+
+.camera-stage.camera-full .camera-bar {
+  position: absolute;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  left: var(--side);
+  right: var(--side);
+  display: grid;
+}
+
+/* Landscape: the picture turned by 90 degrees fills a phone held sideways. */
+.camera-stage.camera-full.camera-landscape .camera-canvas {
+  width: 100cqh;
+  height: 100cqw;
+  transform: rotate(90deg);
+}
+
+/* The page behind the full screen: nothing of it scrolls, and its frame does not cut the picture. */
+html.camera-lock .page {
+  z-index: 100;
   overflow: hidden;
+  clip-path: none;
 }
 
 /*
- * W8: where the full screen is the CSS overlay only (no element fullscreen, e.g. iPhone), app.js
- * runs the class change in a View Transition: the stage grows over --t-long and shrinks back
- * over --t-long-exit. The snapshot is the browser's own rendering, unreadable by script.
+ * Where the full screen is a layer of the page only (no element full screen, as on iPhone),
+ * app.js runs the change in a View Transition. The snapshot is the browser's own rendering,
+ * unreadable by script.
  */
 ::view-transition-group(camera-stage) {
   animation-duration: var(--t-long);
@@ -1172,134 +1432,402 @@ html:not(.camera-lock)::view-transition-group(camera-stage) {
   animation-duration: var(--t-medium);
 }
 
-/*
- * Browser fallbacks (ADR 2026-10-13 "Browser Support Policy for the soos-remote Web App").
- * Engines without :has(): the same visual states, keyed on hooks app.js sets (data-state on
- * the stat tile, feedback-last on the action card's feedback line while Sign out is hidden).
- */
-@supports not selector(:has(*)) {
-  .stat-tile[data-state="locked"] .stat-dot {
-    background: var(--dot-locked);
-  }
+/* Settings. */
+.push-list,
+.passkeys-list {
+  margin-top: 12px;
+  border-top: 1px solid var(--divider);
+}
 
-  .stat-tile[data-state="unlocked"] .stat-dot {
-    background: var(--banner-warn-border);
-    box-shadow: inset 0 0 0 var(--stroke-card) var(--dot-unlocked);
-  }
+.passkeys-list:empty {
+  display: none;
+}
 
-  .stat-tile[data-state="unavailable"] .stat-dot,
-  .stat-tile[data-state="unreachable"] .stat-dot {
-    background: var(--dot-alarm);
-  }
+.push-last {
+  margin-top: 8px;
+}
 
-  .card > .feedback.feedback-last {
-    margin-bottom: -16px;
+.push-last.is-good {
+  color: var(--good);
+}
+
+.about {
+  padding-top: 7px;
+}
+
+.add-passkey {
+  border-top: 1px solid var(--divider);
+}
+
+.about .row + .row {
+  margin-top: 0;
+}
+
+footer {
+  padding-top: 4px;
+  border-top: 1px solid var(--divider);
+}
+
+footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+/* Sign in and link. */
+.login,
+.enroll {
+  text-align: center;
+}
+
+.login > :not(.monitor),
+.enroll > :not(.monitor) {
+  margin-left: 9px;
+  margin-right: 9px;
+}
+
+.login > button,
+.enroll > button {
+  width: calc(100% - 18px);
+}
+
+.login h2,
+.enroll h2 {
+  margin-top: 37px;
+}
+
+.enroll h2 {
+  margin-bottom: 5px;
+}
+
+.pairing {
+  margin-bottom: -12px;
+}
+
+.login .detail + button {
+  margin-top: 16px;
+}
+
+input {
+  width: 100%;
+  min-height: 56px;
+  margin-top: 16px;
+  padding: 0 12px;
+  border: 1px solid var(--input-border);
+  border-radius: 14px;
+  background: var(--input-bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--f-figure);
+  font-weight: 500;
+  text-align: center;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+input::placeholder {
+  color: var(--placeholder);
+  opacity: 1;
+}
+
+.enroll input + button {
+  margin-top: 12px;
+}
+
+.open-in-app {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+/* The bar. The blue mark is a layer of its own; scene.js moves it. */
+.tabs {
+  --at: 0;
+  position: absolute;
+  bottom: var(--bar-gap);
+  left: var(--side);
+  right: var(--side);
+  z-index: 5;
+  display: flex;
+  height: var(--bar-h);
+  padding: 5px;
+  border-radius: var(--r-bar) var(--r-bar) var(--r-follow) var(--r-follow);
+  background: var(--sheet);
+  box-shadow: inset 0 0 0 1px var(--card-border), 0 8px 30px var(--bar-shadow);
+}
+
+.tabs::before {
+  content: "";
+  position: absolute;
+  top: 5px;
+  left: calc(5px + (100% - 10px) * var(--at) / 5.14);
+  width: calc((100% - 10px) / 5.14);
+  height: 60px;
+  border-radius: var(--r-tile);
+  background: var(--tab-mark);
+}
+
+.tabs[data-open="pc"]::before {
+  border-bottom-left-radius: var(--r-mark);
+}
+
+.tabs[data-open="live"] {
+  --at: 1;
+}
+
+.tabs[data-open="protect"] {
+  --at: 2;
+}
+
+.tabs[data-open="activity"] {
+  --at: 3;
+}
+
+.tabs[data-open="settings"] {
+  --at: 4;
+}
+
+.tabs[data-open="settings"]::before {
+  width: calc((100% - 10px) * 1.14 / 5.14);
+  border-bottom-right-radius: var(--r-mark);
+}
+
+.tabs button {
+  position: relative;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 3px;
+  width: auto;
+  height: 60px;
+  padding: 0 0 5px;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: var(--f-tab);
+  line-height: 1.2;
+  transition: color var(--t-choice) var(--ease-standard);
+}
+
+.tabs button:last-child {
+  flex-grow: 1.14;
+}
+
+.tabs button[aria-current] {
+  color: var(--on-primary);
+}
+
+.tabs .icon {
+  width: 23px;
+  height: 23px;
+}
+
+.tabs button:focus-visible {
+  outline-offset: -3px;
+  border-radius: var(--r-tile);
+  box-shadow: none;
+}
+
+.mark {
+  position: absolute;
+  top: 3px;
+  left: calc(50% + 7px);
+  padding: 0 4px;
+}
+
+/* The message at the bottom: a success, or a check that was cancelled. */
+.message-area {
+  position: absolute;
+  bottom: calc(var(--bar-gap) + var(--bar-h) + 12px);
+  left: var(--side);
+  right: var(--side);
+  z-index: 9;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.said {
+  padding: 11px 17px;
+  border-radius: 14px;
+  background: var(--message);
+  color: var(--on-message);
+  font-weight: 500;
+  line-height: 1.333;
+  text-align: center;
+  opacity: 0;
+  transform: translateY(14px);
+  transition: opacity var(--t-choice) var(--ease-standard), transform var(--t-line) var(--ease-phone);
+}
+
+.said.is-shown {
+  opacity: 1;
+  transform: none;
+}
+
+/* Sheets. */
+.sheet {
+  position: fixed;
+  top: auto;
+  bottom: var(--bar-gap);
+  width: calc(100% - 2 * var(--side));
+  max-width: none;
+  max-height: 86vh;
+  max-height: 86dvh;
+  margin: 0 auto;
+  padding: 0;
+  overflow: hidden auto;
+  scrollbar-width: none;
+  border: 0;
+  border-radius: var(--r-sheet) var(--r-sheet) max(var(--r-sheet), var(--r-follow)) max(var(--r-sheet), var(--r-follow));
+  background: var(--sheet);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--card-border), 0 -10px 50px var(--sheet-shadow);
+}
+
+.sheet::backdrop {
+  background: var(--veil);
+}
+
+.sheet-body {
+  padding: 24px 16px 16px;
+}
+
+.sheet h2 {
+  margin-bottom: 6px;
+}
+
+.sheet-body > button {
+  margin-top: 10px;
+}
+
+.sheet-body > .primary {
+  margin-top: 20px;
+}
+
+.sheet .waiting,
+.sheet.is-waiting .sheet-confirm {
+  display: none;
+}
+
+.sheet.is-waiting .waiting {
+  display: block;
+}
+
+.sheet.is-waiting {
+  text-align: center;
+}
+
+.sheet.is-waiting .sheet-cancel {
+  margin-top: 20px;
+}
+
+.tour-dots {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.tour-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  background: var(--track);
+}
+
+.tour-dots i.is-on {
+  width: 22px;
+  background: var(--accent);
+}
+
+.tour .monitor {
+  margin: 0 26px 35px;
+}
+
+.tour-text {
+  min-height: 4.2em;
+}
+
+.guide details {
+  border-top: 1px solid var(--divider);
+}
+
+.guide summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.guide summary > .row-title {
+  flex: 1;
+}
+
+.guide summary::-webkit-details-marker {
+  display: none;
+}
+
+.guide details > * + * {
+  margin-top: 10px;
+}
+
+.guide details > :last-child {
+  margin-bottom: 14px;
+}
+
+.guide-note {
+  padding-top: 14px;
+  border-top: 1px solid var(--divider);
+}
+
+/* A narrow phone keeps the words of the pairs whole. */
+@media (max-width: 339px) {
+  .pair {
+    grid-auto-flow: row;
+  }
+}
+
+/* Lying down: the monitor leaves room for the state. */
+@media (max-height: 480px) {
+  .status .screen,
+  .login .screen,
+  .enroll .screen {
+    aspect-ratio: 16 / 5;
   }
 }
 
 /*
- * Engines without size containers: the portrait canvas box is the stage turned by 90 degrees.
- * The card stage is 3:4, so its height is 4/3 of its width (133.333 % wide, 75 % high); in full
- * screen the stage covers the viewport. object-fit: contain keeps the image undistorted.
+ * Fallbacks (ADR 2026-10-13 "Browser Support Policy for the soos-remote Web App"). Without
+ * :has() the ring around the reach shows on a tap too; without size containers the box of the
+ * turned picture is the viewport.
  */
-@supports not (container-type: size) {
-  .camera-stage.camera-portrait .camera-canvas {
-    width: 133.333%;
-    height: 75%;
+@supports not selector(:has(*)) {
+  .reach:focus-within {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
   }
+}
 
-  .camera-stage.camera-full.camera-portrait .camera-canvas {
+@supports not (container-type: size) {
+  .camera-stage.camera-full.camera-landscape .camera-canvas {
     width: 100vh;
     height: 100vw;
   }
 }
 
-/* Offline history (ADR 2026-10-13): the list reuses the shared .table rules; a row may wrap. */
-.offline-history li {
-  flex-wrap: wrap;
-}
-
-/*
- * Feature tour (ADR 2026-10-17, GitHub #414): the card is built by app.js at the top of the
- * page and holds fixed text only. It enters like the other revealed cards (Docs/UI_MOTION.md
- * W4: opacity and --rise over --t-medium with --ease-enter) where @starting-style exists, and
- * at once otherwise or under reduced motion (the reduced-motion block removes every
- * transition). The footer button reads as a link and keeps the 48 px touch height.
- */
-.tour {
-  transition: opacity var(--t-medium) var(--ease-enter), transform var(--t-medium) var(--ease-enter);
-}
-
-/*
- * Entry states (W4, W5, W7 and the tour card) for engines with @starting-style; elsewhere the
- * elements appear at once. One block for the whole sheet.
- */
-@starting-style {
-  .tour {
-    opacity: 0;
-    transform: translateY(var(--rise));
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
   }
 
-  .card.login,
-  .card.alerts,
-  .card.push,
-  .card.enroll,
-  .card.camera {
-    opacity: 0;
-    transform: translateY(var(--rise));
+  button:active:not(:disabled) {
+    transform: none;
   }
 
-  .banner {
-    opacity: 0;
-    transform: translateY(calc(-1 * var(--slide)));
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
-
-  .push button {
-    opacity: 0;
-  }
-}
-
-.tour-step {
-  color: var(--text-muted);
-  font-size: var(--f-caption);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-
-.tour-text {
-  color: var(--text);
-  font-size: var(--f-body);
-}
-
-.tour-where {
-  font-size: var(--f-body);
-  font-weight: 400;
-}
-
-.tour-nav {
-  display: flex;
-  gap: var(--gap-item);
-}
-
-.tour-nav button {
-  flex: 1 1 0;
-}
-
-footer button.tour-replay {
-  display: inline-flex;
-  align-items: center;
-  width: auto;
-  padding: 0 12px;
-  border-radius: var(--r-banner);
-  background: transparent;
-  color: var(--link);
-  font-size: var(--f-small);
-  font-weight: 400;
-  text-decoration: underline;
-}
-
-footer button.tour-replay:active:not(:disabled) {
-  background: transparent;
-  transform: none;
 }

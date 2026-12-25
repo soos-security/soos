@@ -1,0 +1,475 @@
+//! Static contracts of the new interface of the `soos-remote` phone page (GitHub #921 PR 1, ADR
+//! "[2026-12-25] New Interface of the Phone Page", spec `AI/architect_spec_phone_interface.md`;
+//! matrix PHI4–PHI11). What the page keeps from before is pinned by the older contracts
+//! (`remote_*_contract.rs`); this file pins what is new:
+//!
+//! - PHI4 the weight of a first load;
+//! - PHI5 the sheet that asks before a protected action: nothing leaves before its button, a
+//!   double tap or a held key never confirms, and "Cancel" stops everything;
+//! - PHI6 the corners of the tab bar: the table of the iPhones, and the one number of the address;
+//! - PHI7 five tabs; a function that is off keeps its place and says why;
+//! - PHI8 nothing old is shown as current, and the page tries again by itself;
+//! - PHI9 the thread of Activity: real records only, an attempt not looked at always in it;
+//! - PHI10 one request of each kind at load, and a text for every refusal;
+//! - PHI11 the documents.
+//!
+//! The project has no JavaScript runtime in CI: the checks are static, and the browser bench
+//! (`tests/browser`) and `Docs/REMOTE_COMPANION.md` section 9 check the behaviour.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "Architectural invariant test runner utilizes direct assertions, panics, and indexing"
+)]
+
+use crate::remote_companion_contract::{read, workspace_root};
+use crate::remote_motion_contract::{css_rules, function_text, no_whitespace, strip_js_comments};
+
+const ASSETS_DIR: &str = "crates/remote/assets";
+const APP_JS: &str = "crates/remote/assets/app.js";
+const SCENE_JS: &str = "crates/remote/assets/scene.js";
+const INDEX: &str = "crates/remote/assets/index.html";
+
+/// What a browser loads before the page can be used, and the limit of the whole in bytes
+/// (#921 section 10: 260 kB without a font; 224 kB before).
+const FIRST_LOAD: [&str; 6] = [
+    "index.html",
+    "style.css",
+    "scene.js",
+    "app.js",
+    "icon.svg",
+    "manifest.webmanifest",
+];
+const MAX_FIRST_LOAD_BYTES: u64 = 260_000;
+
+/// Every iPhone whose screen size names its corner: width, height, corner, in CSS pixels
+/// (#921 section 7). Any other size gets the most common corner, 55 px.
+const IPHONES: [(u32, u32, u32); 13] = [
+    (375, 812, 41),
+    (414, 896, 40),
+    (390, 844, 47),
+    (428, 926, 53),
+    (393, 852, 55),
+    (430, 932, 55),
+    (402, 874, 62),
+    (440, 956, 62),
+    (420, 912, 62),
+    (320, 568, 0),
+    (375, 667, 0),
+    (414, 736, 0),
+    (0, 0, 55),
+];
+
+fn app() -> String {
+    strip_js_comments(&read(APP_JS))
+}
+
+/// The function `name`, without white space.
+fn function(code: &str, name: &str) -> String {
+    no_whitespace(function_text(code, name))
+}
+
+/// The listener `target.addEventListener("event", …)` written at top level, without white space.
+fn listener(code: &str, target: &str, event: &str) -> String {
+    let open = format!("\n{target}.addEventListener(\"{event}\", function (");
+    let from: Vec<usize> = code.match_indices(&open).map(|(at, _)| at).collect();
+    assert_eq!(from.len(), 1, "one `{event}` listener on {target}");
+    let end = from[0] + code[from[0]..].find("\n});").expect("closed listener");
+    no_whitespace(&code[from[0]..end])
+}
+
+/// PHI4: the first load weighs at most 260 kB, and `index.html` names nothing else to load.
+#[test]
+fn test_phi4_first_load_stays_within_the_budget() {
+    let weight: u64 = FIRST_LOAD
+        .iter()
+        .map(|name| {
+            std::fs::metadata(workspace_root().join(ASSETS_DIR).join(name))
+                .unwrap_or_else(|e| panic!("{name}: {e}"))
+                .len()
+        })
+        .sum();
+    assert!(
+        weight <= MAX_FIRST_LOAD_BYTES,
+        "the first load weighs {weight} bytes, over {MAX_FIRST_LOAD_BYTES}"
+    );
+    let html = read(INDEX);
+    let mut named: Vec<&str> = Vec::new();
+    for attribute in ["src=\"", "href=\""] {
+        for (at, _) in html.match_indices(attribute) {
+            let from = at + attribute.len();
+            named.push(&html[from..from + html[from..].find('"').expect("closed attribute")]);
+        }
+    }
+    // A symbol of the page itself, and the one link that a person follows.
+    named.retain(|name| !name.starts_with('#') && *name != "https://github.com/soos-security/soos");
+    named.sort_unstable();
+    assert_eq!(
+        named,
+        [
+            "app.js",
+            // Read by iOS only, when the page is added to the home screen.
+            "apple-touch-icon.png",
+            "icon.svg",
+            "manifest.webmanifest",
+            "scene.js",
+            "style.css",
+        ],
+        "what the page loads"
+    );
+}
+
+/// PHI5: one sheet asks before a protected action. Its button works half a second after the sheet
+/// opened, for a press that started on it, never for a held key; `run`, the only thing that sends a
+/// request, starts from there; the focus starts on "Cancel".
+#[test]
+fn test_phi5_a_question_is_answered_by_a_new_press_only() {
+    let code = app();
+    assert!(code.contains("\nconst SHEET_GUARD_MS = 500;\n"));
+    assert_eq!(
+        function(&code, "questionReady"),
+        "functionquestionReady(){returnquestion!==null&&\
+         performance.now()-question.openedAt>=SHEET_GUARD_MS;}"
+    );
+    let asks = function(&code, "askFirst");
+    assert!(asks.contains(
+        "question={run:run,purpose:words.purpose,openedAt:performance.now(),pressed:false,};"
+    ));
+    assert!(
+        !asks.contains("run(") && !asks.contains("postJson(") && !asks.contains("fetch("),
+        "asking sends nothing: {asks}"
+    );
+    let open = function(&code, "openQuestionSheet");
+    assert!(open.contains("questionSheet.showModal();"), "a modal sheet");
+    assert!(
+        open.ends_with("questionCancel.focus();}"),
+        "the focus starts on Cancel: {open}"
+    );
+    assert!(listener(&code, "questionConfirm", "pointerdown")
+        .contains("if(question!==null){question.pressed=questionReady();}"));
+    assert!(listener(&code, "questionConfirm", "keydown")
+        .contains("if(event.repeat){event.preventDefault();}"));
+    let click = listener(&code, "questionConfirm", "click");
+    assert!(
+        click.contains(
+            "if(!questionReady()||(event.detail!==0&&!question.pressed)){return;}constasked=question;"
+        ),
+        "the guard comes first: {click}"
+    );
+    assert!(click.ends_with("asked.run();"), "{click}");
+    assert_eq!(
+        code.matches(".run()").count(),
+        1,
+        "nothing else runs what was asked"
+    );
+}
+
+/// PHI5: "Cancel", Escape, the back gesture and a tap outside stop the passkey check; its sheet closes
+/// before the answer is used, and an answer that comes after "Cancel" is thrown away.
+#[test]
+fn test_phi5_cancel_never_comes_too_late() {
+    let code = app();
+    assert!(code.contains("\nquestionCancel.addEventListener(\"click\", cancelQuestion);\n"));
+    assert!(listener(&code, "questionSheet", "cancel")
+        .contains("event.preventDefault();cancelQuestion();"));
+    assert!(listener(&code, "questionSheet", "click")
+        .contains("if(event.target===questionSheet){cancelQuestion();}"));
+    assert!(listener(&code, "questionSheet", "close")
+        .contains("if(question!==null||check!==null){dropQuestion();}"));
+    for name in ["cancelQuestion", "dropQuestion"] {
+        assert!(
+            function(&code, name).contains("if(check!==null){check.abort();check=null;"),
+            "{name} stops the check"
+        );
+    }
+    assert_eq!(
+        function(&code, "answered"),
+        "functionanswered(asked,answer){returnanswer.then(\
+         function(credential){endCheck(asked);returnpassed(asked,credential);},\
+         function(error){endCheck(asked);throwpassed(asked,error);});}"
+    );
+    assert_eq!(
+        function(&code, "passed"),
+        "functionpassed(asked,value){if(asked!==null&&asked.signal.aborted){\
+         throwfixedError(\"\");}returnvalue;}"
+    );
+    for name in ["getAssertion", "requestEnroll"] {
+        assert!(
+            no_whitespace(&code).contains(&format!("function{name}(")),
+            "{name} exists"
+        );
+    }
+    assert_eq!(
+        code.matches("navigator.credentials.get(").count()
+            + code.matches("navigator.credentials.create(").count(),
+        2,
+        "two ceremonies"
+    );
+    assert_eq!(
+        no_whitespace(&code)
+            .matches("answered(asked,navigator.credentials.")
+            .count(),
+        2,
+        "both answer through `answered`"
+    );
+}
+
+/// PHI6: the table of the iPhones, in the home-screen app held upright only; a browser tab, a tablet
+/// and a computer have no corner to follow. The bar takes the corner of the screen minus its distance
+/// to the edge.
+#[test]
+fn test_phi6_the_bar_takes_the_corner_of_the_phone() {
+    const UPRIGHT: &str = "(display-mode: standalone) and (orientation: portrait)";
+    let rules = css_rules();
+    let value = |at: Option<&str>, property: &str| -> Vec<String> {
+        rules
+            .iter()
+            .filter(|r| r.at.as_deref() == at && r.selectors == [":root"])
+            .flat_map(|r| &r.decls)
+            .filter(|(p, _)| p == property)
+            .map(|(_, v)| v.clone())
+            .collect()
+    };
+    let mut seen = 0usize;
+    for (width, height, corner) in IPHONES {
+        let at = if width == 0 {
+            format!("@media {UPRIGHT} and (max-width: 500px)")
+        } else {
+            format!(
+                "@media {UPRIGHT} and (device-width: {width}px) and (device-height: {height}px)"
+            )
+        };
+        assert_eq!(
+            value(Some(&at), "--iphone"),
+            [format!("{corner}px")],
+            "{width} × {height}"
+        );
+        seen += 1;
+    }
+    let all = rules
+        .iter()
+        .flat_map(|r| &r.decls)
+        .filter(|(p, _)| p == "--iphone")
+        .count();
+    assert_eq!(all, seen + 1, "the table, and the 0 of every other place");
+    assert_eq!(value(None, "--iphone"), ["0px"]);
+    assert_eq!(value(None, "--phone"), ["0px"]);
+    assert_eq!(value(None, "--screen-radius"), ["var(--phone)"]);
+    assert_eq!(
+        value(
+            Some("@supports (-webkit-touch-callout: none)"),
+            "--screen-radius"
+        ),
+        ["var(--iphone)"],
+        "the table is for iOS only"
+    );
+    assert_eq!(
+        value(None, "--r-follow"),
+        ["max(var(--r-bar), calc(var(--screen-radius) - 16px))"]
+    );
+}
+
+/// PHI6: the soos app for Android gives the exact corner in the address, `#r=` and one or two
+/// digits, 0 to 80; anything else is ignored. It is the only value of an address that reaches a
+/// style, as a number.
+#[test]
+fn test_phi6_the_corner_of_an_address_is_a_checked_number() {
+    let code = app();
+    let read_fragment = function(&code, "readFragment");
+    assert!(read_fragment.contains("constradius=/^#r=([0-9]{1,2})$/.exec(hash);"));
+    assert!(read_fragment.contains(
+        "elseif(radius!==null&&Number(radius[1])<=80){scene.corner(Number(radius[1]));}"
+    ));
+    assert_eq!(code.matches("scene.corner(").count(), 1);
+    let scene = no_whitespace(&strip_js_comments(&read(SCENE_JS)));
+    assert!(scene.contains(
+        "functioncorner(radius){root.style.setProperty(\"--screen-radius\",radius+\"px\");}"
+    ));
+    assert_eq!(scene.matches("--screen-radius").count(), 1);
+}
+
+/// PHI7: five tabs, always there once signed in, each with its panel; `aria-current` names the open
+/// one. Signed out there is none.
+#[test]
+fn test_phi7_five_tabs_and_their_panels() {
+    let html = read(INDEX);
+    let values = |attribute: &str| -> Vec<&str> {
+        html.match_indices(attribute)
+            .map(|(at, _)| {
+                let from = at + attribute.len();
+                &html[from..from + html[from..].find('"').expect("closed attribute")]
+            })
+            .collect()
+    };
+    assert_eq!(
+        values("data-tab=\""),
+        ["pc", "live", "protect", "activity", "settings"]
+    );
+    assert_eq!(
+        values("data-panel=\""),
+        ["pc", "live", "protect", "activity", "settings", "login", "enroll"]
+    );
+    let code = app();
+    let show = function(&code, "showPanel");
+    assert!(show.contains("constalone=name===\"login\"||name===\"enroll\";"));
+    assert!(show.contains("tabsNode.hidden=alone;"));
+    assert!(show.contains(
+        "if(button.dataset.tab===openTab){button.setAttribute(\"aria-current\",\"page\");}\
+         else{button.removeAttribute(\"aria-current\");}"
+    ));
+    assert!(
+        show.contains("if(name!==\"live\"){stopCameraView("),
+        "leaving Live stops the camera"
+    );
+}
+
+/// PHI7: the cards of Protect are in the page whatever the PC allows: no script hides one, and a
+/// function that is off on the PC, or that the browser cannot do, says so on its line.
+#[test]
+fn test_phi7_a_function_that_is_off_keeps_its_place() {
+    let html = read(INDEX);
+    let code = app();
+    for (class, node) in [
+        ("ring", "ringSection"),
+        ("locate", "locateSection"),
+        ("intruder", "intruderSection"),
+        ("lost", "lostSection"),
+    ] {
+        assert!(
+            html.contains(&format!("<section class=\"card {class} fold\">")),
+            "{class} is in the page, shown"
+        );
+        assert!(
+            !code
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+                .any(|word| word == format!("{node}.hidden")),
+            "no script hides {class}"
+        );
+    }
+    assert!(
+        code.contains("\"Off on this PC. It can be turned on in soos on the PC, in Settings.\"")
+    );
+    for line in [
+        "ringFeedback",
+        "locateFeedback",
+        "intruderFeedback",
+        "lostFeedback",
+    ] {
+        assert!(
+            code.contains(&format!("offReason({line},")),
+            "{line} says why the function is off"
+        );
+    }
+}
+
+/// PHI8 (#921 section 15, defect 2): after 45 s without news, or a failed request, the state is
+/// "Unreachable", whatever the last answer was; the open question closes; the page asks again alone,
+/// later and later, only while it is visible.
+#[test]
+fn test_phi8_nothing_old_is_shown_as_current() {
+    let code = app();
+    let updated = function(&code, "renderUpdated");
+    let lost = updated
+        .find("if(answering&&Date.now()-lastEventAt>STALE_UI_MS){loseThePc();}")
+        .expect("the age of the last answer is read first");
+    let drawn = updated
+        .find("render(latest,answering);")
+        .expect("then drawn");
+    assert!(lost < drawn, "{updated}");
+    let lose = function(&code, "loseThePc");
+    for needle in [
+        "answering=false;",
+        "clearBattery();",
+        "if(question!==null){closeQuestionSheet();}",
+        "stopRingPolling();stopIntruderPolling();",
+        "render(latest===null?{state:\"unreachable\"}:latest,false);",
+        "if(retryTimer===null&&!signedOut&&document.visibilityState===\"visible\"){",
+        "retryWait=Math.min(2*retryWait,RETRY_MAX_MS);",
+    ] {
+        assert!(lose.contains(needle), "loseThePc: {needle}");
+    }
+    assert!(function(&code, "render").contains("conststate=reachable?view.state:\"unreachable\";"));
+    for (name, value) in [
+        ("STALE_UI_MS", "45000"),
+        ("RETRY_FIRST_MS", "2000"),
+        ("RETRY_MAX_MS", "30000"),
+    ] {
+        assert!(
+            code.contains(&format!("\nconst {name} = {value};\n")),
+            "{name}"
+        );
+    }
+    let accept = function(&code, "accept");
+    assert!(
+        accept.contains("if(changed){if(question!==null){closeQuestionSheet();}"),
+        "a question about another state closes: {accept}"
+    );
+}
+
+/// PHI9: the thread is made of what the PC answered and of nothing else: the attempts and the times
+/// offline. The latest come first; an attempt that was not looked at is always in it; "nothing" is
+/// said only when both lists were read.
+#[test]
+fn test_phi9_the_thread_shows_real_records() {
+    let code = app();
+    let thread = function(&code, "renderThread");
+    assert!(thread.starts_with(
+        "functionrenderThread(){constlines=\
+         attemptLines(alertsView===null?[]:alertsView.history,false)\
+         .concat(attemptLines(alertsView===null?[]:alertsView.acknowledged,true))\
+         .concat(offlineLines())"
+    ));
+    for needle in [
+        ".sort(function(a,b){returnb.at-a.at;});",
+        "returnthreadOpen||index<THREAD_SHOWN||entry.waits;",
+        "constempty=lines.length===0&&alertsView!==null&&offlineView!==null?\
+         \"Nothingwasrecordedlately.\":\"\";",
+    ] {
+        assert!(thread.contains(needle), "renderThread: {needle}");
+    }
+    assert!(code.contains("\nconst THREAD_SHOWN = 5;\n"));
+    assert!(function(&code, "attemptLines").contains("waits:!seen,"));
+}
+
+/// PHI10 (#921 section 15, defects 3, 5 and 6): the page asks once at load; a page that the browser
+/// gives back asks again; a refusal of the address has its own sentence, and a person who never
+/// signed in is not told that a session ended.
+#[test]
+fn test_phi10_one_load_and_a_text_for_each_refusal() {
+    let code = app();
+    assert!(code.trim_end().ends_with("\nresume();"), "asked at load");
+    assert_eq!(code.matches("\nresume();").count(), 1, "once");
+    let shown = {
+        let at = code
+            .find("\nwindow.addEventListener(\"pageshow\", function (event) {")
+            .expect("pageshow");
+        no_whitespace(&code[at..at + code[at..].find("\n});").expect("closed")])
+    };
+    assert!(
+        shown.ends_with("if(event.persisted){resume();}"),
+        "a first load is not a return: {shown}"
+    );
+    let reasons = {
+        let at = code
+            .find("\nconst PASSKEY_REASONS = {")
+            .expect("the shared refusals");
+        &code[at..at + code[at..].find("\n};").expect("closed")]
+    };
+    for result in [
+        "passkey_rejected",
+        "login_required",
+        "rate_limited",
+        "unavailable",
+        "forbidden",
+        "misdirected_request",
+    ] {
+        assert!(reasons.contains(&format!("\n  {result}: ")), "{result}");
+    }
+    assert!(function(&code, "sessionEnded").contains(
+        "showLogin(access.session===true||access.mode===\"funnel\"?SESSION_ENDED_TEXT:NEEDS_SESSION_TEXT);"
+    ));
+    assert!(function(&code, "locateFailed").contains("locate_tailnet_only:LOCATE_TAILNET_TEXT,"));
+}

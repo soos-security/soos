@@ -972,9 +972,12 @@ fn test_psq8_receipt_wiring_and_traceability() {
     }
 
     // The page and the docs.
+    // Owner-approved contract migration (2026-12-25, GitHub #921 section 12), one
+    // sentence: "Delivered to the phone at …" is now "Last one delivered …" with the day and the
+    // hour, still written only from the receipt of the phone (`view.receipt`).
     let app = read(APP_JS);
     for needle in [
-        "Delivered to the phone at ",
+        ": \"Last one delivered \" + at;",
         "Every device confirmed the last notification, latest at ",
         "not yet confirmed by the phone",
         "view.receipt",

@@ -368,6 +368,13 @@ fn test_rmc_s29_alerts_are_documented() {
 /// Test 50 (RMC-S30, RMC57): the page fetches and acknowledges alerts with the snapshot
 /// headers, handles `stale_view`, listens for `alerts` events, shows the unavailable and
 /// coverage lines and the account labels, and never uses storage, `innerHTML` or a query.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the words of the
+/// approved Activity screen, exact. Before: "Password alerts unavailable", "Lock screen not
+/// monitored", "No failed password attempts", and a button "Acknowledge" built by the script. Now:
+/// "Wrong passwords cannot be read", "The lock screen is not monitored", "No failed password to
+/// look at", and "It was me", hidden until there is something to acknowledge. Every request, header
+/// and ban is unchanged.
 #[test]
 fn test_rmc_s30_page_alert_ui() {
     let app = read("crates/remote/assets/app.js");
@@ -379,10 +386,9 @@ fn test_rmc_s30_page_alert_ui() {
         "X-Soos-Alerts-Through",
         "stale_view",
         "addEventListener(\"alerts\"",
-        "Acknowledge",
-        "Password alerts unavailable",
-        "Lock screen not monitored",
-        "No failed password attempts",
+        "Wrong passwords cannot be read",
+        "The lock screen is not monitored",
+        "No failed password to look at",
         "your account",
         "another account",
         "textContent",
@@ -405,9 +411,19 @@ fn test_rmc_s30_page_alert_ui() {
     }
     let index = read("crates/remote/assets/index.html");
     assert!(
-        index.contains("id=\"alerts\""),
-        "index.html has the #alerts banner"
+        index.contains("<section id=\"alerts\" class=\"card answer\">"),
+        "index.html has the #alerts answer"
     );
+    assert!(
+        index.contains("<button id=\"alerts-ack\" type=\"button\" hidden>It was me</button>"),
+        "index.html has the button that acknowledges"
+    );
+    // "It was me" is offered only while the PC answers and there is an attempt to look at; "Nothing
+    // to report" only when the PC watches everything.
+    assert!(app.contains(
+        "alertsAckButton.hidden = !(answering && count > 0 && typeof alertsView.epoch === \"string\");"
+    ));
+    assert!(app.contains("unseen === null ? \"All quiet\" : unseen[0]"));
 }
 
 /// Test 56 (RMC-S31, RMC48, A-14, F-10, F-11): `journal.rs` hands out `Zeroizing` lines,
@@ -613,17 +629,22 @@ fn test_rmc_s43_acknowledged_records_are_moved_not_flagged() {
     );
 
     let app = read("crates/remote/assets/app.js");
+    // Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the
+    // acknowledged records were a list of their own, "Acknowledged in the last 24 hours"; they are
+    // now lines of the thread of the day, each ended by "Seen", and never wait for a look.
     for required in [
-        "view.acknowledged",
-        "\"Acknowledged in the last 24 hours\"",
-        "\"alerts-history alerts-acknowledged table\"",
+        "alertsView.acknowledged, true)",
+        "alertsView.history, false)",
+        "function attemptLines(records, seen) {",
+        "(seen ? \". Seen\" : \"\")",
+        "waits: !seen,",
     ] {
         assert!(app.contains(required), "app.js must contain {required}");
     }
     let css = read("crates/remote/assets/style.css");
     assert!(
-        css.contains(".alerts-acknowledged li"),
-        "style.css styles the acknowledged rows"
+        css.contains(".line[data-kind=\"attempt\"] b"),
+        "style.css styles the attempts of the thread"
     );
 
     let docs = read("Docs/REMOTE_COMPANION.md");

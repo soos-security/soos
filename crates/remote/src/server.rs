@@ -1011,7 +1011,8 @@ impl<S: SessionSource> Shared<S> {
         json_value(200, &serde_json::json!({ "passkeys": list }))
     }
 
-    /// `GET /api/auth/state` (spec §4.6); never reads logind.
+    /// `GET /api/auth/state` (spec §4.6); never reads logind. A caller with a web session also
+    /// learns which actions are open to it (GitHub #921); nobody else does.
     async fn auth_state_view(&self, ctx: &RequestContext) -> Response {
         let config = &self.state.config;
         let authenticated = match ctx.class {
@@ -1050,6 +1051,28 @@ impl<S: SessionSource> Shared<S> {
                 fields.insert(
                     "session".to_string(),
                     serde_json::Value::Bool(ctx.tailnet_session.is_some()),
+                );
+            }
+        }
+        if ctx.web_session().is_some() {
+            let gates = self.state.gates;
+            let open = |allowed: bool, over_the_internet: bool| match (allowed, ctx.class) {
+                (false, _) => "off",
+                (true, PathClass::Funnel) if !over_the_internet => "tailnet_only",
+                (true, _) => "allowed",
+            };
+            if let Some(fields) = body.as_object_mut() {
+                fields.insert(
+                    "lock".to_string(),
+                    open(gates.allow_lock, gates.allow_lock_funnel).into(),
+                );
+                fields.insert(
+                    "locate".to_string(),
+                    open(self.state.locate.is_some(), self.state.locate_funnel).into(),
+                );
+                fields.insert(
+                    "camera_while_unlocked".to_string(),
+                    gates.camera_view_unlocked.into(),
                 );
             }
         }

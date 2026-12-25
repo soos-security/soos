@@ -105,11 +105,17 @@ fn test_rac_web_routes_serve_only_allow_listed_assets() {
         route(scene, "GET", "/index.html", 0),
         FixtureResponse::Asset("index.html")
     );
-    assert_eq!(ASSET_NAMES.len(), 12, "eleven base assets plus reveal.js");
+    // Owner-approved contract migration (2026-12-25, GitHub #921 section 12): `scene.js` takes the
+    // place of `reveal.js`, whose old address now answers like any other unknown one.
+    assert_eq!(ASSET_NAMES.len(), 12, "eleven base assets plus scene.js");
+    assert_eq!(
+        route(scene, "GET", "/scene.js", 0),
+        FixtureResponse::Asset("scene.js"),
+        "the fixture server serves the drawings and the start-up (GitHub #709 PR 3, #921)"
+    );
     assert_eq!(
         route(scene, "GET", "/reveal.js", 0),
-        FixtureResponse::Asset("reveal.js"),
-        "the fixture server serves the start-up brand reveal (GitHub #709 PR 3)"
+        FixtureResponse::NotFound
     );
     let remote_assets =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/remote/assets");

@@ -4756,6 +4756,11 @@ mod remote_device_bound_contract;
 /// system bus only, a fix reaches the HTTP answer only, the web app loads nothing third-party.
 #[cfg(test)]
 mod remote_locate_contract;
+/// New interface of the phone page (GitHub #921, rows PHI4 to PHI11): weight of a first load, the
+/// sheet before a protected action, corners of the tab bar, five tabs, nothing old shown as current,
+/// the thread of Activity, a text for each refusal, documents.
+#[cfg(test)]
+mod remote_phone_interface_contract;
 
 /// Physical security key crates (GitHub #817, ADR 2026-12-12 "Physical Security Key Unlock
 /// (FIDO2) and Lock on Removal", rows HWK13-HWK16): registered, forbid unsafe, the pure crate

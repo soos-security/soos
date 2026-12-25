@@ -3,9 +3,9 @@
 //! the Funnel sign-in screen included; spec `AI/architect_spec_phone_pairing_first_try.md`;
 //! matrix PPF1 to PPF3 and PPF12):
 //!
-//! - PPF1: one pairing card outside the sign-in and enrollment cards holds the single intent
-//!   link, built by the single `intent://` builder from the page origin only;
-//! - PPF2: a fixed line says why the enrollment card is missing, only on a Funnel landing;
+//! - PPF1: one pairing line of "Link this phone" holds the single intent link, built by the single
+//!   `intent://` builder from the page origin only;
+//! - PPF2: a fixed sentence says why the code field is missing, only when the page came over Funnel;
 //! - PPF3: the landing stores nothing, sends nothing, runs no inline code and never starts a
 //!   passkey prompt; the fragment is dropped;
 //! - PPF12: documents.
@@ -31,11 +31,8 @@ const COMPANION_DOC: &str = "Docs/REMOTE_COMPANION.md";
 const MATRIX: &str = "AI/VERIFICATION_MATRIX.md";
 const WALKTHROUGH: &str = "AI/walkthroughs/469_phone_pairing_first_try.md";
 
-/// The fixed line of a Funnel landing.
-const FUNNEL_NOTE: &str = "This page reached the PC over the internet (Tailscale Funnel), not over your tailnet. Adding a passkey needs Tailscale connected on this phone, with Tailscale DNS on. The soos app can be paired right now with the link below.";
-
-/// The hint of the sign-in card, unchanged (pinned by ATW3 and by the bench).
-const FUNNEL_HINT: &str = "Connect Tailscale on this phone, then scan again";
+/// The fixed sentence of a landing over the Internet.
+const FUNNEL_NOTE: &str = "This page came over the Internet. To link this phone, connect Tailscale on it, with Tailscale DNS on, then scan the code again.";
 
 /// The source of the top-level `function <name>(` in `code`, up to its matching closing brace.
 /// The functions checked here hold no unbalanced brace inside a string literal.
@@ -70,9 +67,12 @@ fn squash(text: &str) -> String {
         .collect()
 }
 
-/// The opening tag of the pairing card, after `<section `. The card has a class and no id, like
-/// the ring and intruder cards: the page's id set is pinned by RMC-S50 and RMO-S12.
-const PAIRING_CARD: &str = "class=\"card pairing\" hidden>";
+/// The line that holds the link to the Android app, at the end of "Link this phone". It has a class
+/// and no id: the page's id set is pinned by RMC-S50 and RMO-S12.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): it was a card of its own,
+/// `<section class="card pairing" hidden>`.
+const PAIRING_LINE: &str = "<p class=\"pairing\" hidden><a class=\"open-in-app\"></a></p>";
 
 /// The `<section <head>...>` element of the page, to its `</section>`.
 fn section<'a>(html: &'a str, head: &str) -> &'a str {
@@ -83,57 +83,47 @@ fn section<'a>(html: &'a str, head: &str) -> &'a str {
     &html[start..end]
 }
 
-/// PPF1: the page has one pairing card, a sibling of the sign-in and enrollment cards, hidden
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: a card "soos app for
+/// Android" after the enrollment card, and a hint on the sign-in card. Now: one line of the screen
+/// "Link this phone", which every landing opens, on the own network and over the Internet.
+///
+/// PPF1: the page has one pairing line, in "Link this phone" and not in the sign-in screen, hidden
 /// until a landing; it holds the only intent link element. `readEnrollLanding` builds the link
 /// from the page origin and the APK fallback only, shows the card on every `#enroll=` landing
 /// and still returns `true`; the builder is the only `intent://` text of the script.
 #[test]
 fn test_ppf1_pairing_card_holds_the_single_intent_link() {
     let html = read(INDEX_HTML);
-    let card = section(&html, PAIRING_CARD);
-    assert_eq!(
-        squash(card),
-        squash(
-            "<section class=\"card pairing\" hidden>\
-             <h2>soos app for Android</h2>\
-             <p class=\"detail pairing-funnel\" hidden></p>\
-             <a class=\"open-in-app\"></a>\
-             </section>"
-        ),
-        "{INDEX_HTML}: the pairing card"
-    );
-    assert_eq!(html.matches("class=\"card pairing\"").count(), 1);
+    assert_eq!(html.matches(PAIRING_LINE).count(), 1);
+    assert_eq!(html.matches("class=\"pairing\"").count(), 1);
     assert!(
         !html.contains("id=\"pairing\""),
-        "{INDEX_HTML}: the card has no id"
+        "{INDEX_HTML}: the line has no id"
     );
     assert_eq!(
         html.matches("open-in-app").count(),
         1,
         "{INDEX_HTML}: one intent link element"
     );
-    for id in ["login", "enroll"] {
-        let other = section(&html, &format!("id=\"{id}\""));
-        assert!(
-            !other.contains("open-in-app") && !other.contains("pairing-funnel"),
-            "{INDEX_HTML}: #{id} holds no pairing link"
-        );
-    }
-    // The card follows the enrollment card: create the passkey, then open the app.
     assert!(
-        html.find("<section id=\"enroll\"").unwrap()
-            < html.find("<section class=\"card pairing\"").unwrap()
+        !section(&html, "id=\"login\"").contains("pairing"),
+        "{INDEX_HTML}: #login holds no pairing link"
     );
-    // The sign-in card keeps its hint line.
-    assert!(section(&html, "id=\"login\"")
-        .contains("<p class=\"detail hint pairing-hint\" hidden></p>"));
+    // The link follows the code and the button: create the passkey, then open the app.
+    let enroll = section(&html, "id=\"enroll\"");
+    let link = enroll.find(PAIRING_LINE).expect("in Link this phone");
+    for before in [
+        "<div class=\"enroll-form\">",
+        "id=\"enroll-button\"",
+        "<div class=\"enroll-internet\" hidden>",
+    ] {
+        assert!(enroll.find(before).is_some_and(|at| at < link), "{before}");
+    }
 
     let app = read(APP_JS);
     for decl in [
-        "const pairingSection = document.querySelector(\"section.pairing\");",
+        "const pairingSection = enrollSection.querySelector(\".pairing\");",
         "const openInAppLink = pairingSection.querySelector(\"a.open-in-app\");",
-        "const pairingFunnelNote = pairingSection.querySelector(\"p.pairing-funnel\");",
-        "const pairingHint = loginSection.querySelector(\"p.pairing-hint\");",
         "let enrollLanding = false;",
     ] {
         assert_eq!(
@@ -160,89 +150,107 @@ fn test_ppf1_pairing_card_holds_the_single_intent_link() {
     assert!(
         landing.ends_with(
             "setText(openInAppLink,OPEN_IN_APP_TEXT);pairingSection.hidden=false;\
-             setText(pairingHint,PAIRING_FUNNEL_HINT);pairingHint.hidden=false;\
              enrollLanding=true;returntrue;}"
         ),
-        "every landing shows the pairing card: {landing}"
+        "every landing shows the pairing line: {landing}"
     );
     assert!(
         landing.starts_with(
             "functionreadEnrollLanding(){consthash=window.location.hash;\
              if(!hash.startsWith(ENROLL_FRAGMENT)){returnfalse;}"
         ),
-        "no card without an #enroll= fragment: {landing}"
+        "no line without an #enroll= fragment: {landing}"
     );
     assert_eq!(
         app.matches("pairingSection.hidden").count(),
         1,
-        "only a landing shows the card; nothing hides it again"
+        "only a landing shows the line; nothing hides it again"
     );
     assert_eq!(app.matches("openInAppLink").count(), 3);
     assert!(exists(PAIRING_SPEC), "the bench pins the landing");
 }
 
-/// PPF2: the Funnel line is one fixed text, shown only on an `#enroll=` landing whose auth state
-/// says `funnel`; `resume` passes the mode before it chooses the screen. The hint of the sign-in
-/// card is unchanged and the new line does not repeat it (the bench finds the hint by its text).
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: a line of the pairing
+/// card and a hint of the sign-in card, both set by the script from the mode. Now: "Link this phone"
+/// has two forms in the markup, and the script shows one. Without a session over the Internet it is
+/// always the one that explains; with an answer of the PC, the one that the PC allows.
+///
+/// PPF2: the sentence of a page that came over the Internet is one fixed text of the markup, hidden
+/// at load, with its two ways out; a landing shows it instead of the sign-in screen, and a page
+/// opened without a pairing link shows the sign-in screen as before.
 #[test]
 fn test_ppf2_funnel_line_only_on_a_funnel_landing() {
-    let app = read(APP_JS);
-    assert_eq!(
-        app.lines()
-            .filter(|l| *l == format!("const PAIRING_FUNNEL_NOTE = \"{FUNNEL_NOTE}\";"))
-            .count(),
-        1,
-        "the fixed Funnel line"
-    );
-    assert_eq!(
-        app.lines()
-            .filter(|l| *l == format!("const PAIRING_FUNNEL_HINT = \"{FUNNEL_HINT}\";"))
-            .count(),
-        1,
-        "the hint is unchanged"
-    );
-    assert!(!FUNNEL_NOTE.contains(FUNNEL_HINT));
-    for needle in [
-        "over the internet",
-        "Adding a passkey needs Tailscale",
-        "Tailscale DNS",
-        "paired right now",
+    let html = read(INDEX_HTML);
+    let enroll = section(&html, "id=\"enroll\"");
+    let from = enroll
+        .find("<div class=\"enroll-internet\" hidden>")
+        .expect("the form over the Internet, hidden at load");
+    let internet = &enroll[from..from + enroll[from..].find("</div>").expect("closed")];
+    assert!(internet.contains(&format!("<p class=\"detail\">{FUNNEL_NOTE}</p>")));
+    assert_eq!(html.matches(FUNNEL_NOTE).count(), 1, "said once");
+    for way in [
+        "<button class=\"retry primary\" type=\"button\">Try again</button>",
+        "<button class=\"enroll-sign-in\" type=\"button\">",
     ] {
-        assert!(FUNNEL_NOTE.contains(needle), "the line says: {needle}");
+        assert!(internet.contains(way), "{way}");
+    }
+    for needle in [
+        "over the Internet",
+        "connect Tailscale on it",
+        "Tailscale DNS",
+        "scan the code again",
+    ] {
+        assert!(FUNNEL_NOTE.contains(needle), "the sentence says: {needle}");
     }
     assert!(
         !FUNNEL_NOTE.contains("soos-remote") && !FUNNEL_NOTE.contains("http"),
-        "the line names no command and no address"
+        "the sentence names no command and no address"
     );
+
+    let app = read(APP_JS);
     assert_eq!(
         squash(js_function(&app, "showPairingMode")),
-        "functionshowPairingMode(mode){if(enrollLanding){\
-         setText(pairingFunnelNote,PAIRING_FUNNEL_NOTE);\
-         pairingFunnelNote.hidden=mode!==\"funnel\";}}"
+        "functionshowPairingMode(enrollment){enrollForm.hidden=!enrollment;\
+         enrollInternet.hidden=enrollment;}"
     );
     assert_eq!(
         app.matches("showPairingMode(").count(),
-        2,
-        "defined + resume"
+        3,
+        "defined, signed out, signed in"
     );
+    assert_eq!(
+        app.matches("enrollForm").count(),
+        2,
+        "nothing else shows it"
+    );
+    assert_eq!(app.matches("enrollInternet").count(), 2);
     let resume = squash(js_function(&app, "resume"));
     assert!(
         resume.contains(
-            ".then(function(state){showPairingMode(state.mode);\
-             if(state.mode===\"funnel\"&&state.authenticated!==true){showLogin();return;}\
-             showApp(state);"
+            ".then(function(state){if(state.mode===\"funnel\"&&state.authenticated!==true){\
+             access=state;showLogin();return;}showApp(state);"
         ),
-        "resume passes the mode before it chooses the screen: {resume}"
+        "resume chooses the screen from the answer of the PC: {resume}"
     );
-    assert_eq!(app.matches("PAIRING_FUNNEL_NOTE").count(), 2);
-    assert_eq!(app.matches("pairingFunnelNote").count(), 3);
-    assert_eq!(app.matches("enrollLanding").count(), 3);
+    let login = squash(js_function(&app, "showLogin"));
+    assert!(login.contains("showPairingMode(false);"));
+    assert!(login.contains("showPanel(enrollLanding?\"enroll\":\"login\");"));
+    let shown = squash(js_function(&app, "showApp"));
+    assert!(shown.contains("showPairingMode(state.enrollment===true);"));
+    assert!(shown.contains("if(enrollLanding&&state.enrollment===true){showPanel(\"enroll\");}"));
+    assert_eq!(
+        app.matches("enrollLanding").count(),
+        5,
+        "declared, set by a landing, read twice, and left with the screen"
+    );
 }
 
 /// PPF3: the landing code stores nothing, sends nothing, writes no markup, starts no timer and
 /// no passkey ceremony; the code of the fragment only pre-fills the enrollment field; the
 /// fragment is replaced in place; the start-up branch still disables the tour and the automatic
-/// passkey prompt on a landing. The pairing card holds no address, style or handler attribute.
+/// passkey prompt on a landing. The pairing line holds no address, style or handler attribute.
+///
+/// Migrated with PPF1 (2026-12-25, GitHub #921 section 12): the line is read where the card was.
 #[test]
 fn test_ppf3_landing_stores_and_sends_nothing() {
     let app = read(APP_JS);
@@ -300,11 +308,11 @@ fn test_ppf3_landing_stores_and_sends_nothing() {
     );
 
     let html = read(INDEX_HTML);
-    let card = section(&html, PAIRING_CARD);
+    assert!(html.contains(PAIRING_LINE));
     for forbidden in ["href", "style=", "onclick", "<script", "src=", "http"] {
         assert!(
-            !card.contains(forbidden),
-            "the pairing card holds no {forbidden}"
+            !PAIRING_LINE.contains(forbidden),
+            "the pairing line holds no {forbidden}"
         );
     }
     for line in html.lines().filter(|l| l.contains("<script")) {
