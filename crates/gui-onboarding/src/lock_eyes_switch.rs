@@ -27,12 +27,6 @@ use crate::feature_control::FeaturePaths;
 /// The CSPRNG fill seam of `soos_companion_state::write_atomic` (the temporary file name).
 type RandomFill = dyn Fn(&mut [u8]) -> Result<(), getrandom::Error>;
 
-/// Row title.
-pub const ROW_TITLE: &str = "Lock-screen eyes";
-/// Row subtitle.
-pub const SUBTITLE: &str = "Animated eyes on the quickshell lock screen. Off by default.";
-/// Detail line of an invalid or insecure setting file (the switch shows off).
-pub const INVALID_DETAIL: &str = "The settings file is invalid; turning the eyes on rewrites it.";
 /// The refusal when `soos` runs as root.
 pub const ROOT_REFUSAL: &str = "Run soos as your own user to change the lock-screen eyes.";
 /// The message of any other failed write (never an OS error text or a path).
@@ -60,22 +54,17 @@ pub fn switch_on(state: LockEyes) -> bool {
     matches!(state, LockEyes::On(_))
 }
 
-/// The detail line under the row: [`INVALID_DETAIL`] for an invalid or insecure file.
+/// Whether the setting file is there and was refused: not valid, or not safe to read.
 #[must_use]
-pub fn row_detail(state: LockEyes) -> Option<&'static str> {
+pub fn file_refused(state: LockEyes) -> bool {
     match state {
         LockEyes::Off(
             OffReason::Invalid | OffReason::Insecure | OffReason::TooLarge | OffReason::Unreadable,
-        ) => Some(INVALID_DETAIL),
+        ) => true,
         LockEyes::Off(OffReason::NotConfigured | OffReason::Disabled | OffReason::NoConfigDir)
-        | LockEyes::On(_) => None,
+        | LockEyes::On(_) => false,
     }
 }
-
-/// The note of the row when no `quickshell` executable is on `PATH` (the switch stays usable:
-/// the setting also applies once quickshell is installed).
-pub const NO_QUICKSHELL_NOTE: &str =
-    "quickshell was not found: the eyes only show on a quickshell lock screen.";
 
 /// Most `PATH` entries looked at (a bound on the scan).
 const MAX_PATH_ENTRIES: usize = 64;

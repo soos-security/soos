@@ -433,11 +433,10 @@ unchanged.
   shows as off. The snapshot's threshold is the **effective** one (GitHub #839): the phone value of
   `remote-intruder-threshold.json` while that file is valid, else `intruder_alarm_threshold`, else 3,
   through `soos_intruder::read_threshold` and `effective_threshold` (the rule `soos-remote` applies).
-- **Threshold line** (GitHub #839): `probe_intruder_threshold` runs in the same refresh and the row
-  shows `threshold_line` as a second detail line: "Threshold: {n} wrong passwords, set from the phone
-  (remote.toml: {c})."; "Threshold: {n} wrong passwords, from remote.toml."; "Threshold: {n} wrong
-  passwords (default)." (with "1 wrong password" for 1); and, when the threshold file exists but
-  cannot be used, "The threshold saved from the phone could not be read; remote.toml applies ({n})."
+- **Threshold** (GitHub #839): `probe_intruder_threshold` runs in the same refresh. The row "Wrong
+  passwords before it rings" shows the effective number and who said so (`Reading::threshold_note`):
+  "Set from the phone", "From the settings file", "Default", or, when the threshold file exists but
+  cannot be used, "The value saved from the phone could not be read".
   The GUI only reads the threshold file, never writes it or `remote.toml`. It reads `remote.toml`
   live, while `soos-remote` uses the value read at its start: after an edit of
   `intruder_alarm_threshold` without a restart of `soos-remote`, the two can differ until that
@@ -447,29 +446,29 @@ unchanged.
   0600, atomic rename, a group- or world-writable directory refused). It never opens `remote.toml`
   for writing and runs no program. Turning it off while the alarm rings stops the ring within a
   second (the local stop when #706 hides the unlock).
-- **Root**: when `soos` runs as root the row is shown disabled with "Run soos as your own user
-  to arm the intruder alarm."; no write happens and root's own state file is never created.
-- **Texts**: off "Rings at full volume after {n} wrong passwords on the lock screen."; on "Armed.
-  Disarm it here or from your phone."; unreadable "The saved setting could not be read; it is treated
-  as off."; on with the kill switch "Armed, but soos is turned off on this PC (/etc/soos/disabled).";
-  a failed write "Could not save the setting." The `engine_failed` state is not visible to the GUI,
-  which reads only files and never calls the service; the phone card and the audit line show it.
+- **Root**: when `soos` runs as root the row has no switch and says
+  "Open soos as your own user to change this."; no write happens and root's own state file is never created.
+- **Texts**: they are those of the row in the catalogue (`crates/settings/src/sections/protection.rs`):
+  unreadable "The saved setting could not be read; it is treated as off"; on with the kill switch
+  "Armed, but soos is turned off on this PC"; otherwise what the alarm still needs. A failed write says
+  "Could not save the setting." The `engine_failed` state is not visible to the GUI, which reads only
+  files and never calls the service; the phone card and the audit line show it.
 - **Flashing** (GitHub #743 part 2b): while armed and the runtime alarm signal file
   `$XDG_RUNTIME_DIR/soos-intruder-alarm.json` is live (signal v2, `Docs/LOCKSCREEN_WIDGET.md` §12.1),
-  the subtitle is "The alarm went off: the lock screen flashes until you disarm it here or from your
-  phone, or unlock the PC. Disarming never unlocks the PC." (after the root refusal, the unreadable
-  state and the kill switch). `probe_intruder_in` reads the file at each feature refresh (never per
+  a notice says "The alarm went off: the lock screen flashes until you disarm it here or from your
+  phone, or unlock the PC. Disarming never unlocks the PC." on every page (`app::tests`).
+  `probe_intruder_in` reads the file at each feature refresh (never per
   frame) with a bounded read (at most 257 bytes, no symbolic link followed, a regular file owned by
   the GUI user and not group- or other-writable), and only from an absolute `XDG_RUNTIME_DIR` that is a
   real directory owned by the user with mode `0700` or stricter, never as root; any error means not
-  flashing. The subtitle may lag the end of a flash until the next refresh; turning the switch off
+  flashing. The notice may lag the end of a flash until the next refresh; turning the switch off
   ends the flash within one engine tick.
 
 ### Lock-screen eyes switch (GitHub #840)
 
 `crates/gui-onboarding/src/lock_eyes_switch.rs`, spec `AI/architect_spec_lock_eyes.md` §3.4, matrix LEY5,
 user-facing description `Docs/LOCKSCREEN_WIDGET.md` section 14, crate `Docs/LOCK_EYES_CRATE.md`. The
-row **Lock-screen eyes** of Settings, Lock screen has the switch, once the first feature refresh has
+row **Animated eyes** of Settings, Lock screen has the switch, once the first feature refresh has
 probed the setting. Owner ruling of 2026-12-14: this switch and
 the file are the only toggles of the eyes.
 
@@ -477,8 +476,8 @@ the file are the only toggles of the eyes.
   the two must stay equal). No configuration directory shows the switch off.
 - **Probe**: `probe_lock_eyes` runs with every feature refresh (never per frame) through
   `soos_lock_eyes::read_setting` (bounded, `O_NOFOLLOW | O_NONBLOCK`, owner and mode checks); it
-  never writes. An invalid or insecure file shows the switch off with the detail line "The settings
-  file is invalid; turning the eyes on rewrites it."
+  never writes. An invalid or insecure file (`file_refused`) shows the switch off with "The settings
+  file is not valid. Turning the eyes on writes it again."
 - **Switch**: `FeatureAction::SetLockEyes(bool)` (not privileged, no Polkit, no program run) runs on
   the feature worker thread through `soos_lock_eyes::set_enabled`: the density is read under
   `lock-eyes.toml.lock` (a valid one is kept, else 124), and the file is written atomically with
@@ -488,10 +487,10 @@ the file are the only toggles of the eyes.
   written.
 - **Relevance**: with every refresh `quickshell_on_path` looks for an executable `quickshell` in the
   absolute `PATH` entries (metadata only, at most 64 entries, no program run). Without one the row
-  keeps its switch (the setting applies once quickshell is installed) and adds the dimmed note
-  "quickshell was not found: the eyes only show on a quickshell lock screen."
-- **Texts**: title "Lock-screen eyes"; subtitle "Animated eyes on the quickshell lock screen. Off by
-  default."; a failed write (a held lock, an insecure directory, no configuration directory) "Could
+  keeps its switch (the setting applies once quickshell is installed) and eyes that are on say
+  "quickshell was not found. The eyes show only on a quickshell lock screen."
+- **Texts**: title "Animated eyes"; sentence "They follow the scan. Only on a quickshell lock
+  screen."; a failed write (a held lock, an insecure directory, no configuration directory) "Could
   not save the lock-screen eyes setting." Fixed English strings only, never a path or an OS error.
 
 ## 1f. Remote Camera View Notice (GitHub #763)

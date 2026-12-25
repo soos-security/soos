@@ -25,8 +25,8 @@ use soos_gui::feature_control::{
     SystemFeatureExecutor,
 };
 use soos_gui::lock_eyes_switch::{
-    lock_eyes_path, probe_lock_eyes, row_detail, set_lock_eyes, switch_on, INVALID_DETAIL,
-    ROOT_REFUSAL, ROW_TITLE, SUBTITLE, WRITE_FAILED,
+    file_refused, lock_eyes_path, probe_lock_eyes, set_lock_eyes, switch_on, ROOT_REFUSAL,
+    WRITE_FAILED,
 };
 use soos_lock_eyes::{Density, LockEyes, OffReason};
 
@@ -124,32 +124,26 @@ fn test_ley5_probe_off_on_invalid() {
     assert_eq!(probe_lock_eyes(&p), LockEyes::Off(OffReason::NotConfigured));
     assert!(!file.exists(), "the probe never writes");
     assert!(!switch_on(probe_lock_eyes(&p)));
-    assert_eq!(row_detail(probe_lock_eyes(&p)), None);
+    assert!(!file_refused(probe_lock_eyes(&p)));
 
     write(&file, "enabled = true\ndensity = 160\n", 0o600);
     assert_eq!(probe_lock_eyes(&p), on(160));
     assert!(switch_on(on(160)));
-    assert_eq!(row_detail(on(160)), None);
+    assert!(!file_refused(on(160)));
 
     write(&file, "enabled = false\ndensity = 160\n", 0o644);
     assert_eq!(probe_lock_eyes(&p), LockEyes::Off(OffReason::Disabled));
-    assert_eq!(row_detail(LockEyes::Off(OffReason::Disabled)), None);
+    assert!(!file_refused(LockEyes::Off(OffReason::Disabled)));
 
     write(&file, "enabled = maybe\n", 0o600);
     assert_eq!(probe_lock_eyes(&p), LockEyes::Off(OffReason::Invalid));
     assert!(!switch_on(LockEyes::Off(OffReason::Invalid)));
-    assert_eq!(
-        row_detail(LockEyes::Off(OffReason::Invalid)),
-        Some(INVALID_DETAIL)
-    );
+    assert!(file_refused(LockEyes::Off(OffReason::Invalid)));
 
     write(&file, "enabled = true\n", 0o620);
     assert_eq!(probe_lock_eyes(&p), LockEyes::Off(OffReason::Insecure));
     assert!(!switch_on(LockEyes::Off(OffReason::Insecure)));
-    assert_eq!(
-        row_detail(LockEyes::Off(OffReason::Insecure)),
-        Some(INVALID_DETAIL)
-    );
+    assert!(file_refused(LockEyes::Off(OffReason::Insecure)));
     assert_eq!(
         fs::read(&file).unwrap(),
         b"enabled = true\n",
@@ -157,7 +151,7 @@ fn test_ley5_probe_off_on_invalid() {
     );
     for reason in [OffReason::NotConfigured, OffReason::NoConfigDir] {
         assert!(!switch_on(LockEyes::Off(reason)));
-        assert_eq!(row_detail(LockEyes::Off(reason)), None, "{reason:?}");
+        assert!(!file_refused(LockEyes::Off(reason)), "{reason:?}");
     }
 }
 
@@ -236,23 +230,20 @@ fn test_ley5_root_refusal_fixed_text() {
 /// directory, no configuration directory) shows [`WRITE_FAILED`], never a path or an OS error.
 #[test]
 fn test_ley5_ui_strings_fixed() {
-    assert_eq!(ROW_TITLE, "Lock-screen eyes");
+    let row = soos_settings::entry("lock-eyes.enabled").unwrap();
+    assert_eq!(row.title, "Animated eyes");
     assert_eq!(
-        SUBTITLE,
-        "Animated eyes on the quickshell lock screen. Off by default."
+        row.sentence,
+        "They follow the scan. Only on a quickshell lock screen."
     );
+    assert_eq!(row.default, Some(&soos_settings::Value::Switch(false)));
+    let invalid = row.note("not valid").unwrap();
     assert_eq!(
-        INVALID_DETAIL,
-        "The settings file is invalid; turning the eyes on rewrites it."
+        invalid,
+        "The settings file is not valid. Turning the eyes on writes it again."
     );
     assert!(!WRITE_FAILED.is_empty());
-    for text in [
-        ROW_TITLE,
-        SUBTITLE,
-        INVALID_DETAIL,
-        ROOT_REFUSAL,
-        WRITE_FAILED,
-    ] {
+    for text in [row.title, row.sentence, invalid, ROOT_REFUSAL, WRITE_FAILED] {
         assert!(text.is_ascii() && !text.contains('/'), "{text:?}");
     }
 

@@ -24,7 +24,7 @@ use crate::intruder_switch::{
     probe_intruder_in, probe_intruder_threshold, validated_runtime_dir, wall_clock_unix_ms,
     IntruderSnapshot, ThresholdInfo, ThresholdOrigin,
 };
-use crate::lock_eyes_switch::{probe_lock_eyes, quickshell_on_path, row_detail};
+use crate::lock_eyes_switch::{file_refused, probe_lock_eyes, quickshell_on_path};
 use crate::onboarding::{
     remote_switch, toggle_route, Feature, FeatureSnapshot, RemoteConfigState, ToggleRoute,
     UnitState,
@@ -556,7 +556,7 @@ impl Reading {
     fn detail(&self, entry: &Entry) -> Says {
         let not_valid = match entry.name {
             ALARM => self.alarm.is_some_and(|alarm| alarm.armed.is_none()),
-            EYES => row_detail(self.eyes).is_some(),
+            EYES => file_refused(self.eyes),
             _ => false,
         };
         let words = if not_valid {

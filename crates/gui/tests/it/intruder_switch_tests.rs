@@ -23,10 +23,12 @@ use soos_gui::feature_control::{
     SystemFeatureExecutor,
 };
 use soos_gui::intruder_switch::{
-    probe_intruder, probe_intruder_in, row_subtitle, subtitle_off, IntruderSnapshot, ROOT_REFUSAL,
-    ROW_TITLE, SUBTITLE_ARMED, SUBTITLE_FLASHING, SUBTITLE_KILL_SWITCH, SUBTITLE_UNREADABLE,
+    probe_intruder, probe_intruder_in, IntruderSnapshot, ROOT_REFUSAL, SUBTITLE_FLASHING,
     WRITE_FAILED,
 };
+use soos_gui::onboarding::{FeatureSnapshot, RemoteConfigState, UnitState};
+use soos_gui::settings_state::{read, Acts, Reading, Says};
+use soos_settings::Value;
 
 const STATE_FILE: &str = "remote-intruder-alarm.json";
 const BASE: &str = "allowed_logins = [\"owner@example.com\"]\nrp_id = \"pc.tail1234.ts.net\"\npassword_alerts = true\nring = true\n";
@@ -91,6 +93,32 @@ fn apply(paths: FeaturePaths, armed: bool) -> (Result<(), String>, Arc<NoProgram
 fn write_state(path: &Path, body: &str) {
     fs::write(path, body).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+/// What the page Settings knows of this PC, with face unlock on or off.
+fn page(paths: &FeaturePaths, face_unlock: bool) -> Reading {
+    let mut features = FeatureSnapshot::unknown();
+    features.running_as_root = paths.running_as_root;
+    features.global_disabled = Some(!face_unlock);
+    features.daemon_running = Some(true);
+    features.remote_unit = UnitState::Active;
+    features.remote_config = RemoteConfigState::Keys(Default::default());
+    let system = paths.etc_dir.parent().unwrap();
+    read(paths, system, features, &NoPrograms::default())
+}
+
+/// The row of the alarm: what it says and whether its switch is on (`None`: no switch).
+fn alarm_row(reading: &Reading) -> (Says, Option<bool>) {
+    let row = reading.row(soos_settings::entry("alarm.armed").unwrap());
+    let on = match row.acts {
+        Acts::Switch { on, .. } => Some(on),
+        _ => None,
+    };
+    (row.says, on)
+}
+
+fn note(text: &str) -> Says {
+    Says::Note(text.to_owned())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -251,22 +279,47 @@ fn test_ita17_set_intruder_alarm_refused_as_root() {
     );
 }
 
-/// ITA17: the fixed texts of the row (§1b.9).
+/// ITA17: the fixed texts of the row (§1b.9), on the page Settings since GitHub #920: off, armed,
+/// not readable (shown as off), armed under the kill switch, and as root.
 #[test]
 fn test_ita17_row_texts() {
-    assert_eq!(ROW_TITLE, "Intruder alarm");
+    let entry = soos_settings::entry("alarm.armed").unwrap();
+    assert_eq!(entry.title, "Arm the alarm");
     assert_eq!(
-        subtitle_off(3),
-        "Rings at full volume after 3 wrong passwords on the lock screen."
+        entry.sentence,
+        "After several wrong passwords on the lock screen, this PC rings at full volume for 30 \
+         seconds. Some lock screens also flash red until you unlock this PC or turn the alarm \
+         off. It never unlocks this PC."
     );
-    assert_eq!(SUBTITLE_ARMED, "Armed. Disarm it here or from your phone.");
+    let (d, toml) = config_dir("intruder_alarm = true\n");
+    let state = d.path().join(STATE_FILE);
+    let user = paths(&toml, false);
+    let off = page(&user, true);
+    assert_eq!(alarm_row(&off), (Says::Nothing, Some(false)));
     assert_eq!(
-        SUBTITLE_UNREADABLE,
-        "The saved setting could not be read; it is treated as off."
+        off.known.value("alarm.threshold"),
+        Some(Value::Number(3)),
+        "the row under it says after how many"
     );
+
+    write_state(
+        &state,
+        r#"{"v":1,"armed":true,"changed_unix_ms":1,"by":"pc"}"#,
+    );
+    assert_eq!(alarm_row(&page(&user, true)), (Says::Nothing, Some(true)));
     assert_eq!(
-        SUBTITLE_KILL_SWITCH,
-        "Armed, but soos is turned off on this PC (/etc/soos/disabled)."
+        alarm_row(&page(&user, false)),
+        (note("Armed, but soos is turned off on this PC"), Some(true))
+    );
+    assert_eq!(alarm_row(&page(&paths(&toml, true), true)).1, None);
+
+    write_state(&state, "{not json");
+    assert_eq!(
+        alarm_row(&page(&user, true)),
+        (
+            note("The saved setting could not be read; it is treated as off"),
+            Some(false)
+        )
     );
 }
 
@@ -295,8 +348,8 @@ fn runtime_dir(body: &str) -> tempfile::TempDir {
 }
 
 /// ITA34 (Part 2b test 18): a live v2 signal file in the given runtime directory gives
-/// `flashing: true` and, while armed, the flashing subtitle (which says disarming never
-/// unlocks the PC).
+/// `flashing: true`. The notice says that disarming never unlocks the PC; that it is shown exactly
+/// while the alarm is armed and flashes is GitHub #920 `app::tests`.
 #[test]
 fn test_ita34_probe_in_live_signal_gives_flashing_and_subtitle() {
     assert_eq!(
@@ -313,15 +366,10 @@ fn test_ita34_probe_in_live_signal_gives_flashing_and_subtitle() {
         let snap = probe_intruder_in(&toml, uid(), Some(run.path()), now).unwrap();
         assert!(snap.flashing, "live at {now}");
         assert_eq!(snap.armed, Some(true));
-        assert_eq!(
-            row_subtitle(&snap, false, false),
-            SUBTITLE_FLASHING,
-            "armed and flashing at {now}"
-        );
     }
     let quiet = probe_intruder_in(&toml, uid(), Some(run.path()), REFRESHED + 35_000).unwrap();
     assert!(!quiet.flashing, "expired");
-    assert_eq!(row_subtitle(&quiet, false, false), SUBTITLE_ARMED);
+    assert_eq!(quiet.armed, Some(true));
 }
 
 /// ITA34 (Part 2b test 18): a v1, expired, oversized, idle, malformed or symlinked file, a
@@ -419,9 +467,7 @@ fn test_ita34_probe_intruder_never_reads_a_runtime_dir() {
 // matrix ITA70)
 // ---------------------------------------------------------------------------------------
 
-use soos_gui::intruder_switch::{
-    probe_intruder_threshold, threshold_line, ThresholdInfo, ThresholdOrigin,
-};
+use soos_gui::intruder_switch::{probe_intruder_threshold, ThresholdInfo, ThresholdOrigin};
 
 /// The phone-set threshold file of the spec (literal on purpose).
 const THRESHOLD_FILE: &str = "remote-intruder-threshold.json";
@@ -517,8 +563,8 @@ fn test_ita70_probe_threshold_origin() {
 }
 
 /// ITA70 (test 42): the snapshot's threshold is the effective one: a valid file 4 with key 5
-/// gives `threshold == 4` and the disarmed subtitle `subtitle_off(4)`; without the file every
-/// result is the `remote.toml` one.
+/// gives `threshold == 4` and a page that says 4; without the file every result is the
+/// `remote.toml` one.
 #[test]
 fn test_ita70_snapshot_threshold_is_effective() {
     let (d, toml) = config_dir("intruder_alarm = true\nintruder_alarm_threshold = 5\n");
@@ -527,7 +573,12 @@ fn test_ita70_snapshot_threshold_is_effective() {
     let snap = probe_intruder(&toml, uid()).unwrap();
     assert_eq!(snap.threshold, 4, "the phone value wins");
     assert_eq!(snap.armed, Some(false), "the threshold file never arms");
-    assert_eq!(row_subtitle(&snap, false, false), subtitle_off(4));
+    assert_eq!(
+        page(&paths(&toml, false), true)
+            .known
+            .value("alarm.threshold"),
+        Some(Value::Number(4))
+    );
     assert_eq!(
         probe_intruder_in(&toml, uid(), None, 0).unwrap().threshold,
         4,
@@ -541,41 +592,38 @@ fn test_ita70_snapshot_threshold_is_effective() {
     );
 }
 
-/// ITA70 (test 43): the four texts of §6, with the singular for 1.
+/// ITA70 (test 43): the page says how many wrong passwords ring the alarm and who said so, for
+/// each origin, and that a value saved from the phone could not be read.
 #[test]
 fn test_ita70_threshold_line_texts() {
-    let info = |effective, origin, config, file_unreadable| ThresholdInfo {
-        effective,
-        origin,
-        config,
-        file_unreadable,
-    };
-    assert_eq!(
-        threshold_line(&info(4, ThresholdOrigin::Phone, 5, false)),
-        "Threshold: 4 wrong passwords, set from the phone (remote.toml: 5)."
-    );
-    assert_eq!(
-        threshold_line(&info(1, ThresholdOrigin::Phone, 3, false)),
-        "Threshold: 1 wrong password, set from the phone (remote.toml: 3)."
-    );
-    assert_eq!(
-        threshold_line(&info(5, ThresholdOrigin::RemoteToml, 5, false)),
-        "Threshold: 5 wrong passwords, from remote.toml."
-    );
-    assert_eq!(
-        threshold_line(&info(1, ThresholdOrigin::RemoteToml, 1, false)),
-        "Threshold: 1 wrong password, from remote.toml."
-    );
-    assert_eq!(
-        threshold_line(&info(3, ThresholdOrigin::Default, 3, false)),
-        "Threshold: 3 wrong passwords (default)."
-    );
-    assert_eq!(
-        threshold_line(&info(5, ThresholdOrigin::RemoteToml, 5, true)),
-        "The threshold saved from the phone could not be read; remote.toml applies (5)."
-    );
-    assert_eq!(
-        threshold_line(&info(3, ThresholdOrigin::Default, 3, true)),
-        "The threshold saved from the phone could not be read; remote.toml applies (3)."
-    );
+    let phone = "Set from the phone";
+    let file = "From the settings file";
+    let broken = "The value saved from the phone could not be read";
+    for (key, saved, effective, text) in [
+        (Some(5), Some("4"), 4, phone),
+        (None, Some("1"), 1, phone),
+        (Some(5), None, 5, file),
+        (Some(1), None, 1, file),
+        (None, None, 3, "Default"),
+        (Some(5), Some("broken"), 5, broken),
+        (None, Some("broken"), 3, broken),
+    ] {
+        let line = key.map_or(String::new(), |n| {
+            format!("intruder_alarm_threshold = {n}\n")
+        });
+        let (d, toml) = config_dir(&format!("intruder_alarm = true\n{line}"));
+        match saved.map(str::parse) {
+            Some(Ok(n)) => write_threshold_file(d.path(), n),
+            Some(Err(_)) => write_state(&d.path().join(THRESHOLD_FILE), "{not json"),
+            None => {}
+        }
+        let reading = page(&paths(&toml, false), true);
+        let entry = soos_settings::entry("alarm.threshold").unwrap();
+        assert_eq!(
+            reading.row(entry).says,
+            Says::Value(effective.to_string()),
+            "{key:?} {saved:?}"
+        );
+        assert_eq!(reading.threshold_note(), Some(text), "{key:?} {saved:?}");
+    }
 }

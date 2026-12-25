@@ -14,7 +14,7 @@
 //! - The threshold is the effective one (GitHub #839): the phone value of
 //!   `remote-intruder-threshold.json` while that file is valid, else `intruder_alarm_threshold`,
 //!   else 3 (`soos_intruder::effective_threshold`). [`probe_intruder_threshold`] adds its
-//!   origin for the [`threshold_line`]. The GUI only reads that file, and reads `remote.toml`
+//!   origin, which the page Settings says. The GUI only reads that file, and reads `remote.toml`
 //!   live, while `soos-remote` uses the `remote.toml` value read at its start.
 //!
 //! `RemoteKeys`, `FeatureSnapshot`, `REMOTE_KEY_NAMES` and `RemoteSwitch` are unchanged.
@@ -36,18 +36,9 @@ use soos_intruder::{
 use crate::feature_control::{FeaturePaths, MAX_REMOTE_CONFIG_BYTES};
 use crate::onboarding::{read_user_file_bounded, read_user_file_bounded_if};
 
-/// Row title.
-pub const ROW_TITLE: &str = "Intruder alarm";
 /// The refusal when `soos` runs as root (the row is shown disabled with it).
 pub const ROOT_REFUSAL: &str = "Run soos as your own user to arm the intruder alarm.";
-/// Subtitle while armed.
-pub const SUBTITLE_ARMED: &str = "Armed. Disarm it here or from your phone.";
-/// Subtitle when the state file cannot be read.
-pub const SUBTITLE_UNREADABLE: &str = "The saved setting could not be read; it is treated as off.";
-/// Subtitle while armed under the kill switch.
-pub const SUBTITLE_KILL_SWITCH: &str =
-    "Armed, but soos is turned off on this PC (/etc/soos/disabled).";
-/// Subtitle while armed and the lock screen flashes (spec §2b.5).
+/// The notice while the alarm is armed and the lock screen flashes (spec §2b.5).
 pub const SUBTITLE_FLASHING: &str = "The alarm went off: the lock screen flashes until you disarm it here or from your phone, or unlock the PC. Disarming never unlocks the PC.";
 /// The message of a failed write.
 pub const WRITE_FAILED: &str = "Could not save the setting.";
@@ -65,13 +56,6 @@ pub struct IntruderSnapshot {
     /// A live v2 alarm signal file says the lights should flash (spec §2b.5); `false` without
     /// a runtime directory.
     pub flashing: bool,
-}
-
-/// The subtitle while disarmed: `Rings at full volume after {n} wrong passwords on the lock
-/// screen.`
-#[must_use]
-pub fn subtitle_off(threshold: u8) -> String {
-    format!("Rings at full volume after {threshold} wrong passwords on the lock screen.")
 }
 
 /// Reads the switch state; `None` when `remote.toml` is missing or invalid. Never reads a
@@ -181,30 +165,6 @@ pub fn probe_intruder_threshold(remote_toml: &Path, uid: u32) -> Option<Threshol
     })
 }
 
-/// The text of the threshold line (spec §6; "1 wrong password" for 1).
-#[must_use]
-pub fn threshold_line(info: &ThresholdInfo) -> String {
-    let n = info.effective;
-    if info.file_unreadable {
-        return format!(
-            "The threshold saved from the phone could not be read; remote.toml applies ({n})."
-        );
-    }
-    let count = if n == 1 {
-        "1 wrong password".to_owned()
-    } else {
-        format!("{n} wrong passwords")
-    };
-    match info.origin {
-        ThresholdOrigin::Phone => format!(
-            "Threshold: {count}, set from the phone (remote.toml: {}).",
-            info.config
-        ),
-        ThresholdOrigin::RemoteToml => format!("Threshold: {count}, from remote.toml."),
-        ThresholdOrigin::Default => format!("Threshold: {count} (default)."),
-    }
-}
-
 /// Whether `dir/ALARM_SIGNAL_FILE_NAME` is a live signal: a bounded read that never follows a
 /// symbolic link, of a regular file owned by `uid` and not group- or other-writable (checked
 /// on the opened descriptor), then the v2 reader rule. Any error or refusal gives `false`.
@@ -261,24 +221,4 @@ pub fn set_intruder_alarm(paths: &FeaturePaths, armed: bool) -> Result<(), Strin
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
     write_state(&path, paths.uid, armed, ArmSource::Pc, now_ms)
         .map_err(|_| WRITE_FAILED.to_string())
-}
-
-/// The subtitle of the row (§1b.9, §2b.5): the root refusal, the unreadable state, armed under
-/// the kill switch, armed and flashing, armed, or the disarmed description with the threshold.
-#[must_use]
-pub fn row_subtitle(
-    snapshot: &IntruderSnapshot,
-    running_as_root: bool,
-    kill_switch: bool,
-) -> String {
-    if running_as_root {
-        return ROOT_REFUSAL.to_string();
-    }
-    match snapshot.armed {
-        None => SUBTITLE_UNREADABLE.to_string(),
-        Some(true) if kill_switch => SUBTITLE_KILL_SWITCH.to_string(),
-        Some(true) if snapshot.flashing => SUBTITLE_FLASHING.to_string(),
-        Some(true) => SUBTITLE_ARMED.to_string(),
-        Some(false) => subtitle_off(snapshot.threshold),
-    }
 }
