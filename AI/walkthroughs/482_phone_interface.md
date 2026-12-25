@@ -72,7 +72,8 @@ Played in a headless Firefox against a small test server that answers like `soos
 dark, widths of 320 to 430 px, a tablet, a computer and a phone lying down; sixteen scenarios (question before a
 request, cancel while the options travel, cancel while the passkey waits, refusal, lock, lock not confirmed, the PC
 stops, camera, session needed, sign out, alarm number, position, attempts, link); the start-up skipped by Escape,
-Ctrl+Escape and a touch, with the tour still open and unseen after it; at rest, no frame and one text change per second.
+Ctrl+Escape and a touch, with the tour still open and unseen after it; at rest, no frame is asked for and
+nothing is drawn but the line "Updated … ago", once a second.
 
 Forty-one ways to break `app.js`, `scene.js` and `index.html` were tried one by one: a test fails for each of them. Six
 went unnoticed at first and gave four more rules (PHI7, PHI8, RBR-S8).
