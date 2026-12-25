@@ -35,12 +35,18 @@ impl SoosApp {
         let view = settings::View {
             reading: self.reading.as_ref(),
             service,
-            busy: self.prompt_open() || self.feature_runner.is_changing(),
+            busy: self.changes_wait(),
             preferences: self.preferences,
             motion_forced: self.motion.is_forced(),
             models_verified: self.models_verified,
         };
         settings::show(page, &view, &mut self.look.settings)
+    }
+
+    /// Whether the switches wait: for the administrator password, for the end of a change, or for the
+    /// state after it, so that no click answers to the state before.
+    pub(super) fn changes_wait(&self) -> bool {
+        self.prompt_open() || self.feature_runner.is_changing() || self.settling
     }
 
     /// Reads the features again, then the settings, when the window gets the focus back: another
@@ -84,6 +90,7 @@ impl SoosApp {
                     };
                     self.note_result(result, message);
                     refresh = true;
+                    self.settling = true;
                 }
             }
         }
@@ -99,6 +106,8 @@ impl SoosApp {
             self.submit_feature(action);
         } else if refresh || self.refresh_pending {
             self.refresh_features();
+        } else if !self.reader.is_reading() {
+            self.settling = false;
         }
     }
 
@@ -152,46 +161,34 @@ impl SoosApp {
         }
     }
 
-    /// The commands on screen, until the person leaves them.
+    /// The commands on screen, until the person leaves them. Each step is copied by itself: some are
+    /// a check to read first, or the two directions of one thing.
     pub(super) fn render_commands(&mut self, ctx: &egui::Context, unit: Unit, sheet: &Sheet) {
-        let lines: Vec<&str> = sheet
-            .steps
-            .iter()
-            .map(|(_, lines)| lines.as_str())
-            .filter(|lines| !lines.is_empty())
-            .collect();
-        let copy = if lines.len() == 1 && !lines.iter().any(|lines| lines.contains('\n')) {
-            "Copy command"
-        } else {
-            "Copy commands"
-        };
+        let answers = [(Kind::Quiet, "Cancel"), (Kind::Primary, "Check again")];
         let question = Question {
             title: sheet.title.to_owned(),
             text: sheet.text.clone(),
             commands: &sheet.steps,
-            answers: &[
-                (Kind::Quiet, "Cancel"),
-                (Kind::Plain, copy),
-                (Kind::Primary, "Check again"),
-            ],
+            answers: &answers,
             ..Question::default()
         };
-        match dialogs::ask(ctx, unit, &question) {
-            None => {}
-            Some(1) => {
-                ctx.copy_text(lines.join("\n"));
-                self.message.say(if copy == "Copy command" {
-                    "Command copied"
-                } else {
+        let Some(answer) = dialogs::ask(ctx, unit, &question) else {
+            return;
+        };
+        if let Some(step) = answer.checked_sub(answers.len()) {
+            if let Some((_, lines)) = sheet.steps.get(step) {
+                ctx.copy_text(lines.clone());
+                self.message.say(if lines.contains('\n') {
                     "Commands copied"
+                } else {
+                    "Command copied"
                 });
             }
-            Some(answer) => {
-                self.dialog = None;
-                if answer == 2 {
-                    self.refresh_features();
-                }
-            }
+            return;
+        }
+        self.dialog = None;
+        if answer == 1 {
+            self.refresh_features();
         }
     }
 

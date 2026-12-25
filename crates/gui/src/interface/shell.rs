@@ -939,14 +939,19 @@ pub fn dialog_buttons(
     pressed
 }
 
-/// A command to copy, in a dark block.
-pub fn command(ui: &mut Ui, unit: Unit, text: &str) {
-    egui::Frame::new()
+/// Commands in a dark block, with a button to copy them. `salt` tells two blocks apart. Returns whether
+/// the button was pressed.
+pub fn command(ui: &mut Ui, unit: Unit, text: &str, salt: usize) -> bool {
+    let button = vec2(
+        controls::button_width(ui, unit, "Copy"),
+        unit.px(controls::BUTTON_H),
+    );
+    let block = egui::Frame::new()
         .fill(theme::INK)
         .corner_radius(unit.radius())
         .inner_margin(egui::Margin::symmetric(13, 11))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width(ui.available_width() - button.x - unit.px(16.0));
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(text)
@@ -956,6 +961,9 @@ pub fn command(ui: &mut Ui, unit: Unit, text: &str) {
                 .wrap(),
             );
         });
+    let top = block.response.rect.right_top() + vec2(unit.px(16.0), 0.0);
+    let place = Rect::from_min_size(top, button);
+    controls::button(ui, unit, place, Kind::Plain, "Copy", true, salt).clicked()
 }
 
 /// A thin line between two rows.

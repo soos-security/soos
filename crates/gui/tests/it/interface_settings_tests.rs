@@ -14,6 +14,8 @@ use std::time::Duration;
 use eframe::egui::{pos2, Event, Key, Rect};
 use soos_gui::app::AppTab;
 use soos_gui::daemon_control::DaemonState;
+use soos_gui::interface::controls::Kind;
+use soos_gui::interface::dialogs::{self, Question};
 use soos_gui::interface::grid::Grid;
 use soos_gui::interface::settings::{self, State, View, DOCUMENTATION};
 use soos_gui::interface::shell::{Page, Service};
@@ -481,4 +483,45 @@ fn test_dui69_motion() {
     settings.click("Phone");
     settings.draw();
     assert!((settings.bench.strength("Linked phones") - 1.0).abs() < 0.01);
+}
+
+/// DUI110: each block of commands is copied by itself. Steps can be a check to read first, or the two
+/// directions of one thing: nothing copies two of them at once.
+#[test]
+fn test_dui110_one_step_is_copied_at_a_time() {
+    let reading = reading("", REMOTE);
+    let answers = [(Kind::Quiet, "Cancel"), (Kind::Primary, "Check again")];
+    let sheet = |name: &str, on| reading.sheet(soos_settings::entry(name).unwrap(), on);
+    for sheet in [
+        sheet("keys.seal", None),
+        sheet("remote.allow_funnel", Some(true)),
+    ] {
+        assert!(sheet.steps.len() > 1);
+        let question = Question {
+            title: sheet.title.to_owned(),
+            text: sheet.text.clone(),
+            commands: &sheet.steps,
+            answers: &answers,
+            ..Question::default()
+        };
+        let mut bench = Bench::new(DESIGN, MotionPrefs::REDUCED);
+        let mut ask = |page: &mut Page<'_>| dialogs::ask(page.ui.ctx(), page.grid.unit, &question);
+        for _ in 0..3 {
+            bench.show(&mut ask);
+        }
+        bench.picture(&format!("commands-{}", sheet.steps.len()));
+        let copies: Vec<Rect> = bench
+            .words()
+            .into_iter()
+            .filter_map(|(text, place)| (text == "Copy").then_some(place))
+            .collect();
+        let with_lines = sheet.steps.iter().filter(|(_, lines)| !lines.is_empty());
+        assert_eq!(copies.len(), with_lines.count(), "{}", bench.said());
+        assert!(!bench.said().contains("Copy command"));
+        for (step, place) in copies.into_iter().enumerate() {
+            let asked = bench.click_at(place.center(), &mut ask);
+            assert_eq!(asked, Some(answers.len() + step));
+        }
+        assert_eq!(bench.click("Check again", &mut ask), Some(1));
+    }
 }

@@ -67,6 +67,8 @@ impl Start {
     }
 
     fn draw(&mut self) {
+        // The camera gives a new picture each time.
+        self.frame.sequence += 1;
         let card = card(&Absence::NotStarted);
         let view = View {
             feed: Feed {

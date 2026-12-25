@@ -144,7 +144,8 @@ One look, one keyboard mark and one name each (`interface/controls.rs`).
 
 The words of every state are final and are pinned by the tests of their page. A state has a short word, a sentence that
 says what it means, and, when something can be done, one button or one command. A sentence never promises what the
-program does not check. A command is shown whole, in the font of the terminal, with "Copy command".
+program does not check. A command is shown whole, in the font of the terminal. A sheet of commands has one "Copy" for each step, never one for
+all of them: a step can be a check to read first, or the opposite of the one above.
 
 ## 11. Changing this page
 

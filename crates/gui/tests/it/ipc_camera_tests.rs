@@ -17,14 +17,16 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
-use crate::common::stamps;
+use crate::common::{stamps, wait_until, SETTLE_TIMEOUT};
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use soos_camera_v4l::CameraManager;
+use soos_camera_v4l::{CameraManager, CameraStatus};
 use soos_gui::{IpcCameraManager, IpcPreviewError};
 use soos_protocol::codec::{decode, encode, encode_preview};
 use soos_protocol::types::{
@@ -233,4 +235,60 @@ fn test_ipc_preview_error_display_is_english_and_specific() {
         .to_string()
         .contains("not authorized"));
     assert!(IpcPreviewError::RateLimited.to_string().contains("rate"));
+}
+
+/// DUI111: a page without the camera asks the service for nothing, so its camera goes to sleep and no
+/// picture of a face is kept. The first question after that brings it back.
+#[test]
+fn test_dui111_no_page_with_a_picture_means_no_request_to_the_service() {
+    let sock_path = temp_socket("rest");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let requests = Arc::new(AtomicU64::new(0));
+    let serving = Arc::new(AtomicBool::new(true));
+    let (counted, go_on) = (Arc::clone(&requests), Arc::clone(&serving));
+    let server = std::thread::spawn(move || {
+        while go_on.load(Ordering::SeqCst) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            while read_request(&mut stream).is_some() {
+                let number = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                if stream.write_all(&frame(number)).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let manager = IpcCameraManager::spawn(&sock_path);
+    let seen = |manager: &IpcCameraManager| {
+        manager.notify_activity();
+        manager.is_ready() && manager.latest_frame().is_some()
+    };
+    assert!(wait_until(SETTLE_TIMEOUT, || seen(&manager)));
+
+    // Nobody looks any more.
+    assert!(wait_until(SETTLE_TIMEOUT, || !manager.is_ready()));
+    std::thread::sleep(Duration::from_millis(100));
+    let asked = requests.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(requests.load(Ordering::SeqCst), asked);
+    assert!(manager.latest_frame().is_none());
+    assert_eq!(
+        manager.status(),
+        CameraStatus::Starting,
+        "it is not a failure"
+    );
+    assert_eq!(manager.last_error(), None);
+
+    assert!(wait_until(SETTLE_TIMEOUT, || seen(&manager)));
+    assert!(requests.load(Ordering::SeqCst) > asked);
+
+    drop(manager);
+    serving.store(false, Ordering::SeqCst);
+    server.join().unwrap();
+    let _ = std::fs::remove_file(&sock_path);
 }

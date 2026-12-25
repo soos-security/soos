@@ -964,13 +964,18 @@ fn test_dui99_a_saved_profile_takes_its_place_in_the_list() {
 #[cfg(feature = "readme-capture")]
 mod window {
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Instant;
 
     use eframe::App as _;
     use soos_biometric_store::{BiometricStore, BiometricTemplate, MasterKey, TEMPLATE_EXTENSION};
-    use soos_gui::app::capture::{capture_app, CaptureScene, CAPTURE_ENROLLED_AT_UNIX_S};
+    use soos_gui::app::capture::{
+        capture_app, worker_channels, CaptureScene, CAPTURE_ENROLLED_AT_UNIX_S,
+    };
     use soos_gui::app::SoosApp;
+    use soos_gui::feature_control::{FeatureAction, FeatureExecutor, FeatureOutcome, FeaturePaths};
+    use soos_gui::onboarding::FeatureSnapshot;
     use soos_gui::store_mode::GuiStore;
     use soos_test_fixtures::readme::create_placeholder_face_frame;
     use tempfile::TempDir;
@@ -1121,6 +1126,156 @@ mod window {
         window.assert_says(&["User 3999999002"], &["No profile selected"]);
         window.click("Test live");
         window.assert_says(&["Compare with 3999999002", "Analysis"], &["Test live"]);
+    }
+
+    /// DUI112: the face is compared with the profile that is in the store, never with the one that it
+    /// replaced.
+    #[test]
+    fn test_dui112_the_comparison_follows_the_profile() {
+        let store = Store::new();
+        let enroll = |value: f32| {
+            let template = BiometricTemplate::new(
+                UIDS[1],
+                MODEL_ID_EMBEDDING.to_owned(),
+                EMBEDDING_MODEL_VERSION.to_owned(),
+                CAPTURE_ENROLLED_AT_UNIX_S,
+                Zeroizing::new(vec![value; EMBEDDING_DIMENSION]),
+            );
+            store.store.enroll(&template.unwrap()).unwrap();
+        };
+        let mut window = store.window(CaptureScene::Profiles);
+        let (input, _) = worker_channels(&window.app);
+        let compared = || input.match_reference.lock().unwrap().as_ref().map(|r| r[0]);
+        window.click("3999999002");
+        window.click("Test live");
+        assert_eq!(compared(), Some(0.1));
+
+        enroll(0.2);
+        window.click("Profiles");
+        window.click("Refresh");
+        assert_eq!(compared(), Some(0.2));
+        window.click("Live");
+        window.assert_says(&["Compare with 3999999002"], &[]);
+
+        store.store.delete(UIDS[1]).unwrap();
+        window.click("Profiles");
+        window.click("Refresh");
+        assert_eq!(compared(), None);
+        window.assert_says(&["List up to date"], &["could not be read"]);
+    }
+
+    /// Turns "Face unlock" off and on; `open` lets a reading of the features through.
+    struct Switches {
+        off: AtomicBool,
+        open: AtomicBool,
+        changes: AtomicUsize,
+    }
+
+    impl FeatureExecutor for Switches {
+        fn execute(&self, action: FeatureAction) -> FeatureOutcome {
+            let FeatureAction::SetSystemFlag { present, .. } = action else {
+                while !self.open.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                return FeatureOutcome::Refreshed(FeatureSnapshot {
+                    global_disabled: Some(self.off.load(Ordering::SeqCst)),
+                    ..FeatureSnapshot::unknown()
+                });
+            };
+            self.off.store(present, Ordering::SeqCst);
+            self.changes.fetch_add(1, Ordering::SeqCst);
+            FeatureOutcome::Applied {
+                action,
+                result: Ok(()),
+            }
+        }
+    }
+
+    /// DUI116: after a change, the switch waits for the state that was read again. Until then it still
+    /// shows the state from before, and a click on it would ask for the same change a second time.
+    #[test]
+    fn test_dui116_a_switch_waits_for_the_new_state() {
+        let folder = tempfile::tempdir().unwrap();
+        let etc = folder.path().to_path_buf();
+        let paths = FeaturePaths {
+            network_lock_rule: etc.join("rule"),
+            network_lock_rfkill: etc.join("rfkill"),
+            daemon_config: etc.join("daemon.toml"),
+            etc_dir: etc,
+            remote_config: None,
+            running_as_root: false,
+            uid: UIDS[0],
+        };
+        let switches = Arc::new(Switches {
+            off: AtomicBool::new(false),
+            open: AtomicBool::new(true),
+            changes: AtomicUsize::new(0),
+        });
+        let mut window = Window::new(CaptureScene::Profiles, GuiStore::Polkit);
+        window.app = window.app.with_features(switches.clone(), paths);
+        window.click("Settings");
+        let row = window.bench.place("Face unlock");
+        let grid = Grid::new(Rect::from_min_size(Pos2::ZERO, DESIGN.into()), 0.0);
+        let switch = pos2(grid.settings().get(1).max.x - 36.0, row.center().y + 6.0);
+        let changes = || switches.changes.load(Ordering::SeqCst);
+        let wait = |window: &mut Window, done: &dyn Fn(&Window) -> bool| {
+            let started = Instant::now();
+            while !done(window) {
+                assert!(started.elapsed() < Duration::from_secs(10), "no answer");
+                std::thread::sleep(Duration::from_millis(2));
+                window.draw();
+            }
+        };
+        let draw_for_a_while = |window: &mut Window| {
+            for _ in 0..50 {
+                std::thread::sleep(Duration::from_millis(2));
+                window.draw();
+            }
+        };
+        draw_for_a_while(&mut window);
+        switches.open.store(false, Ordering::SeqCst);
+        window.click_at(switch);
+        wait(&mut window, &|w| w.bench.says("Face unlock is off"));
+        assert_eq!(changes(), 1);
+
+        // The new state is not read yet: the click does nothing, now and later.
+        window.click_at(switch);
+        window.click_at(switch);
+        switches.open.store(true, Ordering::SeqCst);
+        draw_for_a_while(&mut window);
+        assert_eq!(changes(), 1);
+
+        // Then it works again, the other way.
+        window.click_at(switch);
+        wait(&mut window, &|w| w.bench.says("Face unlock is on"));
+        assert_eq!(changes(), 2);
+        assert!(!switches.off.load(Ordering::SeqCst));
+    }
+
+    /// The question before a deletion says what that store does: a developer store unlocks nothing.
+    #[test]
+    fn test_dui91_a_deletion_says_what_it_changes() {
+        let system = Store::new();
+        let mut window = system.window(CaptureScene::Profiles);
+        window.click("3999999002");
+        window.click("Delete");
+        window.assert_says(
+            &["This PC will no longer recognize 3999999002. The password keeps working. This cannot be undone."],
+            &[],
+        );
+
+        let developer = Store::new();
+        let store = GuiStore::Developer {
+            store: Arc::clone(&developer.store),
+            dir: developer.folder.path().to_path_buf(),
+        };
+        let mut window = Window::new(CaptureScene::Profiles, store);
+        window.click("3999999002");
+        window.click("Delete");
+        window.assert_says(
+            &["The profile leaves this developer store. This cannot be undone."],
+            &["This PC will no longer recognize"],
+        );
     }
 
     /// Behind the administrator password: nothing is asked in a hundred frames, a click asks once,

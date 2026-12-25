@@ -18,6 +18,22 @@ pub const DEFAULT_THRESHOLDS: StatusRow = StatusRow {
     tone: RowTone::Warning,
 };
 
+/// Said while the file of the daemon holds other thresholds than at the start of the app.
+pub const CHANGED_THRESHOLDS: StatusRow = StatusRow {
+    label: "Thresholds",
+    value: "Before the change",
+    note:
+        "The thresholds of this PC changed since soos was opened. Close soos and open it again to \
+           judge with the new ones.",
+    tone: RowTone::Warning,
+};
+
+/// Whether `now`, read again from the file of the daemon, is not what `config` judges with.
+#[must_use]
+pub fn thresholds_changed(config: &VisionPipelineConfig, now: Option<&ThresholdConfig>) -> bool {
+    now.is_some_and(|now| enrollment_pipeline_config(now) != *config)
+}
+
 /// The pipeline settings of the daemon configured at `path`, and whether its thresholds could be
 /// read. When they could not, the built-in ones stand in for them, and the window says so: the
 /// daemon refuses to start with such a file.

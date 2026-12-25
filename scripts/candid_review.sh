@@ -200,7 +200,7 @@ ERRORS_FOUND=0
 # 1. Check for unsafe code in business crates
 step "Audit 1: Checking #![forbid(unsafe_code)] Invariant"
 # Business crates (must match test_business_crates_forbid_unsafe_code in tests/invariants)
-BUSINESS_CRATES=(protocol policy vision inference-ort biometric-store evidence-store enrollment-cli admin-cli gui remote push-protocol push-sender frame lockstatus lock-widget)
+BUSINESS_CRATES=(protocol policy vision inference-ort biometric-store evidence-store enrollment-cli admin-cli gui gui-onboarding scene settings remote push-protocol push-sender frame lockstatus lock-widget)
 BUSINESS_PATHS=()
 for crate_name in "${BUSINESS_CRATES[@]}"; do
     BUSINESS_PATHS+=("crates/${crate_name}")
@@ -208,14 +208,16 @@ done
 UNSAFE_HITS=$(echo "$RAW_DIFF" | grep -E '^\+[^+].*\bunsafe\b' || true)
 FORBIDDEN_UNSAFE=$(git diff "$MERGE_BASE" -- "${BUSINESS_PATHS[@]}" 2>/dev/null | grep -E '^\+[^+].*\bunsafe\b' | grep -vE '^\+\s*//' || true)
 # A removed attribute only counts if the file no longer declares it (moves/reformatting are fine).
-# A deleted file counts too, unless every root of its crate still forbids unsafe code in all its modules.
+# A deleted file counts too, unless every root of its crate still forbids unsafe code in all its modules,
+# and so does every root this change adds: the code may have moved there.
 still_forbids_unsafe() {
     local file="$1" src="${1%%/src/*}/src" root verdict=1
     if [[ -e "$file" ]]; then
         grep -qE '^[[:space:]]*#!\[forbid\(unsafe_code\)\]' "$file"
         return
     fi
-    for root in "$src/lib.rs" "$src/main.rs"; do
+    for root in "$src/lib.rs" "$src/main.rs" \
+        $(git diff --name-only --diff-filter=A "$MERGE_BASE" -- 'crates/*/src/lib.rs' 'crates/*/src/main.rs'); do
         [[ -e "$root" ]] || continue
         grep -qE '^[[:space:]]*#!\[forbid\(unsafe_code\)\]' "$root" || return 1
         verdict=0

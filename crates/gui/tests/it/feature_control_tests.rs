@@ -41,7 +41,9 @@ use soos_gui::feature_control::{
     PRESENCE_DISABLE_FLAG, REMOTE_UNIT, SOOS_ETC_DIR, USER_SYSTEMCTL_TIMEOUT,
 };
 use soos_gui::onboarding::{RemoteConfigState, RemoteKeys, UnitState};
-use soos_gui::privileged::{PKEXEC_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM};
+use soos_gui::privileged::{
+    refusal, NOT_ALLOWED, PASSWORD_NOT_GIVEN, PKEXEC_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM,
+};
 
 fn workspace_file(relative: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -759,6 +761,43 @@ fn test_obt_executor_reports_denied_authorization() {
     let executor = SystemFeatureExecutor::new(fx.paths, runner);
     let result = applied(executor.execute(FeatureAction::SetNetworkLock { installed: true }));
     assert!(result.is_err());
+}
+
+/// A program that ends with this code.
+struct Ends(i32);
+
+impl ProgramRunner for Ends {
+    fn run(
+        &self,
+        _: &str,
+        _: &[String],
+        _: Option<Duration>,
+        _: usize,
+    ) -> Result<ProgramOutput, String> {
+        Ok(ProgramOutput {
+            success: self.0 == 0,
+            code: Some(self.0),
+            stdout: Vec::new(),
+        })
+    }
+}
+
+/// DUI37: `pkexec` ends with 126 when the person closed the question, and with 127 when it was not
+/// allowed for any other reason, a PC that cannot ask included. Only the first one says "password".
+#[test]
+fn test_dui37_a_refusal_says_what_is_known_of_it() {
+    let change = |code| {
+        let executor = SystemFeatureExecutor::new(fixture(false).paths, Arc::new(Ends(code)));
+        applied(executor.execute(FeatureAction::SetNetworkLock { installed: true })).unwrap_err()
+    };
+    assert_eq!(change(126), PASSWORD_NOT_GIVEN);
+    assert_eq!(change(127), NOT_ALLOWED);
+    assert!(!NOT_ALLOWED.contains("password"));
+    for other in [1, 2] {
+        assert_eq!(refusal(Some(other)), None);
+        assert!(change(other).starts_with("Failed to"), "{}", change(other));
+    }
+    assert_eq!(refusal(None), None);
 }
 
 #[test]

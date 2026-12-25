@@ -28,7 +28,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use soos_camera_v4l::{CameraConfigBuilder, CameraHealth, CameraManager, CameraStatus, Frame};
+use soos_camera_v4l::{
+    CameraConfig, CameraConfigBuilder, CameraHealth, CameraManager, CameraStatus, Frame,
+};
 
 use crate::camera_mode::{
     decide_camera_mode, probe_daemon_socket, CameraBlockReason, CameraMode, DaemonSocketProbe,
@@ -340,6 +342,17 @@ impl SystemCameraSourceBackend {
     }
 }
 
+/// How the app opens the camera itself, while the service is paused. It goes to sleep like the one
+/// of the service when no page shows it.
+#[must_use]
+pub fn direct_camera_config(device: PathBuf, allow_virtual: bool) -> CameraConfig {
+    CameraConfigBuilder::new()
+        .device_path(device)
+        .warmup_frames(0)
+        .allow_virtual_device(allow_virtual)
+        .build()
+}
+
 impl CameraSourceBackend for SystemCameraSourceBackend {
     fn probe(&self) -> SourceProbe {
         let socket = probe_daemon_socket(&self.socket_path);
@@ -372,12 +385,7 @@ impl CameraSourceBackend for SystemCameraSourceBackend {
         let allow_virtual =
             soos_camera_v4l::daemon_config::read_daemon_camera_config(&self.daemon_config)
                 .is_ok_and(|config| config.allow_virtual_camera);
-        let config = CameraConfigBuilder::new()
-            .device_path(device_path.clone())
-            .warmup_frames(0)
-            .idle_timeout(Duration::ZERO)
-            .allow_virtual_device(allow_virtual)
-            .build();
+        let config = direct_camera_config(device_path.clone(), allow_virtual);
         tracing::info!(
             "soos-daemon is not running; opening direct V4L2 camera device '{}'",
             device_path.display()

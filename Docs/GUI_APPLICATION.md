@@ -766,7 +766,7 @@ gets smaller, then leaves, before a function loses its place.
 - **Live**: the picture with four layers over it ("Face box", "Landmarks", "Liveness area", "Aligned face"), the
   analysis of the frame on screen in rows, the score and the avatar. The score is the likeness with the profile chosen
   in "Compare with", or the liveness when this account cannot read the templates. It belongs to the face in view: it
-  goes with it, and one second after the last new picture.
+  goes with it. One second after the last new picture the score, the values, the box and the pose are gone.
 - **Enrollment**: the picture with one pipe per sample that the session holds, the account to enrol with its live
   check, the four angles, and the avatar that builds itself with the samples.
 - **Profiles**: nothing is read before "Show profiles". Then the list, the details of one person with "Test live",
@@ -776,8 +776,10 @@ gets smaller, then leaves, before a function loses its place.
 
 Deleting and replacing a profile ask first, with the name of the person, and "Cancel" has the keyboard.
 
-**The camera belongs to Live and Enrollment.** On the two other pages the analysis stops and no picture is asked for, so
-the light of the camera goes off once the camera is released.
+**The camera belongs to Live and Enrollment.** On the two other pages the analysis stops and no picture is asked for.
+After `REST_AFTER` (2 s) the preview thread closes its connection to the service and keeps no picture, so the service
+puts the camera in standby after its own `idle_timeout_secs` (10 s by default). The camera that the app opens itself
+while the service is paused has the same default standby (`direct_camera_config`).
 
 ### 5.4 Start-up and motion
 

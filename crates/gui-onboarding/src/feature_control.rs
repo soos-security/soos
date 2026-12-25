@@ -29,8 +29,7 @@ use crate::onboarding::{
     UnitState, UserFileError,
 };
 use crate::privileged::{
-    password_not_given, read_bounded, Notify, PASSWORD_NOT_GIVEN, PKEXEC_PROGRAM,
-    SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM,
+    read_bounded, refusal, Notify, PKEXEC_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM,
 };
 
 /// Directory of the soos flag files.
@@ -1040,10 +1039,11 @@ impl SystemFeatureExecutor {
         what: &str,
     ) -> Result<(), String> {
         let out = self.runner.run(program, &args, deadline, 0)?;
+        let refused = refusal(out.code).filter(|_| program == PKEXEC_PROGRAM);
         if out.success {
             Ok(())
-        } else if program == PKEXEC_PROGRAM && password_not_given(out.code) {
-            Err(PASSWORD_NOT_GIVEN.to_owned())
+        } else if let Some(cause) = refused {
+            Err(cause.to_owned())
         } else {
             Err(format!(
                 "Failed to {what} (authorization denied or error, exit code {:?})",

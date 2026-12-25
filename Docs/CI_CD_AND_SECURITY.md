@@ -474,8 +474,9 @@ cargo deny --locked check
 | 1 — deterministic invariants | `scripts/candid_review.sh` | pre-commit, `save.sh`, CI `lint` |
 | 2 — AI reviewer report | `scripts/candid_subagent.sh` | `save.sh`, pre-push, CI `lint` (pull requests) |
 
-Layer 1 checks the diff for `unsafe` in the nine business crates, removal of
-`#![forbid(unsafe_code)]`, panics/prints in PAM production code, async runtimes in `crates/pam`,
+Layer 1 checks the diff for `unsafe` in the business crates (`BUSINESS_CRATES`), removal of
+`#![forbid(unsafe_code)]` (a deleted file is accepted only when every root of its crate, and every crate
+root that the branch adds, still declares it), panics/prints in PAM production code, async runtimes in `crates/pam`,
 banned crates, shell syntax and the English-only policy.
 
 Layer 1 lexing rules (GitHub #242, walkthrough 129):

@@ -920,3 +920,18 @@ fn test_dui36_try_again_opens_the_source_again() {
     );
     assert!(supervisor.is_trying());
 }
+
+/// DUI111: the camera that the app opens itself, while the service is paused, goes to sleep like the
+/// one of the service when no page shows it.
+#[test]
+fn test_dui111_the_camera_of_the_app_goes_to_sleep() {
+    let device = std::path::PathBuf::from("/dev/video7");
+    let config = soos_gui::camera_source::direct_camera_config(device.clone(), false);
+    assert_eq!(config.device_path, device);
+    assert!(!config.allow_virtual_device);
+    assert_eq!(
+        config.idle_timeout,
+        soos_camera_v4l::CameraConfig::default().idle_timeout
+    );
+    assert!(!config.idle_timeout.is_zero());
+}

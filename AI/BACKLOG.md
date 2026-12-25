@@ -2213,14 +2213,14 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 > **Branch**: `feat/gui-interface-rework` (#920.1 to #920.5 and #920.8); one branch of its own for #920.6 and for #920.7
 > **Spec**: `AI/architect_spec_desktop_interface.md`
 > **ADR**: 2026-12-25 "New Interface of the soos App"
-> **VERIFICATION_MATRIX**: DUI1–DUI109; migrated rows GUX3, GUX4, GUX8–GUX12, GFP3, GRE6, GLP2, GLP3, GLP6, GMO7–GMO9, GMO11, GMO13, GMO21, GMO22, BRV2, BRV6
+> **VERIFICATION_MATRIX**: DUI1–DUI116; migrated rows GUX3, GUX4, GUX8–GUX12, GFP3, GRE6, GLP2, GLP3, GLP6, GMO7–GMO9, GMO11, GMO13, GMO21, GMO22, BRV2, BRV6
 > **Status**: owner's go-ahead of 2026-12-25; in progress on its branch (draft pull request until every box below that belongs to it is checked).
 
-- [ ] **#920.1** — rules and foundations: ADR, `Docs/UI_DESIGN.md`, `Docs/UI_MOTION.md` section 13, prototype, architect spec and plan evaluation, crate `soos-scene` (DUI1–DUI27)
-- [ ] **#920.2** — shell and Live: cascade, glass, tabs, service menu, notices, change of page, picture with its layers, analysis, score, avatar, every state of the camera (DUI30–DUI49)
-- [ ] **#920.3** — Enrollment with one pipe per sample, and Profiles read only on request (DUI80–DUI99)
-- [ ] **#920.4** — Settings (crate `soos-settings`, eleven sections, search, every value that was read) and the tour of four pages (DUI50–DUI69, DUI100–DUI109)
-- [ ] **#920.5** — start-up "Orgue", its preference and "Play now" (DUI70–DUI74)
+- [x] **#920.1** — rules and foundations: ADR, `Docs/UI_DESIGN.md`, `Docs/UI_MOTION.md` section 13, prototype, architect spec and plan evaluation, crate `soos-scene` (DUI1–DUI27)
+- [x] **#920.2** — shell and Live: cascade, glass, tabs, service menu, notices, change of page, picture with its layers, analysis, score, avatar, every state of the camera (DUI30–DUI49)
+- [x] **#920.3** — Enrollment with one pipe per sample, and Profiles read only on request (DUI80–DUI99)
+- [x] **#920.4** — Settings (crate `soos-settings`, eleven sections, search, every value that was read) and the tour of four pages (DUI50–DUI69, DUI100–DUI109)
+- [x] **#920.5** — start-up "Orgue", its preference and "Play now" (DUI70–DUI74)
 - [ ] **#920.6** — one Save, one administrator password for the settings of root (separate pull request, security audit first)
 - [ ] **#920.7** — phone tile: state, battery, pairing code shown in the app (separate pull request; needs the battery of GitHub #921)
 - [ ] **#920.8** — finish: README pictures, documentation, measures after, removal of every drawing function that nothing uses, the owner's check on real hardware

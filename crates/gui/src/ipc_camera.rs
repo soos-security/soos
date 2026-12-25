@@ -45,6 +45,10 @@ const UNAVAILABLE_BACKOFF: Duration = Duration::from_millis(100);
 /// Delay between reconnection attempts after a transport failure.
 const RECONNECT_DELAY: Duration = Duration::from_millis(200);
 
+/// Without a question from the app for this long, no page shows the camera: the service is asked for
+/// nothing, so its camera goes to sleep.
+const REST_AFTER: Duration = Duration::from_secs(2);
+
 /// Failure reported by the daemon (or the transport) for a preview request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum IpcPreviewError {
@@ -84,6 +88,8 @@ pub struct IpcCameraManager {
     latest_frame: Arc<ArcSwapOption<Frame>>,
     is_ready: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    /// The app asked for a picture since the thread last looked.
+    wanted: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<IpcPreviewError>>>,
     status: Arc<CameraStatusCell>,
     worker_handle: Option<JoinHandle<()>>,
@@ -96,6 +102,7 @@ impl IpcCameraManager {
         let latest_frame = Arc::new(ArcSwapOption::empty());
         let is_ready = Arc::new(AtomicBool::new(false));
         let running = Arc::new(AtomicBool::new(true));
+        let wanted = Arc::new(AtomicBool::new(true));
         let last_error = Arc::new(Mutex::new(None));
         let status = Arc::new(CameraStatusCell::new());
 
@@ -104,6 +111,7 @@ impl IpcCameraManager {
             had_frame: AtomicBool::new(false),
             is_ready: Arc::clone(&is_ready),
             running: Arc::clone(&running),
+            wanted: Arc::clone(&wanted),
             last_error: Arc::clone(&last_error),
             status: Arc::clone(&status),
         };
@@ -119,6 +127,7 @@ impl IpcCameraManager {
             latest_frame,
             is_ready,
             running,
+            wanted,
             last_error,
             status,
             worker_handle: handle,
@@ -169,7 +178,7 @@ impl CameraManager for IpcCameraManager {
     }
 
     fn notify_activity(&self) {
-        // Querying preview frames continuously wakes daemon camera activity on demand.
+        self.wanted.store(true, Ordering::Release);
     }
 
     fn stop(&self) {
@@ -204,6 +213,7 @@ struct WorkerState {
     had_frame: AtomicBool,
     is_ready: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    wanted: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<IpcPreviewError>>>,
     status: Arc<CameraStatusCell>,
 }
@@ -232,6 +242,15 @@ impl WorkerState {
 
     fn not_ready(&self) {
         self.is_ready.store(false, Ordering::Release);
+    }
+
+    /// Nobody looks: nothing of the last picture is kept, and the next one is a first one.
+    fn rest(&self) {
+        self.not_ready();
+        self.latest_frame.store(None);
+        self.had_frame.store(false, Ordering::Release);
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.status.set(CameraStatus::Starting);
     }
 }
 
@@ -453,8 +472,20 @@ fn poll_once(stream: &mut UnixStream, uid: u32, state: &WorkerState) -> PollStep
 
 fn run_ipc_camera_worker(socket_path: PathBuf, state: &WorkerState) {
     let uid = nix::unistd::getuid().as_raw();
+    let mut asked = Instant::now();
+    let mut wanted = || {
+        if state.wanted.swap(false, Ordering::AcqRel) {
+            asked = Instant::now();
+        }
+        asked.elapsed() < REST_AFTER
+    };
 
     while state.running.load(Ordering::Acquire) {
+        if !wanted() {
+            state.rest();
+            thread::sleep(UNAVAILABLE_BACKOFF);
+            continue;
+        }
         let mut stream = match UnixStream::connect(&socket_path) {
             Ok(s) => s,
             Err(_) => {
@@ -466,7 +497,7 @@ fn run_ipc_camera_worker(socket_path: PathBuf, state: &WorkerState) {
         };
         configure_stream(&stream);
 
-        while state.running.load(Ordering::Acquire) {
+        while state.running.load(Ordering::Acquire) && wanted() {
             let started = Instant::now();
             match poll_once(&mut stream, uid, state) {
                 PollStep::Cadence => thread::sleep(frame_cadence_delay(started.elapsed())),

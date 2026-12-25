@@ -62,6 +62,24 @@ impl WorkerSharedInput {
         *current = session;
         self.enrollment_reading.store(None);
     }
+
+    /// The last picture and its match score, both of the same analysis: the worker publishes them
+    /// while it holds the lock of the session.
+    pub fn take(
+        &self,
+        slot: &ArcSwapOption<LatestFrameData>,
+    ) -> (Option<Arc<LatestFrameData>>, Option<f32>) {
+        let _published = self
+            .enrollment_session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let frame = slot.load_full();
+        let score = *self
+            .live_match_score
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (frame, score)
+    }
 }
 
 /// Replaces the live-verification match reference after a profile selection (GitHub #298).
@@ -402,14 +420,6 @@ pub fn spawn_vision_worker(
                                     .as_ref()
                                     .is_some_and(|p| pipeline.config().pad_passes(p, modality));
 
-                                // Handle live 1-to-1 verification matching if reference is set
-                                match &analysis.embedding {
-                                    Some(emb) => {
-                                        update_live_match_score(&shared_input, emb.as_slice());
-                                    }
-                                    None => clear_live_match_score(&shared_input),
-                                }
-
                                 let pad_threshold =
                                     pipeline.config().effective_pad_threshold(modality);
                                 let seen = number > 0
@@ -454,6 +464,12 @@ pub fn spawn_vision_worker(
                                     );
                                     Arc::new(EnrollmentReading::new(session, number, feedback))
                                 });
+                                match &analysis.embedding {
+                                    Some(emb) => {
+                                        update_live_match_score(&shared_input, emb.as_slice());
+                                    }
+                                    None => clear_live_match_score(&shared_input),
+                                }
                                 let replaced = latest_frame_slot.swap(Some(Arc::new(frame_data)));
                                 shared_input.enrollment_reading.store(reading);
                                 drop(session);

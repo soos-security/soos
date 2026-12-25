@@ -58,7 +58,8 @@ use crate::onboarding::{
 };
 use crate::preferences::{Preferences, PreferencesStore};
 use crate::privileged::{
-    PkexecExecutor, PrivilegedAction, PrivilegedOutcome, TaskRunner, PASSWORD_NOT_GIVEN,
+    PkexecExecutor, PrivilegedAction, PrivilegedOutcome, TaskRunner, NOT_ALLOWED,
+    PASSWORD_NOT_GIVEN,
 };
 use crate::profiles_load::{save_needs_confirmation, ProfilesLoadGate};
 use crate::proximity_status::{shown_rows, ProximityPoll, StatusRow, PROXIMITY_RUNTIME_DIR};
@@ -70,7 +71,7 @@ use crate::state::{EnrollmentGuiState, EnrollmentPhase, LatestFrameData, Profile
 use crate::store_mode::GuiStore;
 use crate::store_tasks::{StoreTask, StoreTaskOutcome, StoreTaskRunner};
 use crate::theme;
-use crate::thresholds::DEFAULT_THRESHOLDS;
+use crate::thresholds::{thresholds_changed, CHANGED_THRESHOLDS, DEFAULT_THRESHOLDS};
 use crate::worker::{spawn_vision_worker, WorkerSharedInput};
 
 mod settings_page;
@@ -115,6 +116,8 @@ pub struct SoosApp {
     /// Why the selected profile cannot be live-matched (template of another embedding model,
     /// GitHub #278), shown instead of a score.
     match_reference_note: Option<String>,
+    /// The match score of the picture on screen.
+    score: Option<f32>,
     latest_frame_slot: Arc<ArcSwapOption<LatestFrameData>>,
     worker_input: Arc<WorkerSharedInput>,
     worker_running: Arc<AtomicBool>,
@@ -171,6 +174,8 @@ pub struct SoosApp {
     feature_runner: FeatureRunner,
     /// A refresh was requested while the feature runner was busy.
     refresh_pending: bool,
+    /// A change ended, and the state after it is not read yet.
+    settling: bool,
     /// A change asked for while the features were being read.
     waiting_action: Option<FeatureAction>,
     /// What the change that is running turns off besides its own row.
@@ -225,8 +230,8 @@ enum Dialog {
     },
     /// Delete the profile of this account.
     Delete { uid: u32 },
-    /// The administrator password was not given.
-    Refused,
+    /// The system did not run the action, for this reason.
+    Refused(String),
     /// Turn this row of the settings on or off.
     Turn {
         name: &'static str,
@@ -354,6 +359,7 @@ impl SoosApp {
             camera,
             pipeline,
             match_reference_note: None,
+            score: None,
             latest_frame_slot,
             worker_input,
             worker_running,
@@ -388,6 +394,7 @@ impl SoosApp {
             features: FeatureSnapshot::unknown(),
             feature_runner,
             refresh_pending: false,
+            settling: false,
             waiting_action: None,
             also_off: None,
             reading: None,
@@ -586,6 +593,13 @@ impl SoosApp {
         summaries.sort_by_key(|s| s.uid);
         self.profiles.profiles = summaries;
         self.profiles.unread = unread;
+        // The profile that the face is compared with may be a new one.
+        let selected = self.profiles.selected_uid;
+        if let Some(uid) =
+            selected.filter(|uid| self.profiles.profiles.iter().any(|p| p.uid == *uid))
+        {
+            self.compare_with(Some(uid));
+        }
         self.failure = match names.as_slice() {
             // What could not be read before can be read now. Another failure stays.
             [] => self.failure.take().filter(|_| !failed_before),
@@ -633,7 +647,9 @@ impl SoosApp {
                 self.failure = None;
                 self.message.say(done);
             }
-            Err(cause) if cause == PASSWORD_NOT_GIVEN => self.dialog = Some(Dialog::Refused),
+            Err(cause) if [PASSWORD_NOT_GIVEN, NOT_ALLOWED].contains(&cause.as_str()) => {
+                self.dialog = Some(Dialog::Refused(cause));
+            }
             Err(cause) => {
                 tracing::warn!("an administrator action failed");
                 self.failure = Some(sentence(&cause));
@@ -1113,7 +1129,18 @@ impl SoosApp {
             .into_iter()
             .flatten();
         let sonar = shown_sonar_row(self.sonar.view_at(now));
-        let thresholds = self.default_thresholds.then_some(DEFAULT_THRESHOLDS);
+        let now = self
+            .reading
+            .as_ref()
+            .and_then(|reading| reading.thresholds.as_ref());
+        // The models of a simulated camera judge with thresholds of their own.
+        let changed = self.models_verified
+            && thresholds_changed(self.pipeline.config(), now.map(|now| &now.thresholds));
+        let thresholds = if self.default_thresholds {
+            Some(DEFAULT_THRESHOLDS)
+        } else {
+            changed.then_some(CHANGED_THRESHOLDS)
+        };
         phone.chain(key).chain(sonar).chain(thresholds).collect()
     }
 
@@ -1139,8 +1166,7 @@ impl SoosApp {
                     .profiles
                     .selected_uid
                     .and_then(|uid| self.profiles.profiles.iter().find(|p| p.uid == uid));
-                let score = self.worker_input.live_match_score.lock();
-                let score = score.ok().and_then(|score| *score);
+                let score = self.score;
                 let with = match person {
                     None if self.store.uses_polkit() => Comparison::Nothing {
                         why:
@@ -1335,22 +1361,26 @@ impl SoosApp {
             }
             Dialog::Delete { uid } => {
                 let name = self.profiles.name(*uid);
-                (
-                    format!("Delete the profile of {name}?"),
+                let text = if matches!(self.store, GuiStore::Developer { .. }) {
+                    "The profile leaves this developer store. This cannot be undone.".to_string()
+                } else {
                     format!(
                         "This PC will no longer recognize {name}. The password keeps working. \
                          This cannot be undone."
-                    ),
+                    )
+                };
+                (
+                    format!("Delete the profile of {name}?"),
+                    text,
                     [
                         (Kind::Quiet, "Cancel"),
                         (Kind::DangerPrimary, "Delete profile"),
                     ],
                 )
             }
-            Dialog::Refused => (
+            Dialog::Refused(cause) => (
                 "Nothing was changed".to_string(),
-                "The administrator password was not given, so soos kept the previous settings."
-                    .to_string(),
+                format!("{cause}, so soos kept the previous settings."),
                 [(Kind::Quiet, "Cancel"), (Kind::Primary, "Try again")],
             ),
             Dialog::Turn {
@@ -1386,7 +1416,7 @@ impl SoosApp {
                 None
             }
             Dialog::Commands(_) => None,
-            Dialog::Refused => self.asked.clone(),
+            Dialog::Refused(_) => self.asked.clone(),
         };
         if let Some(next) = next {
             self.carry_out(ctx, next);
@@ -1432,7 +1462,7 @@ impl SoosApp {
         }
         let view = TourView {
             reading: self.reading.as_ref(),
-            busy: self.prompt_open() || self.feature_runner.is_changing(),
+            busy: self.changes_wait(),
             failure: self.failure.as_deref(),
         };
         let unit = Unit::new(ctx.content_rect().size());
@@ -1519,7 +1549,8 @@ impl eframe::App for SoosApp {
             self.track_camera_status(self.camera.status());
         }
 
-        let latest = self.latest_frame_slot.load_full();
+        let (latest, score) = self.worker_input.take(&self.latest_frame_slot);
+        self.score = score;
         self.enrollment.reading = self.worker_input.enrollment_reading.load_full();
         if let Some(frame) = &latest {
             self.show_frame(&ctx, frame);

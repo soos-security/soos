@@ -306,6 +306,42 @@ fn test_fil_candid_flags_a_deleted_file_when_its_crate_is_not_guarded() {
     assert!(!ok, "{output}");
 }
 
+/// The root of the crate that lost the file does not speak for a crate that this change adds: the code
+/// may have gone there.
+#[test]
+fn test_fil_candid_flags_a_file_that_leaves_for_an_unguarded_crate() {
+    for (root, passes) in [
+        (PLAIN.to_owned(), false),
+        (format!("{FORBID}{PLAIN}"), true),
+    ] {
+        let repo = guarded_repo(if passes { "forbid_kept" } else { "forbid_left" });
+        repo.git(&["rm", "-q", "crates/gui/src/old.rs"]);
+        repo.write("crates/gui/src/lib.rs", &format!("{FORBID}{PLAIN}"));
+        repo.write("crates/elsewhere/src/lib.rs", &root);
+        repo.commit("feat: move the module to its own crate");
+        let (ok, output) = repo.candid_review();
+        assert_eq!(ok, passes, "{output}");
+    }
+}
+
+/// The crates that hold the code of the desktop app are business crates like the app itself.
+#[test]
+fn test_fil_candid_covers_the_crates_of_the_desktop_app() {
+    let script = include_str!("../../../scripts/candid_review.sh");
+    let list = script
+        .lines()
+        .find_map(|line| line.strip_prefix("BUSINESS_CRATES=("))
+        .unwrap();
+    for name in ["gui", "gui-onboarding", "scene", "settings"] {
+        assert!(
+            list.trim_end_matches(')')
+                .split(' ')
+                .any(|item| item == name),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn test_fil_candid_ignores_upstream_commits_after_branch_point() {
     let base = "pub fn authenticate() -> i32 {\n    lookup().unwrap()\n}\n";

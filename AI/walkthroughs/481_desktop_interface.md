@@ -3,7 +3,7 @@
 Branch `feat/gui-interface-rework`. ADR 2026-12-25 "New Interface of the soos App". Spec
 `AI/architect_spec_desktop_interface.md`, plan evaluation `AI/plan_evaluator_report.md`. Look `Docs/UI_DESIGN.md`,
 motion `Docs/UI_MOTION.md` section 13, drawings `Docs/SCENE_CRATE.md`, settings `Docs/SETTINGS_CRATE.md`, app
-`Docs/GUI_APPLICATION.md` section 5. Matrix DUI1–DUI109.
+`Docs/GUI_APPLICATION.md` section 5. Matrix DUI1–DUI116.
 
 ## 1. What changes for a person
 
@@ -36,6 +36,23 @@ Found on the way and corrected:
 - `soos-remote` refuses `locate_funnel` without `allow_funnel`, and the app before could write exactly that. The page now
   has the position over the Internet turned off first, by the person. `keys_to_clear`, pinned by a test, is unchanged:
   its extension is a question to the owner.
+
+An independent audit of the finished branch (Phase 3, read only, fresh context) found no way to open two administrator
+prompts, no prompt without a click, no leak and no reachable panic. It found ten defects; each was reproduced by a test
+that failed before its correction, except the two of the review script, which have their own:
+
+- "Copy commands" joined steps that are opposites or a check to read first (seal then unseal the key; publish the page
+  before the check of port 443). Each step now has its own "Copy" (DUI110).
+- The camera stayed on while Profiles or Settings was shown, as in the app before, although the page said otherwise: the
+  thread of the service preview went on asking, and the camera opened by the app itself had no standby (DUI111).
+- After a new enrolment of the person being compared, Live went on comparing with the replaced template (DUI112).
+- A camera that froze left its values, its box and its pose on screen; only the score left (DUI113).
+- The score could belong to the analysis after the picture on screen (DUI114).
+- Thresholds changed in `daemon.toml` while the app was open were not applied, and nothing said so (DUI115).
+- A click on a switch just after its change asked for the same change again, with a second password (DUI116).
+- `pkexec` 127 was always called a password that was not given (DUI37).
+- The question before a deletion from a developer store spoke of this PC (DUI91).
+- `scripts/candid_review.sh`: see section 3.
 
 ## 3. Contracts that changed
 
@@ -76,7 +93,8 @@ the same thing now.
 | `gcv_review_tests` | two invented times in a frame | the fields that remain |
 
 `scripts/candid_review.sh` (added): a deleted file counted as a dropped `forbid(unsafe_code)`. The rule now looks at
-the roots of its crate, which must still forbid unsafe code. Three tests, the first ones of this rule.
+the roots of its crate, and at every crate root that the branch adds: all of them must forbid unsafe code. The crates
+`gui-onboarding`, `scene` and `settings` join the list of business crates. Five tests, the first ones of this rule.
 
 ## 4. Checks
 
@@ -88,8 +106,8 @@ Figures of 2026-12-25, one laptop on mains power in the mode "power-saver", simu
 | Memory in use, Live | 148 MB | 156 MB | + 30 MB |
 | Program | 38,498,672 bytes | 39,558,856 bytes | + 3 MB |
 | Interface thread per frame, Live | 0.55 ms | 0.76 ms | + 10 % |
-| Interface thread at rest, Profiles / Settings | 0 / no such page | 3.9 % / 4.9 % of one core | 4 % |
-| Pictures per second at rest | 0 | 20, none without the focus or with reduced motion | 20 |
+| Interface thread at rest, Profiles / Settings | Profiles kept the camera and its analysis running / no such page | 3.9 % / 4.9 % of one core, camera off | 4 % |
+| Pictures per second at rest | those of the camera | 20, none without the focus or with reduced motion | 20 |
 
 **Not met**: the time per frame of Live (+ 0.21 ms, which is 0.6 % of one core at the 30 pictures per second of a
 camera), Settings at rest (4.9 % in this mode), and the first window by about 10 ms, within the spread of the

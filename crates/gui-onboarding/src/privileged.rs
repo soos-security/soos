@@ -125,14 +125,19 @@ pub trait PrivilegedExecutor: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PkexecExecutor;
 
-/// The cause given when the administrator password was not given: `pkexec` ends with 126 (the
-/// window was closed) or 127 (not authorized) and nothing was run.
+/// `pkexec` ended with 126: the person closed the question.
 pub const PASSWORD_NOT_GIVEN: &str = "The administrator password was not given";
+/// `pkexec` ended with 127: not allowed, or not able to ask. It does not say which.
+pub const NOT_ALLOWED: &str = "The system did not allow it";
 
-/// Whether `pkexec` ended without running anything because the password was not given.
+/// Why `pkexec` ran nothing; `None` when it ran the program.
 #[must_use]
-pub fn password_not_given(code: Option<i32>) -> bool {
-    matches!(code, Some(126 | 127))
+pub fn refusal(code: Option<i32>) -> Option<&'static str> {
+    match code {
+        Some(126) => Some(PASSWORD_NOT_GIVEN),
+        Some(127) => Some(NOT_ALLOWED),
+        _ => None,
+    }
 }
 
 fn pkexec_status(args: &[&str], what: &str) -> Result<(), String> {
@@ -143,8 +148,8 @@ fn pkexec_status(args: &[&str], what: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to invoke pkexec: {e}"))?;
     if status.success() {
         Ok(())
-    } else if password_not_given(status.code()) {
-        Err(PASSWORD_NOT_GIVEN.to_string())
+    } else if let Some(cause) = refusal(status.code()) {
+        Err(cause.to_string())
     } else {
         Err(format!(
             "Failed to {what} (authorization denied or error, exit code {:?})",
@@ -218,8 +223,8 @@ fn list_profiles() -> Result<Vec<EnrolledUserSummary>, String> {
             return Err(format!("Failed to read the soos-enroll profile list: {e}"));
         }
     };
-    if password_not_given(status.code()) {
-        return Err(PASSWORD_NOT_GIVEN.to_string());
+    if let Some(cause) = refusal(status.code()) {
+        return Err(cause.to_string());
     }
     if !status.success() {
         return Err("Loading profiles via Polkit was denied or failed".to_string());
@@ -316,8 +321,8 @@ pub fn import_template_with(
     let status = child
         .wait()
         .map_err(|e| format!("Failed to wait for pkexec: {e}"))?;
-    if password_not_given(status.code()) {
-        return Err(PASSWORD_NOT_GIVEN.to_string());
+    if let Some(cause) = refusal(status.code()) {
+        return Err(cause.to_string());
     }
     if !status.success() {
         return Err(format!(

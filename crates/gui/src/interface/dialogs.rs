@@ -23,7 +23,7 @@ pub struct Question<'a> {
     pub text: String,
     /// Why the last answer did not work, shown under the text.
     pub cause: Option<&'a str>,
-    /// What to do, then the lines to copy, which can be empty.
+    /// What to do, then the lines to copy, which can be empty. Each step has its own "Copy".
     pub commands: &'a [(String, String)],
     /// What stands in place of the answers while the app waits.
     pub waiting: Option<&'a str>,
@@ -32,15 +32,15 @@ pub struct Question<'a> {
     pub answers: &'a [(Kind, &'a str)],
 }
 
-/// Shows `question` over the window. Returns the answer that was given.
+/// Shows `question` over the window. Returns the answer that was given. The numbers after the last
+/// answer are the steps, from the first: the one whose lines are to copy.
 pub fn ask(ctx: &Context, unit: Unit, question: &Question<'_>) -> Option<usize> {
     let waits = question.waiting.is_some();
     let (answer, leave) = shell::dialog(ctx, unit, &question.title, DIALOG_W, |ui, opens| {
         shell::heading(ui, unit, &question.title, 40.0);
         shell::words(ui, unit, &question.text, 27.0);
-        if !question.commands.is_empty() {
-            steps(ui, unit, question.commands);
-        }
+        let copy = steps(ui, unit, question.commands)
+            .map(|step| question.answers.len().saturating_add(step));
         if let Some(cause) = question.cause {
             cause_line(ui, unit, cause);
         }
@@ -48,30 +48,39 @@ pub fn ask(ctx: &Context, unit: Unit, question: &Question<'_>) -> Option<usize> 
             waiting_line(ui, unit, text);
         }
         if question.answers.is_empty() {
-            return None;
+            return copy;
         }
         let answers: Vec<(Kind, &str, bool)> = question
             .answers
             .iter()
             .map(|(kind, text)| (*kind, *text, !waits))
             .collect();
-        shell::dialog_buttons(ui, unit, &answers, opens.then_some(0))
+        shell::dialog_buttons(ui, unit, &answers, opens.then_some(0)).or(copy)
     });
     let cancelled = leave && !waits && !question.answers.is_empty();
     answer.or(cancelled.then_some(0))
 }
 
-/// Commands with what they do. Many of them scroll: the answers stay on screen.
-fn steps(ui: &mut Ui, unit: Unit, steps: &[(String, String)]) {
+/// Commands with what they do. Many of them scroll: the answers stay on screen. Returns the one to
+/// copy.
+fn steps(ui: &mut Ui, unit: Unit, steps: &[(String, String)]) -> Option<usize> {
+    if steps.is_empty() {
+        return None;
+    }
     let most = ui.ctx().content_rect().height() * 0.5;
-    ScrollArea::vertical().max_height(most).show(ui, |ui| {
-        for (say, lines) in steps {
-            shell::words(ui, unit, say, 25.0);
-            if !lines.is_empty() {
-                shell::command(ui, unit, lines);
+    let scroll = ScrollArea::vertical().max_height(most);
+    scroll
+        .show(ui, |ui| {
+            let mut copy = None;
+            for (step, (say, lines)) in steps.iter().enumerate() {
+                shell::words(ui, unit, say, 25.0);
+                if !lines.is_empty() && shell::command(ui, unit, lines, step) {
+                    copy = Some(step);
+                }
             }
-        }
-    });
+            copy
+        })
+        .inner
 }
 
 fn cause_line(ui: &mut Ui, unit: Unit, cause: &str) {

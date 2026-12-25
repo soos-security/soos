@@ -542,6 +542,50 @@ fn test_dui47_layers_and_comparison_ask_for_one_thing() {
     assert_eq!(page.click("Compare with bob"), Some(Ask::Compare(1001)));
 }
 
+/// DUI113: after a second without a new picture nothing on the page is a reading any more: the values are
+/// dashes and the box leaves the face. The next picture brings them back.
+#[test]
+fn test_dui113_a_camera_that_stopped_gives_no_reading() {
+    let mut one = frame(1);
+    let mut page = Bench::new(DESIGN, MotionPrefs::REDUCED);
+    let (mut score, mut head) = (Score::default(), Head::default());
+    let card = card(&Absence::NotStarted);
+    let mut show = |frame: &LatestFrameData| {
+        let view = View {
+            feed: Feed {
+                picture: Some((frame, egui::TextureId::default())),
+                card: &card,
+                details: false,
+                paused: false,
+                busy: false,
+            },
+            aligned: None,
+            layers: Layers::default(),
+            with: NOBODY,
+            people: &[],
+            lines: &[],
+        };
+        page.show(|page| live::show(page, &view, &mut score, &mut head));
+        let read = page.says("30 per second") && page.says("98.1 %") && page.says("Live · 0.97");
+        let hidden = page.words().iter().filter(|(text, _)| text == "—").count();
+        (read, hidden, page.repaint)
+    };
+    let (read, _, _) = show(&one);
+    assert!(read);
+    for _ in 0..50 {
+        let (read, _, repaint) = show(&one);
+        assert!(read && repaint < Duration::from_secs(1), "{repaint:?}");
+    }
+    for _ in 0..20 {
+        show(&one);
+    }
+    let (read, hidden, _) = show(&one);
+    assert!(!read);
+    assert_eq!(hidden, live::ROWS);
+    one.sequence += 1;
+    assert!(show(&one).0, "a new picture brings them back");
+}
+
 /// The relief moves with the pictures of the camera. When none has come for a second the score goes with
 /// it, and the page asks for nothing: a camera that stopped never looks alive.
 #[test]

@@ -64,5 +64,6 @@ pub fn reading(daemon: &str, remote: &str) -> Reading {
         threshold: None,
         eyes: LockEyes::Off(OffReason::NotConfigured),
         protected: false,
+        thresholds: None,
     }
 }

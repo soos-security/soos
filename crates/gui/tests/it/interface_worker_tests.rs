@@ -18,9 +18,10 @@ use soos_gui::state::LatestFrameData;
 use soos_gui::worker::{spawn_vision_worker, WorkerSharedInput};
 use soos_inference_ort::{
     BoundingBox, FaceDetection, FaceDetector, InferenceError, MockEmbeddingExtractor,
-    MockPadDetector,
+    MockFaceDetector, MockPadDetector,
 };
 use soos_vision::{VisionPipeline, VisionPipelineConfig};
+use zeroize::Zeroizing;
 
 use crate::common::{wait_until, SETTLE_TIMEOUT};
 
@@ -38,7 +39,8 @@ impl CameraManager for CountingCamera {
         // A camera is slower than a question: otherwise the worker never sleeps.
         thread::sleep(Duration::from_millis(2));
         let sequence = self.sequence.fetch_add(1, Ordering::SeqCst) as u64;
-        let pixels = vec![128; 320 * 240 * 3];
+        // Sharp enough for a face to be read.
+        let pixels = (0..320 * 240 * 3).map(|i: u32| (i % 251) as u8).collect();
         Some(Arc::new(Frame::new(
             pixels,
             320,
@@ -66,13 +68,22 @@ enum Scene {
     Face,
     Empty,
     Broken,
+    /// A face, then nobody, in turn.
+    Coming(bool),
 }
 
 struct SceneDetector(Arc<Mutex<Scene>>);
 
 impl FaceDetector for SceneDetector {
-    fn detect(&self, _: &[u8], _: u32, _: u32) -> Result<Vec<FaceDetection>, InferenceError> {
-        match *self.0.lock().unwrap() {
+    fn detect(&self, rgb: &[u8], w: u32, h: u32) -> Result<Vec<FaceDetection>, InferenceError> {
+        let mut scene = self.0.lock().unwrap();
+        if let Scene::Coming(there) = &mut *scene {
+            *there = !*there;
+        }
+        match *scene {
+            Scene::Coming(true) => {
+                MockFaceDetector::new_centered_face(320, 240, 0.9).detect(rgb, w, h)
+            }
             Scene::Face => Ok(vec![FaceDetection {
                 box_: BoundingBox {
                     x1: 100.0,
@@ -83,7 +94,7 @@ impl FaceDetector for SceneDetector {
                 score: 0.9,
                 landmarks: None,
             }]),
-            Scene::Empty => Ok(Vec::new()),
+            Scene::Empty | Scene::Coming(false) => Ok(Vec::new()),
             Scene::Broken => Err(InferenceError::DetectionFailed("broken on purpose".into())),
         }
     }
@@ -205,4 +216,28 @@ fn test_dui42_unknown_numbers_are_unknown() {
     let counted = bench.next(|f| f.fps.is_some());
     assert!(counted.fps.is_some_and(|rate| rate > 1.0));
     assert!(!counted.failed);
+}
+
+/// DUI114: the picture and the score that the window takes come from the same analysis: a score never
+/// stands beside a picture without a face, and a face never stands without its score.
+#[test]
+fn test_dui114_the_score_and_the_picture_come_together() {
+    let input = WorkerSharedInput::default();
+    *input.match_reference.lock().unwrap() = Some(Zeroizing::new(vec![0.1; 128]));
+    let bench = Bench::start(Scene::Coming(false), input);
+    bench.next(|f| f.detections.len() == 1);
+    let (mut faces, mut nobody) = (0, 0);
+    let end = std::time::Instant::now() + Duration::from_millis(400);
+    while std::time::Instant::now() < end {
+        thread::sleep(Duration::from_micros(200));
+        let (frame, score) = bench.input.take(&bench.slot);
+        let frame = frame.unwrap();
+        assert_eq!(frame.detections.len() == 1, score.is_some(), "{frame:?}");
+        if score.is_some() {
+            faces += 1;
+        } else {
+            nobody += 1;
+        }
+    }
+    assert!(faces > 10 && nobody > 10, "{faces} {nobody}");
 }

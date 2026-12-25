@@ -191,9 +191,31 @@ pub struct Score {
     relief: Triangles,
     /// Sequence of the frame whose reading they were given last.
     read: Option<u64>,
+    /// Sequence of the frame on screen, and when it came.
+    shown: Option<(u64, f64)>,
 }
 
 impl Score {
+    /// `frame`, unless nothing new came for a second: what it says is not a reading any more.
+    fn fresh<'f>(
+        &mut self,
+        ctx: &egui::Context,
+        frame: Option<&'f LatestFrameData>,
+    ) -> Option<&'f LatestFrameData> {
+        let now = ctx.input(|i| i.time);
+        let since = frame.map(|frame| match self.shown {
+            Some((sequence, since)) if sequence == frame.sequence => (sequence, since),
+            _ => (frame.sequence, now),
+        });
+        self.shown = since;
+        let left = since?.1 + FRESH_S - now;
+        if left <= 0.0 {
+            return None;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        frame
+    }
+
     /// Gives the reliefs the reading of `frame`, once, lets the time pass and gives back what is still
     /// true: without a reading they go at once, and without a new one for a second they go as well.
     fn follow<'a>(
@@ -244,6 +266,9 @@ impl View<'_> {
     }
 }
 
+/// How long a picture stands for the present.
+const FRESH_S: f64 = 1.0;
+
 /// Rows of the analysis that are always there.
 pub const ROWS: usize = 6;
 
@@ -257,9 +282,10 @@ pub fn show(
     let tiles = page.grid.live(ROWS + view.lines.len());
     let said = verdict(view.frame(), &view.with);
     let said = score.follow(page.ui.ctx(), view.frame(), said);
-    let picture = picture_tile(page, tiles.get(0), view);
+    let fresh = score.fresh(page.ui.ctx(), view.frame());
+    let picture = picture_tile(page, tiles.get(0), view, fresh);
     let compare = page.tile(tiles.get(1), |ui, unit| {
-        analysis(ui, unit, tiles.get(1), view)
+        analysis(ui, unit, tiles.get(1), view, fresh)
     });
     page.tile(tiles.get(2), |ui, unit| {
         let fade = score_fade(ui, &said);
@@ -268,7 +294,7 @@ pub fn show(
         });
     });
     if let Some(tile) = tiles.all.get(3).copied().flatten() {
-        head::show(page, tile, view.frame(), head, 1.0);
+        head::show(page, tile, fresh, head, 1.0);
     }
     picture.or(compare)
 }
@@ -277,22 +303,29 @@ pub fn show(
 // Picture
 // ---------------------------------------------------------------------------------------------
 
-fn picture_tile(page: &mut Page<'_>, tile: Rect, view: &View<'_>) -> Option<Ask> {
+/// `fresh`: the frame, while it is a reading of the present.
+fn picture_tile(
+    page: &mut Page<'_>,
+    tile: Rect,
+    view: &View<'_>,
+    fresh: Option<&LatestFrameData>,
+) -> Option<Ask> {
     let place = match feed::show(page, tile, &view.feed) {
         Ok(place) => place,
         Err(ask) => return ask,
     };
-    let frame = view.frame()?;
     let ask = page.over(|ui, unit| {
-        layers(ui, unit, place, frame, view);
+        if let Some(frame) = fresh {
+            layers(ui, unit, place, frame, view);
+        }
         layer_buttons(ui, unit, place, view)
     });
-    let sentence = match frame.detections.len() {
+    let sentence = fresh.and_then(|frame| match frame.detections.len() {
         _ if frame.failed => None,
         0 => Some("No face in view"),
         1 => None,
         _ => Some("Several faces in view. Only one person at a time."),
-    };
+    });
     if let Some(sentence) = sentence {
         page.over(|ui, unit| feed::caption(ui, unit, place, sentence, 104.0));
     }
@@ -430,7 +463,13 @@ fn tone(tone: RowTone) -> Tone {
     }
 }
 
-fn analysis(ui: &mut Ui, unit: Unit, tile: Rect, view: &View<'_>) -> Option<Ask> {
+fn analysis(
+    ui: &mut Ui,
+    unit: Unit,
+    tile: Rect,
+    view: &View<'_>,
+    fresh: Option<&LatestFrameData>,
+) -> Option<Ask> {
     let inner = tile.shrink2(vec2(unit.px(34.0), unit.px(30.0)));
     let head = Rect::from_min_size(inner.min, vec2(inner.width(), unit.px(50.0)));
     ui.painter().text(
@@ -442,7 +481,7 @@ fn analysis(ui: &mut Ui, unit: Unit, tile: Rect, view: &View<'_>) -> Option<Ask>
     );
     let ask = compare(ui, unit, head, view);
     let list = inner.with_min_y(head.max.y + unit.px(8.0));
-    let values = rows(view.frame())
+    let values = rows(fresh)
         .into_iter()
         .map(|(label, value)| (label, value, ""));
     let lines = view.lines.iter().map(|line| {

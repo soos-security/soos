@@ -244,7 +244,7 @@ Rules:
 8. A warning that is known ends the start-up at once: remote camera view, alarm that went off, developer store, failed
    action, camera problem. A camera view that this account does not have is the usual case, not a problem. A stopped
    service does not end it: its sentence stands whole over the picture. The tour waits for the end of the start-up.
-9. On Profiles and Settings the vision worker neither analyses nor asks for a picture (`WorkerSharedInput::camera_idle`).
+9. On Profiles and Settings the vision worker neither analyses nor asks for a picture (`WorkerSharedInput::camera_idle`), and the camera goes to standby in both modes (DUI111).
 10. The preview judges with the thresholds of `daemon.toml` (`soos_enrollment_cli::read_enrollment_thresholds`, the
     reader of `soos-enroll`). When the file cannot be used, the built-in ones stand in and the analysis says so.
 11. A normal user is never given a match score or word: the template is readable by root or in the developer store

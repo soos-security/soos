@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 
 use soos_camera_v4l::daemon_config::{read_daemon_config_text, DaemonConfigError};
+use soos_enrollment_cli::{enrollment_thresholds_from_read, EnrollmentThresholds};
 use soos_lock_eyes::{Density, LockEyes};
 use soos_settings::{
     entry, read_daemon, read_lights, read_remote, Account, Command, Entry, Fact, Kind, Known,
@@ -66,7 +67,7 @@ const LOCATE_FUNNEL: &str = "remote.locate_funnel";
 const EYES: &str = "lock-eyes.enabled";
 
 /// Everything that was read at one moment.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Reading {
     /// The features, as the tour shows them.
     pub features: FeatureSnapshot,
@@ -80,6 +81,8 @@ pub struct Reading {
     pub eyes: LockEyes,
     /// `daemon.toml` is there, and only an administrator can read it.
     pub protected: bool,
+    /// The thresholds that `daemon.toml` gives now; `None` when the service refuses the file.
+    pub thresholds: Option<EnrollmentThresholds>,
 }
 
 /// Reads everything on a thread of its own, one reading at a time.
@@ -132,6 +135,12 @@ impl Reader {
         }
     }
 
+    /// Whether a reading runs, or waits for the present one.
+    #[must_use]
+    pub fn is_reading(&self) -> bool {
+        self.running.is_some() || self.next.is_some()
+    }
+
     /// The last reading, when a new one is there. Does not block.
     pub fn poll(&mut self) -> Option<Reading> {
         let found = match self.running.as_ref()?.try_recv() {
@@ -163,7 +172,9 @@ pub fn read(
         uid: paths.uid,
         name: &name,
     };
-    match read_daemon_config_text(&paths.daemon_config) {
+    let daemon = read_daemon_config_text(&paths.daemon_config);
+    let thresholds = enrollment_thresholds_from_read(&paths.daemon_config, &daemon).ok();
+    match daemon {
         Ok(text) => known.values.append(&mut read_daemon(&text, &account)),
         Err(DaemonConfigError::NotFound) => known.values.append(&mut read_daemon("", &account)),
         Err(DaemonConfigError::Unreadable(std::io::ErrorKind::PermissionDenied)) => {
@@ -258,6 +269,7 @@ pub fn read(
         threshold,
         eyes,
         protected,
+        thresholds,
     }
 }
 

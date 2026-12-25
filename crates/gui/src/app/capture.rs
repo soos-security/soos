@@ -161,6 +161,20 @@ impl SoosApp {
         self.load_local_profiles();
         self
     }
+
+    /// The same window, whose features are those of `executor`, read again under `paths`: for the
+    /// tests of its switches. No capture calls it.
+    #[must_use]
+    pub fn with_features(
+        mut self,
+        executor: Arc<dyn FeatureExecutor>,
+        paths: crate::feature_control::FeaturePaths,
+    ) -> Self {
+        self.feature_runner = FeatureRunner::new(executor, Arc::new(|| {}));
+        self.reader = crate::settings_state::Reader::new(Some(paths), Arc::new(|| {}));
+        self.refresh_features();
+        self
+    }
 }
 
 /// Thread-free camera: ready, never yields a frame (the scene frame is injected directly).
@@ -350,6 +364,7 @@ pub fn capture_app(
         camera: Arc::new(StaticCaptureCamera),
         pipeline,
         match_reference_note: None,
+        score: None,
         latest_frame_slot,
         worker_input: Arc::new(WorkerSharedInput::default()),
         worker_running: Arc::new(AtomicBool::new(false)),
@@ -395,6 +410,7 @@ pub fn capture_app(
         models_verified: false,
         focused: true,
         refresh_pending: false,
+        settling: false,
         // Captures are still images: reduced motion draws every widget at rest.
         motion: MotionControl::fixed(MotionPrefs::REDUCED),
         // Reduced motion cancels the reveal in the first pass, before any paint (C15).
