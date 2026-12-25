@@ -65,6 +65,14 @@ A second review of these corrections found one defect that they had brought, and
 - "Looking for the position" stayed after the page was left. A live line without text is now hidden by clipping, so
   that a screen reader hears its next words (RXB-S7).
 
+A third review found one defect that the first two had missed, and three small points, corrected too:
+
+- Right after "This phone is linked", lost mode and the position stayed off with "No passkey is registered yet" until
+  the PC changed state. The rights are now drawn each time the PC gives them (PHI7).
+- When the PC came back between two tries, a ringing alarm could stay unknown for 30 s. The ring, the alarm and the
+  camera are asked at once (PHI8).
+- "Ask again" is off while the PC is silent, so the last position stays. A hidden page never opens the stream (PHI8).
+
 ## 3. Contracts that changed
 
 The list was approved with GitHub #921 (section 12). The rows marked "added" were found while building, on 2026-12-25:
@@ -106,7 +114,7 @@ nothing is drawn but the line "Updated … ago", once a second.
 The defects of the independent reviews were played on the page of before, where they showed, then on the corrected page,
 where they do not.
 
-Seventy-six ways to break `app.js`, `scene.js`, `style.css` and `index.html` were tried one by one: a test fails for
+Seventy-nine ways to break `app.js`, `scene.js`, `style.css` and `index.html` were tried one by one: a test fails for
 each of them. Six went unnoticed at first and gave four more rules (PHI7, PHI8, RBR-S8).
 
 | Measure | Before | Now | Budget of #921 |

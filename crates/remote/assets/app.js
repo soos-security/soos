@@ -319,7 +319,6 @@ let answering = false;
 let access = {};
 let retryTimer = null;
 let retryWait = RETRY_FIRST_MS;
-let resumedAt = 0;
 let messageTimer = null;
 let lockRequestedAt = 0;
 let lockConfirmTimer = null;
@@ -790,7 +789,7 @@ questionSheet.addEventListener("click", function (event) {
     cancelQuestion();
   }
 });
-// The browser may close a dialog by itself (a second back gesture): the check stops with it.
+// The browser may close a dialog by itself (a second back gesture).
 questionSheet.addEventListener("close", function () {
   if (question !== null || check !== null) {
     dropQuestion();
@@ -987,11 +986,13 @@ function showApp(state) {
   } else if (shownPanel === "login") {
     showPanel(openTab);
   }
+  // The rights may have changed: this phone was just linked, for example.
+  renderFunctions();
   offerTour();
 }
 
-// On the own network the page reads without a session, but some actions need one: the first
-// opens the sign-in screen, which comes back to the same place. Nothing is sent by itself.
+// On the own network the page reads without a session. An action that needs one opens the sign-in
+// screen, which comes back to the same place. Nothing is sent by itself.
 function withSession(run) {
   return function (event) {
     if (access.session_required === true && access.session !== true) {
@@ -1229,17 +1230,16 @@ function accept(view) {
     }
     renderFunctions();
   }
-  // The stream came back by itself: what it does not carry is asked again, now or by the next try.
-  if (back && Date.now() - resumedAt >= retryWait) {
-    resume();
-  } else if (Math.max(ringMisses, intruderMisses) >= MISSES_MAX) {
+  // Back between two tries: no alarm waits for the next one, which asks the rest.
+  if ((back && retryTimer !== null) || Math.max(ringMisses, intruderMisses) >= MISSES_MAX) {
     fetchRing();
     fetchIntruder();
+    fetchCamera();
   }
 }
 
 // The PC does not answer: nothing old stays on screen as if it were current, and the page
-// tries again by itself.
+// tries again.
 function loseThePc() {
   const changed = answering || latest === null;
   answering = false;
@@ -1298,6 +1298,10 @@ function confirmUnlock() {
 
 function openStream() {
   closeStream();
+  // Hidden while the PC answered: the stream opens when the page is shown.
+  if (document.visibilityState !== "visible") {
+    return;
+  }
   if (!browserCapabilities().eventSource) {
     // No EventSource: the status is fetched at the server's keep-alive cadence instead.
     statusPoll = setInterval(function () {
@@ -1992,8 +1996,8 @@ function requestLostMode() {
 }
 
 // --- locate this PC (GitHub #679; a fresh passkey assertion every time)
-// The position is shown on this page only, never stored. It leaves the page only when the owner taps
-// "Copy" or a map app, whose address is built at that moment by one function.
+// The position is never stored. It leaves this page only when the owner taps "Copy" or a map app,
+// whose address is built at that moment by one function.
 
 const LOCATE_PATH = "/api/locate";
 const LOCATE_OPTIONS_PATH = "/api/auth/locate/options";
@@ -2046,6 +2050,7 @@ function renderLocate() {
   locateOff.hidden = !off;
   locateOn.hidden = off;
   locateButton.disabled = why !== null || running.has("locate");
+  locateAgainButton.disabled = locateButton.disabled;
   if (off) {
     setText(locateLine, OFF_SHORT_TEXT);
   } else if (locatePosition !== null) {
@@ -2237,8 +2242,7 @@ function settleAutoSignIn() {
 }
 
 // The sign-in ceremony, from the button or automatic (`automatic === true`). A browser that wants a
-// gesture and an owner who cancels both reject with NotAllowedError, so an automatic attempt that
-// ends that way shows no error.
+// gesture and an owner who cancels both reject with NotAllowedError: no error for an automatic one.
 function requestLogin(automatic) {
   if (!browserCapabilities().webauthn) {
     setText(loginFeedback, PASSKEY_UNSUPPORTED_TEXT);
@@ -4208,8 +4212,7 @@ const TOUR_UNLOCK_NEAR_TITLE = "Unlock it from your phone";
 
 // soos-tour-storage:begin
 // The only storage of the page (ADR 2026-10-17): one key whose only value is a fixed word, "the tour
-// was closed once in this browser". Every access sits in the one try block: a blocked storage reads
-// as "not seen".
+// was closed once". Every access sits in the one try block: a blocked storage reads as "not seen".
 const TOUR_STORAGE_KEY = "soos-remote-tour-v1";
 const TOUR_STORAGE_SEEN = "seen";
 
@@ -4344,7 +4347,6 @@ function showFrom(event) {
 
 function resume() {
   stopRetry();
-  resumedAt = Date.now();
   fetch(AUTH_STATE_PATH, { method: "GET", cache: "no-store" })
     .then(function (response) {
       if (!response.ok) {

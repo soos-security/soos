@@ -552,8 +552,8 @@ fn test_phi5_the_three_lock_buttons_go_off_together() {
 
 /// PHI8: an answer that the stream overtook is not drawn, whatever the clock of the PC says. What was
 /// read before a silence is forgotten ("All quiet" comes from a new answer only), and what the stream
-/// does not carry is asked again, never before the pause of the tries, which starts again only once
-/// the state itself was read. A PC that refuses one question while its stream
+/// does not carry is asked again: the ring, the alarm and the camera at once, the rest with the next
+/// try, whose pause starts again only once the state itself was read. A PC that refuses one question while its stream
 /// works is not asked without a pause.
 #[test]
 fn test_phi8_a_late_answer_is_not_the_present() {
@@ -580,17 +580,22 @@ fn test_phi8_a_late_answer_is_not_the_present() {
         .find("ringView=null;intruderView=null;cameraNow=null;")
         .expect("the ring, the alarm and the camera are forgotten");
     assert!(forget < lost.find("renderFunctions();").expect("drawn"));
+    // Between two tries the ring, the alarm and the camera are asked at once; the pause is kept.
     assert!(
-        accept.contains("if(back&&Date.now()-resumedAt>=retryWait){resume();}"),
+        accept.ends_with(
+            "if((back&&retryTimer!==null)||Math.max(ringMisses,intruderMisses)>=MISSES_MAX)\
+             {fetchRing();fetchIntruder();fetchCamera();}}"
+        ),
         "{accept}"
     );
-    assert_eq!(
-        accept.matches("retry").count(),
-        1,
-        "the pause is kept: {accept}"
-    );
+    for word in ["resume(", "stopRetry(", "retryWait"] {
+        assert!(!accept.contains(word), "the pause is kept: {accept}");
+    }
     assert!(function(&code, "resume")
-        .starts_with("functionresume(){stopRetry();resumedAt=Date.now();fetch(AUTH_STATE_PATH,"));
+        .starts_with("functionresume(){stopRetry();fetch(AUTH_STATE_PATH,"));
+    assert!(function(&code, "openStream").starts_with(
+        "functionopenStream(){closeStream();if(document.visibilityState!==\"visible\"){return;}"
+    ));
     assert_eq!(
         code.matches("retryWait = RETRY_FIRST_MS;").count(),
         2,
@@ -633,13 +638,9 @@ fn test_phi8_a_ring_that_cannot_be_read_is_not_kept() {
     // Both are asked again when Protect opens, and with the next news of the PC (every 15 s).
     assert!(function(&code, "showTab")
         .contains("if(name===\"protect\"&&answering){fetchRing();fetchIntruder();}"));
-    let accept = function(&code, "accept");
-    assert!(
-        accept.ends_with(
-            "elseif(Math.max(ringMisses,intruderMisses)>=MISSES_MAX){fetchRing();fetchIntruder();}}"
-        ),
-        "{accept}"
-    );
+    assert!(function(&code, "accept").ends_with(
+        "||Math.max(ringMisses,intruderMisses)>=MISSES_MAX){fetchRing();fetchIntruder();fetchCamera();}}"
+    ));
     for (name, misses) in [
         ("renderRing", "ringMisses"),
         ("renderIntruder", "intruderMisses"),
@@ -666,6 +667,22 @@ fn test_phi8_lost_mode_is_not_claimed_after_the_pc_opened() {
     ));
     assert!(function(&code, "renderFunctions").contains("renderLostMode();"));
     assert!(read(INDEX).contains("<span class=\"lost-locked\">The screen is locked.</span>"));
+}
+
+/// PHI7 and PHI1: the rights of this phone are drawn each time the PC gives them, not only when its
+/// state changes: a phone that was just linked can use lost mode and the position at once, and a
+/// function that was turned off is no longer offered. "Ask again" is offered with "Ask the PC" only.
+#[test]
+fn test_phi7_the_rights_of_the_phone_are_drawn_when_they_are_read() {
+    let code = app();
+    let show = function(&code, "showApp");
+    let read = show.find("access=state;").expect("the rights are kept");
+    assert!(
+        show[read..].ends_with("renderFunctions();offerTour();}"),
+        "{show}"
+    );
+    assert!(function(&code, "renderLocate")
+        .contains("running.has(\"locate\");locateAgainButton.disabled=locateButton.disabled;"));
 }
 
 /// PHI7: the full-screen camera is above every tile. Each tile is a layer of its own, so where the
