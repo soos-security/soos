@@ -69,8 +69,8 @@ pub const LINE_PAUSED: Color32 = Color32::from_rgb(0xFF, 0xB0, 0x20);
 pub const SWITCH_OFF: Color32 = Color32::from_rgb(0xC3, 0xCB, 0xE0);
 /// Edge of a switch that is off.
 pub const SWITCH_EDGE: Color32 = Color32::from_rgb(0x5B, 0x6B, 0x8A);
-/// Fill of a text field.
-pub const FIELD: Color32 = Color32::from_rgb(0xF4, 0xF6, 0xFF);
+/// Fill of a text field ([`PALE`] at `0xE0` of 255).
+pub const FIELD: Color32 = Color32::from_rgba_premultiplied(208, 212, 224, 224);
 /// Dark strips: sentences over the picture, messages, the bar of unsaved changes.
 pub const DARK: Color32 = Color32::from_rgba_premultiplied(15, 23, 30, 242);
 /// Dot of a dark strip: something failed.

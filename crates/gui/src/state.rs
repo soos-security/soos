@@ -10,6 +10,8 @@
     reason = "Telemetry calculation and GUI coordinate conversions"
 )]
 
+use std::sync::Arc;
+
 use soos_enrollment_cli::service::EnrolledUserSummary;
 use soos_inference_ort::{FaceDetection, PadResult};
 use soos_vision::pose::HeadPose;
@@ -19,6 +21,7 @@ use zeroize::Zeroizing;
 use crate::enrollment_target::{
     process_default_enrollment_username, EnrollmentTarget, EnrollmentTargetError,
 };
+use crate::worker::EnrollmentReading;
 
 /// Captured frame telemetry and neural model outputs ready for UI rendering.
 ///
@@ -53,7 +56,8 @@ pub struct LatestFrameData {
     pub pipeline_latency_ms: Option<f64>,
     /// Analysed frames per second; `None` until one second was counted.
     pub fps: Option<f32>,
-    /// Monotonic frame sequence counter.
+    /// Number of the frame. The worker counts the frames it publishes, from 1: a number never
+    /// comes back, whatever the camera does.
     pub sequence: u64,
 }
 
@@ -110,6 +114,8 @@ pub struct EnrollmentGuiState {
     /// Resolution of `target_username` shown read-only under the field, cached until the
     /// field changes: `(field value, resolution)`.
     pub resolved_target: Option<(String, Result<EnrollmentTarget, EnrollmentTargetError>)>,
+    /// What the session said last, copied at the start of each frame of the window.
+    pub reading: Option<Arc<EnrollmentReading>>,
 }
 
 impl Default for EnrollmentGuiState {
@@ -120,6 +126,7 @@ impl Default for EnrollmentGuiState {
             target_username: process_default_enrollment_username(),
             replacement_armed: None,
             resolved_target: None,
+            reading: None,
         }
     }
 }

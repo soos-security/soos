@@ -139,6 +139,16 @@ pub fn shown_identities(app: &SoosApp) -> CaptureIdentities {
     }
 }
 
+/// What `app` shares with its vision worker, which a capture does not have: a test may run one.
+pub fn worker_channels(
+    app: &SoosApp,
+) -> (Arc<WorkerSharedInput>, Arc<ArcSwapOption<LatestFrameData>>) {
+    (
+        Arc::clone(&app.worker_input),
+        Arc::clone(&app.latest_frame_slot),
+    )
+}
+
 /// Thread-free camera: ready, never yields a frame (the scene frame is injected directly).
 #[derive(Debug, Default)]
 struct StaticCaptureCamera;

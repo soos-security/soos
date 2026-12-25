@@ -7,8 +7,8 @@
     dead_code,
     clippy::expect_used,
     clippy::panic,
-    clippy::indexing_slicing,
     clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "Shared test helper: each suite uses the parts it needs"
@@ -21,7 +21,7 @@ mod raster;
 
 use std::time::Duration;
 
-use eframe::egui::epaint::{ClippedShape, Shape};
+use eframe::egui::epaint::{ClippedShape, Shape, TextShape};
 use eframe::egui::{self, pos2, Event, PointerButton, Pos2, Rect, Vec2, ViewportId, ViewportInfo};
 use soos_gui::interface::controls;
 use soos_gui::interface::grid::Grid;
@@ -42,11 +42,16 @@ pub struct Bench {
     /// Pixels per point.
     pub scale: f32,
     time: f64,
-    events: Vec<Event>,
+    /// What the person does before the next frame.
+    pub events: Vec<Event>,
     shapes: Vec<ClippedShape>,
     rasterizer: raster::Rasterizer,
     /// When egui wants the next frame.
     pub repaint: Duration,
+    /// What the last frame said to assistive tools.
+    pub names: Vec<String>,
+    /// How much of the page is there.
+    pub veil: Veil,
     /// The start-up, for a bench that plays it.
     pub start: Option<RevealDriver>,
 }
@@ -57,6 +62,7 @@ impl Bench {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         motion::install_prefs(&ctx, prefs);
+        ctx.enable_accesskit();
         Self {
             ctx,
             stage: Stage::default(),
@@ -67,12 +73,46 @@ impl Bench {
             shapes: Vec::new(),
             rasterizer: raster::Rasterizer::default(),
             repaint: Duration::MAX,
+            names: Vec::new(),
+            veil: Veil::FULL,
             start: None,
         }
     }
 
-    /// Draws one frame, a sixtieth of a second after the last one.
+    /// Draws one frame of a page.
     pub fn show<R>(&mut self, mut add: impl FnMut(&mut Page<'_>) -> R) -> R {
+        let mut stage = std::mem::take(&mut self.stage);
+        let mut start = self.start.take();
+        let veil = self.veil;
+        let mut answer = None;
+        self.run(|ui| {
+            let prefs = motion::prefs(ui.ctx());
+            let opening = start.as_mut().and_then(|start| {
+                start.begin_frame(ui.ctx(), prefs, false);
+                start.at()
+            });
+            controls::note_input(ui.ctx());
+            egui::CentralPanel::no_frame().show(ui, |ui| {
+                let grid = Grid::new(ui.max_rect(), 0.0);
+                let glass = stage.paint(ui, opening);
+                let places = Page::places(ui);
+                let shared = Shared::own(veil);
+                let mut page = Page::new(ui, grid, glass, veil, shared, places);
+                page.opening = opening;
+                answer = Some(add(&mut page));
+            });
+            shell::dialogs_done(ui.ctx());
+            if let Some(start) = &mut start {
+                start.paint(ui.ctx());
+            }
+        });
+        self.stage = stage;
+        self.start = start;
+        answer.expect("the page was drawn")
+    }
+
+    /// Draws one frame of a whole window, a sixtieth of a second after the last one.
+    pub fn run(&mut self, add: impl FnMut(&mut egui::Ui)) {
         self.time += 1.0 / 60.0;
         let mut input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
@@ -90,36 +130,19 @@ impl Bench {
                 ..Default::default()
             },
         );
-        let (stage, start) = (&mut self.stage, &mut self.start);
-        let mut answer = None;
-        let output = self.ctx.run_ui(input, |ui| {
-            let prefs = motion::prefs(ui.ctx());
-            let opening = start.as_mut().and_then(|start| {
-                start.begin_frame(ui.ctx(), prefs, false);
-                start.at()
-            });
-            controls::note_input(ui.ctx());
-            egui::CentralPanel::no_frame().show(ui, |ui| {
-                let grid = Grid::new(ui.max_rect(), 0.0);
-                let glass = stage.paint(ui, opening);
-                let places = Page::places(ui);
-                let shared = Shared::own(Veil::FULL);
-                let mut page = Page::new(ui, grid, glass, Veil::FULL, shared, places);
-                page.opening = opening;
-                answer = Some(add(&mut page));
-            });
-            shell::dialogs_done(ui.ctx());
-            if let Some(start) = start {
-                start.paint(ui.ctx());
-            }
-        });
+        let output = self.ctx.run_ui(input, add);
         self.rasterizer.apply(&output.textures_delta);
         self.repaint = output
             .viewport_output
             .get(&ViewportId::ROOT)
             .map_or(Duration::MAX, |v| v.repaint_delay);
         self.shapes = output.shapes;
-        answer.expect("the page was drawn")
+        let told = output.platform_output.accesskit_update;
+        self.names = told
+            .iter()
+            .flat_map(|update| &update.nodes)
+            .filter_map(|(_, node)| node.label().or(node.value()).map(str::to_owned))
+            .collect();
     }
 
     /// What was painted in the last frame.
@@ -127,22 +150,46 @@ impl Bench {
         &self.shapes
     }
 
-    /// Every text of the last frame, with its place.
-    pub fn words(&self) -> Vec<(String, Rect)> {
-        fn collect(shape: &Shape, out: &mut Vec<(String, Rect)>) {
+    /// Every text of the last frame, with what a scroll area lets see.
+    fn texts(&self) -> Vec<(&TextShape, Rect)> {
+        fn collect<'a>(shape: &'a Shape, clip: Rect, out: &mut Vec<(&'a TextShape, Rect)>) {
             match shape {
-                Shape::Text(text) => {
-                    out.push((text.galley.text().to_owned(), text.visual_bounding_rect()));
-                }
-                Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+                Shape::Text(text) => out.push((text, clip)),
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, clip, out)),
                 _ => {}
             }
         }
         let mut out = Vec::new();
         for clipped in &self.shapes {
-            collect(&clipped.shape, &mut out);
+            collect(&clipped.shape, clipped.clip_rect, &mut out);
         }
         out
+    }
+
+    /// Every text of the last frame, with its place.
+    pub fn words(&self) -> Vec<(String, Rect)> {
+        let texts = self.texts().into_iter();
+        texts
+            .map(|(text, _)| (text.galley.text().to_owned(), text.visual_bounding_rect()))
+            .collect()
+    }
+
+    /// Every text of the last frame, with the part of its place that can be seen.
+    pub fn seen(&self) -> Vec<(String, Rect)> {
+        let clips = self.texts().into_iter().map(|(_, clip)| clip);
+        let words = self.words().into_iter().zip(clips);
+        words
+            .map(|((text, place), clip)| (text, place.intersect(clip)))
+            .collect()
+    }
+
+    /// How much of `text` is there in the last frame, from 0 to 1.
+    pub fn strength(&self, text: &str) -> f32 {
+        self.texts()
+            .into_iter()
+            .find(|(shape, _)| shape.galley.text() == text)
+            .map(|(shape, _)| f32::from(shape.fallback_color.a()) / 255.0 * shape.opacity_factor)
+            .unwrap_or_else(|| panic!("nothing says {text:?}:\n{}", self.said()))
     }
 
     /// Whether the last frame says exactly `text` somewhere.
@@ -174,25 +221,38 @@ impl Bench {
         self.click_at(at, add)
     }
 
-    /// Clicks at `at` and returns what the page asked for.
-    pub fn click_at<R>(
-        &mut self,
-        at: Pos2,
-        mut add: impl FnMut(&mut Page<'_>) -> Option<R>,
-    ) -> Option<R> {
+    /// What a click at `at` is made of, one part for each frame.
+    pub fn press(at: Pos2) -> [Event; 3] {
         let button = |pressed| Event::PointerButton {
             pos: at,
             button: PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
+        [Event::PointerMoved(at), button(true), button(false)]
+    }
+
+    /// Clicks at `at` and returns what the page asked for.
+    pub fn click_at<R>(
+        &mut self,
+        at: Pos2,
+        mut add: impl FnMut(&mut Page<'_>) -> Option<R>,
+    ) -> Option<R> {
         let mut asked = None;
-        for event in [Event::PointerMoved(at), button(true), button(false)] {
+        for event in Self::press(at) {
             self.events.push(event);
             asked = self.show(&mut add).or(asked);
         }
         self.events.push(Event::PointerMoved(pos2(-1.0, -1.0)));
         asked
+    }
+
+    /// Puts the pointer at `at` for a second.
+    pub fn hover<R>(&mut self, at: Pos2, mut add: impl FnMut(&mut Page<'_>) -> R) {
+        self.events.push(Event::PointerMoved(at));
+        for _ in 0..60 {
+            self.show(&mut add);
+        }
     }
 
     /// Presses and releases `key`.

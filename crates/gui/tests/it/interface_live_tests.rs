@@ -29,7 +29,7 @@ use soos_inference_ort::{BoundingBox, FaceDetection, PadResult};
 use soos_vision::FaceQualityRejection;
 use zeroize::Zeroizing;
 
-use crate::page_bench::{Bench, DESIGN};
+use crate::common::page_bench::{Bench, DESIGN};
 
 /// A frame with `faces` faces; one alone is judged live with 0.97 of 0.85.
 pub fn frame(faces: u8) -> LatestFrameData {

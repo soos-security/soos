@@ -263,8 +263,10 @@ fn test_sgu_only_one_store_task_runs_at_a_time() {
 fn test_sgu_store_task_errors_map_lock_timeout_to_the_busy_message() {
     let busy = StoreTaskError::from(&BiometricStoreError::LockTimeout("held".to_string()));
     assert_eq!(busy, StoreTaskError::Busy);
-    assert!(STORE_BUSY_MESSAGE.contains("another soos operation is using the template store"));
-    assert!(STORE_BUSY_MESSAGE.contains("try again"));
+    assert_eq!(
+        STORE_BUSY_MESSAGE,
+        "Another soos operation is using the profiles. Try again."
+    );
 
     let other = StoreTaskError::from(&BiometricStoreError::InvalidPath("bad".to_string()));
     match other {

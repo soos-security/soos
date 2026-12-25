@@ -17,7 +17,7 @@ use soos_scene::{Arrival, FRAME};
 use super::grid::Unit;
 
 /// Corner of a tile, in design pixels.
-const RADIUS: f32 = 12.5;
+pub const RADIUS: f32 = 12.5;
 /// Steps of a rounded corner.
 const CORNER_STEPS: u8 = 6;
 /// Distance from the edge (design pixels, outside) of each row of the shadow.
@@ -174,7 +174,7 @@ fn ring(
     for (row, offset) in offsets.enumerate() {
         let base = mesh.vertices.len() as u32;
         for p in outline(rect, unit, offset) {
-            mesh.vertices.push(eframe::egui::epaint::Vertex {
+            mesh.vertices.push(egui::epaint::Vertex {
                 pos: p,
                 uv: WHITE_UV,
                 color: color(row, p),

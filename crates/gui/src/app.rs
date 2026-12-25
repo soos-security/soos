@@ -40,6 +40,7 @@ use crate::hwkey_status::{shown_hwkey_rows, HwkeyPoll};
 use crate::interface::camera::{card, Absence, Card};
 use crate::interface::controls::{self, Kind};
 use crate::interface::dialogs::{self, Question};
+use crate::interface::enrollment;
 use crate::interface::feed::Feed;
 use crate::interface::grid::{Grid, Unit};
 use crate::interface::head::Head;
@@ -226,6 +227,7 @@ struct Look {
     fondu: Fondu,
     layers: Layers,
     score: live::Score,
+    organ: enrollment::Organ,
     head: Head,
     /// The cause of the camera problem is open.
     details: bool,
@@ -820,13 +822,16 @@ impl SoosApp {
     // Enrolment
     // -----------------------------------------------------------------------------------------
 
-    /// Resolution of the Username field, cached until the field changes (GitHub #547).
+    /// Resolution of the account field, cached until the field changes (GitHub #547). Another name
+    /// of an account is refused here, so the page says it before the face is captured.
     fn resolved_target(&mut self) -> Result<EnrollmentTarget, EnrollmentTargetError> {
         let field = self.enrollment.target_username.clone();
         match &self.enrollment.resolved_target {
             Some((cached, result)) if *cached == field => result.clone(),
             _ => {
-                let result = resolve_enrollment_target(&field, &system_uid_of);
+                let result = resolve_enrollment_target(&field, &system_uid_of).and_then(|target| {
+                    require_primary_name(&target, &system_name_of).map(|()| target)
+                });
                 self.enrollment.resolved_target = Some((field, result.clone()));
                 result
             }
@@ -839,9 +844,8 @@ impl SoosApp {
             return;
         }
         self.end_session();
-        if let Ok(mut session) = self.worker_input.enrollment_session.lock() {
-            *session = Some(crate::worker::new_guided_enrollment_session());
-        }
+        let session = crate::worker::new_guided_enrollment_session();
+        self.worker_input.set_enrollment_session(Some(session));
         self.enrollment.phase = EnrollmentPhase::Running;
     }
 
@@ -849,16 +853,20 @@ impl SoosApp {
     fn end_session(&mut self) {
         self.enrollment.replacement_armed = None;
         self.enrollment.phase = EnrollmentPhase::Ready;
-        *self
-            .worker_input
-            .enrollment_session
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        *self
-            .worker_input
-            .enrollment_feedback
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.enrollment.reading = None;
+        self.worker_input.set_enrollment_session(None);
+    }
+
+    /// Opens the Enrollment page, for the account `name` when there is one. A session that holds
+    /// the account goes on; anything else that an earlier visit left there is over.
+    fn open_enrollment(&mut self, name: Option<String>) {
+        if !enrollment::State::of(&self.enrollment).locked() {
+            self.end_session();
+            if let Some(name) = name {
+                self.enrollment.target_username = name;
+            }
+        }
+        self.current_tab = AppTab::GuidedEnrollment;
     }
 
     /// Saves the fused template for the account typed in the field (GitHub #547).
@@ -875,10 +883,7 @@ impl SoosApp {
     fn try_save_enrollment(&mut self) -> Result<(), String> {
         // The cache is bypassed: the account is resolved again at Save time.
         self.enrollment.resolved_target = None;
-        let target = self
-            .resolved_target()
-            .and_then(|target| require_primary_name(&target, &system_name_of).map(|()| target))
-            .map_err(|e| e.to_string())?;
+        let target = self.resolved_target().map_err(|e| e.to_string())?;
         let enrolled: Vec<u32> = self.profiles.profiles.iter().map(|p| p.uid).collect();
         // Before the list was read in Polkit mode the target may already have a template, so Save
         // asks first (GitHub #553 keeps #547).
@@ -1072,6 +1077,11 @@ impl SoosApp {
                 self.page(&mut page, tab, frame)
             })
             .inner;
+        // The guided session goes on only from a picture that the person has seen.
+        let seen = self.look.organ.seen.take().unwrap_or(0);
+        self.worker_input
+            .enrollment_seen
+            .store(seen, Ordering::Release);
         let on_bar = shell::bar(ui, &grid, tab, &self.service(), opening);
         let on_notice = shell::notices(ui, &grid, &notices);
         self.message.show(ui.ctx(), &grid);
@@ -1167,13 +1177,31 @@ impl SoosApp {
                 };
                 live::show(page, &view, &mut self.look.score, &mut self.look.head)
             }
-            AppTab::GuidedEnrollment | AppTab::Profiles | AppTab::Settings => None,
+            AppTab::GuidedEnrollment => {
+                let rows = live::ROWS + self.status_lines().len();
+                let _ = self.resolved_target();
+                let view = enrollment::View {
+                    feed,
+                    enrollment: &self.enrollment,
+                    developer: matches!(self.store, GuiStore::Developer { .. }),
+                    unlocks: match (self.features.global_disabled, self.daemon_state()) {
+                        (Some(true), _) => Some(false),
+                        (Some(false), DaemonState::Active) => Some(true),
+                        _ => None,
+                    },
+                    testable: !self.store.uses_polkit(),
+                    rows,
+                };
+                enrollment::show(page, &view, &mut self.look.organ, &mut self.look.head)
+            }
+            AppTab::Profiles | AppTab::Settings => None,
         }
     }
 
     /// Carries out what the person asked for.
     fn carry_out(&mut self, ctx: &egui::Context, ask: Ask) {
         match ask {
+            Ask::Open(AppTab::GuidedEnrollment) => self.open_enrollment(None),
             Ask::Open(tab) => self.current_tab = tab,
             Ask::Pause | Ask::Resume | Ask::ListProfiles | Ask::Delete(_) | Ask::Save => {
                 self.asked = Some(ask.clone());
@@ -1185,19 +1213,13 @@ impl SoosApp {
                     _ => self.save_enrollment(),
                 }
             }
+            Ask::Account(name) => {
+                self.end_session();
+                self.enrollment.target_username = name;
+            }
             Ask::StartEnrollment => self.start_enrollment(),
             Ask::CancelEnrollment => self.end_session(),
-            Ask::Enroll(name) => {
-                if self.enrollment.phase == EnrollmentPhase::Ready
-                    || matches!(self.enrollment.phase, EnrollmentPhase::Saved(_))
-                {
-                    self.end_session();
-                    if let Some(name) = name {
-                        self.enrollment.target_username = name;
-                    }
-                }
-                self.current_tab = AppTab::GuidedEnrollment;
-            }
+            Ask::Enroll(name) => self.open_enrollment(name),
             Ask::ShowPerson(uid) => self.profiles.shown_uid = Some(uid),
             Ask::DeleteQuestion(uid) => self.dialog = Some(Dialog::Delete { uid }),
             Ask::TestLive(uid) => {
@@ -1415,6 +1437,7 @@ impl eframe::App for SoosApp {
         }
 
         let latest = self.latest_frame_slot.load_full();
+        self.enrollment.reading = self.worker_input.enrollment_reading.load_full();
         if let Some(frame) = &latest {
             self.show_frame(&ctx, frame);
         }

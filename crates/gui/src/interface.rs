@@ -6,6 +6,7 @@
 pub mod camera;
 pub mod controls;
 pub mod dialogs;
+pub mod enrollment;
 pub mod feed;
 pub mod glass;
 pub mod grid;
@@ -36,6 +37,8 @@ pub enum Ask {
     Compare(u32),
     /// The same, on the Live page.
     TestLive(u32),
+    /// The account field now says this name.
+    Account(String),
     /// Start a new enrolment for the account of the field.
     StartEnrollment,
     /// End the enrolment and erase its samples.

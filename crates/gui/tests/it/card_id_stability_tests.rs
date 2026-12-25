@@ -18,7 +18,7 @@ use soos_gui::interface::grid::Unit;
 use soos_gui::interface::shell;
 use soos_gui::motion::MotionPrefs;
 
-use crate::page_bench::{Bench, DESIGN};
+use crate::common::page_bench::{Bench, DESIGN};
 
 /// Draws `extra_before` throwaway widgets, then what `add` draws on a tile.
 fn on_a_tile<R>(extra_before: usize, mut add: impl FnMut(&mut Ui, Unit, Rect) -> R) -> (Bench, R) {

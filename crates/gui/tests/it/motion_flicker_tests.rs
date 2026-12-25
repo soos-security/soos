@@ -37,8 +37,8 @@ use soos_gui::interface::live::{self, Comparison, Layers, Score, View};
 use soos_gui::motion::{self, MotionPrefs};
 use soos_gui::theme;
 
+use crate::common::page_bench::{Bench, DESIGN};
 use crate::interface_live_tests::frame;
-use crate::page_bench::{Bench, DESIGN};
 
 // ---------------------------------------------------------------------------------------------
 // Helpers

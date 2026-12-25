@@ -680,7 +680,7 @@ pub fn menu(
     picked
 }
 
-/// A text field that fills `rect`.
+/// A text field that fills `rect`. `name` is what it holds, for assistive tools.
 pub fn field(
     ui: &mut Ui,
     unit: Unit,
@@ -712,6 +712,10 @@ pub fn field(
         .margin(0.0)
         .interactive(enabled);
     let response = ui.put(inner, edit);
+    response.widget_info(|| WidgetInfo {
+        label: Some(name.to_owned()),
+        ..WidgetInfo::text_edit(enabled, &*text, &*text, hint)
+    });
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect,

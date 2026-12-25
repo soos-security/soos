@@ -72,9 +72,9 @@ waits on I/O it does not own.
   `StoreTaskOutcome` is drained each frame by `SoosApp::handle_store_task_outcomes` and the
   worker wakes the UI with `request_repaint`. One store task runs at a time
   (`StoreTaskSubmitError::Busy`). A lock timeout is shown as `StoreTaskError::Busy`, whose
-  message is `STORE_BUSY_MESSAGE` ("another soos operation is using the template store; try
-  again"); nothing is written or removed. `StoreTask`'s `Debug` output prints only the UID and
-  embedding dimension. A separate runner (rather than new `PrivilegedAction` variants) keeps
+  message is `STORE_BUSY_MESSAGE` ("Another soos operation is using the profiles. Try again.");
+  nothing is written or removed. `StoreTask`'s `Debug` output prints only the UID and embedding
+  dimension. A separate runner (rather than new `PrivilegedAction` variants) keeps
   local saves independent of a pending Polkit dialog (Pause/Resume) and leaves the
   `PrivilegedExecutor` contract unchanged.
 - **Template import (GitHub #156, review findings CAM-08 / STO-12)**: the fused embedding is
@@ -173,26 +173,28 @@ Verification: `crates/gui/tests/it/import_privacy_tests.rs` (matrix rows ISE1–
 
 ### Enrollment target (GitHub #547, GUI-01)
 
-The guided enrollment card has a single target input, **Account to enroll**: the typed name is
-resolved through the account database (`getpwnam_r`) and the line under the field shows the
-result read-only (`Template for <name> (UID <n>)`, or why it cannot be used). There is no typed
-UID. At Save the name is resolved again and the template is written for that UID only
+The Enrollment page has a single target input, **Account on this PC**: the typed name is resolved
+through the account database (`getpwnam_r`) when it changes, and the line under the field shows the
+result read-only (`Profile for <name>, user <n>`, or why it cannot be used). There is no typed
+UID. The field is locked from Start until the profile is saved or the session is cancelled. At Save
+the name is resolved again and the template is written for that UID only
 (`crates/gui/src/enrollment_target.rs`):
 
-- an empty field, an unknown account or an unreadable account database refuses the Save;
+- an empty field, an unknown account or an unreadable account database refuses Start and Save. The
+  answers that `getpwnam_r(3)` documents for a name it does not know (`ENOENT`, `ESRCH`, `EBADF`,
+  `EPERM`) count as an unknown account;
 - a name that is not the primary name of its UID (an alias or a duplicate passwd entry: the name
-  `getpwuid_r` returns differs) refuses the Save and names the primary account
+  `getpwuid_r` returns differs) refuses Start and Save and names the primary account
   (`require_primary_name`): the daemon compares a bound template with that primary name, so a
   template bound to an alias would always be refused;
 - the field starts with the invoking user under the `soos-enroll` rule (`resolve_default_target_uid`:
   the real UID of a normal session, `SUDO_UID` / `PKEXEC_UID` in a root session); in a root session
   without an invoking user it starts empty, so root is never an implicit target (typing `root` is
   an explicit choice);
-- when the resolved UID already has a listed template, the first Save only warns (naming the
-  account) and the button becomes **Replace the Existing Template**; the second click replaces it.
-  Changing the name cancels the confirmation. The check uses the listed profiles: a template
-  created after the last refresh is still replaced (the Polkit import always passes `--yes`), and
-  the write is audited;
+- when the resolved UID already has a listed template, Save first asks "Replace the profile of
+  <name>?"; only **Replace profile** writes it. Cancelling the session cancels the answer. The check
+  uses the listed profiles: a template created after the last refresh is still replaced (the Polkit
+  import always passes `--yes`), and the write is audited;
 - the direct (system or developer store) path binds the template to the resolved account name;
   the Polkit path imports with `--uid <resolved UID>` and `soos-enroll import` binds the name;
 - a direct system-store save sends the same value-free journal record as `soos-enroll`
@@ -215,10 +217,9 @@ reads its local store in process at start-up (no prompt).
 - If the privileged runner is busy at the first open, the load is not retried; the Profiles tab
   says why and Refresh loads the list.
 - Until a list was received, a guided-enrollment Save cannot know whether the account already
-  has a template, so the first Save always warns ("The enrolled profiles are not loaded yet ...")
-  and the button becomes **Replace the Existing Template**; the second click saves
-  (`profiles_load::save_needs_confirmation`). With a list, the #547 rule above is unchanged. No
-  extra Polkit prompt is needed to decide.
+  has a template, so it always asks first ("Save the profile of <name>?"), and only **Save profile**
+  in the question writes it (`profiles_load::save_needs_confirmation`). With a list, the #547 rule
+  above is unchanged. No extra Polkit prompt is needed to decide.
 - Until the list is loaded, the live verification combo on Live Model Diagnostic shows no profile.
 
 ### Dedicated polkit actions (GitHub #758, GUI-08, part B)
@@ -255,15 +256,23 @@ Verification: `crates/gui/tests/it/profiles_lazy_load_tests.rs` (rows GLP1–GLP
 
 ## 1c. Guided Enrollment Liveness (GitHub #217 / #218)
 
-The worker feeds every analyzed frame to the guided enrollment session through
-`worker::feed_guided_enrollment`, and the session is created by
+The worker gives the analyzed frames to the guided enrollment session through
+`worker::guide_enrollment`, and the session is created by
 `worker::new_guided_enrollment_session` with `LivenessPolicy::strict()`:
+
+- a frame reaches the session only when the person saw the one before it: the Enrollment page
+  writes the number of the frame it has drawn whole in `WorkerSharedInput::enrollment_seen`, and
+  the worker compares it with the number of the frame it published last. While the window is hidden
+  or another page is open the session waits: no sample, no refusal, nothing lost. A frame that
+  nobody saw still breaks the live streak when it does not hold exactly one live face;
 
 - a sample needs 3 consecutive live frames (PAD live and score >= `pad_threshold`, NaN rejects);
 - a spoof or below-threshold frame discards the current step; the third one aborts the session
-  ("Enrollment aborted: repeated spoof detections. Cancel and restart.");
+  ("Enrollment stopped"). The page says each refusal for 1.5 s ("A live face is required") and the
+  session waits meanwhile, so one photo in front of the camera is one refusal, not three;
 - a frame rejected by the pre-PAD quality gate (`VisionAnalysis::quality_rejection`) shows
-  "Face too small or blurred: move closer and hold still." and is never sampled;
+  "Come closer and hold still" (too small, blurred) or "Move back a little" (too close) and is
+  never sampled;
 - a frame with a face but no PAD verdict, or with no face, breaks the live streak without counting
   as a spoof;
 - a spoof PAD verdict is counted even when the frame yields no pose or no embedding
@@ -271,10 +280,14 @@ The worker feeds every analyzed frame to the guided enrollment session through
 - only a frame with exactly one face is ever sampled (GitHub #304): `VisionPipeline::analyze_frame`
   reports every detection (`VisionAnalysis::face_count`) but runs PAD, alignment and embedding
   only for a single face, `feed_guided_enrollment` breaks the live streak and returns `None` for
-  any other count, and `worker::guided_enrollment_feedback` shows "One face only: make sure
-  nobody else is in view of the camera." (`GuiEnrollmentFeedback::OneFaceOnly`) for a frame
-  with several faces. This is the rule of the CLI enrollment (`process_frame` rejects more than
-  one detection).
+  any other count, and the page shows "Only one person at a time"
+  (`GuiEnrollmentFeedback::OneFaceOnly`) for a frame with several faces. This is the rule of the
+  CLI enrollment (`process_frame` rejects more than one detection).
+
+The worker holds the session lock for one frame only while it feeds the session and copies its
+numbers into `WorkerSharedInput::enrollment_reading` (`EnrollmentReading`, nothing biometric); the
+page reads that copy, so the window never waits for an analysis. What the session said of one frame
+is shown only while that frame is on screen.
 
 ## 1d. Live Verification Reference (GitHub #278 / #298)
 

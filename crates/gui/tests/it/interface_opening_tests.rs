@@ -23,7 +23,7 @@ use soos_gui::state::LatestFrameData;
 use soos_gui::theme;
 use zeroize::Zeroizing;
 
-use crate::page_bench::{Bench, DESIGN};
+use crate::common::page_bench::{Bench, DESIGN};
 
 /// The Live page and the bar, from the first frame of the start-up.
 struct Start {

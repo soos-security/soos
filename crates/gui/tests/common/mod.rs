@@ -18,6 +18,9 @@
 /// `program_path_tests` (included from outside the tests directory, one copy).
 #[path = "../../build_support/bindir.rs"]
 pub mod bindir;
+
+/// One page of the interface without a window.
+pub mod page_bench;
 pub mod stamps;
 
 use std::time::{Duration, Instant};
