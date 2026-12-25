@@ -53,7 +53,7 @@ waits on I/O it does not own.
   `SOOS_ENROLL_PROGRAM` (`/usr/bin/soos-enroll`, where `scripts/install.sh` with its default
   prefix, the Debian, Arch and RPM packages install it). Since GitHub #318 the `soos-enroll`
   directory comes from the build-time `SOOS_BINDIR` (unset or `/usr/bin`: the default above;
-  `scripts/install.sh --build --prefix <P>` exports `<P>/bin`): `crates/gui/build.rs` validates it
+  `scripts/install.sh --build --prefix <P>` exports `<P>/bin`): `crates/gui-onboarding/build.rs` validates it
   (normalized absolute directory of `[A-Za-z0-9._+-]` components, otherwise the build fails) and
   enables `cfg(soos_custom_bindir)`, which selects `concat!(env!("SOOS_BINDIR"), "/soos-enroll")`
   (contract `crates/gui/tests/it/program_path_tests.rs`). Package builders export `/usr/bin`. The template import passes the same
@@ -420,7 +420,7 @@ the header band reopens it at any time on its overview page (every feature with 
 
 ### Intruder alarm switch (GitHub #743)
 
-`crates/gui/src/intruder_switch.rs`, spec `AI/architect_spec_intruder_alarm.md` §1b.9, matrix ITA17,
+`crates/gui-onboarding/src/intruder_switch.rs`, spec `AI/architect_spec_intruder_alarm.md` §1b.9, matrix ITA17,
 user-facing description `Docs/REMOTE_COMPANION.md` section 2n. An **Intruder alarm** row with a switch
 is shown above the tab content only while `intruder_alarm = true` in `remote.toml`; the GUI never turns
 that key on or off, and `RemoteKeys`, `FeatureSnapshot`, `REMOTE_KEY_NAMES` and `RemoteSwitch` are
@@ -467,7 +467,7 @@ unchanged.
 
 ### Lock-screen eyes switch (GitHub #840)
 
-`crates/gui/src/lock_eyes_switch.rs`, spec `AI/architect_spec_lock_eyes.md` §3.4, matrix LEY5,
+`crates/gui-onboarding/src/lock_eyes_switch.rs`, spec `AI/architect_spec_lock_eyes.md` §3.4, matrix LEY5,
 user-facing description `Docs/LOCKSCREEN_WIDGET.md` section 14, crate `Docs/LOCK_EYES_CRATE.md`. A
 **Lock-screen eyes** row with a switch is shown above the tab content, under the intruder alarm row,
 once the first feature refresh has probed the setting. Owner ruling of 2026-12-14: this switch and

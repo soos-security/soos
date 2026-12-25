@@ -588,7 +588,7 @@ done
 # A.3 Optional release build (explicit, locked, never a debug build).
 BUILD_CMD=(cargo build --release --locked --workspace)
 # soos-gui runs soos-enroll by absolute path through pkexec: the build bakes in
-# the bin directory of this install (crates/gui/build.rs validates it; GitHub #318).
+# the bin directory of this install (crates/gui-onboarding/build.rs validates it; GitHub #318).
 SOOS_BUILD_BINDIR="${PREFIX}/bin"
 
 # The user who invoked a root shell through sudo, doas or pkexec (GitHub #308), or

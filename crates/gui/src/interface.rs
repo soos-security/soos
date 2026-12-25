@@ -14,10 +14,12 @@ pub mod head;
 pub mod icons;
 pub mod live;
 pub mod profiles;
+pub mod settings;
 pub mod shell;
 pub mod stage;
 
 use crate::app::AppTab;
+use crate::preferences::Preferences;
 
 /// What the person asked for. A page never does it itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +64,18 @@ pub enum Ask {
     CameraSettings,
     /// Show or hide the cause of a camera problem.
     CameraDetails,
-    /// Put this text on the clipboard.
+    /// Put this command on the clipboard.
     Copy(String),
+    /// Put this address on the clipboard.
+    CopyAddress(&'static str),
+    /// Turn the row of the settings with this name on or off.
+    Turn(&'static str, bool),
+    /// Show the commands of the row of the settings with this name.
+    Commands(&'static str),
+    /// Keep these choices for the app.
+    Prefer(Preferences),
+    /// Play the start-up now.
+    PlayOpening,
+    /// Open the tour.
+    Tour,
 }

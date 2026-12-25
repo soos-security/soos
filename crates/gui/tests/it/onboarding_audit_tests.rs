@@ -42,7 +42,7 @@ fn test_obt_state_file_is_written_only_in_the_users_own_tree() {
 
 #[test]
 fn test_obt_mark_seen_checks_ownership_before_creating_anything() {
-    let src = include_str!("../../src/onboarding.rs");
+    let src = include_str!("../../../gui-onboarding/src/onboarding.rs");
     let mark = src.find("pub fn mark_seen").expect("mark_seen exists");
     let body = &src[mark..];
     let check = body

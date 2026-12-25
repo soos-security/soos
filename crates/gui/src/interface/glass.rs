@@ -10,7 +10,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 
-use eframe::egui::epaint::{RectShape, WHITE_UV};
+use eframe::egui::epaint::{RectShape, Vertex, WHITE_UV};
 use eframe::egui::{self, pos2, vec2, Color32, Mesh, Pos2, Rect, Shape, TextureId, Vec2};
 use soos_scene::{Arrival, FRAME};
 
@@ -53,6 +53,25 @@ impl Glass {
     /// The tile `rect`: shadow, fill, rim.
     pub fn tile(&self, rect: Rect, unit: Unit) -> Shape {
         self.layers(rect, unit, THERE, 0.0, 1.0, Color32::TRANSPARENT)
+    }
+
+    /// The glass of `rect`, part of a tile, from clear at its top to whole at its bottom with the
+    /// strength `most`: what lies under it fades out.
+    pub fn fade(&self, rect: Rect, most: f32) -> Shape {
+        let mut mesh = Mesh::with_texture(self.texture);
+        let whole = Color32::WHITE.gamma_multiply(most.clamp(0.0, 1.0));
+        for (p, color) in [
+            (rect.left_top(), Color32::TRANSPARENT),
+            (rect.right_top(), Color32::TRANSPARENT),
+            (rect.left_bottom(), whole),
+            (rect.right_bottom(), whole),
+        ] {
+            let uv = self.uv(p);
+            mesh.vertices.push(Vertex { pos: p, uv, color });
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 2, 3);
+        Shape::mesh(mesh)
     }
 
     /// The same tile while it arrives: the glass is clear before it carries anything, and the opening

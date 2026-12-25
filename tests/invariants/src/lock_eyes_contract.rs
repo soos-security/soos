@@ -759,7 +759,10 @@ fn test_ley16_crate_registered_and_documented() {
         );
     }
     assert!(section_14().contains("SOOS_LOCK_EYES"));
-    for crate_manifest in ["crates/lockstatus/Cargo.toml", "crates/gui/Cargo.toml"] {
+    for crate_manifest in [
+        "crates/lockstatus/Cargo.toml",
+        "crates/gui-onboarding/Cargo.toml",
+    ] {
         assert!(
             read(crate_manifest).contains("soos-lock-eyes = { workspace = true }"),
             "{crate_manifest} depends on soos-lock-eyes"

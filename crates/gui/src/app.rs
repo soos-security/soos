@@ -33,8 +33,7 @@ use crate::enrollment_target::{
     EnrollmentTarget, EnrollmentTargetError,
 };
 use crate::feature_control::{
-    FeatureAction, FeatureOutcome, FeaturePaths, FeatureRunner, FeatureRunnerError,
-    SystemFeatureExecutor, SystemProgramRunner,
+    FeatureAction, FeaturePaths, FeatureRunner, SystemFeatureExecutor, SystemProgramRunner,
 };
 use crate::hwkey_status::{shown_hwkey_rows, HwkeyPoll};
 use crate::interface::camera::{card, Absence, Card};
@@ -46,20 +45,18 @@ use crate::interface::grid::{Grid, Unit};
 use crate::interface::head::Head;
 use crate::interface::live::{self, Comparison, Layers};
 use crate::interface::profiles;
+use crate::interface::settings;
 use crate::interface::shell::{self, Fondu, Message, Notice, Page, Service, Shared, Veil};
 use crate::interface::stage::Stage;
 use crate::interface::Ask;
-use crate::intruder_switch::{
-    probe_intruder_in, probe_intruder_threshold, validated_runtime_dir, wall_clock_unix_ms,
-    IntruderSnapshot, ThresholdInfo, SUBTITLE_FLASHING,
-};
+use crate::intruder_switch::{IntruderSnapshot, SUBTITLE_FLASHING};
 use crate::local_time::{Zone, ZONE_FILE};
-use crate::lock_eyes_switch::{self, probe_lock_eyes};
 use crate::motion::{self, portal::PortalReader, MotionControl, MotionPrefs};
 use crate::onboarding::{
-    should_show_tour, tour_state_path, Feature, FeatureSnapshot, Tour, TourLoad, TourStore,
+    should_show_tour, tour_state_path, FeatureSnapshot, Tour, TourLoad, TourStore,
 };
 use crate::onboarding_view::{show_tour, TourEvent, TourView};
+use crate::preferences::{Preferences, PreferencesStore};
 use crate::privileged::{
     PkexecExecutor, PrivilegedAction, PrivilegedOutcome, TaskRunner, PASSWORD_NOT_GIVEN,
 };
@@ -67,6 +64,7 @@ use crate::profiles_load::{save_needs_confirmation, ProfilesLoadGate};
 use crate::proximity_status::{shown_rows, ProximityPoll, StatusRow, PROXIMITY_RUNTIME_DIR};
 use crate::remote_view::{remote_view_notice, RemoteViewMonitor};
 use crate::reveal::{RevealDriver, RevealPhase};
+use crate::settings_state::{Reader, Reading, Sheet};
 use crate::sonar_status::{shown_sonar_row, SonarPoll};
 use crate::state::{EnrollmentGuiState, EnrollmentPhase, LatestFrameData, ProfilesGuiState};
 use crate::store_mode::GuiStore;
@@ -74,6 +72,8 @@ use crate::store_tasks::{StoreTask, StoreTaskOutcome, StoreTaskRunner};
 use crate::theme;
 use crate::thresholds::DEFAULT_THRESHOLDS;
 use crate::worker::{spawn_vision_worker, WorkerSharedInput};
+
+mod settings_page;
 
 /// Synthetic README capture scenes (dev-only `readme-capture` feature, GitHub #381).
 #[cfg(feature = "readme-capture")]
@@ -172,19 +172,24 @@ pub struct SoosApp {
     feature_runner: FeatureRunner,
     /// A refresh was requested while the feature runner was busy.
     refresh_pending: bool,
-    /// The intruder alarm switch (GitHub #743): probed with every feature refresh.
+    /// A change asked for while the features were being read.
+    waiting_action: Option<FeatureAction>,
+    /// What the change that is running turns off besides its own row.
+    also_off: Option<String>,
+    /// Everything that the Settings page shows, read after every refresh of the features.
+    reading: Option<Reading>,
+    reader: Reader,
+    /// The intruder alarm (GitHub #743), as the last reading found it.
     intruder: Option<IntruderSnapshot>,
-    /// The effective intruder alarm threshold and its origin (GitHub #839): probed with every
-    /// feature refresh, shown as a second detail line of the intruder row.
-    intruder_threshold: Option<ThresholdInfo>,
-    /// `remote.toml` of the user and the identity the intruder switch probes with.
-    intruder_paths: FeaturePaths,
-    /// The lock-screen eyes setting (GitHub #840): probed with every feature refresh, never
-    /// per frame; `None` before the first refresh.
-    lock_eyes: Option<soos_lock_eyes::LockEyes>,
-    /// A `quickshell` executable is on `PATH` (probed with every feature refresh): without one
-    /// the eyes cannot show and the row says so.
-    lock_eyes_applies: bool,
+    /// The person's own choices for this app, and their file.
+    preferences: Preferences,
+    preferences_store: Option<PreferencesStore>,
+    /// The start-up was asked for, whatever the preference says.
+    opening_asked: bool,
+    /// The models were checked at start.
+    models_verified: bool,
+    /// The window had the focus in the last frame.
+    focused: bool,
 
     /// Source of the reduced-motion preference (GitHub #438, `Docs/UI_MOTION.md` §8).
     motion: MotionControl,
@@ -223,6 +228,15 @@ enum Dialog {
     Delete { uid: u32 },
     /// The administrator password was not given.
     Refused,
+    /// Turn this row of the settings on or off.
+    Turn {
+        name: &'static str,
+        on: bool,
+        title: String,
+        text: String,
+    },
+    /// Commands to copy.
+    Commands(Sheet),
 }
 
 /// What the window draws with, kept from one frame to the next. Nothing here decides anything.
@@ -235,6 +249,7 @@ struct Look {
     organ: enrollment::Organ,
     head: Head,
     profiles: profiles::State,
+    settings: settings::State,
     /// The cause of the camera problem is open.
     details: bool,
 }
@@ -311,14 +326,17 @@ impl SoosApp {
             Tour::closed()
         };
         let feature_ctx = cc.egui_ctx.clone();
-        let intruder_paths = FeaturePaths::system();
+        let paths = FeaturePaths::system();
         let feature_runner = FeatureRunner::new(
             Arc::new(SystemFeatureExecutor::for_desktop(
-                intruder_paths.clone(),
+                paths.clone(),
                 Arc::new(SystemProgramRunner),
             )),
             Arc::new(move || feature_ctx.request_repaint()),
         );
+        let reader_ctx = cc.egui_ctx.clone();
+        let reader = Reader::new(Some(paths), Arc::new(move || reader_ctx.request_repaint()));
+        let (preferences_store, preferences) = settings_page::own_preferences();
 
         let remote_view_ctx = cc.egui_ctx.clone();
         let remote_view =
@@ -344,7 +362,10 @@ impl SoosApp {
             video_texture: None,
             aligned_crop_texture: None,
             last_rendered_seq: u64::MAX,
-            look: Look::default(),
+            look: Look {
+                layers: Layers(preferences.shown_at_start),
+                ..Look::default()
+            },
             enrollment: EnrollmentGuiState::default(),
             profiles: ProfilesGuiState::default(),
             camera_failure: None,
@@ -369,11 +390,16 @@ impl SoosApp {
             features_loaded: false,
             feature_runner,
             refresh_pending: false,
+            waiting_action: None,
+            also_off: None,
+            reading: None,
+            reader,
             intruder: None,
-            intruder_threshold: None,
-            intruder_paths,
-            lock_eyes: None,
-            lock_eyes_applies: true,
+            preferences,
+            preferences_store,
+            opening_asked: false,
+            models_verified: false,
+            focused: true,
             motion: MotionControl::fixed(MotionPrefs::REDUCED),
             reveal: RevealDriver::new(),
             profiles_load: ProfilesLoadGate::new(),
@@ -407,6 +433,7 @@ impl SoosApp {
     pub fn configure_motion(&mut self, cli_reduce: bool, env: Option<&std::ffi::OsStr>) {
         self.motion =
             MotionControl::from_sources(cli_reduce, env, PortalReader::spawn_session_portal);
+        self.motion.choose(self.preferences.reduce_motion);
     }
 
     /// The thresholds of the daemon could not be read: the window says that it uses the built-in
@@ -700,77 +727,6 @@ impl SoosApp {
         self.note_result(result, format!("Profile of {name} deleted"));
     }
 
-    /// Starts a background probe of every feature (no-op while a feature action runs; the
-    /// action's outcome triggers a probe itself).
-    fn refresh_features(&mut self) {
-        match self.feature_runner.submit(FeatureAction::Refresh) {
-            Ok(()) => self.refresh_pending = false,
-            // Coalesced: submitted once the runner is idle (no message).
-            Err(FeatureRunnerError::Busy) => self.refresh_pending = true,
-            Err(e) => tracing::warn!("feature refresh not started: {e}"),
-        }
-    }
-
-    /// Applies finished feature actions and probes (non-blocking, GitHub #379).
-    fn handle_feature_outcomes(&mut self) {
-        let mut refresh = false;
-        for outcome in self.feature_runner.poll() {
-            match outcome {
-                FeatureOutcome::Refreshed(snapshot) => {
-                    self.features = snapshot;
-                    self.features_loaded = true;
-                    // Bounded, non-blocking reads, once per refresh (never per frame). The
-                    // flashing state needs a validated runtime directory and the wall clock;
-                    // without either, the probe reads no signal file.
-                    let paths = &self.intruder_paths;
-                    let clock = wall_clock_unix_ms();
-                    let runtime_dir =
-                        clock.and_then(|_| validated_runtime_dir(paths.running_as_root, paths.uid));
-                    self.intruder = paths.remote_config.as_deref().and_then(|toml| {
-                        probe_intruder_in(
-                            toml,
-                            paths.uid,
-                            runtime_dir.as_deref(),
-                            clock.unwrap_or(0),
-                        )
-                    });
-                    self.intruder_threshold = paths
-                        .remote_config
-                        .as_deref()
-                        .and_then(|toml| probe_intruder_threshold(toml, paths.uid));
-                    // Bounded, owner-checked read of `lock-eyes.toml`; never a write.
-                    self.lock_eyes = Some(probe_lock_eyes(paths));
-                    self.lock_eyes_applies =
-                        lock_eyes_switch::quickshell_on_path(std::env::var_os("PATH").as_deref());
-                }
-                FeatureOutcome::Applied { action, result } => {
-                    if matches!(action, FeatureAction::SetSystemFlag { .. }) {
-                        self.refresh_daemon_state();
-                    }
-                    self.note_result(result, applied_message(action));
-                    refresh = true;
-                }
-            }
-        }
-        if (refresh || self.refresh_pending) && !self.feature_runner.is_busy() {
-            self.refresh_features();
-        }
-    }
-
-    /// Carries out a feature change in the background.
-    fn submit_feature(&mut self, action: FeatureAction) {
-        let result = if self.tasks.is_busy() || self.feature_runner.is_busy() {
-            Err("another operation is in progress; try again in a moment".to_string())
-        } else {
-            self.feature_runner
-                .submit(action)
-                .map_err(|e| e.to_string())
-        };
-        if let Err(cause) = result {
-            self.failure = Some(sentence(&cause));
-        }
-    }
-
     /// Records that the tour was seen, on a short-lived thread (never on the UI thread).
     fn persist_tour_seen(&self) {
         let Some(store) = self.tour_store.clone() else {
@@ -1047,7 +1003,7 @@ impl SoosApp {
             warn(notice.to_string(), None);
         }
         if self.intruder.is_some_and(|alarm| alarm.flashing) {
-            let own_user = !self.intruder_paths.running_as_root;
+            let own_user = !self.features.running_as_root;
             warn(
                 SUBTITLE_FLASHING.to_string(),
                 own_user.then_some(("Disarm", Ask::Disarm)),
@@ -1137,7 +1093,13 @@ impl SoosApp {
             paused_here: self.pause_guard.paused_by_session(),
             off: self.features.global_disabled,
             lost: None,
-            absence_lock: None,
+            // On, the camera stays on only when the account unlocks on arrival too, which only an
+            // administrator can read.
+            absence_lock: self
+                .reading
+                .as_ref()
+                .and_then(|reading| reading.known.on("presence.absence_lock"))
+                .filter(|on| !on),
         }
     }
 
@@ -1255,7 +1217,7 @@ impl SoosApp {
                 };
                 profiles::show(page, &view, &mut self.look.profiles)
             }
-            AppTab::Settings => None,
+            AppTab::Settings => self.settings_page(page),
         }
     }
 
@@ -1263,7 +1225,12 @@ impl SoosApp {
     fn carry_out(&mut self, ctx: &egui::Context, ask: Ask) {
         match ask {
             Ask::Open(AppTab::GuidedEnrollment) => self.open_enrollment(None),
-            Ask::Open(tab) => self.current_tab = tab,
+            Ask::Open(tab) => {
+                if tab == AppTab::Settings && self.current_tab != tab {
+                    self.refresh_features();
+                }
+                self.current_tab = tab;
+            }
             Ask::Pause | Ask::Resume | Ask::ListProfiles | Ask::Delete(_) | Ask::Save => {
                 self.asked = Some(ask.clone());
                 match ask {
@@ -1289,18 +1256,39 @@ impl SoosApp {
             }
             Ask::CloseFailure => self.failure = None,
             Ask::Disarm => self.submit_feature(FeatureAction::SetIntruderAlarm(false)),
-            Ask::Layer(layer) => self.look.layers.toggle(layer),
+            Ask::Layer(layer) => {
+                self.look.layers.toggle(layer);
+                self.prefer(Preferences {
+                    shown_at_start: self.look.layers.0,
+                    ..self.preferences
+                });
+            }
             Ask::Compare(uid) => self.compare_with(Some(uid)),
             Ask::TryCamera => {
                 if let Some(source) = &self.camera_source {
                     source.ask_again();
                 }
             }
-            Ask::CameraSettings => self.current_tab = AppTab::Settings,
+            Ask::CameraSettings => {
+                self.look.settings.open_section("Camera");
+                self.carry_out(ctx, Ask::Open(AppTab::Settings));
+            }
             Ask::CameraDetails => self.look.details = !self.look.details,
             Ask::Copy(text) => {
                 ctx.copy_text(text);
                 self.message.say("Command copied");
+            }
+            Ask::CopyAddress(address) => {
+                ctx.copy_text(address.to_owned());
+                self.message.say("Address copied");
+            }
+            Ask::Turn(name, on) => self.turn(name, on, false),
+            Ask::Commands(name) => self.show_commands(name),
+            Ask::Prefer(preferences) => self.prefer(preferences),
+            Ask::PlayOpening => self.play_opening(ctx),
+            Ask::Tour => {
+                self.refresh_features();
+                self.tour.restart();
             }
         }
     }
@@ -1319,6 +1307,10 @@ impl SoosApp {
         let Some(dialog) = self.dialog.clone() else {
             return;
         };
+        if let Dialog::Commands(sheet) = &dialog {
+            self.render_commands(ctx, unit, sheet);
+            return;
+        }
         let (title, text, answers) = match &dialog {
             Dialog::Replace { target, listed } => {
                 let name = &target.username;
@@ -1363,6 +1355,14 @@ impl SoosApp {
                     .to_string(),
                 [(Kind::Quiet, "Cancel"), (Kind::Primary, "Try again")],
             ),
+            Dialog::Turn {
+                on, title, text, ..
+            } => {
+                let does = if *on { "Turn on" } else { "Turn off" };
+                let answers = [(Kind::Quiet, "Cancel"), (Kind::Primary, does)];
+                (title.clone(), text.clone(), answers)
+            }
+            Dialog::Commands(_) => return,
         };
         let question = Question {
             title,
@@ -1383,6 +1383,11 @@ impl SoosApp {
                 Some(Ask::Save)
             }
             Dialog::Delete { uid } => Some(Ask::Delete(uid)),
+            Dialog::Turn { name, on, .. } => {
+                self.turn(name, on, true);
+                None
+            }
+            Dialog::Commands(_) => None,
             Dialog::Refused => self.asked.clone(),
         };
         if let Some(next) = next {
@@ -1473,6 +1478,7 @@ impl eframe::App for SoosApp {
         self.handle_task_outcomes();
         self.handle_store_task_outcomes();
         self.handle_feature_outcomes();
+        self.follow_focus(ctx);
         self.handle_close_request(ctx);
     }
 
@@ -1483,7 +1489,11 @@ impl eframe::App for SoosApp {
         // Start-up (GitHub #709, #920): strips the input the app must not see while it runs,
         // starts or cancels once the preference resolves. The app below is built exactly as
         // without it (security truth first, `Docs/UI_MOTION.md` 12.1).
-        self.reveal.begin_frame(&ctx, prefs, pending);
+        let plays = self.preferences.opening_animation || self.opening_asked;
+        let opening = MotionPrefs {
+            reduced: prefs.reduced || !plays,
+        };
+        self.reveal.begin_frame(&ctx, opening, pending);
         controls::note_input(&ctx);
 
         self.sync_camera_source_generation();
@@ -1553,52 +1563,6 @@ fn sentence(cause: &str) -> String {
 const CLOSE_PROMPT_TEXT: &str = "You paused soos from this window. If you close now, it stays off \
      until you resume it or restart this PC: face unlock, unlocking on arrival, automatic locking, \
      pictures of intruders and the camera view of your phone stop.";
-
-/// Success message of a feature change.
-fn applied_message(action: FeatureAction) -> String {
-    use crate::feature_control::{RemoteSwitch, SystemFlag};
-    let (feature, on) = match action {
-        FeatureAction::Refresh => return "Feature states refreshed.".to_string(),
-        FeatureAction::SetSystemFlag { flag, present } => (
-            match flag {
-                SystemFlag::Global => Feature::FaceUnlock,
-                SystemFlag::Presence => Feature::PresenceUnlock,
-            },
-            !present,
-        ),
-        FeatureAction::SetCompanion { enabled } => (Feature::PhoneCompanion, enabled),
-        FeatureAction::DisableRemote(switch) => (
-            match switch {
-                RemoteSwitch::Unlock => Feature::RemoteUnlock,
-                RemoteSwitch::Funnel => Feature::InternetAccess,
-                RemoteSwitch::Push => Feature::PushAlerts,
-                RemoteSwitch::CameraView => Feature::CameraView,
-                RemoteSwitch::OfflineAlerts => Feature::OfflineAlerts,
-            },
-            false,
-        ),
-        FeatureAction::SetNetworkLock { installed } => (Feature::WifiLock, installed),
-        FeatureAction::SetIntruderAlarm(armed) => {
-            return if armed {
-                "Intruder alarm armed.".to_string()
-            } else {
-                "Intruder alarm disarmed.".to_string()
-            };
-        }
-        FeatureAction::SetLockEyes(enabled) => {
-            return if enabled {
-                "Lock-screen eyes are on.".to_string()
-            } else {
-                "Lock-screen eyes are off.".to_string()
-            };
-        }
-    };
-    format!(
-        "{} is now {}.",
-        feature.title(),
-        if on { "on" } else { "off" }
-    )
-}
 
 impl Drop for SoosApp {
     fn drop(&mut self) {

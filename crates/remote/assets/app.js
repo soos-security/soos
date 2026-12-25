@@ -3395,7 +3395,7 @@ function startCameraView() {
 
 // Fixed English text only: the tour reads no server data, makes no request and switches
 // nothing. The six features shared with the soos-gui tour keep its titles, explanations and
-// "Off:" lines (crates/gui/src/onboarding.rs); "where" says where to turn a feature off
+// "Off:" lines (crates/gui-onboarding/src/onboarding.rs); "where" says where to turn a feature off
 // (manual edits name every key that depends on it, which soos-remote would refuse otherwise),
 // and "target" names the card of this page that "Show it on this page" moves to ("" for none).
 const TOUR_INTRO_TITLE = "Welcome to soos";

@@ -57,7 +57,7 @@ fn workspace_file(relative: &str) -> String {
 #[test]
 fn test_obt_programs_are_absolute() {
     // GitHub #758 (GPA6): the flag switches no longer run coreutils under pkexec.
-    let privileged = workspace_file("crates/gui/src/privileged.rs");
+    let privileged = workspace_file("crates/gui-onboarding/src/privileged.rs");
     assert!(!privileged.contains("/usr/bin/touch"));
     assert!(!privileged.contains("/usr/bin/rm"));
     let expected_admin = match option_env!("SOOS_BINDIR") {
@@ -65,7 +65,7 @@ fn test_obt_programs_are_absolute() {
         Some(dir) => format!("{dir}/soos-admin"),
     };
     assert_eq!(SOOS_ADMIN_PROGRAM, expected_admin);
-    let privileged = workspace_file("crates/gui/src/privileged.rs");
+    let privileged = workspace_file("crates/gui-onboarding/src/privileged.rs");
     assert!(privileged.contains("pub const SOOS_ADMIN_PROGRAM: &str = \"/usr/bin/soos-admin\";"));
     assert!(privileged.contains(
         "pub const SOOS_ADMIN_PROGRAM: &str = concat!(env!(\"SOOS_BINDIR\"), \"/soos-admin\");"
@@ -246,7 +246,7 @@ fn test_obt_companion_commands_use_the_user_manager() {
 
 #[test]
 fn test_obt_feature_control_runs_no_shell_and_no_relative_program() {
-    let source = workspace_file("crates/gui/src/feature_control.rs");
+    let source = workspace_file("crates/gui-onboarding/src/feature_control.rs");
     for forbidden in [
         "\"sh\"",
         "\"bash\"",

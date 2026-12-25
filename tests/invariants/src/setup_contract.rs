@@ -3416,7 +3416,7 @@ fn test_pfp1_presence_read_path_matches_the_daemon() {
         "soos-daemon watches the constant directory, never a configurable one"
     );
 
-    let gui = read_repo("crates/gui/src/feature_control.rs");
+    let gui = read_repo("crates/gui-onboarding/src/feature_control.rs");
     let gui_path = format!(
         "{}/{}",
         str_const(&gui, "SOOS_ETC_DIR"),
@@ -3457,8 +3457,8 @@ fn test_pfp1_presence_read_path_matches_the_daemon() {
         "crates/presence-core/src/lib.rs",
         "crates/presence-core/src/skip_reason.rs",
         "crates/daemon/src/presence/worker.rs",
-        "crates/gui/src/feature_control.rs",
-        "crates/gui/src/onboarding.rs",
+        "crates/gui-onboarding/src/feature_control.rs",
+        "crates/gui-onboarding/src/onboarding.rs",
         "crates/settings/src/sections/unlocking.rs",
         "scripts/setup.sh",
         "scripts/uninstall.sh",

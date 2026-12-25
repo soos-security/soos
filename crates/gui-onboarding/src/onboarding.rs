@@ -88,7 +88,7 @@ impl Feature {
     pub fn explanation(self) -> &'static str {
         match self {
             Self::FaceUnlock => {
-                "soos checks your face with the camera when you log in or unlock the screen. \
+                "soos checks your face with the camera when you unlock the screen. \
                  It is off for sudo, su and polkit unless you turn it on with [auth] elevation \
                  = \"allow\" in /etc/soos/daemon.toml. Your password always remains accepted as \
                  a fallback, and a failed or unavailable check never blocks it. A per-service \
@@ -822,26 +822,31 @@ impl TourStore {
     /// [`TourStoreError::Symlink`] when the state file is a symbolic link;
     /// [`TourStoreError::Io`] when a directory or the file cannot be written.
     pub fn mark_seen(&self) -> Result<(), TourStoreError> {
-        if let Ok(meta) = std::fs::symlink_metadata(&self.path) {
-            if meta.file_type().is_symlink() {
-                return Err(TourStoreError::Symlink);
-            }
-        }
-        // Never create or write anything in another user's tree (a root session that kept
-        // the user's HOME would leave a root-owned ~/.config/soos behind).
-        if !owned_by_euid(&self.path, nix::unistd::geteuid().as_raw()) {
-            return Err(TourStoreError::NotOwned);
-        }
-        if let Some(parent) = self.path.parent() {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)?;
-        }
         let contents = format!("{{\"version\":{TOUR_VERSION},\"seen\":true}}\n");
-        write_atomically(&self.path, contents.as_bytes())?;
-        Ok(())
+        write_own_file(&self.path, contents.as_bytes())
     }
+}
+
+/// Writes a small file of the person's own configuration folder (atomic, mode 0600).
+pub(crate) fn write_own_file(path: &Path, contents: &[u8]) -> Result<(), TourStoreError> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(TourStoreError::Symlink);
+        }
+    }
+    // Never create or write anything in another user's tree (a root session that kept
+    // the user's HOME would leave a root-owned ~/.config/soos behind).
+    if !owned_by_euid(path, nix::unistd::geteuid().as_raw()) {
+        return Err(TourStoreError::NotOwned);
+    }
+    if let Some(parent) = path.parent() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+    }
+    write_atomically(path, contents)?;
+    Ok(())
 }
 
 /// Whether the deepest existing entry on `path` (the path itself, else its nearest existing

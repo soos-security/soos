@@ -251,6 +251,11 @@ impl<'a> Page<'a> {
         self.veiled_tile(self.veil, rect, add)
     }
 
+    /// The glass of the tiles of this page.
+    pub fn glass(&self) -> Glass {
+        self.glass
+    }
+
     /// Paints a tile with a veil of its own.
     pub fn veiled_tile<R>(
         &mut self,

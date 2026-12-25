@@ -58,6 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 2. Initialize Camera and Neural Models
     let mut camera_source: Option<(Arc<SwitchableCamera>, Arc<dyn CameraSourceBackend>)> = None;
     let mut thresholds_known = true;
+    let mut models_verified = false;
     let (camera, pipeline): (Arc<dyn CameraManager>, Arc<VisionPipeline>) = if args.mock {
         let camera_config = CameraConfigBuilder::new().build();
         let cam: Arc<dyn CameraManager> = Arc::new(MockCameraManager::new(camera_config));
@@ -99,6 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Root-owned store under euid 0 (GitHub #555), before any model read.
         registry.verify_store_owner_for_euid(nix::unistd::geteuid().as_raw())?;
         registry.verify_integrity()?;
+        models_verified = true;
 
         let det_session = registry.get_or_load_session(MODEL_ID_FACE_DETECTOR)?;
         let pad_session = registry.get_or_load_session(MODEL_ID_PAD)?;
@@ -142,6 +144,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         native_options,
         Box::new(move |cc| {
             let mut app = SoosApp::new(cc, gui_store, camera, pipeline);
+            if models_verified {
+                app.note_models_verified();
+            }
             if !thresholds_known {
                 app.note_default_thresholds();
             }

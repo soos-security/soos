@@ -324,6 +324,7 @@ soos/
 │   ├── enrollment-cli/           # root enrollment CLI
 │   ├── admin-cli/                # non-biometric status diagnostic CLI
 │   ├── gui/                      # soos-gui package: the desktop app (eframe), program `soos`; `soos-gui` is a deprecated alias link (GitHub #832)
+│   ├── gui-onboarding/           # soos-gui-onboarding what the desktop app reads and changes on this PC, without drawing: features, service state, administrator actions, settings and preferences (no egui; only soos-gui depends on it; GitHub #920)
 │   ├── settings/                 # soos-settings pure catalogue of the Settings page of the desktop app: rows, words, ranges, needs, what goes off together, reading of the settings files' text (no I/O; GitHub #920)
 │   ├── brand-reveal/             # soos-brand-reveal pure timeline and geometry of the GUI start-up brand reveal (ADR 2026-12-07)
 │   ├── scene/                    # soos-scene pure drawings of the desktop interface: cascade, glass, opening, organ pipes, score relief, avatar head (ADR 2026-12-25, GitHub #920)

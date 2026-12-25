@@ -1,7 +1,7 @@
 //! The questions the window asks: a title, what it means, and the answers. The words are final
 //! (`Docs/UI_DESIGN.md`); the answer that changes nothing always comes first and takes the keyboard.
 
-use eframe::egui::{Context, Id, Label, RichText, Sense, Ui, Vec2};
+use eframe::egui::{Context, Id, Label, RichText, ScrollArea, Sense, Ui, Vec2};
 
 use super::controls::Kind;
 use super::grid::Unit;
@@ -23,8 +23,8 @@ pub struct Question<'a> {
     pub text: String,
     /// Why the last answer did not work, shown under the text.
     pub cause: Option<&'a str>,
-    /// Commands to copy.
-    pub commands: &'a [String],
+    /// What to do, then the lines to copy, which can be empty.
+    pub commands: &'a [(String, String)],
     /// What stands in place of the answers while the app waits.
     pub waiting: Option<&'a str>,
     /// The answers from left to right. The first one changes nothing: it takes the keyboard, and
@@ -38,8 +38,8 @@ pub fn ask(ctx: &Context, unit: Unit, question: &Question<'_>) -> Option<usize> 
     let (answer, leave) = shell::dialog(ctx, unit, &question.title, DIALOG_W, |ui, opens| {
         shell::heading(ui, unit, &question.title, 40.0);
         shell::words(ui, unit, &question.text, 27.0);
-        for command in question.commands {
-            shell::command(ui, unit, command);
+        if !question.commands.is_empty() {
+            steps(ui, unit, question.commands);
         }
         if let Some(cause) = question.cause {
             cause_line(ui, unit, cause);
@@ -59,6 +59,19 @@ pub fn ask(ctx: &Context, unit: Unit, question: &Question<'_>) -> Option<usize> 
     });
     let cancelled = leave && !waits && !question.answers.is_empty();
     answer.or(cancelled.then_some(0))
+}
+
+/// Commands with what they do. Many of them scroll: the answers stay on screen.
+fn steps(ui: &mut Ui, unit: Unit, steps: &[(String, String)]) {
+    let most = ui.ctx().content_rect().height() * 0.5;
+    ScrollArea::vertical().max_height(most).show(ui, |ui| {
+        for (say, lines) in steps {
+            shell::words(ui, unit, say, 25.0);
+            if !lines.is_empty() {
+                shell::command(ui, unit, lines);
+            }
+        }
+    });
 }
 
 fn cause_line(ui: &mut Ui, unit: Unit, cause: &str) {

@@ -182,6 +182,7 @@ fn test_lef10_pam_and_other_adapters_never_name_the_kind() {
         "crates/pam/src",
         "crates/lock-widget/src",
         "crates/gui/src",
+        "crates/gui-onboarding/src",
         "crates/remote/src",
     ] {
         for entry in fs::read_dir(workspace_root().join(dir)).expect("src dir") {

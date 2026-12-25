@@ -1090,7 +1090,7 @@ fi
 PRESENCE_FLAG="${SYSCONFDIR}/soos/presence.disable"
 # The only presence kill switch soos-daemon reads (crates/presence-core/src/lib.rs
 # DEFAULT_KILL_SWITCH_DIR and PRESENCE_DISABLE_FLAG; main.rs takes no path option for it),
-# also the file soos-gui reads and toggles (crates/gui/src/feature_control.rs SOOS_ETC_DIR).
+# also the file soos-gui reads and toggles (crates/gui-onboarding/src/feature_control.rs SOOS_ETC_DIR).
 # The presence step is reported done only when PRESENCE_FLAG is this file; otherwise setup
 # still records the request in PRESENCE_FLAG but reports it "not applied" and prints the
 # command for this file (GitHub #453, same rule as DAEMON_READ_CONFIG).

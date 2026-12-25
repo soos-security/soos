@@ -606,12 +606,12 @@ fn test_dui48_the_relief_stops_with_the_camera() {
 #[test]
 fn test_dui28_a_head_that_does_not_move_is_not_computed_again() {
     let mesh = |page: &Live<'_>| {
-        let meshes = page.bench.shapes().iter().filter_map(|s| match &s.shape {
+        let mut meshes = page.bench.shapes().iter().filter_map(|s| match &s.shape {
             egui::Shape::Mesh(mesh) if mesh.vertices.len() > 3_000 => Some(Arc::clone(mesh)),
             _ => None,
         });
         // The background comes first.
-        meshes.last().unwrap()
+        meshes.next_back().unwrap()
     };
     let at = |yaw: f32| LatestFrameData {
         pose: Some(soos_vision::pose::HeadPose {

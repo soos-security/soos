@@ -74,7 +74,7 @@ mod ia1b {
     const LIB: &str = "crates/intruder/src/lib.rs";
     const MANIFEST: &str = "crates/intruder/Cargo.toml";
     const ENGINE: &str = "crates/remote/src/intruder.rs";
-    const SWITCH: &str = "crates/gui/src/intruder_switch.rs";
+    const SWITCH: &str = "crates/gui-onboarding/src/intruder_switch.rs";
     const CRATE_DOC: &str = "Docs/INTRUDER_CRATE.md";
     const STATE_FILE_LITERAL: &str = "\"remote-intruder-alarm.json\"";
 
@@ -169,12 +169,13 @@ mod ia1b {
         // and the strobe step table, the same precedent as the GUI. GitHub #743 part 4 (spec
         // §4.7, migration M2): soos-lockstatus reads the signal for the other lockers. GitHub
         // #671 (planned contract migration): the audit lines of the companion, which name
-        // `ArmSource` and `ThresholdSource`, moved to soos-companion-audit.
+        // `ArmSource` and `ThresholdSource`, moved to soos-companion-audit. GitHub #920: the alarm
+        // switch of the GUI moved to soos-gui-onboarding.
         assert_eq!(
             consumers,
             [
                 "crates/companion-audit/Cargo.toml",
-                "crates/gui/Cargo.toml",
+                "crates/gui-onboarding/Cargo.toml",
                 "crates/lights/Cargo.toml",
                 "crates/lockstatus/Cargo.toml",
                 "crates/remote/Cargo.toml"
@@ -285,7 +286,10 @@ mod ia1b {
     /// the state file.
     #[test]
     fn test_ia1b_gui_never_writes_remote_toml_for_the_alarm() {
-        for (rel, content) in rust_files("crates/gui/src") {
+        for (rel, content) in ["crates/gui/src", "crates/gui-onboarding/src"]
+            .into_iter()
+            .flat_map(rust_files)
+        {
             assert!(
                 !content.contains("intruder_alarm = true"),
                 "{rel} must never write intruder_alarm = true"

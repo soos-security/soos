@@ -29,7 +29,8 @@ use crate::onboarding::{
     UnitState, UserFileError,
 };
 use crate::privileged::{
-    read_bounded, Notify, PKEXEC_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM,
+    password_not_given, read_bounded, Notify, PASSWORD_NOT_GIVEN, PKEXEC_PROGRAM,
+    SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM,
 };
 
 /// Directory of the soos flag files.
@@ -241,11 +242,16 @@ pub fn companion_restart_command() -> (&'static str, Vec<String>) {
 
 /// `systemctl --user show --property=LoadState --property=ActiveState soos-remote.service`.
 pub fn unit_show_command() -> (&'static str, Vec<String>) {
+    show_command(REMOTE_UNIT)
+}
+
+/// The same for another unit of the person.
+pub(crate) fn show_command(unit: &str) -> (&'static str, Vec<String>) {
     user_systemctl(&[
         "show",
         "--property=LoadState",
         "--property=ActiveState",
-        REMOTE_UNIT,
+        unit,
     ])
 }
 
@@ -467,7 +473,7 @@ pub fn parse_remote_keys(text: &str) -> RemoteConfigState {
 
 /// Reads `path` as UTF-8, bounded, never through a symbolic link and never blocking.
 /// `Ok(None)` = not found.
-fn read_user_text(path: &Path) -> Result<Option<String>, String> {
+pub(crate) fn read_user_text(path: &Path) -> Result<Option<String>, String> {
     let bytes = read_user_file_bounded(path, MAX_REMOTE_CONFIG_BYTES).map_err(|e| match e {
         UserFileError::NotARegularFile => {
             "remote.toml is not a regular file (symbolic links are refused)".to_string()
@@ -1036,6 +1042,8 @@ impl SystemFeatureExecutor {
         let out = self.runner.run(program, &args, deadline, 0)?;
         if out.success {
             Ok(())
+        } else if program == PKEXEC_PROGRAM && password_not_given(out.code) {
+            Err(PASSWORD_NOT_GIVEN.to_owned())
         } else {
             Err(format!(
                 "Failed to {what} (authorization denied or error, exit code {:?})",
@@ -1220,6 +1228,13 @@ impl FeatureRunner {
     /// Whether an action is running.
     pub fn is_busy(&self) -> bool {
         self.in_flight.is_some()
+    }
+
+    /// Whether a change is running, and not only a reading.
+    pub fn is_changing(&self) -> bool {
+        self.in_flight
+            .as_ref()
+            .is_some_and(|(_, action)| *action != FeatureAction::Refresh)
     }
 
     /// Whether a Polkit-backed action is running.

@@ -32,4 +32,4 @@ pub use change::{ByHand, Change, Offer};
 pub use known::{Known, State, Values};
 pub use read::{read_daemon, read_lights, read_remote, Account};
 pub use search::{search, Found};
-pub use sections::{entries, entry, SECTIONS};
+pub use sections::{entries, entry, ARRIVAL_FLAG, SECTIONS};

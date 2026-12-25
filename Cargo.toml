@@ -34,6 +34,7 @@ members = [
     "crates/lock-widget",
     "crates/brand-reveal",
     "crates/scene",
+    "crates/gui-onboarding",
     "crates/settings",
     "crates/intruder",
     "crates/locate",
@@ -249,6 +250,9 @@ soos-scene = { path = "crates/scene", version = "0.1.0" }
 # Catalogue of the Settings page of the desktop app (GitHub #920): rows, words, ranges, needs;
 # only soos-gui and, later, soos-admin-cli depend on it
 soos-settings = { path = "crates/settings", version = "0.1.0" }
+# What the desktop app reads and changes on this PC, without drawing (GitHub #920); only soos-gui
+# depends on it
+soos-gui-onboarding = { path = "crates/gui-onboarding", version = "0.1.0", default-features = false }
 # Intruder alarm state machine, state file and strobe timing (GitHub #743).
 soos-intruder = { path = "crates/intruder", version = "0.1.0" }
 # On-request position of the PC through GeoClue2 (GitHub #679); only soos-remote depends on it

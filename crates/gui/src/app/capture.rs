@@ -384,12 +384,17 @@ pub fn capture_app(
         features: FeatureSnapshot::unknown(),
         features_loaded: true,
         feature_runner: FeatureRunner::new(Arc::new(NoFeatureExecutor), Arc::new(|| {})),
-        // Captures never read or write the intruder alarm state: no snapshot, no refresh.
+        waiting_action: None,
+        also_off: None,
+        // Captures never read the settings of the host, nor its preferences.
+        reading: None,
+        reader: crate::settings_state::Reader::new(None, Arc::new(|| {})),
         intruder: None,
-        intruder_threshold: None,
-        intruder_paths: crate::feature_control::FeaturePaths::system(),
-        lock_eyes: None,
-        lock_eyes_applies: true,
+        preferences: crate::preferences::Preferences::default(),
+        preferences_store: None,
+        opening_asked: false,
+        models_verified: false,
+        focused: true,
         refresh_pending: false,
         // Captures are still images: reduced motion draws every widget at rest.
         motion: MotionControl::fixed(MotionPrefs::REDUCED),

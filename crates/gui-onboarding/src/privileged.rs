@@ -131,8 +131,8 @@ pub const PASSWORD_NOT_GIVEN: &str = "The administrator password was not given";
 
 /// Whether `pkexec` ended without running anything because the password was not given.
 #[must_use]
-pub fn password_not_given(status: std::process::ExitStatus) -> bool {
-    matches!(status.code(), Some(126 | 127))
+pub fn password_not_given(code: Option<i32>) -> bool {
+    matches!(code, Some(126 | 127))
 }
 
 fn pkexec_status(args: &[&str], what: &str) -> Result<(), String> {
@@ -143,7 +143,7 @@ fn pkexec_status(args: &[&str], what: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to invoke pkexec: {e}"))?;
     if status.success() {
         Ok(())
-    } else if password_not_given(status) {
+    } else if password_not_given(status.code()) {
         Err(PASSWORD_NOT_GIVEN.to_string())
     } else {
         Err(format!(
@@ -218,7 +218,7 @@ fn list_profiles() -> Result<Vec<EnrolledUserSummary>, String> {
             return Err(format!("Failed to read the soos-enroll profile list: {e}"));
         }
     };
-    if password_not_given(status) {
+    if password_not_given(status.code()) {
         return Err(PASSWORD_NOT_GIVEN.to_string());
     }
     if !status.success() {
@@ -316,7 +316,7 @@ pub fn import_template_with(
     let status = child
         .wait()
         .map_err(|e| format!("Failed to wait for pkexec: {e}"))?;
-    if password_not_given(status) {
+    if password_not_given(status.code()) {
         return Err(PASSWORD_NOT_GIVEN.to_string());
     }
     if !status.success() {

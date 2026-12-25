@@ -18,7 +18,11 @@ use crate::{motion, theme};
 /// Blue with the opacity of a border (`0x66` of 255), over glass.
 const BORDER: Color32 = Color32::from_rgba_premultiplied(0, 28, 75, 102);
 /// Light blue wash of a hovered quiet element (`0x14` of 255).
-const HOVER: Color32 = Color32::from_rgba_premultiplied(0, 6, 15, 20);
+pub const HOVER: Color32 = Color32::from_rgba_premultiplied(0, 6, 15, 20);
+/// Border of rows drawn together (`0x40` of 255).
+pub const EDGE: Color32 = Color32::from_rgba_premultiplied(0, 18, 47, 64);
+/// Pale ground of rows drawn together (`0x8C` of 255).
+pub const TRAY: Color32 = Color32::from_rgba_premultiplied(130, 132, 140, 140);
 /// Pale fill of a button at rest, over glass (`0xCC` of 255).
 const FILL: Color32 = Color32::from_rgba_premultiplied(190, 193, 204, 204);
 
@@ -123,6 +127,31 @@ pub fn paragraph(ui: &Ui, at: Pos2, width: f32, text: &str, font: FontId, color:
     let height = galley.size().y;
     ui.painter().galley(at, galley, color);
     height
+}
+
+/// Gives `text`, which is painted in `rect`, to assistive tools.
+pub fn told(ui: &Ui, rect: Rect, text: &str) -> Response {
+    let response = ui.interact(rect, ui.id().with(("words", text)), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    response
+}
+
+/// A small mark after a title, whose left centre is at `at`.
+pub fn badge(ui: &Ui, unit: Unit, at: Pos2, text: &str) {
+    let font = unit.medium(21.0);
+    let size = vec2(
+        text_width(ui, text, font.clone()) + unit.px(20.0),
+        unit.line(30.0),
+    );
+    let rect = Rect::from_min_size(at - vec2(0.0, size.y / 2.0), size);
+    ui.painter().rect(
+        rect,
+        unit.corner(15.0),
+        HOVER,
+        Stroke::new(unit.px(1.5).max(0.75), EDGE),
+        StrokeKind::Inside,
+    );
+    line(ui, rect, Align::Center, text, font, theme::BLUE);
 }
 
 /// Paints one line that never leaves `rect`: it ends with an ellipsis when it is too long.
@@ -690,6 +719,25 @@ pub fn field(
     enabled: bool,
     name: &str,
 ) -> Response {
+    let words = rect.shrink2(vec2(unit.px(18.0), 0.0));
+    field_with_room(ui, unit, rect, words, text, hint, enabled, name)
+}
+
+/// The same with its words in `words`, which leaves room for an icon.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a field: its places, its text and its names"
+)]
+pub fn field_with_room(
+    ui: &mut Ui,
+    unit: Unit,
+    rect: Rect,
+    words: Rect,
+    text: &mut String,
+    hint: &str,
+    enabled: bool,
+    name: &str,
+) -> Response {
     ui.painter().rect(
         rect,
         unit.radius(),
@@ -697,7 +745,6 @@ pub fn field(
         Stroke::new(unit.px(1.5).max(0.75), BORDER),
         StrokeKind::Inside,
     );
-    let inner = rect.shrink2(vec2(unit.px(18.0), 0.0));
     let edit = egui::TextEdit::singleline(text)
         .id(ui.id().with(("field", name)))
         .font(unit.medium(25.0))
@@ -711,7 +758,7 @@ pub fn field(
         .frame(egui::Frame::NONE)
         .margin(0.0)
         .interactive(enabled);
-    let response = ui.put(inner, edit);
+    let response = ui.put(words, edit);
     response.widget_info(|| WidgetInfo {
         label: Some(name.to_owned()),
         ..WidgetInfo::text_edit(enabled, &*text, &*text, hint)

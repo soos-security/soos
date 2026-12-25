@@ -726,6 +726,8 @@ mod tests {
             "enrollment-cli",
             "admin-cli",
             "gui",
+            // GitHub #920: what the desktop app reads and changes, without drawing.
+            "gui-onboarding",
             // GitHub #920: the catalogue of the Settings page of the desktop app.
             "settings",
             "remote",

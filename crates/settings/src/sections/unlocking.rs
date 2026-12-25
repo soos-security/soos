@@ -7,7 +7,7 @@ use crate::catalogue::{
 };
 
 /// The file that stops unlocking on arrival for the whole PC, and its name here.
-pub(crate) const ARRIVAL_FLAG: &str = "flag.presence.disable";
+pub const ARRIVAL_FLAG: &str = "flag.presence.disable";
 pub(super) const ARRIVAL_FLAG_FILE: &str = "/etc/soos/presence.disable";
 
 pub(super) const SECTION: Section = Section {

@@ -26,7 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const SETUP: &str = "scripts/setup.sh";
-const FEATURE_CONTROL: &str = "crates/gui/src/feature_control.rs";
+const FEATURE_CONTROL: &str = "crates/gui-onboarding/src/feature_control.rs";
 const REMOTE_DOC: &str = "Docs/REMOTE_COMPANION.md";
 const PACKAGING: &str = "Docs/PACKAGING_AND_PROVISIONING.md";
 const ARCHITECTURE: &str = "AI/ARCHITECTURE.md";

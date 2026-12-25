@@ -17,7 +17,7 @@ use crate::catalogue::{
     Choice, Control, Entry, Form, Kind, Range, Section, Store, Unit, Value, Weaker,
 };
 
-pub(crate) use unlocking::ARRIVAL_FLAG;
+pub use unlocking::ARRIVAL_FLAG;
 
 /// Every row of the page, in its order.
 pub static SECTIONS: [Section; 11] = [

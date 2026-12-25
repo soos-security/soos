@@ -1,4 +1,4 @@
-//! Build script of `soos-gui` (GitHub #318): derives the `soos-enroll` path of the privileged
+//! Build script of `soos-gui-onboarding` (GitHub #318): derives the `soos-enroll` path of the privileged
 //! actions from the build-time `SOOS_BINDIR` (exported by `scripts/install.sh --build` as
 //! `<prefix>/bin`). Unset or `/usr/bin`: the default constant `/usr/bin/soos-enroll` is used.
 //! Any other value must pass [`bindir::validate_bindir`]; an invalid value fails the build.

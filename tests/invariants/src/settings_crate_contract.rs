@@ -130,7 +130,7 @@ fn test_dui59_the_crate_touches_nothing() {
     }
 }
 
-/// DUI59: only the desktop app and `soos-admin` may use the catalogue.
+/// DUI59: only the two crates of the desktop app and `soos-admin` may use the catalogue.
 #[test]
 fn test_dui59_only_the_app_and_the_admin_command_depend_on_it() {
     let root = workspace_root();
@@ -146,7 +146,7 @@ fn test_dui59_only_the_app_and_the_admin_command_depend_on_it() {
                 .lines()
                 .any(|line| line.trim_start().starts_with(PACKAGE));
             assert!(
-                !names_it || ["gui", "admin-cli"].contains(&folder.as_str()),
+                !names_it || ["gui", "gui-onboarding", "admin-cli"].contains(&folder.as_str()),
                 "{dir}/{folder} depends on {PACKAGE}"
             );
         }
