@@ -185,11 +185,13 @@ fn advice(rejection: Option<FaceQualityRejection>) -> &'static str {
 }
 
 impl Verdict<'_> {
-    /// A face that is refused, or a camera or a picture that gives nothing to judge: a warning,
-    /// never faded.
+    /// A face that is refused, a profile that no longer opens anything, or a camera or a picture that
+    /// gives nothing to judge: a warning, never faded.
     fn warns(&self) -> bool {
         match self {
-            Verdict::Nothing(title, _) => matches!(*title, "Refused" | "No reading"),
+            Verdict::Nothing(title, _) => {
+                matches!(*title, "Refused" | "No reading" | "Enroll again")
+            }
             Verdict::Live(reading) => !reading.accepted,
             Verdict::Match { .. } => false,
         }
@@ -207,6 +209,10 @@ pub struct Score {
     relief: Triangles,
     /// Sequence of the frame whose reading they were given last.
     read: Option<u64>,
+    /// The person they compare with; `None` for the liveness.
+    with: Option<String>,
+    /// The frame of the window that showed them last.
+    drawn: u64,
     shown: Fresh,
 }
 
@@ -223,6 +229,18 @@ impl Score {
             Verdict::Match { reading, .. } | Verdict::Live(reading) => Some(reading),
             Verdict::Nothing(..) => None,
         };
+        let with = match said {
+            Verdict::Match { name, .. } => Some(name),
+            _ => None,
+        };
+        let now = ctx.cumulative_frame_nr();
+        // Another page was shown, or something else is compared: nothing is left of what was read.
+        if now > self.drawn.saturating_add(1) || self.with.as_deref() != with {
+            self.horizon.read(None);
+            self.read = None;
+            self.with = with.map(str::to_owned);
+        }
+        self.drawn = now;
         let sequence = frame.map(|f| f.sequence).filter(|_| reading.is_some());
         if reading.is_none() || sequence != self.read {
             self.horizon.read(reading);

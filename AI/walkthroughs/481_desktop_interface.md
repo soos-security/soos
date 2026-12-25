@@ -62,7 +62,12 @@ The independent reviews before the push (fresh context, raw diff only) found, an
 - `remote.toml` could still lose `allow_funnel` under `locate_funnel` when its values were not known on the page. The
   file is checked again just before it is written (DUI62).
 - Several warnings came in with the page that holds them. A tile that holds a warning now stands whole on its first
-  frame, on every page (DUI74, DUI87).
+  frame, on every page, in a section of Settings and in the tour too (DUI74, DUI87).
+- The score tile could show the last number of the person before for a third of a second, and their curve for some
+  seconds, when Live was opened again or when another person was chosen in "Compare with". It now starts again from
+  nothing (DUI14).
+- The question before closing did not say why a resume that was asked for before it had failed (DUI37).
+- "Enroll now" of the tour could open what an earlier session had left (DUI116).
 
 ## 3. Contracts that changed
 
@@ -82,7 +87,7 @@ the same thing now.
 | GFP3 (added) | ids inside a card do not depend on what is drawn before | the same for every control and for the buttons of a dialog |
 | GRE6 (added) | `render_status_banner` draws in a bare context | the card of `interface::feed` draws in a bare context, and its title and sentence are on screen |
 | GMO7 | the panel of the daemon repaints only while busy | the bar asks for nothing over 120 frames in each state; the dialog that waits for the password only for the ambient repaint |
-| GMO8 | overlay colours from the last frame | the same, with the unit of the window and the verdict of the frame |
+| GMO8 (added) | overlay colours from the last frame | the same, with the unit of the window and the verdict of the frame |
 | GMO9 | no `Spinner` in two files; "Waiting for authorization..." visible | no `Spinner` in any source; the sentence of the dialog and the star visible, full and reduced motion |
 | GMO11 | the pill slides between tabs | the pill fades in at its place in 0.2 s, nowhere else, goes on from what is on screen when interrupted, at once with reduced motion |
 | GMO13 | the star tile turns when the daemon is paused | the line under the logo tells a confirmed state, whole on its first frame |
@@ -99,14 +104,15 @@ the same thing now.
 | LEY5, review 6 of #840 | constants of the old row, `row_detail` | `file_refused` and the exact words of the row; the switch works without quickshell |
 | PTR-S5, CWD1 | "Features" in the phone tour and the setup | "Settings" |
 | Paths of the crate split (IA1b, AFC7, CWD2, LEY, polkit, presence, PTR) | `crates/gui/src/...` | `crates/gui-onboarding/src/...`, both crates scanned where a rule covers the app (GPA6, the restart check), each place proven to hold sources |
-| Rules of the interface thread (OBT, GLP6, `test_app_ui_code_spawns_no_process`), LEF10 | `app.rs`; the first level of each `src` | the same, and `app/settings_page.rs` and every page of `interface/`; every level |
+| SORT-S1 (added) | the five crates that contain `ort`, exact | six: `soos-gui-onboarding` left `soos-gui` |
+| Rules of the interface thread (OBT, GLP6, and added: `test_app_ui_code_spawns_no_process`), LEF10 (added) | `app.rs`; the first level of each `src` | the same, and `app/settings_page.rs` and every page of `interface/`; every level |
 | PFP1 | closed list of the files that name `presence.disable` | the catalogue added |
 | `gcv_review_tests` | two invented times in a frame; the message of two faces contains "one face" | the fields that remain; the message is exactly "Only one person at a time" |
 | `store_task_tests` (added) | the message of a busy store contains "another soos operation is using the template store" and "try again" | exactly "Another soos operation is using the profiles. Try again." |
 
 `scripts/candid_review.sh` (added): a deleted file counted as a dropped `forbid(unsafe_code)`. The rule now looks at
 the roots of its crate, and at the roots of every crate that gains a file: all of them must forbid unsafe code. The
-crates `gui-onboarding`, `scene` and `settings` join the list of business crates. Six tests, the first ones of this rule.
+crates `gui-onboarding`, `scene` and `settings` join the list of business crates. Seven tests, the first ones of this rule.
 
 ## 4. Checks
 
@@ -134,7 +140,7 @@ for each run; "before" is `309fc5b8`. Seconds.
 | Now | 38.4 | same | 3.1 | 0.9 | 3.1 | 4.0 | 1.8 |
 
 The path is the same and the three new crates build beside `zbus`, off the path. The difference of the totals is within
-the spread of the measure. `crates/gui/src` is 18,534 lines, under the 20,000 of BL7.
+the spread of the measure. `crates/gui/src` is 18,624 lines, under the 20,000 of BL7.
 
 The four commands of the full gate (format, clippy, tests, `cargo deny`) and the candid review are recorded in the pull
 request. `cargo deny` is not installed on this machine: only CI runs it, and `Cargo.lock` gains no package from outside

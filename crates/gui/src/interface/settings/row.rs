@@ -82,6 +82,21 @@ pub(super) fn shown(view: &View<'_>, entry: &'static Entry) -> Row {
     }
 }
 
+/// The colour of a note: amber, unless it only says that something is not known.
+pub(in crate::interface) fn note_ink(words: &str) -> Color32 {
+    if ["Checking...", "Unknown", "Protected"].contains(&words) {
+        theme::INK_QUIET
+    } else {
+        theme::WATCH
+    }
+}
+
+/// Whether `says`, beside `entry`, is a warning. The note of a row that is closed is not: it only says
+/// what has to be done first.
+pub(in crate::interface) fn warns(says: &Says, known: &Known, entry: &Entry) -> bool {
+    matches!(says, Says::Note(words) if note_ink(words) == theme::WATCH) && !closed(known, entry)
+}
+
 /// The controls of a row, from the last one to the first: they are placed from the right.
 enum Part {
     Button(&'static str, Ask),
@@ -222,15 +237,7 @@ pub(super) fn row(
     let (says, tone) = match &line.row.says {
         Says::Nothing => ("", theme::INK_SECOND),
         Says::Value(text) => (text.as_str(), theme::INK),
-        Says::Note(text) => {
-            let waits = ["Checking...", "Unknown", "Protected"].contains(&text.as_str());
-            let color = if waits {
-                theme::INK_QUIET
-            } else {
-                theme::WATCH
-            };
-            (text.as_str(), color)
-        }
+        Says::Note(text) => (text.as_str(), note_ink(text)),
     };
     let most = unit.line(430.0).min(width * 0.36);
     let mut job = LayoutJob::simple(says.to_owned(), unit.medium(24.0), tone, most);

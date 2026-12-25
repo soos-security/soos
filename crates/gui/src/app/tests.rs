@@ -427,3 +427,21 @@ fn test_dui37_only_its_own_action_removes_the_notice_of_a_failure() {
     app.note_result(None, Ok(()), "Done");
     assert!(shown(&app).is_some());
 }
+
+/// DUI116: "Enroll now" of the tour opens the form, never what an earlier session left there.
+#[test]
+fn test_dui116_the_tour_opens_a_new_enrollment() {
+    let mut window = Window::new();
+    window.app.motion = MotionControl::fixed(MotionPrefs::REDUCED);
+    window.app.enrollment.phase = EnrollmentPhase::Saved(EnrollmentTarget {
+        uid: 1000,
+        username: "alice".to_owned(),
+    });
+    window.app.tour.restart();
+    window.app.tour.next();
+    window.app.tour.next();
+    window.click("Enroll now");
+    assert!(!window.app.tour.is_open());
+    assert_eq!(window.app.current_tab, AppTab::GuidedEnrollment);
+    assert_eq!(window.app.enrollment.phase, EnrollmentPhase::Ready);
+}

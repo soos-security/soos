@@ -256,6 +256,11 @@ impl<'a> Page<'a> {
         self.glass
     }
 
+    /// Whether the page, or the window, still arrives.
+    pub fn arrives(&self) -> bool {
+        self.veil != Veil::FULL || self.opening.is_some()
+    }
+
     /// Paints a tile with a veil of its own.
     pub fn veiled_tile<R>(
         &mut self,

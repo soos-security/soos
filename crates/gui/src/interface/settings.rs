@@ -28,6 +28,7 @@ use crate::{motion, theme};
 
 mod row;
 
+pub(super) use row::{note_ink, warns};
 use row::{row, shown, Line};
 
 /// Where the documentation is.
@@ -134,7 +135,16 @@ pub fn show(page: &mut Page<'_>, view: &View<'_>, state: &mut State) -> Option<A
         list(ui, unit, tiles.get(0), view, known, state)
     });
     let glass = page.glass();
-    let in_page = page.tile(tiles.get(1), |ui, unit| {
+    let warned = page.arrives()
+        && if state.text.trim().is_empty() {
+            let mut groups = SECTIONS.get(state.section).into_iter();
+            groups.any(|section| section.groups.iter().any(|g| warned(view, known, g.rows)))
+        } else {
+            let found = search(state.text.trim()).into_iter();
+            let mut found = found.flat_map(|(_, found)| found);
+            found.any(|found| warned(view, known, std::slice::from_ref(found.entry)))
+        };
+    let in_page = page.tile_that(warned, tiles.get(1), |ui, unit| {
         let sheet = Sheet {
             unit,
             tile: tiles.get(1),
@@ -149,6 +159,12 @@ pub fn show(page: &mut Page<'_>, view: &View<'_>, state: &mut State) -> Option<A
         }
     });
     in_list.or(in_page)
+}
+
+/// Whether the page shows one of `rows` with a warning.
+fn warned(view: &View<'_>, known: &Known, rows: &'static [Entry]) -> bool {
+    let mut rows = rows.iter().filter(|row| on_page(known, row));
+    rows.any(|row| warns(&shown(view, row).says, known, row))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -395,7 +411,12 @@ fn sections(ui: &mut Ui, sheet: Sheet<'_>, state: &mut State) -> Option<Ask> {
     };
     ui.ctx().request_repaint();
     let way = if shown > from { 1.0 } else { -1.0 };
-    if at < LEAVES_S {
+    // A group that holds a warning is there at once, with nothing over it.
+    let groups = section.groups.iter();
+    let warned: Vec<bool> = groups
+        .map(|group| warned(sheet.view, sheet.known, group.rows))
+        .collect();
+    if at < LEAVES_S && !warned.contains(&true) {
         let t = at / LEAVES_S;
         let leaving = Move {
             opacity: 1.0 - t,
@@ -406,7 +427,12 @@ fn sections(ui: &mut Ui, sheet: Sheet<'_>, state: &mut State) -> Option<Ask> {
             one_section(ui, sheet, state, from, &|_| leaving);
         });
     }
-    let arrives = move |block: usize| {
+    let arrives = |block: usize| {
+        // The first block is the title of the section.
+        let group = block.checked_sub(1).and_then(|group| warned.get(group));
+        if group == Some(&true) {
+            return STILL;
+        }
         let since = at - WAITS_S - APART_S * block as f32;
         let t = motion::cubic_bezier(CURVE, (since / ARRIVES_S).clamp(0.0, 1.0));
         Move {

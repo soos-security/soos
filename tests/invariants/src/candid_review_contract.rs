@@ -324,6 +324,23 @@ fn test_fil_candid_flags_a_file_that_leaves_for_an_unguarded_crate() {
     }
 }
 
+/// A program of `src/bin` is a root of its own: the one of the library does not speak for it.
+#[test]
+fn test_fil_candid_flags_a_file_that_leaves_for_an_unguarded_program() {
+    for (tag, path) in [
+        ("forbid_bin", "crates/gui/src/bin/tool.rs"),
+        ("forbid_bin_folder", "crates/gui/src/bin/tool/main.rs"),
+    ] {
+        let repo = guarded_repo(tag);
+        repo.git(&["rm", "-q", "crates/gui/src/old.rs"]);
+        repo.write("crates/gui/src/lib.rs", &format!("{FORBID}{PLAIN}"));
+        repo.write(path, "fn main() {}\n");
+        repo.commit("feat: move the module to a program");
+        let (ok, output) = repo.candid_review();
+        assert!(!ok, "{path}: {output}");
+    }
+}
+
 /// The code may also have gone to a crate that was there before, or to a root that git shows as a
 /// rename: the roots of every crate that gains a file are read.
 #[test]

@@ -399,8 +399,10 @@ are in `soos-scene` (`Docs/SCENE_CRATE.md`), the shell in `crates/gui/src/interf
 2. **A warning does not move.** Notices, the "service paused" sentence over the picture and the message of a camera
    problem are drawn whole, at their place, on the first frame, also in the middle of a change of page or of the
    start-up. Nothing fades them in and nothing covers them. A tile that holds a warning or a refusal (a value in the
-   amber or in the wine colour) stands whole with it: `Page::tile_that`. The note beside a setting that is closed says
-   why its switch does not answer; it belongs to its row and moves with it.
+   amber or in the wine colour) stands whole with it: `Page::tile_that`. When another section of Settings opens, a group
+   that holds a warning is there at once and at its place, and the section that leaves is not drawn over it; the page of
+   the tour with the switches does the same. The note beside a setting that is closed says why its switch does not
+   answer; it belongs to its row and moves with it.
 3. **The picture and the face never move.** The camera picture keeps its place when the page changes between Live and
    Enrollment; the box, the points and the colours over a face are the ones of the frame on screen (row G9).
 4. **Reduced motion** removes every movement of this section: no start-up, a still cascade, a plain change of page,

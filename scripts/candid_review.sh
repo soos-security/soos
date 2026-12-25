@@ -217,7 +217,7 @@ still_forbids_unsafe() {
         return
     fi
     while IFS= read -r src; do
-        for root in "$src/lib.rs" "$src/main.rs"; do
+        for root in "$src/lib.rs" "$src/main.rs" "$src"/bin/*.rs "$src"/bin/*/main.rs; do
             [[ -e "$root" ]] || continue
             grep -qE '^[[:space:]]*#!\[forbid\(unsafe_code\)\]' "$root" || return 1
             verdict=0

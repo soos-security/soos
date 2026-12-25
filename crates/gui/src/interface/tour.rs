@@ -14,7 +14,7 @@ use soos_settings::entry;
 use super::controls::{self, Kind};
 use super::grid::Unit;
 use super::icons::{self, Icon};
-use super::shell;
+use super::{settings, shell};
 use crate::onboarding::{Tour, TourPage, TOUR_PAGE_COUNT};
 use crate::settings_state::{Acts, Reading, Says};
 use crate::{brand, motion, theme};
@@ -137,6 +137,12 @@ pub fn show_tour(ctx: &Context, unit: Unit, tour: &Tour, view: &TourView<'_>) ->
         dots(ui, unit, whole, tour.index());
         let there =
             motion::fade_in_on_change(ui.ctx(), id.with("fade"), tour.generation(), ARRIVES_S);
+        // Something that is on and does not work is said at once.
+        let there = if tour.page() == TourPage::Switches && warned(view) {
+            1.0
+        } else {
+            there
+        };
         let over = motion::with_opacity(ui, there, |ui| page(ui, unit, whole, foot, tour, view));
         if let Some(cause) = view.failure {
             let line = foot.translate(vec2(0.0, -unit.px(66.0)));
@@ -153,6 +159,14 @@ pub fn show_tour(ctx: &Context, unit: Unit, tour: &Tour, view: &TourView<'_>) ->
         ))
     });
     asked.or((leave && !view.busy).then_some(TourEvent::Close))
+}
+
+/// Whether a switch of the second page holds a warning.
+fn warned(view: &TourView<'_>) -> bool {
+    view.reading.is_some_and(|reading| {
+        let mut offers = OFFERS.iter().flatten().filter_map(|(name, ..)| entry(name));
+        offers.any(|entry| settings::warns(&reading.row(entry).says, &reading.known, entry))
+    })
 }
 
 /// One dot for each page: the one of this page is longer.
@@ -297,8 +311,7 @@ fn offer_row(
     let font = unit.medium(26.0);
     controls::line(ui, first, Align::Min, title, font, theme::INK);
     let (text, color) = match &note {
-        Some(note) if note == "Checking..." => (note.as_str(), theme::INK_QUIET),
-        Some(note) => (note.as_str(), theme::WATCH),
+        Some(note) => (note.as_str(), settings::note_ink(note)),
         None => (sentence, theme::INK_SECOND),
     };
     // A long note is a little smaller rather than cut.

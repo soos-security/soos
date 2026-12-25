@@ -18,6 +18,7 @@ use soos_enrollment_cli::service::EnrolledUserSummary;
 use soos_gui::camera_mode::CameraBlockReason;
 use soos_gui::interface::camera::{card, Absence, Card};
 use soos_gui::interface::feed::Feed;
+use soos_gui::interface::grid::Grid;
 use soos_gui::interface::head::Head;
 use soos_gui::interface::live::{self, Comparison, Layer, Layers, Score, Verdict, View};
 use soos_gui::interface::shell::{Page, Veil};
@@ -85,8 +86,16 @@ struct Live<'a> {
 
 impl<'a> Live<'a> {
     fn new(frame: Option<&'a LatestFrameData>, with: Comparison<'a>) -> Self {
+        Self::moving(frame, with, MotionPrefs::REDUCED)
+    }
+
+    fn moving(
+        frame: Option<&'a LatestFrameData>,
+        with: Comparison<'a>,
+        prefs: MotionPrefs,
+    ) -> Self {
         let mut page = Self {
-            bench: Bench::new(DESIGN, MotionPrefs::REDUCED),
+            bench: Bench::new(DESIGN, prefs),
             frame,
             with,
             people: Vec::new(),
@@ -283,6 +292,111 @@ fn test_dui87_every_warning_of_live_is_at_full_strength_while_the_page_arrives()
             add(leaving)
         });
         assert!(!bench.says(said), "{said} stays on the page that arrives");
+    }
+}
+
+/// A frame of one live face, the `at`-th of the camera, with its likeness to `name`.
+fn compared(at: u64, name: &'static str, score: f32) -> (LatestFrameData, Comparison<'static>) {
+    let frame = LatestFrameData {
+        sequence: at,
+        ..frame(1)
+    };
+    let with = Comparison::With {
+        name,
+        score: Some(score),
+        threshold: 0.36,
+    };
+    (frame, with)
+}
+
+/// The corners of the relief on the score tile.
+fn relief(page: &Live<'_>) -> Vec<egui::Pos2> {
+    let window = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), DESIGN.into());
+    let tile = Grid::new(window, 0.0).live(live::ROWS).get(2).expand(1.0);
+    let shapes = page.bench.shapes().iter();
+    let meshes = shapes.filter_map(|clipped| match &clipped.shape {
+        egui::Shape::Mesh(mesh) if tile.contains_rect(mesh.calc_bounds()) => Some(mesh),
+        _ => None,
+    });
+    meshes
+        .flat_map(|mesh| mesh.vertices.iter().map(|corner| corner.pos))
+        .collect()
+}
+
+/// DUI14: another page was shown meanwhile, and somebody else sits down. From the first frame the tile
+/// is the one of a page that never saw the person before: figure, verdict and relief.
+#[test]
+fn test_dui14_live_comes_back_without_a_trace_of_the_person_before() {
+    let before: Vec<_> = (1..=120).map(|at| compared(at, "alice", 0.91)).collect();
+    let (after, with) = compared(500, "alice", 0.04);
+    for prefs in [MotionPrefs::REDUCED, MotionPrefs::FULL] {
+        let mut page = Live::moving(None, NOBODY, prefs);
+        for (frame, with) in &before {
+            (page.frame, page.with) = (Some(frame), *with);
+            page.draw();
+        }
+        assert!(page.bench.says("91"), "{}", page.bench.said());
+        for _ in 0..30 {
+            page.bench.show(|_| ());
+        }
+        (page.frame, page.with) = (Some(&after), with);
+        page.draw();
+        assert!(page.bench.says("4"), "{}", page.bench.said());
+        assert!(!page.bench.says("91"), "{}", page.bench.said());
+
+        let mut first = Live::moving(None, NOBODY, prefs);
+        for _ in 0..150 {
+            first.draw();
+        }
+        (first.frame, first.with) = (Some(&after), with);
+        first.draw();
+        // Where nothing was before, the tile fades in: the drawings are compared once it is there.
+        for _ in 0..20 {
+            page.draw();
+            first.draw();
+        }
+        assert!(!relief(&page).is_empty());
+        assert_eq!(relief(&page), relief(&first), "a curve is left");
+    }
+}
+
+/// DUI14: the number beside a verdict is of the same comparison: the liveness is never shown as a
+/// likeness, nor the likeness with one person as the one with another.
+#[test]
+fn test_dui14_another_comparison_starts_with_its_own_number() {
+    let live: Vec<_> = (1..=30).map(|at| compared(at, "alice", 0.55).0).collect();
+    let (alice, with_alice) = compared(31, "alice", 0.55);
+    let (bob, with_bob) = compared(32, "bob", 0.12);
+    let mut page = Live::new(None, NOBODY);
+    for frame in &live {
+        page.frame = Some(frame);
+        page.draw();
+    }
+    assert!(page.bench.says("97"), "{}", page.bench.said());
+    (page.frame, page.with) = (Some(&alice), with_alice);
+    page.draw();
+    assert!(page.bench.says("55"), "{}", page.bench.said());
+    (page.frame, page.with) = (Some(&bob), with_bob);
+    page.draw();
+    assert!(page.bench.says("12"), "{}", page.bench.said());
+    (page.frame, page.with) = (Some(&live[0]), NOBODY);
+    page.draw();
+    assert!(page.bench.says("97"), "{}", page.bench.said());
+}
+
+/// DUI87: a profile of an older model does not open anything any more: it is said at full strength while
+/// the page still arrives.
+#[test]
+fn test_dui87_an_older_profile_is_at_full_strength_while_live_arrives() {
+    let one = frame(1);
+    let mut page = Live::new(Some(&one), Comparison::Older { name: "alice" });
+    page.bench.veil = Veil::coming(0.05);
+    page.draw();
+    for said in [
+        "Enroll again",
+        "The profile of alice was made with an older model.",
+    ] {
+        assert!((page.bench.strength(said) - 1.0).abs() < 1e-6, "{said}");
     }
 }
 

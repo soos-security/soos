@@ -1538,7 +1538,7 @@ impl SoosApp {
                 self.tour.close();
                 self.persist_tour_seen();
                 if event == TourEvent::Enroll {
-                    self.current_tab = AppTab::GuidedEnrollment;
+                    self.open_enrollment(None);
                 }
             }
         }

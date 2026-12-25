@@ -14,6 +14,7 @@ use soos_gui::interface::tour::{show_tour, TourEvent, TourView};
 use soos_gui::motion::MotionPrefs;
 use soos_gui::onboarding::{Tour, TOUR_PAGE_COUNT};
 use soos_gui::settings_state::Reading;
+use soos_settings::Value;
 
 use crate::common::page_bench::{Bench, DESIGN};
 use crate::common::reading::reading;
@@ -292,4 +293,22 @@ fn test_dui106_every_size() {
             }
         }
     }
+}
+
+/// DUI87: a switch that is on and does not work is a warning in the tour too: at full strength on the
+/// first frame of its page.
+#[test]
+fn test_dui87_what_does_not_work_is_whole_when_its_page_opens() {
+    let mut shown = Shown::new(DESIGN, 0);
+    shown.bench = Bench::new(DESIGN, MotionPrefs::FULL);
+    let reading = shown.reading.as_mut().unwrap();
+    let off = Value::Switch(false);
+    reading.known.values.insert("flag.disabled", off);
+    for _ in 0..60 {
+        shown.draw();
+    }
+    shown.tour.next();
+    shown.draw();
+    let said = "Paused: Face unlock is off";
+    assert!((shown.bench.strength(said) - 1.0).abs() < 1e-6);
 }

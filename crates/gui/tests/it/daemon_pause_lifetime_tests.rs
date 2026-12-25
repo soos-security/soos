@@ -388,6 +388,19 @@ fn test_550_a_failed_header_resume_while_asking_keeps_asking() {
     assert!(!guard.take_close());
 }
 
+/// DUI37: Resume was asked for before the window was closed and fails while the question is shown: the
+/// question says why, as for a Resume of its own.
+#[test]
+fn test_dui37_the_question_tells_why_an_earlier_resume_failed() {
+    let mut guard = paused_guard();
+    assert_eq!(guard.close_requested(DaemonState::Inactive), CloseStep::Ask);
+    assert!(guard.error().is_none());
+    guard.record(&PrivilegedOutcome::DaemonResumed(Err("denied".to_string())));
+    assert_eq!(guard.error(), Some("denied"));
+    assert!(guard.choose(CloseChoice::Cancel).is_none());
+    assert!(guard.error().is_none());
+}
+
 #[test]
 fn test_550_a_stale_running_state_right_after_the_pause_still_holds_the_close() {
     // `DaemonPaused(Ok)` arrives before the monitor's next probe: it still publishes `Active`.

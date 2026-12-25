@@ -23,7 +23,7 @@ use soos_gui::interface::Ask;
 use soos_gui::motion::MotionPrefs;
 use soos_gui::preferences::Preferences;
 use soos_gui::settings_state::Reading;
-use soos_settings::{entries, SECTIONS};
+use soos_settings::{entries, Value, SECTIONS};
 
 use crate::common::page_bench::{Bench, DESIGN};
 use crate::common::reading::reading;
@@ -586,5 +586,79 @@ fn test_dui110_a_question_after_another_dialog_has_the_keyboard() {
         bench.key(Key::Tab, &mut ask);
         bench.show(&mut ask);
         assert_eq!(bench.key(Key::Enter, &mut ask), Some(1), "the choice stays");
+    }
+}
+
+/// A PC where soos is turned off, the alarm still armed, and the Settings page on it.
+fn turned_off(prefs: MotionPrefs) -> Settings {
+    let mut settings = Settings::new(DESIGN, prefs);
+    let mut read = reading(
+        "",
+        "rp_id = \"x\"\npassword_alerts = true\nring = true\nintruder_alarm = true\n",
+    );
+    for (name, on) in [("flag.disabled", false), ("alarm.armed", true)] {
+        read.known.values.insert(name, Value::Switch(on));
+    }
+    settings.reading = Some(read);
+    settings
+}
+
+/// What a row says about something that is on and does not work, for each section that has one.
+const WARNINGS: [(&str, &str); 2] = [
+    ("Unlocking", "Paused: Face unlock is off"),
+    ("Protection", "Armed, but soos is turned off on this PC"),
+];
+
+/// DUI87: something that is on and does not work is a warning: it is at full strength while the page
+/// still arrives, also when a search shows it. A row that waits for something else fades with its page.
+#[test]
+fn test_dui87_a_setting_that_does_not_work_is_whole_while_the_page_arrives() {
+    let mut settings = turned_off(MotionPrefs::REDUCED);
+    for (section, said) in WARNINGS {
+        settings.open(section);
+        assert!(settings.bench.says(said), "{}", settings.bench.said());
+        for at in [0.0, 0.3, 0.5, 0.8] {
+            settings.bench.veil = Veil::coming(at);
+            settings.draw();
+            assert!((settings.bench.strength(said) - 1.0).abs() < 1e-6, "{said}");
+        }
+        settings.bench.veil = Veil::FULL;
+    }
+    settings.write("Arm the alarm");
+    settings.bench.veil = Veil::coming(0.0);
+    settings.draw();
+    assert!((settings.bench.strength(WARNINGS[1].1) - 1.0).abs() < 1e-6);
+
+    // What only says that something else comes first is no warning.
+    for section in ["Protection", "About"] {
+        let mut quiet = Settings::still();
+        quiet.open(section);
+        quiet.bench.veil = Veil::coming(0.0);
+        quiet.draw();
+        let (page, words) = (quiet.page(), quiet.bench.words());
+        assert!(!words.iter().any(|(_, place)| page.contains(place.center())));
+    }
+}
+
+/// DUI87: the same when another section opens: what warns is there at once and at its place, and the
+/// section that leaves does not cover it.
+#[test]
+fn test_dui87_a_setting_that_does_not_work_is_whole_when_its_section_opens() {
+    for (section, said) in WARNINGS {
+        let mut settings = turned_off(MotionPrefs::FULL);
+        settings.open("About");
+        assert!(settings.bench.says("Verified"));
+        settings.click(section);
+        let place = settings.place(said);
+        assert!((settings.bench.strength(said) - 1.0).abs() < 1e-6, "{said}");
+        assert!(
+            !settings.bench.says("Verified"),
+            "the old section is over it"
+        );
+        for _ in 0..60 {
+            settings.draw();
+            assert!((settings.bench.strength(said) - 1.0).abs() < 1e-6, "{said}");
+            assert_eq!(settings.place(said), place, "{said} moves");
+        }
     }
 }
