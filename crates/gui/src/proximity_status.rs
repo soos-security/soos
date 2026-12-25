@@ -1,4 +1,4 @@
-//! Proximity state rows of the Live Inspection telemetry card (GitHub #682 last code slice, spec
+//! Proximity state rows of the Analysis tile of Live (GitHub #682 last code slice, spec
 //! `AI/architect_spec_proximity_gui_status.md`).
 //!
 //! The daemon writes `/run/soos/proximity-status` (`root:soos 0640`, enums only) while the

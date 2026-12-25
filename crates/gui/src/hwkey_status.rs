@@ -1,4 +1,4 @@
-//! Physical security key rows of the Live Inspection telemetry card (GitHub #817, last code
+//! Physical security key rows of the Analysis tile of Live (GitHub #817, last code
 //! piece; ADR 2026-12-18 "Physical Security Key Sandbox Drop-ins and Review Follow-ups",
 //! amendment of the GUI row).
 //!

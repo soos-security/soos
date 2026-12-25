@@ -76,8 +76,8 @@ the same thing now.
 | GMO9 | no `Spinner` in two files; "Waiting for authorization..." visible | no `Spinner` in any source; the sentence of the dialog and the star visible, full and reduced motion |
 | GMO11 | the pill slides between tabs | the pill fades in at its place in 0.2 s, nowhere else, goes on from what is on screen when interrupted, at once with reduced motion |
 | GMO13 | the star tile turns when the daemon is paused | the line under the logo tells a confirmed state, whole on its first frame |
-| GMO21 | a stat tile that flickers is whole within `T_SHORT` | the same for the score tile, and a refusal never fades, compared with a profile or not |
-| GMO22 (added) | camera problems whole on their first frame, title in `WARN_TEXT` or `DANGER` | the same on the new card, for every error kind, title in the colour of a title |
+| GMO21 | a stat tile that flickers is whole within `T_SHORT` | the same for the score tile, and a refusal or a missing reading never fades, compared with a profile or not, during a change of page and the start-up too |
+| GMO22 (added) | camera problems whole on their first frame, title in `WARN_TEXT` or `DANGER` | the same on the new card, for every error kind, title in the colour of a title; the strength is read from the colour, which is how egui fades a text. Each notice of the window has the same test (DUI74) |
 | BRV2, BRV6 | V17 to 9.5 s, switch of the header last | V17 to 8.0 s, then "Orgue" to 10.0 s, status line last; frame counts 590 to 610 and 630 |
 | GLP2, GLP3, GLP6 | the list is asked for once, when the tab opens | only by a click, one question per click, never again by itself |
 | RAC3 | "12.5 ms" on the picture | "12 ms", whole milliseconds |
@@ -124,7 +124,7 @@ for each run; "before" is `309fc5b8`. Seconds.
 | Now | 38.4 | same | 3.1 | 0.9 | 3.1 | 4.0 | 1.8 |
 
 The path is the same and the three new crates build beside `zbus`, off the path. The difference of the totals is within
-the spread of the measure. `crates/gui/src` is 18,112 lines, under the 20,000 of BL7.
+the spread of the measure. `crates/gui/src` is 18,370 lines, under the 20,000 of BL7.
 
 The four commands of the full gate (format, clippy, tests, `cargo deny`) and the candid review are recorded in the pull
 request. `cargo deny` is not installed on this machine: only CI runs it, and `Cargo.lock` gains no package from outside

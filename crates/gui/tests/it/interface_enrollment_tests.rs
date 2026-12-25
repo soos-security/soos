@@ -852,6 +852,39 @@ fn test_dui87_a_warning_is_at_full_strength_while_the_page_still_arrives() {
 }
 
 #[test]
+fn test_dui87_a_picture_that_says_nothing_is_said_at_full_strength_too() {
+    let failed = LatestFrameData {
+        detections: Vec::new(),
+        pad_result: None,
+        failed: true,
+        ..frame()
+    };
+    let running = || {
+        Enroll::new(
+            EnrollmentPhase::Running,
+            Some(said(4, Feedback::PromptTurnLeft)),
+        )
+    };
+    let mut unread = running();
+    unread.frame = Some(failed);
+    let mut silent = running();
+    for _ in 0..70 {
+        silent.draw();
+    }
+    for (mut page, line) in [
+        (unread, "This picture could not be analysed."),
+        (silent, "No new picture from the camera."),
+    ] {
+        page.bench.veil = Veil::coming(0.5);
+        page.draw();
+        for text in ["No reading", line] {
+            assert!((page.bench.strength(text) - 1.0).abs() < 1e-6, "{text}");
+        }
+        assert!(page.bench.strength("Enroll a face") < 0.5, "the page fades");
+    }
+}
+
+#[test]
 fn test_dui88_every_state_fits_in_every_window_and_rests() {
     let long = "a-rather-long-account-name-32-ch".to_string();
     for size in [[900.0, 600.0], [1120.0, 780.0], [1600.0, 600.0], DESIGN] {

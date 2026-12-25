@@ -1,4 +1,4 @@
-//! GitHub #817 (last code piece): the security key rows of the Live Inspection telemetry card
+//! GitHub #817 (last code piece): the security key rows of the Analysis tile of Live
 //! (matrix HWG1–HWG4). The GUI maps `[hwkey] mode`, `[hwkey] lock_on_removal` and the daemon's
 //! `hwkey-status` record to display enums only; anything unrecognised or unreadable is unknown.
 

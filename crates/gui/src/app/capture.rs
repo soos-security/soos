@@ -43,7 +43,7 @@ pub const CAPTURE_USERNAME: &str = "alice";
 pub const CAPTURE_UID: u32 = 1000;
 /// Fixed frame rate shown in the header band.
 pub const CAPTURE_FPS: f32 = 30.0;
-/// Fixed pipeline latency shown in the header band and the telemetry card.
+/// Fixed pipeline latency shown in the Analysis tile of Live.
 pub const CAPTURE_LATENCY_MS: f64 = 12.5;
 /// Enrollment time of the synthetic profile (2026-10-01T00:00:00Z).
 pub const CAPTURE_ENROLLED_AT_UNIX_S: u64 = 1_790_812_800;

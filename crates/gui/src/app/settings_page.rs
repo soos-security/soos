@@ -47,10 +47,7 @@ impl SoosApp {
     /// Whether the switches wait: for the administrator password, for a change to start or to end, or
     /// for the state after it, so that no click answers to the state before.
     pub(super) fn changes_wait(&self) -> bool {
-        self.prompt_open()
-            || self.feature_runner.is_changing()
-            || self.waiting_action.is_some()
-            || self.settling
+        self.acting() || self.settling
     }
 
     /// Reads the features again, then the settings, when the window gets the focus back: another
@@ -92,7 +89,7 @@ impl SoosApp {
                         Some(also) => format!("{}. {also}", done(action)),
                         None => done(action),
                     };
-                    self.note_result(result, message);
+                    self.note_result(self.asked.clone(), result, message);
                     refresh = true;
                     self.settling = true;
                 }
@@ -115,14 +112,19 @@ impl SoosApp {
         }
     }
 
-    /// Carries out a feature change in the background.
+    /// Carries out a feature change in the background. Only one at a time: it never takes the place
+    /// of one that runs or waits.
     pub(super) fn submit_feature(&mut self, action: FeatureAction) {
-        if self.tasks.is_busy() || self.feature_runner.is_changing() {
-            self.also_off = None;
+        if self.tasks.is_busy()
+            || self.feature_runner.is_changing()
+            || self.waiting_action.is_some()
+        {
             let text = sentence("another operation is in progress; try again in a moment");
             self.failure = Some(Failure::of(text, self.asked.clone()));
             return;
         }
+        // What the success will also say, unless it is refused.
+        self.also_off = self.reading.as_ref().and_then(|r| r.also_off(action));
         match self.feature_runner.submit(action) {
             Ok(()) => {}
             // Only a reading is running: the change follows it.
@@ -153,7 +155,6 @@ impl SoosApp {
                     });
                     return;
                 }
-                self.also_off = reading.also_off(action);
                 self.note_asked(Ask::Turn(name, on));
                 self.submit_feature(action);
             }

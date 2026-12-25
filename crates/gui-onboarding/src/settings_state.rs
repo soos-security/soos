@@ -5,6 +5,7 @@
 //! account can read, runs `systemctl show` for the units of the person, and writes nothing. What
 //! it does not find stays unknown.
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
@@ -349,10 +350,15 @@ fn calls_soos(system: &Path, service: &str, depth: u8) -> Option<bool> {
     }
     let folders = ["etc/pam.d", "usr/lib/pam.d"].map(|folder| system.join(folder).join(service));
     let file = folders.iter().find(|file| file.exists())?;
-    if std::fs::metadata(file).ok()?.len() > MOST_BYTES {
+    let mut text = String::new();
+    std::fs::File::open(file)
+        .ok()?
+        .take(MOST_BYTES.saturating_add(1))
+        .read_to_string(&mut text)
+        .ok()?;
+    if text.len() as u64 > MOST_BYTES {
         return None;
     }
-    let text = std::fs::read_to_string(file).ok()?;
     let mut unread = false;
     for line in text
         .lines()

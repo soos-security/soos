@@ -1,4 +1,4 @@
-//! Experimental sonar row of the Live Inspection telemetry card (GitHub #819 PR 4; ADR
+//! Experimental sonar row of the Analysis tile of Live (GitHub #819 PR 4; ADR
 //! 2026-12-19 "Experimental Ultrasonic Sonar Presence Sensing", amendment "PR 4").
 //!
 //! One read-only row, enums only: whether `[presence] sonar_enabled` of `daemon.toml` turns the

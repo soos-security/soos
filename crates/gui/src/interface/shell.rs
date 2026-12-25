@@ -277,6 +277,18 @@ impl<'a> Page<'a> {
         self.words(veil.text, add)
     }
 
+    /// Paints a tile that warns: all of it there on its first frame, during a change of page and
+    /// during the start-up too. On the page that leaves it goes with the rest.
+    pub fn warning_tile<R>(&mut self, rect: Rect, add: impl FnOnce(&mut Ui, Unit) -> R) -> R {
+        if !self.ui.is_enabled() {
+            return self.tile(rect, add);
+        }
+        self.here = None;
+        let glass = self.glass.tile(rect, self.unit);
+        self.put(1.0, glass);
+        self.warning(add)
+    }
+
     /// Paints words of this page that need no glass of their own.
     pub fn over<R>(&mut self, add: impl FnOnce(&mut Ui, Unit) -> R) -> R {
         self.words(self.veil.text, add)

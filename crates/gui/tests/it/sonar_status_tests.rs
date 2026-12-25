@@ -1,4 +1,4 @@
-//! SSW8 (GitHub #819 PR 4): the read-only `Sonar:` row of the telemetry card: enums from
+//! SSW8 (GitHub #819 PR 4): the read-only `Sonar:` row of the Analysis tile of Live: enums from
 //! `daemon.toml` only, hidden while the experimental sonar is off, never any audio.
 
 #![allow(

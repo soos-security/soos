@@ -140,7 +140,7 @@ the same damped oscillator over each frame's `dt` (exact and frame-rate independ
   `app.js` already sets synchronously. No new `:has()` selector is added: RXB-S7 pins exactly five.
 - **Pending**: while an action waits for its answer, the star turns a quarter turn per `--t-pending`
   (1.2 s, standard easing): a calm tick, not a spinner. It replaces `egui::Spinner` in
-  `camera_status.rs` and `header.rs`. Web: the loop is scoped to `.is-pending`, set when `app.js` sets
+  `camera_status.rs` and in the former header. Web: the loop is scoped to `.is-pending`, set when `app.js` sets
   `lockRequestedAt` / `unlockRequestedAt` (for unlock, after the passkey assertion, never during
   `window.confirm` or the passkey sheet) and cleared with it, so it lasts at most `LOCK_CONFIRM_UI_MS` /
   `UNLOCK_CONFIRM_UI_MS` = 5000 ms, within WCAG 2.2.2's 5 s limit.

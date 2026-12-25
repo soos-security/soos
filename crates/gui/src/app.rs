@@ -223,13 +223,13 @@ pub struct SoosApp {
     /// Remote camera view indicator while the session is unlocked (GitHub #763): `None` when its
     /// thread could not start (nothing is shown then, as on a transport error).
     remote_view: Option<RemoteViewMonitor>,
-    /// Proximity state rows of the telemetry card (GitHub #682): one bounded read of the
+    /// Proximity state rows of the Analysis tile of Live (GitHub #682): one bounded read of the
     /// daemon's status file at most every two seconds.
     proximity: ProximityPoll,
-    /// Security key rows of the telemetry card (GitHub #817): one bounded read of `daemon.toml`
+    /// Security key rows of the Analysis tile of Live (GitHub #817): one bounded read of `daemon.toml`
     /// and of the daemon's `hwkey-status` at most every two seconds.
     hwkey: HwkeyPoll,
-    /// Experimental sonar row of the telemetry card (GitHub #819 PR 4): one bounded read of
+    /// Experimental sonar row of the Analysis tile of Live (GitHub #819 PR 4): one bounded read of
     /// `daemon.toml` at most every two seconds; never any audio.
     sonar: SonarPoll,
 }
@@ -651,10 +651,15 @@ impl SoosApp {
         }
     }
 
+    /// Whether an action runs, or a change waits for the features to be read.
+    fn acting(&self) -> bool {
+        self.prompt_open() || self.feature_runner.is_changing() || self.waiting_action.is_some()
+    }
+
     /// Remembers what was asked, for "Try again" and for the notice of a failure. While another
     /// action runs this one is about to be refused, and the running one stays the one asked for.
     fn note_asked(&mut self, ask: Ask) {
-        if !self.prompt_open() && !self.feature_runner.is_changing() {
+        if !self.acting() {
             self.asked = Some(ask);
         }
     }
@@ -671,11 +676,15 @@ impl SoosApp {
         self.tasks.is_busy() || self.feature_runner.privileged_in_flight()
     }
 
-    /// An action that asked for the administrator password has ended.
-    fn note_result(&mut self, result: Result<(), String>, done: impl Into<String>) {
+    /// The action `asked` has ended.
+    fn note_result(
+        &mut self,
+        asked: Option<Ask>,
+        result: Result<(), String>,
+        done: impl Into<String>,
+    ) {
         match result {
             Ok(()) => {
-                let asked = self.asked.clone();
                 self.forget_failure(asked.as_ref());
                 self.message.say(done);
             }
@@ -684,7 +693,7 @@ impl SoosApp {
             }
             Err(cause) => {
                 tracing::warn!("an administrator action failed");
-                self.failure = Some(Failure::of(sentence(&cause), self.asked.clone()));
+                self.failure = Some(Failure::of(sentence(&cause), asked));
             }
         }
     }
@@ -695,23 +704,23 @@ impl SoosApp {
             self.pause_guard.record(&outcome);
             match outcome {
                 PrivilegedOutcome::DaemonPaused(result) => {
-                    self.note_result(result, "Service paused");
+                    self.note_result(Some(Ask::Pause), result, "Service paused");
                     self.refresh_daemon_state();
                 }
                 PrivilegedOutcome::DaemonResumed(result) => {
                     // The question before closing shows the cause itself.
                     if !(self.pause_guard.is_asking() && result.is_err()) {
-                        self.note_result(result, "Service active");
+                        self.note_result(Some(Ask::Resume), result, "Service active");
                     }
                     self.refresh_daemon_state();
                 }
                 PrivilegedOutcome::ProfilesListed(Ok(people)) => {
                     self.profiles.profiles = people;
                     self.profiles_load.note_listed();
-                    self.note_result(Ok(()), "List up to date");
+                    self.note_result(self.asked.clone(), Ok(()), "List up to date");
                 }
                 PrivilegedOutcome::ProfilesListed(Err(cause)) => {
-                    self.note_result(Err(cause), "");
+                    self.note_result(self.asked.clone(), Err(cause), "");
                 }
                 PrivilegedOutcome::TemplateImported { uid, result } => {
                     self.finish_save(uid, result);
@@ -770,7 +779,8 @@ impl SoosApp {
         if result.is_ok() {
             self.profiles.profiles.retain(|p| p.uid != uid);
         }
-        self.note_result(result, format!("Profile of {name} deleted"));
+        let done = format!("Profile of {name} deleted");
+        self.note_result(Some(Ask::Delete(uid)), result, done);
     }
 
     /// Records that the tour was seen, on a short-lived thread (never on the UI thread).
@@ -986,7 +996,7 @@ impl SoosApp {
         if self.store.uses_polkit() {
             self.submit_privileged(PrivilegedAction::DeleteTemplate { uid });
         } else if let Err(cause) = self.submit_store_task(StoreTask::Delete { uid }) {
-            self.failure = Some(Failure::of(sentence(&cause), self.asked.clone()));
+            self.failure = Some(Failure::of(sentence(&cause), Some(Ask::Delete(uid))));
         }
     }
 
@@ -1049,7 +1059,11 @@ impl SoosApp {
         if let Some(notice) = remote_view_notice(remote_view_active) {
             warn(notice.to_string(), None);
         }
-        if self.intruder.is_some_and(|alarm| alarm.flashing) {
+        // The signal of a disarmed alarm may live for one more second.
+        if self
+            .intruder
+            .is_some_and(|alarm| alarm.flashing && alarm.armed == Some(true))
+        {
             let own_user = !self.features.running_as_root;
             warn(
                 SUBTITLE_FLASHING.to_string(),

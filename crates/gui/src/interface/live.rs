@@ -184,6 +184,18 @@ fn advice(rejection: Option<FaceQualityRejection>) -> &'static str {
     }
 }
 
+impl Verdict<'_> {
+    /// A face that is refused, or a camera or a picture that gives nothing to judge: a warning,
+    /// never faded.
+    fn warns(&self) -> bool {
+        match self {
+            Verdict::Nothing(title, _) => matches!(*title, "Refused" | "No reading"),
+            Verdict::Live(reading) => !reading.accepted,
+            Verdict::Match { .. } => false,
+        }
+    }
+}
+
 /// The camera has stopped sending pictures.
 const SILENT: Verdict<'static> =
     Verdict::Nothing("No reading", Words::Say("No new picture from the camera."));
@@ -270,12 +282,17 @@ pub fn show(
     let compare = page.tile(tiles.get(1), |ui, unit| {
         analysis(ui, unit, tiles.get(1), view, fresh)
     });
-    page.tile(tiles.get(2), |ui, unit| {
+    let tell = |ui: &mut Ui, unit: Unit| {
         let fade = score_fade(ui, &said);
         motion::with_opacity(ui, fade, |ui| {
             score_tile(ui, unit, tiles.get(2), &said, score);
         });
-    });
+    };
+    if said.warns() {
+        page.warning_tile(tiles.get(2), tell);
+    } else {
+        page.tile(tiles.get(2), tell);
+    }
     if let Some(tile) = tiles.all.get(3).copied().flatten() {
         head::show(page, tile, fresh, head, 1.0);
     }
@@ -569,9 +586,8 @@ fn compare(ui: &mut Ui, unit: Unit, head: Rect, view: &View<'_>) -> Option<Ask> 
 /// when a face comes and goes at the rate of the camera (`Docs/UI_MOTION.md`, G4).
 fn score_fade(ui: &Ui, said: &Verdict<'_>) -> f32 {
     let subject = match said {
-        // A refusal is a warning: it does not wait.
-        Verdict::Nothing("Refused", _) => return 1.0,
-        Verdict::Live(reading) if !reading.accepted => return 1.0,
+        // It does not wait.
+        said if said.warns() => return 1.0,
         Verdict::Nothing(title, _) => title,
         Verdict::Match { name, .. } => name,
         Verdict::Live(_) => "Liveness",

@@ -287,11 +287,11 @@ fn picture_tile(
             let line = "Photos and screens are refused";
             guidance_box(ui, unit, foot, "A live face is required", line);
         }),
-        (State::Running, _, Some(_)) if fresh.is_none() => page.over(|ui, unit| {
+        (State::Running, _, Some(_)) if fresh.is_none() => page.warning(|ui, unit| {
             let line = "No new picture from the camera.";
             guidance_box(ui, unit, foot, "No reading", line);
         }),
-        (State::Running, _, Some(frame)) if frame.failed => page.over(|ui, unit| {
+        (State::Running, _, Some(frame)) if frame.failed => page.warning(|ui, unit| {
             let line = "This picture could not be analysed.";
             guidance_box(ui, unit, foot, "No reading", line);
         }),

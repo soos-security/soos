@@ -34,7 +34,10 @@ use soos_gui::interface::camera::{card, Absence, Card};
 use soos_gui::interface::feed::{self, Feed};
 use soos_gui::interface::head::Head;
 use soos_gui::interface::live::{self, Comparison, Layers, Score, View};
+use soos_gui::interface::shell::Veil;
 use soos_gui::motion::{self, MotionPrefs};
+use soos_gui::reveal::RevealDriver;
+use soos_gui::state::LatestFrameData;
 use soos_gui::theme;
 
 use crate::common::page_bench::{Bench, DESIGN};
@@ -82,6 +85,12 @@ fn text_shapes(shapes: &[ClippedShape]) -> Vec<(String, egui::epaint::TextShape)
             _ => None,
         })
         .collect()
+}
+
+/// How much of a text is there. egui fades a text by its colours, so its colour counts, not only
+/// `opacity_factor`.
+fn strength(text: &egui::epaint::TextShape) -> f32 {
+    text.opacity_factor * f32::from(text.fallback_color.a()) / 255.0
 }
 
 /// Number of 60 Hz frames a fade of `seconds` needs (plus one frame of slack).
@@ -261,7 +270,11 @@ fn test_gmo21_flickering_score_tile_reaches_full_opacity() {
         let said: Vec<f32> = text_shapes(bench.shapes())
             .into_iter()
             .filter(|(_, t)| tile.contains(t.visual_bounding_rect().center()))
-            .map(|(_, t)| t.opacity_factor)
+            .map(|(text, t)| {
+                // The sign beside the figure is drawn lighter, at rest too.
+                let rest = if text == "%" { 0.8 } else { 1.0 };
+                (strength(&t) / rest).min(1.0)
+            })
             .collect();
         // egui paints nothing at opacity 0: an absent text is fully transparent.
         let texts = [4, 2][shown];
@@ -294,7 +307,9 @@ fn test_gmo21_flickering_score_tile_reaches_full_opacity() {
 }
 
 /// GMO21: a photo shown to the camera is refused at full strength on that same frame, whether the
-/// face is compared with a profile or not, and whatever was in front of the camera before.
+/// face is compared with a profile or not, whatever was in front of the camera before, and whatever
+/// the page is doing: at rest, during a change of page, during the start-up. So is a picture that
+/// gives nothing to judge.
 #[test]
 fn test_gmo21_a_refusal_never_fades_in() {
     let compared = Comparison::With {
@@ -303,28 +318,55 @@ fn test_gmo21_a_refusal_never_fades_in() {
         threshold: 0.5,
     };
     let alone = Comparison::Nothing { why: "" };
-    for (with, said) in [(compared, "Refused"), (alone, "Not a live face")] {
+    let mut photo = frame(1);
+    photo.pad_live = false;
+    let mut failed = frame(0);
+    failed.failed = true;
+    let mut unjudged = frame(1);
+    unjudged.pad_result = None;
+    for (picture, with, said) in [
+        (&photo, compared, "Refused"),
+        (&photo, alone, "Not a live face"),
+        (&failed, compared, "No reading"),
+        (&unjudged, alone, "No reading"),
+    ] {
         for before in [frame(1), frame(0)] {
-            refusal_at_full_strength(&before, with, said);
+            for veil in [1.0, 0.05, 0.5].map(Veil::coming) {
+                let mut bench = Bench::new(DESIGN, MotionPrefs::FULL);
+                told_at_full_strength(&mut bench, 60, &before, picture, with, said, veil);
+            }
+        }
+        for played in [1, 200] {
+            let mut bench = Bench::new(DESIGN, MotionPrefs::FULL);
+            bench.start = Some(RevealDriver::new());
+            let still = Veil::FULL;
+            told_at_full_strength(&mut bench, played, &frame(0), picture, with, said, still);
         }
     }
 }
 
-fn refusal_at_full_strength(
-    before: &soos_gui::state::LatestFrameData,
+/// Shows `before` for `frames` frames, then `picture` once, with `veil` of the page there.
+fn told_at_full_strength(
+    bench: &mut Bench,
+    frames: u64,
+    before: &LatestFrameData,
+    picture: &LatestFrameData,
     with: Comparison<'_>,
     said: &str,
+    veil: Veil,
 ) {
-    let mut bench = Bench::new(DESIGN, MotionPrefs::FULL);
     let (mut score, mut head) = (Score::default(), Head::default());
     let card = card(&Absence::NotStarted);
-    let mut photo = frame(1);
-    photo.pad_live = false;
-    photo.sequence += 1;
-    for shown in [before; 60].into_iter().chain([&photo]) {
+    for number in 0..=frames {
+        let last = number == frames;
+        let mut shown = if last { picture } else { before }.clone();
+        shown.sequence = number + 1;
+        if last {
+            bench.veil = veil;
+        }
         let view = View {
             feed: Feed {
-                picture: Some((shown, egui::TextureId::default())),
+                picture: Some((&shown, egui::TextureId::default())),
                 card: &card,
                 details: false,
                 paused: false,
@@ -338,11 +380,11 @@ fn refusal_at_full_strength(
         };
         bench.show(|page| live::show(page, &view, &mut score, &mut head));
     }
-    let refused = text_shapes(bench.shapes())
+    let told = text_shapes(bench.shapes())
         .into_iter()
         .find(|(text, _)| text == said)
-        .unwrap_or_else(|| panic!("{said} is said on that frame"));
-    assert_eq!(refused.1.opacity_factor, 1.0, "{said}");
+        .unwrap_or_else(|| panic!("{said} is said on that frame, {veil:?}, after {frames}"));
+    assert_eq!(strength(&told.1), 1.0, "{said}, {veil:?}, after {frames}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -387,7 +429,8 @@ fn assert_drawn_at_once(shapes: &[ClippedShape], status: &CameraStatus) {
     let card = card(&Absence::Status(*status));
     for (text, t) in text_shapes(shapes) {
         assert_eq!(
-            t.opacity_factor, 1.0,
+            strength(&t),
+            1.0,
             "{status:?}: '{text}' is faded on its arrival frame"
         );
     }
@@ -452,13 +495,13 @@ fn test_gmo22_info_status_still_fades_in() {
     assert!(
         !words_of(&ready, shapes)
             .iter()
-            .any(|(_, t)| t.opacity_factor == 1.0),
+            .any(|(_, t)| strength(t) == 1.0),
         "an Info state fades in on its arrival frame"
     );
     let shapes = card_frames(&mut bench, &CameraStatus::Ready, frames_for(theme::T_SHORT));
     assert_eq!(words_of(&ready, shapes).len(), 2);
     for (text, t) in text_shapes(shapes) {
-        assert_eq!(t.opacity_factor, 1.0, "'{text}' still faded after T_SHORT");
+        assert_eq!(strength(&t), 1.0, "'{text}' still faded after T_SHORT");
     }
 }
 

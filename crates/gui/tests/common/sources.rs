@@ -9,8 +9,17 @@ use std::path::Path;
 
 /// The two crates of the app.
 pub const APP: [&str; 2] = ["src", "../gui-onboarding/src"];
-/// What runs on the interface thread: the window, its settings page and every page.
-pub const INTERFACE_THREAD: [&str; 3] = ["src/app.rs", "src/app/settings_page.rs", "src/interface"];
+/// What runs on the interface thread: the window, its settings page, every page, the start-up and
+/// what they draw with.
+pub const INTERFACE_THREAD: [&str; 7] = [
+    "src/app.rs",
+    "src/app/settings_page.rs",
+    "src/interface",
+    "src/reveal.rs",
+    "src/overlay.rs",
+    "src/brand.rs",
+    "src/motion.rs",
+];
 
 /// Every Rust source under `places` (relative to the `soos-gui` crate) with its path. Each place must
 /// hold at least one, so that a rule never passes because the code has moved.
