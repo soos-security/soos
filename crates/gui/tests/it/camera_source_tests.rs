@@ -822,3 +822,101 @@ fn test_gui_main_selects_camera_source_at_runtime() {
     let app = include_str!("../../src/app.rs");
     assert!(app.contains("CameraSourceSupervisor") && app.contains("HandoverExecutor"));
 }
+
+// ---------------------------------------------------------------------------
+// "Try again" (GitHub #920, matrix DUI35 and DUI36)
+// ---------------------------------------------------------------------------
+
+/// The button asks the question once more. It never changes the answer: the camera still belongs to
+/// the daemon while it runs, starts or may be running.
+#[test]
+fn test_dui35_asking_again_decides_by_the_same_rules() {
+    let unauthorized: SourceProbe = (
+        DaemonSocketProbe::Reachable,
+        Some(Err(IpcPreviewError::Unauthorized)),
+    );
+    let io: SourceProbe = (DaemonSocketProbe::Reachable, Some(Err(IpcPreviewError::Io)));
+    let t0 = Instant::now();
+    let probes = Cell::new(0);
+
+    // Refused once, then allowed: only the button finds out.
+    let mut planner = CameraSourcePlanner::default();
+    let active = DaemonState::Active;
+    step(&mut planner, t0, active, false, unauthorized, &probes);
+    assert_eq!(step(&mut planner, t0, active, false, IPC_OK, &probes), None);
+    planner.ask_again();
+    assert_eq!(
+        step(&mut planner, t0, active, false, IPC_OK, &probes),
+        Some(CameraMode::DaemonIpc),
+        "asked at once, without waiting for the next retry"
+    );
+    assert_eq!(probes.get(), 2, "one probe for one press");
+
+    // One minute of tries, then none, then one minute again.
+    let mut planner = CameraSourcePlanner::default();
+    probes.set(0);
+    let mut now = t0;
+    for round in 1..=2_usize {
+        assert!(planner.is_trying());
+        for _ in 0..(MAX_TRANSIENT_PROBE_RETRIES + 20) {
+            step(&mut planner, now, active, false, io, &probes);
+            now += TRANSIENT_RETRY_INTERVAL;
+        }
+        assert!(!planner.is_trying(), "the page can say that soos stopped");
+        assert_eq!(
+            probes.get(),
+            round * (1 + MAX_TRANSIENT_PROBE_RETRIES as usize)
+        );
+        planner.ask_again();
+    }
+
+    // Whatever is pressed, the device is not touched while the daemon may hold it.
+    for (daemon, handover) in [
+        (DaemonState::Unknown, false),
+        (DaemonState::Active, false),
+        (DaemonState::Inactive, true),
+        (DaemonState::Unknown, true),
+    ] {
+        for probe in [NOT_RUNNING, (DaemonSocketProbe::Other, None), IPC_OK, io] {
+            let mut planner = CameraSourcePlanner::default();
+            for _ in 0..3 {
+                planner.ask_again();
+                let got = step(&mut planner, now, daemon, handover, probe, &probes);
+                assert_ne!(got, Some(CameraMode::DirectV4l), "{daemon:?} {handover}");
+                assert_ne!(planner.current(), Some(CameraMode::DirectV4l));
+            }
+        }
+    }
+}
+
+/// The button works from the window: the source is opened again off the UI thread, the old one is
+/// closed first, and the page learns when soos stops trying.
+#[test]
+fn test_dui36_try_again_opens_the_source_again() {
+    let (switch, backend, daemon, supervisor) = direct_setup();
+    supervisor.ask_again();
+    assert!(
+        wait_until(Duration::from_secs(5), || backend
+            .direct_opened
+            .load(Ordering::SeqCst)
+            == 2),
+        "opened again"
+    );
+    assert_eq!(switch.mode(), Some(CameraMode::DirectV4l));
+    let first = Arc::clone(backend.direct_dropped.lock().unwrap().first().unwrap());
+    assert!(first.load(Ordering::SeqCst), "the first one was closed");
+
+    backend.set_probe((DaemonSocketProbe::Reachable, Some(Err(IpcPreviewError::Io))));
+    daemon.set(DaemonState::Active);
+    assert!(wait_until(Duration::from_secs(5), || !supervisor.is_trying()));
+    backend.set_probe(IPC_OK);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(backend.ipc_opened.load(Ordering::SeqCst), 0, "it gave up");
+    supervisor.ask_again();
+    assert!(
+        wait_until(Duration::from_secs(5), || switch.mode()
+            == Some(CameraMode::DaemonIpc)),
+        "one press finds the service again"
+    );
+    assert!(supervisor.is_trying());
+}

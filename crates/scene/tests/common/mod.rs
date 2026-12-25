@@ -40,7 +40,7 @@ impl Canvas {
 
     /// Paints a mesh given in points, `scale` pixels to a point.
     pub fn paint(&mut self, mesh: &Mesh, scale: f32, texture: Option<&Texture<'_>>) {
-        for t in mesh.indices.chunks_exact(3) {
+        for t in mesh.indices.as_chunks::<3>().0 {
             let [a, b, c] = [0, 1, 2].map(|k| mesh.vertices[t[k] as usize]);
             let p = [a, b, c].map(|v| [f64::from(v.x * scale), f64::from(v.y * scale)]);
             let area = edge(p[0], p[1], p[2]);

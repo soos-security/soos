@@ -184,27 +184,35 @@ fn advice(rejection: Option<FaceQualityRejection>) -> &'static str {
     }
 }
 
+/// Without a new picture for this long, the reliefs stand still: they move with the camera only.
+const STALLED_S: f64 = 0.5;
+
 /// The reliefs of the score, kept from one frame to the next.
 #[derive(Default)]
 pub struct Score {
     horizon: Horizon,
     relief: Triangles,
-    /// Sequence of the frame whose reading they show.
-    read: Option<u64>,
+    /// Sequence of the frame whose reading they show, and when it was first drawn.
+    read: Option<(u64, f64)>,
 }
 
 impl Score {
     /// Gives the reliefs the reading of `frame`, once. Without a reading they go at once.
-    fn read(&mut self, frame: Option<&LatestFrameData>, said: &Verdict<'_>) {
+    fn read(&mut self, now: f64, frame: Option<&LatestFrameData>, said: &Verdict<'_>) {
         let reading = match said {
             Verdict::Match { reading, .. } | Verdict::Live(reading) => Some(*reading),
             Verdict::Nothing(..) => None,
         };
         let sequence = frame.map(|f| f.sequence).filter(|_| reading.is_some());
-        if reading.is_none() || sequence != self.read {
+        if reading.is_none() || sequence != self.read.map(|(read, _)| read) {
             self.horizon.read(reading);
+            self.read = sequence.map(|sequence| (sequence, now));
         }
-        self.read = sequence;
+    }
+
+    /// Moves the reliefs; `false` when they are at rest.
+    fn step(&mut self, now: f64, dt: f32, still: bool) -> bool {
+        self.read.is_some_and(|(_, since)| now - since < STALLED_S) && self.horizon.step(dt, still)
     }
 }
 
@@ -242,7 +250,8 @@ pub fn show(
 ) -> Option<Ask> {
     let tiles = page.grid.live(ROWS + view.lines.len());
     let said = verdict(view.frame(), &view.with);
-    score.read(view.frame(), &said);
+    let now = page.ui.input(|i| i.time);
+    score.read(now, view.frame(), &said);
     let picture = picture_tile(page, tiles.get(0), view);
     let compare = page.tile(tiles.get(1), |ui, unit| {
         analysis(ui, unit, tiles.get(1), view)
@@ -558,8 +567,8 @@ fn score_tile(ui: &mut Ui, unit: Unit, tile: Rect, said: &Verdict<'_>, score: &m
         ),
     };
     let ctx = ui.ctx().clone();
-    let (dt, still) = (ctx.input(|i| i.stable_dt), motion::prefs(&ctx).reduced);
-    if score.horizon.step(dt, still) {
+    let (now, dt) = ctx.input(|i| (i.time, i.stable_dt));
+    if score.step(now, dt, motion::prefs(&ctx).reduced) {
         ctx.request_repaint();
     }
     let pixel = 1.0 / ctx.pixels_per_point();

@@ -52,13 +52,13 @@ pub const WHITE: Color32 = Color32::WHITE;
 /// Secondary text on glass.
 pub const INK_SECOND: Color32 = Color32::from_rgb(0x2B, 0x39, 0x50);
 /// Quiet text on glass, and marks of what is off or not known.
-pub const INK_QUIET: Color32 = Color32::from_rgb(0x46, 0x54, 0x6E);
+pub const INK_QUIET: Color32 = Color32::from_rgb(0x43, 0x51, 0x6A);
 /// Good news on glass.
 pub const GOOD: Color32 = Color32::from_rgb(0x0F, 0x5A, 0x34);
 /// Something to know, on glass.
 pub const WATCH: Color32 = Color32::from_rgb(0x7A, 0x43, 0x00);
 /// Refusal and danger, on glass and as a button.
-pub const WINE: Color32 = Color32::from_rgb(0x9B, 0x29, 0x47);
+pub const WINE: Color32 = Color32::from_rgb(0x93, 0x24, 0x3F);
 /// Hover tone of wine buttons.
 pub const WINE_HOVER: Color32 = Color32::from_rgb(0xB0, 0x32, 0x5A);
 /// Status line under the logo: the service runs.

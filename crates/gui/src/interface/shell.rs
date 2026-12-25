@@ -21,6 +21,7 @@ use super::icons::{self, Icon};
 use super::Ask;
 use crate::app::AppTab;
 use crate::daemon_control::DaemonState;
+use crate::reveal::{next_shape_idx, transform_block, Arriving};
 use crate::{brand, motion, theme};
 
 // ---------------------------------------------------------------------------------------------
@@ -173,6 +174,27 @@ pub struct Page<'a> {
     /// What Live and Enrollment share.
     pub shared: Shared,
     places: Range<usize>,
+    /// Clock of the start-up while it plays: the tiles arrive one after the other.
+    pub opening: Option<f32>,
+    /// How the last tile arrives, for what is painted on it.
+    here: Option<Arriving>,
+}
+
+/// Paints what `add` paints, with `opacity` of it there, where `here` puts it.
+fn arriving<R>(
+    ui: &mut Ui,
+    opacity: f32,
+    here: Option<Arriving>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let Some(Arriving { arrival, place }) = here else {
+        return motion::with_opacity(ui, opacity, add);
+    };
+    let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
+    let first = next_shape_idx(&ctx, layer);
+    let result = motion::with_opacity(ui, opacity * arrival.text, add);
+    transform_block(&ctx, layer, first, next_shape_idx(&ctx, layer), place);
+    result
 }
 
 impl<'a> Page<'a> {
@@ -193,6 +215,8 @@ impl<'a> Page<'a> {
             veil,
             shared,
             places,
+            opening: None,
+            here: None,
         }
     }
 
@@ -205,8 +229,16 @@ impl<'a> Page<'a> {
         first..first + PLACES
     }
 
-    /// Paints `shape` under the words of both pages.
-    pub fn under(&mut self, opacity: f32, shape: Shape) {
+    /// Paints `shape` under the words of both pages, on the last tile.
+    pub fn under(&mut self, opacity: f32, mut shape: Shape) {
+        let opacity = self.here.map_or(opacity, |here| {
+            shape.transform(here.place);
+            opacity * here.arrival.text
+        });
+        self.put(opacity, shape);
+    }
+
+    fn put(&mut self, opacity: f32, shape: Shape) {
         if let Some(place) = self.places.next() {
             let mut painter = self.ui.painter().clone();
             painter.multiply_opacity(opacity);
@@ -226,8 +258,16 @@ impl<'a> Page<'a> {
         rect: Rect,
         add: impl FnOnce(&mut Ui, Unit) -> R,
     ) -> R {
-        let glass = self.glass.tile(rect, self.unit);
-        self.under(veil.glass, glass);
+        let window = self.grid.window;
+        self.here = self.opening.and_then(|at| Arriving::tile(at, window, rect));
+        let glass = match self.here {
+            None => self.glass.tile(rect, self.unit),
+            Some(Arriving { arrival, place }) => {
+                self.glass
+                    .arriving(place.mul_rect(rect), self.unit, arrival)
+            }
+        };
+        self.put(veil.glass, glass);
         self.words(veil.text, add)
     }
 
@@ -238,12 +278,12 @@ impl<'a> Page<'a> {
 
     /// Paints a warning: at full strength on its first frame, whatever the page is doing.
     pub fn warning<R>(&mut self, add: impl FnOnce(&mut Ui, Unit) -> R) -> R {
-        self.words(1.0, add)
+        add(self.ui, self.unit)
     }
 
     fn words<R>(&mut self, opacity: f32, add: impl FnOnce(&mut Ui, Unit) -> R) -> R {
         let unit = self.unit;
-        motion::with_opacity(self.ui, opacity, |ui| add(ui, unit))
+        arriving(self.ui, opacity, self.here, |ui| add(ui, unit))
     }
 }
 
@@ -320,8 +360,21 @@ impl Service {
     }
 }
 
-/// Paints the bar and returns what was asked on it.
-pub fn bar(ui: &mut Ui, grid: &Grid, open: AppTab, service: &Service) -> Option<Ask> {
+/// Paints the bar and returns what was asked on it. `opening` is the clock of the start-up while it
+/// plays: the bar comes down, then the line draws itself in the colour of the real state.
+pub fn bar(
+    ui: &mut Ui,
+    grid: &Grid,
+    open: AppTab,
+    service: &Service,
+    opening: Option<f32>,
+) -> Option<Ask> {
+    let here = opening.and_then(|at| Arriving::bar(at, grid.window));
+    let line = opening.map_or(1.0, soos_scene::status_line);
+    arriving(ui, 1.0, here, |ui| whole_bar(ui, grid, open, service, line))
+}
+
+fn whole_bar(ui: &mut Ui, grid: &Grid, open: AppTab, service: &Service, line: f32) -> Option<Ask> {
     let unit = grid.unit;
     ui.painter().rect_filled(grid.bar(), 0.0, theme::BLUE);
     let mut ask = None;
@@ -331,7 +384,7 @@ pub fn bar(ui: &mut Ui, grid: &Grid, open: AppTab, service: &Service) -> Option<
         }
     }
     notch(ui, grid);
-    status_line(ui, grid, service.state, 1.0);
+    status_line(ui, grid, service.state, line);
     logo(ui, unit, grid, service).or(ask)
 }
 
@@ -461,6 +514,11 @@ fn notch(ui: &Ui, grid: &Grid) {
 /// The line under the logo: the state of the service, over `drawn` of its length from its middle.
 pub fn status_line(ui: &Ui, grid: &Grid, state: DaemonState, drawn: f32) {
     let unit = grid.unit;
+    let drawn = if drawn.is_nan() {
+        0.0
+    } else {
+        drawn.clamp(0.0, 1.0)
+    };
     let middle = pos2(
         grid.window.center().x - unit.px(1.0),
         grid.window.min.y + unit.px(78.0),

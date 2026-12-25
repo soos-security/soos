@@ -340,6 +340,10 @@ opt-level = 3
 [profile.dev.package.jpeg-encoder]
 opt-level = 3
 
+# Drawings of the desktop interface (GitHub #920): some are computed on every frame of an animation.
+[profile.dev.package.soos-scene]
+opt-level = 3
+
 [profile.test]
 overflow-checks = true
 debug = "line-tables-only"

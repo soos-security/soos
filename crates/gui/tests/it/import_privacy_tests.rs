@@ -239,3 +239,21 @@ fn test_gui_args_accept_dev_store() {
     let args = GuiArgs::try_parse_from(["soos-gui"]).unwrap();
     assert_eq!(args.dev_store, None, "developer mode must be opt-in");
 }
+
+/// GitHub #920 (matrix DUI39): the window says all the time where a developer store is and that it
+/// unlocks nothing; the other stores have nothing to say.
+#[test]
+fn test_dui39_the_window_names_the_developer_store() {
+    let dir = tempdir().unwrap();
+    let dev = dir.path().join("dev");
+    let none = Path::new("/proc/x");
+    let store = resolve_gui_store(none, none, Some(&dev)).unwrap();
+    assert_eq!(
+        store.notice(),
+        Some(format!(
+            "Developer store: profiles are saved in {} and do not unlock this PC.",
+            dev.display()
+        ))
+    );
+    assert_eq!(GuiStore::Polkit.notice(), None);
+}

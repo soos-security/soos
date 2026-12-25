@@ -63,17 +63,20 @@ use crate::privileged::{
 use crate::profiles_load::{save_needs_confirmation, ProfilesLoadGate};
 use crate::proximity_status::{shown_rows, ProximityPoll, StatusRow, PROXIMITY_RUNTIME_DIR};
 use crate::remote_view::{remote_view_notice, RemoteViewMonitor};
-use crate::reveal::{RevealDriver, RevealLayout};
+use crate::reveal::{RevealDriver, RevealPhase};
 use crate::sonar_status::{shown_sonar_row, SonarPoll};
 use crate::state::{EnrollmentGuiState, EnrollmentPhase, LatestFrameData, ProfilesGuiState};
 use crate::store_mode::GuiStore;
 use crate::store_tasks::{StoreTask, StoreTaskOutcome, StoreTaskRunner};
 use crate::theme;
+use crate::thresholds::DEFAULT_THRESHOLDS;
 use crate::worker::{spawn_vision_worker, WorkerSharedInput};
 
 /// Synthetic README capture scenes (dev-only `readme-capture` feature, GitHub #381).
 #[cfg(feature = "readme-capture")]
 pub mod capture;
+#[cfg(all(test, feature = "readme-capture"))]
+mod tests;
 
 /// The pages of the window, in the order of their tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -102,6 +105,8 @@ pub struct SoosApp {
     store: GuiStore,
     /// Persistent developer-mode warning shown on every frame (GitHub #156).
     store_banner: Option<String>,
+    /// The pipeline judges with the built-in thresholds: the ones of the daemon are not known.
+    default_thresholds: bool,
     camera: Arc<dyn CameraManager>,
     pipeline: Arc<VisionPipeline>,
     /// Why the selected profile cannot be live-matched (template of another embedding model,
@@ -235,7 +240,7 @@ impl SoosApp {
         pipeline: Arc<VisionPipeline>,
     ) -> Self {
         theme::apply(&cc.egui_ctx);
-        let store_banner = store.banner();
+        let store_banner = store.notice();
         let latest_frame_slot = Arc::new(ArcSwapOption::empty());
         let worker_input = Arc::new(WorkerSharedInput::default());
         let worker_running = Arc::new(AtomicBool::new(true));
@@ -320,6 +325,7 @@ impl SoosApp {
             current_tab: AppTab::LiveInspection,
             store,
             store_banner,
+            default_thresholds: false,
             camera,
             pipeline,
             match_reference_note: None,
@@ -393,6 +399,12 @@ impl SoosApp {
             MotionControl::from_sources(cli_reduce, env, PortalReader::spawn_session_portal);
     }
 
+    /// The thresholds of the daemon could not be read: the window says that it uses the built-in
+    /// ones.
+    pub fn note_default_thresholds(&mut self) {
+        self.default_thresholds = true;
+    }
+
     /// Daemon state published by the background monitor (lock-free read, GitHub #154).
     fn daemon_state(&self) -> DaemonState {
         self.daemon_monitor
@@ -447,6 +459,11 @@ impl SoosApp {
             },
             _ => Absence::Status(self.camera.status()),
         }
+    }
+
+    /// Whether the camera has a problem: more than a picture to come.
+    fn camera_has_problem(&self) -> bool {
+        !card(&self.camera_absence()).calm
     }
 
     /// Drops the displayed frame when the camera source was switched (no stale feed).
@@ -1010,6 +1027,11 @@ impl SoosApp {
     fn draw(&mut self, ui: &mut egui::Ui, frame: Option<&LatestFrameData>) -> Option<Ask> {
         let window = ui.max_rect();
         let notices = self.render_notices();
+        if !notices.is_empty() || self.camera_has_problem() {
+            // A warning does not wait for the end of the start-up.
+            self.reveal.end();
+        }
+        let opening = self.reveal.at();
         let height = shell::notices_height(ui, &Grid::new(window, 0.0), &notices);
         let grid = Grid::new(window, height);
         let (leaving, veil) = self.look.fondu.step(ui.ctx(), self.current_tab);
@@ -1017,7 +1039,7 @@ impl SoosApp {
             // No page shows the camera: its last picture is not kept.
             self.forget_picture();
         }
-        let glass = self.look.stage.paint(ui);
+        let glass = self.look.stage.paint(ui, opening);
 
         let rows = live::ROWS + self.status_lines().len();
         let old_places = leaving.map(|_| Page::places(ui));
@@ -1046,10 +1068,11 @@ impl SoosApp {
         let asked = ui
             .push_id(tab, |ui| {
                 let mut page = Page::new(ui, grid, glass, veil, shared, places);
+                page.opening = opening;
                 self.page(&mut page, tab, frame)
             })
             .inner;
-        let on_bar = shell::bar(ui, &grid, tab, &self.service());
+        let on_bar = shell::bar(ui, &grid, tab, &self.service(), opening);
         let on_notice = shell::notices(ui, &grid, &notices);
         self.message.show(ui.ctx(), &grid);
         on_bar.or(on_notice).or(asked)
@@ -1079,7 +1102,8 @@ impl SoosApp {
             .into_iter()
             .flatten();
         let sonar = shown_sonar_row(self.sonar.view_at(now));
-        phone.chain(key).chain(sonar).collect()
+        let thresholds = self.default_thresholds.then_some(DEFAULT_THRESHOLDS);
+        phone.chain(key).chain(sonar).chain(thresholds).collect()
     }
 
     /// Draws page `tab` on `page`.
@@ -1105,6 +1129,7 @@ impl SoosApp {
                     .selected_uid
                     .and_then(|uid| self.profiles.profiles.iter().find(|p| p.uid == uid));
                 let score = self.worker_input.live_match_score.lock();
+                let score = score.ok().and_then(|score| *score);
                 let with = match person {
                     None if self.store.uses_polkit() => Comparison::Nothing {
                         why:
@@ -1120,7 +1145,7 @@ impl SoosApp {
                     }
                     Some(p) => Comparison::With {
                         name: &p.username,
-                        score: score.ok().and_then(|score| *score),
+                        score,
                         threshold: self.pipeline.config().match_threshold,
                     },
                 };
@@ -1372,9 +1397,9 @@ impl eframe::App for SoosApp {
         let ctx = ui.ctx().clone();
         // Non-blocking poll of the reduced-motion source; installs a changed preference.
         let (prefs, pending) = self.motion.apply(&ctx);
-        // Start-up brand reveal (GitHub #709): strips the input the app must not see while it
-        // runs, starts or cancels once the preference resolves. The app below is built exactly
-        // as without it (security truth first, `Docs/UI_MOTION.md` 12.1).
+        // Start-up (GitHub #709, #920): strips the input the app must not see while it runs,
+        // starts or cancels once the preference resolves. The app below is built exactly as
+        // without it (security truth first, `Docs/UI_MOTION.md` 12.1).
         self.reveal.begin_frame(&ctx, prefs, pending);
         controls::note_input(&ctx);
 
@@ -1399,10 +1424,12 @@ impl eframe::App for SoosApp {
         if let Some(ask) = asked {
             self.carry_out(&ctx, ask);
         }
-        self.render_tour(&ctx);
+        if self.reveal.phase() == RevealPhase::Finished {
+            self.render_tour(&ctx);
+        }
         self.render_dialogs(&ctx);
         shell::dialogs_done(&ctx);
-        self.reveal.paint(&ctx, &RevealLayout::default());
+        self.reveal.paint(&ctx);
     }
 }
 

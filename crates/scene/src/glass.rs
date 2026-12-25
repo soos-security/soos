@@ -6,8 +6,9 @@
     reason = "only floating-point numbers are cast: they saturate, and NaN becomes 0"
 )]
 
-use crate::bands::{Bands, Fit, FRAME};
-use crate::paint::{clamp01, mix, Rgb, PALE};
+use crate::bands::{Bands, Fit, Spot, FRAME};
+use crate::opening::Opening;
+use crate::paint::{clamp01, mix, Mesh, Rgb, PALE};
 
 /// Columns and rows of the picture, which covers the design frame.
 pub const GLASS_SIZE: [usize; 2] = [96, 54];
@@ -36,6 +37,8 @@ pub struct Glass {
     picture: Vec<Rgb>,
     side: Vec<Rgb>,
     pixels: Vec<[u8; 4]>,
+    /// Share of the pale in the pixels.
+    pale: f32,
 }
 
 /// The items whose number lies between the lowest and the highest of three places.
@@ -78,14 +81,24 @@ fn blur(from: &[Rgb], width: usize, taps: &[f32; TAPS], to: &mut [Rgb]) {
 impl Glass {
     /// Finds what each texel shows. The picture itself is made by [`Glass::update`].
     pub fn new(bands: &Bands) -> Self {
+        Self::over(bands.mesh(), &bands.spots, GLASS_PALE)
+    }
+
+    /// The same behind the tiles of the opening, without the pale: each tile adds its own share of it,
+    /// see [`crate::Arrival::layers`]. The picture is made by [`Glass::follow`].
+    pub fn of_opening(opening: &Opening) -> Self {
+        Self::over(opening.mesh(), &opening.spots, 0.0)
+    }
+
+    fn over(mesh: &Mesh, spots: &[Spot], pale: f32) -> Self {
         let size = GLASS_SIZE.map(|n| n as f32);
         // Counted in texels, a whole number at the centre of each one.
         let place = |corner: u32| {
-            let [x, y] = bands.spots.get(corner as usize)?.at;
+            let [x, y] = spots.get(corner as usize)?.at;
             Some([x / FRAME[0] * size[0] - 0.5, y / FRAME[1] * size[1] - 0.5])
         };
         let mut texels = vec![Texel::default(); TEXELS];
-        for triangle in bands.mesh().indices.as_chunks::<3>().0 {
+        for triangle in mesh.indices.as_chunks::<3>().0 {
             let &[i, j, k] = triangle;
             let (Some(a), Some(b), Some(c)) = (place(i), place(j), place(k)) else {
                 continue;
@@ -128,12 +141,22 @@ impl Glass {
             side: vec![[0.0; 3]; TEXELS],
             pixels: vec![[0, 0, 0, 255]; TEXELS],
             texels,
+            pale,
         }
     }
 
     /// Makes the picture from the colours the bands hold at that moment.
     pub fn update(&mut self, bands: &Bands) {
-        let corners = &bands.mesh().vertices;
+        self.show(bands.mesh());
+    }
+
+    /// Makes the picture from the colours the opening holds at that moment.
+    pub fn follow(&mut self, opening: &Opening) {
+        self.show(opening.mesh());
+    }
+
+    fn show(&mut self, mesh: &Mesh) {
+        let corners = &mesh.vertices;
         for (out, texel) in self.picture.iter_mut().zip(&self.texels) {
             *out = [0.0; 3];
             for (corner, weight) in texel.corners.iter().zip(texel.weights) {
@@ -147,7 +170,7 @@ impl Glass {
         blur(&self.side, GLASS_SIZE[1], &self.taps, &mut self.picture);
         for (pixel, color) in self.pixels.iter_mut().zip(&self.picture) {
             for ((out, blurred), pale) in pixel.iter_mut().zip(color).zip(PALE) {
-                *out = (mix(*blurred, pale * 255.0, GLASS_PALE) + 0.5) as u8;
+                *out = (mix(*blurred, pale * 255.0, self.pale) + 0.5) as u8;
             }
         }
     }
@@ -172,6 +195,22 @@ impl Glass {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_dui4_a_frame_of_glass_allocates_nothing() {
+        let mut bands = Bands::new();
+        let mut glass = Glass::new(&bands);
+        let memory = |g: &Glass| {
+            let sizes = [&g.picture, &g.side].map(|v| (v.as_ptr(), v.capacity()));
+            (sizes, g.pixels.as_ptr(), g.pixels.capacity())
+        };
+        let first = memory(&glass);
+        for frame in 0..200_u8 {
+            bands.rest(f64::from(frame) * 1.7);
+            glass.update(&bands);
+            assert_eq!(memory(&glass), first);
+        }
+    }
 
     #[test]
     fn test_dui5_no_light_can_bring_the_glass_out_of_its_bounds() {

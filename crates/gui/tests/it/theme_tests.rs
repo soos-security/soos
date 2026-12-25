@@ -258,3 +258,71 @@ fn test_gux8_brand_widgets_render_in_a_bare_context() {
         });
     });
 }
+
+/// Contrast of two opaque colours (WCAG 2.2, 1.4.3).
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let light = |c: Color32| {
+        let part = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b()) + 0.05
+    };
+    let (a, b) = (light(a), light(b));
+    a.max(b) / a.min(b)
+}
+
+/// DUI34: every letter of the new interface is readable where it stands, on the darkest and on the
+/// brightest place the glass can take, and so is every mark.
+#[test]
+fn test_dui34_letters_are_readable_on_both_ends_of_the_glass() {
+    let ends =
+        <[_; 2]>::from(soos_scene::Glass::bounds()).map(|[r, g, b]| Color32::from_rgb(r, g, b));
+    for (name, color) in [
+        ("INK", theme::INK),
+        ("INK_SECOND", theme::INK_SECOND),
+        ("INK_QUIET", theme::INK_QUIET),
+        ("GOOD", theme::GOOD),
+        ("WATCH", theme::WATCH),
+        ("WINE", theme::WINE),
+        ("BLUE", theme::BLUE),
+        ("SCORE_LABEL", theme::SCORE_LABEL),
+    ] {
+        for end in ends {
+            let got = contrast(color, end);
+            assert!(got >= 4.5, "{name} on {end:?}: {got:.2}");
+        }
+    }
+    for end in ends {
+        let got = contrast(theme::SWITCH_EDGE, end);
+        assert!(got >= 3.0, "edge of a switch on {end:?}: {got:.2}");
+    }
+    // The dark strips let a little of the picture through.
+    let [r, g, b, a] = theme::DARK.to_array();
+    let through = 255 - a;
+    let on_white = Color32::from_rgb(r + through, g + through, b + through);
+    let on_black = Color32::from_rgb(r, g, b);
+    for (what, letters, ground) in [
+        ("tab", theme::PALE, theme::BLUE),
+        ("open tab", theme::BLUE, theme::PALE),
+        ("button", theme::WHITE, theme::BLUE),
+        ("button under the pointer", theme::WHITE, theme::BLUE_HOVER),
+        ("pressed button", theme::WHITE, theme::BLUE_PRESSED),
+        ("button that deletes", theme::WHITE, theme::WINE),
+        (
+            "the same under the pointer",
+            theme::WHITE,
+            theme::WINE_HOVER,
+        ),
+        ("field", theme::INK, theme::FIELD),
+        ("strip over a white picture", theme::WHITE, on_white),
+        ("strip over a black picture", theme::WHITE, on_black),
+    ] {
+        let got = contrast(letters, ground);
+        assert!(got >= 4.5, "{what}: {got:.2}");
+    }
+}

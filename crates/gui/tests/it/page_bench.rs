@@ -7,6 +7,7 @@
     dead_code,
     clippy::expect_used,
     clippy::panic,
+    clippy::indexing_slicing,
     clippy::arithmetic_side_effects,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -27,6 +28,7 @@ use soos_gui::interface::grid::Grid;
 use soos_gui::interface::shell::{self, Page, Shared, Veil};
 use soos_gui::interface::stage::Stage;
 use soos_gui::motion::{self, MotionPrefs};
+use soos_gui::reveal::RevealDriver;
 use soos_gui::theme;
 
 /// The window of the approved pictures, which are 2559 x 1449 pixels at two pixels per point.
@@ -38,13 +40,15 @@ pub struct Bench {
     stage: Stage,
     size: Vec2,
     /// Pixels per point.
-    scale: f32,
+    pub scale: f32,
     time: f64,
     events: Vec<Event>,
     shapes: Vec<ClippedShape>,
     rasterizer: raster::Rasterizer,
     /// When egui wants the next frame.
     pub repaint: Duration,
+    /// The start-up, for a bench that plays it.
+    pub start: Option<RevealDriver>,
 }
 
 impl Bench {
@@ -63,6 +67,7 @@ impl Bench {
             shapes: Vec::new(),
             rasterizer: raster::Rasterizer::default(),
             repaint: Duration::MAX,
+            start: None,
         }
     }
 
@@ -85,19 +90,28 @@ impl Bench {
                 ..Default::default()
             },
         );
-        let stage = &mut self.stage;
+        let (stage, start) = (&mut self.stage, &mut self.start);
         let mut answer = None;
         let output = self.ctx.run_ui(input, |ui| {
+            let prefs = motion::prefs(ui.ctx());
+            let opening = start.as_mut().and_then(|start| {
+                start.begin_frame(ui.ctx(), prefs, false);
+                start.at()
+            });
             controls::note_input(ui.ctx());
             egui::CentralPanel::no_frame().show(ui, |ui| {
                 let grid = Grid::new(ui.max_rect(), 0.0);
-                let glass = stage.paint(ui);
+                let glass = stage.paint(ui, opening);
                 let places = Page::places(ui);
                 let shared = Shared::own(Veil::FULL);
                 let mut page = Page::new(ui, grid, glass, Veil::FULL, shared, places);
+                page.opening = opening;
                 answer = Some(add(&mut page));
             });
             shell::dialogs_done(ui.ctx());
+            if let Some(start) = start {
+                start.paint(ui.ctx());
+            }
         });
         self.rasterizer.apply(&output.textures_delta);
         self.repaint = output
@@ -106,6 +120,11 @@ impl Bench {
             .map_or(Duration::MAX, |v| v.repaint_delay);
         self.shapes = output.shapes;
         answer.expect("the page was drawn")
+    }
+
+    /// What was painted in the last frame.
+    pub fn shapes(&self) -> &[ClippedShape] {
+        &self.shapes
     }
 
     /// Every text of the last frame, with its place.
@@ -201,15 +220,19 @@ impl Bench {
         let Some(folder) = std::env::var_os("SOOS_PAGE_PICTURES") else {
             return;
         };
+        let path = std::path::Path::new(&folder).join(format!("{name}.png"));
+        std::fs::write(path, png_io::encode_png(&self.image())).expect("the picture is written");
+    }
+
+    /// The pixels of the last frame.
+    pub fn image(&self) -> raster::RgbaImage {
         let primitives = self.ctx.tessellate(self.shapes.clone(), self.scale);
         let size = (self.size * self.scale).round();
-        let image = self.rasterizer.render(
+        self.rasterizer.render(
             &primitives,
             self.scale,
             [size.x as u32, size.y as u32],
             self.ctx.global_style().visuals.panel_fill,
-        );
-        let path = std::path::Path::new(&folder).join(format!("{name}.png"));
-        std::fs::write(path, png_io::encode_png(&image)).expect("the picture is written");
+        )
     }
 }

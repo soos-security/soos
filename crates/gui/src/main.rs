@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Parser;
@@ -12,7 +12,9 @@ use soos_enrollment_cli::service::{MODEL_ID_EMBEDDING, MODEL_ID_FACE_DETECTOR, M
 use soos_gui::app::SoosApp;
 use soos_gui::args::GuiArgs;
 use soos_gui::camera_source::{CameraSourceBackend, SwitchableCamera, SystemCameraSourceBackend};
+use soos_gui::feature_control::DAEMON_CONFIG_PATH;
 use soos_gui::store_mode::resolve_gui_store;
+use soos_gui::thresholds::daemon_pipeline_config;
 use soos_inference_ort::{
     MockEmbeddingExtractor, MockFaceDetector, MockPadDetector, ModelRegistry,
     OrtEmbeddingExtractor, OrtPadDetector, OrtScrfdDetector, RegistryConfig,
@@ -55,6 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 2. Initialize Camera and Neural Models
     let mut camera_source: Option<(Arc<SwitchableCamera>, Arc<dyn CameraSourceBackend>)> = None;
+    let mut thresholds_known = true;
     let (camera, pipeline): (Arc<dyn CameraManager>, Arc<VisionPipeline>) = if args.mock {
         let camera_config = CameraConfigBuilder::new().build();
         let cam: Arc<dyn CameraManager> = Arc::new(MockCameraManager::new(camera_config));
@@ -79,7 +82,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let backend: Arc<dyn CameraSourceBackend> = Arc::new(SystemCameraSourceBackend::new(
             PathBuf::from("/run/soos/daemon.sock"),
             args.camera_device.clone(),
-            PathBuf::from("/etc/soos/daemon.toml"),
+            PathBuf::from(DAEMON_CONFIG_PATH),
         ));
         tracing::info!(
             "Camera source follows the soos-daemon state (IPC preview while active, direct V4L2 \
@@ -101,9 +104,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let pad_session = registry.get_or_load_session(MODEL_ID_PAD)?;
         let emb_session = registry.get_or_load_session(MODEL_ID_EMBEDDING)?;
 
-        // The preview shows exactly what the daemon decides (GitHub #251, #215): every
-        // detector and PAD threshold comes from the shared `VisionPipelineConfig`.
-        let vision_config = VisionPipelineConfig::default();
+        // The preview shows exactly what the daemon decides (GitHub #251, #215, #920): every
+        // detector, PAD and match threshold comes from the shared `VisionPipelineConfig`, with the
+        // values of the daemon configuration.
+        let (vision_config, known) = daemon_pipeline_config(Path::new(DAEMON_CONFIG_PATH));
+        thresholds_known = known;
         let detector = Arc::new(OrtScrfdDetector::new(
             det_session,
             vision_config.min_face_confidence,
@@ -137,6 +142,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         native_options,
         Box::new(move |cc| {
             let mut app = SoosApp::new(cc, gui_store, camera, pipeline);
+            if !thresholds_known {
+                app.note_default_thresholds();
+            }
             if let Some((switchable, backend)) = camera_source {
                 app.attach_camera_source(switchable, backend);
             }

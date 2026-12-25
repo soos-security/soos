@@ -42,6 +42,7 @@ pub mod state;
 pub mod store_mode;
 pub mod store_tasks;
 pub mod theme;
+pub mod thresholds;
 pub mod widgets;
 pub mod worker;
 

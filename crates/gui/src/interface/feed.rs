@@ -132,8 +132,8 @@ fn message(page: &mut Page<'_>, inner: Rect, feed: &Feed<'_>) -> Option<Ask> {
         );
         message_words(ui, unit, inner, feed)
     };
-    // A problem is at full strength on its first frame; a camera on its way may arrive.
-    if card.waiting {
+    // A problem is at full strength on its first frame; the rest may arrive.
+    if card.calm {
         page.over(paint)
     } else {
         page.warning(paint)

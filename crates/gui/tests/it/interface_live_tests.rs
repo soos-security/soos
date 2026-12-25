@@ -1,15 +1,20 @@
-//! The Live page (matrix DUI43 to DUI46): the words of every state, taken from the frame that was
+//! The Live page (matrix DUI43 to DUI48): the words of every state, taken from the frame that was
 //! just analysed and from nothing else.
 
 #![allow(
     clippy::unwrap_used,
+    clippy::panic,
     clippy::indexing_slicing,
     clippy::float_cmp,
     reason = "Contractual test suite utilizes direct assertions and exact values"
 )]
 
+use std::time::Duration;
+
 use eframe::egui;
+use soos_camera_v4l::{CameraErrorKind, CameraStatus};
 use soos_enrollment_cli::service::EnrolledUserSummary;
+use soos_gui::camera_mode::CameraBlockReason;
 use soos_gui::interface::camera::{card, Absence, Card};
 use soos_gui::interface::feed::Feed;
 use soos_gui::interface::head::Head;
@@ -18,6 +23,7 @@ use soos_gui::interface::shell::Page;
 use soos_gui::interface::Ask;
 use soos_gui::motion::MotionPrefs;
 use soos_gui::state::LatestFrameData;
+use soos_gui::IpcPreviewError;
 use soos_inference_ort::{BoundingBox, FaceDetection, PadResult};
 use soos_vision::FaceQualityRejection;
 use zeroize::Zeroizing;
@@ -220,4 +226,361 @@ fn test_dui43_the_score_tile_says_what_this_frame_proves_and_nothing_else() {
             "{title}: a number is left"
         );
     }
+}
+
+/// The value next to `label` in the list of the analysis.
+fn value(bench: &Bench, label: &str) -> String {
+    let row = bench.place(label);
+    let (text, _) = bench
+        .words()
+        .into_iter()
+        .filter(|(text, at)| {
+            text != label && at.min.x > row.max.x && (at.center().y - row.center().y).abs() < 4.0
+        })
+        .max_by(|(_, a), (_, b)| a.max.x.total_cmp(&b.max.x))
+        .unwrap_or_else(|| panic!("no value next to {label}:\n{}", bench.said()));
+    text
+}
+
+/// The numbers are the ones of the frame just analysed; what it does not say is a dash.
+#[test]
+fn test_dui44_the_analysis_shows_real_readings_or_a_dash() {
+    let refused = LatestFrameData {
+        pad_result: Some(PadResult::new(false, 0.12, None)),
+        pad_live: false,
+        ..frame(1)
+    };
+    let failed = LatestFrameData {
+        failed: true,
+        pipeline_latency_ms: None,
+        ..frame(0)
+    };
+    let unsure = LatestFrameData {
+        pad_result: None,
+        pad_live: false,
+        ..frame(1)
+    };
+    let slow = LatestFrameData {
+        fps: None,
+        pipeline_latency_ms: None,
+        ..frame(1)
+    };
+    // Faces, Detection, Liveness, Analysis time, Frame rate, Picture.
+    let cases: [(Option<&LatestFrameData>, [&str; 6]); 8] = [
+        (
+            Some(&frame(1)),
+            [
+                "1",
+                "98.1 %",
+                "Live · 0.97",
+                "25 ms",
+                "30 per second",
+                "320 × 180",
+            ],
+        ),
+        (
+            Some(&refused),
+            [
+                "1",
+                "98.1 %",
+                "Refused · 0.12",
+                "25 ms",
+                "30 per second",
+                "320 × 180",
+            ],
+        ),
+        (
+            Some(&unsure),
+            ["1", "98.1 %", "—", "25 ms", "30 per second", "320 × 180"],
+        ),
+        (
+            Some(&frame(3)),
+            ["3", "98.1 %", "—", "25 ms", "30 per second", "320 × 180"],
+        ),
+        (
+            Some(&frame(0)),
+            ["0", "—", "—", "25 ms", "30 per second", "320 × 180"],
+        ),
+        (
+            Some(&failed),
+            ["—", "—", "—", "—", "30 per second", "320 × 180"],
+        ),
+        (
+            Some(&slow),
+            ["1", "98.1 %", "Live · 0.97", "—", "—", "320 × 180"],
+        ),
+        (None, ["—"; 6]),
+    ];
+    let labels = [
+        "Faces",
+        "Detection",
+        "Liveness",
+        "Analysis time",
+        "Frame rate",
+        "Picture",
+    ];
+    for (frame, values) in cases {
+        let page = Live::new(frame, NOBODY);
+        for (label, expected) in labels.into_iter().zip(values) {
+            assert_eq!(value(&page.bench, label), expected, "{label}");
+        }
+    }
+}
+
+/// The score is written with its person and its word, and goes the moment the face goes.
+#[test]
+fn test_dui45_the_score_belongs_to_the_face_in_view() {
+    let with = |score| Comparison::With {
+        name: "alice",
+        score: Some(score),
+        threshold: 0.5,
+    };
+    let alone = frame(1);
+    let photo = LatestFrameData {
+        pad_result: Some(PadResult::new(false, 0.12, None)),
+        pad_live: false,
+        ..frame(1)
+    };
+    for (seen, with, figure, word, label) in [
+        (&alone, with(0.62), "62", "Recognized", "Match with alice"),
+        // The threshold itself is enough, a hair under it is not.
+        (&alone, with(0.5), "50", "Recognized", "Match with alice"),
+        (&alone, with(0.4999), "50", "No match", "Match with alice"),
+        (&alone, with(0.12), "12", "No match", "Match with alice"),
+        (&alone, NOBODY, "97", "Live face", "Liveness"),
+        (&photo, NOBODY, "12", "Not a live face", "Liveness"),
+    ] {
+        let mut page = Live::new(Some(seen), with);
+        for text in [figure, "%", word, label] {
+            assert!(page.bench.says(text), "{text}:\n{}", page.bench.said());
+        }
+        for word in ["Recognized", "No match", "Live face", "Not a live face"]
+            .into_iter()
+            .filter(|other| *other != word)
+        {
+            assert!(!page.bench.says(word), "{word} as well");
+        }
+        // Nobody, somebody else as well, or a picture that failed: nothing is left of it.
+        let failed = LatestFrameData {
+            failed: true,
+            ..frame(1)
+        };
+        let (nobody, two) = (frame(0), frame(2));
+        for gone in [None, Some(&nobody), Some(&two), Some(&failed)] {
+            page.frame = Some(seen);
+            page.draw();
+            assert!(page.bench.says(figure));
+            page.frame = gone;
+            page.draw();
+            assert!(!page.bench.says("Match with alice"));
+            for text in [figure, "%", word] {
+                assert!(!page.bench.says(text), "{text} is left");
+            }
+        }
+    }
+}
+
+/// What is said over the picture, and why there is none, with the way out.
+#[test]
+fn test_dui46_the_picture_says_what_is_wrong_and_offers_the_way_out() {
+    const PAUSED: &str = "Service paused. This PC unlocks with a password only.";
+    const NO_FACE: &str = "No face in view";
+    const SEVERAL: &str = "Several faces in view. Only one person at a time.";
+    for (faces, said) in [
+        (0, Some(NO_FACE)),
+        (1, None),
+        (2, Some(SEVERAL)),
+        (3, Some(SEVERAL)),
+    ] {
+        let frame = frame(faces);
+        let mut page = Live::new(Some(&frame), NOBODY);
+        for text in [NO_FACE, SEVERAL] {
+            assert_eq!(page.bench.says(text), said == Some(text), "{faces}: {text}");
+        }
+        assert!(!page.bench.says(PAUSED));
+        page.paused = true;
+        page.draw();
+        assert!(page.bench.says(PAUSED));
+        assert_eq!(page.click("Resume"), Some(Ask::Resume));
+    }
+
+    let blocked = |reason, trying| Absence::Blocked { reason, trying };
+    let error = |kind| Absence::Status(CameraStatus::Error { kind, failures: 4 });
+    let again = ("Try again", Ask::TryCamera);
+    let settings = ("Camera settings", Ask::CameraSettings);
+    let add = "sudo soos-admin add-user $USER";
+    let copy = ("Copy command", Ask::Copy(add.to_owned()));
+    let unreachable = CameraBlockReason::DaemonUnreachable;
+    let limited = CameraBlockReason::PreviewUnavailable(IpcPreviewError::RateLimited);
+    let closed = CameraBlockReason::PreviewUnavailable(IpcPreviewError::Unauthorized);
+    let malformed = CameraBlockReason::PreviewUnavailable(IpcPreviewError::Protocol);
+    type Case<'a> = (Absence, &'a str, &'a str, Vec<(&'a str, Ask)>);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            error(CameraErrorKind::DeviceBusy),
+            "Camera is busy",
+            "Another application is using it. Close it, or pick another camera. soos tries again by itself. 4 tries so far.",
+            vec![again.clone(), settings.clone()],
+        ),
+        (
+            error(CameraErrorKind::DeviceNotFound),
+            "No camera found",
+            "Plug in a camera, or check that it is allowed in the BIOS of this PC. soos tries again by itself. 4 tries so far.",
+            vec![again.clone(), settings.clone()],
+        ),
+        (
+            blocked(closed, false),
+            "Camera view is off for your account",
+            "soos uses the camera and works normally. You can allow the view in Settings, Camera.",
+            vec![settings.clone()],
+        ),
+        (
+            blocked(CameraBlockReason::PermissionDenied, false),
+            "This account cannot reach soos",
+            "Run this command, then sign out and in again.",
+            vec![copy],
+        ),
+        (
+            blocked(malformed, false),
+            "This app and the service do not match",
+            "Install the same version of both, then open soos again.",
+            vec![],
+        ),
+        (
+            blocked(unreachable, true),
+            "The service does not answer",
+            "soos tries again for one minute.",
+            vec![again.clone()],
+        ),
+        (
+            blocked(limited, false),
+            "The service does not answer",
+            "soos stopped trying.",
+            vec![again.clone()],
+        ),
+        (
+            blocked(CameraBlockReason::HandingOver, true),
+            "The service is starting",
+            "The picture comes back by itself.",
+            vec![],
+        ),
+        (
+            blocked(CameraBlockReason::DirectOpenFailed, true),
+            "The camera could not be opened",
+            "soos tries again for one minute.",
+            vec![again, settings],
+        ),
+        (
+            Absence::OwnerUnknown,
+            "The camera stays off",
+            "soos cannot tell whether the service is using it. Open soos again.",
+            vec![],
+        ),
+        (
+            Absence::NotStarted,
+            "The camera view could not start",
+            "Open soos again.",
+            vec![],
+        ),
+    ];
+    let offers = ["Try again", "Camera settings", "Copy command"];
+    for (absence, title, text, buttons) in cases {
+        let mut page = Live::new(None, NOBODY);
+        page.card = card(&absence);
+        page.draw();
+        assert!(page.bench.says(title), "{title}:\n{}", page.bench.said());
+        assert!(page.bench.says(text), "{title}:\n{}", page.bench.said());
+        for offer in offers {
+            let wanted = buttons.iter().find(|(name, _)| *name == offer);
+            assert_eq!(page.bench.says(offer), wanted.is_some(), "{title}: {offer}");
+            if let Some((name, ask)) = wanted {
+                assert_eq!(page.click(name).as_ref(), Some(ask), "{title}: {name}");
+            }
+        }
+        // The words of the documentation stay one click away.
+        if let Some(details) = page.card.details.clone() {
+            assert!(!page.bench.says(&details));
+            assert_eq!(page.click("Details"), Some(Ask::CameraDetails));
+        }
+    }
+}
+
+/// Every button of the page asks for exactly one thing.
+#[test]
+fn test_dui47_layers_and_comparison_ask_for_one_thing() {
+    let one = frame(1);
+    let mut page = Live::new(Some(&one), NOBODY);
+    for (layer, name) in live::LAYERS {
+        assert_eq!(page.click(name), Some(Ask::Layer(layer)), "{name}");
+    }
+    let mut layers = Layers::default();
+    layers.toggle(Layer::Aligned);
+    layers.toggle(Layer::FaceBox);
+    assert_eq!(layers.0, [false, true, false, true]);
+
+    // The list says why it is empty, and offers nobody.
+    assert_eq!(page.click("Compare with"), None);
+    page.draw();
+    assert!(
+        page.bench.says("No one is enrolled yet"),
+        "{}",
+        page.bench.said()
+    );
+
+    let mut page = Live::new(Some(&one), NOBODY);
+    page.people = vec![person(1000, "alice"), person(1001, "bob")];
+    page.with = Comparison::With {
+        name: "alice",
+        score: Some(0.7),
+        threshold: 0.5,
+    };
+    page.draw();
+    assert_eq!(page.click("Compare with alice"), None, "the list opens");
+    page.draw();
+    assert_eq!(page.click("Compare with bob"), Some(Ask::Compare(1001)));
+}
+
+/// The relief moves with the pictures of the camera. When none comes any more it stands still, and the
+/// page asks for nothing: a camera that stopped never looks alive.
+#[test]
+fn test_dui48_the_relief_stops_with_the_camera() {
+    let mut one = frame(1);
+    let mut page = Bench::new(DESIGN, MotionPrefs::FULL);
+    let (mut score, mut head) = (Score::default(), Head::default());
+    let card = card(&Absence::NotStarted);
+    let mut show = |frame: &LatestFrameData| {
+        let view = View {
+            feed: Feed {
+                picture: Some((frame, egui::TextureId::default())),
+                card: &card,
+                details: false,
+                paused: false,
+                busy: false,
+            },
+            aligned: None,
+            layers: Layers::default(),
+            with: Comparison::With {
+                name: "alice",
+                score: Some(0.6),
+                threshold: 0.5,
+            },
+            people: &[],
+            lines: &[],
+        };
+        page.show(|page| live::show(page, &view, &mut score, &mut head));
+        page.repaint
+    };
+    // Two seconds of camera, one picture out of two frames.
+    for tick in 0..120 {
+        one.sequence += u64::from(tick % 2 == 0);
+        assert_eq!(show(&one), Duration::ZERO, "it moves (frame {tick})");
+    }
+    // Then nothing new: after half a second only the slow light of the background is left.
+    let mut last = Duration::ZERO;
+    for _ in 0..40 {
+        last = show(&one);
+    }
+    assert!(last > Duration::from_millis(20), "it still moves: {last:?}");
+    one.sequence += 1;
+    assert_eq!(show(&one), Duration::ZERO, "a new picture moves it again");
 }

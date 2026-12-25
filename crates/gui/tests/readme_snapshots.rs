@@ -172,6 +172,7 @@ fn test_rac_capture_scenes_show_only_the_synthetic_identity() {
             "/tmp",
             "/home/",
             "DEVELOPER STORE",
+            "Developer store",
             "@",
             "/var/lib/soos",
             "/run/",

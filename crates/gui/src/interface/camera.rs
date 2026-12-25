@@ -30,8 +30,9 @@ pub enum Absence {
 /// The words of the picture tile when there is no picture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
-    /// The camera is on its way: nothing is wrong.
-    pub waiting: bool,
+    /// Nothing is wrong: a camera on its way, or a view that this account does not have. Anything else
+    /// is a warning, which never waits for an animation.
+    pub calm: bool,
     /// The title.
     pub title: Cow<'static, str>,
     /// One sentence, two at most.
@@ -49,7 +50,7 @@ pub struct Card {
 impl Card {
     fn new(title: &'static str, text: impl Into<Cow<'static, str>>) -> Self {
         Self {
-            waiting: false,
+            calm: false,
             title: title.into(),
             text: text.into(),
             details: None,
@@ -76,10 +77,13 @@ impl Card {
 
 /// The camera view is closed to this account while the service works: the usual case.
 fn not_allowed() -> Card {
-    Card::new(
-        "Camera view is off for your account",
-        "soos uses the camera and works normally. You can allow the view in Settings, Camera.",
-    )
+    Card {
+        calm: true,
+        ..Card::new(
+            "Camera view is off for your account",
+            "soos uses the camera and works normally. You can allow the view in Settings, Camera.",
+        )
+    }
     .settings()
 }
 
@@ -118,7 +122,7 @@ pub fn card(absence: &Absence) -> Card {
                     .retry()
                 }
                 CameraBlockReason::HandingOver => Card {
-                    waiting: true,
+                    calm: true,
                     ..Card::new(
                         "The service is starting",
                         "The picture comes back by itself.",
@@ -148,7 +152,7 @@ fn status_card(status: &CameraStatus) -> Card {
     let banner = camera_status_banner(status);
     let CameraStatus::Error { kind, failures } = *status else {
         return Card {
-            waiting: banner.severity == BannerSeverity::Info,
+            calm: banner.severity == BannerSeverity::Info,
             retry: *status == CameraStatus::Stopped,
             ..Card {
                 title: banner.title.into(),

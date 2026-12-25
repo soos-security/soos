@@ -322,6 +322,7 @@ pub fn capture_app(
         current_tab: scene.tab(),
         store: GuiStore::Polkit,
         store_banner: None,
+        default_thresholds: false,
         camera: Arc::new(StaticCaptureCamera),
         pipeline,
         match_reference_note: None,

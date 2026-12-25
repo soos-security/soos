@@ -10,7 +10,8 @@
 use std::f64::consts::TAU;
 
 use crate::bands::{dusk, opaque, scene, tide, Fit, Spot, Tone, FRAME, MIDDLE};
-use crate::paint::{clamp01, heavy, mix, mix3, rgba, seg, sm, smooth, Mesh, Rgb, BLUE};
+use crate::glass::GLASS_PALE;
+use crate::paint::{clamp01, heavy, mix, mix3, rgba, seg, sm, smooth, Mesh, Rgb, BLUE, PALE};
 
 /// Clock of the start-up when the cascade begins to come down, and when it is at rest. The logo plays
 /// before and over the beginning.
@@ -31,6 +32,20 @@ pub struct Arrival {
     pub rise: f32,
     /// Size around the centre of the frame, 1 in the end. It comes before `rise`.
     pub scale: f32,
+}
+
+impl Arrival {
+    /// The fill of a tile in two layers: opacity of the picture of [`crate::Glass::of_opening`], then the
+    /// premultiplied colour laid over it. The glass is clear and pink before it carries anything.
+    pub fn layers(self) -> (f32, [u8; 4]) {
+        let come = clamp01(self.text / self.glass.max(f32::MIN_POSITIVE));
+        let over = clamp01(self.glass) * mix(0.13, GLASS_PALE, come);
+        let tint = mix3([0.95, 0.74, 0.90], PALE, come);
+        (
+            (clamp01(self.glass) - over) / (1.0 - over),
+            rgba(tint, over),
+        )
+    }
 }
 
 /// A slab of glass that starts `rise` pixels away at `from` and takes `lasts` seconds to settle.
@@ -334,7 +349,7 @@ const PANE: [f32; 17] = [
 #[derive(Clone, Debug)]
 pub struct Opening {
     mesh: Mesh,
-    spots: Vec<Spot>,
+    pub(crate) spots: Vec<Spot>,
     /// One for each corner of the cascade: its colour at rest, and what it does to the light before.
     glass: Vec<(Tone, Lens)>,
     sky: Grid,
@@ -418,5 +433,28 @@ impl Opening {
 
     pub fn mesh(&self) -> &Mesh {
         &self.mesh
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_dui9_a_frame_of_the_opening_allocates_nothing() {
+        let mut opening = Opening::new();
+        let memory = |o: &Opening| {
+            (
+                (o.mesh.vertices.as_ptr(), o.mesh.vertices.capacity()),
+                (o.mesh.indices.as_ptr(), o.mesh.indices.capacity()),
+                (o.sky.0.as_ptr(), o.sky.0.capacity()),
+            )
+        };
+        let first = memory(&opening);
+        for frame in (0..200_u8).map(f32::from) {
+            opening.place(Fit::cover(900.0 + frame, 700.0), 0.5);
+            opening.light(6.4 + frame * 0.02, f64::from(frame) * 1.7);
+            assert_eq!(memory(&opening), first);
+        }
     }
 }

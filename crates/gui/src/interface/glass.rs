@@ -12,6 +12,7 @@ use std::f32::consts::FRAC_PI_2;
 
 use eframe::egui::epaint::{RectShape, WHITE_UV};
 use eframe::egui::{vec2, Color32, Mesh, Pos2, Rect, Shape, TextureId, Vec2};
+use soos_scene::Arrival;
 
 use super::grid::Unit;
 
@@ -43,19 +44,38 @@ impl Glass {
 
     /// The tile `rect`: shadow, fill, rim.
     pub fn tile(&self, rect: Rect, unit: Unit) -> Shape {
+        self.layers(rect, unit, 1.0, 1.0, Color32::TRANSPARENT)
+    }
+
+    /// The same tile while it arrives: the glass is clear before it carries anything.
+    pub fn arriving(&self, rect: Rect, unit: Unit, arrival: Arrival) -> Shape {
+        let (picture, [r, g, b, a]) = arrival.layers();
+        let over = Color32::from_rgba_premultiplied(r, g, b, a);
+        self.layers(rect, unit, arrival.glass, picture, over)
+    }
+
+    /// `edge`: strength of the shadow and the rim; `picture`: opacity of the blurred cascade; `over`:
+    /// colour laid on it.
+    fn layers(&self, rect: Rect, unit: Unit, edge: f32, picture: f32, over: Color32) -> Shape {
         if !rect.is_positive() {
             return Shape::Noop;
         }
-        let fill = RectShape::filled(rect, unit.radius(), Color32::WHITE)
-            .with_texture(
-                self.texture,
-                Rect::from_min_max(self.uv(rect.min), self.uv(rect.max)),
-            )
-            .with_round_to_pixels(false);
+        let fill =
+            |color| RectShape::filled(rect, unit.radius(), color).with_round_to_pixels(false);
+        let glass = fill(Color32::WHITE.gamma_multiply(picture)).with_texture(
+            self.texture,
+            Rect::from_min_max(self.uv(rect.min), self.uv(rect.max)),
+        );
+        let over = if over == Color32::TRANSPARENT {
+            Shape::Noop
+        } else {
+            fill(over).into()
+        };
         Shape::Vec(vec![
-            Shape::mesh(shadow(rect, unit)),
-            fill.into(),
-            Shape::mesh(rim(rect, unit)),
+            Shape::mesh(shadow(rect, unit, edge)),
+            glass.into(),
+            over,
+            Shape::mesh(rim(rect, unit, edge)),
         ])
     }
 }
@@ -112,27 +132,27 @@ fn ring(
     mesh
 }
 
-fn shadow(rect: Rect, unit: Unit) -> Mesh {
+fn shadow(rect: Rect, unit: Unit, edge: f32) -> Mesh {
     let last = SHADOW.len() - 1;
     ring(rect, unit, SHADOW.into_iter(), |row, _| {
         let e = SHADOW.get(row).copied().unwrap_or(0.0) / 26.0;
         let strength = if row == last {
             0.0
         } else {
-            0.19 * (-0.9 * e * e - 0.55 * e).exp()
+            edge * 0.19 * (-0.9 * e * e - 0.55 * e).exp()
         };
         Color32::from_black_alpha((strength * 255.0).round() as u8)
     })
 }
 
-fn rim(rect: Rect, unit: Unit) -> Mesh {
+fn rim(rect: Rect, unit: Unit, edge: f32) -> Mesh {
     let (center, half) = (rect.center(), rect.size() / 2.0);
     ring(
         rect,
         unit,
         RIM.into_iter().map(|(offset, _)| offset),
         |row, p| {
-            let strength = RIM.get(row).map_or(0.0, |(_, s)| *s);
+            let strength = edge * RIM.get(row).map_or(0.0, |(_, s)| *s);
             let to = vec2((p.x - center.x) / half.x, (p.y - center.y) / half.y).normalized();
             // Light from the top left, and a weaker one coming back from the bottom right.
             let lit = -(to.x + to.y) * std::f32::consts::FRAC_1_SQRT_2;
@@ -157,13 +177,13 @@ mod tests {
             Rect::from_min_size(pos2(40.0, 60.0), vec2(300.0, 200.0)),
             Rect::from_min_size(pos2(0.0, 0.0), vec2(2.0, 1.0)),
         ] {
-            let shadow = shadow(rect, unit);
+            let shadow = shadow(rect, unit, 1.0);
             let per_row = shadow.vertices.len() / SHADOW.len();
             assert!(shadow.vertices[..per_row].iter().all(|v| v.color.a() == 48));
             assert!(shadow.vertices[per_row * (SHADOW.len() - 1)..]
                 .iter()
                 .all(|v| v.color == Color32::TRANSPARENT));
-            let rim = rim(rect, unit);
+            let rim = rim(rect, unit, 1.0);
             assert!(rim.vertices.iter().all(|v| v.pos.is_finite()));
             assert!(rim
                 .vertices
@@ -176,7 +196,7 @@ mod tests {
         }
         // The rim is brighter where the light comes from.
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 300.0));
-        let rim = rim(rect, unit);
+        let rim = rim(rect, unit, 1.0);
         let at = |corner: Pos2| {
             rim.vertices
                 .iter()
