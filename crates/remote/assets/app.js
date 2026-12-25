@@ -107,6 +107,7 @@ const OFF_HERE_TEXT = "Off on this PC. It can be turned on in soos on the PC, in
 const OFF_SHORT_TEXT = "Off on this PC";
 const SILENT_TEXT = "The PC does not answer.";
 const ASKED_TEXT = "Asked. Waiting for the PC…";
+const UNCONFIRMED_TEXT = "The PC did not confirm";
 const LOCK_UNCONFIRMED_TEXT = "The PC did not confirm. Check that it is really locked.";
 const SESSION_ENDED_TEXT = "Your session ended, please sign in again";
 const NEEDS_SESSION_TEXT = "Sign in to act on your PC";
@@ -538,13 +539,23 @@ function postJson(path, action, body) {
     );
 }
 
-function getJson(path) {
-  return fetch(path, { method: "GET", cache: "no-store" }).then(function (response) {
-    if (!response.ok) {
-      throw new Error("status " + response.status);
-    }
-    return response.json();
-  });
+// Reads `path` for the function `ask`. What could not be read is asked again with the next news of
+// the PC (`accept`, 15 s at most).
+const missed = new Set();
+
+function getJson(path, ask) {
+  missed.delete(ask);
+  return fetch(path, { method: "GET", cache: "no-store" })
+    .then(function (response) {
+      if (!response.ok) {
+        throw new Error("status " + response.status);
+      }
+      return response.json();
+    })
+    .catch(function (error) {
+      missed.add(ask);
+      throw error;
+    });
 }
 
 function assertionBody(credential) {
@@ -1100,7 +1111,7 @@ function render(view, reachable) {
   lockButtons.forEach(function (button) {
     button.disabled = lockButton.disabled;
   });
-  unlockButton.disabled = !(reachable && view.state === "locked") || unlockRequestedAt !== 0 || unlockRefusal() !== null;
+  unlockButton.disabled = !(reachable && view.state === "locked") || running.has("unlock") || unlockRequestedAt !== 0 || unlockRefusal() !== null;
   showBattery(reachable);
   if (reachable && view.state === "locked" && lockRequestedAt !== 0) {
     confirmLock();
@@ -1201,6 +1212,7 @@ function renderUpdated() {
     setText(updatedNode, "Last answer " + whenText(lastEventAt));
     return;
   }
+  followCamera();
   const seconds = Math.max(0, Math.round((Date.now() - lastEventAt) / 1000));
   setText(updatedNode, mainRefusal() || "Updated " + seconds + " s ago");
 }
@@ -1212,6 +1224,7 @@ function accept(view) {
   const changed = !answering || moved;
   if (back) {
     alertsView = null;
+    missed.add(fetchAlerts);
   }
   latest = view;
   lastEventAt = Date.now();
@@ -1220,21 +1233,23 @@ function accept(view) {
   renderUpdated();
   if (moved) {
     stateMoved();
+    [lockLine, feedbackNode].forEach(function (line) {
+      if (line.textContent.startsWith(UNCONFIRMED_TEXT)) {
+        setText(line, " ");
+      }
+    });
   }
   if (changed) {
     if (view.state === "unlocked") {
       lostModeSentAt = null;
     }
-    if (view.state === "locked" && lockLine.textContent === LOCK_UNCONFIRMED_TEXT) {
-      setText(lockLine, " ");
-    }
     renderFunctions();
   }
-  // Back between two tries: no alarm waits for the next one, which asks the rest.
-  if ((back && retryTimer !== null) || Math.max(ringMisses, intruderMisses) >= MISSES_MAX) {
-    fetchRing();
-    fetchIntruder();
-    fetchCamera();
+  // A try that is on its way asks everything by itself.
+  if (!back || retryTimer !== null) {
+    missed.forEach(function (ask) {
+      ask();
+    });
   }
 }
 
@@ -1249,6 +1264,7 @@ function loseThePc() {
     ringView = null;
     intruderView = null;
     cameraNow = null;
+    missed.add(fetchRing).add(fetchIntruder).add(fetchCamera);
     stopRingPolling();
     stopIntruderPolling();
     render(latest === null ? { state: "unreachable" } : latest, false);
@@ -1423,6 +1439,11 @@ function whenText(unixMs) {
   const days = daysAgo(unixMs);
   const day = days === 0 ? "" : days === 1 ? "yesterday " : dayText(unixMs) + " ";
   return day + "at " + clockTime(unixMs);
+}
+
+// The same, with the day always there.
+function datedText(unixMs) {
+  return (daysAgo(unixMs) === 0 ? "today " : "") + whenText(unixMs);
 }
 
 function durationText(ms) {
@@ -1687,7 +1708,7 @@ function fetchAlerts() {
   if (signedOut) {
     return;
   }
-  getJson(ALERTS_PATH)
+  getJson(ALERTS_PATH, fetchAlerts)
     .then(renderAlerts)
     .catch(function () {
       // The status line already reports an unreachable PC.
@@ -1702,6 +1723,7 @@ function renderOffline(view) {
   }
   offlineView = view;
   renderThread();
+  renderPush(pushView);
   scene.refresh();
 }
 
@@ -1709,7 +1731,7 @@ function fetchOffline() {
   if (signedOut) {
     return;
   }
-  getJson(OFFLINE_PATH)
+  getJson(OFFLINE_PATH, fetchOffline)
     .then(renderOffline)
     .catch(function () {
       // The status line already reports an unreachable PC or an ended session.
@@ -1868,7 +1890,6 @@ function requestUnlock() {
     return;
   }
   setText(feedbackNode, " ");
-  // A deliberate second press, then the passkey check: a stray tap must never open the PC.
   askFirst(
     {
       title: "Unlock the PC?",
@@ -2054,7 +2075,8 @@ function renderLocate() {
   if (off) {
     setText(locateLine, OFF_SHORT_TEXT);
   } else if (locatePosition !== null) {
-    setText(locateLine, "Position found at " + clockTime(locatePosition.at));
+    setText(locateLine, "Position found " + whenText(locatePosition.at));
+    setText(locatePrecision, "Within " + locatePosition.within + " m, " + datedText(locatePosition.at));
   } else {
     setText(locateLine, "Only when you ask, never stored");
   }
@@ -2096,10 +2118,8 @@ function showLocatePosition(body) {
     return;
   }
   const at = body.fixed_at * 1000;
-  locatePosition = { lat: lat, lon: lon, at: at };
+  locatePosition = { lat: lat, lon: lon, at: at, within: Math.round(body.accuracy_m) };
   setText(locatePositionNode, lat.toFixed(6) + ", " + lon.toFixed(6));
-  const day = daysAgo(at) === 0 ? "today " : "";
-  setText(locatePrecision, "Within " + Math.round(body.accuracy_m) + " m, " + day + whenText(at));
   locateAnswer.hidden = false;
   locateWaiting.hidden = true;
   setText(locateFeedback, " ");
@@ -2302,8 +2322,8 @@ function requestLogin(automatic) {
     });
 }
 
-// Sign out also stops this phone's notifications (review RWEB-02). Best effort: a failure is ignored
-// and the logout is always sent. It never registers a worker: register() may never settle.
+// Sign out also stops this phone's notifications (review RWEB-02). Best effort: the logout is
+// always sent. It never registers a worker: register() may never settle.
 function dropPushSubscription() {
   if (!pushSupported()) {
     return Promise.resolve(null);
@@ -2347,6 +2367,14 @@ function requestLogout() {
     })
     .finally(function () {
       showLogin("Signed out");
+    })
+    .then(function (outcome) {
+      if (outcome.status !== 200) {
+        throw fixedError(" ");
+      }
+    })
+    .catch(function () {
+      setText(loginFeedback, "The PC did not confirm: this phone may still be signed in. Open the page again to sign out.");
     });
 }
 
@@ -2523,7 +2551,7 @@ function showPairingMode(enrollment) {
 }
 
 // The two other fragments, exact: "#activity" from a tapped notification, and "#r=" with the corner
-// of the screen in pixels, from the soos app for Android, which stays so that a reload keeps it.
+// of the screen in pixels, from the soos app for Android; it stays for a reload.
 function readFragment() {
   const hash = window.location.hash;
   const radius = /^#r=([0-9]{1,2})$/.exec(hash);
@@ -2648,7 +2676,7 @@ function serverKeyMatch(subscription, publicKey) {
 }
 
 // How the last notification ended, or null (GitHub #568): "delivered" is only what the push
-// service accepted; the phone's own receipt, with the clock of the PC, says that it got it.
+// service accepted; the receipt of the phone says that it got it.
 function lastPushText(view) {
   if (view.sender === "unavailable") {
     return "The push sender is not running on the PC";
@@ -2666,7 +2694,7 @@ function lastPushText(view) {
   if (!receipt || typeof receipt.unix_ms !== "number") {
     return "The push service accepted the last notification; the phone does not confirm receipt";
   }
-  const at = (daysAgo(receipt.unix_ms) === 0 ? "today " : "") + whenText(receipt.unix_ms);
+  const at = datedText(receipt.unix_ms);
   if (receipt.current === true) {
     return view.devices && view.devices.length > 1
       ? "Every device confirmed the last notification, latest at " + at
@@ -2784,7 +2812,7 @@ function syncSubscription(view) {
 }
 
 function fetchPush() {
-  getJson(PUSH_PATH)
+  getJson(PUSH_PATH, fetchPush)
     .then(function (view) {
       if (!signedOut) {
         renderPush(view);
@@ -2814,8 +2842,7 @@ async function enableNotifications() {
       setText(pushFeedback, PUSH_BLOCKED_TEXT);
       return;
     }
-    // The button is off only from a granted permission on, and the rest of the tap ends
-    // within SERVICE_WORKER_READY_TIMEOUT_MS (never held by an open permission prompt).
+    // Off only from a granted permission on, never for an open permission prompt.
     pushEnableButton.disabled = true;
     const deadline = Date.now() + SERVICE_WORKER_READY_TIMEOUT_MS;
     const registration = await readyRegistration();
@@ -2972,7 +2999,7 @@ function fetchPasskeys() {
   if (signedOut) {
     return;
   }
-  getJson(PASSKEYS_PATH)
+  getJson(PASSKEYS_PATH, fetchPasskeys)
     .then(function (view) {
       if (!signedOut) {
         renderPasskeys(view);
@@ -2998,6 +3025,8 @@ const CAMERA_STREAM_PATTERN = /^\/api\/camera\/stream\/[A-Za-z0-9_-]{43}$/;
 const CAMERA_STARTING_TEXT = "Starting the camera…";
 const CAMERA_LIVE_TEXT = "The camera light of the PC is on. Nothing is recorded.";
 const CAMERA_TAILNET_TEXT = "The camera view works only on your own network.";
+// The PC may need 2 s to end a view that a slow phone reads.
+const CAMERA_FREE_MS = 3000;
 const CAMERA_BUSY_TEXT = "The camera view is already open on another device.";
 const CAMERA_UNLOCKED_TEXT =
   "The camera view works only while the PC is locked, so nobody is watched at their desk.";
@@ -3042,6 +3071,8 @@ const lockForView = viewerSection.querySelector(".lock-for-view");
 const cameraFeedback = viewerSection.querySelector(".camera-feedback");
 
 let cameraNow = null;
+// Until then a view that the PC still counts is the one that ended here.
+let cameraFreeAt = 0;
 let cameraController = null;
 let cameraDecoding = false;
 // True from the first picture of a view to its end, and when the PC ends the view.
@@ -3071,8 +3102,8 @@ function fullscreenElement() {
   return document.fullscreenElement || document.webkitFullscreenElement || null;
 }
 
-// Presentation only. The caller writes `cameraFull` first; `apply` reads the CURRENT flag
-// (never a captured argument), so a quick exit and re-entry cannot leave a stale overlay.
+// The caller writes `cameraFull` first; `apply` reads the CURRENT flag, so a quick exit and
+// re-entry cannot leave a stale overlay.
 function withViewTransition(apply) {
   const reduce = typeof window.matchMedia === "function"
     && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -3129,8 +3160,7 @@ function enterCameraFullscreen() {
   }
 }
 
-// `animate` is true only for a tap or Escape on the CSS overlay; an exit caused by the view
-// ending (endCameraView: stop, error, stall) or by the browser applies the classes directly.
+// `animate` is true only for a tap or Escape on the CSS overlay.
 function exitCameraFullscreen(animate) {
   cameraFull = false;
   if (animate === true && !elementFullscreenAvailable(cameraStage)) {
@@ -3232,7 +3262,7 @@ function renderCamera(view) {
     startButton.hidden = true;
     return;
   }
-  const streaming = view.state !== "idle";
+  const streaming = view.state !== "idle" && Date.now() > cameraFreeAt;
   const unlocked = latest.state === "unlocked" && access.camera_while_unlocked === false;
   if (streaming || unlocked) {
     const text = streaming ? CAMERA_BUSY_TEXT : CAMERA_UNLOCKED_TEXT;
@@ -3251,6 +3281,20 @@ function renderCamera(view) {
   startButton.disabled = passkeyRefusal() !== null || running.has("cameraView");
 }
 
+// A view that is open elsewhere, or that the PC has not ended yet, is asked for again each second.
+function followCamera() {
+  if (
+    shownPanel === "live" &&
+    document.visibilityState === "visible" &&
+    cameraController === null &&
+    cameraNow !== null &&
+    cameraNow.enabled === true &&
+    cameraNow.state !== "idle"
+  ) {
+    fetchCamera();
+  }
+}
+
 // "Live, 1:59 left", from the clock of this page: the PC ends the view by itself.
 function renderCameraLeft() {
   cameraLeft.hidden = !cameraShown;
@@ -3263,7 +3307,7 @@ function fetchCamera() {
   if (signedOut) {
     return;
   }
-  getJson(CAMERA_PATH)
+  getJson(CAMERA_PATH, fetchCamera)
     .then(function (view) {
       if (!signedOut) {
         renderCamera(view);
@@ -3425,6 +3469,7 @@ function endCameraView(message) {
   const controller = cameraController;
   cameraController = null;
   cameraShown = false;
+  cameraFreeAt = Date.now() + CAMERA_FREE_MS;
   if (controller !== null) {
     controller.abort();
   }
@@ -3495,7 +3540,6 @@ function startCameraView() {
   }
   setText(cameraFeedback, " ");
   const lasts = cameraNow.max_view_s;
-  // A deliberate second tap, then the passkey check: a stray tap must never turn the camera on.
   askFirst(
     {
       title: "Start the camera view?",
@@ -3543,9 +3587,6 @@ function startCameraView() {
         })
         .catch(function (error) {
           setText(cameraFeedback, failureText(error, PASSKEY_ERROR_TEXTS, "Camera view cancelled"));
-        })
-        .finally(function () {
-          renderCamera(cameraNow);
           fetchCamera();
         });
     }
@@ -3687,7 +3728,7 @@ function stopRingPolling() {
 }
 
 function fetchRing() {
-  return getJson(RING_PATH)
+  return getJson(RING_PATH, fetchRing)
     .then(function (view) {
       if (signedOut) {
         return;
@@ -3719,7 +3760,6 @@ function requestRing() {
   setText(ringFeedback, " ");
   const volume = ringSelectedVolume();
   const duration = ringSelectedDuration();
-  // A deliberate second tap, then the passkey check: a stray tap must never sound the alarm.
   askFirst(
     {
       title: "Ring the PC now?",
@@ -3847,7 +3887,7 @@ const INTRUDER_THRESHOLD_RESULTS = {
 let intruderView = null;
 let intruderTimer = null;
 // The number the PC reports, the number shown, and a save in flight: a refresh never erases a
-// number that was changed here and not saved yet, and that number is never used.
+// number that was changed here and not saved yet.
 let intruderThresholdValue = null;
 let intruderThresholdChosen = null;
 let intruderThresholdBusy = false;
@@ -3993,7 +4033,7 @@ function stopIntruderPolling() {
 }
 
 function fetchIntruder() {
-  return getJson(INTRUDER_PATH)
+  return getJson(INTRUDER_PATH, fetchIntruder)
     .then(function (view) {
       intruderMisses = 0;
       if (!signedOut) {
@@ -4037,7 +4077,7 @@ function armIntruder() {
       setText(intruderFeedback, INTRUDER_REFUSED_TEXT);
     })
     .finally(function () {
-      intruderArmButton.disabled = false;
+      renderIntruder(intruderView);
       fetchIntruder();
     });
 }

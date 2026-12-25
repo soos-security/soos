@@ -826,7 +826,7 @@ fn test_rxb_s3_passkey_controls_degrade_without_webauthn() {
     );
     assert!(
         no_whitespace(function_text(&functions, "render")).contains(
-            "unlockButton.disabled=!(reachable&&view.state===\"locked\")||unlockRequestedAt!==0||unlockRefusal()!==null;"
+            "unlockButton.disabled=!(reachable&&view.state===\"locked\")||running.has(\"unlock\")||unlockRequestedAt!==0||unlockRefusal()!==null;"
         ),
         "render keeps the unlock button off without WebAuthn"
     );

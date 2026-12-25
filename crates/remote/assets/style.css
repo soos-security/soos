@@ -1,9 +1,7 @@
 /*
- * soos remote: the phone page (GitHub #921, spec AI/architect_spec_phone_interface.md; look
- * Docs/REMOTE_COMPANION.md section 2e, movements Docs/UI_MOTION.md section 14). The palette and the motion tokens
- * mirror crates/gui/src/theme.rs (same names in kebab case, same values). Rules use the roles
- * below, never a colour of their own. Light is the default; the one dark block changes roles
- * only. Every change that needs script (curtain, change of page, opening of a row) is in scene.js.
+ * soos remote: the phone page (GitHub #921; look Docs/REMOTE_COMPANION.md section 2e, movements
+ * Docs/UI_MOTION.md section 14). The palette and the motion tokens mirror crates/gui/src/theme.rs.
+ * Rules use the roles below, never a colour of their own; the one dark block changes roles only.
  */
 
 /* Palette: identical to crates/gui/src/theme.rs. */
@@ -78,9 +76,7 @@
   --r-follow: max(var(--r-bar), calc(var(--screen-radius) - 16px));
   --r-mark: max(var(--r-tile), calc(var(--r-follow) - 5px));
   /*
-   * Motion tokens (Docs/UI_MOTION.md section 2, mirrored by name and value by the GUI theme):
-   * durations, exits at 0.7 x the entry, the stagger step and the pending quarter turn, three
-   * easings, the press scale and the entry distances, and the signature star turn.
+   * Motion tokens (Docs/UI_MOTION.md section 2, mirrored by name and value by the GUI theme).
    */
   --t-fast: 120ms;
   --t-short: 180ms;
@@ -110,9 +106,8 @@
 }
 
 /*
- * The spring sampled over --t-spring (overshoot at most 4 %). A custom property is not checked
- * where it is declared: without this gate an engine that lacks linear() would drop every
- * transition that uses the token, with it that engine keeps the fallback above.
+ * The spring sampled over --t-spring (overshoot at most 4 %). Without this gate an engine that
+ * lacks linear() would drop every transition that uses the token.
  */
 @supports (transition-timing-function: linear(0, 1)) {
   :root {
@@ -235,10 +230,9 @@
 }
 
 /*
- * The corner of the screen. No web page can read it. In the home-screen app held upright, an
- * iPhone is known by the size of its screen and any other phone gets an average; a browser tab, a
- * tablet or a computer has no corner to follow. The soos app for Android gives the exact one
- * (scene.js writes --screen-radius on the root, which wins over these rules).
+ * The corner of the screen, which no web page can read. In the home-screen app held upright, an
+ * iPhone is known by the size of its screen and any other phone gets an average. The soos app for
+ * Android gives the exact one (scene.js writes --screen-radius on the root, which wins).
  */
 @media (display-mode: standalone) and (orientation: portrait) and (max-width: 500px) {
   :root {
@@ -1427,9 +1421,8 @@ html.camera-lock .card.camera {
 }
 
 /*
- * Where the full screen is a layer of the page only (no element full screen, as on iPhone),
- * app.js runs the change in a View Transition. The snapshot is the browser's own rendering,
- * unreadable by script.
+ * Where the full screen is a layer of the page only (iPhone), app.js runs the change in a View
+ * Transition, whose snapshot no script can read.
  */
 ::view-transition-group(camera-stage) {
   animation-duration: var(--t-long);
@@ -1808,9 +1801,7 @@ input::placeholder {
 }
 
 /*
- * Fallbacks (ADR 2026-10-13 "Browser Support Policy for the soos-remote Web App"). Without
- * :has() the ring around the reach shows on a tap too; without size containers the box of the
- * turned picture is the viewport.
+ * Fallbacks (ADR 2026-10-13 "Browser Support Policy for the soos-remote Web App").
  */
 @supports not selector(:has(*)) {
   .reach:focus-within {

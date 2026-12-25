@@ -1080,9 +1080,12 @@ approved picture is `Docs/prototypes/phone_app_prototype.html`; the movements ar
   the page, the state is "Unreachable", the buttons are off with the reason, and the page tries again by itself with
   longer and longer pauses (2 s, then twice as long each time, 30 s at most), only while it is visible; the pauses start
   again once the state was read. An answer that the stream overtook is not drawn. When the PC answers again, the ring,
-  the alarm and the camera are asked at once, the rest with the next try, and "All quiet" waits for the new list. A ring
-  or an alarm that could not be read three times in a row says "It cannot be read now", and is asked again with the next
-  news of the PC.
+  the alarm and the camera are asked at once, the rest with the next try, and "All quiet" waits for the new list.
+  Whatever could not be read (attempts, times offline, notifications, passkeys, camera, ring, alarm) is asked again with
+  the next news of the PC, 15 s at most; a ring or an alarm that could not be read three times in a row says "It cannot be
+  read now". While Live is on screen, a camera view that is open on another device is followed each second, and for 3 s
+  after "Stop" the page never takes the view that it just ended for one of another device. "Signed out" is said only when
+  the PC ended the session.
 - **A signed-in phone knows what is open to it.** `GET /api/auth/state` tells a caller with a web session whether
   locking and the position are allowed from its network, and whether the camera is allowed while the PC is unlocked. The
   page says so instead of offering a button that would be refused. A caller without a session gets the answer of before.

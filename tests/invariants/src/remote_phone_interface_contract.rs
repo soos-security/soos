@@ -456,7 +456,7 @@ fn test_phi8_nothing_old_is_shown_as_current() {
     }
     let accept = function(&code, "accept");
     assert!(
-        accept.contains("if(moved){stateMoved();}"),
+        accept.contains("if(moved){stateMoved();"),
         "a question about another state closes: {accept}"
     );
     // One line writes the state, in `render`, from an answer of the PC; the two words are in the
@@ -493,7 +493,7 @@ fn test_phi5_what_was_asked_ends_with_what_it_was_asked_of() {
         accept.contains("constmoved=latest!==null&&latest.state!==view.state;"),
         "{accept}"
     );
-    assert!(accept.contains("if(moved){stateMoved();}"), "{accept}");
+    assert!(accept.contains("if(moved){stateMoved();"), "{accept}");
     assert_eq!(
         function(&code, "closeQuestion"),
         "functioncloseQuestion(){if(check===null){dropQuestion();}}"
@@ -571,21 +571,21 @@ fn test_phi8_a_late_answer_is_not_the_present() {
     let accept = function(&code, "accept");
     assert!(accept.starts_with("functionaccept(view){constback=!answering&&latest!==null;"));
     let forget = accept
-        .find("if(back){alertsView=null;}")
+        .find("if(back){alertsView=null;missed.add(fetchAlerts);}")
         .expect("old attempts are forgotten");
     assert!(forget < accept.find("render(view,true);").expect("drawn"));
     // The others are forgotten at the loss: an answer that comes before the state is kept.
     let lost = function(&code, "loseThePc");
     let forget = lost
-        .find("ringView=null;intruderView=null;cameraNow=null;")
+        .find(
+            "ringView=null;intruderView=null;cameraNow=null;\
+             missed.add(fetchRing).add(fetchIntruder).add(fetchCamera);",
+        )
         .expect("the ring, the alarm and the camera are forgotten");
     assert!(forget < lost.find("renderFunctions();").expect("drawn"));
-    // Between two tries the ring, the alarm and the camera are asked at once; the pause is kept.
+    // What was forgotten or missed is asked with the news; the pause of the tries is kept.
     assert!(
-        accept.ends_with(
-            "if((back&&retryTimer!==null)||Math.max(ringMisses,intruderMisses)>=MISSES_MAX)\
-             {fetchRing();fetchIntruder();fetchCamera();}}"
-        ),
+        accept.ends_with("if(!back||retryTimer!==null){missed.forEach(function(ask){ask();});}}"),
         "{accept}"
     );
     for word in ["resume(", "stopRetry(", "retryWait"] {
@@ -638,9 +638,6 @@ fn test_phi8_a_ring_that_cannot_be_read_is_not_kept() {
     // Both are asked again when Protect opens, and with the next news of the PC (every 15 s).
     assert!(function(&code, "showTab")
         .contains("if(name===\"protect\"&&answering){fetchRing();fetchIntruder();}"));
-    assert!(function(&code, "accept").ends_with(
-        "||Math.max(ringMisses,intruderMisses)>=MISSES_MAX){fetchRing();fetchIntruder();fetchCamera();}}"
-    ));
     for (name, misses) in [
         ("renderRing", "ringMisses"),
         ("renderIntruder", "intruderMisses"),
@@ -650,6 +647,107 @@ fn test_phi8_a_ring_that_cannot_be_read_is_not_kept() {
             "{name} says that it does not know"
         );
     }
+}
+
+/// PHI8: one refused answer never leaves the page with an old state or without one. Every reader
+/// says who asks, and what could not be read is asked again with the next news of the PC.
+#[test]
+fn test_phi8_what_was_missed_is_asked_again() {
+    let code = app();
+    assert_eq!(
+        function(&code, "getJson"),
+        "functiongetJson(path,ask){missed.delete(ask);\
+         returnfetch(path,{method:\"GET\",cache:\"no-store\"})\
+         .then(function(response){if(!response.ok){thrownewError(\"status\"+response.status);}\
+         returnresponse.json();})\
+         .catch(function(error){missed.add(ask);throwerror;});}"
+    );
+    let mut readers: Vec<&str> = code
+        .match_indices("getJson(")
+        .filter(|(at, _)| !code[..*at].ends_with("function "))
+        .map(|(at, call)| {
+            let args = &code[at + call.len()..];
+            args[..args.find(')').expect("closed")]
+                .split_once(", ")
+                .expect("who asks")
+                .1
+        })
+        .collect();
+    readers.sort_unstable();
+    assert_eq!(
+        readers,
+        [
+            "fetchAlerts",
+            "fetchCamera",
+            "fetchIntruder",
+            "fetchOffline",
+            "fetchPasskeys",
+            "fetchPush",
+            "fetchRing"
+        ]
+    );
+    for ask in readers {
+        assert!(
+            function(&code, ask).contains(&format!(",{ask})")),
+            "{ask} is the reader that is asked again"
+        );
+    }
+}
+
+/// PHI7: the page never says that another device watches because of the view that just ended here,
+/// and a view that is open elsewhere is followed while Live is on screen. Nothing is asked once the
+/// camera is idle, nor under a hidden page.
+#[test]
+fn test_phi7_the_camera_of_the_pc_is_followed() {
+    let code = app();
+    assert!(code.contains("\nconst CAMERA_FREE_MS = 3000;\n"));
+    assert!(function(&code, "endCameraView").contains("cameraFreeAt=Date.now()+CAMERA_FREE_MS;"));
+    assert!(function(&code, "renderCamera")
+        .contains("conststreaming=view.state!==\"idle\"&&Date.now()>cameraFreeAt;"));
+    assert_eq!(
+        function(&code, "followCamera"),
+        "functionfollowCamera(){if(shownPanel===\"live\"&&document.visibilityState===\"visible\"&&\
+         cameraController===null&&cameraNow!==null&&cameraNow.enabled===true&&\
+         cameraNow.state!==\"idle\"){fetchCamera();}}"
+    );
+    assert_eq!(code.matches("followCamera();").count(), 1);
+    let tick = function(&code, "renderUpdated");
+    assert!(
+        tick.find("if(!answering){").expect("a silent PC first")
+            < tick.find("followCamera();").expect("each second"),
+        "{tick}"
+    );
+}
+
+/// PHI8: a sentence that says "today" or "did not confirm" is true each time it is on screen, and
+/// "Signed out" is said only when the PC ended the session.
+#[test]
+fn test_phi8_a_sentence_does_not_outlive_its_truth() {
+    let code = app();
+    assert!(function(&code, "renderLocate").contains(
+        "setText(locateLine,\"Positionfound\"+whenText(locatePosition.at));\
+         setText(locatePrecision,\"Within\"+locatePosition.within+\"m,\"+datedText(locatePosition.at));"
+    ));
+    assert_eq!(
+        code.matches("\"today \"").count(),
+        1,
+        "written by datedText only"
+    );
+    assert!(function(&code, "accept").contains(
+        "if(moved){stateMoved();[lockLine,feedbackNode].forEach(function(line){\
+         if(line.textContent.startsWith(UNCONFIRMED_TEXT)){setText(line,\"\");}});}"
+    ));
+    let known = "\"The PC did not confirm";
+    assert!(code.contains(&format!("\nconst UNCONFIRMED_TEXT = {known}\";\n")));
+    assert!(function(&code, "requestLogout").ends_with(
+        ".finally(function(){showLogin(\"Signedout\");}).then(function(outcome){\
+         if(outcome.status!==200){throwfixedError(\"\");}}).catch(function(){\
+         setText(loginFeedback,\"ThePCdidnotconfirm:thisphonemaystillbesignedin.\
+         Openthepageagaintosignout.\");});}"
+    ));
+    assert!(function(&code, "renderOffline").contains("renderPush(pushView);"));
+    assert!(function(&code, "armIntruder")
+        .ends_with(".finally(function(){renderIntruder(intruderView);fetchIntruder();});}"));
 }
 
 /// PHI8: "The screen is locked" is said while the PC says so, and once it opened again the page no

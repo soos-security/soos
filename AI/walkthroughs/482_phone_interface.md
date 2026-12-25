@@ -73,6 +73,15 @@ A third review found one defect that the first two had missed, and three small p
   camera are asked at once (PHI8).
 - "Ask again" is off while the PC is silent, so the last position stays. A hidden page never opens the stream (PHI8).
 
+A fourth review looked for every value that the page reads once and does not follow. All of them are closed together:
+
+- After "Stop", the page could say that the camera was open "on another device", with no button left. The camera is now
+  followed while a view is open, and the view that just ended here is never taken for another one (PHI7).
+- One refused answer left the notifications, the passkeys, the camera, the ring or the alarm without their state. One
+  list of what was missed is asked again with each news of the PC (PHI8).
+- A position of yesterday said "today", "The PC did not confirm the unlock" stayed on an open PC, "Signed out" was said
+  when the PC had not answered, "Unlock" and "Arm the alarm" came back too early (PHI7, PHI8).
+
 ## 3. Contracts that changed
 
 The list was approved with GitHub #921 (section 12). The rows marked "added" were found while building, on 2026-12-25:
@@ -114,12 +123,12 @@ nothing is drawn but the line "Updated … ago", once a second.
 The defects of the independent reviews were played on the page of before, where they showed, then on the corrected page,
 where they do not.
 
-Seventy-nine ways to break `app.js`, `scene.js`, `style.css` and `index.html` were tried one by one: a test fails for
+Ninety-two ways to break `app.js`, `scene.js`, `style.css` and `index.html` were tried one by one: a test fails for
 each of them. Six went unnoticed at first and gave four more rules (PHI7, PHI8, RBR-S8).
 
 | Measure | Before | Now | Budget of #921 |
 |---|---:|---:|---:|
-| First load, without a font | 225.4 kB | 259.8 kB | 260 kB |
+| First load, without a font | 225.4 kB | 259.9 kB | 260 kB |
 | Requests before the page can be used, besides the page | 3 | 3 | 3 |
 | Frames asked for at rest | 0 | 0 | 0 |
 
