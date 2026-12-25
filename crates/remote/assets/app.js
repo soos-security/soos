@@ -125,9 +125,8 @@ const MAX_NAMED_CREDENTIALS = 4;
 // Most transport names sent with a registration (the server refuses more than 8).
 const MAX_REGISTER_TRANSPORTS = 8;
 const PASSKEY_PROMPT_TEXT = "Confirm with your passkey (Face ID, fingerprint or screen lock)…";
-// What each passkey prompt is for (GitHub #478): the prompt of the phone names only the site, and soos
-// never shows a code to scan. The line of an automatic sign-in, which has no sheet, then the titles
-// of the sheet while the passkey is awaited.
+// What each passkey prompt is for (GitHub #478): the line of an automatic sign-in, which has no
+// sheet, then the titles of the sheet while the passkey is awaited.
 const PASSKEY_PROMPTS = {
   login: "Sign in to soos. " + PASSKEY_PROMPT_TEXT,
 };
@@ -320,6 +319,7 @@ let answering = false;
 let access = {};
 let retryTimer = null;
 let retryWait = RETRY_FIRST_MS;
+let resumedAt = 0;
 let messageTimer = null;
 let lockRequestedAt = 0;
 let lockConfirmTimer = null;
@@ -607,9 +607,8 @@ function getAssertion(options, nameCredentials) {
 }
 
 // --- the question before a protected action, and the wait for the passkey
-// One sheet for every question. No request leaves before its button, which works only for a
-// press that starts on it at least SHEET_GUARD_MS after the sheet opened; a repeated key never
-// confirms, and the focus starts on "Cancel". While the passkey is awaited the same sheet says
+// One sheet for every question. No request leaves before its button, which works only for a new
+// press, SHEET_GUARD_MS after the sheet opened. While the passkey is awaited the same sheet says
 // what it is for, and "Cancel", Escape, the back gesture and a tap outside stop the check.
 
 const questionSheet = document.querySelector("dialog.ask");
@@ -623,6 +622,8 @@ const questionCancel = questionSheet.querySelector(".sheet-cancel");
 let question = null;
 // The AbortController of the passkey check on screen, or null.
 let check = null;
+// The purposes whose passkey or request is on its way.
+const running = new Set();
 
 // `moves`: the sheet comes up, also when it was on its way out.
 function openQuestionSheet(title, text, moves) {
@@ -689,6 +690,14 @@ function cancelQuestion() {
   closeQuestionSheet();
 }
 
+// The page is hidden or the PC is silent: no button waits for a press. A passkey check goes on: its
+// own window can hide the page, and its answer is a new act of the person.
+function closeQuestion() {
+  if (check === null) {
+    dropQuestion();
+  }
+}
+
 // The session ended or the page is left: nothing stays asked, and nothing is said about it.
 function dropQuestion() {
   if (check !== null) {
@@ -698,8 +707,8 @@ function dropQuestion() {
   closeQuestionSheet();
 }
 
-// The PC changed state or stopped answering: what was asked of it no longer holds. Signing in and
-// linking this phone do not depend on its state.
+// The PC changed state: what was asked of it no longer holds. Signing in and linking this phone do
+// not depend on its state.
 function stateMoved() {
   if (question !== null || (check !== null && check.purpose !== "login" && check.purpose !== "enroll")) {
     cancelQuestion();
@@ -763,7 +772,13 @@ questionConfirm.addEventListener("click", function (event) {
   } else {
     waitForPasskey(asked.purpose);
   }
-  asked.run();
+  // The button of the action stays off until the PC answered.
+  running.add(asked.purpose);
+  renderFunctions();
+  Promise.resolve(asked.run()).finally(function () {
+    running.delete(asked.purpose);
+    renderFunctions();
+  });
 });
 questionCancel.addEventListener("click", cancelQuestion);
 questionSheet.addEventListener("cancel", function (event) {
@@ -775,13 +790,11 @@ questionSheet.addEventListener("click", function (event) {
     cancelQuestion();
   }
 });
-// The browser may close a dialog by itself (a second back gesture): the check stops with it. The
-// buttons that waited for the check come back.
+// The browser may close a dialog by itself (a second back gesture): the check stops with it.
 questionSheet.addEventListener("close", function () {
   if (question !== null || check !== null) {
     dropQuestion();
   }
-  renderFunctions();
 });
 
 // --- screens
@@ -1087,8 +1100,6 @@ function render(view, reachable) {
     button.disabled = lockButton.disabled;
   });
   unlockButton.disabled = !(reachable && view.state === "locked") || unlockRequestedAt !== 0 || unlockRefusal() !== null;
-  // Lost mode only ever adds a restriction, so it is offered in every reachable state.
-  lostModeButton.disabled = passkeyRefusal() !== null;
   showBattery(reachable);
   if (reachable && view.state === "locked" && lockRequestedAt !== 0) {
     confirmLock();
@@ -1193,26 +1204,23 @@ function renderUpdated() {
   setText(updatedNode, mainRefusal() || "Updated " + seconds + " s ago");
 }
 
-// The PC answered: what was asked meanwhile no longer holds when its state changed.
+// The PC answered.
 function accept(view) {
-  // A newer answer came first. (A clock that was set back by more is not a late answer.)
-  const behind = latest === null ? 0 : latest.checked_unix_ms - view.checked_unix_ms;
-  if (behind > 0 && behind < STALE_UI_MS) {
-    return;
-  }
-  const changed = !answering || latest === null || latest.state !== view.state;
-  if (!answering && latest !== null) {
+  const back = !answering && latest !== null;
+  const moved = latest !== null && latest.state !== view.state;
+  const changed = !answering || moved;
+  if (back) {
     alertsView = null;
   }
   latest = view;
   lastEventAt = Date.now();
   answering = true;
-  const lost = retryTimer !== null;
-  stopRetry();
   render(view, true);
   renderUpdated();
-  if (changed) {
+  if (moved) {
     stateMoved();
+  }
+  if (changed) {
     if (view.state === "unlocked") {
       lostModeSentAt = null;
     }
@@ -1221,8 +1229,8 @@ function accept(view) {
     }
     renderFunctions();
   }
-  // The stream came back by itself: what it does not carry is asked again.
-  if (lost) {
+  // The stream came back by itself: what it does not carry is asked again, now or by the next try.
+  if (back && Date.now() - resumedAt >= retryWait) {
     resume();
   } else if (Math.max(ringMisses, intruderMisses) >= MISSES_MAX) {
     fetchRing();
@@ -1237,17 +1245,17 @@ function loseThePc() {
   answering = false;
   if (changed) {
     clearBattery();
-    stateMoved();
+    closeQuestion();
+    ringView = null;
+    intruderView = null;
+    cameraNow = null;
     stopRingPolling();
     stopIntruderPolling();
     render(latest === null ? { state: "unreachable" } : latest, false);
     renderFunctions();
   }
   if (retryTimer === null && !signedOut && document.visibilityState === "visible") {
-    retryTimer = setTimeout(function () {
-      retryTimer = null;
-      resume();
-    }, retryWait);
+    retryTimer = setTimeout(resume, retryWait);
     retryWait = Math.min(2 * retryWait, RETRY_MAX_MS);
   }
 }
@@ -1255,7 +1263,6 @@ function loseThePc() {
 function stopRetry() {
   clearTimeout(retryTimer);
   retryTimer = null;
-  retryWait = RETRY_FIRST_MS;
 }
 
 // The waiting mark (Docs/UI_MOTION.md W2) follows the two request flags and nothing else: it lasts at
@@ -1347,6 +1354,7 @@ function closeStream() {
 }
 
 function fetchStatus(markUnreachableOnFailure) {
+  const before = latest;
   fetch(STATUS_PATH, { method: "GET", cache: "no-store" })
     .then(function (response) {
       if (response.status === 403) {
@@ -1364,7 +1372,11 @@ function fetchStatus(markUnreachableOnFailure) {
     })
     .then(function (view) {
       if (view !== null && !signedOut) {
-        accept(view);
+        retryWait = RETRY_FIRST_MS;
+        // The stream said something newer meanwhile.
+        if (source === null || latest === before) {
+          accept(view);
+        }
         fetchAlerts();
         fetchOffline();
       }
@@ -1862,7 +1874,7 @@ function requestUnlock() {
     },
     function () {
       unlockButton.disabled = true;
-      postJson(UNLOCK_OPTIONS_PATH, "unlock-options")
+      return postJson(UNLOCK_OPTIONS_PATH, "unlock-options")
         .then(function (options) {
           if (options.status !== 200) {
             unlockFailed(options.status, options.result);
@@ -1915,6 +1927,8 @@ function requestUnlock() {
 let lostModeSentAt = null;
 
 function renderLostMode() {
+  // Lost mode only ever adds a restriction, so it is offered in every state.
+  lostModeButton.disabled = passkeyRefusal() !== null || running.has("lostMode");
   const sent = lostModeSentAt !== null;
   lostSection.querySelector(".lost-before").hidden = sent;
   lostSection.querySelector(".lost-after").hidden = !sent;
@@ -1925,7 +1939,6 @@ function renderLostMode() {
 }
 
 function lostModeFailed(status, result) {
-  lostModeButton.disabled = false;
   if (sessionEnded(result)) {
     return;
   }
@@ -1954,8 +1967,7 @@ function requestLostMode() {
       purpose: "lostMode",
     },
     function () {
-      lostModeButton.disabled = true;
-      postJson(LOST_MODE_OPTIONS_PATH, "lost-mode-options")
+      return postJson(LOST_MODE_OPTIONS_PATH, "lost-mode-options")
         .then(function (options) {
           if (options.status !== 200) {
             lostModeFailed(options.status, options.result);
@@ -1964,7 +1976,6 @@ function requestLostMode() {
           return getAssertion(options.body, true).then(function (credential) {
             return postJson(LOST_MODE_PATH, "lost-mode", assertionBody(credential)).then(function (outcome) {
               if (outcome.status === 202) {
-                lostModeButton.disabled = false;
                 lostModeSentAt = Date.now();
                 renderLostMode();
               } else {
@@ -1974,7 +1985,6 @@ function requestLostMode() {
           });
         })
         .catch(function (error) {
-          lostModeButton.disabled = false;
           setText(lostFeedback, failureText(error, PASSKEY_ERROR_TEXTS, "Lost mode cancelled or failed"));
         });
     }
@@ -2035,7 +2045,7 @@ function renderLocate() {
   const why = access.locate === "tailnet_only" ? LOCATE_TAILNET_TEXT : passkeyRefusal();
   locateOff.hidden = !off;
   locateOn.hidden = off;
-  locateButton.disabled = why !== null;
+  locateButton.disabled = why !== null || running.has("locate");
   if (off) {
     setText(locateLine, OFF_SHORT_TEXT);
   } else if (locatePosition !== null) {
@@ -2108,7 +2118,7 @@ function requestLocate() {
       showLocateBefore();
       const asked = {};
       locateAsked = asked;
-      postJson(LOCATE_OPTIONS_PATH, "locate-options")
+      return postJson(LOCATE_OPTIONS_PATH, "locate-options")
         .then(function (options) {
           if (locateAsked !== asked) {
             return null;
@@ -2187,8 +2197,8 @@ locateGoogleButton.addEventListener("click", openLocateInMaps);
 // --- sign in / sign out (internet access through Tailscale Funnel)
 
 // The automatic passkey prompt (ADR 2026-12-20). Two triggers arm one attempt each, never a loop:
-// the page opens on the sign-in screen (not an #enroll= landing, whose phone has no passkey yet), or
-// the session ended, unless an automatic sign-in opened it less than AUTO_SIGN_IN_REPEAT_MS ago.
+// the page opens on the sign-in screen (not on an #enroll= landing), or the session ended, unless
+// an automatic sign-in opened it less than AUTO_SIGN_IN_REPEAT_MS ago.
 // Sign out arms nothing until the next sign-in.
 function armAutoSignIn(wasSignedOut, message) {
   const firstScreen = autoSignInFirstScreen;
@@ -2463,9 +2473,8 @@ function leaveEnroll() {
 }
 
 // --- pairing link of `soos-remote phone` (GitHub #735)
-// The QR code opens /#enroll=<code>. The fragment is read once and always dropped in place: a
-// well-formed code only fills the field, never stored or sent before the tap on the button. The
-// link to the Android app names the package and carries the origin of the page only.
+// The QR code opens /#enroll=<code>. The fragment is read once and always dropped in place: the code
+// only fills the field. The link to the Android app carries the origin of the page only.
 
 const ANDROID_APK_URL = "https://github.com/soos-security/soos/releases/latest/download/soos-android.apk";
 const OPEN_IN_APP_TEXT = "Open in the soos app";
@@ -2730,9 +2739,9 @@ function setPhonePush(state) {
   renderPush(pushView);
 }
 
-// Learns whether this phone receives notifications, and keeps the PC in sync with its
-// subscription: one made with an older key (after soos-remote push reset) is dropped here and
-// must be turned on again; one whose key the browser does not expose is kept and sent again.
+// Learns whether this phone receives notifications, and keeps the PC in sync with its subscription:
+// one made with an older key (after soos-remote push reset) is dropped here; one whose key the
+// browser does not expose is kept and sent again.
 function syncSubscription(view) {
   if (view.state !== "active" || !pushSupported()) {
     return;
@@ -3235,7 +3244,7 @@ function renderCamera(view) {
   const time = viewTimeText(view.max_view_s);
   const text = time + " at most. The camera light of the PC turns on, and nothing is recorded.";
   cameraSays(ready, text, passkeyRefusal());
-  startButton.disabled = passkeyRefusal() !== null || check !== null;
+  startButton.disabled = passkeyRefusal() !== null || running.has("cameraView");
 }
 
 // "Live, 1:59 left", from the clock of this page: the PC ends the view by itself.
@@ -3494,8 +3503,7 @@ function startCameraView() {
       purpose: "cameraView",
     },
     function () {
-      startButton.disabled = true;
-      postJson(CAMERA_OPTIONS_PATH, "camera-options")
+      return postJson(CAMERA_OPTIONS_PATH, "camera-options")
         .then(function (options) {
           if (options.status !== 200) {
             throw fixedError(cameraReason(options.result, options.status));
@@ -3649,7 +3657,7 @@ function renderRing(view) {
     button.disabled = busy;
   });
   ringStartButton.hidden = ours;
-  ringStartButton.disabled = siren || view === null || passkeyRefusal() !== null || check !== null;
+  ringStartButton.disabled = siren || view === null || passkeyRefusal() !== null || running.has("ring");
   ringStopButton.hidden = !ours;
   offReason(ringFeedback, off || ours ? null : siren ? RING_REASONS.already_ringing : passkeyRefusal());
   // Poll only while a ring runs or changes state; once idle, a new ring can start at once.
@@ -3716,8 +3724,7 @@ function requestRing() {
       purpose: "ring",
     },
     function () {
-      ringStartButton.disabled = true;
-      postJson(RING_OPTIONS_PATH, "ring-options")
+      return postJson(RING_OPTIONS_PATH, "ring-options")
         .then(function (options) {
           if (options.status !== 200) {
             throw fixedError(ringReason(options.result));
@@ -3880,7 +3887,7 @@ function renderIntruder(view) {
   const active = armed && (view.state === "triggered" || view.state === "ringing");
   // The siren ended but the lock screen keeps flashing (spec §2b.5): no siren to stop.
   const flashing = armed && view.state === "flashing";
-  let line = [latest === null ? STATE_LINES.unknown : "Not known while the PC does not answer", null];
+  let line = [answering || latest === null ? STATE_LINES.unknown : "Not known while the PC does not answer", null];
   if (answering && intruderMisses >= MISSES_MAX) {
     line = [UNREADABLE_TEXT, null];
   }
@@ -3924,7 +3931,7 @@ function renderIntruder(view) {
   intruderArmButton.hidden = armed;
   intruderArmButton.disabled = !known;
   intruderDisarmButton.hidden = !armed;
-  intruderDisarmButton.disabled = passkeyRefusal() !== null || check !== null;
+  intruderDisarmButton.disabled = passkeyRefusal() !== null || running.has("intruderDisarm");
   offReason(intruderFeedback, off ? null : passkeyRefusal());
   if (intruderThresholdValue !== threshold) {
     // The PC reports another number: a choice made here and not saved stays.
@@ -4048,8 +4055,7 @@ function disarmIntruder() {
       purpose: "intruderDisarm",
     },
     function () {
-      intruderDisarmButton.disabled = true;
-      postJson(INTRUDER_DISARM_OPTIONS_PATH, "intruder-disarm-options")
+      return postJson(INTRUDER_DISARM_OPTIONS_PATH, "intruder-disarm-options")
         .then(function (options) {
           if (options.status !== 200) {
             throw fixedError(intruderResultText(options));
@@ -4104,7 +4110,7 @@ function saveIntruderThreshold() {
     function () {
       intruderThresholdBusy = true;
       renderIntruderThreshold();
-      postJson(INTRUDER_THRESHOLD_OPTIONS_PATH, "intruder-threshold-options")
+      return postJson(INTRUDER_THRESHOLD_OPTIONS_PATH, "intruder-threshold-options")
         .then(function (options) {
           if (options.status !== 200) {
             throw fixedError(intruderResultText(options));
@@ -4337,6 +4343,8 @@ function showFrom(event) {
 // --- life cycle
 
 function resume() {
+  stopRetry();
+  resumedAt = Date.now();
   fetch(AUTH_STATE_PATH, { method: "GET", cache: "no-store" })
     .then(function (response) {
       if (!response.ok) {
@@ -4459,14 +4467,9 @@ document.addEventListener("visibilitychange", function () {
   if (document.visibilityState === "visible") {
     resume();
   } else {
-    // No question waits for a press when the person comes back. A passkey check goes on: on a phone
-    // its own window can hide the page, and its answer is a new act of the person.
-    if (check === null) {
-      dropQuestion();
-    }
+    closeQuestion();
     closeStream();
-    clearTimeout(retryTimer);
-    retryTimer = null;
+    stopRetry();
     stopRingPolling();
     stopIntruderPolling();
     stopCameraView("Camera view stopped (page hidden)");
@@ -4477,6 +4480,7 @@ window.addEventListener("pagehide", function () {
   stopCameraView(null);
   // The page may be kept by the browser: no position stays in it.
   showLocateBefore();
+  setText(locateFeedback, " ");
 });
 document.addEventListener("fullscreenchange", cameraFullscreenChanged);
 document.addEventListener("webkitfullscreenchange", cameraFullscreenChanged);
@@ -4486,9 +4490,8 @@ document.addEventListener("keydown", function (event) {
   }
 });
 applyCameraOrientation();
-// No first-run tour on an #enroll= landing: it would cover the code while it runs (it is not
-// marked as seen either).
-// No automatic passkey prompt either: a phone following the pairing link has no passkey yet.
+// No first-run tour on an #enroll= landing: it would cover the code (it is not marked as seen).
+// No automatic passkey prompt either: that phone has no passkey yet.
 if (readEnrollLanding()) {
   tourOffered = true;
   autoSignInOnLanding = false;

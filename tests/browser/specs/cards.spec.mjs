@@ -153,8 +153,10 @@ test("the lock is asked for once from another tab", async ({ page, app }) => {
   });
   await openTab(page, "live");
   const button = page.locator(".lock-for-view");
-  await button.click();
+  // Two presses of a person at the same place, then the time of a second request.
+  await button.dblclick();
   await expect(button).toBeDisabled();
-  await button.dispatchEvent("click");
+  await expect.poll(() => asked).toBe(1);
+  await page.waitForTimeout(500);
   expect(asked).toBe(1);
 });

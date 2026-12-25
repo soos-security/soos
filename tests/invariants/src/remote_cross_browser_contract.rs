@@ -730,7 +730,7 @@ fn test_rxb_s2_browser_apis_are_called_behind_the_probe() {
 /// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: `window.confirm`
 /// had to follow the guard, and every assignment named the probe. Now: the question of the page has
 /// to follow it, and must be there; a button may also depend on `unlockRefusal()` or
-/// `passkeyRefusal()`, whose first refusal is pinned to be the probe. Two more buttons are read.
+/// `passkeyRefusal()`, whose first refusal is pinned to be the probe. Four more buttons are read.
 #[test]
 fn test_rxb_s3_passkey_controls_degrade_without_webauthn() {
     let code = app();
@@ -747,6 +747,8 @@ fn test_rxb_s3_passkey_controls_degrade_without_webauthn() {
         "startButton.disabled =",
         "ringStartButton.disabled =",
         "intruderDisarmButton.disabled =",
+        "lostModeButton.disabled =",
+        "locateButton.disabled =",
     ] {
         for (at, _) in code.match_indices(target) {
             let rest = &code[at + target.len()..];
@@ -756,7 +758,12 @@ fn test_rxb_s3_passkey_controls_degrade_without_webauthn() {
                     || rhs.contains("browserCapabilities().webauthn")
                     || (target.starts_with("unlockButton")
                         && rhs.ends_with(" || unlockRefusal() !== null"))
-                    || rhs.contains("passkeyRefusal() !== null || "),
+                    || rhs.contains("passkeyRefusal() !== null || ")
+                    || (target.starts_with("locateButton")
+                        && rhs.starts_with("why !== null || ")
+                        && code.contains(
+                            "const why = access.locate === \"tailnet_only\" ? LOCATE_TAILNET_TEXT : passkeyRefusal();"
+                        )),
                 "`{target} {rhs}` must be true or depend on browserCapabilities().webauthn"
             );
             assignments += 1;
@@ -1145,9 +1152,18 @@ fn test_rxb_s7_css_fallbacks() {
             );
         }
     }
+    let empty = decls_of(&outside, ".is-empty");
+    for (name, value) in [("position", "absolute"), ("clip-path", "inset(50%)")] {
+        assert!(
+            empty.contains(&(name.to_string(), value.to_string())),
+            "an empty line takes no room without :has()"
+        );
+    }
     assert!(
-        decls_of(&outside, ".is-empty").contains(&("display".to_string(), "none".to_string())),
-        "an empty line takes no room without :has()"
+        empty
+            .iter()
+            .all(|(name, _)| name != "display" && name != "visibility"),
+        "a live line stays there for a screen reader"
     );
     let mut seen = 0usize;
     for rule in &outside {

@@ -1069,17 +1069,17 @@ approved picture is `Docs/prototypes/phone_app_prototype.html`; the movements ar
   that starts on it: a double tap or a held key never confirms. The focus starts on "Cancel". No request leaves before
   that button. "Cancel", Escape, the back gesture and a tap outside stop the passkey check itself
   (`AbortController`); an answer that comes later is thrown away without a request. The sheet closes, and sends nothing,
-  when the session ends, when the PC changes state or stops answering, and when the page is left. A question also closes
-  when the page is hidden, so that no button waits for a press when the person comes back. A passkey check that already
-  runs does not stop there: on a phone the window of the passkey itself can hide the page, and its answer is a new act of
-  the person, with the fingerprint, the face or the code of the phone.
+  when the session ends, when the PC changes state and when the page is left. A question also closes when the page is
+  hidden or when the PC stops answering, so that no button waits for a press. A passkey check that already runs does not
+  stop there: on a phone the window of the passkey itself can hide the page, and its answer is a new act of the person,
+  with the fingerprint, the face or the code of the phone. The button of the action stays off until the PC answered.
 - **Lines and messages.** Each function has its own line under its button, read aloud, where the answer of the PC stays
   until the next action. The short message at the bottom (2.4 s) is for a success or a cancelled check only, never for a
   refusal.
 - **When the PC does not answer** nothing old is shown as current. After 45 s without news, or after a failed return to
   the page, the state is "Unreachable", the buttons are off with the reason, and the page tries again by itself with
-  longer and longer pauses, only while it is visible. An answer that a newer one overtook is not drawn. When the PC
-  answers again, everything is asked again, and "All quiet" waits for the new list. A ring or an alarm that could not be
+  longer and longer pauses (2 s, then twice as long each time, 30 s at most), only while it is visible; the pauses start
+  again once the state was read. An answer that the stream overtook is not drawn. When the PC answers again, everything is asked again, and "All quiet" waits for the new list. A ring or an alarm that could not be
   read three times in a row says "It cannot be read now", and is asked again with the next news of the PC.
 - **A signed-in phone knows what is open to it.** `GET /api/auth/state` tells a caller with a web session whether
   locking and the position are allowed from its network, and whether the camera is allowed while the PC is unlocked. The

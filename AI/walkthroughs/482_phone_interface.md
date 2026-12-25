@@ -52,6 +52,19 @@ Found by the independent review, and corrected with a test for each:
 - The state of the alarm was asked twice at load; a refused animation blocked the page (PHI10, RMO-S7).
 - One test of the browser bench named a text that no longer exists: a rule now checks them all.
 
+A second review of these corrections found one defect that they had brought, and four small ones, corrected too:
+
+- When the PC refused its status while its stream worked, the page asked again without a pause (more than a hundred
+  requests a second, seen in a test). The pause between two tries now grows until the state itself is read (PHI8).
+- A slow passkey check was stopped after 45 s under a hidden page, because the page had closed the stream itself. A
+  silent PC now closes a question, not a check (PHI5).
+- The button of the camera, the ring, the alarm, lost mode and the position could be pressed again while its request was
+  on its way (PHI7).
+- A true answer was thrown away when the clock of the PC had been set back. The order now comes from the stream, not
+  from the clock (PHI8).
+- "Looking for the position" stayed after the page was left. A live line without text is now hidden by clipping, so
+  that a screen reader hears its next words (RXB-S7).
+
 ## 3. Contracts that changed
 
 The list was approved with GitHub #921 (section 12). The rows marked "added" were found while building, on 2026-12-25:
@@ -90,15 +103,15 @@ stops, camera, session needed, sign out, alarm number, position, attempts, link)
 Ctrl+Escape and a touch, with the tour still open and unseen after it; at rest, no frame is asked for and
 nothing is drawn but the line "Updated … ago", once a second.
 
-The defects of the independent review were played on the page of before, where they showed, then on the corrected page,
+The defects of the independent reviews were played on the page of before, where they showed, then on the corrected page,
 where they do not.
 
-Sixty-seven ways to break `app.js`, `scene.js`, `style.css` and `index.html` were tried one by one: a test fails for
+Seventy-six ways to break `app.js`, `scene.js`, `style.css` and `index.html` were tried one by one: a test fails for
 each of them. Six went unnoticed at first and gave four more rules (PHI7, PHI8, RBR-S8).
 
 | Measure | Before | Now | Budget of #921 |
 |---|---:|---:|---:|
-| First load, without a font | 225.4 kB | 259.9 kB | 260 kB |
+| First load, without a font | 225.4 kB | 259.8 kB | 260 kB |
 | Requests before the page can be used, besides the page | 3 | 3 | 3 |
 | Frames asked for at rest | 0 | 0 | 0 |
 

@@ -672,7 +672,15 @@ a {
   text-align: center;
 }
 
-.is-empty,
+/* An empty line takes no room, and stays there for a screen reader to hear its next words. */
+.is-empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 .feedback:not(.is-empty) + .at-rest {
   display: none;
 }

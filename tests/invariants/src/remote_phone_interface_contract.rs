@@ -159,7 +159,13 @@ fn test_phi5_a_question_is_answered_by_a_new_press_only() {
         ),
         "the guard comes first: {click}"
     );
-    assert!(click.ends_with("asked.run();"), "{click}");
+    assert!(
+        click.ends_with(
+            "running.add(asked.purpose);renderFunctions();Promise.resolve(asked.run()).finally(function(){\
+             running.delete(asked.purpose);renderFunctions();});"
+        ),
+        "{click}"
+    );
     assert_eq!(
         code.matches(".run()").count(),
         1,
@@ -405,7 +411,10 @@ fn test_phi7_the_camera_closes_with_the_page() {
     assert!(hidden.find("}else{").expect("hidden") < stop, "{hidden}");
     let left = listener(&code, "window", "pagehide");
     assert!(left.contains("stopCameraView(null);"), "{left}");
-    assert!(left.contains("showLocateBefore();"), "{left}");
+    assert!(
+        left.contains("showLocateBefore();setText(locateFeedback,\"\");"),
+        "neither the position nor the wait for it: {left}"
+    );
 }
 
 /// PHI8 (#921 section 15, defect 2): after 45 s without news, or a failed request, the state is
@@ -426,7 +435,7 @@ fn test_phi8_nothing_old_is_shown_as_current() {
     for needle in [
         "answering=false;",
         "clearBattery();",
-        "stateMoved();",
+        "closeQuestion();",
         "stopRingPolling();stopIntruderPolling();",
         "render(latest===null?{state:\"unreachable\"}:latest,false);",
         "if(retryTimer===null&&!signedOut&&document.visibilityState===\"visible\"){",
@@ -447,7 +456,7 @@ fn test_phi8_nothing_old_is_shown_as_current() {
     }
     let accept = function(&code, "accept");
     assert!(
-        accept.contains("if(changed){stateMoved();"),
+        accept.contains("if(moved){stateMoved();}"),
         "a question about another state closes: {accept}"
     );
     // One line writes the state, in `render`, from an answer of the PC; the two words are in the
@@ -466,10 +475,10 @@ fn test_phi8_nothing_old_is_shown_as_current() {
 }
 
 /// PHI5 and PHI8: a question, and a passkey check that was started for the old state, stop when the PC
-/// changes state or stops answering. A hidden page closes the question, so that no press is waiting
-/// when the person comes back; it does not stop a check, because on a phone the window of the passkey
-/// itself can hide the page, and its answer is a new act of the person. A page that is left keeps
-/// neither.
+/// changes state. A hidden page and a silent PC close the question, so that no press is waiting when
+/// the person comes back; they do not stop a check, because on a phone the window of the passkey
+/// itself can hide the page, which closes the stream, and its answer is a new act of the person. A
+/// page that is left keeps neither.
 #[test]
 fn test_phi5_what_was_asked_ends_with_what_it_was_asked_of() {
     let code = app();
@@ -478,14 +487,30 @@ fn test_phi5_what_was_asked_ends_with_what_it_was_asked_of() {
         "functionstateMoved(){if(question!==null||(check!==null&&check.purpose!==\"login\"&&\
          check.purpose!==\"enroll\")){cancelQuestion();}}"
     );
+    assert_eq!(code.matches("stateMoved();").count(), 1, "a new state");
+    let accept = function(&code, "accept");
+    assert!(
+        accept.contains("constmoved=latest!==null&&latest.state!==view.state;"),
+        "{accept}"
+    );
+    assert!(accept.contains("if(moved){stateMoved();}"), "{accept}");
     assert_eq!(
-        code.matches("stateMoved();").count(),
+        function(&code, "closeQuestion"),
+        "functioncloseQuestion(){if(check===null){dropQuestion();}}"
+    );
+    assert_eq!(
+        code.matches("closeQuestion();").count(),
         2,
-        "a new state, no answer"
+        "a silent PC, a hidden page"
+    );
+    let lost = function(&code, "loseThePc");
+    assert!(
+        lost.contains("if(changed){clearBattery();closeQuestion();"),
+        "{lost}"
     );
     let hidden = listener(&code, "document", "visibilitychange");
     assert!(
-        hidden.contains("}else{if(check===null){dropQuestion();}closeStream();"),
+        hidden.contains("}else{closeQuestion();closeStream();stopRetry();"),
         "a hidden page closes the question: {hidden}"
     );
     let left = listener(&code, "window", "pagehide");
@@ -525,27 +550,51 @@ fn test_phi5_the_three_lock_buttons_go_off_together() {
     }
 }
 
-/// PHI8: an answer that a newer one overtook is not drawn. When the PC answers again, the attempts of
-/// before are forgotten ("All quiet" comes from a new answer only), and what the stream does not carry
-/// is asked again.
+/// PHI8: an answer that the stream overtook is not drawn, whatever the clock of the PC says. What was
+/// read before a silence is forgotten ("All quiet" comes from a new answer only), and what the stream
+/// does not carry is asked again, never before the pause of the tries, which starts again only once
+/// the state itself was read. A PC that refuses one question while its stream
+/// works is not asked without a pause.
 #[test]
 fn test_phi8_a_late_answer_is_not_the_present() {
-    let accept = function(&app(), "accept");
-    assert!(accept.starts_with(
-        "functionaccept(view){constbehind=latest===null?0:latest.checked_unix_ms-view.checked_unix_ms;\
-         if(behind>0&&behind<STALE_UI_MS){return;}"
-    ), "{accept}");
-    let forget = accept
-        .find("if(!answering&&latest!==null){alertsView=null;}")
-        .expect("old attempts are forgotten");
-    assert!(forget < accept.find("render(view,true);").expect("drawn"));
+    let code = app();
+    let status = function(&code, "fetchStatus");
     assert!(
-        accept.contains("constlost=retryTimer!==null;stopRetry();"),
-        "{accept}"
+        status.contains("{constbefore=latest;fetch(STATUS_PATH,"),
+        "{status}"
     );
     assert!(
-        accept.contains("renderFunctions();}if(lost){resume();}"),
+        status
+            .contains("retryWait=RETRY_FIRST_MS;if(source===null||latest===before){accept(view);}"),
+        "{status}"
+    );
+    let accept = function(&code, "accept");
+    assert!(accept.starts_with("functionaccept(view){constback=!answering&&latest!==null;"));
+    let forget = accept
+        .find("if(back){alertsView=null;}")
+        .expect("old attempts are forgotten");
+    assert!(forget < accept.find("render(view,true);").expect("drawn"));
+    // The others are forgotten at the loss: an answer that comes before the state is kept.
+    let lost = function(&code, "loseThePc");
+    let forget = lost
+        .find("ringView=null;intruderView=null;cameraNow=null;")
+        .expect("the ring, the alarm and the camera are forgotten");
+    assert!(forget < lost.find("renderFunctions();").expect("drawn"));
+    assert!(
+        accept.contains("if(back&&Date.now()-resumedAt>=retryWait){resume();}"),
         "{accept}"
+    );
+    assert_eq!(
+        accept.matches("retry").count(),
+        1,
+        "the pause is kept: {accept}"
+    );
+    assert!(function(&code, "resume")
+        .starts_with("functionresume(){stopRetry();resumedAt=Date.now();fetch(AUTH_STATE_PATH,"));
+    assert_eq!(
+        code.matches("retryWait = RETRY_FIRST_MS;").count(),
+        2,
+        "at load, and once the state was read"
     );
 }
 
@@ -609,9 +658,7 @@ fn test_phi8_lost_mode_is_not_claimed_after_the_pc_opened() {
     let code = app();
     let accept = function(&code, "accept");
     assert!(
-        accept.contains(
-            "if(changed){stateMoved();if(view.state===\"unlocked\"){lostModeSentAt=null;}"
-        ),
+        accept.contains("if(changed){if(view.state===\"unlocked\"){lostModeSentAt=null;}"),
         "{accept}"
     );
     assert!(function(&code, "renderLostMode").contains(
@@ -640,13 +687,38 @@ fn test_phi7_no_tile_covers_the_full_screen_camera() {
     assert!(function(&app(), "applyCameraFull").contains("toggle(\"camera-lock\",cameraFull);"));
 }
 
-/// PHI7: a button that another passkey check turned off comes back when the sheet closes, however it
-/// closes; and a view lasts what the PC said when the question was asked.
+/// PHI7: the button of an action is off from its question to the answer of the PC, and comes back
+/// then, however the check ended; another button never waits for it. A view lasts what the PC said
+/// when the question was asked.
 #[test]
-fn test_phi7_a_button_comes_back_when_the_sheet_closes() {
+fn test_phi7_a_button_comes_back_once_the_pc_answered() {
     let code = app();
-    let close = listener(&code, "questionSheet", "close");
-    assert!(close.ends_with("renderFunctions();"), "{close}");
+    // `running` is written by the press of the sheet only: test_phi5_a_question_is_answered_…
+    assert_eq!(code.matches("running.add(").count(), 1);
+    for (name, purpose, draw) in [
+        ("requestLostMode", "lostMode", "renderLostMode"),
+        ("requestLocate", "locate", "renderLocate"),
+        ("startCameraView", "cameraView", "renderCamera"),
+        ("requestRing", "ring", "renderRing"),
+        ("disarmIntruder", "intruderDisarm", "renderIntruder"),
+    ] {
+        let ask = function(&code, name);
+        assert!(ask.contains(&format!("purpose:\"{purpose}\"")), "{name}");
+        assert!(
+            ask.contains("returnpostJson(")
+                && !ask.contains("{postJson(")
+                && !ask.contains(";postJson("),
+            "{name}: its end is known"
+        );
+        assert!(
+            function(&code, draw).contains(&format!("||running.has(\"{purpose}\");")),
+            "{draw} keeps the button off"
+        );
+    }
+    assert!(
+        !code.contains("|| check !== null;"),
+        "a check stops no other button"
+    );
     let start = function(&code, "startCameraView");
     assert!(
         start.contains("constlasts=cameraNow.max_view_s;"),
@@ -731,10 +803,10 @@ fn test_phi10_one_load_and_a_text_for_each_refusal() {
     ));
 }
 
-/// PHI12: the browser bench compares the page with the fixed texts of `app.js`: each one it names
+/// PHI10: the browser bench compares the page with the fixed texts of `app.js`: each one it names
 /// exists, or its test could never pass.
 #[test]
-fn test_phi12_the_browser_bench_reads_texts_that_exist() {
+fn test_phi10_the_browser_bench_reads_texts_that_exist() {
     let code = read(APP_JS);
     let mut seen = 0usize;
     for entry in std::fs::read_dir(workspace_root().join("tests/browser/specs")).expect("specs") {
