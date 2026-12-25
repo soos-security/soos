@@ -1413,6 +1413,11 @@ html.camera-lock .page {
   clip-path: none;
 }
 
+/* Each tile is a layer of its own: the one of the picture comes before the next. */
+html.camera-lock .card.camera {
+  z-index: 1;
+}
+
 /*
  * Where the full screen is a layer of the page only (no element full screen, as on iPhone),
  * app.js runs the change in a View Transition. The snapshot is the browser's own rendering,

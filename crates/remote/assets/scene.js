@@ -729,6 +729,15 @@
     return { left: mark.left, width: mark.width };
   }
 
+  // An animation that the browser refuses is one that does not move: nothing else changes.
+  function move(node, frames, time) {
+    try {
+      return node.animate(frames, time);
+    } catch (error) {
+      return { cancel() {} };
+    }
+  }
+
   // Fondu: the text leaves in 100 ms, the glass glides to its new size, the text comes back.
   function change(apply) {
     settle();
@@ -749,7 +758,7 @@
     const leaving = [];
     before.forEach(({ tile }) => {
       Array.from(tile.children).forEach((child) => {
-        leaving.push(child.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 100, fill: "forwards" }));
+        leaving.push(move(child, [{ opacity: 1 }, { opacity: 0 }], { duration: 100, fill: "forwards" }));
       });
     });
     later(100, () => {
@@ -763,13 +772,13 @@
         if (old !== undefined) {
           const start = "" + (old.box.top - box.top) + "px 0px " + (box.bottom - old.box.bottom) + "px";
           const glass = { duration: 340, easing: EASE, pseudoElement: "::before" };
-          tile.animate([{ inset: start, opacity: i < before.length ? 1 : 0 }, { inset: "0px 0px 0px", opacity: 1 }], glass);
+          move(tile, [{ inset: start, opacity: i < before.length ? 1 : 0 }, { inset: "0px 0px 0px", opacity: 1 }], glass);
         }
         Array.from(tile.children).forEach((child) => {
-          child.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 170 });
+          move(child, [{ opacity: 0 }, { opacity: 1 }], { duration: 170 });
         });
       });
-      bar.animate([mark, markOf(bar)], { duration: 360, easing: EASE, pseudoElement: "::before" });
+      move(bar, [mark, markOf(bar)], { duration: 360, easing: EASE, pseudoElement: "::before" });
       refresh();
     });
   }
@@ -786,7 +795,7 @@
     if (opens) {
       apply();
       const height = body.offsetHeight + "px";
-      body.animate([{ height: "0px", opacity: 0 }, { height: height, opacity: 1 }], time);
+      move(body, [{ height: "0px", opacity: 0 }, { height: height, opacity: 1 }], time);
       later(340, () => {
         body.parentElement.scrollIntoView({ block: "nearest", behavior: "smooth" });
       });
@@ -794,7 +803,7 @@
       return;
     }
     time.fill = "forwards";
-    const closing = body.animate([{ height: body.offsetHeight + "px", opacity: 1 }, { height: "0px", opacity: 0 }], time);
+    const closing = move(body, [{ height: body.offsetHeight + "px", opacity: 1 }, { height: "0px", opacity: 0 }], time);
     later(330, () => {
       apply();
       closing.cancel();
@@ -802,11 +811,7 @@
   }
 
   function veil(sheet, frames, time) {
-    try {
-      sheet.animate(frames, Object.assign({ pseudoElement: "::backdrop" }, time));
-    } catch (error) {
-      // A browser that cannot animate a backdrop shows it at once.
-    }
+    move(sheet, frames, Object.assign({ pseudoElement: "::backdrop" }, time));
   }
 
   // The sheet is already open, and its button already guarded by app.js.
@@ -814,7 +819,7 @@
     settle();
     refresh();
     if (!still()) {
-      sheet.animate([{ transform: "translateY(calc(100% + 40px))" }, { transform: "none" }], { duration: 400, easing: EASE });
+      move(sheet, [{ transform: "translateY(calc(100% + 40px))" }, { transform: "none" }], { duration: 400, easing: EASE });
       veil(sheet, [{ opacity: 0 }, { opacity: 1 }], { duration: 300 });
     }
   }
@@ -825,7 +830,7 @@
       return;
     }
     const time = { duration: 260, easing: "ease-in", fill: "forwards" };
-    const leaving = sheet.animate([{ transform: "none" }, { transform: "translateY(calc(100% + 40px))" }], time);
+    const leaving = move(sheet, [{ transform: "none" }, { transform: "translateY(calc(100% + 40px))" }], time);
     veil(sheet, [{ opacity: 1 }, { opacity: 0 }], time);
     later(260, () => {
       close();

@@ -1318,6 +1318,20 @@ fn test_rmo_s7_a_movement_always_applies_what_was_asked() {
         "a sheet is open before it moves"
     );
 
+    // An animation that the browser refuses changes nothing else: the page still opens and "Cancel"
+    // still closes the sheet.
+    assert_eq!(
+        scene_function(&code, "move"),
+        "functionmove(node,frames,time){try{returnnode.animate(frames,time);}\
+         catch(error){return{cancel(){}};}}"
+    );
+    let moves =
+        &code[code.find("function change(").unwrap()..code.find("function corner(").unwrap()];
+    assert!(
+        !moves.contains(".animate(") && moves.matches("move(").count() > 8,
+        "every movement goes through `move`"
+    );
+
     // Exact times, in milliseconds, of what app.js can ask for.
     let movements =
         &code[code.find("function change(").unwrap()..code.find("function corner(").unwrap()];

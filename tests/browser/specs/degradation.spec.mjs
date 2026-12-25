@@ -149,6 +149,6 @@ test.describe("without push", () => {
     await openTab(page, "settings");
     await expect(page.locator("#push-state")).toHaveText("No device receives notifications yet");
     await expect(page.locator("#push-enable")).toBeVisible();
-    await expect(page.locator("#push-enable")).toHaveText(appText("PUSH_ENABLE_LABEL"));
+    await expect(page.locator("#push-enable")).toHaveText("Turn on notifications");
   });
 });

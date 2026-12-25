@@ -39,17 +39,32 @@ Found while testing in a browser, and corrected:
   every listener is gone.
 - The level of the battery of an ended session stayed in the page. It is erased with the rest.
 
+Found by the independent review, and corrected with a test for each:
+
+- A question stayed open behind a hidden page, and a passkey check outlived the state it was asked for (PHI5).
+- "Lock the PC" in Live and "Not you? Lock it" could be pressed twice (PHI5).
+- Where the browser has no full screen for an element (iPhone), the next tile covered the camera (PHI7).
+- A phone that was already signed in over the Internet did not reach the screen of its pairing link (PPF1, PPF2).
+- One refused request froze a ring or an alarm on screen (PHI8).
+- With motion, "Show it" lost the focus and could leave the place out of the screen (PTR-S7).
+- A late refusal of a cancelled question, an overtaken state, old attempts after a loss, a position asked for before
+  signing out, and lost mode on a PC that had opened again are no longer shown (PHI5, PHI8, LOC-S7).
+- The state of the alarm was asked twice at load; a refused animation blocked the page (PHI10, RMO-S7).
+- One test of the browser bench named a text that no longer exists: a rule now checks them all.
+
 ## 3. Contracts that changed
 
-Approved with GitHub #921 (section 12). Every other test is untouched, and every migrated test says in its own comment
-what it checked before. No rule on behaviour, privacy or security is relaxed.
+The list was approved with GitHub #921 (section 12). The rows marked "added" were found while building, on 2026-12-25:
+section 12 names them too, and they **wait for the approval of the owner**, who is asked in the pull request. Every
+other test is untouched, and every migrated test says in its own comment what it checked before. No rule on behaviour,
+privacy or security is relaxed.
 
 | Contract | Before | Now |
 |---|---|---|
 | RMC-S8, LOC-S7, LOC-S10 | two https addresses in `app.js`; one maps button | a third address, Google Maps; three ways out, each built on the tap from the position in memory, by one function; every ban unchanged |
 | RMC-S18, RXB-S3, RMO-S9, `test_rmc_unlock_is_opt_in_and_documented` | the box of the browser before the first request; "Unlock now" | the button of the sheet before the first request, which must be there; "Unlock the PC" |
 | RMC-S30, RMC-S43, RJA11 | "Acknowledge", a list "Acknowledged in the last 24 hours", three sentences on the alerts | "It was me", lines of the thread that end with "Seen", one sentence for the same cases |
-| RMC-S38, PSQ8, RAN-S6 | words of the notifications | the new words, as exact; the nine titles of the passkey check |
+| RMC-S38, PSQ8 (added), RAN-S6 | words of the notifications | the new words, as exact; the nine titles of the passkey check |
 | RMC-S45 to RMC-S47 | 55 roles, opaque pairs, 17 bindings | the exact value of every role in both themes; contrast of 32 bindings against every colour that the cascade can show behind the glass, the worst one must pass; same thresholds |
 | RMC-S49 to RMC-S53 | `reveal.js` first; no `href` in a drawing; two live cards; two stars; one browser colour | `scene.js` first; only the signs of the same page; the exact list of the live lines; the star in the icons only; one colour per theme |
 | RMO-S2 to RMO-S4, RMO-S6 to RMO-S12 | tokens, nine keyframes, six shadows, five `:has()`, entries of the cards, stars that wait, lists in steps | exact number of declarations, five tokens of the phone, one keyframes block, seven shadows, one `:has()`, a movement always applies what was asked, a line that waits (5 s limit kept), no list in steps |
@@ -60,9 +75,9 @@ what it checked before. No rule on behaviour, privacy or security is relaxed.
 | RBS-S4 | one line "Battery 80 %, charging" | a figure and one word, hidden and empty until the PC gives a level |
 | ROA-S4 | a card "Offline history" | lines of the thread; "Nothing was recorded lately" only when both histories were read and are empty |
 | RNG-F5, ITA texts | a slider, a select of ten options, a live card | the same limits; the number between "Less" and "More", saved by its own button; three small live lines |
-| RPV (2), PPF1 to PPF3, ATW3 | text of the prompt in four places; the pairing card | the one sheet for every ceremony; the screen "Link this phone", the same single intent link |
-| RMC-S55, PTR-S10 (the guide of the page) | the words "Unlock now" and "Skip tour" | "Unlock the PC" and "Skip", every other word kept |
-| PTR-S3 (names only), PTR-S5 to PTR-S9 | a card at the top of the page with ten steps | a sheet of four pages and a guide; the storage exception, the wording shared with the desktop app and the bans unchanged |
+| RPV (2), PPF1, PPF2, PPF3 (added), ATW3 | text of the prompt in four places; the pairing card | the one sheet for every ceremony; the screen "Link this phone", the same single intent link |
+| RMC-S55, PTR-S10 (the guide of the page; added) | the words "Unlock now" and "Skip tour" | "Unlock the PC" and "Skip", every other word kept |
+| PTR-S3 (names only; added), PTR-S5 to PTR-S9 | a card at the top of the page with ten steps | a sheet of four pages and a guide; the storage exception, the wording shared with the desktop app and the bans unchanged |
 | `test_rac_web_routes_serve_only_allow_listed_assets`, `test_rmc_funnel_login_issues_a_host_cookie_session` | `reveal.js`; the exact answer of the sign-in state | `scene.js`; the three new fields for a signed-in caller |
 | RPW (bench) | seven files for the old page | the same seven files for the new page: a step opens the tab, a step confirms the sheet; four titles renamed, new ones for what is new |
 
@@ -75,12 +90,15 @@ stops, camera, session needed, sign out, alarm number, position, attempts, link)
 Ctrl+Escape and a touch, with the tour still open and unseen after it; at rest, no frame is asked for and
 nothing is drawn but the line "Updated … ago", once a second.
 
-Forty-one ways to break `app.js`, `scene.js` and `index.html` were tried one by one: a test fails for each of them. Six
-went unnoticed at first and gave four more rules (PHI7, PHI8, RBR-S8).
+The defects of the independent review were played on the page of before, where they showed, then on the corrected page,
+where they do not.
+
+Sixty-seven ways to break `app.js`, `scene.js`, `style.css` and `index.html` were tried one by one: a test fails for
+each of them. Six went unnoticed at first and gave four more rules (PHI7, PHI8, RBR-S8).
 
 | Measure | Before | Now | Budget of #921 |
 |---|---:|---:|---:|
-| First load, without a font | 225.4 kB | 258.5 kB | 260 kB |
+| First load, without a font | 225.4 kB | 259.9 kB | 260 kB |
 | Requests before the page can be used, besides the page | 3 | 3 | 3 |
 | Frames asked for at rest | 0 | 0 | 0 |
 

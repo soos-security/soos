@@ -124,6 +124,19 @@ test("an enroll link over Funnel says to connect Tailscale and scan again", asyn
   await expect(page.locator("#login")).toBeVisible();
 });
 
+test("a signed-in phone that opens a pairing link reaches its screen", async ({ page, app }) => {
+  await ensureWebAuthnSurface(page);
+  await fulfillJson(page, "/api/auth/state", { ...SIGN_IN_AUTH_STATE, authenticated: true, session: true });
+  await openApp(page, app, { hash: `#enroll=${CODE}` });
+  await expect(page.locator("#enroll")).toBeVisible();
+  await expect(page.getByRole("link", { name: OPEN_IN_APP_TEXT })).toBeVisible();
+  await expect(page.getByText(FUNNEL_HINT_TEXT)).toBeVisible();
+  await expect(page.locator("#enroll-code")).toBeHidden();
+  await expect(page.locator(".enroll-sign-in")).toBeHidden();
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(page.locator("#state")).toBeVisible();
+});
+
 // Records every request of the page: method, URL and body.
 function recordRequests(page) {
   const requests = [];

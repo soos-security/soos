@@ -1352,6 +1352,26 @@ fn test_ptr_s6_tour_reads_no_data_requests_nothing_and_switches_nothing() {
         show.contains(".focus({ preventScroll: true });"),
         "the link only shows a place and moves the focus: {show}"
     );
+    // The page is there before the focus: with motion it opens 100 ms after the press.
+    let place = squash(&show);
+    let arrive = place
+        .find("constarrive=function(){")
+        .expect("what happens on the page that was opened");
+    let focus = place.find(".focus({preventScroll:true});").unwrap();
+    let ends = place
+        .find("showTab(place[0],arrive);")
+        .expect("in the change");
+    assert!(arrive < focus && focus < ends, "{place}");
+    assert!(
+        place.contains("place[1].scrollIntoView({block:\"nearest\"});"),
+        "{place}"
+    );
+    assert_eq!(
+        squash(&strip_js_comments(function_body(&app, &mask, "showTab")))
+            .matches("scene.change(function(){showPanel(name);if(arrive!==undefined){arrive();}});")
+            .count(),
+        1
+    );
     assert!(
         function_body(&app, &mask, "showFrom").contains("guideSheet.close();"),
         "following a link closes the guide"

@@ -551,6 +551,21 @@ fn test_loc_s7_web_app_no_third_party_and_link_on_tap() {
         );
     }
     assert_eq!(block.matches("showLocatePosition(").count(), 2);
+    // An answer belongs to its request: what erases the position also throws away the answer that is
+    // still on its way (signed out, the page left, another question).
+    assert!(block_after(&block, "function showLocateBefore() {").contains("locateAsked = null;"));
+    let ask: String = block_after(&block, "function requestLocate() {")
+        .split_whitespace()
+        .collect();
+    assert!(
+        ask.contains("showLocateBefore();constasked={};locateAsked=asked;"),
+        "{ask}"
+    );
+    assert_eq!(
+        ask.matches("if(locateAsked!==asked){return").count(),
+        3,
+        "the challenge, the position and the failure: {ask}"
+    );
     assert!(block.contains("outcome.status === 200 && outcome.result === \"located\""));
     // The two locate paths are only ever posted with their action words.
     assert!(block.contains("postJson(LOCATE_OPTIONS_PATH, \"locate-options\")"));

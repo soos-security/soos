@@ -2,41 +2,29 @@
  * behaviour Docs/REMOTE_COMPANION.md).
  *
  * This file holds the state and the requests; scene.js draws and moves, and is told only what to
- * apply. Five tabs, a sign-in screen and "Link this phone": the panels are in the markup and are
- * shown by a class.
- *
- * Rules of the page:
+ * apply. Rules of the page:
  * - Server data only ever reaches the DOM through textContent. Messages are fixed strings of
  *   this file; a browser's own error text is never shown.
- * - Nothing is optimistic: "Locked", "Unlocked", a ring, an armed alarm are shown when the PC
- *   says so. When the PC stops answering, no old state is shown as current.
- * - A protected action asks in a sheet, then for a fresh passkey check (Face ID, fingerprint or screen lock);
- *   no request leaves before the button of the sheet, and "Cancel" throws the answer away.
- * - No storage but one fixed flag remembering that the tour was closed (the single tour storage
- *   block below), and no script-readable cookie (the web session cookie is HttpOnly).
- * - A position lives in the memory of the locate block only, until the next request, the end of
- *   the session or the end of the page.
- * - One pure probe, browserCapabilities(), says from feature detection only (never the
- *   User-Agent) what this browser can do. A missing feature turns off its own control with a
- *   fixed sentence; the flags are hints: every server check is the same for every browser.
- * - Staleness is measured with the browser's own clock from the arrival of the last event.
+ * - Nothing is optimistic, and no old state is shown as current.
+ * - A protected action asks in a sheet, then for a fresh passkey check; no request leaves before
+ *   the button of the sheet, and "Cancel" throws the answer away.
+ * - No storage but the flag of the tour, and no script-readable cookie. A position stays in the
+ *   memory of the locate block.
+ * - browserCapabilities() says from feature detection only (never the User-Agent) what this
+ *   browser can do; every server check is the same for every browser.
  */
 "use strict";
 
 // Show "Unreachable" when no event arrived for this long (the server re-sends every 15 s).
 const STALE_UI_MS = 45000;
-// After a lock request, say that the PC did not confirm unless the stream said "locked".
+// After this long without the new state, the page says that the PC did not confirm.
 const LOCK_CONFIRM_UI_MS = 5000;
-// After an unlock request, say that the PC did not confirm unless the stream said "unlocked".
 const UNLOCK_CONFIRM_UI_MS = 5000;
-// Refresh the relative "Updated N s ago" and "idle for N min" lines at this cadence.
 const TICK_MS = 1000;
 // A sheet confirms nothing earlier than this after it opened, so a double tap never does.
 const SHEET_GUARD_MS = 500;
-// The message at the bottom stays this long.
 const MESSAGE_MS = 2400;
-// After a failure the page tries again by itself, with longer and longer pauses, only while it
-// is visible and the PC does not answer.
+// The pauses before the page tries again by itself.
 const RETRY_FIRST_MS = 2000;
 const RETRY_MAX_MS = 30000;
 
@@ -119,6 +107,7 @@ const OFF_HERE_TEXT = "Off on this PC. It can be turned on in soos on the PC, in
 const OFF_SHORT_TEXT = "Off on this PC";
 const SILENT_TEXT = "The PC does not answer.";
 const ASKED_TEXT = "Asked. Waiting for the PC…";
+const LOCK_UNCONFIRMED_TEXT = "The PC did not confirm. Check that it is really locked.";
 const SESSION_ENDED_TEXT = "Your session ended, please sign in again";
 const NEEDS_SESSION_TEXT = "Sign in to act on your PC";
 const NO_PASSKEY_TEXT = "No passkey is registered yet";
@@ -251,6 +240,7 @@ const enrollFeedback = document.getElementById("enroll-feedback");
 const enrollForm = enrollSection.querySelector(".enroll-form");
 const enrollInternet = enrollSection.querySelector(".enroll-internet");
 const enrollBack = enrollSection.querySelector("button.back");
+const enrollSignIn = enrollSection.querySelector(".enroll-sign-in");
 const pairingSection = enrollSection.querySelector(".pairing");
 const openInAppLink = pairingSection.querySelector("a.open-in-app");
 const alertsSection = document.getElementById("alerts");
@@ -338,9 +328,7 @@ let lockLine = feedbackNode;
 let unlockRequestedAt = 0;
 let unlockConfirmTimer = null;
 let signedOut = false;
-// The automatic passkey prompt (GitHub #893): no screen shown yet, the first landing may prompt, one
-// attempt waits for a visible page, Sign out was chosen, the line to restore after a silent refusal,
-// a ceremony in flight, when the last automatic sign-in succeeded.
+// The automatic passkey prompt (GitHub #893).
 let autoSignInFirstScreen = true;
 let autoSignInOnLanding = true;
 let autoSignInArmed = false;
@@ -401,8 +389,9 @@ function offLine(node, why) {
 }
 
 // The one message at the bottom: a success, or "The check was cancelled". Never a refusal.
+// The same words twice are still a change, so that a screen reader reads them again.
 function say(text) {
-  setText(messageNode, text);
+  setText(messageNode, messageNode.textContent === text ? text + "\u00a0" : text);
   messageNode.classList.add("is-shown");
   clearTimeout(messageTimer);
   messageTimer = setTimeout(function () {
@@ -512,8 +501,6 @@ function fromBase64Url(text) {
 
 // --- JSON requests
 
-// One POST with a JSON body, or none. The challenge of a check belongs to the sheet that asked
-// for it: stopped meanwhile, it is thrown away; refused, the sheet closes.
 // { status, result, body } of an answer; a body that is not JSON counts as empty.
 function readAnswer(response) {
   return response
@@ -526,10 +513,12 @@ function readAnswer(response) {
     });
 }
 
+// One POST with a JSON body, or none. The challenge of a check belongs to the sheet that asked
+// for it: stopped meanwhile, it is thrown away; refused, the sheet closes.
 function postJson(path, action, body) {
   const asked = path.endsWith("/options") ? check : null;
   const headers = { "X-Soos-Action": action };
-  const init = { method: "POST", cache: "no-store", headers: headers };
+  const init = { method: "POST", cache: "no-store", headers: headers, signal: signalOf(asked) };
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);
@@ -545,7 +534,7 @@ function postJson(path, action, body) {
       },
       function (error) {
         endCheck(asked);
-        throw error;
+        throw passed(asked, error);
       }
     );
 }
@@ -709,6 +698,14 @@ function dropQuestion() {
   closeQuestionSheet();
 }
 
+// The PC changed state or stopped answering: what was asked of it no longer holds. Signing in and
+// linking this phone do not depend on its state.
+function stateMoved() {
+  if (question !== null || (check !== null && check.purpose !== "login" && check.purpose !== "enroll")) {
+    cancelQuestion();
+  }
+}
+
 // An automatic sign-in has no sheet, so it has no check and nothing stops it.
 function signalOf(asked) {
   return asked === null ? undefined : asked.signal;
@@ -778,11 +775,13 @@ questionSheet.addEventListener("click", function (event) {
     cancelQuestion();
   }
 });
-// The browser may close a dialog by itself (a second back gesture): the check stops with it.
+// The browser may close a dialog by itself (a second back gesture): the check stops with it. The
+// buttons that waited for the check come back.
 questionSheet.addEventListener("close", function () {
   if (question !== null || check !== null) {
     dropQuestion();
   }
+  renderFunctions();
 });
 
 // --- screens
@@ -818,16 +817,20 @@ function showPanel(name) {
 }
 
 // A tap on the bar, a row that leads elsewhere, or a notification. The open tab goes back to
-// its top; the state of the alarm is asked again when Protect opens.
-function showTab(name) {
+// its top; the ring and the alarm are asked again when Protect opens. `arrive` runs once it is open.
+function showTab(name, arrive) {
   if (name === shownPanel) {
     pageNode.scrollTo({ top: 0, behavior: "smooth" });
     return;
   }
   scene.change(function () {
     showPanel(name);
+    if (arrive !== undefined) {
+      arrive();
+    }
   });
   if (name === "protect" && answering) {
+    fetchRing();
     fetchIntruder();
   }
 }
@@ -861,14 +864,21 @@ const PLACES = {
 // Shows a place and gives it the focus; nothing is pressed or changed.
 function showPlace(name) {
   const place = PLACES[name];
-  showTab(place[0]);
-  if (place[1].classList.contains("fold")) {
-    toggleFold(place[1], true);
+  const arrive = function () {
+    if (place[1].classList.contains("fold")) {
+      toggleFold(place[1], true);
+    }
+    if (!place[1].matches("button")) {
+      place[1].tabIndex = -1;
+    }
+    place[1].focus({ preventScroll: true });
+    place[1].scrollIntoView({ block: "nearest" });
+  };
+  if (place[0] === shownPanel) {
+    arrive();
+  } else {
+    showTab(place[0], arrive);
   }
-  if (!place[1].matches("button")) {
-    place[1].tabIndex = -1;
-  }
-  place[1].focus({ preventScroll: true });
 }
 
 // The answers of the PC that a signed-out page must not keep.
@@ -882,6 +892,7 @@ function forgetAnswers() {
   ringView = null;
   intruderView = null;
   cameraNow = null;
+  phonePush = null;
   threadOpen = false;
   showLocateBefore();
   clearChildren(pushDevices);
@@ -889,11 +900,18 @@ function forgetAnswers() {
   threadDays.forEach(function (day) {
     clearChildren(day.querySelector("ol"));
   });
-  [feedbackNode, alertsFeedback, ringFeedback, intruderFeedback, lostFeedback, locateFeedback, pushFeedback].forEach(
-    function (node) {
-      setText(node, " ");
-    }
-  );
+  [
+    feedbackNode,
+    cameraFeedback,
+    alertsFeedback,
+    ringFeedback,
+    intruderFeedback,
+    lostFeedback,
+    locateFeedback,
+    pushFeedback,
+  ].forEach(function (node) {
+    setText(node, " ");
+  });
   lostModeSentAt = null;
 }
 
@@ -919,6 +937,8 @@ function showLogin(message) {
   stopRingPolling();
   stopIntruderPolling();
   forgetAnswers();
+  enrollBack.hidden = true;
+  enrollSignIn.hidden = false;
   render({ state: "unknown" }, true);
   renderFunctions();
   showPairingMode(false);
@@ -941,12 +961,15 @@ function showApp(state) {
   // one was opened (GitHub #751).
   logoutButton.hidden = !(state.mode === "funnel" || state.session === true);
   const webauthn = browserCapabilities().webauthn;
+  // The way out of "Link this phone": the app here, the sign-in screen when signed out.
+  enrollBack.hidden = false;
+  enrollSignIn.hidden = true;
   addPasskeyRow.hidden = !(webauthn && (state.enrollment === true || state.mode === "funnel"));
   showPairingMode(state.enrollment === true);
   if (!webauthn) {
     setText(enrollFeedback, PASSKEY_UNSUPPORTED_TEXT);
   }
-  if (enrollLanding && state.enrollment === true) {
+  if (enrollLanding) {
     showPanel("enroll");
   } else if (shownPanel === "login") {
     showPanel(openTab);
@@ -1060,6 +1083,9 @@ function render(view, reachable) {
     button.hidden = known === "locked" || known === "unlocked";
   });
   lockButton.disabled = !(reachable && view.state === "unlocked") || lockRequestedAt !== 0 || lockRefusal() !== null;
+  lockButtons.forEach(function (button) {
+    button.disabled = lockButton.disabled;
+  });
   unlockButton.disabled = !(reachable && view.state === "locked") || unlockRequestedAt !== 0 || unlockRefusal() !== null;
   // Lost mode only ever adds a restriction, so it is offered in every reachable state.
   lostModeButton.disabled = passkeyRefusal() !== null;
@@ -1072,8 +1098,7 @@ function render(view, reachable) {
   }
 }
 
-// Everything that depends on whether the PC answers, on its state and on what it allows; run
-// when one of them changes, never every second.
+// Everything that depends on what the PC says; run when that changes, never every second.
 function renderFunctions() {
   renderAttempts();
   renderCamera(cameraNow);
@@ -1149,8 +1174,7 @@ function clearBattery() {
   showBattery(false);
 }
 
-// "Updated 3 s ago", once a second: the only thing the page rewrites at rest, with the
-// countdown of a camera view. After STALE_UI_MS without news no old state is shown as current.
+// "Updated 3 s ago", once a second. After STALE_UI_MS without news no old state is shown as current.
 function renderUpdated() {
   renderCameraLeft();
   if (signedOut || latest === null || lastEventAt === 0) {
@@ -1171,18 +1195,38 @@ function renderUpdated() {
 
 // The PC answered: what was asked meanwhile no longer holds when its state changed.
 function accept(view) {
+  // A newer answer came first. (A clock that was set back by more is not a late answer.)
+  const behind = latest === null ? 0 : latest.checked_unix_ms - view.checked_unix_ms;
+  if (behind > 0 && behind < STALE_UI_MS) {
+    return;
+  }
   const changed = !answering || latest === null || latest.state !== view.state;
+  if (!answering && latest !== null) {
+    alertsView = null;
+  }
   latest = view;
   lastEventAt = Date.now();
   answering = true;
+  const lost = retryTimer !== null;
   stopRetry();
   render(view, true);
   renderUpdated();
   if (changed) {
-    if (question !== null) {
-      closeQuestionSheet();
+    stateMoved();
+    if (view.state === "unlocked") {
+      lostModeSentAt = null;
+    }
+    if (view.state === "locked" && lockLine.textContent === LOCK_UNCONFIRMED_TEXT) {
+      setText(lockLine, " ");
     }
     renderFunctions();
+  }
+  // The stream came back by itself: what it does not carry is asked again.
+  if (lost) {
+    resume();
+  } else if (Math.max(ringMisses, intruderMisses) >= MISSES_MAX) {
+    fetchRing();
+    fetchIntruder();
   }
 }
 
@@ -1193,9 +1237,7 @@ function loseThePc() {
   answering = false;
   if (changed) {
     clearBattery();
-    if (question !== null) {
-      closeQuestionSheet();
-    }
+    stateMoved();
     stopRingPolling();
     stopIntruderPolling();
     render(latest === null ? { state: "unreachable" } : latest, false);
@@ -1431,7 +1473,12 @@ function renderAlerts(view) {
     return;
   }
   // The alarm counts the same passwords: its state may have changed too.
-  if (alertsView !== null && view.state === "active" && answering) {
+  if (
+    alertsView !== null &&
+    view.state === "active" &&
+    answering &&
+    JSON.stringify(view) !== JSON.stringify(alertsView)
+  ) {
     fetchIntruder();
   }
   alertsView = view;
@@ -1508,7 +1555,6 @@ function renderAnswer(count, unseen) {
   const armed = intruderView !== null && intruderView.armed === true;
   alertsAckButton.hidden = !(answering && count > 0 && typeof alertsView.epoch === "string");
   answerLockButton.hidden = !(state === "unlocked" && lockRefusal() === null);
-  answerLockButton.disabled = lockRequestedAt !== 0;
   answerAlarmButton.hidden = !(
     count > 0 &&
     state === "locked" &&
@@ -1715,7 +1761,9 @@ function lockEnded() {
 }
 
 function requestLock() {
-  lockButton.disabled = true;
+  lockButtons.forEach(function (button) {
+    button.disabled = true;
+  });
   setText(lockLine, ASKED_TEXT);
   lockRequestedAt = Date.now();
   syncPending();
@@ -1727,7 +1775,7 @@ function requestLock() {
     if (lockRequestedAt !== 0) {
       lockRequestedAt = 0;
       syncPending();
-      setText(lockLine, "The PC did not confirm. Check that it is really locked.");
+      setText(lockLine, LOCK_UNCONFIRMED_TEXT);
       if (latest !== null) {
         render(latest, answering);
         renderFunctions();
@@ -1870,6 +1918,7 @@ function renderLostMode() {
   const sent = lostModeSentAt !== null;
   lostSection.querySelector(".lost-before").hidden = sent;
   lostSection.querySelector(".lost-after").hidden = !sent;
+  lostSection.querySelector(".lost-locked").hidden = !(answering && latest.state === "locked");
   lostLine.classList.toggle("is-hot", sent);
   setText(lostLine, sent ? "On, sent " + whenText(lostModeSentAt) : "Only the password opens the PC");
   offReason(lostFeedback, sent ? null : passkeyRefusal());
@@ -1962,6 +2011,8 @@ const locateFeedback = locateSection.querySelector(".locate-feedback");
 // The last answer, in memory only until the next request, the end of the session or of the page:
 // { lat, lon, at } or null.
 let locatePosition = null;
+// The request whose answer may be shown, or null.
+let locateAsked = null;
 
 function clearLocatePosition() {
   locatePosition = null;
@@ -1971,6 +2022,7 @@ function clearLocatePosition() {
 }
 
 function showLocateBefore() {
+  locateAsked = null;
   clearLocatePosition();
   locateBefore.hidden = false;
   locateWaiting.hidden = true;
@@ -2054,8 +2106,13 @@ function requestLocate() {
     },
     function () {
       showLocateBefore();
+      const asked = {};
+      locateAsked = asked;
       postJson(LOCATE_OPTIONS_PATH, "locate-options")
         .then(function (options) {
+          if (locateAsked !== asked) {
+            return null;
+          }
           if (options.status !== 200) {
             locateFailed(options.status, options.result);
             return null;
@@ -2065,7 +2122,7 @@ function requestLocate() {
             locateWaiting.hidden = false;
             setText(locateFeedback, LOCATE_WAITING_TEXT);
             return postJson(LOCATE_PATH, "locate", assertionBody(credential)).then(function (outcome) {
-              if (signedOut) {
+              if (locateAsked !== asked) {
                 return;
               }
               if (outcome.status === 200 && outcome.result === "located") {
@@ -2077,6 +2134,9 @@ function requestLocate() {
           });
         })
         .catch(function (error) {
+          if (locateAsked !== asked) {
+            return;
+          }
           showLocateBefore();
           setText(locateFeedback, failureText(error, PASSKEY_ERROR_TEXTS, "Locate cancelled or failed"));
         });
@@ -2126,11 +2186,10 @@ locateGoogleButton.addEventListener("click", openLocateInMaps);
 
 // --- sign in / sign out (internet access through Tailscale Funnel)
 
-// The automatic passkey prompt (ADR 2026-12-20). Two triggers arm one attempt each: the page opens
-// on the sign-in screen (not an #enroll= landing, whose phone has no passkey yet), or that screen
-// replaces the app because the session ended, unless an automatic sign-in opened it less than
-// AUTO_SIGN_IN_REPEAT_MS ago. Sign out arms nothing until the next sign-in. Showing the screen
-// again while signed out is no trigger: at most one attempt per trigger, never a loop.
+// The automatic passkey prompt (ADR 2026-12-20). Two triggers arm one attempt each, never a loop:
+// the page opens on the sign-in screen (not an #enroll= landing, whose phone has no passkey yet), or
+// the session ended, unless an automatic sign-in opened it less than AUTO_SIGN_IN_REPEAT_MS ago.
+// Sign out arms nothing until the next sign-in.
 function armAutoSignIn(wasSignedOut, message) {
   const firstScreen = autoSignInFirstScreen;
   autoSignInFirstScreen = false;
@@ -2146,7 +2205,7 @@ function armAutoSignIn(wasSignedOut, message) {
 }
 
 // Runs the armed attempt on a visible page; without WebAuthn, or with a ceremony in flight, it is
-// dropped. The ceremony is the one of the button (same challenge, same checks).
+// dropped.
 function runAutoSignIn() {
   if (!autoSignInArmed) {
     return;
@@ -2162,7 +2221,6 @@ function runAutoSignIn() {
   requestLogin(true);
 }
 
-// The app screen: the first landing is over and a waiting attempt is no longer needed.
 function settleAutoSignIn() {
   autoSignInFirstScreen = false;
   autoSignInArmed = false;
@@ -2230,10 +2288,8 @@ function requestLogin(automatic) {
     });
 }
 
-// Sign out also stops this phone's notifications (review RWEB-02): the PC forgets this browser's
-// endpoint before the logout, and the subscription of the browser is dropped in the background.
-// Best effort: a failure is ignored and the logout is always sent. It never registers a worker,
-// because register() may never settle and would hold the logout back.
+// Sign out also stops this phone's notifications (review RWEB-02). Best effort: a failure is ignored
+// and the logout is always sent. It never registers a worker: register() may never settle.
 function dropPushSubscription() {
   if (!pushSupported()) {
     return Promise.resolve(null);
@@ -2394,7 +2450,6 @@ function requestEnroll() {
 
 // "Add a passkey" in Settings; over the Internet the screen says why it cannot be done here.
 function openEnroll() {
-  enrollBack.hidden = false;
   scene.change(function () {
     showPanel("enroll");
   });
@@ -2408,10 +2463,9 @@ function leaveEnroll() {
 }
 
 // --- pairing link of `soos-remote phone` (GitHub #735)
-// The QR code opens /#enroll=<code>. The fragment is read once, before the tour and any request,
-// and always dropped in place: a well-formed code only fills the field, never stored or sent before
-// the tap on the button. The page then offers the Android app through an intent link that names the
-// package and carries the origin of the page only: the address of the PC grants nothing.
+// The QR code opens /#enroll=<code>. The fragment is read once and always dropped in place: a
+// well-formed code only fills the field, never stored or sent before the tap on the button. The
+// link to the Android app names the package and carries the origin of the page only.
 
 const ANDROID_APK_URL = "https://github.com/soos-security/soos/releases/latest/download/soos-android.apk";
 const OPEN_IN_APP_TEXT = "Open in the soos app";
@@ -2455,9 +2509,8 @@ function showPairingMode(enrollment) {
   enrollInternet.hidden = enrollment;
 }
 
-// The two other fragments, exact: "#activity" from a tapped notification, dropped in place, and
-// "#r=" with the corner of the screen in pixels (0 to 80), from the soos app for Android, which
-// stays so that a reload keeps it. Anything else is ignored.
+// The two other fragments, exact: "#activity" from a tapped notification, and "#r=" with the corner
+// of the screen in pixels, from the soos app for Android, which stays so that a reload keeps it.
 function readFragment() {
   const hash = window.location.hash;
   const radius = /^#r=([0-9]{1,2})$/.exec(hash);
@@ -2498,8 +2551,6 @@ function pushSupported() {
   return caps.serviceWorker && caps.push && caps.notifications;
 }
 
-// The fixed reason this browser cannot subscribe (wording only; the server checks are the
-// same for every browser).
 function pushUnsupportedText(fallback) {
   const caps = browserCapabilities();
   if (caps.homeScreen && !caps.standalone) {
@@ -3175,7 +3226,6 @@ function renderCamera(view) {
     cameraSays(streaming ? ready : "The PC is unlocked", text, streaming ? null : lockRefusal());
     startButton.hidden = true;
     lockForView.hidden = streaming;
-    lockForView.disabled = lockRequestedAt !== 0 || lockRefusal() !== null;
     return;
   }
   if (latest.state !== "locked" && latest.state !== "unlocked") {
@@ -3390,7 +3440,7 @@ function stopCameraView(message) {
   endCameraView(message);
 }
 
-function openCameraStream(path) {
+function openCameraStream(path, lasts) {
   const controller = new AbortController();
   cameraController = controller;
   setText(cameraFeedback, " ");
@@ -3410,7 +3460,7 @@ function openCameraStream(path) {
       if (type.indexOf("application/octet-stream") !== 0 || !response.body) {
         throw fixedError("The camera stream is malformed");
       }
-      cameraEndsAt = Date.now() + cameraNow.max_view_s * 1000;
+      cameraEndsAt = Date.now() + lasts * 1000;
       return readCameraStream(response, controller);
     })
     .then(function () {
@@ -3431,13 +3481,14 @@ function startCameraView() {
     return;
   }
   setText(cameraFeedback, " ");
+  const lasts = cameraNow.max_view_s;
   // A deliberate second tap, then the passkey check: a stray tap must never turn the camera on.
   askFirst(
     {
       title: "Start the camera view?",
       text:
         "The camera light of the PC turns on. " +
-        viewTimeText(cameraNow.max_view_s) +
+        viewTimeText(lasts) +
         " at most, nothing is recorded.",
       button: "Start with my passkey",
       purpose: "cameraView",
@@ -3476,7 +3527,7 @@ function startCameraView() {
           if (shownPanel !== "live" || document.visibilityState !== "visible") {
             throw fixedError("Camera view stopped");
           }
-          return openCameraStream(path);
+          return openCameraStream(path, lasts);
         })
         .catch(function (error) {
           setText(cameraFeedback, failureText(error, PASSKEY_ERROR_TEXTS, "Camera view cancelled"));
@@ -3496,6 +3547,11 @@ const RING_OPTIONS_PATH = "/api/auth/ring/options";
 const RING_START_PATH = "/api/ring/start";
 const RING_STOP_PATH = "/api/ring/stop";
 const RING_POLL_MS = 1000;
+// A busy PC refuses one request now and then; after this many in a row nothing is known any more.
+const MISSES_MAX = 3;
+const UNREADABLE_TEXT = "It cannot be read now";
+let ringMisses = 0;
+let intruderMisses = 0;
 // The output word of the PC picks one of two fixed sentences; anything else gets the third.
 const RING_OUTPUT_TEXTS = {
   internal_speaker: "Ringing on the PC speakers",
@@ -3579,6 +3635,8 @@ function renderRing(view) {
     setText(ringLine, "The intruder alarm is ringing");
   } else if (ours) {
     setText(ringLine, view.state === "ringing" ? "Ringing" + left : ringState(view));
+  } else if (answering && ringMisses >= MISSES_MAX) {
+    setText(ringLine, UNREADABLE_TEXT);
   } else {
     setText(ringLine, "It rings at the volume you choose");
   }
@@ -3622,6 +3680,7 @@ function fetchRing() {
       if (signedOut) {
         return;
       }
+      ringMisses = 0;
       const rang = ringView !== null && ringView.state === "ringing" && !alarmRings();
       renderRing(view);
       if (rang && view.state === "idle") {
@@ -3629,7 +3688,10 @@ function fetchRing() {
       }
     })
     .catch(function () {
-      stopRingPolling();
+      ringMisses += 1;
+      if (ringMisses >= MISSES_MAX && !signedOut) {
+        renderRing(null);
+      }
     });
 }
 
@@ -3819,6 +3881,9 @@ function renderIntruder(view) {
   // The siren ended but the lock screen keeps flashing (spec §2b.5): no siren to stop.
   const flashing = armed && view.state === "flashing";
   let line = [latest === null ? STATE_LINES.unknown : "Not known while the PC does not answer", null];
+  if (answering && intruderMisses >= MISSES_MAX) {
+    line = [UNREADABLE_TEXT, null];
+  }
   if (off) {
     line = [OFF_SHORT_TEXT, null];
   } else if (known) {
@@ -3919,12 +3984,16 @@ function stopIntruderPolling() {
 function fetchIntruder() {
   return getJson(INTRUDER_PATH)
     .then(function (view) {
+      intruderMisses = 0;
       if (!signedOut) {
         renderIntruder(view);
       }
     })
     .catch(function () {
-      stopIntruderPolling();
+      intruderMisses += 1;
+      if (intruderMisses >= MISSES_MAX && !signedOut) {
+        renderIntruder(null);
+      }
     });
 }
 
@@ -4315,7 +4384,7 @@ logoutButton.addEventListener("click", askLogout);
 enrollCode.addEventListener("input", renderEnroll);
 enrollButton.addEventListener("click", requestEnroll);
 enrollBack.addEventListener("click", leaveEnroll);
-enrollSection.querySelector(".enroll-sign-in").addEventListener("click", leaveEnroll);
+enrollSignIn.addEventListener("click", leaveEnroll);
 addPasskeyRow.addEventListener("click", openEnroll);
 alertsAckButton.addEventListener("click", withSession(requestAlertsAck));
 threadAllButton.addEventListener("click", function () {
@@ -4390,6 +4459,11 @@ document.addEventListener("visibilitychange", function () {
   if (document.visibilityState === "visible") {
     resume();
   } else {
+    // No question waits for a press when the person comes back. A passkey check goes on: on a phone
+    // its own window can hide the page, and its answer is a new act of the person.
+    if (check === null) {
+      dropQuestion();
+    }
     closeStream();
     clearTimeout(retryTimer);
     retryTimer = null;
@@ -4399,6 +4473,7 @@ document.addEventListener("visibilitychange", function () {
   }
 });
 window.addEventListener("pagehide", function () {
+  dropQuestion();
   stopCameraView(null);
   // The page may be kept by the browser: no position stays in it.
   showLocateBefore();

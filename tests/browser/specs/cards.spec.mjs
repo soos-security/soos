@@ -1,7 +1,15 @@
 // RPW2: the state, the battery, the attempts and the times offline of the synthetic scenes of the
 // fixture server, on every engine (matrix RPW2, ADR 2026-10-13 browser support policy). Since GitHub
 // #921 they are on two tabs: PC and Activity.
-import { test, expect, openApp, openTab, ensureWebAuthnSurface } from "../fixtures.mjs";
+import {
+  test,
+  expect,
+  openApp,
+  openTab,
+  fulfillJson,
+  ensureWebAuthnSurface,
+  TAILNET_AUTH_STATE,
+} from "../fixtures.mjs";
 
 test.describe("locked scene with alerts", () => {
   test.use({ scene: "locked-alerts" });
@@ -101,4 +109,52 @@ test.describe("unlocked scene", () => {
     await expect(lines.locator("b")).toHaveText("Asleep");
     await expect(lines.locator(".detail")).toHaveText(/^Until .+, 8 h$/);
   });
+});
+
+// PHI5: a question does not wait behind a hidden page, and a lock is asked for once.
+test("a hidden page closes the question and sends nothing", async ({ page, app }) => {
+  await ensureWebAuthnSurface(page);
+  await page.addInitScript(() => {
+    let state = "visible";
+    Object.defineProperty(Document.prototype, "visibilityState", { configurable: true, get: () => state });
+    window.soosShow = (next) => {
+      state = next;
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+  });
+  await fulfillJson(page, "/api/auth/state", TAILNET_AUTH_STATE);
+  const posts = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST") {
+      posts.push(request.url());
+    }
+  });
+  await openApp(page, app);
+  await openTab(page, "protect");
+  await page.getByRole("button", { name: "Lost mode" }).click();
+  await page.getByRole("button", { name: "Turn on lost mode" }).click();
+  await expect(page.locator("dialog.ask")).toBeVisible();
+  await page.evaluate(() => window.soosShow("hidden"));
+  await expect(page.locator("dialog.ask")).toBeHidden();
+  await page.evaluate(() => window.soosShow("visible"));
+  await expect(page.locator("dialog.ask")).toBeHidden();
+  expect(posts).toEqual([]);
+});
+
+test("the lock is asked for once from another tab", async ({ page, app }) => {
+  await ensureWebAuthnSurface(page);
+  await fulfillJson(page, "/api/auth/state", TAILNET_AUTH_STATE);
+  await openApp(page, app);
+  await expect(page.locator("#state")).toHaveText("Unlocked");
+  let asked = 0;
+  await page.route("**/api/lock", (route) => {
+    asked += 1;
+    return route.fulfill({ status: 202, contentType: "application/json", body: '{"result":"requested"}' });
+  });
+  await openTab(page, "live");
+  const button = page.locator(".lock-for-view");
+  await button.click();
+  await expect(button).toBeDisabled();
+  await button.dispatchEvent("click");
+  expect(asked).toBe(1);
 });

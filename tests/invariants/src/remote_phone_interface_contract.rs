@@ -426,7 +426,7 @@ fn test_phi8_nothing_old_is_shown_as_current() {
     for needle in [
         "answering=false;",
         "clearBattery();",
-        "if(question!==null){closeQuestionSheet();}",
+        "stateMoved();",
         "stopRingPolling();stopIntruderPolling();",
         "render(latest===null?{state:\"unreachable\"}:latest,false);",
         "if(retryTimer===null&&!signedOut&&document.visibilityState===\"visible\"){",
@@ -447,7 +447,7 @@ fn test_phi8_nothing_old_is_shown_as_current() {
     }
     let accept = function(&code, "accept");
     assert!(
-        accept.contains("if(changed){if(question!==null){closeQuestionSheet();}"),
+        accept.contains("if(changed){stateMoved();"),
         "a question about another state closes: {accept}"
     );
     // One line writes the state, in `render`, from an answer of the PC; the two words are in the
@@ -463,6 +463,202 @@ fn test_phi8_nothing_old_is_shown_as_current() {
     for word in ["\"Locked\"", "\"Unlocked\""] {
         assert_eq!(code.matches(word).count(), 1, "{word} is a label only");
     }
+}
+
+/// PHI5 and PHI8: a question, and a passkey check that was started for the old state, stop when the PC
+/// changes state or stops answering. A hidden page closes the question, so that no press is waiting
+/// when the person comes back; it does not stop a check, because on a phone the window of the passkey
+/// itself can hide the page, and its answer is a new act of the person. A page that is left keeps
+/// neither.
+#[test]
+fn test_phi5_what_was_asked_ends_with_what_it_was_asked_of() {
+    let code = app();
+    assert_eq!(
+        function(&code, "stateMoved"),
+        "functionstateMoved(){if(question!==null||(check!==null&&check.purpose!==\"login\"&&\
+         check.purpose!==\"enroll\")){cancelQuestion();}}"
+    );
+    assert_eq!(
+        code.matches("stateMoved();").count(),
+        2,
+        "a new state, no answer"
+    );
+    let hidden = listener(&code, "document", "visibilitychange");
+    assert!(
+        hidden.contains("}else{if(check===null){dropQuestion();}closeStream();"),
+        "a hidden page closes the question: {hidden}"
+    );
+    let left = listener(&code, "window", "pagehide");
+    assert!(left.contains("dropQuestion();"), "{left}");
+}
+
+/// PHI5: "Cancel" stops the request for the challenge too, and its failure is the one of a cancelled
+/// check: it writes nothing on the line of a later question.
+#[test]
+fn test_phi5_a_cancelled_question_answers_nothing_later() {
+    let post = function(&app(), "postJson");
+    assert!(
+        post.contains("headers:headers,signal:signalOf(asked)};"),
+        "{post}"
+    );
+    assert!(
+        post.contains("function(error){endCheck(asked);throwpassed(asked,error);}"),
+        "{post}"
+    );
+}
+
+/// PHI5: the lock is asked for once. Its three buttons (PC, Live, Activity) go off together at the
+/// press, and are on or off together after each answer.
+#[test]
+fn test_phi5_the_three_lock_buttons_go_off_together() {
+    let code = app();
+    let ask = function(&code, "requestLock");
+    let off = "lockButtons.forEach(function(button){button.disabled=true;});";
+    assert!(
+        ask.find(off).expect("all of them") < ask.find("fetch(LOCK_PATH").expect("sent"),
+        "{ask}"
+    );
+    assert!(function(&code, "render")
+        .contains("lockButtons.forEach(function(button){button.disabled=lockButton.disabled;});"));
+    for alone in ["lockForView.disabled", "answerLockButton.disabled"] {
+        assert!(!code.contains(alone), "{alone} is not decided apart");
+    }
+}
+
+/// PHI8: an answer that a newer one overtook is not drawn. When the PC answers again, the attempts of
+/// before are forgotten ("All quiet" comes from a new answer only), and what the stream does not carry
+/// is asked again.
+#[test]
+fn test_phi8_a_late_answer_is_not_the_present() {
+    let accept = function(&app(), "accept");
+    assert!(accept.starts_with(
+        "functionaccept(view){constbehind=latest===null?0:latest.checked_unix_ms-view.checked_unix_ms;\
+         if(behind>0&&behind<STALE_UI_MS){return;}"
+    ), "{accept}");
+    let forget = accept
+        .find("if(!answering&&latest!==null){alertsView=null;}")
+        .expect("old attempts are forgotten");
+    assert!(forget < accept.find("render(view,true);").expect("drawn"));
+    assert!(
+        accept.contains("constlost=retryTimer!==null;stopRetry();"),
+        "{accept}"
+    );
+    assert!(
+        accept.contains("renderFunctions();}if(lost){resume();}"),
+        "{accept}"
+    );
+}
+
+/// PHI8: a ring or an alarm that cannot be read is not kept on screen. One failure is a busy PC: the
+/// page asks again; after three in a row it says that it does not know. Opening Protect asks for both.
+#[test]
+fn test_phi8_a_ring_that_cannot_be_read_is_not_kept() {
+    let code = app();
+    assert!(code.contains("\nconst MISSES_MAX = 3;\n"));
+    for (name, draw, stop) in [
+        ("fetchRing", "renderRing(null);", "stopRingPolling"),
+        (
+            "fetchIntruder",
+            "renderIntruder(null);",
+            "stopIntruderPolling",
+        ),
+    ] {
+        let ask = function(&code, name);
+        let misses = if name == "fetchRing" {
+            "ringMisses"
+        } else {
+            "intruderMisses"
+        };
+        assert!(
+            ask.contains(&format!("{misses}=0;")),
+            "{name}: an answer starts again"
+        );
+        assert!(
+            ask.contains(&format!(
+                ".catch(function(){{{misses}+=1;if({misses}>=MISSES_MAX&&!signedOut){{{draw}}}}});"
+            )),
+            "{name}: {ask}"
+        );
+        assert!(!ask.contains(stop), "{name} goes on after one failure");
+    }
+    // Both are asked again when Protect opens, and with the next news of the PC (every 15 s).
+    assert!(function(&code, "showTab")
+        .contains("if(name===\"protect\"&&answering){fetchRing();fetchIntruder();}"));
+    let accept = function(&code, "accept");
+    assert!(
+        accept.ends_with(
+            "elseif(Math.max(ringMisses,intruderMisses)>=MISSES_MAX){fetchRing();fetchIntruder();}}"
+        ),
+        "{accept}"
+    );
+    for (name, misses) in [
+        ("renderRing", "ringMisses"),
+        ("renderIntruder", "intruderMisses"),
+    ] {
+        assert!(
+            function(&code, name).contains(&format!("answering&&{misses}>=MISSES_MAX")),
+            "{name} says that it does not know"
+        );
+    }
+}
+
+/// PHI8: "The screen is locked" is said while the PC says so, and once it opened again the page no
+/// longer says that lost mode is on: it cannot read it, and it offers it again.
+#[test]
+fn test_phi8_lost_mode_is_not_claimed_after_the_pc_opened() {
+    let code = app();
+    let accept = function(&code, "accept");
+    assert!(
+        accept.contains(
+            "if(changed){stateMoved();if(view.state===\"unlocked\"){lostModeSentAt=null;}"
+        ),
+        "{accept}"
+    );
+    assert!(function(&code, "renderLostMode").contains(
+        "lostSection.querySelector(\".lost-locked\").hidden=!(answering&&latest.state===\"locked\");"
+    ));
+    assert!(function(&code, "renderFunctions").contains("renderLostMode();"));
+    assert!(read(INDEX).contains("<span class=\"lost-locked\">The screen is locked.</span>"));
+}
+
+/// PHI7: the full-screen camera is above every tile. Each tile is a layer of its own, so where the
+/// browser has no full screen for an element (iPhone) the tile of the picture has to come first.
+#[test]
+fn test_phi7_no_tile_covers_the_full_screen_camera() {
+    let rules = css_rules();
+    let raised = rules
+        .iter()
+        .find(|r| r.selectors == ["html.camera-lock .card.camera"])
+        .expect("the tile of the camera is raised");
+    assert_eq!(raised.at, None, "whatever the screen");
+    assert_eq!(raised.decls, [("z-index".to_string(), "1".to_string())]);
+    assert!(
+        no_whitespace(&read(INDEX))
+            .contains("<sectionclass=\"cardcamera\"><divclass=\"camera-stage\""),
+        "it is the tile that holds the picture"
+    );
+    assert!(function(&app(), "applyCameraFull").contains("toggle(\"camera-lock\",cameraFull);"));
+}
+
+/// PHI7: a button that another passkey check turned off comes back when the sheet closes, however it
+/// closes; and a view lasts what the PC said when the question was asked.
+#[test]
+fn test_phi7_a_button_comes_back_when_the_sheet_closes() {
+    let code = app();
+    let close = listener(&code, "questionSheet", "close");
+    assert!(close.ends_with("renderFunctions();"), "{close}");
+    let start = function(&code, "startCameraView");
+    assert!(
+        start.contains("constlasts=cameraNow.max_view_s;"),
+        "{start}"
+    );
+    assert!(
+        start.contains("returnopenCameraStream(path,lasts);"),
+        "{start}"
+    );
+    let open = function(&code, "openCameraStream");
+    assert!(open.starts_with("functionopenCameraStream(path,lasts){"));
+    assert!(open.contains("cameraEndsAt=Date.now()+lasts*1000;"));
 }
 
 /// PHI9: the thread is made of what the PC answered and of nothing else: the attempts and the times
@@ -528,6 +724,34 @@ fn test_phi10_one_load_and_a_text_for_each_refusal() {
         "showLogin(access.session===true||access.mode===\"funnel\"?SESSION_ENDED_TEXT:NEEDS_SESSION_TEXT);"
     ));
     assert!(function(&code, "locateFailed").contains("locate_tailnet_only:LOCATE_TAILNET_TEXT,"));
+    // The alarm is asked again when the attempts changed, not at each copy of the same answer.
+    assert!(function(&code, "renderAlerts").contains(
+        "if(alertsView!==null&&view.state===\"active\"&&answering&&\
+         JSON.stringify(view)!==JSON.stringify(alertsView)){fetchIntruder();}"
+    ));
+}
+
+/// PHI12: the browser bench compares the page with the fixed texts of `app.js`: each one it names
+/// exists, or its test could never pass.
+#[test]
+fn test_phi12_the_browser_bench_reads_texts_that_exist() {
+    let code = read(APP_JS);
+    let mut seen = 0usize;
+    for entry in std::fs::read_dir(workspace_root().join("tests/browser/specs")).expect("specs") {
+        let path = entry.expect("spec").path();
+        let spec = std::fs::read_to_string(&path).expect("spec text");
+        for (at, call) in spec.match_indices("appText(\"") {
+            let from = at + call.len();
+            let name = &spec[from..from + spec[from..].find('"').expect("closed name")];
+            assert!(
+                code.contains(&format!("\nconst {name} =")),
+                "{}: app.js has no {name}",
+                path.display()
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen > 5, "the bench names texts: {seen}");
 }
 
 /// PHI11: the documents tell the page that exists: one decision that says what does not move, the

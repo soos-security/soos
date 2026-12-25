@@ -80,6 +80,8 @@ const SPECS: [(&str, &[&str]); 7] = [
             "alerts card lists the failed passwords",
             "offline history card lists both periods, newest first",
             "status, battery, alerts and offline cards",
+            "a hidden page closes the question and sends nothing",
+            "the lock is asked for once from another tab",
         ],
     ),
     // The `#enroll=` landing of the pairing QR code (GitHub #735, spec
@@ -91,6 +93,7 @@ const SPECS: [(&str, &[&str]); 7] = [
             "an enroll link shows the Open in the soos app intent link",
             "without an enroll link no intent link is shown",
             "an enroll link over Funnel says to connect Tailscale and scan again",
+            "a signed-in phone that opens a pairing link reaches its screen",
             "a malformed enroll fragment is dropped and never pre-filled",
             "an enroll landing sends no request with the code and stores nothing",
         ],
@@ -109,6 +112,7 @@ const SPECS: [(&str, &[&str]); 7] = [
         &[
             "no element animates or transitions",
             "the buttons transition and nothing moves by itself",
+            "a row that leads to another tab moves the focus and shows the place",
         ],
     ),
     (

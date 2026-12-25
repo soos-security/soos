@@ -138,7 +138,7 @@ Each function has its own line under its button, read aloud, where the answer of
 
 - `<dialog>` elements opened with `showModal()`: the browser keeps the focus inside, makes the rest inert, and closes them with Escape and with the back gesture of Android. The full-screen camera and map close with the same gesture.
 - The button works only once the sheet stands still and at least 0.5 s after it opened, and only for a press that starts on it; a repeated key never confirms; the focus starts on "Cancel". One sheet at a time, never opened by itself (except the first tour). A test for a double tap and one for a held key.
-- It closes without sending anything when the page is hidden, when the session ends or when the state of the PC changes.
+- It closes without sending anything when the page is hidden, when the session ends or when the state of the PC changes. One case is decided apart (independent review, 2026-12-25): a passkey check that already runs goes on when the page is hidden, because on a phone the window of the passkey itself can hide the page; its answer is a new act of the person.
 - The passkey is asked for inside that same press. "Cancel", Escape and a tap outside really stop the check: the page passes the signal of an `AbortController` to `navigator.credentials.get` and `create`, and an answer that arrives after "Cancel" is thrown away without a request to the PC. One test per action.
 - `frame-ancestors 'none'` and `X-Frame-Options: DENY` stay.
 

@@ -1,7 +1,15 @@
 // RPW4: motion follows prefers-reduced-motion on every engine (matrix RPW4; ADR 2026-10-13
 // "Motion System for soos-gui and soos-remote" item 6): with reduce, no element animates or
 // transitions; without it, the buttons transition, and nothing moves by itself (GitHub #921).
-import { test, expect, openApp, openTab } from "../fixtures.mjs";
+import {
+  test,
+  expect,
+  openApp,
+  openTab,
+  fulfillJson,
+  ensureWebAuthnSurface,
+  TAILNET_AUTH_STATE,
+} from "../fixtures.mjs";
 
 // Every element whose computed animation or transition is not neutral.
 function movingElements() {
@@ -53,5 +61,24 @@ test.describe("full motion", () => {
       .locator("#lock")
       .evaluate((n) => getComputedStyle(n).transitionDuration);
     expect(lock.split(",").some((d) => Number.parseFloat(d) > 0)).toBe(true);
+  });
+
+  // PTR-S7: with motion the other page opens 100 ms after the press; the focus waits for it.
+  test("a row that leads to another tab moves the focus and shows the place", async ({ page, app }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await ensureWebAuthnSurface(page);
+    await fulfillJson(page, "/api/auth/state", TAILNET_AUTH_STATE);
+    await openApp(page, app);
+    await expect(page.locator("html")).not.toHaveAttribute("data-curtain", /.*/, { timeout: 13000 });
+    await openTab(page, "settings");
+    await page.locator(".guide-open").click();
+    const guide = page.locator("dialog.guide");
+    const access = guide.locator("details", { has: page.locator('[data-show="ring"]') });
+    await access.locator("summary").click();
+    await access.locator('[data-show="ring"]').click();
+    const ring = page.locator("section.ring");
+    await expect(ring).toBeFocused();
+    await expect(ring).toHaveClass(/is-open/);
+    await expect(ring.locator(".row")).toBeInViewport();
   });
 });

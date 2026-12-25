@@ -237,7 +237,15 @@ fn test_ppf2_funnel_line_only_on_a_funnel_landing() {
     assert!(login.contains("showPanel(enrollLanding?\"enroll\":\"login\");"));
     let shown = squash(js_function(&app, "showApp"));
     assert!(shown.contains("showPairingMode(state.enrollment===true);"));
-    assert!(shown.contains("if(enrollLanding&&state.enrollment===true){showPanel(\"enroll\");}"));
+    assert!(
+        shown.contains("if(enrollLanding){showPanel(\"enroll\");}"),
+        "every landing opens the screen, also over the Internet, where it says why: {shown}"
+    );
+    assert!(
+        shown.contains("enrollBack.hidden=false;enrollSignIn.hidden=true;")
+            && login.contains("enrollBack.hidden=true;enrollSignIn.hidden=false;"),
+        "a phone that is signed in is not asked to sign in"
+    );
     assert_eq!(
         app.matches("enrollLanding").count(),
         5,
