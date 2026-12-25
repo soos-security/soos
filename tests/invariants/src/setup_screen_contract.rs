@@ -1,5 +1,5 @@
 //! One command, one screen: `./setup.sh` (GitHub #901; ADR 2026-12-23 "One Command, One Screen:
-//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC34).
+//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC37).
 //!
 //! A child module of `setup_contract`, so that it reuses its fake checkout. The screen runs on a
 //! pseudo-terminal given by `script` (util-linux) and is driven key by key: a key is sent only
@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SCREEN: &str = "setup.sh";
-const LOGO: &str = "scripts/setup_logo.awk";
 const WAIT: Duration = Duration::from_secs(30);
+/// Draws the slats and the logo of the screen.
+const SLATS: &str = "scripts/setup_slats.awk";
 const ENTER: &str = "\r";
 const DOWN: &str = "\x1b[B";
 
@@ -94,7 +95,7 @@ fn screen_harness(tag: &str) -> Harness {
         "./setup.sh must exist at the repository root"
     );
     fs::copy(&real, h.repo.join(SCREEN)).expect("copy setup.sh");
-    fs::copy(workspace_root().join(LOGO), h.repo.join(LOGO)).expect("copy the logo");
+    fs::copy(workspace_root().join(SLATS), h.repo.join(SLATS)).expect("copy the slats");
     let header = format!("#!{}\n", bash_path().display());
     let stub = |body: &str| format!("{header}{STUB_PROLOGUE}{body}");
     fs::rename(h.stubs.join("sudo"), h.stubs.join("sudo.run")).expect("keep sudo stub");
@@ -222,7 +223,15 @@ impl Screen {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
-        // The question is read after the page is drawn.
+        // The question is read after the page is drawn: its last line names the keys. Earlier keys are
+        // dropped, and on a busy machine the title can be there long before that line.
+        let end = Instant::now() + Duration::from_secs(5);
+        while [ENTER, DOWN].contains(&key)
+            && !visible(&self.seen.lock().unwrap())[self.from..].contains("Quit")
+            && Instant::now() < end
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         std::thread::sleep(Duration::from_millis(150));
         self.keys.write_all(key.as_bytes()).expect("send key");
         self.keys.flush().expect("flush key");
@@ -279,6 +288,7 @@ fn test_ssc1_static_rules() {
         "/etc/pam.d",
         "curl ",
         "wget ",
+        "-rsn1 -t", // bash can swallow a key that comes when a timed read ends
     ] {
         assert!(
             !code.contains(banned),
@@ -710,7 +720,7 @@ fn test_ssc16_docs_adr_matrix_walkthrough() {
     assert!(read_repo("Docs/SETUP_TUI_CRATE.md").contains("`./setup.sh`"));
     assert!(read_repo("AI/DECISIONS.md").contains("One Command, One Screen: `./setup.sh`"));
     let matrix = read_repo("AI/VERIFICATION_MATRIX.md");
-    for n in 1..=34 {
+    for n in 1..=37 {
         assert!(matrix.contains(&format!("| SSC{n} |")), "row SSC{n}");
     }
     assert!(workspace_root()
@@ -1228,77 +1238,346 @@ fn test_ssc33_a_small_window_keeps_the_login_warning() {
     assert_ne!(s.finish().0, 0);
 }
 
-/// SSC34: the logo is drawn from the contours of the app, at three sizes, one per window size.
+/// The colours of a window, two half rows for each row, as the terminal would show them.
+fn picture(drawn: &str, rows: usize, cols: usize) -> Vec<Vec<String>> {
+    let mut cells = vec![vec![String::new(); cols]; 2 * rows];
+    let (mut row, mut col, mut ink, mut paper) = (0, 0, String::new(), String::new());
+    let mut rest = drawn;
+    while let Some(c) = rest.chars().next() {
+        if let Some(sequence) = rest.strip_prefix("\x1b[") {
+            let end = sequence.find(|c: char| c.is_ascii_alphabetic()).unwrap();
+            let (value, kind) = (&sequence[..end], &sequence[end..=end]);
+            if kind == "H" {
+                let (r, c) = value.split_once(';').expect("row and column");
+                (row, col) = (
+                    r.parse::<usize>().unwrap() - 1,
+                    c.parse::<usize>().unwrap() - 1,
+                );
+            } else if kind == "m" {
+                for part in value.trim_start_matches("0;").split(";48;") {
+                    match part.strip_prefix("38;") {
+                        Some(colour) => ink = colour.to_owned(),
+                        None => paper = part.to_owned(),
+                    }
+                }
+            }
+            rest = &sequence[end + 1..];
+            continue;
+        }
+        if c != '\n' {
+            assert!(row < rows && col < cols, "outside the window: {row} {col}");
+            cells[2 * row][col] = paper.clone();
+            cells[2 * row + 1][col] = if c == ' ' { &paper } else { &ink }.clone();
+            col += 1;
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    cells
+}
+
+/// Runs the program of the slats; `page` is the text of each row for the opening.
+fn slats(rows: usize, cols: usize, pixel: usize, more: &[&str], page: &str) -> String {
+    let left = (cols - 76 * pixel) / 2;
+    let mut child = Command::new("awk")
+        .args(["-v", &format!("rows={rows}"), "-v", &format!("cols={cols}")])
+        .args(["-v", &format!("head={}", 6 * pixel)])
+        .args(["-v", &format!("left={left}"), "-v"])
+        .arg(format!("scale={pixel}"))
+        .args(more)
+        .arg("-f")
+        .arg(workspace_root().join(SLATS))
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("awk");
+    let mut input = child.stdin.take().expect("stdin");
+    input.write_all(page.as_bytes()).expect("page");
+    drop(input);
+    let out = child.wait_with_output().expect("awk");
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).expect("UTF-8")
+}
+
+const PALE: &str = "2;237;241;255";
+
+/// SSC34: the band is the slats of the lock screen with the logo in pixels, at two sizes that
+/// follow the window, and it never moves.
 #[test]
-fn test_ssc34_the_logo_is_the_one_of_the_app() {
-    let program = read_repo(LOGO);
-    let geometry = read_repo("crates/brand-reveal/src/geometry.rs");
-    let contours: Vec<&str> = geometry
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix('"')?.strip_suffix("\","))
-        .filter(|l| l.starts_with('M') && l.ends_with('Z'))
-        .collect();
-    assert_eq!(contours.len(), 6);
-    for contour in contours {
-        assert!(program.contains(&format!("= \"{contour}\"")), "{contour}");
-    }
-    // Slanted characters give round corners, only where the terminal draws them itself. The contour
-    // then has no step: no cell is cut at an eighth or a quarter.
-    let slanted = |text: &str| text.contains(|c| ('\u{1fb3c}'..='\u{1fb67}').contains(&c));
-    for (rows, slant) in [(4_usize, 0), (6, 0), (8, 0), (4, 1), (6, 1), (8, 1)] {
-        let out = Command::new("awk")
-            .args(["-v", &format!("rows={rows}"), "-v", "band=5;1"])
-            .args(["-v", &format!("slant={slant}")])
-            .args(["-v", "pale=5;2", "-v", "pink=5;3", "-f"])
-            .arg(workspace_root().join(LOGO))
-            .env("LC_ALL", "C")
-            .output()
-            .expect("awk");
-        assert!(out.status.success());
-        let text = String::from_utf8(out.stdout)
-            .expect("UTF-8")
-            .replace("\\e", "\x1b");
-        let cells: Vec<usize> = text
-            .lines()
-            .map(|l| visible(l.as_bytes()).chars().count())
+fn test_ssc34_the_band_is_made_of_slats() {
+    let mut logos = Vec::new();
+    for (rows, cols, pixel) in [(24, 80, 1), (30, 131, 1), (48, 160, 2)] {
+        let text = slats(rows, cols, pixel, &["-v", "depth=24"], "");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 34, "the band, its corners, 32 colours");
+        let cells = picture(lines[0], rows, cols);
+        // Twelve slats of one colour across the window, in three blues; the outer ones are lit.
+        let mut top = cells[0].clone();
+        top.dedup();
+        assert_eq!(top.len(), 11, "the two in the middle are alike: {top:?}");
+        assert!(top.iter().all(|c| c.starts_with("2;")));
+        assert_ne!(cells[0][0], cells[12 * pixel - 1][0], "light at the foot");
+        // The logo is the same drawing at every size, in the middle of the band.
+        let left = (cols - 76 * pixel) / 2;
+        let logo: Vec<String> = (0..12)
+            .map(|y| {
+                (0..76)
+                    .map(|x| match cells[y * pixel][left + x * pixel].as_str() {
+                        PALE => 'W',
+                        "2;255;214;245" => 'L',
+                        _ => '.',
+                    })
+                    .collect()
+            })
             .collect();
-        let (mark, star) = cells.split_at(16 * rows);
-        assert!(mark.iter().all(|n| *n == rows), "{rows}: {mark:?}");
-        assert_eq!(star, vec![2 * (rows + 1); 3 * (rows + 2)], "{rows}");
-        assert!(text.contains("48;5;2m") && text.contains("38;5;3m"));
-        assert_eq!(slanted(&text), slant == 1, "{rows}");
-        let stepped = text.contains(|c| ('\u{2580}'..='\u{259f}').contains(&c));
-        assert_eq!(stepped, slant == 0, "{rows}");
+        logos.push(logo);
     }
-    for (term, vte, expected) in [
-        ("xterm-256color", "7600", true),
-        ("xterm-256color", "7006", false),
-        ("xterm-256color", "a[$(id)]", false),
-        ("tmux-256color", "7600", false),
-        ("xterm-256color", "", false),
+    assert!(logos.windows(2).all(|l| l[0] == l[1]), "{logos:#?}");
+    // The propeller of the brand has two equal blades.
+    let propeller: Vec<&str> = logos[0][2..11].iter().map(|row| &row[67..]).collect();
+    let half_turn: Vec<String> = propeller
+        .iter()
+        .rev()
+        .map(|row| row.chars().rev().collect())
+        .collect();
+    assert_eq!(half_turn, propeller);
+    assert!(propeller.concat().contains("LLLL") && logos[0][3].starts_with("WWWWW"));
+    let colours = slats(24, 80, 1, &["-v", "depth=8"], "");
+    assert!(!colours.contains("8;2;") && colours.contains("48;5;25m"));
+
+    for (rows, cols, pixel) in [
+        (24, 80, 1),
+        (36, 116, 1),
+        (48, 156, 2),
+        (48, 155, 1),
+        (39, 156, 1),
     ] {
-        let mut h = screen_harness(&format!("slant{term}{}", vte.len()));
-        in_colour(&mut h);
-        h.set_env("TERM", term);
-        h.set_env("VTE_VERSION", vte);
-        let mut s = Screen::start(&h, &[]);
-        s.answer("Enter  Start", "q");
-        let (_, screen) = s.finish();
-        assert_eq!(slanted(&screen), expected, "{term} {vte}");
-        assert!(expected || screen.contains('\u{2584}'), "{term} {vte}");
-    }
-    // The logo grows with the window: 4 rows of 64 cells, then 6 of 96, then 8 of 128.
-    for (rows, cols, wide) in [(24, 80, 64), (36, 116, 96), (48, 152, 128), (48, 80, 64)] {
         let mut h = screen_harness(&format!("logo{rows}x{cols}"));
         in_colour(&mut h);
         let mut s = Screen::start_after(&h, &[], rows, &format!("stty cols {cols};"));
         s.answer("Enter  Start", "q");
         let (_, screen) = s.finish();
-        let left = (cols - (wide * 18 / 16 + 4)) / 2;
-        let last = left + 1 + wide - wide / 16;
-        assert!(screen.contains(&format!("\x1b[2;{last}H")), "{rows}x{cols}");
-        assert!(!screen.contains(&format!("\x1b[2;{}H", last + wide / 16)));
+        // The corner under the band.
+        assert!(
+            screen.contains(&format!("\x1b[{};{cols}H", 6 * pixel + 1)),
+            "{rows}x{cols}"
+        );
     }
+    // Without the drawing the band is a line of text.
+    let mut h = screen_harness("noslats");
+    in_colour(&mut h);
+    fs::remove_file(h.repo.join(SLATS)).expect("no slats");
+    let mut s = Screen::start(&h, &[]);
+    no_phone(&mut s);
+    assert_eq!(s.finish().0, 0);
+    // The same when it goes away while the screen is open.
+    let mut h = screen_harness("lostslats");
+    in_colour(&mut h);
+    let first = resizer(&h);
+    let mut s = Screen::start_after(&h, &[], 24, &first);
+    s.answer("Enter  Start", "");
+    fs::remove_file(h.repo.join(SLATS)).expect("lost slats");
+    after_resize(&mut s, &h, 30, 100, "Welcome");
+    after_resize(&mut s, &h, 24, 80, "Welcome");
+    s.keys.write_all(b"q").expect("quit");
+    assert!(s.finish().1.contains("Setup is not finished."));
+}
+
+/// SSC36: the opening of the lock screen: closed slats, then each one rises, from the centre
+/// outwards, and stops at the top as the band. The page comes after the last slat. A key ends it.
+#[test]
+fn test_ssc36_the_slats_open_on_the_first_page() {
+    let page: String = (1..=24).map(|r| format!("\x1b[0mrow {r}.\n")).collect();
+    let played = slats(24, 80, 1, &["-v", "depth=24", "-v", "open=1"], &page);
+    let shut = played.find("row ").expect("the page comes");
+    let first = picture(&played[..played.find("\x1b[24;1H").unwrap()], 24, 80);
+    assert!(first[..46].iter().flatten().all(|c| c != PALE), "closed");
+    // While it opens, a slat nearer to the centre is never behind the next one.
+    let marks: Vec<usize> = played.match_indices("\x1b[23;1H").map(|(i, _)| i).collect();
+    let mut opening = 0;
+    for end in marks.iter().filter(|end| **end < shut) {
+        let cells = picture(&played[..*end], 24, 80);
+        let open = |x: usize| {
+            let from_below = (0..46).rev();
+            from_below.take_while(|y| cells[*y][x] == PALE).count()
+        };
+        let slat: Vec<usize> = (0..6).map(|i| open(80 * i / 12 + 1)).collect();
+        assert!(slat.windows(2).all(|w| w[0] <= w[1]), "{slat:?}");
+        opening += usize::from(slat[5] > 0 && slat[0] == 0);
+    }
+    assert!(opening > 0, "the centre goes first");
+    for row in 8..=24 {
+        assert_eq!(played.matches(&format!("row {row}.")).count(), 1, "{row}");
+    }
+    let band = slats(24, 80, 1, &["-v", "depth=24"], "");
+    let band = picture(band.lines().next().unwrap(), 24, 80);
+    assert_eq!(picture(&played, 24, 80)[..12], band[..12], "the band");
+
+    // It is played once, and a key ends it at once.
+    let mut h = screen_harness("opening");
+    in_colour(&mut h);
+    let mut s = Screen::start(&h, &[]);
+    let end = Instant::now() + WAIT;
+    while !s.all().contains("\x1b[24;1H") {
+        assert!(Instant::now() < end, "{}", s.all());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let began = Instant::now();
+    // Ctrl-Space comes as a NUL byte, which bash drops: the page must not wait for another key.
+    s.keys.write_all(b"x\0").expect("skip");
+    s.answer("Enter  Start", "");
+    let skipped = began.elapsed();
+    assert!(skipped < Duration::from_millis(1500), "{skipped:?}");
+    s.keys.write_all(b"q").expect("quit");
+    assert_ne!(s.finish().0, 0);
+}
+
+/// SSC37: the line under the step that runs. The build has a count, so its line fills; another step
+/// has none, so a light passes along it. No percentage is made up on the page.
+#[test]
+fn test_ssc37_the_progress_is_under_its_step() {
+    let mut h = phone_harness("line");
+    h.set_env("NO_COLOR", "1");
+    h.set_env("LC_ALL", "C.UTF-8");
+    write_exec(
+        &h.repo.join("scripts/setup.sh"),
+        &format!(
+            "#!{}\necho '[INFO]  Building: x'\nsleep 1\nfor n in 25 50; do printf '  Building [=> ] %s/100: x\\r' $n; sleep 1.5; done\necho '[DONE] build'\nsleep 1.5\necho '[DONE] pam'\n",
+            bash_path().display()
+        ),
+    );
+    let mut s = Screen::start(&h, &[]);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Add your phone?", "q");
+    let (_, screen) = s.finish();
+    let screen = visible(screen.as_bytes());
+    let line_under = |step: &str| -> Vec<(usize, bool)> {
+        screen
+            .match_indices(step)
+            .filter_map(|(at, _)| {
+                let after = &screen[at..];
+                let start = after.find(['\u{2501}', '\u{2500}'])?;
+                let line: String = after[start..]
+                    .chars()
+                    .take_while(|c| "\u{2501}\u{2500}".contains(*c))
+                    .collect();
+                // Only when the line comes right under this step.
+                (start < 90 && line.chars().count() == 73).then(|| {
+                    (
+                        line.matches('\u{2501}').count(),
+                        line.starts_with('\u{2501}'),
+                    )
+                })
+            })
+            .collect()
+    };
+    let build = line_under("50 of 100");
+    let full: Vec<usize> = build.iter().map(|(n, _)| *n).collect();
+    assert!(
+        full.is_sorted() && build.iter().all(|(_, left)| *left),
+        "{build:?}"
+    );
+    let last = *full.last().expect("a line under the build");
+    assert!((30..=37).contains(&last), "half of 73 cells: {full:?}");
+    // A light of at most 16 cells: it moves, and is not always at the left end.
+    let passing = line_under("Install soos");
+    assert!(passing.iter().all(|(n, _)| *n <= 16), "{passing:?}");
+    assert!(passing.iter().any(|(_, left)| !left), "{passing:?}");
+    assert!(passing.windows(2).any(|w| w[0] != w[1]), "{passing:?}");
+    assert!(!screen.contains('%'), "no percentage on the page");
+}
+
+/// The columns where the padlock was drawn, in order: its top row is the fourth from the bottom.
+fn padlock(screen: &str, rows: u16) -> Vec<i32> {
+    screen
+        .split(&format!("\x1b[{};", rows - 3))
+        .skip(1)
+        .filter_map(|part| part.split_once('H')?.0.parse().ok())
+        .filter(|column| *column > 1) // the first column is where a page starts its rows
+        .collect()
+}
+
+/// SSC35: a small padlock walks below the page, cell by cell and inside the window. It is not there
+/// when the page needs the room, in plain text, or when the login of this PC is at risk.
+#[test]
+fn test_ssc35_the_padlock_walks_below_the_page() {
+    let mut h = screen_harness("padlock");
+    in_colour(&mut h);
+    let mut s = Screen::start_with_rows(&h, &[], 24);
+    s.answer("Enter  Start", "");
+    // It may rest for three seconds before its next step.
+    let end = Instant::now() + WAIT;
+    let mut walk = Vec::new();
+    while walk.last() == walk.first() {
+        assert!(Instant::now() < end, "it never walks: {walk:?}");
+        std::thread::sleep(Duration::from_millis(100));
+        walk = padlock(&s.all(), 24);
+    }
+    assert!(walk.windows(2).all(|w| (w[0] - w[1]).abs() <= 1));
+    assert!(walk.iter().all(|x| *x <= 80 - 11), "{walk:?}");
+    s.keys.write_all(ENTER.as_bytes()).expect("start");
+    // It hides its eyes and stands still while `sudo` reads the password.
+    s.answer("Password:", "");
+    let before = padlock(&s.all(), 24).len();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(padlock(&s.all(), 24).len(), before);
+    s.keys.write_all(b"x\r").expect("password");
+    s.answer("Setting up soos", "");
+    let at_work = s.all().len();
+    s.answer("Add your phone?", "");
+    // The logo stays still while something runs: its rows are drawn once, with the band.
+    let work = s.all()[at_work..].to_owned();
+    assert!(work.matches("\x1b[3;1H").count() <= 1, "the logo moves");
+    s.keys.write_all(ENTER.as_bytes()).expect("later");
+    s.answer("soos is ready", ENTER);
+    assert_eq!(s.finish().0, 0);
+
+    let mut h = screen_harness("nopadlock");
+    in_colour(&mut h);
+    h.set_env("NO_COLOR", "1");
+    let mut s = Screen::start_with_rows(&h, &[], 40);
+    s.answer("Enter  Start", "");
+    std::thread::sleep(Duration::from_secs(1));
+    s.keys.write_all(b"q").expect("quit");
+    assert_eq!(padlock(&s.finish().1, 40), [], "plain text");
+
+    // A problem that fills the smallest window leaves no room.
+    let long = "a long reason ".repeat(28);
+    let mut h = phone_harness("longlock");
+    write_exec(
+        &h.repo.join("scripts/setup.sh"),
+        &format!(
+            "#!{}\necho '[ERROR] {long}'\nexit 2\n",
+            bash_path().display()
+        ),
+    );
+    in_colour(&mut h);
+    let mut s = Screen::start_after(&h, &[], 20, "stty cols 60;");
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("This PC is not ready for soos", "");
+    s.answer("Confirm", "");
+    let before = padlock(&s.all(), 20).len();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(padlock(&s.all(), 20).len(), before, "no room");
+    s.keys.write_all(b"q").expect("quit");
+    assert_ne!(s.finish().0, 0);
+
+    let mut h = failed_pam_harness(
+        "risklock",
+        "'[FAIL] pam: disk full' '[ERROR] the PAM stack could NOT be restored automatically'",
+    );
+    in_colour(&mut h);
+    let mut s = Screen::start_with_rows(&h, &[], 40);
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Do not log out or restart yet", "");
+    let before = padlock(&s.all(), 40).len();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(padlock(&s.all(), 40).len(), before, "no joke here");
+    s.keys.write_all(b"q").expect("quit");
+    assert_ne!(s.finish().0, 0);
 }
 
 /// SSC31: in the smallest window a long problem leaves room for its choices, and nothing is ever

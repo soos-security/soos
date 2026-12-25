@@ -35,7 +35,7 @@ The `soos` installation script (`scripts/install.sh`) guarantees the following f
 ### 3.0 One-Command Setup (`scripts/setup.sh`, GitHub #372)
 
 **The command for a person is `./setup.sh`** (GitHub #901; ADR 2026-12-23 "One Command, One Screen: `./setup.sh`"; matrix
-SSC1–SSC34): one screen, written in bash so that it opens on a PC where nothing is installed, with no installation logic
+SSC1–SSC37): one screen, written in bash so that it opens on a PC where nothing is installed, with no installation logic
 of its own. It runs `scripts/setup.sh` (the engine, the rest of this section) with its output in
 `${XDG_STATE_HOME:-~/.local/state}/soos/setup.log` (0600, a new file at each run), and says "soos is ready" (exit 0) once
 the daemon runs and the lock screen is prepared. It never asks for a face: a PC may have no camera, and the last page

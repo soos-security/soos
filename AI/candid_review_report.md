@@ -1,144 +1,123 @@
 # Candid Review Report
 
-- **Date**: 2026-12-24
-- **Target Branch**: `fix/proximity-le-only-link`
-- **Base (merge-base)**: `e74b2915` (rebased onto #918, earlier onto #906 `d8d2f6f7`; first review against `ee8c17b3`)
-- **Reviewed-Diff-Fingerprint**: `6b3d911fcb239828a5f45fb9e918463f87485b2433e0ceae34985e693e54d26b`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_proximity_le_only_link.md`, `AI/walkthroughs/480_proximity_le_only_link.md`, `Cargo.lock`, `Docs/PROXIMITY_CRATE.md`, `Docs/PROXIMITY_PAIRING.md`, `Docs/PROXIMITY_TAP_UNLOCK.md`, `crates/bluez-pairing/src/zbus_client.rs`, `crates/daemon/Cargo.toml`, `crates/daemon/src/main.rs`, `crates/daemon/src/proximity/bluez.rs`, `crates/daemon/src/proximity/gatt_link.rs`, `crates/daemon/src/proximity/mod.rs`, `crates/proximity/src/gatt_profile.rs`, `crates/proximity/src/lib.rs`, `crates/proximity/src/link.rs`, `crates/proximity/tests/it/gatt_profile_tests.rs`, `crates/proximity/tests/it/link_tests.rs`, `crates/proximity/tests/it/main.rs`, `tests/invariants/src/lib.rs`, `tests/invariants/src/proximity_le_link_contract.rs`
+- **Date**: 2026-12-26
+- **Target Branch**: `feat/setup-pixel-logo`
+- **Base (merge-base)**: `309fc5b8`
+- **Reviewed-Diff-Fingerprint**: `11c46a55c93e8c5a1a046675e78245e47dce5e2a7bb9358af874511404353758`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_setup_single_screen.md`, `AI/walkthroughs/483_setup_slats_and_padlock.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `scripts/setup_logo.awk` (removed), `scripts/setup_slats.awk` (new), `setup.sh`, `tests/invariants/src/setup_screen_contract.rs`
 
 ## 1. Executive Summary
 
-**Rebind after the second rebase (same day)**: the branch was rebased onto `e74b2915` (#918). The patch still touches the same 22 files. In `Docs/PROXIMITY_TAP_UNLOCK.md`, `Docs/PROXIMITY_PAIRING.md`, `AI/VERIFICATION_MATRIX.md`, `AI/DECISIONS.md` and `tests/invariants/src/lib.rs` the branch hunks only add lines; none removes a line and none has a conflict marker. #918 changes only the Android-side text in the two docs: token resume, the quiet tap sheet and the steady notice. That text sits next to this branch's PC-side sections ("The Bluetooth link: LE only" and "After pairing: phone calls and media audio") and neither duplicates nor contradicts them. The PLE section follows the existing matrix sections. No crates/ or tests/ source of the branch changed, so the verdict stands.
+**Re-review (same day, commit `954cf569`)**: the change since the first review (`50595707`) was read line by line and
+tried again: `read_key`, `drop_keys`, `load_art`, `widen`, the mood of the padlock, two tests and four documents. Of the 8 findings,
+7 are resolved and one MINOR (4, cosmetic) is accepted and written in the limits of walkthrough 483. The change adds no
+new defect; one suggestion on a sentence of the walkthrough is new. Sections 2 and 3 hold for the new version, with the additions marked "Re-review".
 
-**Rebind after rebase (same day)**: the branch was rebased onto `d8d2f6f7` (#906). The new patch touches the same 22 files. #906 overlaps them only in `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md` and `tests/invariants/src/lib.rs`, and in all three this branch only appends: one ADR entry, the PLE section with its 15 rows after the #901 section, and one `mod` line with its doc comment. The patch has no conflict markers and no removed lines in those hunks, and the fixes from the earlier re-review are still in place. No code changed, so the verdict stands.
+GitHub #952 gives `./setup.sh` a new look: a band of slats with a pixel logo, an opening played by awk,
+a progress line under the running step, and a small padlock. Keys are now read only once they are there.
+The engine, the exposure helper and every privileged step are unchanged.
 
-**Re-review (same day)**: the delta from the earlier diff `fb2231d5…` was checked in the new patch. Findings 1–3 and suggestion 5 are RESOLVED: `Link::open` now creates the `MessageStream` before `tokio::spawn` and passes it to `serve`; the ADR names `soos_proximity::gatt_profile::{Registrar,dispatch}` (no `soos_gatt_profile` left) and describes `Release` as "acknowledged, no effect"; the `main.rs` comment now says one bounded unregister is tried within the stop budget and closing the connection drops the profile; the `serve` doc says it ends on the first stream error. Suggestion 4 is open (it would need new tests). The delta adds no new defect, and the PLE12 needles (`dispatch(&call, is_bluez)`, `MessageStream` only in `gatt_link.rs`) still hold.
-
-
-GitHub #917: the daemon stops calling `org.bluez.Device1.Connect` on the tap path, reads
-`Device1.Connected` instead (fail closed unless `Some(true)`), and, only while tap unlock runs,
-registers one static GATT profile application with BlueZ so BlueZ arms kernel LE auto-connect.
-The pure part (dispatch table, registrar, fixed log texts, link decision) lives in
-`soos-proximity` (std only); the adapter `gatt_link.rs` builds replies by hand on a
-`zbus::MessageStream`. The review found no fail-open path, no panic path in production code, no
-unbounded call, no sensitive logging and no edited pre-existing test. Three MINOR findings (a
-start-up race that contradicts a documented rule but self-heals, two doc/ADR claims that do not
-match the code, a shutdown comment that overstates the guarantee) and two suggestions.
+The screen was driven in a pseudo-terminal against a stub PC (no real `sudo`, engine or service), and its
+output was replayed in a small terminal emulator that reports writes outside the window and padlock cells
+over text. No CRITICAL or MAJOR defect was found, in the first version or in this one.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- Test files touched: `crates/proximity/tests/it/gatt_profile_tests.rs` (new),
-  `crates/proximity/tests/it/link_tests.rs` (new), `crates/proximity/tests/it/main.rs` (two
-  `mod` lines added), `tests/invariants/src/lib.rs` (one `mod proximity_le_link_contract;` line
-  plus its doc comment), `tests/invariants/src/proximity_le_link_contract.rs` (new).
-- Removed/changed assertions (`^-` with assert/#[test]/proptest/should_panic): **none**.
-- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance, epsilon): **none**.
-- Inline `mod tests` added/removed: **none**.
-- Pre-existing tests whose subject changed: `bluez.rs::test_ptu31_cache_hit_is_verified_before_use`
-  slices `tap_characteristic` up to `"\n    }\n"`; the new 8-space-indented `if ... { return }`
-  block does not end the slice early and every needle it asserts still sits in order. No existing
-  contract named `"Connect"` or `AlreadyConnected` in the daemon (grep of `tests/invariants/src`,
-  `crates/daemon/tests`, `crates/bluez-pairing`), so removing them breaks no existing test.
+- Test file touched: `tests/invariants/src/setup_screen_contract.rs` only. No fixture and no inline `mod tests` changed.
+- Removed assertions: 12, all in `test_ssc34_the_logo_is_the_one_of_the_app` (contours of the app, slanted
+  characters, three logo sizes). The owner replaced that design; the ADR of 2026-12-26 item (2) and the matrix row SSC34
+  record the migration. It becomes `test_ssc34_the_band_is_made_of_slats`.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerance, epsilon): none.
+- Harness: `screen_harness` copies the new awk file instead of the old one. `Screen::answer` waits up to 5 s for the line
+  that names the keys before it sends Enter or Down. It removes no assertion: keys typed before a question are dropped on
+  purpose, so the earlier key was a race of the test.
+- SSC1 is stricter: `-rsn1 -t` is banned.
+- New: SSC35, SSC36, SSC37.
+- Re-review: no assertion removed. SSC16 now checks the rows up to SSC37, SSC34 removes the drawing while the screen is open,
+  and SSC36 sends a NUL byte after its key. The last two describe the exact failures reproduced on the first version.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Tap path (`bluez.rs` `tap_characteristic`): `Properties.Get(Device1, Connected)` through the
-  bounded `self.call` helper; transport error → `adapter_failure`; non-bool / absent → `None` →
-  `LinkStep::Wait` → `Err(BluezError::Call)` before any characteristic lookup. Tried: reply of a
-  wrong type, missing property, `false` → all fail the step. PASS.
-- `Registrar`: failures 0..5 give 1, 2, 4, 8, 16, 32 s via `checked_shl`, failures > 5 give 60 s;
-  success resets and verifies every 15 s; `Recovered`/`Registered`/`Reregistered`/`Failing`
-  emitted once per change; `saturating_add` everywhere. Matches docs and PLE10/PLE11. PASS.
-- `keep_link` loop: a failure drops the `Link` (connection closed, serving task aborted via
-  `Drop`), so BlueZ drops any half-registered app and the next attempt uses a fresh unique name;
-  `GetNameOwner` is re-asked before each attempt, so a restarted `bluetoothd` (new unique name)
-  is accepted before `RegisterApplication`. `is_registered()` and `link.is_some()` stay
-  consistent (both cleared together on `Failed`). PASS.
-- Start-up ordering: the serving task creates its `MessageStream` inside the spawned task
-  (`gatt_link.rs:195`), not before `register()` runs. zbus 6 keeps the unfiltered receiver
-  inactive with `set_await_active(false)` until a stream exists, so a message arriving before the
-  spawned task is first polled is dropped. If BlueZ's `GetManagedObjects` lands in that window,
-  `RegisterApplication` times out (2 s), the link is dropped and retried 1 s later; it self-heals
-  but contradicts the documented rule "the serving task starts before the first registration".
-  FINDING (MINOR 1).
-- Pairing client: `Connect` only when `Connected == Some(false)`; `None` skips it and the
-  existing bounded `ServicesResolved` loop follows. PASS.
-- Scope: no new BlueZ experimental API, config key, unit/sandbox change or D-Bus policy file;
-  `futures-core` is already in the lock file (same `"0.3"` form as `soos-bluez-pairing`). PASS.
+
+- awk programs: mawk 1.3.4, busybox and GNU awk 5.4.2 (also `--posix`) print the same bytes, for the band and for the
+  opening, at 24x80, 31x131, 48x160 and 100x301 with the colour depths tried. Short input is accepted. PASS
+- Window sizes 19x59 to 200x80 and 100x300, odd widths included: no cursor position outside the window. PASS
+- No `awk` in `PATH`: one-line band, no opening, setup ends with 0. PASS. The drawing removed during a run: the page comes back with a one-line band. PASS (re-review)
+- Opening ended by a key at 12 random moments, by Enter, by two new sizes, by Ctrl-C (130), SIGTERM (143) and by the
+  end of the terminal (129): the page is complete, no message of bash appears, no process is left. PASS
+- Whole run with window changes at the password, during the progress and on the last page, and a run that ends on a
+  problem page: padlock cells over text: 0. The body has no ghost, as its outer columns are blank whenever it moves. PASS
+- `draw_bar`: count of 0, no count, a count that restarts, no colours read by awk: no division by 0, indexes stay in
+  0..33, and `:-` covers an empty array. PASS
+- bash 5.2 and 5.3: same result. bash 5.0 and 5.1 were read for, not run.
+- `widen` while the sign-in link is written: finding 3 of the first version, resolved.
+- Re-review, callers of `read_key`: a question (arrows, Enter, NUL), the page "Make this window taller" (NUL, `q`, a new size), the
+  pairing code (NUL, a new size, which gives one new code, then `s`) and the sign-in page through three sizes: right each time. PASS
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` untouched. Daemon side: connection build under `DBUS_CONNECT_TIMEOUT_MS`,
-  `GetNameOwner`/`UnregisterApplication` under 500 ms, `RegisterApplication` under 2 s (plus the
-  connection `method_timeout`), every reply send under 500 ms, queue bounded at 16 (zbus blocks
-  the reader rather than growing). PASS.
-- Shutdown (`main.rs` ~710–723): the tap task is aborted, then the link task is awaited under
-  `PROXIMITY_STOP_BUDGET` (500 ms) and aborted otherwise; worst case adds 500 ms to stop. The
-  inner `UnregisterApplication` bound is also 500 ms and the link task may be inside a 2 s
-  `RegisterApplication` when stop arrives (the `select!` does not cover it), so the unregister is
-  often cut; harmless (closing the connection drops the application) but the comment "unregisters
-  ... within its call bound" overstates it. FINDING (MINOR 3).
+
+- `crates/pam` is not touched. PASS
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/`panic!`/indexing in the new production code; `unwrap_or(u64::MAX)`,
-  `.ok()?`, `unwrap_or_default()`; `Mutex::lock` poisoning handled with `if let Ok` / `.ok()`.
-  `NonZeroUsize` constant built with a `match`. PASS.
-- No path from an error to an unlock: `Wait` and every adapter failure end the step; the GATT
-  profile handlers read nothing, unlock nothing and connect nothing. PASS.
+
+- End of the terminal: `read -t 0` reports it as ready, the read fails, exit 129; no spin, in the opening or at a question. PASS
+- The terminal settings were the same after every exit tried. PASS
+- C10: at a login at risk the mood is empty, so no padlock; the warning is still shown in a small window (SSC26, SSC33, SSC35). PASS
+- No key answers a question that is not shown: keys typed in the opening are dropped after the page is drawn. PASS
+- Re-review, `read -rsn1 -d ''` alone in a pseudo-terminal, bash 5.2 and 5.3, same result: Enter as `\r` and `\n`, and as `\r` without `icrnl`;
+  both forms of the arrows, also in one write; a lone Escape, then a letter; NUL alone, five in a row, before Enter, after Escape;
+  backslash, `*`, tab, Ctrl-D; characters of 2, 3 and 4 bytes. `drop_keys` with 50 NUL bytes and with a mix: ends at once. End of the terminal with SIGHUP
+  ignored, idle, after Escape, after NUL and in `drop_keys`: exit 129 within 0.1 s. PASS
 
 ### Test Integrity & Anti-Weakening
-- No pre-existing test edited (section 2). New tests can fail against plausible wrong code
-  (e.g. `link_step(None) == Use`, a backoff without cap, dispatch answering a non-BlueZ sender,
-  `Connect` reintroduced in the daemon → PLE4). PASS.
-- PLE3's second half (`Debug` of a copied `LinkStep`) asserts nothing about behaviour, and PLE12
-  pins needles but not the ordering "stream before register" nor that argument parsing is gated
-  on `is_bluez`. SUGGESTION 1.
+
+- `cargo test --locked -p soos-invariants ssc`: 41 passed. Under load, the suite ran on 4 processors with 12 threads (4
+  complete runs read) and SSC35 to SSC37 on 2 processors shared with 6 busy loops (3 rounds each): no failure. The time
+  limit of SSC36 (1.5 s for an opening of 1.8 s) and the 30 to 37 cells of SSC37 held. PASS
+- Re-review: 41 `ssc` tests passed again on the new version. The runs under load were not repeated.
+- SSC36 fails when all slats rise together (it needs an open centre with a closed edge); SSC35 compares counts at places
+  where nothing may be drawn. These were judged by reading, not by mutation.
 
 ### Memory, Bounds & Secrets
-- Argument bodies parsed only for the BlueZ owner and only up to 1,024 bytes, signatures
-  `s`/`ss`/`ssv` only; everything else gets empty args and a fixed error. Signals, returns and
-  `NO_REPLY_EXPECTED` calls are never answered. Error replies carry a fixed name and no text. PASS.
-- Logs: four fixed `&'static str` lines; no address, path, UUID or identity logged. Exported data
-  is the public service UUID. No MAC address, user or host name in the diff. PASS.
+
+- C1 to C3: the password is still read by `sudo` only; the link and the code still go straight to the terminal. PASS
+- C6: log text still passes through `plain_text`, which removes backslashes, before `printf '%b'`. The rows given to the
+  opening come from the script only. PASS
+- C7: no `eval`; the opening ends by itself, and by any key. PASS
+- `NAP` is inherited by children: it is a private pipe where nothing is written. No effect. PASS
 
 ### Supply Chain & Automation
-- One direct dependency (`futures-core 0.3`), already resolved in `Cargo.lock`; no new crate in
-  the graph, no `deny.toml`, CI or script change. PASS.
+
+- No dependency, workflow or hook change. awk stays optional. PASS
 
 ### English-Only Policy
-- Code, comments, docs, ADR, matrix and walkthrough are in English. PASS.
+
+- PASS ("Lames" is the quoted name of the design the owner chose).
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR, RESOLVED]** `crates/daemon/src/proximity/gatt_link.rs:123` and `:195` — the `MessageStream` is
-  created inside the spawned `serve` task, so it may not be active when BlueZ calls
-  `GetManagedObjects` in reply to `RegisterApplication` (zbus 6 drops messages while the receiver
-  is inactive). Self-heals through the 1 s retry but breaks the documented rule "the serving task
-  starts before the first registration" (ADR item (4), `Docs/PROXIMITY_CRATE.md`). Fix: build
-  `let stream = zbus::MessageStream::from(&connection);` in `Link::open` before `tokio::spawn`
-  and pass it to `serve`.
-- **[MINOR, RESOLVED]** `AI/DECISIONS.md:328` — (a) item (7)(b) says `Release`'s "only effect is scheduling
-  a re-registration"; the code acknowledges it and does nothing (the periodic check covers it, as
-  `gatt_profile.rs` `Reply::Released` says). (b) Items (4) and (7)(b) name
-  `soos_gatt_profile::Registrar` / `soos_gatt_profile::dispatch`, a crate that does not exist
-  (dropped in revision 3); it is `soos_proximity::gatt_profile`. Fix the wording.
-- **[MINOR, RESOLVED]** `crates/daemon/src/main.rs:714` — the comment says the link task unregisters
-  "within its call bound"; with a 500 ms unregister bound equal to the 500 ms outer budget, and a
-  possible in-flight 2 s `RegisterApplication`, the unregister is frequently aborted. Harmless
-  (connection close drops the app); reword the comment, or select on `shutdown` around
-  `register()` and give the unregister a bound shorter than the budget.
-- **[SUGGESTION, OPEN]** `crates/proximity/tests/it/link_tests.rs:31` — the `Debug`-copy half of PLE3
-  is tautological; a new PLE12-style needle could pin that `MessageStream::from` precedes the
-  first `register()` and that body parsing is behind `!is_bluez` (new test only, no edit of
-  existing ones).
-- **[SUGGESTION, RESOLVED]** `crates/daemon/src/proximity/gatt_link.rs` `serve` — `while let Some(Ok(_))`
-  ends the serving task on the first stream error while the `Link` stays cached until the next
-  registration fails; acceptable (the next attempt times out and reconnects), worth one comment.
+Findings of the first version:
+
+1. **[MINOR] RESOLVED** `drop_keys` blocked at a NUL key. Now `-d ''` in both readers. The case that failed (Ctrl-Space at 0.2 s, `q` at 4 s) quits at the first `q`.
+2. **[MINOR] RESOLVED** `load_art` kept its key after a failed drawing. The case that ended with `ART[0]: unbound variable` now goes on.
+3. **[MINOR] RESOLVED** `widen` wrote the whole band beside the sign-in link. It writes only blue again, as before this branch.
+4. **[MINOR] ACCEPTED** `setup.sh` (`get_password`): the text that `sudo` shows once to a new user runs over the padlock. Cosmetic; in the
+   limits of walkthrough 483.
+5. **[SUGGESTION] RESOLVED** the mood after "Skip".
+6. **[SUGGESTION] RESOLVED** SSC16 and the header of the tests go up to SSC37.
+7. **[SUGGESTION] RESOLVED** the ADR, the spec and the walkthrough name the unmerged branch `feat/gnome-lock-designs`.
+8. **[SUGGESTION] RESOLVED** `LINES` is now `PAGE_LINES`; the time of GNU awk is written.
+
+New:
+
+9. **[SUGGESTION]** `AI/walkthroughs/483_setup_slats_and_padlock.md`, section 7: "in the smallest window" is not exact. It was seen at 24 x 80, the
+   usual size of a new terminal, not only at 20 x 60.
+
+Not checked: bash 5.0 and 5.1; a real `sudo`, `doas`, installation, Tailscale or phone.
 
 ## 5. Final Verdict
 
-No CRITICAL or MAJOR finding: the tap path fails closed, every D-Bus call is bounded, only the
-BlueZ owner is answered, no sensitive data is logged and no existing test was weakened. The
-three MINOR items are resolved in the re-reviewed diff.
+No CRITICAL or MAJOR finding.
 
 **VERDICT: APPROVED**
