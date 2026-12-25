@@ -1067,6 +1067,16 @@ fn test_rbr_s8_hard_cap_step_clamp_and_teardown() {
     ] {
         assert!(skip.contains(needle), "skip: `{needle}`");
     }
+    // What waits for the end (the tour) runs once every listener is gone, so the gesture that
+    // skipped the curtain cannot reach it.
+    let scene = flat(&self::code());
+    assert!(scene.contains(
+        "function afterCurtain(next) { if (done) { next(); } else { waiting.push(next); } }"
+    ));
+    assert!(
+        teardown.ends_with("waiting.splice(0).forEach((next) => { next(); }); }"),
+        "the last act of the teardown: {teardown}"
+    );
     // A phone without memory left for a canvas: drawing the background fails, the end does not.
     let at = code
         .find("function drawBackground() {")

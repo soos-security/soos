@@ -363,6 +363,49 @@ fn test_phi7_a_function_that_is_off_keeps_its_place() {
             "{line} says why the function is off"
         );
     }
+    // What the PC said about the lock, the unlock and the passkeys, one reason at a time.
+    for (name, body) in [
+        (
+            "lockRefusal",
+            "if(access.lock===\"off\"){returnLOCK_OFF_TEXT;}\
+             if(access.lock===\"tailnet_only\"){returnLOCK_TAILNET_TEXT;}\
+             returnactionsOffered()?null:PASSKEY_UNSUPPORTED_TEXT;}",
+        ),
+        (
+            "unlockRefusal",
+            "if(!browserCapabilities().webauthn){returnPASSKEY_UNSUPPORTED_TEXT;}\
+             if(access.passkeys===false){returnNO_PASSKEY_TEXT;}\
+             returnaccess.unlock_enabled===false?UNLOCK_OFF_TEXT:null;}",
+        ),
+        (
+            "passkeyRefusal",
+            "if(!answering){returnSILENT_TEXT;}\
+             if(!browserCapabilities().webauthn){returnPASSKEY_UNSUPPORTED_TEXT;}\
+             returnaccess.passkeys===false?NO_PASSKEY_TEXT:null;}",
+        ),
+    ] {
+        assert_eq!(
+            function(&code, name),
+            format!("function{name}(){{{body}"),
+            "{name}"
+        );
+    }
+}
+
+/// PHI7: the camera view ends with what showed it: the session, the page that is hidden, the page
+/// that is left. Another tab is in `test_phi7_five_tabs_and_their_panels`.
+#[test]
+fn test_phi7_the_camera_closes_with_the_page() {
+    let code = app();
+    assert!(function(&code, "showLogin").contains("stopCameraView(null);"));
+    let hidden = listener(&code, "document", "visibilitychange");
+    let stop = hidden
+        .find("stopCameraView(\"Cameraviewstopped(pagehidden)\");")
+        .expect("a hidden page closes the camera");
+    assert!(hidden.find("}else{").expect("hidden") < stop, "{hidden}");
+    let left = listener(&code, "window", "pagehide");
+    assert!(left.contains("stopCameraView(null);"), "{left}");
+    assert!(left.contains("showLocateBefore();"), "{left}");
 }
 
 /// PHI8 (#921 section 15, defect 2): after 45 s without news, or a failed request, the state is
@@ -407,6 +450,19 @@ fn test_phi8_nothing_old_is_shown_as_current() {
         accept.contains("if(changed){if(question!==null){closeQuestionSheet();}"),
         "a question about another state closes: {accept}"
     );
+    // One line writes the state, in `render`, from an answer of the PC; the two words are in the
+    // list of labels and nowhere else.
+    for write in [
+        "setText(stateNode,",
+        "stateNode.dataset.state =",
+        "statTile.dataset.state =",
+    ] {
+        assert_eq!(code.matches(write).count(), 1, "`{write}` is written once");
+        assert!(function_text(&code, "render").contains(write), "{write}");
+    }
+    for word in ["\"Locked\"", "\"Unlocked\""] {
+        assert_eq!(code.matches(word).count(), 1, "{word} is a label only");
+    }
 }
 
 /// PHI9: the thread is made of what the PC answered and of nothing else: the attempts and the times

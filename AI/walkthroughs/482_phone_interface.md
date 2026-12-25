@@ -74,6 +74,9 @@ request, cancel while the options travel, cancel while the passkey waits, refusa
 stops, camera, session needed, sign out, alarm number, position, attempts, link); the start-up skipped by Escape,
 Ctrl+Escape and a touch, with the tour still open and unseen after it; at rest, no frame and one text change per second.
 
+Forty-one ways to break `app.js`, `scene.js` and `index.html` were tried one by one: a test fails for each of them. Six
+went unnoticed at first and gave four more rules (PHI7, PHI8, RBR-S8).
+
 | Measure | Before | Now | Budget of #921 |
 |---|---:|---:|---:|
 | First load, without a font | 225.4 kB | 258.5 kB | 260 kB |
