@@ -154,14 +154,18 @@ impl Stage {
     /// Moves the light when its time has come. It stands still under reduced motion, and while the
     /// window is not in front: Wayland tells an app neither that it is minimised nor covered.
     fn advance(&mut self, ctx: &Context) -> bool {
-        let (now, front) = ctx.input(|i| (i.time, i.focused));
+        let (now, front, frame) = ctx.input(|i| (i.time, i.focused, f64::from(i.predicted_dt)));
         if motion::prefs(ctx).reduced || !front {
             self.stepped = None;
             return false;
         }
-        ctx.request_repaint_after(TICK);
         let past = now - *self.stepped.get_or_insert(now);
-        if past < TICK.as_secs_f64() * 0.9 {
+        let tick = TICK.as_secs_f64();
+        let due = past >= tick * 0.9;
+        // egui takes the time of one frame off every wait: without it, a third more pictures.
+        let left = if due { tick } else { tick - past } + frame;
+        ctx.request_repaint_after(Duration::from_secs_f64(left.clamp(0.0, 1.0)));
+        if !due {
             return false;
         }
         self.stepped = Some(now);

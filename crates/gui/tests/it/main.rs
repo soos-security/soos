@@ -44,6 +44,7 @@ mod interface_live_tests;
 mod interface_opening_tests;
 mod interface_profiles_tests;
 mod interface_settings_tests;
+mod interface_stage_tests;
 mod interface_tour_tests;
 mod interface_worker_tests;
 mod intruder_switch_tests;
