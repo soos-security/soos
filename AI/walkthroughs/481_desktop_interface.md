@@ -1,0 +1,106 @@
+# Walkthrough 481 — New interface of the soos app (GitHub #920)
+
+Branch `feat/gui-interface-rework`. ADR 2026-12-25 "New Interface of the soos App". Spec
+`AI/architect_spec_desktop_interface.md`, plan evaluation `AI/plan_evaluator_report.md`. Look `Docs/UI_DESIGN.md`,
+motion `Docs/UI_MOTION.md` section 13, drawings `Docs/SCENE_CRATE.md`, settings `Docs/SETTINGS_CRATE.md`, app
+`Docs/GUI_APPLICATION.md` section 5. Matrix DUI1–DUI109.
+
+## 1. What changes for a person
+
+- The window has the look the owner chose: a cascade of light behind clear glass tiles, one grid, four tabs around the
+  logo. Changing the page crosses the texts over 0.28 s; the glass never disappears.
+- **Live** says what the analysis read in the frame on screen, or a dash. The score is large, with three reliefs behind
+  it, and leaves with the face. An avatar turns with the measured pose.
+- **Enrollment** raises one pipe of light per sample that the session holds; nothing covers the face.
+- **Profiles** reads nothing before "Show profiles", so opening it asks for no password.
+- **Settings** is new: eleven sections, a search field, every value that was read, and what each row needs. What the app
+  could already change has its switch; the rest names the exact command.
+- The **tour** has four pages instead of eleven. The long texts are behind "More" in Settings.
+- The logo still opens the app, then the cascade lights up like the pipes of an organ. It can be skipped, turned off and
+  played again. Reduced motion removes every movement.
+
+## 2. How it is built
+
+- `soos-scene`: the drawings as pure functions of numbers, `std` only, no allocation per frame after the first one.
+- `soos-settings`: the closed catalogue of the settings and the state of each row, from the text of the files. The
+  three programs that own the files read the texts of the page with their real parsers in their own tests (DUI51).
+- `soos-gui-onboarding`: what the app reads and changes on this PC, moved out of `soos-gui` as it was.
+- `crates/gui/src/interface/`: a page is a function of the state that returns what the person asked for (`Ask`).
+  `app.rs` alone carries it out; `submit_task` stays the only door to a task and one administrator prompt is open at a
+  time.
+- No shader, no paint callback, no new dependency from outside the workspace.
+
+Found on the way and corrected:
+
+- egui takes one frame off every delay it is asked for: the background asked for 30 pictures per second instead of 20.
+- `soos-remote` refuses `locate_funnel` without `allow_funnel`, and the app before could write exactly that. The page now
+  has the position over the Internet turned off first, by the person. `keys_to_clear`, pinned by a test, is unchanged:
+  its extension is a question to the owner.
+
+## 3. Contracts that changed
+
+The list was approved with GitHub #920 (section 11), completed on 2026-12-25 with the rows marked "added". Every other
+test is untouched. No row lost a guarantee: when the function under test left, the test follows the function that draws
+the same thing now.
+
+| Contract | Before | Now |
+|---|---|---|
+| GUX3 | `Metrics::for_width`: right column 250 to 300 points, margins 20 to 40 | `Grid::new`: exact values at the design frame; margin at least 20 and right column at least 250 points down to 900 x 600; never above the largest scale |
+| GUX4 (added) | the switch of the header: on and `PauseDaemon` when active, off and `ResumeDaemon` when inactive, inert when not known or busy, "Waiting for authorization..." | the menu of the service: `Ask::Pause`, `Ask::Resume`, no button when not known or busy, "Waiting for the administrator password."; "paused" only for a pause made by this window |
+| GUX8 | three tab names; old widgets draw in a bare context | "Live", "Enrollment", "Profiles", "Settings", exact; the new controls draw in a bare context |
+| GUX9 | passes of the false bold land on distinct whole pixels | weights are font families installed by `theme::apply`; no letter is painted twice, at 1, 1.25, 1.5 and 2 |
+| GUX10 | progress bar: no fill at 0, label readable | pipes: none stands at 0, exactly one per sample, sixteen at most, the waiting ones stay low |
+| GUX11 | tiles shrink, then leave, before the card scrolls; the profiles column ends level | the decoration shrinks, then leaves, before a function loses its place, also under three notices; every column ends level |
+| GUX12 | picture at least 500 x 350 at 1120 x 780, 450 x 300 at 900 x 600, 450 x 250 for a 16:9 enrolment | the same numbers on the real grid |
+| GFP3 (added) | ids inside a card do not depend on what is drawn before | the same for every control and for the buttons of a dialog |
+| GRE6 (added) | `render_status_banner` draws in a bare context | the card of `interface::feed` draws in a bare context, and its title and sentence are on screen |
+| GMO7 | the panel of the daemon repaints only while busy | the bar asks for nothing over 120 frames in each state; the dialog that waits for the password only for the ambient repaint |
+| GMO8 | overlay colours from the last frame | the same, with the unit of the window and the verdict of the frame |
+| GMO9 | no `Spinner` in two files; "Waiting for authorization..." visible | no `Spinner` in any source; the sentence of the dialog and the star visible, full and reduced motion |
+| GMO11 | the pill slides between tabs | the pill fades in at its place in 0.2 s, nowhere else, goes on from what is on screen when interrupted, at once with reduced motion |
+| GMO13 | the star tile turns when the daemon is paused | the line under the logo tells a confirmed state, whole on its first frame |
+| GMO21 | a stat tile that flickers is whole within `T_SHORT` | the same for the score tile, and a refusal never fades |
+| GMO22 (added) | camera problems whole on their first frame, title in `WARN_TEXT` or `DANGER` | the same on the new card, for every error kind, title in the colour of a title |
+| BRV2, BRV6 | V17 to 9.5 s, switch of the header last | V17 to 8.0 s, then "Orgue" to 10.0 s, status line last; frame counts 590 to 610 and 630 |
+| GLP2, GLP3, GLP6 | the list is asked for once, when the tab opens | only by a click, one question per click, never again by itself |
+| RAC3 | "12.5 ms" on the picture | "12 ms", whole milliseconds |
+| PXY45, HWG3, SSW8 | exact words of the state rows | the new words, as exact, with their note |
+| OBT1, OBT14-OBT16 | `FEATURES.len() + 2` = 11 pages, an overview reopened by "Features" | 4 pages in order, saturating at both ends, reopened by Settings; the same assertions on `interface/tour.rs` |
+| GDP2 (`test_550_every_tour_page_...`) | the note of a paused feature names the header | the exact note on the three rows that need the service, and "Not known for your account" where the state is unknown |
+| BRV5, BRV6 (tour in the harness) | fields of the old `TourView` | fields of the new one, same assertions |
+| ITA17, ITA34 (part), ITA70 | constants and `threshold_line` of the old row | the row of Settings from the files: off, armed, kill switch, unreadable, root; the same seven cases of the threshold |
+| LEY5, review 6 of #840 | constants of the old row, `row_detail` | `file_refused` and the exact words of the row; the switch works without quickshell |
+| PTR-S5, CWD1 | "Features" in the phone tour and the setup | "Settings" |
+| Paths of the crate split (IA1b, AFC7, CWD2, LEY, polkit, presence, PTR) | `crates/gui/src/...` | `crates/gui-onboarding/src/...`, both crates scanned where a rule covers the app |
+| PFP1 | closed list of the files that name `presence.disable` | the catalogue added |
+| `gcv_review_tests` | two invented times in a frame | the fields that remain |
+
+`scripts/candid_review.sh` (added): a deleted file counted as a dropped `forbid(unsafe_code)`. The rule now looks at
+the roots of its crate, which must still forbid unsafe code. Three tests, the first ones of this rule.
+
+## 4. Checks
+
+Figures of 2026-12-25, one laptop on mains power in the mode "power-saver", simulated camera, window of 2568 x 1482:
+
+| Measure | Before | Now | Budget of #920 |
+|---|---|---|---|
+| First window | 144 to 200 ms (15 starts, median 170) | 175 to 207 ms (5 starts, median 182) | not above before |
+| Memory in use, Live | 148 MB | 156 MB | + 30 MB |
+| Program | 38,498,672 bytes | 39,558,856 bytes | + 3 MB |
+| Interface thread per frame, Live | 0.55 ms | 0.76 ms | + 10 % |
+| Interface thread at rest, Profiles / Settings | 0 / no such page | 3.9 % / 4.9 % of one core | 4 % |
+| Pictures per second at rest | 0 | 20, none without the focus or with reduced motion | 20 |
+
+**Not met**: the time per frame of Live (+ 0.21 ms, which is 0.6 % of one core at the 30 pictures per second of a
+camera), Settings at rest (4.9 % in this mode), and the first window by about 10 ms, within the spread of the
+measure. The analysis of a real face is not in these figures.
+
+(gate, candid review and critical path: completed before the pull request is ready)
+
+## 5. Limits and what is left
+
+- Not seen with a real camera nor with a real administrator prompt: DUI109, by the owner.
+- The typeface is still the one of egui: Geist has to be downloaded and bundled, which is a question to the owner.
+- No screen reader hears the app yet: every control has its name, eframe is built without `accesskit`.
+- The values of `daemon.toml` are read only. One Save with one password is #920.6, the phone tile #920.7, each in its
+  own pull request.

@@ -13,7 +13,7 @@ goes wrong the normal password prompt takes over.
 [![Platform: Linux](https://img.shields.io/badge/platform-Linux-lightgrey)](Docs/DISTRIBUTION_DEPLOYMENT.md)
 
 <p align="center">
-  <img src="Docs/assets/screenshots/gui-live-inspection.png" alt="soos app live model diagnostic: a drawn placeholder face with its detection box, landmarks, liveness score and telemetry" width="840">
+  <img src="Docs/assets/screenshots/gui-live-inspection.png" alt="soos app, Live page: a drawn placeholder face with its box and landmarks, what the analysis reads, the liveness score and the avatar" width="840">
 </p>
 
 <p align="center"><sub>soos app live diagnostic. The face is a drawn placeholder and every detection, liveness and

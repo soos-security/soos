@@ -62,7 +62,8 @@ output for NaN, ±inf, zero lengths and empty polylines) and allocation-free.
 
 ## 3. Use in `soos-gui`
 
-`crates/gui/src/reveal.rs` (`RevealDriver`) owns a `Reveal`, flattens the contours once when the reveal starts,
+`crates/gui/src/reveal.rs` (`RevealDriver`) keeps its own clock and phase and asks `frame_at` for each picture, not
+`Reveal`, whose last steps are those of the web page. It flattens the contours once when the reveal starts,
 rasterizes two white mask textures (the wordmark union and the star) once on the first `Running` frame and tints them
 with vertex colours, and paints the overlay on `Order::Tooltip` after the app and the first-run tour. It strips the
 input the app must not see while the reveal is up, skips on a click, a tap or any key, waits for the motion preference
