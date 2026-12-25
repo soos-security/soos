@@ -1,8 +1,9 @@
 # Architect Spec — New Interface of the soos App (`feat/gui-interface-rework`)
 
-Phase 1 document. The ticket is the product contract (screens, texts, settings, budgets); this file fixes the
-code: crates, modules, types, rules, test plan and the order of the work. Normative look: `Docs/UI_DESIGN.md`.
-Normative motion: `Docs/UI_MOTION.md` as amended by the ADR of this rework. Matrix prefix: `DUI`.
+Phase 1 document, revision 2. GitHub #920 (umbrella #904) is the product contract (screens, texts, settings, budgets);
+this file fixes the code: crates, modules, types, rules, test plan and the order of the work. ADR "[2026-12-25] New
+Interface of the soos App". Normative look: `Docs/UI_DESIGN.md`. Normative motion: `Docs/UI_MOTION.md` section 13.
+Matrix prefix: `DUI`.
 
 ## 1. What decides the architecture
 
@@ -76,10 +77,12 @@ pub const GLASS_PALE: f32 = 0.75;                        // share of the pale in
 pub struct Glass { /* texels -> triangle and weights, blurred picture */ }
 impl Glass {
     pub fn new(bands: &Bands) -> Self;
-    pub fn update(&mut self, bands: &Bands);             // per frame
+    pub fn of_opening(opening: &Opening) -> Self;        // the glass of the tiles that arrive
+    pub fn update(&mut self, bands: &Bands);             // per frame, at rest: mixed with the pale
+    pub fn follow(&mut self, opening: &Opening);         // per frame, during the opening: without the pale
     pub fn pixels(&self) -> &[[u8; 4]];                  // opaque, row by row from the top
     pub fn uv(fit: Fit, p: [f32; 2]) -> [f32; 2];        // window point -> picture, 0..=1
-    pub fn bounds() -> ([u8; 3], [u8; 3]);               // darkest and brightest value it can ever take
+    pub fn bounds() -> ([u8; 3], [u8; 3]);               // darkest and brightest value at rest (after `update`)
 }
 ```
 
@@ -87,7 +90,7 @@ The picture is built from the colours the bands hold at that moment (three corne
 once), blurred with the prototype's kernel (`exp(-f² / 22)`, 15 taps at 160 x 90) and mixed with the pale. `bounds`
 feeds the contrast tests: the text of the app must stay readable on both ends.
 
-### 2.4 `opening.rs`: "Orgue"
+### 2.4 `opening.rs`: the start-up "Orgue"
 
 ```rust
 pub const OPENING_START_S: f32 = 6.5;                    // clock of the start-up: V17 plays before and behind it
@@ -96,6 +99,11 @@ pub const BAR_AT_S: f32 = 8.6;
 pub const STATUS_AT_S: f32 = 9.4;
 
 pub struct Arrival { pub glass: f32, pub text: f32, pub rise: f32, pub scale: f32 }
+impl Arrival {
+    pub fn layers(self) -> (f32, [u8; 4]);               // opacity of the picture, colour laid over it
+    pub fn edge_light(self, light: f32, p: [f32; 2], out: [f32; 2], deep: f32) -> [u8; 4];
+}
+pub fn tile_light(at: f32) -> f32;                       // light the opening throws on the edges of the tiles
 pub fn tile(at: f32, centre_x: f32) -> Arrival;          // `centre_x` in frame pixels
 pub fn bar(at: f32) -> Arrival;
 pub fn status_line(at: f32) -> f32;                      // 0.0..=1.0 of its length
@@ -135,7 +143,7 @@ pub fn tube(mesh: &mut Mesh, tube: &Tube, pixel: f32);
 ```
 
 The drawing also darkens the two sides of the picture under the pipes and sends one sheet of light across it for each
-sample, as in the prototype. `taken` is the number of samples the session really holds. The pipes follow it with their own clock, because four
+sample or burst of samples, as in the prototype. `taken` is the number of samples the session really holds. The pipes follow it with their own clock, because four
 samples can arrive within 0.13 s, and they never show more light than samples: `taken` pipes at most stand up.
 
 ### 2.6 `horizon.rs`: the relief of the score
@@ -189,7 +197,7 @@ impl Avatar {
 - The instrument round the head is part of the drawing: a ring round the neck for the yaw, an arc on the right for the
   pitch, an arc over the head for the roll. Each is pale; the part between zero and the angle drawn is blue and ends
   with a tick. The far half of the ring passes behind the head.
-- The eyes blink on a fixed uneven rhythm. It is decoration and is never fed by the camera; `still` keeps them open.
+- The eyes stay open and still: the app does not read them, so a blink would be a movement without a reading.
 
 ## 3. Crate `soos-settings` (`crates/settings`)
 
@@ -201,14 +209,19 @@ own section of this file before the settings step starts (section 9), after the 
 | File | Contents |
 |---|---|
 | `app.rs` | wiring only: constructor, worker, tasks, outcomes, notices, save paths, which page is open |
-| `interface/theme.rs` tokens in `theme.rs` | new names beside the old ones; no old value changes |
+| `theme.rs` | the new tokens beside the old ones; no old value changes |
 | `interface/grid.rs` | the grid of the ticket for any window: `u`, tab pills, notch, tiles of each page (pure) |
 | `interface/stage.rs` | textures and meshes of `soos-scene`, repaint rate, pause when hidden, reduced motion |
 | `interface/glass.rs` | one tile: shadow, fill, rim |
 | `interface/controls.rs` | button, switch, segments, stepper, menu, slider, field, tag, row: one look, one focus mark, one name each |
 | `interface/icons.rs` | the line icons, as polylines |
 | `interface/shell.rs` | background, bar, tabs, notch, status line, service menu, notices, messages, dialogs, Fondu |
-| `interface/live.rs`, `enroll.rs`, `profiles.rs`, `settings.rs`, `phone.rs`, `tour.rs` | one file per page |
+| `interface/camera.rs` | why there is no picture: title, sentence, buttons, details, for every camera state |
+| `interface/feed.rs` | the picture with its layers, the sentences over it, the card that replaces it |
+| `interface/head.rs` | the avatar tile, shared by Live and Enrollment |
+| `interface/dialogs.rs` | the question, the wait for the administrator password |
+| `interface/live.rs`, `enrollment.rs`, `profiles.rs`, `settings.rs`, `tour.rs` | one file per page |
+| `thresholds.rs` | the thresholds of the daemon for the preview |
 
 Rules:
 
@@ -216,22 +229,35 @@ Rules:
    carries it out. No page submits a task, reads a file or starts a thread.
 2. The tile content keeps its size in the worst state of its own page: nothing moves when a state changes.
 3. Warnings are painted at full strength on the first frame of a page, Fondu included.
-4. `App::logic` drains the outcomes and asks the question before closing, so a hidden window still answers.
+4. `App::logic` drains the outcomes and asks the question before closing, so a hidden window still answers; a close
+   request received while hidden is cancelled there and the window comes back with the question.
 5. The camera only matters to Live and Enrollment. Profiles and Settings open without a frame.
 6. Repaint: Live and Enrollment at the rate of the frames; the cascade alone at 20 per second at most with
-   `request_repaint_after`; nothing when the window is hidden, minimised or covered, or when motion is reduced.
+   `request_repaint_after`; nothing when the window has not the focus (Wayland tells neither "minimised" nor "covered",
+   but both take the focus away), or when motion is reduced. The relief of the score stands still when no new picture
+   has come for half a second.
 7. The picture uses one texture for its whole life (`TextureHandle::set`).
+8. A warning that is known ends the start-up at once: remote camera view, alarm that went off, developer store, failed
+   action, camera problem. A camera view that this account does not have is the usual case, not a problem. A stopped
+   service does not end it: its sentence stands whole over the picture. The tour waits for the end of the start-up.
+9. On Profiles and Settings the vision worker neither analyses nor asks for a picture (`WorkerSharedInput::camera_idle`).
+10. The preview judges with the thresholds of `daemon.toml` (`soos_enrollment_cli::read_enrollment_thresholds`, the
+    reader of `soos-enroll`). When the file cannot be used, the built-in ones stand in and the analysis says so.
+11. A normal user is never given a match score or word: the template is readable by root or in the developer store
+    only. The score tile then shows the liveness, and "Compare with" says why (decision A of the ticket).
 
 ## 5. Security and truth invariants touched
 
 | Invariant | How it is kept |
 |---|---|
 | One administrator prompt at a time | `submit_task` stays the only caller of `self.tasks.submit(` |
-| Fail-closed camera rules | `camera_mode`, `camera_source`, `ipc_camera` are not edited |
+| Fail-closed camera rules | the decisions of `camera_mode` and `ipc_camera` are not edited; `camera_source` only gains "Try again", which asks the same question again and never changes its answer (DUI35, DUI36) |
 | Remote camera view notice first on every page | `render_notices` stays in `app.rs` and calls `remote_view_notice(` first |
 | Unknown daemon never looks active | `DaemonSwitch::present` is reused; the opening draws the status line from the same value |
 | No new information leaves the daemon | the match score of a normal user is not added here (owner decision A of the ticket) |
-| No biometric data kept longer | the new drawings receive numbers (score, pose), never a frame, a crop or an embedding |
+| No biometric data kept longer | the new drawings receive numbers (score, pose), never a frame, a crop or an embedding; the last score and the last aligned face leave with their frame |
+| A warning is never delayed | `Page::warning` paints without veil nor arrival; rule 8 of section 4; tests DUI72, DUI74 |
+| Opening a page never asks for a password | the list of profiles is asked by "Show profiles" only |
 | Nothing new runs as root | the settings writer is a separate pull request with its own audit |
 
 ## 6. Performance

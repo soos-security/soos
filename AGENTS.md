@@ -115,6 +115,7 @@ soos/
 │   ├── admin-cli/          # non-biometric diagnostic CLI
 │   ├── gui/                # soos-gui package: the desktop app, program `soos` (`soos-gui` is a deprecated alias link; GitHub #832)
 │   ├── brand-reveal/       # soos-brand-reveal pure timeline and geometry of the GUI start-up brand reveal (std only)
+│   ├── scene/              # soos-scene pure drawings of the desktop interface: cascade, glass, opening, organ pipes, score relief, avatar head (std only; GitHub #920)
 │   ├── remote/             # soos-remote user-level lock status, remote lock and opt-in unlock companion
 │   ├── web-crypto/         # soos-web-crypto pure WebAuthn verification, Web Push crypto and CSPRNG seam of soos-remote (GitHub #671)
 │   ├── preview-jpeg/       # soos-preview-jpeg pure JPEG path of the soos-remote live camera view (GitHub #671)

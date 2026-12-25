@@ -17,6 +17,7 @@ Welcome to the technical documentation for **soos** (local zero-trust facial ver
 | [**Development Workflow & Branching**](DEVELOPMENT_WORKFLOW.md) | Branch strategy, multi-agent TDD cycle, PR loop, and automated Copilot review. | Contributors, AI Agents |
 | [**Conventional Commits Specification**](COMMIT_CONVENTION.md) | Standardized commit message format, allowed types and scopes, and hook validation. | Contributors, AI Agents |
 | [**GUI Application**](GUI_APPLICATION.md) | The `soos` desktop app (package `soos-gui`; `soos-gui` is its deprecated alias command): threading model (background daemon polling, off-UI-thread `pkexec`), camera error banners, stderr logging and the brand visual design system (palette, header, page layouts). | GUI Developers, Support |
+| [**UI Design**](UI_DESIGN.md) | The look of the soos app: direction, colours and their contrast, grid, glass, shell, controls and the drawings that carry a reading. | GUI Developers, Designers |
 | [**UI Motion**](UI_MOTION.md) | Motion system of `soos-gui` and the `soos-remote` web app: tokens, spring (overshoot at most 4 %), signature star move, per-component specs, reduced motion (web `prefers-reduced-motion`, GUI XDG portal and overrides), egui repaint budget, static prototype. | GUI Developers, Web Developers, Owner |
 | [**Security & Code Quality Guidelines**](SECURITY_AND_QUALITY_GUIDELINES.md) | Compiler profiles, workspace lints, panic safety and secure coding rules. | All Contributors, AI Agents |
 | [**PAM Docker Test Matrix**](PAM_DOCKER_TEST_MATRIX.md) | Dockerized PAM matrix T1–T15 (`tests/docker/test_suite.sh`, `pam_test_runner`) and its expected outcomes. | PAM Developers, DevOps |
@@ -24,6 +25,7 @@ Welcome to the technical documentation for **soos** (local zero-trust facial ver
 | [**Camera V4L2 Crate**](CAMERA_V4L_CRATE.md) | `soos-camera-v4l` MMAP capture manager, format negotiation and `mock-camera` feature. | Daemon Developers |
 | [**Frame Crate**](FRAME_CRATE.md) | `soos-frame` pure, I/O-free `Frame`, `PixelFormat` and `SensorType` shared by capture and vision. | Vision Developers, Daemon Developers |
 | [**Brand Reveal Crate**](BRAND_REVEAL_CRATE.md) | `soos-brand-reveal` pure timeline and geometry of the `soos-gui` start-up brand reveal (V17). | GUI Developers |
+| [**Scene Crate**](SCENE_CRATE.md) | `soos-scene` pure drawings of the desktop interface: cascade, glass, opening, organ pipes, score relief, avatar head. | GUI Developers |
 | [**soos-cli Crate**](SOOS_CLI_CRATE.md) | `soos-cli`, the terminal entry point: a small menu and the `admin`/`enroll` subcommands, forwarded unchanged to `soos-admin` and `soos-enroll` (GitHub #832). | Users, Operators, Maintainers |
 | [**Setup Wizard Crate**](SETUP_TUI_CRATE.md) | `soos-setup-tui` setup wizard: the interactive full-screen `soos-setup` and its non-interactive mode, both driving `scripts/setup.sh` (GitHub #707). | Maintainers, Operators |
 | [**Ring Crate**](RING_CRATE.md) | `soos-ring` find-my-PC ring of the phone companion: generated alarm, audio-sink supervisor, restore guarantee. | Remote Companion Developers, Security Reviewers |

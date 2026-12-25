@@ -792,6 +792,8 @@ mod tests {
             "sonar",
             // GitHub #819 PR 2: the user-level audio helper of the sonar (41 -> 42).
             "sonar-helper",
+            // GitHub #920: the pure drawings of the desktop interface.
+            "scene",
         ];
 
         for crate_name in business_crates {
@@ -4531,6 +4533,11 @@ mod brand_reveal_spec_contract;
 /// `std` only, no I/O, only `soos-gui` depends on it, docs page, workspace trees, project facts.
 #[cfg(test)]
 mod brand_reveal_crate_contract;
+
+/// `soos-scene` crate rules (GitHub #920, ADR 2026-12-25, matrix DUI20 to DUI25): forbid unsafe, `std`
+/// only, no clock, no I/O, only `soos-gui` depends on it, docs page, workspace trees, project facts.
+#[cfg(test)]
+mod scene_crate_contract;
 
 /// Setup wizard engine `soos-setup-tui` (GitHub #707 first slice, matrix STW12): own crate,
 /// forbid unsafe, light dependencies, no shell or privilege, no dependent, every emitted
