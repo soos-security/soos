@@ -90,11 +90,12 @@ the same thing now.
 | PTR-S5, CWD1 | "Features" in the phone tour and the setup | "Settings" |
 | Paths of the crate split (IA1b, AFC7, CWD2, LEY, polkit, presence, PTR) | `crates/gui/src/...` | `crates/gui-onboarding/src/...`, both crates scanned where a rule covers the app |
 | PFP1 | closed list of the files that name `presence.disable` | the catalogue added |
-| `gcv_review_tests` | two invented times in a frame | the fields that remain |
+| `gcv_review_tests` | two invented times in a frame; the message of two faces contains "one face" | the fields that remain; the message is exactly "Only one person at a time" |
+| `store_task_tests` (added) | the message of a busy store contains "another soos operation is using the template store" and "try again" | exactly "Another soos operation is using the profiles. Try again." |
 
 `scripts/candid_review.sh` (added): a deleted file counted as a dropped `forbid(unsafe_code)`. The rule now looks at
-the roots of its crate, and at every crate root that the branch adds: all of them must forbid unsafe code. The crates
-`gui-onboarding`, `scene` and `settings` join the list of business crates. Five tests, the first ones of this rule.
+the roots of its crate, and at the roots of every crate that gains a file: all of them must forbid unsafe code. The
+crates `gui-onboarding`, `scene` and `settings` join the list of business crates. Six tests, the first ones of this rule.
 
 ## 4. Checks
 
@@ -122,7 +123,7 @@ for each run; "before" is `309fc5b8`. Seconds.
 | Now | 38.4 | same | 3.1 | 0.9 | 3.1 | 4.0 | 1.8 |
 
 The path is the same and the three new crates build beside `zbus`, off the path. The difference of the totals is within
-the spread of the measure. `crates/gui/src` is 18,040 lines, under the 20,000 of BL7.
+the spread of the measure. `crates/gui/src` is 18,112 lines, under the 20,000 of BL7.
 
 The four commands of the full gate (format, clippy, tests, `cargo deny`) and the candid review are recorded in the pull
 request. `cargo deny` is not installed on this machine: only CI runs it, and `Cargo.lock` gains no package from outside
@@ -132,6 +133,8 @@ the workspace.
 
 - Not seen with a real camera nor with a real administrator prompt: DUI109, by the owner.
 - The typeface is still the one of egui: Geist has to be downloaded and bundled, which is a question to the owner.
+- The menu of the service says "Face unlock is turned on" where the approved text said "ready": lost mode refuses the
+  face too, and only an administrator can read it. #920.6 brings that reading.
 - No screen reader hears the app yet: every control has its name, eframe is built without `accesskit`.
 - The values of `daemon.toml` are read only. One Save with one password is #920.6, the phone tile #920.7, each in its
   own pull request.

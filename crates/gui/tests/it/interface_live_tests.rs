@@ -586,6 +586,79 @@ fn test_dui113_a_camera_that_stopped_gives_no_reading() {
     assert!(show(&one).0, "a new picture brings them back");
 }
 
+/// Without a face or with a refused one, the words of the last picture are no reading either once the
+/// camera stopped.
+#[test]
+fn test_dui113_the_last_verdict_ends_with_the_camera() {
+    let empty = LatestFrameData {
+        detections: Vec::new(),
+        pad_result: None,
+        ..frame(1)
+    };
+    let refused = LatestFrameData {
+        pad_live: false,
+        ..frame(1)
+    };
+    let alice = Comparison::With {
+        name: "alice",
+        score: Some(0.6),
+        threshold: 0.5,
+    };
+    let card = card(&Absence::NotStarted);
+    for (frame, with, words) in [
+        (empty, NOBODY, "Waiting for a face."),
+        (refused, alice, "This is not a live face."),
+    ] {
+        let mut page = Bench::new(DESIGN, MotionPrefs::REDUCED);
+        let (mut score, mut head) = (Score::default(), Head::default());
+        let view = View {
+            feed: Feed {
+                picture: Some((&frame, egui::TextureId::default())),
+                card: &card,
+                details: false,
+                paused: false,
+                busy: false,
+            },
+            aligned: None,
+            layers: Layers::default(),
+            with,
+            people: &[],
+            lines: &[],
+        };
+        page.show(|page| live::show(page, &view, &mut score, &mut head));
+        assert!(page.says(words));
+        for _ in 0..70 {
+            page.show(|page| live::show(page, &view, &mut score, &mut head));
+        }
+        assert!(!page.says(words), "{words}");
+        assert!(page.says("No new picture from the camera."));
+    }
+}
+
+/// The start-up ends at once for a camera with a problem, not for one that rests while no page shows it.
+#[test]
+fn test_dui73_a_resting_camera_is_no_problem() {
+    for calm in [
+        CameraStatus::Suspended,
+        CameraStatus::Starting,
+        CameraStatus::Ready,
+    ] {
+        assert!(!Absence::Status(calm).is_problem(), "{calm:?}");
+    }
+    let busy = CameraStatus::Error {
+        kind: CameraErrorKind::DeviceBusy,
+        failures: 1,
+    };
+    for absence in [
+        Absence::Status(CameraStatus::Stopped),
+        Absence::Status(busy),
+        Absence::OwnerUnknown,
+        Absence::NotStarted,
+    ] {
+        assert!(absence.is_problem(), "{absence:?}");
+    }
+}
+
 /// The relief moves with the pictures of the camera. When none has come for a second the score goes with
 /// it, and the page asks for nothing: a camera that stopped never looks alive.
 #[test]

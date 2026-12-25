@@ -1471,7 +1471,7 @@ impl Whole {
             state: DaemonState::Active,
             busy: false,
             paused_here: false,
-            off: None,
+            face: None,
             lost: None,
             absence_lock: None,
         };

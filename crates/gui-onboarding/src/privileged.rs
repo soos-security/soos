@@ -115,6 +115,29 @@ pub enum PrivilegedOutcome {
     },
 }
 
+/// What an action answers when its worker ends without an outcome.
+fn lost(action: &PrivilegedAction) -> PrivilegedOutcome {
+    let cause = Err(
+        "The operation stopped without an answer. Look at its result before you try again"
+            .to_owned(),
+    );
+    match action {
+        PrivilegedAction::PauseDaemon => PrivilegedOutcome::DaemonPaused(cause),
+        PrivilegedAction::ResumeDaemon => PrivilegedOutcome::DaemonResumed(cause),
+        PrivilegedAction::ListProfiles => {
+            PrivilegedOutcome::ProfilesListed(cause.map(|()| Vec::new()))
+        }
+        PrivilegedAction::ImportTemplate { uid, .. } => PrivilegedOutcome::TemplateImported {
+            uid: *uid,
+            result: cause,
+        },
+        PrivilegedAction::DeleteTemplate { uid } => PrivilegedOutcome::TemplateDeleted {
+            uid: *uid,
+            result: cause,
+        },
+    }
+}
+
 /// Executes privileged actions. May block for as long as the Polkit dialog is open.
 pub trait PrivilegedExecutor: Send + Sync {
     /// Runs `action` to completion and reports its outcome.
@@ -419,10 +442,15 @@ impl TaskRunner {
         let executor = Arc::clone(&self.executor);
         let notify = Arc::clone(&self.notify);
         let tx = self.tx.clone();
+        let lost = lost(&action);
         let handle = thread::Builder::new()
             .name("soos-gui-privileged".to_string())
             .spawn(move || {
-                let outcome = executor.execute(action);
+                let run = std::panic::AssertUnwindSafe(|| executor.execute(action));
+                let outcome = std::panic::catch_unwind(run).unwrap_or_else(|_| {
+                    tracing::error!("privileged operation worker panicked");
+                    lost
+                });
                 let _ = tx.send(outcome);
                 notify();
             })?;

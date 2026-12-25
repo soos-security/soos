@@ -17,7 +17,7 @@ use soos_scene::{Horizon, Reading};
 use soos_vision::FaceQualityRejection;
 
 use super::controls::{self, Choice, Tone};
-use super::feed::{self, Feed, WHOLE};
+use super::feed::{self, Feed, Fresh, WHOLE};
 use super::grid::Unit;
 use super::head::{self, Head, DASH};
 use super::shell::{self, Page};
@@ -184,6 +184,10 @@ fn advice(rejection: Option<FaceQualityRejection>) -> &'static str {
     }
 }
 
+/// The camera has stopped sending pictures.
+const SILENT: Verdict<'static> =
+    Verdict::Nothing("No reading", Words::Say("No new picture from the camera."));
+
 /// The reliefs of the score, kept from one frame to the next.
 #[derive(Default)]
 pub struct Score {
@@ -191,31 +195,10 @@ pub struct Score {
     relief: Triangles,
     /// Sequence of the frame whose reading they were given last.
     read: Option<u64>,
-    /// Sequence of the frame on screen, and when it came.
-    shown: Option<(u64, f64)>,
+    shown: Fresh,
 }
 
 impl Score {
-    /// `frame`, unless nothing new came for a second: what it says is not a reading any more.
-    fn fresh<'f>(
-        &mut self,
-        ctx: &egui::Context,
-        frame: Option<&'f LatestFrameData>,
-    ) -> Option<&'f LatestFrameData> {
-        let now = ctx.input(|i| i.time);
-        let since = frame.map(|frame| match self.shown {
-            Some((sequence, since)) if sequence == frame.sequence => (sequence, since),
-            _ => (frame.sequence, now),
-        });
-        self.shown = since;
-        let left = since?.1 + FRESH_S - now;
-        if left <= 0.0 {
-            return None;
-        }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
-        frame
-    }
-
     /// Gives the reliefs the reading of `frame`, once, lets the time pass and gives back what is still
     /// true: without a reading they go at once, and without a new one for a second they go as well.
     fn follow<'a>(
@@ -238,7 +221,7 @@ impl Score {
             ctx.request_repaint();
         }
         if reading.is_some() && self.horizon.figure().is_none() {
-            return Verdict::Nothing("No reading", Words::Say("No new picture from the camera."));
+            return SILENT;
         }
         said
     }
@@ -266,9 +249,6 @@ impl View<'_> {
     }
 }
 
-/// How long a picture stands for the present.
-const FRESH_S: f64 = 1.0;
-
 /// Rows of the analysis that are always there.
 pub const ROWS: usize = 6;
 
@@ -280,9 +260,12 @@ pub fn show(
     head: &mut Head,
 ) -> Option<Ask> {
     let tiles = page.grid.live(ROWS + view.lines.len());
-    let said = verdict(view.frame(), &view.with);
-    let said = score.follow(page.ui.ctx(), view.frame(), said);
-    let fresh = score.fresh(page.ui.ctx(), view.frame());
+    let fresh = score.shown.frame(page.ui.ctx(), view.frame());
+    let said = match (view.frame(), fresh) {
+        (Some(_), None) => SILENT,
+        _ => verdict(fresh, &view.with),
+    };
+    let said = score.follow(page.ui.ctx(), fresh, said);
     let picture = picture_tile(page, tiles.get(0), view, fresh);
     let compare = page.tile(tiles.get(1), |ui, unit| {
         analysis(ui, unit, tiles.get(1), view, fresh)

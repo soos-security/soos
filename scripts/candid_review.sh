@@ -209,19 +209,21 @@ UNSAFE_HITS=$(echo "$RAW_DIFF" | grep -E '^\+[^+].*\bunsafe\b' || true)
 FORBIDDEN_UNSAFE=$(git diff "$MERGE_BASE" -- "${BUSINESS_PATHS[@]}" 2>/dev/null | grep -E '^\+[^+].*\bunsafe\b' | grep -vE '^\+\s*//' || true)
 # A removed attribute only counts if the file no longer declares it (moves/reformatting are fine).
 # A deleted file counts too, unless every root of its crate still forbids unsafe code in all its modules,
-# and so does every root this change adds: the code may have moved there.
+# and so does every root of the crates that gain a file: the code may have moved there.
 still_forbids_unsafe() {
-    local file="$1" src="${1%%/src/*}/src" root verdict=1
+    local file="$1" src root verdict=1
     if [[ -e "$file" ]]; then
         grep -qE '^[[:space:]]*#!\[forbid\(unsafe_code\)\]' "$file"
         return
     fi
-    for root in "$src/lib.rs" "$src/main.rs" \
-        $(git diff --name-only --diff-filter=A "$MERGE_BASE" -- 'crates/*/src/lib.rs' 'crates/*/src/main.rs'); do
-        [[ -e "$root" ]] || continue
-        grep -qE '^[[:space:]]*#!\[forbid\(unsafe_code\)\]' "$root" || return 1
-        verdict=0
-    done
+    while IFS= read -r src; do
+        for root in "$src/lib.rs" "$src/main.rs"; do
+            [[ -e "$root" ]] || continue
+            grep -qE '^[[:space:]]*#!\[forbid\(unsafe_code\)\]' "$root" || return 1
+            verdict=0
+        done
+    done < <({ echo "$file"; git diff --no-renames --name-only --diff-filter=A "$MERGE_BASE" -- 'crates/*/src/*.rs'; } \
+        | sed 's#/src/.*#/src#' | sort -u)
     return "$verdict"
 }
 REMOVED_FORBID=""

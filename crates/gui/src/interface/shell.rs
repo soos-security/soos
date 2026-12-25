@@ -305,6 +305,19 @@ pub const TABS: [(AppTab, &str, &Icon); 4] = [
     (AppTab::Settings, "Settings", &icons::SETTINGS),
 ];
 
+/// What the face opens on this PC, from the settings that were read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    /// Turned off by its flag.
+    Off,
+    /// The security key unlocks without it.
+    Unused,
+    /// The security key is needed too.
+    WithKey,
+    /// The face alone unlocks.
+    Alone,
+}
+
 /// What the menu under the logo knows about the service. A `None` was not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Service {
@@ -314,8 +327,8 @@ pub struct Service {
     pub busy: bool,
     /// The pause was made by this window.
     pub paused_here: bool,
-    /// Face unlock is turned off by its flag.
-    pub off: Option<bool>,
+    /// What the face opens.
+    pub face: Option<Face>,
     /// Lost mode is on.
     pub lost: Option<bool>,
     /// The PC locks when its owner leaves, so the camera stays on.
@@ -349,15 +362,23 @@ impl Service {
                 Some(("Resume", Ask::Resume)),
             ),
             DaemonState::Active => {
-                let sentence = match (self.lost, self.off, self.absence_lock) {
+                // Turned on, never "ready": lost mode, which only an administrator can read, may
+                // still refuse the face.
+                let sentence = match (self.lost, self.face, self.absence_lock) {
                     (Some(true), ..) => Some("Lost mode is on. Only the password opens this PC."),
-                    (_, Some(true), _) => Some("Face unlock is turned off in Settings."),
-                    (_, Some(false), Some(true)) => Some(
-                        "Face unlock is ready. The camera stays on to lock this PC when you leave.",
-                    ),
-                    (_, Some(false), Some(false)) => {
-                        Some("Face unlock is ready. The camera turns on only when it is needed.")
+                    (_, Some(Face::Off), _) => Some("Face unlock is turned off in Settings."),
+                    (_, Some(Face::Unused), _) => {
+                        Some("Your face is not used to unlock. The security key is.")
                     }
+                    (_, Some(Face::WithKey), _) => {
+                        Some("Your face and your security key unlock this PC together.")
+                    }
+                    (_, Some(Face::Alone), Some(true)) => Some(
+                        "Face unlock is turned on. The camera stays on to lock this PC when you leave.",
+                    ),
+                    (_, Some(Face::Alone), Some(false)) => Some(
+                        "Face unlock is turned on. The camera turns on only when it is needed.",
+                    ),
                     (_, _, _) => None,
                 };
                 (title, sentence, Some(("Pause", Ask::Pause)))

@@ -21,6 +21,7 @@ use soos_gui::feature_control::{
     SystemProgramRunner,
 };
 use soos_gui::onboarding::owned_by_euid;
+use soos_gui::privileged::{PrivilegedAction, PrivilegedExecutor, PrivilegedOutcome, TaskRunner};
 
 fn euid() -> u32 {
     nix::unistd::geteuid().as_raw()
@@ -91,6 +92,62 @@ fn test_obt_dead_worker_reports_a_failed_change() {
         "{outcomes:?}"
     );
     assert!(!runner.privileged_in_flight());
+}
+
+impl PrivilegedExecutor for PanickingExecutor {
+    fn execute(&self, _action: PrivilegedAction) -> PrivilegedOutcome {
+        panic!("executor failure");
+    }
+}
+
+/// A page that waits for an administrator action always gets an answer: its own failure.
+#[test]
+fn test_obt_dead_privileged_worker_reports_a_failure() {
+    for (action, own) in [
+        (
+            PrivilegedAction::ImportTemplate {
+                uid: 7,
+                embedding: zeroize::Zeroizing::new(vec![0.1]),
+            },
+            (|outcome| {
+                matches!(
+                    outcome,
+                    PrivilegedOutcome::TemplateImported {
+                        uid: 7,
+                        result: Err(_)
+                    }
+                )
+            }) as fn(&PrivilegedOutcome) -> bool,
+        ),
+        (PrivilegedAction::DeleteTemplate { uid: 7 }, |outcome| {
+            matches!(
+                outcome,
+                PrivilegedOutcome::TemplateDeleted {
+                    uid: 7,
+                    result: Err(_)
+                }
+            )
+        }),
+        (PrivilegedAction::PauseDaemon, |outcome| {
+            matches!(outcome, PrivilegedOutcome::DaemonPaused(Err(_)))
+        }),
+        (PrivilegedAction::ResumeDaemon, |outcome| {
+            matches!(outcome, PrivilegedOutcome::DaemonResumed(Err(_)))
+        }),
+        (PrivilegedAction::ListProfiles, |outcome| {
+            matches!(outcome, PrivilegedOutcome::ProfilesListed(Err(_)))
+        }),
+    ] {
+        let mut runner = TaskRunner::new(Arc::new(PanickingExecutor), Arc::new(|| {}));
+        runner.submit(action).unwrap();
+        let mut outcomes = Vec::new();
+        assert!(wait_until(SETTLE_TIMEOUT, || {
+            outcomes.extend(runner.poll());
+            !runner.is_busy()
+        }));
+        assert_eq!(outcomes.len(), 1);
+        assert!(own(&outcomes[0]), "{outcomes:?}");
+    }
 }
 
 #[test]

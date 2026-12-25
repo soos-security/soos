@@ -20,6 +20,7 @@ use soos_biometric_store::BiometricTemplate;
 use soos_camera_v4l::{CameraManager, CameraStatus};
 use soos_enrollment_cli::audit;
 use soos_enrollment_cli::service::EnrolledUserSummary;
+use soos_settings::Value;
 use soos_vision::VisionPipeline;
 
 use crate::camera_mode::CameraMode;
@@ -46,7 +47,7 @@ use crate::interface::head::Head;
 use crate::interface::live::{self, Comparison, Layers};
 use crate::interface::profiles;
 use crate::interface::settings;
-use crate::interface::shell::{self, Fondu, Message, Notice, Page, Service, Shared, Veil};
+use crate::interface::shell::{self, Face, Fondu, Message, Notice, Page, Service, Shared, Veil};
 use crate::interface::stage::Stage;
 use crate::interface::tour::{show_tour, TourEvent, TourView};
 use crate::interface::Ask;
@@ -505,7 +506,7 @@ impl SoosApp {
 
     /// Whether the camera has a problem: more than a picture to come.
     fn camera_has_problem(&self) -> bool {
-        !card(&self.camera_absence()).calm
+        self.camera_absence().is_problem()
     }
 
     /// Drops the displayed frame when the camera source was switched (no stale feed).
@@ -1099,14 +1100,30 @@ impl SoosApp {
         on_bar.or(on_notice).or(asked)
     }
 
+    /// What the face opens, from the flag file and the mode of the security key.
+    fn face(&self) -> Option<Face> {
+        if self.features.global_disabled? {
+            return Some(Face::Off);
+        }
+        match self.reading.as_ref()?.known.value("hwkey.mode")? {
+            Value::Word("off" | "fallback") => Some(Face::Alone),
+            Value::Word("key_and_face") => Some(Face::WithKey),
+            Value::Word("key_only") => Some(Face::Unused),
+            _ => None,
+        }
+    }
+
     /// What the menu under the logo knows.
     fn service(&self) -> Service {
         Service {
             state: self.daemon_state(),
             busy: self.prompt_open(),
             paused_here: self.pause_guard.paused_by_session(),
-            off: self.features.global_disabled,
-            lost: None,
+            face: self.face(),
+            lost: self
+                .reading
+                .as_ref()
+                .and_then(|reading| reading.known.on("latch.lost-mode")),
             // On, the camera stays on only when the account unlocks on arrival too, which only an
             // administrator can read.
             absence_lock: self
@@ -1214,11 +1231,9 @@ impl SoosApp {
                     feed,
                     enrollment: &self.enrollment,
                     developer: matches!(self.store, GuiStore::Developer { .. }),
-                    unlocks: match (self.features.global_disabled, self.daemon_state()) {
-                        (Some(true), _) => Some(false),
-                        (Some(false), DaemonState::Active) => Some(true),
-                        _ => None,
-                    },
+                    unlocks: self.face().filter(|face| {
+                        *face == Face::Off || self.daemon_state() == DaemonState::Active
+                    }),
                     testable: !self.store.uses_polkit(),
                     rows,
                 };

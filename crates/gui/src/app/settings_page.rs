@@ -43,10 +43,13 @@ impl SoosApp {
         settings::show(page, &view, &mut self.look.settings)
     }
 
-    /// Whether the switches wait: for the administrator password, for the end of a change, or for the
-    /// state after it, so that no click answers to the state before.
+    /// Whether the switches wait: for the administrator password, for a change to start or to end, or
+    /// for the state after it, so that no click answers to the state before.
     pub(super) fn changes_wait(&self) -> bool {
-        self.prompt_open() || self.feature_runner.is_changing() || self.settling
+        self.prompt_open()
+            || self.feature_runner.is_changing()
+            || self.waiting_action.is_some()
+            || self.settling
     }
 
     /// Reads the features again, then the settings, when the window gets the focus back: another
@@ -114,6 +117,7 @@ impl SoosApp {
     /// Carries out a feature change in the background.
     pub(super) fn submit_feature(&mut self, action: FeatureAction) {
         if self.tasks.is_busy() || self.feature_runner.is_changing() {
+            self.also_off = None;
             self.failure = Some(sentence(
                 "another operation is in progress; try again in a moment",
             ));
@@ -123,7 +127,10 @@ impl SoosApp {
             Ok(()) => {}
             // Only a reading is running: the change follows it.
             Err(FeatureRunnerError::Busy) => self.waiting_action = Some(action),
-            Err(e) => self.failure = Some(sentence(&e.to_string())),
+            Err(e) => {
+                self.also_off = None;
+                self.failure = Some(sentence(&e.to_string()));
+            }
         }
     }
 

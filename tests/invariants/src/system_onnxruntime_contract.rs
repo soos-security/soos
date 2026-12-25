@@ -57,7 +57,7 @@ const MSRV: &str = "1.92";
 const WORKSPACE_ORT_LINE: &str = "ort = { version = \"=2.0.0-rc.13\", default-features = false, \
                                   features = [\"std\", \"ndarray\", \"tracing\"] }";
 
-/// The five crates whose build graph contains `ort` (`cargo tree -i ort`).
+/// The six crates whose build graph contains `ort` (`cargo tree -i ort`).
 const ORT_CRATES: [(&str, &str); 6] = [
     ("crates/inference-ort/Cargo.toml", "soos-inference-ort"),
     ("crates/vision/Cargo.toml", "soos-vision"),

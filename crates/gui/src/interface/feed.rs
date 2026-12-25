@@ -10,7 +10,7 @@
 
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, Id, Pos2, Rect, Sense, TextureId, Ui, Vec2,
+    self, pos2, vec2, Align, Align2, Color32, Context, Id, Pos2, Rect, Sense, TextureId, Ui, Vec2,
     WidgetInfo, WidgetType,
 };
 
@@ -77,6 +77,34 @@ pub fn caption(ui: &Ui, unit: Unit, place: Rect, text: &str, up: f32) {
         .rect_filled(rect, unit.radius(), theme::DARK.gamma_multiply(0.93));
     ui.painter()
         .galley(rect.center() - galley.size() / 2.0, galley, theme::WHITE);
+}
+
+/// Seconds after which a frame says nothing of the present any more.
+const FRESH_S: f64 = 1.0;
+
+/// The frame on screen, and when it came.
+#[derive(Default)]
+pub struct Fresh(Option<(u64, f64)>);
+
+impl Fresh {
+    /// `frame`, unless nothing new came for a second: what it says is not a reading any more.
+    pub fn frame<'f>(
+        &mut self,
+        ctx: &Context,
+        frame: Option<&'f LatestFrameData>,
+    ) -> Option<&'f LatestFrameData> {
+        let now = ctx.input(|i| i.time);
+        self.0 = frame.map(|frame| match self.0 {
+            Some((sequence, since)) if sequence == frame.sequence => (sequence, since),
+            _ => (frame.sequence, now),
+        });
+        let left = self.0?.1 + FRESH_S - now;
+        if left <= 0.0 {
+            return None;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        frame
+    }
 }
 
 /// The service does not run: said on the picture, with the way out, at full strength.

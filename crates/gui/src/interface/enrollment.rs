@@ -21,11 +21,11 @@ use soos_scene::{Pipes, Stage};
 use soos_vision::FaceQualityRejection;
 
 use super::controls::{self, Kind, BUTTON_H};
-use super::feed::{self, Feed};
+use super::feed::{self, Feed, Fresh};
 use super::glass::RADIUS;
 use super::grid::Unit;
 use super::head::{self, Head};
-use super::shell::{Page, Veil};
+use super::shell::{Face, Page, Veil};
 use super::stage::Triangles;
 use super::{icons, Ask};
 use crate::enrollment_target::{EnrollmentTarget, EnrollmentTargetError};
@@ -123,9 +123,9 @@ pub struct View<'a> {
     pub enrollment: &'a EnrollmentGuiState,
     /// Profiles are saved in the developer store, which unlocks nothing.
     pub developer: bool,
-    /// Whether a saved face unlocks this PC now; `None` when that is not known, or while the
-    /// service does not run.
-    pub unlocks: Option<bool>,
+    /// What a saved face opens now; `None` when that is not known, or while the service does not
+    /// run.
+    pub unlocks: Option<Face>,
     /// The profile that was just saved can be read, so the face can be compared with it on Live.
     pub testable: bool,
     /// Lines of the analysis on Live: the avatar stays where it is when the page changes.
@@ -170,6 +170,7 @@ pub struct Organ {
     /// Refusals of the session that were said, and the time until which the last one is.
     refusals: usize,
     refused_until: f64,
+    shown: Fresh,
     /// Number of the frame that the person sees and that the session may go on from. To take after
     /// each frame of the window: it is `None` when the page did not show the whole picture.
     pub seen: Option<u64>,
@@ -202,7 +203,8 @@ pub fn show(
 ) -> Option<Ask> {
     let tiles = page.grid.enroll(view.rows);
     let state = State::of(view.enrollment);
-    let picture = picture_tile(page, tiles.get(0), view, state, organ);
+    let fresh = organ.shown.frame(page.ui.ctx(), view.frame());
+    let picture = picture_tile(page, tiles.get(0), view, state, organ, fresh);
     let form = page.tile(tiles.get(1), |ui, unit| {
         form(ui, unit, tiles.get(1), view, state)
     });
@@ -219,7 +221,7 @@ pub fn show(
             theme::T_LONG,
             theme::EASE_STANDARD,
         );
-        head::show(page, tile, view.frame(), head, built);
+        head::show(page, tile, fresh, head, built);
     }
     picture.or(form)
 }
@@ -234,6 +236,7 @@ fn picture_tile(
     view: &View<'_>,
     state: State,
     organ: &mut Organ,
+    fresh: Option<&LatestFrameData>,
 ) -> Option<Ask> {
     let ctx = page.ui.ctx().clone();
     let refusals = match state {
@@ -248,9 +251,9 @@ fn picture_tile(
         State::Running => Stage::Running { taken },
         State::Captured | State::Saving | State::Saved | State::NotSaved => Stage::Done,
     };
-    let yaw = head::pose(view.frame()).map_or(0.0, |pose| pose.yaw);
+    let yaw = head::pose(fresh).map_or(0.0, |pose| pose.yaw);
     let (dt, still) = (ctx.input(|i| i.stable_dt), motion::prefs(&ctx).reduced);
-    organ.pipes.clear(view.frame().and_then(face));
+    organ.pipes.clear(fresh.and_then(face));
     if organ.pipes.step(stage, yaw, dt, still) {
         ctx.request_repaint();
     }
@@ -284,6 +287,10 @@ fn picture_tile(
             let line = "Photos and screens are refused";
             guidance_box(ui, unit, foot, "A live face is required", line);
         }),
+        (State::Running, _, Some(_)) if fresh.is_none() => page.over(|ui, unit| {
+            let line = "No new picture from the camera.";
+            guidance_box(ui, unit, foot, "No reading", line);
+        }),
         (State::Running, _, Some(frame)) if frame.failed => page.over(|ui, unit| {
             let line = "This picture could not be analysed.";
             guidance_box(ui, unit, foot, "No reading", line);
@@ -312,8 +319,10 @@ fn picture_tile(
             let enrolled = format!("{} is enrolled", target.username);
             let text = match view.unlocks {
                 _ if view.developer => "Saved in the developer store. It does not unlock this PC.",
-                Some(true) => "You can now unlock this PC with your face",
-                Some(false) => "Face unlock is turned off in Settings.",
+                Some(Face::Alone) => "You can now unlock this PC with your face",
+                Some(Face::WithKey) => "Your face now unlocks this PC, with your security key",
+                Some(Face::Unused) => "Your face is not used to unlock. The security key is.",
+                Some(Face::Off) => "Face unlock is turned off in Settings.",
                 None => &enrolled,
             };
             sentence(ui, unit, foot, text);

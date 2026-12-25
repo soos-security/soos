@@ -27,6 +27,15 @@ pub enum Absence {
     NotStarted,
 }
 
+impl Absence {
+    /// Whether the camera has a problem. A picture to come is none, and neither is the camera that
+    /// rests while no page shows it.
+    #[must_use]
+    pub fn is_problem(&self) -> bool {
+        *self != Self::Status(CameraStatus::Suspended) && !card(self).calm
+    }
+}
+
 /// The words of the picture tile when there is no picture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {

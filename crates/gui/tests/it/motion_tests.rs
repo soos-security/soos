@@ -836,7 +836,7 @@ fn service(state: DaemonState, busy: bool) -> Service {
         state,
         busy,
         paused_here: false,
-        off: None,
+        face: None,
         lost: None,
         absence_lock: None,
     }

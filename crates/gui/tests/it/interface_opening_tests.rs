@@ -90,7 +90,7 @@ impl Start {
             state: self.state,
             busy: false,
             paused_here: false,
-            off: None,
+            face: None,
             lost: None,
             absence_lock: None,
         };

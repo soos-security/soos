@@ -61,7 +61,7 @@ fn test_gux9_weights_are_font_families_and_no_letter_is_drawn_twice() {
         state: DaemonState::Active,
         busy: false,
         paused_here: false,
-        off: None,
+        face: None,
         lost: None,
         absence_lock: None,
     };

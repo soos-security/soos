@@ -1164,7 +1164,7 @@ mod window {
         window.assert_says(&["List up to date"], &["could not be read"]);
     }
 
-    /// Turns "Face unlock" off and on; `open` lets a reading of the features through.
+    /// Turns "Face unlock" off and on and arms the alarm; `open` lets a reading of the features through.
     struct Switches {
         off: AtomicBool,
         open: AtomicBool,
@@ -1173,6 +1173,13 @@ mod window {
 
     impl FeatureExecutor for Switches {
         fn execute(&self, action: FeatureAction) -> FeatureOutcome {
+            if action == FeatureAction::SetIntruderAlarm(true) {
+                self.changes.fetch_add(100, Ordering::SeqCst);
+                return FeatureOutcome::Applied {
+                    action,
+                    result: Ok(()),
+                };
+            }
             let FeatureAction::SetSystemFlag { present, .. } = action else {
                 while !self.open.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(1));
@@ -1250,6 +1257,27 @@ mod window {
         wait(&mut window, &|w| w.bench.says("Face unlock is on"));
         assert_eq!(changes(), 2);
         assert!(!switches.off.load(Ordering::SeqCst));
+
+        // The window gets the focus back, so the features are read: a click made meanwhile waits for
+        // that reading, and no other click takes its place.
+        draw_for_a_while(&mut window);
+        switches.open.store(false, Ordering::SeqCst);
+        for focused in [false, true] {
+            window.bench.focused = focused;
+            window.draw();
+        }
+        window.click_at(switch);
+        window.click("Protection");
+        for _ in 0..2 {
+            // The button, then the one of its question, when there is one.
+            let words = window.bench.words();
+            let at = words.iter().rfind(|(text, _)| text == "Turn on").unwrap().1;
+            window.click_at(at.center());
+        }
+        switches.open.store(true, Ordering::SeqCst);
+        wait(&mut window, &|w| w.bench.says("Face unlock is off"));
+        draw_for_a_while(&mut window);
+        assert_eq!(changes(), 3, "the first click, and nothing else");
     }
 
     /// The question before a deletion says what that store does: a developer store unlocks nothing.

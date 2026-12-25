@@ -27,7 +27,7 @@ use soos_gui::interface::enrollment::{self, Organ, State, View};
 use soos_gui::interface::feed::Feed;
 use soos_gui::interface::head::Head;
 use soos_gui::interface::live;
-use soos_gui::interface::shell::{Page, Shared, Veil};
+use soos_gui::interface::shell::{Face, Page, Shared, Veil};
 use soos_gui::interface::stage::Stage;
 use soos_gui::interface::Ask;
 use soos_gui::motion::{self, MotionPrefs};
@@ -118,7 +118,7 @@ struct Enroll {
     paused: bool,
     busy: bool,
     developer: bool,
-    unlocks: Option<bool>,
+    unlocks: Option<Face>,
     testable: bool,
     organ: Organ,
     head: Head,
@@ -141,7 +141,7 @@ impl Enroll {
             paused: false,
             busy: false,
             developer: false,
-            unlocks: Some(true),
+            unlocks: Some(Face::Alone),
             testable: false,
             organ: Organ::default(),
             head: Head::default(),
@@ -250,12 +250,16 @@ fn states() -> [(&'static str, EnrollmentPhase, Option<EnrollmentReading>); 8] {
     [
         ("enroll", EnrollmentPhase::Ready, None),
         (
-            "enroll-cours",
+            "enroll-running",
             EnrollmentPhase::Running,
             Some(said(9, Feedback::PromptTurnRight)),
         ),
         ("enroll-stopped", EnrollmentPhase::Running, Some(stopped())),
-        ("enroll-fini", EnrollmentPhase::Running, Some(last.clone())),
+        (
+            "enroll-captured",
+            EnrollmentPhase::Running,
+            Some(last.clone()),
+        ),
         ("enroll-saving", EnrollmentPhase::Saving, Some(last.clone())),
         ("enroll-saved", EnrollmentPhase::Saved(alice()), None),
         (
@@ -396,7 +400,7 @@ fn test_dui81_every_state_says_its_words_and_offers_its_button() {
         // The samples can be given up until they are written, and never while they are.
         let held = matches!(
             picture,
-            "enroll-cours" | "enroll-guidance" | "enroll-fini" | "enroll-not-saved"
+            "enroll-running" | "enroll-guidance" | "enroll-captured" | "enroll-not-saved"
         );
         assert_eq!(page.says("Cancel"), held, "{picture}");
         if held {
@@ -421,9 +425,17 @@ fn test_dui81_a_saved_profile_promises_only_what_it_gives() {
     developer.must_say(&["Saved in the developer store. It does not unlock this PC."]);
     assert!(!developer.says(UNLOCKS));
 
-    // Turned off, or not known: the service is paused, or nobody has read whether it is on.
+    // Turned off, not used, not alone, or not known: the service is paused, or nobody has read whether it is on.
     for (unlocks, words) in [
-        (Some(false), "Face unlock is turned off in Settings."),
+        (Some(Face::Off), "Face unlock is turned off in Settings."),
+        (
+            Some(Face::Unused),
+            "Your face is not used to unlock. The security key is.",
+        ),
+        (
+            Some(Face::WithKey),
+            "Your face now unlocks this PC, with your security key",
+        ),
         (None, "alice is enrolled"),
     ] {
         let page = saved().with(|page| page.unlocks = unlocks);
@@ -442,6 +454,22 @@ fn test_dui81_no_second_administrator_prompt_can_be_asked_for() {
 // -------------------------------------------------------------------------------------------------
 // The guidance
 // -------------------------------------------------------------------------------------------------
+
+/// A camera that stopped sending pictures gives no guidance: what the last one said is over.
+#[test]
+fn test_dui82_a_camera_that_stopped_guides_nobody() {
+    let reading = said(4, Feedback::PromptTurnLeft);
+    let mut page = Enroll::new(EnrollmentPhase::Running, Some(reading));
+    page.must_say(&["Turn slowly to the left"]);
+    for _ in 0..70 {
+        page.draw();
+    }
+    page.must_say(&["No reading", "No new picture from the camera."]);
+    assert!(!page.says("Turn slowly to the left"));
+    page.frame.as_mut().unwrap().sequence += 1;
+    page.draw();
+    assert!(!page.says("No reading"), "a new picture brings it back");
+}
 
 #[test]
 fn test_dui82_each_feedback_has_the_words_that_help() {
@@ -618,9 +646,11 @@ fn test_dui84_a_refusal_can_be_read_and_the_session_waits_meanwhile() {
     for _ in 0..60 {
         page.draw();
     }
+    page.frame.as_mut().unwrap().sequence += 1;
+    page.draw();
     page.must_say(&["Turn slowly to the left", "2 of 4"]);
     assert!(!page.says(refusal[0]));
-    assert_eq!(page.organ.seen.take(), Some(NOW));
+    assert_eq!(page.organ.seen.take(), Some(NOW + 1));
 
     // The refusal of a session that was cancelled says nothing of the next one.
     page.hear(EnrollmentReading {
@@ -701,7 +731,7 @@ fn test_dui86_without_a_camera_nothing_starts_and_nothing_said_is_lost() {
 
     for (picture, words, button, ask) in [
         (
-            "enroll-fini",
+            "enroll-captured",
             "All four angles are captured",
             "Save profile",
             Some(Ask::Save),
@@ -836,7 +866,8 @@ fn test_dui88_every_state_fits_in_every_window_and_rests() {
             page.bench
                 .picture(&format!("{picture}-{:.0}x{:.0}", size[0], size[1]));
             page.must_fit(&format!("{picture} {size:?}"));
-            for _ in 0..12 {
+            // Longer than a picture stands for the present: only that moment asks for a frame.
+            for _ in 0..70 {
                 page.draw();
             }
             assert_eq!(

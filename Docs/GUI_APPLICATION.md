@@ -61,9 +61,9 @@ waits on I/O it does not own.
   `import_privacy_tests` contract, owner-approved 2026-10-02, walkthrough 168). The `PrivilegedOutcome` comes
   back over an `mpsc` channel that `SoosApp::handle_task_outcomes` drains each frame; the worker
   wakes the UI with `request_repaint`. Only one privileged action runs at a time
-  (`TaskRunnerError::Busy`), so the user never faces stacked Polkit dialogs; the daemon switch
-  is disabled and replaced by the pending star with "Waiting for authorization..." meanwhile ("Daemon
-  status unknown" while the daemon state is not yet known).
+  (`TaskRunnerError::Busy`), so the user never faces stacked Polkit dialogs: the menu of the service
+  then has no button and says "Waiting for the administrator password.". A worker that ends without
+  an outcome gives the failure of its own action, so no page waits for ever.
 - **Direct-mode store mutations (GitHub #291)**: with a local store (`GuiStore::System` or
   `GuiStore::Developer`) the UI never calls `BiometricStore::enroll` / `delete` itself: both
   take the store lock and may wait up to `STORE_LOCK_TIMEOUT` (5 s) while `soos-enroll` holds
@@ -725,9 +725,9 @@ replaces the old switch of the header:
 
 | `DaemonState` | Menu | Button |
 |---|---|---|
-| `Active` | "Service active", and what it was read to do | "Pause": `PrivilegedAction::PauseDaemon` |
-| `Inactive` | "Service paused" after a pause made by this window, "Service stopped" otherwise | "Resume": `PrivilegedAction::ResumeDaemon` |
-| `Unknown` | "The state of the service is not known." | none |
+| `Active` | "soos is active", and what the face opens: turned on, turned off, with the security key, or not used. Never "ready": lost mode, which only an administrator can read, may still refuse the face | "Pause": `PrivilegedAction::PauseDaemon` |
+| `Inactive` | "soos is paused" after a pause made by this window, "soos is not running" otherwise | "Resume": `PrivilegedAction::ResumeDaemon` |
+| `Unknown` | "The state of soos is not known yet." | none |
 | any, administrator prompt open | "Waiting for the administrator password." | none |
 
 The action goes through `submit_privileged` and is followed by `request_refresh()`. A success is said by a short

@@ -21,7 +21,7 @@ use soos_gui::brand;
 use soos_gui::daemon_control::DaemonState;
 use soos_gui::interface::controls::{self, Kind};
 use soos_gui::interface::grid::{Grid, Unit};
-use soos_gui::interface::shell::{Service, TABS};
+use soos_gui::interface::shell::{Face, Service, TABS};
 use soos_gui::interface::{icons, Ask};
 use soos_gui::theme;
 
@@ -97,7 +97,7 @@ fn service(state: DaemonState, busy: bool) -> Service {
         state,
         busy,
         paused_here: false,
-        off: None,
+        face: None,
         lost: None,
         absence_lock: None,
     }
@@ -135,7 +135,7 @@ fn test_gux4_service_menu_unknown_claims_nothing_and_offers_nothing() {
     for busy in [false, true] {
         // Whatever else is known, nothing is concluded without the state of the service.
         let service = Service {
-            off: Some(false),
+            face: Some(Face::Alone),
             lost: Some(false),
             absence_lock: Some(false),
             ..service(DaemonState::Unknown, busy)
@@ -144,6 +144,61 @@ fn test_gux4_service_menu_unknown_claims_nothing_and_offers_nothing() {
         assert_eq!(title, "The state of soos is not known yet.");
         assert!(sentence.is_none_or(|text| !text.contains("ready")));
         assert_eq!(button, None, "no action without a state");
+    }
+}
+
+/// The menu says what the face opens on this PC, and never that it is ready: lost mode, which only an
+/// administrator can read, may still refuse it.
+#[test]
+fn test_gux4_service_menu_says_what_the_face_opens() {
+    let words = |face, lost, absence_lock| {
+        let service = Service {
+            face,
+            lost,
+            absence_lock,
+            ..service(DaemonState::Active, false)
+        };
+        service.words().1
+    };
+    for lost in [None, Some(false)] {
+        for (face, absence_lock, said) in [
+            (
+                Face::Alone,
+                Some(false),
+                "Face unlock is turned on. The camera turns on only when it is needed.",
+            ),
+            (
+                Face::Alone,
+                Some(true),
+                "Face unlock is turned on. The camera stays on to lock this PC when you leave.",
+            ),
+            (
+                Face::WithKey,
+                Some(false),
+                "Your face and your security key unlock this PC together.",
+            ),
+            (
+                Face::Unused,
+                Some(false),
+                "Your face is not used to unlock. The security key is.",
+            ),
+            (
+                Face::Off,
+                Some(false),
+                "Face unlock is turned off in Settings.",
+            ),
+        ] {
+            assert_eq!(words(Some(face), lost, absence_lock), Some(said));
+        }
+        // What was not read is not said.
+        assert_eq!(words(None, lost, Some(false)), None);
+        assert_eq!(words(Some(Face::Alone), lost, None), None);
+    }
+    for face in [None, Some(Face::Alone), Some(Face::Unused)] {
+        assert_eq!(
+            words(face, Some(true), Some(false)),
+            Some("Lost mode is on. Only the password opens this PC.")
+        );
     }
 }
 

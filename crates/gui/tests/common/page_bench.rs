@@ -42,6 +42,8 @@ pub struct Bench {
     /// Pixels per point.
     pub scale: f32,
     time: f64,
+    /// The window has the focus.
+    pub focused: bool,
     /// What the person does before the next frame.
     pub events: Vec<Event>,
     shapes: Vec<ClippedShape>,
@@ -69,6 +71,7 @@ impl Bench {
             size: size.into(),
             scale: 2.0,
             time: 0.0,
+            focused: true,
             events: Vec::new(),
             shapes: Vec::new(),
             rasterizer: raster::Rasterizer::default(),
@@ -119,7 +122,7 @@ impl Bench {
             max_texture_side: Some(raster::MAX_SIDE),
             time: Some(self.time),
             predicted_dt: 1.0 / 60.0,
-            focused: true,
+            focused: self.focused,
             events: std::mem::take(&mut self.events),
             ..Default::default()
         };

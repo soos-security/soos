@@ -324,6 +324,41 @@ fn test_fil_candid_flags_a_file_that_leaves_for_an_unguarded_crate() {
     }
 }
 
+/// The code may also have gone to a crate that was there before, or to a root that git shows as a
+/// rename: the roots of every crate that gains a file are read.
+#[test]
+fn test_fil_candid_flags_a_file_that_leaves_for_an_old_crate_or_a_renamed_root() {
+    let guarded = format!("{FORBID}{PLAIN}");
+    let library = format!("{FORBID}pub mod old;\n");
+    let long = "pub fn g() -> u32 {\n    1\n}\n".repeat(20);
+    let files = [
+        ("crates/gui/src/lib.rs", library.as_str()),
+        ("crates/gui/src/old.rs", guarded.as_str()),
+        ("crates/driver/src/lib.rs", PLAIN),
+        ("crates/driver/notes.rs", long.as_str()),
+    ];
+    let moves: [(&str, &str, &str); 2] = [
+        ("forbid_old_crate", "crates/driver/src/moved.rs", PLAIN),
+        ("forbid_renamed", "crates/elsewhere/src/lib.rs", &long),
+    ];
+    for (tag, file, text) in moves {
+        let repo = ScratchRepo::new(tag, &files);
+        repo.git(&["checkout", "-q", "-b", "feat/x"]);
+        repo.git(&[
+            "rm",
+            "-q",
+            "crates/gui/src/old.rs",
+            "crates/driver/notes.rs",
+        ]);
+        repo.write("crates/gui/src/lib.rs", &guarded);
+        repo.write(file, text);
+        repo.commit("feat: move the module");
+        let (ok, output) = repo.candid_review();
+        assert!(!ok, "{tag}: {output}");
+        assert!(output.contains("crates/gui/src/old.rs"), "{tag}: {output}");
+    }
+}
+
 /// The crates that hold the code of the desktop app are business crates like the app itself.
 #[test]
 fn test_fil_candid_covers_the_crates_of_the_desktop_app() {

@@ -233,8 +233,12 @@ fn test_gmo21_flickering_score_tile_reaches_full_opacity() {
     let mut bench = Bench::new(DESIGN, MotionPrefs::FULL);
     let (mut score, mut head) = (Score::default(), Head::default());
     let card = card(&Absence::NotStarted);
-    let frames = [frame(1), frame(0)];
+    let mut frames = [frame(1), frame(0)];
+    let mut sequence = 0;
     let mut opacity = |shown: usize| -> f32 {
+        // Each one is a new picture of the camera.
+        sequence += 1;
+        frames[shown].sequence = sequence;
         let view = View {
             feed: Feed {
                 picture: Some((&frames[shown], egui::TextureId::default())),
@@ -298,6 +302,7 @@ fn test_gmo21_a_refusal_never_fades_in() {
     let live = frame(1);
     let mut photo = frame(1);
     photo.pad_live = false;
+    photo.sequence += 1;
     let with = Comparison::With {
         name: "alice",
         score: Some(0.9),

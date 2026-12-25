@@ -18,7 +18,7 @@ use soos_gui::interface::controls::Kind;
 use soos_gui::interface::dialogs::{self, Question};
 use soos_gui::interface::grid::Grid;
 use soos_gui::interface::settings::{self, State, View, DOCUMENTATION};
-use soos_gui::interface::shell::{Page, Service};
+use soos_gui::interface::shell::{Face, Page, Service};
 use soos_gui::interface::Ask;
 use soos_gui::motion::MotionPrefs;
 use soos_gui::preferences::Preferences;
@@ -73,7 +73,7 @@ impl Settings {
                 state: self.service,
                 busy: false,
                 paused_here: true,
-                off: Some(false),
+                face: Some(Face::Alone),
                 lost: None,
                 absence_lock: None,
             },
