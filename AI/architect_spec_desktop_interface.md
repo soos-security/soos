@@ -152,7 +152,9 @@ samples can arrive within 0.13 s, and they never show more light than samples: `
 pub struct Horizon { /* ring of 64 readings, spring, held figure, mesh */ }
 impl Horizon {
     pub fn new() -> Self;
-    /// One reading of the analysis. `None`: there is nothing to compare; the relief empties at once.
+    /// Radius of the bottom right corner, in points; square until then.
+    pub fn round(&mut self, radius: f32);
+    /// One new reading of the analysis. `None`: there is nothing to compare; the relief empties at once.
     pub fn read(&mut self, reading: Option<Reading>);
     pub fn step(&mut self, dt: f32, still: bool) -> bool;                            // per frame; true = still moving
     pub fn draw(&mut self, width: f32, height: f32, pixel: f32) -> &Mesh;            // per frame
@@ -165,6 +167,8 @@ pub struct Reading { pub score: f32, pub threshold: f32, pub accepted: bool }
   point. It is never an average and never the value of the spring.
 - `accepted` comes from the pipeline. The crate never compares a score with a threshold.
 - No reading: no relief, no figure, no trace of the previous person.
+- No new reading for one second, or no painted frame for one second: what is on screen is no longer the last twelve
+  seconds, so it goes too. The caller gives each reading once and keeps calling `step` while the analysis is silent.
 
 ### 2.7 `avatar.rs`: the head
 
@@ -234,8 +238,8 @@ Rules:
 5. The camera only matters to Live and Enrollment. Profiles and Settings open without a frame.
 6. Repaint: Live and Enrollment at the rate of the frames; the cascade alone at 20 per second at most with
    `request_repaint_after`; nothing when the window has not the focus (Wayland tells neither "minimised" nor "covered",
-   but both take the focus away), or when motion is reduced. The relief of the score stands still when no new picture
-   has come for half a second.
+   but both take the focus away), or when motion is reduced. The score goes one second after the last new picture, and
+   its tile says "No reading".
 7. The picture uses one texture for its whole life (`TextureHandle::set`).
 8. A warning that is known ends the start-up at once: remote camera view, alarm that went off, developer store, failed
    action, camera problem. A camera view that this account does not have is the usual case, not a problem. A stopped

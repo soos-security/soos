@@ -38,7 +38,7 @@ no I/O, no thread, no logging, no egui. Only `soos-gui` depends on it (matrix DU
 | `Opening`, `Arrival`, `tile`, `bar`, `status_line`, `OPENING_START_S`, `OPENING_END_S`, `BAR_AT_S`, `STATUS_AT_S` | the start-up "Orgue" from 6.5 s to 10 s and when each piece of the interface arrives on it. At its end it is the cascade at rest, so nothing jumps |
 | `Pipes`, `Stage`, `PIPES` | the 16 organ pipes over the picture of the enrolment: one standing pipe per sample the session holds, never more |
 | `tube`, `Tube` | one pipe of the Profiles page |
-| `Horizon`, `Reading` | the relief of the score: the reading, its mean over 2 s and over 5 s. `figure` is always a real reading |
+| `Horizon`, `Reading` | the relief of the score: the reading, its mean over 2 s and over 5 s. `figure` is always a real reading; everything goes with the face, or one second after the last new reading |
 | `Avatar`, `Pose`, `View`, `light_table`, `LIGHT_SIZE` | the stylised head turned to the measured pose, with one gauge per angle. The light is a small table looked up by the turned normal |
 
 ## 4. The head

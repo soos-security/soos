@@ -83,7 +83,7 @@ impl Canvas {
                     }
                     let under = &mut self.pixels[y * self.width + x];
                     for (k, out) in under.iter_mut().enumerate() {
-                        *out = color[k] + *out * (1.0 - color[3]);
+                        *out = (color[k] + *out * (1.0 - color[3])).min(1.0);
                     }
                 }
             }

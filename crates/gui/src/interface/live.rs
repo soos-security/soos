@@ -184,35 +184,41 @@ fn advice(rejection: Option<FaceQualityRejection>) -> &'static str {
     }
 }
 
-/// Without a new picture for this long, the reliefs stand still: they move with the camera only.
-const STALLED_S: f64 = 0.5;
-
 /// The reliefs of the score, kept from one frame to the next.
 #[derive(Default)]
 pub struct Score {
     horizon: Horizon,
     relief: Triangles,
-    /// Sequence of the frame whose reading they show, and when it was first drawn.
-    read: Option<(u64, f64)>,
+    /// Sequence of the frame whose reading they were given last.
+    read: Option<u64>,
 }
 
 impl Score {
-    /// Gives the reliefs the reading of `frame`, once. Without a reading they go at once.
-    fn read(&mut self, now: f64, frame: Option<&LatestFrameData>, said: &Verdict<'_>) {
+    /// Gives the reliefs the reading of `frame`, once, lets the time pass and gives back what is still
+    /// true: without a reading they go at once, and without a new one for a second they go as well.
+    fn follow<'a>(
+        &mut self,
+        ctx: &egui::Context,
+        frame: Option<&LatestFrameData>,
+        said: Verdict<'a>,
+    ) -> Verdict<'a> {
         let reading = match said {
-            Verdict::Match { reading, .. } | Verdict::Live(reading) => Some(*reading),
+            Verdict::Match { reading, .. } | Verdict::Live(reading) => Some(reading),
             Verdict::Nothing(..) => None,
         };
         let sequence = frame.map(|f| f.sequence).filter(|_| reading.is_some());
-        if reading.is_none() || sequence != self.read.map(|(read, _)| read) {
+        if reading.is_none() || sequence != self.read {
             self.horizon.read(reading);
-            self.read = sequence.map(|sequence| (sequence, now));
+            self.read = sequence;
         }
-    }
-
-    /// Moves the reliefs; `false` when they are at rest.
-    fn step(&mut self, now: f64, dt: f32, still: bool) -> bool {
-        self.read.is_some_and(|(_, since)| now - since < STALLED_S) && self.horizon.step(dt, still)
+        let dt = ctx.input(|i| i.stable_dt);
+        if self.horizon.step(dt, motion::prefs(ctx).reduced) {
+            ctx.request_repaint();
+        }
+        if reading.is_some() && self.horizon.figure().is_none() {
+            return Verdict::Nothing("No reading", Words::Say("No new picture from the camera."));
+        }
+        said
     }
 }
 
@@ -250,8 +256,7 @@ pub fn show(
 ) -> Option<Ask> {
     let tiles = page.grid.live(ROWS + view.lines.len());
     let said = verdict(view.frame(), &view.with);
-    let now = page.ui.input(|i| i.time);
-    score.read(now, view.frame(), &said);
+    let said = score.follow(page.ui.ctx(), view.frame(), said);
     let picture = picture_tile(page, tiles.get(0), view);
     let compare = page.tile(tiles.get(1), |ui, unit| {
         analysis(ui, unit, tiles.get(1), view)
@@ -545,10 +550,10 @@ fn score_fade(ui: &Ui, said: &Verdict<'_>) -> f32 {
 }
 
 fn score_tile(ui: &mut Ui, unit: Unit, tile: Rect, said: &Verdict<'_>, score: &mut Score) {
-    let inner = tile.shrink(unit.px(11.4));
+    let inner = tile.shrink(unit.px(15.4));
     let (label, word, reading) = match said {
         Verdict::Nothing(title, text) => {
-            let left = inner.min.x + unit.px(22.6);
+            let left = tile.min.x + unit.px(34.0);
             let width = inner.max.x - left;
             let font = unit.font(24.0);
             let text = text.to_string();
@@ -583,40 +588,26 @@ fn score_tile(ui: &mut Ui, unit: Unit, tile: Rect, said: &Verdict<'_>, score: &m
             *reading,
         ),
     };
-    let ctx = ui.ctx().clone();
-    let (now, dt) = ctx.input(|i| (i.time, i.stable_dt));
-    if score.step(now, dt, motion::prefs(&ctx).reduced) {
-        ctx.request_repaint();
-    }
-    let pixel = 1.0 / ctx.pixels_per_point();
+    // The design of this drawing is 692 x 189. The figure follows the height of the tile and leaves half
+    // of its width to the relief.
+    let k = (inner.height() / 189.0).min(inner.width() / 346.0);
+    let pixel = 1.0 / ui.ctx().pixels_per_point();
+    score.horizon.round(12.5 * k);
     let mesh = score.horizon.draw(inner.width(), inner.height(), pixel);
     score.relief.set(mesh, inner.min, TextureId::default());
     score.relief.paint(&ui.painter_at(inner));
 
-    // The design of this tile is 692 x 189; it follows the height of the tile.
-    let k = inner.height() / 189.0;
     let at = |x: f32, y: f32| inner.min + vec2(x, y) * k;
-    let color = if reading.accepted {
-        theme::BLUE
-    } else {
-        theme::INK_SECOND
-    };
     if let Some(figure) = score.horizon.figure() {
         let font = |size: f32| egui::FontId::new(size * k, unit.medium(1.0).family);
         let base = at(26.0, 116.0);
-        let digits = controls::on_baseline(ui, base, &figure.to_string(), font(112.0), color);
+        let digits = controls::on_baseline(ui, base, &figure.to_string(), font(112.0), theme::BLUE);
         let after = pos2(digits.max.x + 5.0 * k, base.y);
-        controls::on_baseline(ui, after, "%", font(47.0), color);
+        controls::on_baseline(ui, after, "%", font(47.0), theme::BLUE.gamma_multiply(0.8));
     }
+    controls::on_baseline(ui, at(31.0, 160.0), word, unit.medium(24.0), theme::INK);
     ui.painter().text(
-        at(31.0, 156.0),
-        Align2::LEFT_CENTER,
-        word,
-        unit.medium(24.0),
-        theme::INK,
-    );
-    ui.painter().text(
-        pos2(inner.max.x - 14.0 * k, at(0.0, 26.0).y),
+        tile.right_top() + vec2(-unit.px(26.0), unit.px(30.0)),
         Align2::RIGHT_CENTER,
         &label,
         unit.medium(24.0),

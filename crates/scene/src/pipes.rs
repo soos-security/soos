@@ -40,6 +40,9 @@ const PLACES: [(f32, f32, u8); PIPES] = [
     (1086.24, 70.0, 15),
 ];
 
+/// Room between the head of a pipe and the face above it, in frame pixels.
+const CLEAR: f32 = 12.0;
+
 /// Longest step of time that is played; a longer stall is a pause.
 const LONGEST_S: f32 = 0.05;
 /// Time between two pipes that stand up, when their samples arrive together.
@@ -90,6 +93,10 @@ pub struct Pipes {
     pipes: [Pipe; PIPES],
     heights: [f32; PIPES],
     air: Air,
+    /// Radius of the corners of the picture, in points.
+    radius: f32,
+    /// Left side, right side and lower edge of the face, as shares of the picture.
+    face: Option<[f32; 3]>,
     /// Samples whose pipe has been sent up.
     shown: u8,
     /// Time before the next one may be.
@@ -124,12 +131,39 @@ impl Pipes {
                 sheet: 1.0,
                 to_left: false,
             },
+            radius: 0.0,
+            face: None,
             shown: 0,
             wait: 0.0,
             breath: 0.0,
             chord: 0.0,
             rows: Vec::with_capacity(MOST_ROWS),
             mesh,
+        }
+    }
+
+    /// Gives the drawing the round corners of the picture under it: their radius, in points. They are
+    /// square until then.
+    pub fn round(&mut self, radius: f32) {
+        self.radius = finite(radius).max(0.0);
+    }
+
+    /// Says where the face is, as shares of the picture: its left side, its right side and its lower edge.
+    /// From the next step on, no pipe reaches it.
+    pub fn clear(&mut self, face: Option<[f32; 3]>) {
+        self.face = face.map(|face| face.map(|side| clamp01(finite(side))));
+    }
+
+    /// Highest place that the pipe `i` may take under the face, as a share of the picture height.
+    fn most(face: Option<[f32; 3]>, i: usize) -> f32 {
+        let axis = (i as f32 + 0.5) * PITCH;
+        match face {
+            Some([left, right, foot])
+                if axis + RADIUS > left * WIDE && axis - RADIUS < right * WIDE =>
+            {
+                (1.0 - foot - CLEAR / HIGH).max(0.0)
+            }
+            _ => 1.0,
         }
     }
 
@@ -170,9 +204,14 @@ impl Pipes {
             }
             moving |= *value != to;
         };
+        let lean = finite(yaw).clamp(-90.0, 90.0) / 30.0;
+        if stage == Stage::Idle && air.veil == 0.0 {
+            // Nothing is drawn: a head that moves asks for no frame.
+            air.lean = lean;
+        }
         ease(&mut air.veil, veil, 3.0);
         ease(&mut air.wine, f32::from(stage == Stage::Refused), 7.0);
-        ease(&mut air.lean, finite(yaw).clamp(-90.0, 90.0) / 30.0, 8.0);
+        ease(&mut air.lean, lean, 8.0);
 
         let (stiffness, damping) = if stage == Stage::Done {
             (70.0, 16.0)
@@ -193,13 +232,19 @@ impl Pipes {
                 _ if rank / 4 == self.shown / 4 => 74.0 + 16.0 * (self.breath - far * 0.7).sin(),
                 _ => 40.0,
             } / HIGH;
+            let most = Self::most(self.face, i);
+            let goal = goal.min(most);
             pipe.height.step(goal, stiffness, damping, dt);
+            if pipe.height.value > most {
+                pipe.height = Spring::at(most);
+            }
             pipe.height.value = pipe.height.value.max(0.0);
             pipe.light *= (-dt * 2.4).exp();
             if still || pipe.height.rests_at(goal, 1e-4) {
                 pipe.height = Spring::at(goal);
             }
-            if still || pipe.light < 0.003 {
+            // A sample that is lost takes its light with it.
+            if still || pipe.light < 0.003 || rank >= self.shown {
                 pipe.light = 0.0;
             }
             moving |= pipe.height.value != goal || pipe.light > 0.0;
@@ -215,7 +260,7 @@ impl Pipes {
                 pipe.light = 1.0;
             }
         }
-        // Samples that arrive together share one sheet: it is never cut before it fades out.
+        // Samples that arrive together share one sheet of light: it is never cut before it begins to fade.
         if self.air.sheet > 0.75 {
             self.air.sheet = 0.0;
             self.air.to_left = self.shown / 4 == 1;
@@ -237,16 +282,20 @@ impl Pipes {
         let sizes = [width, height, pixel];
         if sizes.iter().all(|x| x.is_finite() && *x > 0.0) {
             let unit = width / WIDE;
+            let high = height / unit;
             let page = Page {
                 air: self.air,
                 power: self.air.power(),
                 unit,
-                high: height / unit,
+                high,
+                // Wider than this, the fading edge would eat the pipe.
+                edge: (pixel / unit).min(10.0) / 2.0,
+                // Larger than this, it would reach the next column of the veil.
+                radius: (self.radius / unit).min(60.0).min(high / 2.0),
             };
             page.veil(mesh);
             page.sheet(mesh);
-            // Wider than this, the fading edge would eat the pipe.
-            let head = page.head((pixel / unit).min(10.0));
+            let head = page.head();
             let mut axis = PITCH / 2.0;
             for pipe in self.pipes {
                 page.pipe(mesh, pipe, axis, &head, &mut self.rows);
@@ -289,6 +338,19 @@ fn fall(ahead: f32) -> f32 {
 
 fn sheet_color(v: f32) -> Rgb {
     mix3([0.74, 0.84, 1.0], [1.0, 0.82, 0.95], v)
+}
+
+/// Where a round corner turns, as shares of its radius: one column for every 11.25 degrees.
+pub(crate) const TURNS: [f32; 8] = [0.019, 0.076, 0.169, 0.293, 0.444, 0.617, 0.805, 1.0];
+
+/// Distance from one side of a picture to the arc of its round corner, at `x` from the other side. `out`
+/// moves the arc outwards.
+pub(crate) fn notch(x: f32, radius: f32, out: f32) -> f32 {
+    let (across, arc) = (radius - x, radius + out);
+    if across <= 0.0 {
+        return 0.0;
+    }
+    (radius - (arc * arc - across * across).max(0.0).sqrt()).max(0.0)
 }
 
 /// `a` with `k` times `b` added.
@@ -351,7 +413,7 @@ const CLIMB: [f32; 11] = [
     -150.0, -105.0, -72.0, -45.0, -22.0, 0.0, 22.0, 45.0, 72.0, 105.0, 150.0,
 ];
 const MOST_ROWS: usize = 2 + STEPS as usize + CLIMB.len();
-const MOST_CORNERS: usize = 250 + PIPES * (HEAD + MOST_ROWS) * ACROSS;
+const MOST_CORNERS: usize = 450 + PIPES * (HEAD + MOST_ROWS) * ACROSS;
 
 /// The round head from its top to the shoulder, then one row of the straight body.
 type Head = [[Knot; ACROSS]; HEAD + 1];
@@ -366,6 +428,10 @@ struct Page {
     unit: f32,
     /// Height of the picture.
     high: f32,
+    /// Half a physical pixel.
+    edge: f32,
+    /// Radius of the corners of the picture.
+    radius: f32,
 }
 
 impl Page {
@@ -379,24 +445,51 @@ impl Page {
         }
     }
 
+    /// Keeps a corner of the drawing inside the round corners of the picture, or `out` outside their arc.
+    fn trimmed(self, corner: Vertex, out: f32) -> Vertex {
+        let x = corner.x / self.unit;
+        let cut = notch(x.min(WIDE - x), self.radius, out);
+        let y = corner
+            .y
+            .max(cut * self.unit)
+            .min((self.high - cut) * self.unit);
+        Vertex {
+            y: finite(y),
+            ..corner
+        }
+    }
+
     /// The picture goes quieter on its sides while someone enrols.
     fn veil(self, mesh: &mut Mesh) {
-        const SIDES: [f32; 9] = [1.0, 0.92, 0.84, 0.76, 0.67, 0.59, 0.51, 0.43, 0.35];
+        /// Where the light bends on each side, 1 being the border of the picture and 0 its middle.
+        const SIDES: [f32; 8] = [0.92, 0.84, 0.76, 0.67, 0.59, 0.51, 0.43, 0.35];
+        const COLUMNS: usize = 2 * (1 + TURNS.len() + SIDES.len()) + 1;
         if self.air.veil <= 0.0 {
             return;
         }
+        let turns = TURNS.map(|turn| turn * self.radius);
+        let sides = SIDES.map(|side| (1.0 - side) / 2.0 * WIDE);
+        let left = [0.0].into_iter().chain(turns).chain(sides);
+        let right = left.clone().rev().map(|x| WIDE - x);
+        let columns = left.chain([WIDE / 2.0]).chain(right);
         let first = mesh.vertices.len();
-        for v in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            let left = SIDES.iter().map(|side| -side);
-            let sides = left.chain([0.0]).chain(SIDES.iter().rev().copied());
-            mesh.vertices.extend(sides.map(|side| {
-                let x = (side + 1.0) / 2.0 * WIDE;
-                let dim = self.air.dim(x, v);
+        // The first and the last row fade out over the round corners, and take no place elsewhere.
+        for (v, on, out) in [
+            (0.0, 0.0, self.edge),
+            (0.0, 1.0, -self.edge),
+            (0.25, 1.0, -self.edge),
+            (0.5, 1.0, -self.edge),
+            (0.75, 1.0, -self.edge),
+            (1.0, 1.0, -self.edge),
+            (1.0, 0.0, self.edge),
+        ] {
+            mesh.vertices.extend(columns.clone().map(|x| {
+                let dim = self.air.dim(x, v) * on;
                 let color = plus([0.0; 3], [0.02, 0.10, 0.36], dim);
-                self.corner(x, (1.0 - v) * self.high, color, dim)
+                self.trimmed(self.corner(x, (1.0 - v) * self.high, color, dim), out)
             }));
         }
-        cells(mesh, first, 2 * SIDES.len() + 1);
+        cells(mesh, first, COLUMNS);
     }
 
     /// The sheet of light on the picture. The pipes stand before it and carry their own share of it.
@@ -423,15 +516,18 @@ impl Page {
                 let dim = self.air.dim(x, v);
                 let cover = (light - dim).max(0.0) / (1.0 - dim);
                 let color = plus([0.0; 3], sheet_color(v), light);
-                self.corner(x, (1.0 - v) * self.high, color, cover)
+                self.trimmed(
+                    self.corner(x, (1.0 - v) * self.high, color, cover),
+                    -self.edge,
+                )
             }));
         }
         cells(mesh, first, AHEAD.len());
     }
 
-    /// The pattern of the pipes in this frame. `soft`: a physical pixel in frame pixels.
-    fn head(self, soft: f32) -> Head {
-        let edge = soft / 2.0;
+    /// The pattern of the pipes in this frame.
+    fn head(self) -> Head {
+        let edge = self.edge;
         let rings = [26.0, 20.8, 5.2, edge, -edge, -1.0, -1.8, -4.2, -5.0]
             .map(|out: f32| RADIUS + if out < 0.0 { out.min(-edge) } else { out });
         let mut core = [0.0; CORE];
@@ -455,10 +551,40 @@ impl Page {
             let middle = core.iter().map(|x| (x.max(-half).min(half), INNER));
             let right = rings.iter().rev().map(|ring| (ring * sin, *ring));
             for (knot, (x, ring)) in row.iter_mut().zip(left.chain(middle).chain(right)) {
-                *knot = self.air.knot(x, ring * cos, ring, rim);
+                *knot = self.knot(x, ring * cos, ring, rim);
             }
         }
         rows
+    }
+
+    /// The light on a pipe at one corner. `rim`: how white its edge is.
+    fn knot(self, x: f32, y: f32, ring: f32, rim: f32) -> Knot {
+        let out = ring - RADIUS;
+        let n = x / RADIUS;
+        let round = (1.0 - n * n).max(0.0).sqrt();
+        let shine = n + 0.44 - self.air.lean * 0.5;
+        let shine = (-shine * shine * 30.0).exp();
+        let warm = (-(n - 0.80) * (n - 0.80) * 46.0).exp();
+        let white = sm(-5.0, -1.0, out) * rim;
+        let keep = (1.0 - white) * (1.0 - self.air.wine);
+
+        let glow = [white * (1.0 - self.air.wine); 3];
+        let glow = plus(glow, [0.86, 0.92, 1.0], shine * 0.42 * keep);
+        let glow = plus(glow, [0.95, 0.62, 0.86], warm * 0.26 * keep);
+        let glow = plus(
+            glow,
+            [0.44, 0.12, 0.28],
+            (0.55 + 0.60 * round) * self.air.wine,
+        );
+        Knot {
+            x,
+            y,
+            ring,
+            shade: (0.58 + 0.50 * round) * keep,
+            glow: plus(glow, [0.9, 0.55, 0.68], shine * 0.25 * self.air.wine),
+            body: f32::from(out < 0.0),
+            shadow: if out < 0.0 { 0.0 } else { sm(26.0, 0.0, out) },
+        }
     }
 
     fn pipe(self, mesh: &mut Mesh, pipe: Pipe, axis: f32, head: &Head, rows: &mut Vec<f32>) {
@@ -537,35 +663,23 @@ impl Page {
                 self.corner(x, y, plus(color, sheet_color(v), light * alpha), alpha)
             }));
         }
-        cells(mesh, first, ACROSS);
-    }
-}
-
-impl Air {
-    /// The light on a pipe at one corner. `rim`: how white its edge is.
-    fn knot(self, x: f32, y: f32, ring: f32, rim: f32) -> Knot {
-        let out = ring - RADIUS;
-        let n = x / RADIUS;
-        let round = (1.0 - n * n).max(0.0).sqrt();
-        let shine = n + 0.44 - self.lean * 0.5;
-        let shine = (-shine * shine * 30.0).exp();
-        let warm = (-(n - 0.80) * (n - 0.80) * 46.0).exp();
-        let white = sm(-5.0, -1.0, out) * rim;
-        let keep = (1.0 - white) * (1.0 - self.wine);
-
-        let glow = [white * (1.0 - self.wine); 3];
-        let glow = plus(glow, [0.86, 0.92, 1.0], shine * 0.42 * keep);
-        let glow = plus(glow, [0.95, 0.62, 0.86], warm * 0.26 * keep);
-        let glow = plus(glow, [0.44, 0.12, 0.28], (0.55 + 0.60 * round) * self.wine);
-        Knot {
-            x,
-            y,
-            ring,
-            shade: (0.58 + 0.50 * round) * keep,
-            glow: plus(glow, [0.9, 0.55, 0.68], shine * 0.25 * self.wine),
-            body: f32::from(out < 0.0),
-            shadow: if out < 0.0 { 0.0 } else { sm(26.0, 0.0, out) },
+        if !(PITCH..WIDE - PITCH).contains(&axis) {
+            // The first and the last pipe stand in a round corner. Their foot fades out over it.
+            let foot = mesh.vertices.len().saturating_sub(ACROSS);
+            for corner in mesh.vertices.iter_mut().skip(first) {
+                *corner = self.trimmed(*corner, -self.edge);
+            }
+            mesh.vertices.extend_from_within(foot..);
+            for corner in mesh.vertices.iter_mut().rev().take(ACROSS) {
+                let clear = Vertex {
+                    y: self.high * self.unit,
+                    color: [0; 4],
+                    ..*corner
+                };
+                *corner = self.trimmed(clear, self.edge);
+            }
         }
+        cells(mesh, first, ACROSS);
     }
 }
 
@@ -650,12 +764,16 @@ impl Look {
     }
 }
 
-/// Adds one pipe of the Profiles page to `mesh`. `pixel` is the size of a physical pixel in points.
+/// Adds one pipe of the Profiles page to `mesh`. `pixel` is the size of a physical pixel in points: sides
+/// placed on whole pixels are sharp.
 pub fn tube(mesh: &mut Mesh, tube: &Tube, pixel: f32) {
     /// Where the glaze bends, and corners between, from left to right.
     const COLUMNS: [f32; 9] = [0.12, 0.14, 0.20, 0.26, 0.27, 0.36, 0.46, 0.64, 0.82];
     /// The bends of the glaze again, as distances from the middle, for the flat edges.
     const BENDS: [f32; 5] = [0.04, 0.23, 0.24, 0.36, 0.38];
+    /// Corners across the edge and the outline.
+    const RIM: usize = 4;
+    const CORNERS: usize = 2 * RIM + COLUMNS.len();
     let (width, height) = (tube.right - tube.left, tube.bottom - tube.top);
     let sizes = [width, height, pixel, tube.scale];
     if !sizes.iter().all(|x| x.is_finite() && *x > 0.0) {
@@ -714,14 +832,14 @@ pub fn tube(mesh: &mut Mesh, tube: &Tube, pixel: f32) {
         .chain(base)
         .chain([(0.0, height, (0.0, 1.0))]);
 
-    // The light outline lies inside the edge. Thinner than a pixel, it is paler instead.
-    let line = 1.5 * tube.scale;
-    let white = 0.702 * (2.0 * line / (pixel + line)).min(1.0);
+    // The light outline lies inside the edge: 1.5 frame pixels, rounded down to whole physical pixels, one
+    // at least, so that it is as sharp on every side.
+    let line = (1.5 * tube.scale / pixel).floor().max(1.0) * pixel;
     let edge = pixel / 2.0;
-    let depths = [
+    let depths: [_; RIM] = [
         (-edge, 0.0, 0.0),
-        (edge, 1.0, white),
-        ((line - edge).max(edge), 1.0, white),
+        (edge, 1.0, 0.702),
+        (line - edge, 1.0, 0.702),
         (line + edge, 1.0, 0.0),
     ];
     let selected = if tube.old { &OLD } else { &CHOSEN };
@@ -752,5 +870,5 @@ pub fn tube(mesh: &mut Mesh, tube: &Tube, pixel: f32) {
             );
         }
     }
-    cells(mesh, first, 2 * depths.len() + COLUMNS.len());
+    cells(mesh, first, CORNERS);
 }

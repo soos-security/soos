@@ -135,7 +135,7 @@ One look, one keyboard mark and one name each (`interface/controls.rs`).
 | Drawing | What it shows | What it never does |
 |---|---|---|
 | Layers over the picture | the detection of the frame on screen, at once | it is never smoothed nor kept |
-| Score relief (`Horizon`) | three reliefs: the reading, the mean of 2 s, the mean of 5 s. The figure is a real reading, rounded, at most 330 ms old | it is never an average; nothing is left when the face goes; it stands still when the camera stops |
+| Score relief (`Horizon`) | three reliefs: the reading, the mean of 2 s, the mean of 5 s. The figure is a real reading, rounded, at most 330 ms old | it is never an average; nothing is left when the face goes, or one second after the last new picture |
 | Pipes (`Pipes`) | one standing pipe per sample the session holds, 16 in all | never more pipes than samples; never over the face |
 | Avatar (`Avatar`) | the pose the analysis measured, on a stylised head, with a gauge for each of its three angles | never a likeness of the person; its eyes stay open and still, because the app does not read them |
 | Pipes of Profiles (`tube`) | one per profile, the newest the tallest | no other meaning is given to their height |

@@ -1,6 +1,6 @@
 // Makes ../assets/head.bin, the stylised head that src/avatar.rs draws.
 //
-//   node tools/head.mjs            writes the file (about 20 s, the same bytes every time)
+//   node tools/head.mjs            writes the file (about 10 s; the same bytes every time, seen with node 26)
 //   node tools/head.mjs out.bin    writes it somewhere else, to compare
 //
 // The shape is a set of signed distance functions (x to the right, y up, z towards the viewer; the head
@@ -10,15 +10,15 @@
 //
 // File, little endian: u16 points, corners, triangles, marks
 //   point     3 x i16, 1/16384 of a unit
-//   corner    u16 point, 3 x i8 normal (1/127), u8 occlusion (255 = open), u8 material, 0
+//   corner    u16 point, 3 x i8 normal (1/127), u8 occlusion (255 = open), u8 material, u8 layer
 //   triangle  3 x u16 corners, counter-clockwise from outside
 //   mark      3 x i16 place, 3 x i8 normal, u8 1 when a line comes from the mark before
-// Materials: 0 skin, 1 hair, 2 brows, 3 eyes, 4 mouth, 5 glasses.
+// Materials: 0 skin, 1 hair and brows, 2 eyes, 3 mouth, 4 glasses.
+// Layers: 0 the head, 1 what lies on it, 2 what is inside and only shows while the head is being built.
 // A point has two corners where skin and hair meet, one elsewhere. The marks draw horizontal lines round
 // the head, 18 to one unit of height: what shows of the part that is not built yet.
 import { writeFileSync } from 'node:fs';
 
-/* ---------- vectors ---------- */
 const { abs, ceil, cos, exp, floor, max, min, round, sin, sqrt, PI } = Math;
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -27,7 +27,7 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
 const size = (x, y, z = 0) => sqrt(x * x + y * y + z * z);
 const unit = a => { const l = size(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
-/* ---------- the shape: the distance functions of the approved prototype ---------- */
+// the shape: the distance functions of the approved prototype
 const ball = (p, c, r) => {
   const x = p[0] - c[0], y = p[1] - c[1], z = p[2] - c[2];
   const a = size(x / r[0], y / r[1], z / r[2]), b = size(x / (r[0] * r[0]), y / (r[1] * r[1]), z / (r[2] * r[2]));
@@ -91,7 +91,7 @@ const occlusion = (f, p, n) => {
   return max(.1, 1 - o * .6);
 };
 
-/* ---------- fine mesh: one point for each grid cell the surface crosses, then moved onto the surface ---------- */
+// fine mesh: one point for each grid cell the surface crosses, then moved onto the surface
 const net = (f, lo, hi, h) => {
   const [nx, ny, nz] = lo.map((l, i) => ceil((hi[i] - l) / h) + 1), at = (i, j, k) => (k * ny + j) * nx + i;
   const place = (i, j, k) => [lo[0] + i * h, lo[1] + j * h, lo[2] + k * h];
@@ -123,7 +123,7 @@ const net = (f, lo, hi, h) => {
   return { P, F };
 };
 
-/* ---------- the line where the surfaces `a` and `b` meet becomes a chain of edges; `side` < 0 on `a` ---------- */
+// the line where the surfaces `a` and `b` meet becomes a chain of edges; `side` < 0 on `a`
 const crease = ({ P, F }, a, b, side, h) => {
   const meet = p => {
     for (let i = 0; i < 12; i++) {
@@ -155,7 +155,7 @@ const crease = ({ P, F }, a, b, side, h) => {
   return { P, F: G, side: G.map(f => +((f.map(i => S[i]).find(s => s) ?? side(middle(f))) > 0)), meet };
 };
 
-/* ---------- reduction: the edge whose loss shows least goes first (Garland and Heckbert, with the tint as extra axes) ---------- */
+// reduction: the edge whose loss shows least goes first (Garland and Heckbert, with the tint as extra axes)
 const DIM = 6, AXES = [[0, 1, 2, 3, 4], [0, 1, 2, 5]]; // place, then the tint of side 0 (occlusion, cheek) and of side 1 (occlusion)
 const pair = (i, j) => i < j ? j * (j + 1) / 2 + i : i * (i + 1) / 2 + j, CELLS = DIM * (DIM + 1) / 2 + DIM + 1;
 const reduce = ({ P, F, side, meet }, goal, tint, weight) => {
@@ -189,7 +189,7 @@ const reduce = ({ P, F, side, meet }, goal, tint, weight) => {
     line[a].add(b); line[b].add(a);
     for (const i of [a, b]) add(Q[i], X[a], [0, 1, 2], [wide(u), wide(v)], w * 4);
   }
-  /* a heap of [cost, order of entry, a, b, stamps, target] */
+  // a heap of [cost, order of entry, a, b, stamps, target]
   const heap = [], less = (p, q) => p[0] - q[0] || p[1] - q[1]; let entries = 0;
   const push = e => { let i = heap.push(e) - 1; while (i) { const p = i - 1 >> 1; if (less(heap[p], e) <= 0) break; heap[i] = heap[p]; i = p; } heap[i] = e; };
   const pop = () => {
@@ -245,7 +245,6 @@ const reduce = ({ P, F, side, meet }, goal, tint, weight) => {
   return { P: X.map((x, i) => line[i].size ? meet(x.slice(0, 3)) : x.slice(0, 3)), F: keep.map(t => F[t]), side: keep.map(t => side[t]), line: line.map(l => l.size > 0) };
 };
 
-/* ---------- the parts ---------- */
 const VIEWS = [-60, -30, 0, 30, 60].flatMap(y => [-45, -20, 0, 20, 45].map(p => {
   const a = y * PI / 180, b = p * PI / 180;
   return [[-cos(b) * sin(a), sin(b), cos(b) * cos(a)], abs(y) > 30 || abs(p) > 20 ? .3 : 1];
@@ -253,44 +252,46 @@ const VIEWS = [-60, -30, 0, 30, 60].flatMap(y => [-45, -20, 0, 20, 45].map(p => 
 const seen = n => max(.01, ...VIEWS.map(([v, k]) => dot(v, n) > -.1 ? k : 0)); // how much a face shows over the allowed poses
 const cheek = p => p[2] < .2 ? 0 : exp(-(((abs(p[0]) - .36) / .15) ** 2 + ((p[1] + .215) / .105) ** 2));
 
-// the lines where horizontal planes cut a mesh: closed loops, without the points a straight line replaces
-const contours = ({ P, F }) => {
+// the lines where horizontal planes cut the surface of `f`: closed loops, without the points a straight line replaces
+const contours = ({ P, F }, f) => {
   const lines = [];
   for (let n = -14; n < 22; n++) {
     const y = (n + .085) / 18, next = new Map(), key = (a, b) => min(a, b) * 1e6 + max(a, b);
-    for (const f of F) {
-      const cut = f.map((a, i) => [a, f[(i + 1) % 3]]).filter(([a, b]) => P[a][1] < y !== P[b][1] < y);
+    for (const t of F) {
+      const cut = t.map((a, i) => [a, t[(i + 1) % 3]]).filter(([a, b]) => P[a][1] < y !== P[b][1] < y);
       if (cut.length) { const up = P[cut[0][0]][1] < y ? 0 : 1; next.set(key(...cut[up]), cut[1 - up]); }
     }
     while (next.size) {
       let [k] = next.keys(), loop = [];
       while (next.has(k)) { const [a, b] = next.get(k); next.delete(k); loop.push(along(P[a], sub(P[b], P[a]), (y - P[a][1]) / (P[b][1] - P[a][1]))); k = key(a, b); }
+      loop.push(loop[0]);
       const far = (p, a, b) => { const d = sub(b, a), t = max(0, min(1, dot(sub(p, a), d) / (dot(d, d) || 1))); return size(...sub(p, along(a, d, t))); };
       const line = [loop[0]];
-      for (let i = 0, j; i < loop.length; i = j) {
-        for (j = i + 1; j < loop.length; j++) { const to = loop[(j + 1) % loop.length]; if (size(...sub(to, loop[i])) > .16 || loop.slice(i + 1, j + 1).some(p => far(p, loop[i], to) > .002)) break; }
-        line.push(loop[j % loop.length]);
+      for (let a = 0, b; a < loop.length - 1; a = b) {
+        for (b = a + 1; b + 1 < loop.length; b++) { const to = loop[b + 1]; if (size(...sub(to, loop[a])) > .16 || loop.slice(a + 1, b + 1).some(p => far(p, loop[a], to) > .003)) break; }
+        line.push(loop[b]);
       }
-      if (line.length > 4) lines.push(line);
+      if (line.length > 4) lines.push(...line.map((p, i) => [p, slope(f, p), +(i > 0)]));
     }
   }
   return lines;
 };
-let lines;
-const main = () => {
-  const h = .02, fine = crease(net(head, [-1.045, -.995, -1.095], [1.05, 1.3, 1.05], h), skin, hair, p => skin(p) - hair(p), h);
-  lines = contours(fine);
+const twoSided = (f, side, layer, lo, h, goal) => {
+  const fine = crease(net(f, lo, [1.05, 1.3, 1.05], h), skin, hair, side, h), lines = contours(fine, f); // `reduce` works in place
   const shade = (f, p) => f(p) < h ? .13 * occlusion(f, p, slope(f, p)) : 0;
-  const m = reduce(fine, 6300, p => [shade(skin, p), .026 * cheek(p), shade(hair, p)], (f, n) => seen(n));
-  return { ...m, sides: [[skin, 0], [hair, 1]] };
+  const m = reduce(fine, goal, p => [shade(skin, p), .026 * cheek(p), shade(hair, p)], (f, n) => seen(n));
+  return { ...m, sides: [[skin, 0], [hair, 1]], layer, lines };
 };
 // what stands out of the skin of a part laid on it: the hidden bottom costs nothing, so it ends up with few faces
 const laid = (f, material, lo, hi, h, goal) => {
   const out = p => -skin(p), fine = crease(net(p => max(f(p), out(p)), lo, hi, h), f, out, p => out(p) - f(p), h);
   const m = reduce(fine, goal, () => [0, 0, 0], (_, n, side) => side ? 1e-4 : seen(n));
-  return { ...m, sides: [[f, material], [f, material]] };
+  return { ...m, sides: [[f, material]], layer: 1, lines: contours(m, f) };
 };
-const flipped = ({ P, F, sides, ...m }) => ({ ...m, sides, P: P.map(([x, y, z]) => [-x, y, z]), F: F.map(([a, b, c]) => [a, c, b]) });
+const flipped = ({ P, F, lines, ...part }) => {
+  const other = ([x, ...rest]) => [-x, ...rest];
+  return { ...part, P: P.map(other), F: F.map(([a, b, c]) => [a, c, b]), lines: lines.map(([p, n, joined]) => [other(p), other(n), joined]) };
+};
 // a round bar along a path, its two ends rounded; a closed path has none
 const bar = (f, path, r, n, frame) => {
   const P = [], F = [], R = r * PI / n / sin(PI / n); // the n-sided bar is as wide as the round one on average
@@ -303,7 +304,13 @@ const bar = (f, path, r, n, frame) => {
     rings.slice(1).forEach((b, i) => wall(rings[i], b));
     for (const [k, i, o] of [[-1, 0, rings[0]], [1, last, rings.at(-1)]]) { const tip = P.push(at(i, k)[0]) - 1; for (let j = 0; j < n; j++) F.push(k < 0 ? [tip, o + (j + 1) % n, o + j] : [tip, o + j, o + (j + 1) % n]); }
   } else { const rings = path.map(t => ring(frame(t), 1)); rings.forEach((a, i) => wall(a, rings[(i + 1) % rings.length])); }
-  return { P, F, sides: [[f, 5, glasses]] };
+  return { P, F, sides: [[f, 4, glasses]], layer: 1, lines: contours({ P, F }, f) };
+};
+// a bar that sinks into the skin: what is under it is laid on it, turned away from the viewer
+const sunk = ({ P, F, ...part }) => {
+  const cut = crease({ P, F }, part.sides[0][0], skin, p => -skin(p), .01);
+  const up = p => { for (let i = 0; i < 4 && skin(p) < 0; i++) p = along(p, slope(skin, p), -skin(p)); return p; };
+  return { ...part, P: cut.P.map(up), F: cut.F };
 };
 
 // round glasses: two rims leaning back towards the temples, a bridge, two arms
@@ -312,7 +319,8 @@ const lean = x => (x - EYE[0]) * LEAN;
 const rim = P => { const p = right(P); return size(size(p[0] - RIM[0], p[1] - RIM[1]) - RIM[3], p[2] - RIM[2] + lean(p[0])) - RIM[4]; };
 const BRIDGE = [[0, .082, .045], [.05, .078, .044], [.104, .062, .03]].map(([x, y, z]) => [x, y, RIM[2] + z]);
 const ARM = [[.438, .06, RIM[2] - .055], [.560, .075, RIM[2] - .17], [.690, .065, .10]];
-const BENT = [ARM[0], ...[ARM[0], ARM[2]].map(p => along(ARM[1], unit(sub(p, ARM[1])), .012)), ARM[2]]; // each side of the bend keeps its light
+const [FORE, BACK] = [ARM[0], ARM[2]].map(p => along(ARM[1], unit(sub(p, ARM[1])), .012)); // each side of the bend keeps its light
+const BENT = [ARM[0], FORE, ...[0, .25, .5, .75, 1].map(k => along(BACK, sub(ARM[2], BACK), k))]; // short pieces: each has its own depth
 const bridge = P => chain(right(P), BRIDGE, [THIN, THIN, THIN]);
 const arm = P => chain(right(P), ARM, [THIN, THIN, THIN]);
 const glasses = p => min(rim(p), bridge(p), arm(p));
@@ -320,41 +328,47 @@ const rimAt = t => [[RIM[0] + RIM[3] * cos(t), RIM[1] + RIM[3] * sin(t), RIM[2] 
 
 const pairOf = part => [part, flipped(part)];
 const parts = [
-  main(),
-  ...pairOf(laid(eye, 3, [.17, -.085, .60], [.34, .145, .78], .006, 150)),
-  ...pairOf(laid(brow, 2, [.095, .185, .54], [.405, .315, .80], .007, 130)),
-  laid(mouth, 4, [-.185, -.45, .55], [.185, -.335, .85], .005, 200),
+  twoSided(head, p => skin(p) - hair(p), 0, [-1.045, -.995, -1.095], .02, 6260),
+  // what skin and hair share: the skull under the hair and the hollow of the hair, seen from above while the head is built
+  twoSided(p => max(skin(p), hair(p)), p => hair(p) - skin(p), 2, [-1.055, -1.005, -1.105], .028, 240),
+  ...pairOf(laid(eye, 2, [.17, -.085, .60], [.34, .145, .78], .005, 220)),
+  ...pairOf(laid(brow, 1, [.095, .185, .54], [.405, .315, .80], .007, 130)),
+  laid(mouth, 3, [-.185, -.45, .55], [.185, -.335, .85], .0055, 200),
   bar(bridge, [...BRIDGE.slice(1).reverse().map(([x, y, z]) => [-x, y, z]), ...BRIDGE], THIN, 8),
-  ...pairOf(bar(arm, BENT, THIN, 8)),
+  ...pairOf(sunk(bar(arm, BENT, THIN, 8))),
   ...pairOf(bar(rim, Array.from({ length: 36 }, (_, i) => -i * PI / 18), RIM[4], 8, rimAt)),
 ];
 
-/* ---------- the file ---------- */
+for (const { P, F } of parts) { // on some grids two sheets of the fine mesh touch along an edge: move the grid then
+  const next = new Set(F.flatMap(f => f.map((a, i) => a * P.length + f[(i + 1) % 3])));
+  if (next.size !== F.length * 3 || [...next].some(e => !next.has(e % P.length * P.length + floor(e / P.length)))) throw Error('a part is not closed');
+}
+
 const byte = x => round(max(-127, min(127, x * 127))), short = x => round(x * 16384);
 const points = [], corners = [], triangles = [];
 // neighbours in space are neighbours in the file: a frame reads them in one go
 const spread = p => { let k = 0; for (let b = 7; b >= 0; b--) for (const x of p) k = k * 2 + (floor((x + 1.4) / 2.8 * 256) >> b & 1); return k; };
-const all = parts.flatMap(part => {
-  const at = part.P.map(() => ({ point: -1, corners: [-1, -1] }));
-  return part.F.map((f, t) => ({ part, at, f, side: part.side?.[t] ?? 0, key: spread(along([0, 0, 0], along(along(part.P[f[0]], part.P[f[1]], 1), part.P[f[2]], 1), 1 / 3)) }));
+const all = parts.flatMap(({ P, F, side, sides, layer }) => {
+  const at = P.map(() => ({ point: -1, corners: [-1, -1] }));
+  return F.map((f, t) => ({ P, at, f, s: sides[1] ? side[t] : 0, sides, layer, key: spread(along([0, 0, 0], along(along(P[f[0]], P[f[1]], 1), P[f[2]], 1), 1 / 3)) }));
 });
-for (const { part, at, f, side } of all.sort((a, b) => a.key - b.key)) triangles.push(f.map(v => {
-  const seat = at[v], [shape, material, whole = shape] = part.sides[side], s = material < 2 ? side : 0, p = part.P[v];
+for (const { P, at, f, s, sides: { [s]: [shape, material, whole = shape] }, layer } of all.sort((a, b) => a.key - b.key)) triangles.push(f.map(v => {
+  const seat = at[v], p = P[v];
   if (seat.point < 0) seat.point = points.push(p.map(short)) - 1;
   if (seat.corners[s] < 0) {
     const n = slope(shape, p);
-    seat.corners[s] = corners.push([seat.point, n.map(byte), round(occlusion(whole, p, n) * 255), material]) - 1;
+    seat.corners[s] = corners.push([seat.point, n.map(byte), round(occlusion(whole, p, n) * 255), material, layer]) - 1;
   }
   return seat.corners[s];
 }));
-const marks = lines.flatMap(line => line.map((p, i) => [p.map(short), slope(skin(p) < hair(p) ? skin : hair, p).map(byte), +(i > 0)]));
+const marks = parts.flatMap(part => part.lines);
 const out = Buffer.alloc(8 + points.length * 6 + corners.length * 8 + triangles.length * 6 + marks.length * 10);
 let o = 0;
 const i16 = x => { o = out.writeInt16LE(x, o); }, u16 = x => { o = out.writeUInt16LE(x, o); }, i8 = x => { o = out.writeInt8(x, o); }, u8 = x => { o = out.writeUInt8(x, o); };
 [points, corners, triangles, marks].forEach(list => u16(list.length));
 points.forEach(p => p.forEach(i16));
-corners.forEach(([p, n, open, material]) => { u16(p); n.forEach(i8); [open, material, 0].forEach(u8); });
+corners.forEach(([p, n, ...rest]) => { u16(p); n.forEach(i8); rest.forEach(u8); });
 triangles.forEach(t => t.forEach(u16));
-marks.forEach(([p, n, joined]) => { p.forEach(i16); n.forEach(i8); u8(joined); });
+marks.forEach(([p, n, joined]) => { p.map(short).forEach(i16); n.map(byte).forEach(i8); u8(joined); });
 writeFileSync(process.argv[2] ?? new URL('../assets/head.bin', import.meta.url), out);
-console.log(`${points.length} points, ${corners.length} corners, ${triangles.length} triangles, ${lines.length} lines of ${marks.length} marks, ${out.length} bytes`);
+console.log(`${points.length} points, ${corners.length} corners, ${triangles.length} triangles, ${marks.length} marks, ${out.length} bytes`);

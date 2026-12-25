@@ -60,11 +60,12 @@ const BLINK_S: f32 = 0.19;
 const ARCS: [(f32, u8, f32); 3] = [(PI, 72, 1.12), (0.75, 24, 1.30), (0.62, 20, 1.22)];
 const BAND: f32 = 0.021;
 const RING_LEAN: f32 = 0.30;
-/// A head being built: height of the level at the start and at the end, how far its light reaches, half
-/// thickness of the lines over it.
+/// A head being built: height of the level at the start and at the end; half height of the lines over it.
 const LEVEL: Vec2 = [-1.12, 1.22];
-const REACH: f32 = 0.4;
 const LINE: f32 = 0.085 / 18.0;
+/// Colour of the light of the level, and how far under the level it still shows.
+const GLOW: Rgb = [0.95, 0.75, 1.0];
+const REACH: f32 = 0.24;
 
 fn dot(a: Vec3, b: Vec3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -88,15 +89,17 @@ fn lids(clock: f32) -> f32 {
     })
 }
 
-/// The light of the level on a height `far` from it.
+/// Strength of the light of the level at a height `far` from it.
 fn glow(far: f32) -> f32 {
-    (-22.0 * far.abs()).exp()
+    (-22.0 * far).exp()
 }
-const GLOW: Rgb = [0.95, 0.75, 1.0];
-/// From here on the light of the level is about one step of colour.
-const DIM: f32 = 0.24;
 
-/// Turns by yaw, then pitch, then roll. `held` is the share of the turn that a height takes.
+/// The share of the turn that a height takes.
+fn held(height: f32) -> f32 {
+    sm(HELD[0], HELD[1], height)
+}
+
+/// Turns by yaw, then pitch, then roll.
 struct Turn([Vec3; 3]);
 
 impl Turn {
@@ -126,56 +129,30 @@ impl Turn {
     }
 }
 
-/* ---------- light ---------- */
-
-/// What a part is made of.
-struct Stuff {
-    /// Its disc in the light table.
-    disc: usize,
-    /// Its lightest colour.
-    base: Rgb,
-    /// Strength and sharpness of the shine.
-    shine: Vec2,
-    /// Least slope towards the viewer: at the outline a pixel shows an average, not the last ray of light,
-    /// and a thin part averages more.
-    edge: f32,
-    /// Sorted as if it were this much nearer, because it lies on larger faces of the skin.
-    lift: f32,
-}
+/// A material: its lightest colour, strength and sharpness of the shine, light carried through it.
+type Stuff = (Rgb, Vec2, f32);
 
 const HAIR: Rgb = [0.16, 0.44, 0.93];
 const HAIR_LOW: Rgb = [0.02, 0.24, 0.72];
 const CHEEK: Rgb = [0.97, 0.60, 0.80];
-const SKIN: u8 = 0;
-const EYE: u8 = 3;
-/// Skin, hair, brows, eyes, mouth, glasses, as the asset numbers them.
-const STUFF: [Stuff; 6] = [
-    stuff(0, [0.985, 0.875, 0.945], [0.10, 22.0], 0.15, 0.0),
-    stuff(1, HAIR, [0.20, 16.0], 0.15, 0.0),
-    stuff(1, HAIR, [0.20, 16.0], 0.3, 0.1),
-    stuff(2, [0.02, 0.09, 0.30], [0.90, 90.0], 0.3, 0.1),
-    stuff(3, [0.80, 0.27, 0.56], [0.10, 22.0], 0.3, 0.1),
-    stuff(4, [0.03, 0.13, 0.44], [0.55, 60.0], 0.3, 0.14),
+/// Skin, hair and brows, eyes, mouth, glasses, as the asset numbers them.
+const STUFF: [Stuff; 5] = [
+    ([0.985, 0.875, 0.945], [0.10, 22.0], 1.0),
+    (HAIR, [0.20, 16.0], 0.0),
+    ([0.02, 0.09, 0.30], [0.90, 90.0], 0.0),
+    ([0.80, 0.27, 0.56], [0.10, 22.0], 0.0),
+    ([0.03, 0.13, 0.44], [0.55, 60.0], 0.0),
 ];
-const DISCS: usize = 5;
-/// The same as `lift` for the strips where skin and hair meet.
-const SEAM: f32 = 0.05;
-
-const fn stuff(disc: usize, base: Rgb, shine: Vec2, edge: f32, lift: f32) -> Stuff {
-    Stuff {
-        disc,
-        base,
-        shine,
-        edge,
-        lift,
-    }
-}
+const SKIN: u8 = 0;
+const EYES: u8 = 2;
+/// Least slope towards the viewer: at the outline a pixel shows an average, not the last ray of light.
+const EDGE: f32 = 0.15;
 
 /// Light on one normal, for each colour channel: `base * (l[0] + open * l[1]) + l[2] + open * l[3]`, where
 /// `open` is how much of the sky the place sees.
 type Light = [[f32; 4]; 3];
 
-fn light(n: Vec3, stuff: &Stuff) -> Light {
+fn light(n: Vec3, &(_, [strength, sharpness], through): &Stuff) -> Light {
     // Unit vectors: towards the lamp, half way between the lamp and the viewer, the two lights from behind.
     const LAMP: Vec3 = [-0.42025, 0.60036, 0.68041];
     const HALF: Vec3 = [-0.22924, 0.32748, 0.91663];
@@ -183,19 +160,12 @@ fn light(n: Vec3, stuff: &Stuff) -> Light {
     const BLUE_SIDE: Vec3 = [-0.94737, 0.05263, -0.31579];
     let wrap = sm(-0.55, 0.95, dot(n, LAMP));
     let up = n[1] * 0.5 + 0.5;
-    let shine = dot(n, HALF).max(0.0).powf(stuff.shine[1]) * stuff.shine[0];
+    let shine = dot(n, HALF).max(0.0).powf(sharpness) * strength;
     let edge = (1.0 - clamp01(n[2])).powf(2.4);
     let pink = dot(n, PINK_SIDE).max(0.0) * 0.75 * edge;
     let blue = dot(n, BLUE_SIDE).max(0.0) * 0.55 * edge;
-    // Light carried through the skin.
-    let (deep, blush) = if stuff.disc == 0 {
-        (
-            1.0 - wrap,
-            sm(0.0, 0.4, wrap) * smooth(seg(wrap, 0.85, 0.3)),
-        )
-    } else {
-        (0.0, 0.0)
-    };
+    let deep = through * (1.0 - wrap);
+    let blush = through * sm(0.0, 0.4, wrap) * smooth(seg(wrap, 0.85, 0.3));
     [
         // Sky from below and from above, lamp, through the skin (2), lights from behind (2).
         [0.60, 1.0, 1.0, 0.17, 0.22, 0.98, 0.40],
@@ -222,13 +192,13 @@ fn tone(light: &Light, base: Rgb, open: f32) -> Rgb {
     tone
 }
 
-/// `n`, turned back towards the viewer until its slope is `least`.
-fn seen(n: Vec3, least: f32) -> Vec3 {
-    if n[2] >= least {
+/// `n`, turned back towards the viewer until its slope is [`EDGE`].
+fn seen(n: Vec3) -> Vec3 {
+    if n[2] >= EDGE {
         return n;
     }
-    let k = ((1.0 - least * least) / (n[0] * n[0] + n[1] * n[1]).max(1e-9)).sqrt();
-    [n[0] * k, n[1] * k, least]
+    let k = ((1.0 - EDGE * EDGE) / (n[0] * n[0] + n[1] * n[1]).max(1e-9)).sqrt();
+    [n[0] * k, n[1] * k, EDGE]
 }
 
 /// The half ball of the normals that look at the viewer, laid flat in a disc of radius 1. Equal areas stay
@@ -239,7 +209,7 @@ fn flat(n: Vec3) -> Vec2 {
 }
 
 /// The normal laid at one place of the disc; around it, the one of its edge.
-fn round(x: f32, y: f32) -> Vec3 {
+fn upright(x: f32, y: f32) -> Vec3 {
     let r = x * x + y * y;
     let k = if r > 1.0 {
         1.0 / r.sqrt()
@@ -253,38 +223,41 @@ fn round(x: f32, y: f32) -> Vec3 {
 pub const LIGHT_SIZE: [usize; 2] = [512, 102];
 /// Pixels from one disc to the next, and radius of a disc. The colour of its edge goes on around it, so
 /// filtering never mixes two discs.
-const CELL: f32 = 102.0;
+const CELL: usize = 102;
 const RADIUS: f32 = 48.0;
 
 /// Where a place of a disc is in the table, `0.0..=1.0`.
-fn place(disc: usize, [x, y]: Vec2) -> Vec2 {
+fn place(disc: u8, [x, y]: Vec2) -> Vec2 {
+    let middle = CELL as f32 / 2.0;
     [
-        ((disc as f32 + 0.5) * CELL + x * RADIUS) / LIGHT_SIZE[0] as f32,
-        (0.5 * CELL - y * RADIUS) / LIGHT_SIZE[1] as f32,
+        (f32::from(disc) * CELL as f32 + middle + x * RADIUS) / LIGHT_SIZE[0] as f32,
+        (middle - y * RADIUS) / LIGHT_SIZE[1] as f32,
     ]
 }
 
 /// Where the light of the level is in the table, for a height `far` under it.
 fn ramp(far: f32) -> Vec2 {
-    let long = LIGHT_SIZE[1] as f32 - 1.0;
-    let row = (far / REACH).min(1.0) * long + 0.5;
-    [1.0 - 1.0 / LIGHT_SIZE[0] as f32, row / LIGHT_SIZE[1] as f32]
+    let [width, height] = LIGHT_SIZE.map(|n| n as f32);
+    [
+        1.0 - 1.0 / width,
+        (far / REACH * (height - 1.0) + 0.5) / height,
+    ]
 }
 
 /// The table, opaque, row by row from the top. Its first pixel is white: a corner without a texture keeps
 /// its own colour.
 pub fn light_table() -> Vec<[u8; 4]> {
     let [width, height] = LIGHT_SIZE;
+    let middle = CELL as f32 / 2.0 - 0.5;
     let mut table = Vec::with_capacity(width.saturating_mul(height));
     for y in 0..height {
         for x in 0..width {
-            let disc = STUFF.iter().find(|s| s.disc == x / (CELL as usize));
-            let color = match disc {
+            let color = match STUFF.get(x / CELL) {
                 _ if x == 0 && y == 0 => [1.0; 3],
-                Some(s) => {
-                    let left = x as f32 + 0.5 - (s.disc as f32 + 0.5) * CELL;
-                    let n = round(left / RADIUS, (0.5 * CELL - y as f32 - 0.5) / RADIUS);
-                    tone(&light(n, s), s.base, 1.0)
+                Some(stuff) => {
+                    let (right, down) = ((x % CELL) as f32 - middle, y as f32 - middle);
+                    let n = upright(right / RADIUS, -down / RADIUS);
+                    tone(&light(n, stuff), stuff.0, 1.0)
                 }
                 None => [glow(REACH * y as f32 / (height as f32 - 1.0)); 3],
             };
@@ -299,53 +272,44 @@ const GRID: usize = 32;
 
 /// [`Light`] divided by the colour of the table, for a grid of normals on each disc. With it, `tone` gives
 /// what the colour of a corner has to be, without lighting the corner again at each frame.
-struct Shares(Vec<Light>);
+struct Shares(Vec<[[Light; GRID]; GRID]>);
 
 impl Shares {
     fn new() -> Self {
         let side = |k: usize| 2.0 * k as f32 / (GRID as f32 - 1.0) - 1.0;
-        let mut all = Vec::with_capacity(DISCS * GRID * GRID);
-        for disc in 0..DISCS {
-            for (y, x) in (0..GRID).flat_map(|y| (0..GRID).map(move |x| (side(y), side(x)))) {
-                let Some(stuff) = STUFF.iter().find(|s| s.disc == disc) else {
-                    continue;
-                };
-                let mut light = light(round(x, y), stuff);
-                let full = tone(&light, stuff.base, 1.0);
-                for (channel, full) in light.iter_mut().zip(full) {
-                    *channel = channel.map(|l| l / full.max(1e-3));
-                }
-                all.push(light);
+        let share = |stuff: &Stuff, x: usize, y: usize| {
+            let mut light = light(upright(side(x), side(y)), stuff);
+            let full = tone(&light, stuff.0, 1.0);
+            for (channel, full) in light.iter_mut().zip(full) {
+                *channel = channel.map(|l| l / full.max(1e-3));
             }
-        }
-        Self(all)
+            light
+        };
+        let grid = |stuff| std::array::from_fn(|y| std::array::from_fn(|x| share(stuff, x, y)));
+        Self(STUFF.iter().map(grid).collect())
     }
 
-    fn at(&self, disc: usize, [x, y]: Vec2) -> Light {
-        let cell = |k: f32| {
-            let k = (clamp01(k * 0.5 + 0.5) * (GRID as f32 - 1.0)).min(GRID as f32 - 1.001);
-            #[allow(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "limited to the grid on the line above"
-            )]
-            let whole = k as usize;
-            (whole, k - whole as f32)
-        };
+    fn at(&self, disc: u8, [x, y]: Vec2) -> Option<Light> {
         let ((x, dx), (y, dy)) = (cell(x), cell(y));
-        let row = |y: usize| {
-            let first = disc
-                .saturating_mul(GRID)
-                .saturating_add(y)
-                .saturating_mul(GRID)
-                .saturating_add(x);
-            match self.0.get(first..).and_then(|rest| rest.first_chunk()) {
-                Some([a, b]) => blend(a, b, dx),
-                None => Light::default(),
-            }
+        let across = |row: &[Light; GRID]| {
+            let [a, b] = row.get(x..)?.first_chunk()?;
+            Some(blend(a, b, dx))
         };
-        blend(&row(y), &row(y.saturating_add(1)), dy)
+        let [low, high] = self.0.get(usize::from(disc))?.get(y..)?.first_chunk()?;
+        Some(blend(&across(low)?, &across(high)?, dy))
     }
+}
+
+/// The step of the grid before `k` (`-1.0..=1.0`), and how far `k` is on the way to the next one.
+fn cell(k: f32) -> (usize, f32) {
+    let k = clamp01(k * 0.5 + 0.5) * (GRID as f32 - 1.001);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "between 0 and the last step but one"
+    )]
+    let step = k as usize;
+    (step, k - step as f32)
 }
 
 fn blend(a: &Light, b: &Light, k: f32) -> Light {
@@ -356,8 +320,6 @@ fn blend(a: &Light, b: &Light, k: f32) -> Light {
     out
 }
 
-/* ---------- the mesh ---------- */
-
 struct Point {
     at: Vec3,
     held: f32,
@@ -367,8 +329,10 @@ struct Point {
 /// A point seen from one material. Where skin and hair meet, a point has two corners.
 struct Corner {
     point: u16,
-    kind: u8,
+    stuff: u8,
+    layer: u8,
     normal: Vec3,
+    height: f32,
     held: f32,
     base: Rgb,
     open: f32,
@@ -377,7 +341,9 @@ struct Corner {
 struct Face {
     corners: [u16; 3],
     points: [u16; 3],
-    kind: u8,
+    /// Its lowest and its highest corner.
+    heights: Vec2,
+    layer: u8,
 }
 
 /// An edge, its two points and its two faces. The points follow each other counter-clockwise on the first
@@ -386,12 +352,16 @@ struct Edge {
     points: [u16; 2],
     faces: [u16; 2],
     corners: [[u16; 2]; 2],
+    /// The two faces make a hollow, not a ridge.
+    hollow: bool,
 }
 
 /// A place of a horizontal line round the head; `joined` when the line comes from the mark before.
 struct Mark {
     at: Vec3,
     normal: Vec3,
+    /// From the middle of the line to its upper side, along the surface: a line is wide where the head is flat.
+    side: Vec3,
     held: f32,
     joined: bool,
 }
@@ -421,12 +391,8 @@ fn direction(n: [u8; 3]) -> Vec3 {
     n.map(|n| f32::from(n.cast_signed()) / 127.0)
 }
 
-fn held(height: f32) -> f32 {
-    sm(HELD[0], HELD[1], height)
-}
-
 impl Head {
-    /// Reads the asset; `None` when a number in it points outside.
+    /// Reads the asset; `None` when it is cut short, too long, or when a number in it points outside.
     fn read(bytes: &[u8]) -> Option<Self> {
         let (&[p0, p1, c0, c1, f0, f1, m0, m1], mut rest) = bytes.split_first_chunk()?;
         let mut head = Self::default();
@@ -438,16 +404,18 @@ impl Head {
                 eye: false,
             });
         }
-        for &[p0, p1, x, y, z, open, kind, _] in take::<8>(&mut rest, [c0, c1])? {
+        for &[p0, p1, x, y, z, open, stuff, layer] in take::<8>(&mut rest, [c0, c1])? {
             let point = u16::from_le_bytes([p0, p1]);
             let place = head.points.get_mut(usize::from(point))?;
-            place.eye |= kind == EYE;
+            place.eye |= stuff == EYES;
             head.corners.push(Corner {
                 point,
-                kind,
+                stuff,
+                layer,
                 normal: direction([x, y, z]),
+                height: place.at[1],
                 held: place.held,
-                base: base(kind, STUFF.get(usize::from(kind))?.base, place.at),
+                base: base(stuff, STUFF.get(usize::from(stuff))?.0, place.at),
                 open: f32::from(open) / 255.0,
             });
         }
@@ -460,26 +428,30 @@ impl Head {
             head.faces.push(Face {
                 corners,
                 points: [p.point, q.point, r.point],
-                kind: p.kind,
+                heights: [f32::min, f32::max].map(|f| f(f(p.height, q.height), r.height)),
+                layer: p.layer,
             });
         }
         for &[a, b, c, d, e, f, x, y, z, joined] in take::<10>(&mut rest, [m0, m1])? {
-            let at = units([a, b, c, d, e, f]);
+            let (at, normal) = (units([a, b, c, d, e, f]), direction([x, y, z]));
+            let [x, y, z] = normal;
+            let k = LINE / (1.0 - y * y).max(0.08);
             head.marks.push(Mark {
                 at,
-                normal: direction([x, y, z]),
+                normal,
+                side: [-x * y * k, (1.0 - y * y) * k, -z * y * k],
                 held: held(at[1]),
                 joined: joined == 1,
             });
         }
-        head.edges = edges(&head.faces);
-        Some(head)
+        head.edges = edges(&head.faces, &head.points);
+        rest.is_empty().then_some(head)
     }
 }
 
 /// The colour a material has at one place of the head.
-fn base(kind: u8, base: Rgb, [x, y, z]: Vec3) -> Rgb {
-    if kind == SKIN && z >= 0.2 {
+fn base(stuff: u8, base: Rgb, [x, y, z]: Vec3) -> Rgb {
+    if stuff == SKIN && z >= 0.2 {
         let (dx, dy) = ((x.abs() - 0.36) / 0.15, (y + 0.215) / 0.105);
         mix3(base, CHEEK, 0.55 * (-dx * dx - dy * dy).exp())
     } else if base == HAIR {
@@ -489,10 +461,10 @@ fn base(kind: u8, base: Rgb, [x, y, z]: Vec3) -> Rgb {
     }
 }
 
-fn edges(faces: &[Face]) -> Vec<Edge> {
+fn edges(faces: &[Face], points: &[Point]) -> Vec<Edge> {
     let mut halves = Vec::with_capacity(faces.len().saturating_mul(3));
-    for (n, f) in (0_u16..).zip(faces) {
-        let ([a, b, c], [p, q, r]) = (f.corners, f.points);
+    for (face, n) in faces.iter().zip(0_u16..) {
+        let ([a, b, c], [p, q, r]) = (face.corners, face.points);
         for (from, to, p, q) in [(a, b, p, q), (b, c, q, r), (c, a, r, p)] {
             halves.push(([p.min(q), p.max(q)], p > q, n, [from, to]));
         }
@@ -501,17 +473,35 @@ fn edges(faces: &[Face]) -> Vec<Edge> {
     halves
         .chunk_by(|a, b| a.0 == b.0)
         .filter_map(|pair| match *pair {
-            [(points, false, f, first), (_, true, g, [to, from])] => Some(Edge {
-                points,
+            [(ends, false, f, first), (_, true, g, [to, from])] => Some(Edge {
+                points: ends,
                 faces: [f, g],
                 corners: [first, [from, to]],
+                hollow: hollow(
+                    faces.get(usize::from(f))?,
+                    faces.get(usize::from(g))?,
+                    points,
+                )?,
             }),
             _ => None,
         })
         .collect()
 }
 
-/* ---------- one frame ---------- */
+/// Whether the second of two faces with a common edge rises over the outside of the first.
+fn hollow(one: &Face, other: &Face, points: &[Point]) -> Option<bool> {
+    let at = |p: u16| points.get(usize::from(p)).map(|p| p.at);
+    let far = other.points.into_iter().find(|p| !one.points.contains(p))?;
+    let ([a, b, c], d) = (one.points.map(at), at(far)?);
+    let a = a?;
+    let [u, v, w] = [b?, c?, d].map(|p| [p[0] - a[0], p[1] - a[1], p[2] - a[2]]);
+    let across = [
+        v[1] * w[2] - v[2] * w[1],
+        v[2] * w[0] - v[0] * w[2],
+        v[0] * w[1] - v[1] * w[0],
+    ];
+    Some(dot(u, across) > 0.0)
+}
 
 /// A point on the screen.
 #[derive(Clone, Copy, Default)]
@@ -520,11 +510,16 @@ struct Spot {
     y: f32,
     /// Depth, growing towards the viewer.
     z: f32,
-    /// Height on the head itself, before it turns.
-    height: f32,
     /// Way out of the outline, one pixel long, and how many edges of the outline meet here.
     out: Vec2,
     edges: f32,
+}
+
+/// How a face looks in this frame.
+#[derive(Clone, Copy, Default)]
+struct Look {
+    front: bool,
+    depth: f32,
 }
 
 /// A strip that fades out along an edge.
@@ -535,13 +530,7 @@ struct Fringe {
     out: Option<Vec2>,
 }
 
-/// A triangle and its step of depth.
-struct Piece {
-    level: u16,
-    corners: [u32; 3],
-}
-
-/// Two sides of a band and the light between them.
+/// Two sides of a band and the colour between them.
 struct Rib {
     sides: [Vec2; 2],
     depth: f32,
@@ -549,26 +538,49 @@ struct Rib {
     alpha: f32,
 }
 
-/// How a face looks in this frame.
-#[derive(Clone, Copy, Default)]
-struct Look {
-    front: bool,
-    depth: f32,
+/// A triangle and its step of depth.
+struct Piece {
+    level: u16,
+    corners: [u32; 3],
 }
 
 /// Steps of depth, and how many there are in one unit of the model.
 const LEVELS: usize = 4096;
 const FINE: f32 = 1024.0;
-/// No corner in the mesh yet.
-const NONE: u32 = u32::MAX;
+/// The three layers of the asset, the head, what lies on it and what is inside, are sorted as if they were this
+/// much nearer: their faces are too large to be sorted by depth alone where the layers touch.
+const LIFT: [f32; 3] = [0.0, 0.08, -0.2];
+const INSIDE: u8 = 2;
+
+/// What does not change during a frame.
+struct Scene<'a> {
+    head: &'a Head,
+    shares: &'a Shares,
+    view: View,
+    turn: Turn,
+    /// Height the head is built to; infinite when it is whole.
+    level: f32,
+    /// One pixel up along the head, on the screen.
+    up: Vec2,
+}
+
+impl Scene<'_> {
+    /// Height of a corner on the head itself, before it turns.
+    fn height(&self, corner: u16) -> f32 {
+        self.head
+            .corners
+            .get(usize::from(corner))
+            .map_or(0.0, |c| c.height)
+    }
+}
 
 /// Buffers of one frame, kept for the next one.
 struct Sheet {
     spots: Vec<Spot>,
     looks: Vec<Look>,
-    /// Number of each corner in the mesh.
-    shown: Vec<u32>,
-    lit: Vec<u32>,
+    /// Number of each corner in the mesh, once a face needed it, and of the light of the level on it.
+    shown: Vec<Option<u32>>,
+    lit: Vec<Option<u32>>,
     fringes: Vec<Fringe>,
     pieces: Vec<Piece>,
     tally: Vec<u32>,
@@ -595,19 +607,33 @@ fn between(a: Vertex, b: Vertex, k: f32) -> Vertex {
     }
 }
 
+/// The light of the level on a corner `far` under it. It is added to what is there, so it has no alpha.
+fn shine(vertex: Vertex, far: f32) -> Vertex {
+    let [u, v] = ramp(far);
+    let [r, g, b, _] = rgba(GLOW, f32::from(vertex.color[3]) / 255.0);
+    Vertex {
+        u,
+        v,
+        color: [r, g, b, 0],
+        ..vertex
+    }
+}
+
 impl Sheet {
     fn new(head: &Head) -> Self {
+        // More than any pose needs, so that no frame allocates.
+        let room = head.faces.len().saturating_mul(2);
         Self {
             spots: vec![Spot::default(); head.points.len()],
             looks: vec![Look::default(); head.faces.len()],
-            shown: vec![NONE; head.corners.len()],
-            lit: vec![NONE; head.corners.len()],
+            shown: vec![None; head.corners.len()],
+            lit: vec![None; head.corners.len()],
             fringes: Vec::with_capacity(head.edges.len()),
-            pieces: Vec::with_capacity(40_000),
+            pieces: Vec::with_capacity(room),
             tally: vec![0; LEVELS],
             mesh: Mesh {
-                vertices: Vec::with_capacity(40_000),
-                indices: Vec::with_capacity(120_000),
+                vertices: Vec::with_capacity(room),
+                indices: Vec::with_capacity(room.saturating_mul(3)),
             },
         }
     }
@@ -645,30 +671,36 @@ impl Sheet {
         self.pieces.push(Piece { level, corners });
     }
 
+    fn quad(&mut self, depth: f32, [a, b, c, d]: [u32; 4]) {
+        self.piece(depth, [a, b, c]);
+        self.piece(depth, [c, b, d]);
+    }
+
     /// Places the points and finds the faces that look at the viewer.
-    fn turn(&mut self, head: &Head, view: &View, turn: &Turn, open: f32) {
-        for (spot, p) in self.spots.iter_mut().zip(&head.points) {
-            let mut at = p.at;
+    fn turn(&mut self, scene: &Scene<'_>, open: f32) {
+        for (spot, p) in self.spots.iter_mut().zip(&scene.head.points) {
+            let [x, mut y, z] = p.at;
             if p.eye {
-                at[1] = EYE_LINE + (at[1] - EYE_LINE) * mix(0.12, 1.0, open);
+                y = EYE_LINE + (y - EYE_LINE) * mix(0.12, 1.0, open);
             }
-            let to = turn.point(at, p.held);
-            let [x, y] = project(view, to);
+            let to = scene.turn.point([x, y, z], p.held);
+            let [x, y] = project(&scene.view, to);
             *spot = Spot {
                 x,
                 y,
                 z: to[2],
-                height: at[1],
                 ..Spot::default()
             };
         }
-        for (look, f) in self.looks.iter_mut().zip(&head.faces) {
+        let whole = scene.level == f32::INFINITY;
+        for (look, f) in self.looks.iter_mut().zip(&scene.head.faces) {
             let [a, b, c] = f
                 .points
                 .map(|p| self.spots.get(usize::from(p)).copied().unwrap_or_default());
-            let lift = STUFF.get(usize::from(f.kind)).map_or(0.0, |s| s.lift);
+            let front = (b.x - a.x) * (c.y - a.y) < (c.x - a.x) * (b.y - a.y);
+            let lift = LIFT.get(usize::from(f.layer)).copied().unwrap_or_default();
             *look = Look {
-                front: (b.x - a.x) * (c.y - a.y) < (c.x - a.x) * (b.y - a.y),
+                front: front && !(whole && f.layer == INSIDE),
                 depth: (a.z + b.z + c.z) / 3.0 + lift,
             };
         }
@@ -676,9 +708,11 @@ impl Sheet {
 
     /// Finds the outline, moves it half a pixel inwards and notes the strips that fade over the pixel
     /// astride it: the edge is smooth and stays where it is. The seam of skin and hair fades both ways.
-    fn outline(&mut self, head: &Head, pixel: f32) {
+    /// In a hollow, the edge is under the outline of what is before it: it moves outwards to leave no gap.
+    fn outline(&mut self, scene: &Scene<'_>) {
+        let pixel = scene.view.pixel;
         self.fringes.clear();
-        for e in &head.edges {
+        for e in &scene.head.edges {
             let [f, g] = e
                 .faces
                 .map(|f| self.looks.get(usize::from(f)).copied().unwrap_or_default());
@@ -695,29 +729,32 @@ impl Sheet {
             if seam {
                 for (corners, side) in [(first, pixel / 2.0), (second, -pixel / 2.0)] {
                     self.fringes.push(Fringe {
-                        depth: f.depth.max(g.depth) + SEAM,
+                        depth: f.depth.max(g.depth) + LIFT[1],
                         corners,
                         out: Some([out[0] * side, out[1] * side]),
                     });
                 }
                 continue;
             }
-            let (corners, side) = if f.front {
-                (first, 1.0)
+            let (look, corners, side) = if f.front {
+                (f, first, 1.0)
             } else {
-                (second, -1.0)
+                (g, second, -1.0)
             };
+            let side = if e.hollow { -side } else { side };
             for p in e.points {
                 if let Some(spot) = self.spots.get_mut(usize::from(p)) {
                     spot.out = [spot.out[0] + out[0] * side, spot.out[1] + out[1] * side];
                     spot.edges += 1.0;
                 }
             }
-            self.fringes.push(Fringe {
-                depth: if f.front { f.depth } else { g.depth },
-                corners,
-                out: None,
-            });
+            if !e.hollow {
+                self.fringes.push(Fringe {
+                    depth: look.depth,
+                    corners,
+                    out: None,
+                });
+            }
         }
         for spot in self.spots.iter_mut().filter(|s| s.edges > 0.0) {
             // The sum of the ways out of `n` edges, made long enough to clear them all by one pixel.
@@ -729,196 +766,140 @@ impl Sheet {
         }
     }
 
-    /// Puts a corner in the mesh the first time a face needs it. The inside of the head shows the same
-    /// materials from behind, in the shade.
-    fn corner(&mut self, scene: &Scene<'_>, number: u16, inside: bool) -> u32 {
+    /// Puts a corner in the mesh the first time a face needs it.
+    fn corner(&mut self, scene: &Scene<'_>, number: u16) -> u32 {
         let number = usize::from(number);
         let Some(c) = scene.head.corners.get(number) else {
             return 0;
         };
-        let Some(stuff) = STUFF.get(usize::from(c.kind)) else {
-            return 0;
-        };
-        match self.shown.get(number) {
-            Some(&shown) if shown != NONE => return shown,
-            _ => {}
+        if let Some(&Some(shown)) = self.shown.get(number) {
+            return shown;
         }
         let n = scene.turn.normal(c.normal, c.held);
-        let (side, open) = if inside { (-1.0, 0.1) } else { (1.0, c.open) };
-        let k = side / dot(n, n).sqrt().max(1e-6);
-        let n = flat(seen([n[0] * k, n[1] * k, n[2] * k], stuff.edge));
-        let [u, v] = place(stuff.disc, n);
+        let k = 1.0 / dot(n, n).sqrt().max(1e-6);
+        let n = flat(seen([n[0] * k, n[1] * k, n[2] * k]));
+        let [u, v] = place(c.stuff, n);
+        let share = scene.shares.at(c.stuff, n).unwrap_or_default();
         let Spot { x, y, .. } = self.spot(c.point);
-        let color = rgba(tone(&scene.shares.at(stuff.disc, n), c.base, open), 1.0);
+        let color = rgba(tone(&share, c.base, c.open), 1.0);
         let shown = self.add(Vertex { x, y, u, v, color });
         if let Some(slot) = self.shown.get_mut(number) {
-            *slot = shown;
+            *slot = Some(shown);
         }
         shown
     }
 
-    fn quad(&mut self, depth: f32, [a, b, c, d]: [u32; 4]) {
-        self.piece(depth, [a, b, c]);
-        self.piece(depth, [c, b, d]);
-    }
-
-    /// The faces that look at the viewer.
-    fn faces(&mut self, scene: &Scene<'_>) {
-        self.shown.fill(NONE);
-        self.lit.fill(NONE);
-        let whole = scene.level == f32::INFINITY;
-        for (n, f) in scene.head.faces.iter().enumerate() {
-            let look = self.looks.get(n).copied().unwrap_or_default();
-            if !look.front {
-                continue;
-            }
-            if whole {
-                let corners = f.corners.map(|c| self.corner(scene, c, false));
-                self.piece(look.depth, corners);
-                continue;
-            }
-            let heights = f.points.map(|p| self.spot(p).height);
-            if heights.iter().any(|&h| h < scene.level) {
-                let corners = f.corners.map(|c| self.corner(scene, c, false));
-                self.raise(scene, look.depth, f, corners, heights);
-            }
-        }
-    }
-
-    /// The inside of the far wall of a head being built, where it shows through the opening at the level.
-    fn inside(&mut self, scene: &Scene<'_>) {
-        // Lowest place of the opening on the screen, measured along the head: a circle wider than the head.
-        let rise = |x: f32, y: f32| x * scene.up[0] + y * scene.up[1];
-        let sill = (0..12_u8)
-            .map(|n| {
-                let (sin, cos) = (f32::from(n) * PI / 6.0).sin_cos();
-                let [x, y] = project(
-                    &scene.view,
-                    scene.turn.point([sin, scene.level, cos], held(scene.level)),
-                );
-                rise(x, y)
-            })
-            .fold(f32::INFINITY, f32::min);
-        for (n, f) in scene.head.faces.iter().enumerate() {
-            let look = self.looks.get(n).copied().unwrap_or_default();
-            if look.front {
-                continue;
-            }
-            let spots = f.points.map(|p| self.spot(p));
-            let shows = |s: &Spot| rise(s.x, s.y) > sill;
-            if spots.iter().any(shows) && spots.iter().any(|s| s.height < scene.level) {
-                let corners = f.corners.map(|c| self.corner(scene, c, true));
-                self.raise(scene, look.depth, f, corners, spots.map(|s| s.height));
-            }
-        }
-    }
-
     /// The light of the level on a corner under it, made once like the corner itself.
-    fn lit(&mut self, number: u16, shown: u32, far: f32) -> u32 {
-        let number = usize::from(number);
-        match self.lit.get(number) {
-            Some(&lit) if lit != NONE => return lit,
-            _ => {}
+    fn lit(&mut self, scene: &Scene<'_>, number: u16, shown: u32) -> u32 {
+        if let Some(&Some(lit)) = self.lit.get(usize::from(number)) {
+            return lit;
         }
-        let lit = self.add(shine(self.vertex(shown), far));
-        if let Some(slot) = self.lit.get_mut(number) {
-            *slot = lit;
+        let lit = self.add(shine(
+            self.vertex(shown),
+            scene.level - scene.height(number),
+        ));
+        if let Some(slot) = self.lit.get_mut(usize::from(number)) {
+            *slot = Some(lit);
         }
         lit
     }
 
-    /// A face of a head being built: the part under the level, the light of the level on it, and the soft
-    /// edge at the level.
-    fn raise(
-        &mut self,
-        scene: &Scene<'_>,
-        depth: f32,
-        face: &Face,
-        shown: [u32; 3],
-        heights: [f32; 3],
-    ) {
-        let level = scene.level;
-        let ([h, i, j], [a, b, c], [p, q, r]) = (heights, face.corners, shown);
-        let high = h.max(i).max(j);
-        if high <= level {
-            self.piece(depth, shown);
-            if high > level - DIM {
-                let lit = [(a, p, h), (b, q, i), (c, r, j)]
-                    .map(|(n, shown, h)| self.lit(n, shown, level - h));
-                self.piece(depth, lit);
+    /// The faces that look at the viewer.
+    fn faces(&mut self, scene: &Scene<'_>) {
+        self.shown.fill(None);
+        self.lit.fill(None);
+        for (n, f) in scene.head.faces.iter().enumerate() {
+            let look = self.looks.get(n).copied().unwrap_or_default();
+            if look.front {
+                self.face(scene, f, look.depth);
             }
+        }
+    }
+
+    /// The part of a face under the level, with the light of the level on it.
+    fn face(&mut self, scene: &Scene<'_>, face: &Face, depth: f32) {
+        let [low, high] = face.heights;
+        if low >= scene.level {
             return;
         }
-        let own = [(h, p), (i, q), (j, r)].map(|(h, v)| (h, self.vertex(v)));
-        for face in [own, own.map(|(h, v)| (h, shine(v, level - h)))] {
-            let [a, b, c] = face;
-            let mut ring = [None; 4];
-            let mut cuts = [None; 2];
-            let (mut next, mut cut) = (ring.iter_mut(), cuts.iter_mut());
-            for (p, q) in [(a, b), (b, c), (c, a)] {
-                if p.0 <= level {
-                    if let Some(slot) = next.next() {
-                        *slot = Some(self.add(p.1));
-                    }
-                }
-                if (p.0 <= level) != (q.0 <= level) {
-                    let edge = between(p.1, q.1, (level - p.0) / (q.0 - p.0));
-                    if let (Some(slot), Some(cut)) = (next.next(), cut.next()) {
-                        *slot = Some(self.add(edge));
-                        *cut = Some(edge);
-                    }
-                }
-            }
-            if let [Some(a), Some(b), Some(c), d] = ring {
-                self.piece(depth, [a, b, c]);
-                if let Some(d) = d {
-                    self.piece(depth, [a, c, d]);
-                }
-            }
-            if let ([Some(a), Some(b)], true) = (cuts, own == face) {
-                let [x, y] = scene.up;
-                let quad = [
-                    (a, [255; 4], 0.0),
-                    (b, [255; 4], 0.0),
-                    (a, [0; 4], 1.0),
-                    (b, [0; 4], 1.0),
-                ]
-                .map(|(v, color, k)| self.mesh.corner(v.x + x * k, v.y + y * k, color));
-                self.quad(depth, quad);
-            }
+        let shown = face.corners.map(|c| self.corner(scene, c));
+        let ([a, b, c], [p, q, r]) = (face.corners, shown);
+        let corners = [(a, p), (b, q), (c, r)];
+        if high > scene.level {
+            let own = corners.map(|(n, shown)| (scene.height(n), self.vertex(shown)));
+            self.cut(scene, depth, own);
+            return;
         }
+        self.piece(depth, shown);
+        if high > scene.level - REACH {
+            let lit = corners.map(|(n, shown)| self.lit(scene, n, shown));
+            self.piece(depth, lit);
+        }
+    }
+
+    /// A triangle that the level goes through, each corner with its height: what is under the level, and a
+    /// bright edge that fades over one pixel.
+    fn cut(&mut self, scene: &Scene<'_>, depth: f32, [a, b, c]: [(f32, Vertex); 3]) {
+        let level = scene.level;
+        let under = |v: (f32, Vertex)| v.0 < level;
+        // `a` is alone on its side.
+        let [a, b, c] = if under(b) == under(c) {
+            [a, b, c]
+        } else if under(a) == under(c) {
+            [b, c, a]
+        } else {
+            [c, a, b]
+        };
+        let [p, q] = [b, c].map(|b| (level, between(a.1, b.1, (level - a.0) / (b.0 - a.0))));
+        let parts = if under(a) {
+            [Some([a, p, q]), None]
+        } else {
+            [Some([p, b, c]), Some([p, c, q])]
+        };
+        for part in parts.into_iter().flatten() {
+            let own = part.map(|(_, v)| self.add(v));
+            self.piece(depth, own);
+            let lit = part.map(|(h, v)| self.add(shine(v, level - h)));
+            self.piece(depth, lit);
+        }
+        let [x, y] = scene.up;
+        let edge = [(p.1, 0.0), (q.1, 0.0), (p.1, 1.0), (q.1, 1.0)].map(|(v, k)| {
+            let white = if k == 0.0 { [v.color[3]; 4] } else { [0; 4] };
+            self.mesh.corner(v.x + x * k, v.y + y * k, white)
+        });
+        self.quad(depth, edge);
     }
 
     /// The soft edges of the outline and of the seams, as far as the head is built.
     fn strips(&mut self, scene: &Scene<'_>) {
         let level = scene.level;
-        for n in 0..self.fringes.len() {
-            let Some(&Fringe {
-                depth,
-                corners,
-                out,
-            }) = self.fringes.get(n)
-            else {
-                continue;
-            };
-            let spots = corners.map(|c| {
-                let point = scene.head.corners.get(usize::from(c)).map(|c| c.point);
-                self.spot(point.unwrap_or_default())
-            });
-            let [h, i] = spots.map(|s| s.height);
-            if h >= level && i >= level {
+        let fringes = std::mem::take(&mut self.fringes);
+        for &Fringe {
+            depth,
+            corners,
+            out,
+        } in &fringes
+        {
+            let [h, i] = corners.map(|c| scene.height(c));
+            if h.min(i) >= level {
                 continue;
             }
             let [a, b] = corners.map(|c| {
-                let shown = self.corner(scene, c, false);
+                let shown = self.corner(scene, c);
                 let mut near = self.vertex(shown);
                 if out.is_some() {
                     near.color = near.color.map(|c| c / 2);
                 }
                 near
             });
-            let [c, d] = [(a, spots[0]), (b, spots[1])].map(|(near, spot)| {
-                let [x, y] = out.unwrap_or(spot.out);
+            let [e, f] = corners;
+            let [c, d] = [(a, e), (b, f)].map(|(near, corner)| {
+                let point = scene
+                    .head
+                    .corners
+                    .get(usize::from(corner))
+                    .map_or(0, |c| c.point);
+                let [x, y] = out.unwrap_or(self.spot(point).out);
                 Vertex {
                     x: near.x + x,
                     y: near.y + y,
@@ -926,24 +907,21 @@ impl Sheet {
                     ..near
                 }
             });
-            // An end over the level comes down to it.
-            let k = seg(level, h, i);
-            let quad = if h > level {
-                [between(a, b, k), b, between(c, d, k), d]
-            } else if i > level {
-                [a, between(a, b, k), c, between(c, d, k)]
-            } else {
-                [a, b, c, d]
-            };
-            let numbers = quad.map(|v| self.add(v));
-            self.quad(depth, numbers);
-            let ([a, b, c, d], h, i) = (quad, level - h.min(level), level - i.min(level));
-            if h.min(i) < DIM {
-                let numbers =
-                    [(a, h), (b, i), (c, h), (d, i)].map(|(v, far)| self.add(shine(v, far)));
-                self.quad(depth, numbers);
+            let [a, b, c, d] = [(h, a), (i, b), (h, c), (i, d)];
+            let high = h.max(i);
+            if high > level {
+                self.cut(scene, depth, [a, b, c]);
+                self.cut(scene, depth, [c, b, d]);
+                continue;
+            }
+            let own = [a, b, c, d].map(|(_, v)| self.add(v));
+            self.quad(depth, own);
+            if high > level - REACH {
+                let lit = [a, b, c, d].map(|(h, v)| self.add(shine(v, level - h)));
+                self.quad(depth, lit);
             }
         }
+        self.fringes = fringes;
     }
 
     /// Adds a cross-section to a band with soft edges and paints the band since the one before.
@@ -977,30 +955,33 @@ impl Sheet {
             level,
             ..
         } = scene;
-        let [x, y, z] = turn.normal([0.0, LINE, 0.0], 1.0);
         let mut last = None;
         let mut before = ([0.0; 3], 0.0);
         for m in scene.head.marks.iter().filter(|m| m.at[1] > level) {
             if !m.joined {
                 last = None;
             }
-            let here = (turn.point(m.at, m.held), turn.normal(m.normal, m.held)[2]);
             let color = mix3(BLUE, [0.55, 0.42, 0.85], clamp01(m.at[1] * 0.5 + 0.5));
             let light = glow(m.at[1] - level);
-            let color = [
-                color[0] + GLOW[0] * light,
-                color[1] + GLOW[1] * light,
-                color[2] + GLOW[2] * light,
-            ];
+            // Half of the band, across the line on the screen: its side without what runs along the line.
+            let along = turn.normal([m.normal[2], 0.0, -m.normal[0]], m.held);
+            let ([x, y, _], [u, v, _]) = (turn.normal(m.side, m.held), along);
+            let k = (x * v - y * u).abs() / (u * u + v * v).max(1e-6);
+            let (x, y) = (v * k, -u * k);
             let rib = |p: Vec3| Rib {
                 sides: [
-                    project(&view, [p[0] - x, p[1] - y, p[2] - z]),
-                    project(&view, [p[0] + x, p[1] + y, p[2] + z]),
+                    project(&view, [p[0] - x, p[1] - y, p[2]]),
+                    project(&view, [p[0] + x, p[1] + y, p[2]]),
                 ],
                 depth: p[2],
-                color,
+                color: [
+                    color[0] + GLOW[0] * light,
+                    color[1] + GLOW[1] * light,
+                    color[2] + GLOW[2] * light,
+                ],
                 alpha: 1.0,
             };
+            let here = (turn.point(m.at, m.held), turn.normal(m.normal, m.held)[2]);
             if m.joined && (before.1 > 0.0) != (here.1 > 0.0) {
                 let edge = mix3(before.0, here.0, before.1 / (before.1 - here.1));
                 self.rib(&mut last, view.pixel, &rib(edge));
@@ -1039,47 +1020,44 @@ impl Sheet {
                 }
             };
             // Even steps, and the places where the colour changes.
-            let end = half + thin / 2.0;
-            let marks = [
-                -end,
-                thin - end,
-                end - thin,
-                end,
-                -thin / 2.0,
-                thin / 2.0,
-                angle - 0.055,
-                angle - 0.035,
-                angle + 0.035,
-                angle + 0.055,
+            let end = if closed { half } else { half + thin / 2.0 };
+            let changes = [
+                [-end, end],
+                [thin - end, end - thin],
+                [-thin / 2.0, thin / 2.0],
+                [angle - 0.055, angle + 0.055],
+                [angle - 0.035, angle + 0.035],
             ];
             let even = (0..=steps).map(|n| half * (2.0 * f32::from(n) / f32::from(steps) - 1.0));
-            let most = if closed { half } else { end };
-            let mut stops = [most; 90];
-            for (stop, a) in stops.iter_mut().zip(even.chain(marks)) {
-                *stop = a.clamp(-most, most);
+            let mut stops = [end; 84];
+            for (stop, a) in stops
+                .iter_mut()
+                .zip(even.chain(changes.into_iter().flatten()))
+            {
+                *stop = a.clamp(-end, end);
             }
             stops.sort_unstable_by(f32::total_cmp);
             let mut last = None;
-            for a in stops {
+            for a in stops
+                .chunk_by(|a, b| a == b)
+                .filter_map(|same| same.first().copied())
+            {
                 let inside =
                     ((a - angle.min(0.0)) / thin + 0.5).min((angle.max(0.0) - a) / thin + 0.5);
                 let tick = smooth(seg((a - angle).abs(), 0.055, 0.035));
                 let blue = clamp01(inside).max(tick);
-                let edge = if closed {
+                let whole = if closed {
                     1.0
                 } else {
                     clamp01((end - a.abs()) / thin)
                 };
-                self.rib(
-                    &mut last,
-                    view.pixel,
-                    &Rib {
-                        sides: [-1.0, 1.0].map(|side| project(view, place(a, side))),
-                        depth: place(a, 0.0)[2],
-                        color: mix3([0.13, 0.66, 0.80], BLUE, blue),
-                        alpha: mix(0.42, 1.0, blue) * edge,
-                    },
-                );
+                let rib = Rib {
+                    sides: [-1.0, 1.0].map(|side| project(view, place(a, side))),
+                    depth: place(a, 0.0)[2],
+                    color: mix3([0.13, 0.66, 0.80], BLUE, blue),
+                    alpha: mix(0.42, 1.0, blue) * whole,
+                };
+                self.rib(&mut last, view.pixel, &rib);
             }
         }
     }
@@ -1114,30 +1092,7 @@ impl Sheet {
     }
 }
 
-/// What does not change during a frame.
-struct Scene<'a> {
-    head: &'a Head,
-    shares: &'a Shares,
-    view: View,
-    turn: Turn,
-    /// Height the head is built to; infinite when it is whole.
-    level: f32,
-    /// One pixel up along the head, on the screen.
-    up: Vec2,
-}
-
-/// The light of the level on a corner `far` under it. It is added to what is there, so it has no alpha.
-fn shine(vertex: Vertex, far: f32) -> Vertex {
-    let [u, v] = ramp(far);
-    let [r, g, b, _] = rgba(GLOW, f32::from(vertex.color[3]) / 255.0);
-    Vertex {
-        u,
-        v,
-        color: [r, g, b, 0],
-        ..vertex
-    }
-}
-
+/// The head and its instrument, from the pose of a person to triangles.
 pub struct Avatar {
     head: Head,
     shares: Shares,
@@ -1185,8 +1140,8 @@ impl Avatar {
         });
     }
 
-    /// Moves by `dt` seconds. True while the next frame will differ: the head turns or the eyes blink.
-    /// `still` is reduced motion: the pose at once and the eyes open.
+    /// Moves by `dt` seconds. True when it is still moving after that: the head turns or the eyes blink. The
+    /// next blink needs the calls to go on. `still` is reduced motion: the pose at once and the eyes open.
     pub fn step(&mut self, dt: f32, still: bool) -> bool {
         let dt = finite(dt).max(0.0);
         let to = self.goal.unwrap_or_default();
@@ -1231,6 +1186,7 @@ impl Avatar {
             pixel: within(view.pixel, 0.0, 1e3),
             built: clamp01(view.built),
         };
+        let building = view.built < 1.0;
         let turn = Turn::new(self.pose);
         let [x, y, _] = turn.normal([0.0, view.pixel, 0.0], 1.0);
         let scene = Scene {
@@ -1238,7 +1194,7 @@ impl Avatar {
             shares: &self.shares,
             view,
             turn,
-            level: if view.built < 1.0 {
+            level: if building {
                 mix(LEVEL[0], LEVEL[1], view.built)
             } else {
                 f32::INFINITY
@@ -1248,16 +1204,211 @@ impl Avatar {
         let sheet = &mut self.sheet;
         sheet.mesh.clear();
         sheet.pieces.clear();
-        sheet.turn(scene.head, &scene.view, &scene.turn, self.open);
-        sheet.outline(scene.head, view.pixel);
+        sheet.turn(&scene, self.open);
+        sheet.outline(&scene);
         sheet.faces(&scene);
-        if view.built < 1.0 {
-            sheet.inside(&scene);
+        if building {
             sheet.lines(&scene);
         }
         sheet.strips(&scene);
         sheet.instrument(&view, self.pose);
         sheet.sort();
         &sheet.mesh
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "test code works on small, checked sizes"
+)]
+mod tests {
+    use super::*;
+
+    const VIEW: View = View {
+        x: 424.6,
+        y: 262.1,
+        scale: 190.0,
+        pixel: 1.0,
+        built: 1.0,
+    };
+
+    #[test]
+    fn test_dui16_a_damaged_asset_is_refused() {
+        let head = Head::read(ASSET).unwrap_or_default();
+        assert!(!head.faces.is_empty() && head.edges.len() * 2 == head.faces.len() * 3);
+        for end in (0..ASSET.len()).step_by(997) {
+            assert!(Head::read(&ASSET[..end]).is_none(), "cut after {end} bytes");
+        }
+        assert!(Head::read(&[ASSET, &[0]].concat()).is_none());
+        let corners = 8 + head.points.len() * 6;
+        let faces = corners + head.corners.len() * 8;
+        for (what, at) in [
+            ("point", corners + 1),
+            ("material", corners + 6),
+            ("corner", faces + 1),
+        ] {
+            let mut damaged = ASSET.to_vec();
+            damaged[at] = 0xff;
+            assert!(
+                Head::read(&damaged).is_none(),
+                "a {what} that does not exist"
+            );
+        }
+    }
+
+    /// Normals spread evenly over the part of the half ball that corners use.
+    fn normals() -> impl Iterator<Item = Vec3> {
+        (0..500_u16).map(|k| {
+            let z = 1.0 - (1.0 - EDGE) * f32::from(k) / 499.0;
+            let (sin, cos) = (f32::from(k) * 2.4).sin_cos();
+            let r = (1.0 - z * z).sqrt();
+            [r * cos, r * sin, z]
+        })
+    }
+
+    #[test]
+    fn test_dui17_filtering_never_mixes_two_materials() {
+        for disc in 0..5_u8 {
+            for n in normals() {
+                let [u, v] = place(disc, flat(n));
+                let (x, y) = (u * LIGHT_SIZE[0] as f32, v * LIGHT_SIZE[1] as f32);
+                let left = f32::from(disc) * CELL as f32;
+                assert!(
+                    (left + 1.5..left + CELL as f32 - 1.5).contains(&x),
+                    "{disc} {n:?}"
+                );
+                assert!((1.5..CELL as f32 - 1.5).contains(&y), "{disc} {n:?}");
+            }
+        }
+        let first = (STUFF.len() * CELL) as f32;
+        for far in [0.0, REACH] {
+            let [u, v] = ramp(far);
+            assert!(u * LIGHT_SIZE[0] as f32 >= first + 0.5 && (0.0..=1.0).contains(&v));
+        }
+    }
+
+    #[test]
+    fn test_dui17_the_shares_kept_give_the_light_computed_again() {
+        let shares = Shares::new();
+        for (disc, stuff) in (0_u8..).zip(&STUFF) {
+            let mut sum = 0.0;
+            for (k, n) in normals().enumerate() {
+                let open = [0.1, 0.4, 0.7, 1.0][k % 4];
+                let base = mix3(stuff.0, if disc == 0 { CHEEK } else { HAIR_LOW }, 0.3);
+                let light = light(n, stuff);
+                let (want, full) = (tone(&light, base, open), tone(&light, stuff.0, 1.0));
+                let kept = tone(&shares.at(disc, flat(n)).unwrap_or_default(), base, open);
+                for ((want, full), kept) in want.iter().zip(full).zip(kept) {
+                    let far = (want.min(full) - full * kept).abs() * 255.0;
+                    assert!(far < 6.0, "disc {disc}, {n:?}: {far:.1} steps of colour");
+                    sum += far;
+                }
+            }
+            assert!(
+                sum / 1500.0 < 0.5,
+                "disc {disc}: {sum} steps over 1500 values"
+            );
+        }
+    }
+
+    #[test]
+    fn test_dui18_no_frame_allocates() {
+        let buffers = |a: &Avatar| {
+            let s = &a.sheet;
+            [
+                (s.spots.as_ptr().addr(), s.spots.capacity()),
+                (s.looks.as_ptr().addr(), s.looks.capacity()),
+                (s.shown.as_ptr().addr(), s.shown.capacity()),
+                (s.lit.as_ptr().addr(), s.lit.capacity()),
+                (s.fringes.as_ptr().addr(), s.fringes.capacity()),
+                (s.pieces.as_ptr().addr(), s.pieces.capacity()),
+                (s.tally.as_ptr().addr(), s.tally.capacity()),
+                (s.mesh.vertices.as_ptr().addr(), s.mesh.vertices.capacity()),
+                (s.mesh.indices.as_ptr().addr(), s.mesh.indices.capacity()),
+            ]
+        };
+        let mut a = Avatar::new();
+        let before = buffers(&a);
+        for k in 0..200_u16 {
+            let t = f32::from(k);
+            a.aim((k % 50 != 0).then(|| Pose {
+                yaw: 60.0 * (t * 0.7).sin(),
+                pitch: 45.0 * (t * 1.3).sin(),
+                roll: 45.0 * (t * 0.9).sin(),
+            }));
+            a.step(0.05, k % 3 == 0);
+            a.draw(&View {
+                built: f32::from(k % 21) / 20.0,
+                pixel: 1.0 / (1.0 + f32::from(k % 3)),
+                ..VIEW
+            });
+            assert_eq!(buffers(&a), before, "frame {k}");
+        }
+    }
+
+    /// The painter has no depth buffer: at each place, the face it leaves on top must be the nearest.
+    #[test]
+    fn test_dui19_the_face_painted_last_is_the_nearest() {
+        const WIDE: usize = 180;
+        for (yaw, pitch, roll) in [
+            (0.0, 0.0, 0.0),
+            (35.0, -10.0, 8.0),
+            (-60.0, 25.0, 0.0),
+            (20.0, 45.0, -30.0),
+        ] {
+            let mut a = Avatar::new();
+            a.aim(Some(Pose { yaw, pitch, roll }));
+            a.step(0.0, true);
+            a.draw(&VIEW);
+            let Sheet {
+                spots, shown, mesh, ..
+            } = &a.sheet;
+            let mut depth = vec![f32::NAN; mesh.vertices.len()];
+            for (c, n) in a.head.corners.iter().zip(shown) {
+                if let Some(n) = *n {
+                    depth[n as usize] = spots[usize::from(c.point)].z;
+                }
+            }
+            // Depth of the last face and of the nearest one, every fourth pixel.
+            let mut seen = vec![(f32::NEG_INFINITY, f32::NEG_INFINITY); WIDE * WIDE];
+            for t in mesh.indices.as_chunks::<3>().0 {
+                let [a, b, c] = t.map(|n| mesh.vertices[n as usize]);
+                let [p, q, r] = t.map(|n| depth[n as usize]);
+                let side = |a: Vertex, b: Vertex, x: f32, y: f32| {
+                    (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+                };
+                let area = side(a, b, c.x, c.y);
+                if area == 0.0 || (p + q + r).is_nan() {
+                    continue;
+                }
+                let span = |a: f32, b: f32, c: f32| {
+                    let (low, high) = (a.min(b).min(c) / 4.0, a.max(b).max(c) / 4.0);
+                    low.ceil().max(0.0) as usize..(high.ceil().max(0.0) as usize).min(WIDE)
+                };
+                for y in span(a.y, b.y, c.y) {
+                    for x in span(a.x, b.x, c.x) {
+                        let (px, py) = (x as f32 * 4.0, y as f32 * 4.0);
+                        let [i, j, k] =
+                            [side(b, c, px, py), side(c, a, px, py), side(a, b, px, py)]
+                                .map(|w| w / area);
+                        if i >= 0.0 && j >= 0.0 && k >= 0.0 {
+                            let z = p * i + q * j + r * k;
+                            let place = &mut seen[y * WIDE + x];
+                            *place = (z, place.1.max(z));
+                        }
+                    }
+                }
+            }
+            let covered = seen.iter().filter(|s| s.1.is_finite()).count();
+            let wrong = seen.iter().filter(|s| s.1 - s.0 > 0.03).count();
+            assert!(
+                covered > 4_000 && wrong * 100 < covered,
+                "{wrong} of {covered} places"
+            );
+        }
     }
 }

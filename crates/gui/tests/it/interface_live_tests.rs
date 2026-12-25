@@ -354,6 +354,7 @@ fn test_dui45_the_score_belongs_to_the_face_in_view() {
         for text in [figure, "%", word, label] {
             assert!(page.bench.says(text), "{text}:\n{}", page.bench.said());
         }
+        page.bench.picture(&format!("live-{word}-{figure}"));
         for word in ["Recognized", "No match", "Live face", "Not a live face"]
             .into_iter()
             .filter(|other| *other != word)
@@ -540,8 +541,8 @@ fn test_dui47_layers_and_comparison_ask_for_one_thing() {
     assert_eq!(page.click("Compare with bob"), Some(Ask::Compare(1001)));
 }
 
-/// The relief moves with the pictures of the camera. When none comes any more it stands still, and the
-/// page asks for nothing: a camera that stopped never looks alive.
+/// The relief moves with the pictures of the camera. When none has come for a second the score goes with
+/// it, and the page asks for nothing: a camera that stopped never looks alive.
 #[test]
 fn test_dui48_the_relief_stops_with_the_camera() {
     let mut one = frame(1);
@@ -568,19 +569,33 @@ fn test_dui48_the_relief_stops_with_the_camera() {
             lines: &[],
         };
         page.show(|page| live::show(page, &view, &mut score, &mut head));
-        page.repaint
+        (
+            page.repaint,
+            page.says("60") && page.says("Recognized"),
+            page.says("No reading"),
+        )
     };
     // Two seconds of camera, one picture out of two frames.
     for tick in 0..120 {
         one.sequence += u64::from(tick % 2 == 0);
-        assert_eq!(show(&one), Duration::ZERO, "it moves (frame {tick})");
+        let (repaint, score, _) = show(&one);
+        assert_eq!(repaint, Duration::ZERO, "it moves (frame {tick})");
+        assert!(score);
     }
-    // Then nothing new: after half a second only the slow light of the background is left.
-    let mut last = Duration::ZERO;
-    for _ in 0..40 {
+    // Then nothing new: for a second the last reading stands, then only the slow light is left.
+    for tick in 0..50 {
+        let (_, score, none) = show(&one);
+        assert!(score && !none, "frame {tick}");
+    }
+    let mut last = (Duration::ZERO, true, false);
+    for _ in 0..30 {
         last = show(&one);
     }
-    assert!(last > Duration::from_millis(20), "it still moves: {last:?}");
+    let (repaint, score, none) = last;
+    assert!(repaint > Duration::from_millis(20), "it moves: {repaint:?}");
+    assert!(!score && none, "a score of a second ago is not a score");
     one.sequence += 1;
-    assert_eq!(show(&one), Duration::ZERO, "a new picture moves it again");
+    let (repaint, score, none) = show(&one);
+    assert_eq!(repaint, Duration::ZERO, "a new picture brings it back");
+    assert!(score && !none);
 }

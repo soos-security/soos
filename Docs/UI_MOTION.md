@@ -414,7 +414,7 @@ are in `soos-scene` (`Docs/SCENE_CRATE.md`), the shell in `crates/gui/src/interf
 | N4 | Section of Settings | the marker slides to the section (0.36 s); the old page leaves in 0.17 s over 18 design pixels; after 0.06 s the title, then each group as one block, arrive in 0.38 s, 0.038 s apart, over 26 design pixels, in the direction of the list, curve `cubic-bezier(0.22, 1, 0.36, 1)` |
 | N5 | Switch, button, menu, dialog | `T_SHORT`, `T_FAST` and the easings of section 2 |
 | N6 | Message | shown for 3.6 s after an action really succeeded, then it leaves. A failure is a notice, never a message |
-| N7 | Score relief | one point every 220 ms, 64 points; the figure is refreshed every 330 ms at most and is held while the reading moves by less than 0.8 point; when the face goes, everything goes at once; when no new picture has come for 0.5 s, the relief stands still |
+| N7 | Score relief | one point every 220 ms, 64 points; the figure is refreshed every 330 ms at most and is held while the reading moves by less than 0.8 point; when the face goes, everything goes at once; when no new reading has come for 1 s, the score goes as well and the tile says so |
 | N8 | Pipes of the enrolment | one pipe stands up per sample the session holds, on a spring; four samples that come together stand up 0.09 s apart |
 | N9 | Avatar | follows the measured pose with `1 - exp(-16 dt)`; its eyes do not move |
 

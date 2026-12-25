@@ -40,8 +40,8 @@ waits on I/O it does not own.
   `inactive` and `failed` are `Inactive`; `active`, `reloading`, `refreshing`, `activating`
   (start-up, `auto-restart`) and `deactivating`, an unknown value and a `systemctl` that cannot
   be run all count as `Active`, so the GUI never opens the device directly while the daemon is
-  restarting (EBUSY fight; GitHub #314, CAM-NEW-7). The header reads it lock-free. Pause and
-  Resume are driven by the daemon toggle switch of the header (§5.3), which submits the same
+  restarting (EBUSY fight; GitHub #314, CAM-NEW-7). The status line reads it lock-free. Pause and
+  Resume are the buttons of the service menu under the logo (§5.2), which submit
   `PrivilegedAction::PauseDaemon` / `ResumeDaemon`; after either the UI calls
   `request_refresh()` so the new state appears within one monitor tick (50 ms) instead of the
   next interval.
@@ -144,10 +144,9 @@ temporary directory is gone):
 | `GuiStore::Polkit` | the system store is not accessible (unprivileged session) | no local store at all; list / import / delete go through `pkexec /usr/bin/soos-enroll` |
 | `GuiStore::Developer` | explicit `--dev-store <DIR>` (absolute path) | `<DIR>/master.key` and `<DIR>/biometrics` (created `0700`); never used by PAM |
 
-The developer mode shows a persistent amber warning banner at the top of the page body, right
-under the header band, on every tab ("DEVELOPER STORE:
-templates are saved in `<DIR>` and are NOT used by PAM") and logs it at startup; it never
-imports into the system store. In Polkit mode the Profiles tab lists the system templates but
+The developer mode shows a notice on every page that cannot be closed ("Developer store: profiles are
+saved in `<DIR>` and do not unlock this PC.") and logs "DEVELOPER STORE: templates are saved in
+`<DIR>` and are NOT used by PAM" at startup; it never imports into the system store. In Polkit mode the Profiles tab lists the system templates but
 the in-process match test needs a readable template (root session or `--dev-store`).
 
 ```bash
@@ -566,14 +565,12 @@ README capture never reads them (`HwkeyPoll::disabled`). Matrix HWG1–HWG4.
 ## 2. Camera Error States (GitHub #155, review finding CAM-07)
 
 Every `CameraManager` exposes `status() -> CameraStatus` (see `Docs/CAMERA_V4L_CRATE.md`). When no
-analyzed frame is available, the central panel renders `camera_status::camera_status_banner`
-instead of a generic spinner (a centered brand status card, `render_status_banner`), and the
-header band shows the banner title (with a frame: FPS, latency and resolution). When the band is
-too narrow for that text next to the tabs, it is hidden and shown instead as the tooltip of the
-wordmark; the status card always carries the title. Each `CameraErrorKind` has a
+analyzed frame is available, the tile of the picture shows a card (`interface::camera::card`, drawn by
+`interface::feed`): a title, one or two sentences with what to do, "Try again" when it can help, and
+"Details" with the exact words of `camera_status::camera_status_banner`. Each `CameraErrorKind` has a
 distinct title and an actionable hint, plus the consecutive failure count and whether the source
 retries automatically (`error_is_retried`: every kind except `SourceUnauthorized`, where the IPC
-preview worker stops):
+preview worker stops). A problem is drawn whole on the frame it arrives (GMO22). The exact words:
 
 | Kind | Title | Typical cause |
 |---|---|---|
@@ -657,8 +654,8 @@ wipe-on-drop reference: row SGF5, `crates/gui/tests/it/match_reference_zeroize_t
 Failure paths without a daemon or camera (oversized, zero-length and truncated preview replies,
 daemon without camera, `EACCES` socket, direct-mode `EACCES` / `EBUSY`) are covered by
 `crates/gui/tests/it/ipc_camera_failure_tests.rs` (matrix CHT5–CHT6, GitHub #198).
-Visual design system: rows GUX1–GUX13, `crates/gui/tests/it/theme_tests.rs` and
-`crates/gui/tests/it/brand_layout_tests.rs`. Frame pacing and stable card ids: rows GFP1–GFP3,
+Interface: rows GUX1–GUX13, `crates/gui/tests/it/theme_tests.rs` and
+`crates/gui/tests/it/brand_layout_tests.rs`, and rows DUI30–DUI109 (§5.5). Frame pacing and stable card ids: rows GFP1–GFP3,
 `crates/gui/tests/it/ipc_preview_cadence_tests.rs`, `crates/gui/tests/it/worker_pacing_tests.rs` and
 `crates/gui/tests/it/card_id_stability_tests.rs`.
 Core-dump protection: rows GND1–GND3, `crates/gui/tests/process_guard_tests.rs`.
@@ -681,181 +678,114 @@ own binaries, a closed allow-list pinned by
 subscriber, and the suite asserts that the first call does) and `readme_snapshots` (the
 `readme-capture` harness, run as `--test readme_snapshots` by `scripts/capture_readme_assets.sh`).
 
-## 5. Visual Design System (brand redesign, walkthrough 183)
+## 5. Interface (GitHub #920)
 
-The GUI follows the soos design direction (mockup `New_Gui_Interface.png`, 1512x982, Live Model
-Diagnostic page). The redesign is presentation only: threading, privileged flows, store tasks,
-fail-closed camera logic and every documented message are unchanged. No crate was added; text
-uses the egui default fonts (nothing is downloaded or bundled) and the brand marks are drawn
-with the egui painter (no image or SVG loader).
+Since ADR "[2026-12-25] New Interface of the soos App" the window has the look of [`UI_DESIGN.md`](UI_DESIGN.md): a
+cascade of light behind clear glass tiles, on one grid. The movements are in [`UI_MOTION.md`](UI_MOTION.md) (section 13
+for this interface, the tokens and the reduced motion rules in its other sections), the drawings in the pure crate
+`soos-scene` ([`SCENE_CRATE.md`](SCENE_CRATE.md)). The rework changes what is drawn and where; the threads, the
+privileged actions, the store tasks, the camera rules and the feature switches of the sections above are the same code.
 
-### 5.1 Palette
-
-| Token (`theme`) | Hex | Name | Use |
-|---|---|---|---|
-| `BLUE` | `#0047BB` | Pantone 2728 C | Header band, card borders, primary buttons, stat and star tiles |
-| `PALE` | `#EDF1FF` | Brilliant White | Page body, cards, active tab, text on blue |
-| `INK` | `#101820` | Pantone Black 6 C | Primary text, video placeholder |
-| `PINK` | `#E59BDC` | Pantone 244 C | Brand accent: star mark, overlay chip dots, guidance arrows, rejected-sample reticle |
-
-Every other tone is a tint of these four (`PALE_2..4`, `LINE`, `INK_MUTED`, `INK_WEAK`,
-`BLUE_HOVER`, `BLUE_PRESSED`) or a semantic state set (`SUCCESS*`, `DANGER*`, `WARN*`) and
-the video overlay colors (`FACE_LIVE`, `FACE_SPOOF`, `EYE`, `NOSE`, `MOUTH`). `theme::apply`
-installs the light brand visuals for both system theme preferences (blue selection, rounded
-widgets, thin floating scroll bars).
-
-### 5.2 Modules
+### 5.1 Modules
 
 | Module | Role |
 |---|---|
-| `theme` | Palette tokens, sizes, `Metrics::for_width` (responsive paddings and the 250–300 pt right column), `split_columns`, `content_rect`, `fit_video`, `apply`, and `paint_faux_bold` (the default font has one weight; passes are snapped to whole physical pixels by `faux_bold_offsets` so headings render with the same weight everywhere) |
-| `brand` | SVG path data of the "SOOS" wordmark and the star mark, a small anti-aliased rasterizer (each mark is rasterized once into a texture, re-rasterized only when its size or color changes), `paint_wordmark`, `paint_star` and `window_icon` (the four-quadrant logo used as the window icon) |
-| `widgets` | Cards (`card_in_rect`, `card_in_rect_with_footer`), card and section titles, inner tables, stat and star tiles, `column_stack` / `column_stack_card_first`, banners with vector icons, `BrandButton` (primary, secondary, danger, danger outline), `progress_bar`, overlay chips, the enrollment checklist (`step_list`) and the toggle switch |
-| `header` | Header band and tabs ("Live Model Diagnostic", "Guided Enrollment", "Biometric Profiles", with painted icons; inactive tabs collapse to their icon on narrow windows), the sliding active-tab shape (`tab_pill`) and the daemon panel |
-| `motion` | Motion helpers (§5.5): closed-form `SpringState`, `cubic_bezier`, `Tween`, entrances and stagger, the pending-star angle, `MotionPrefs` / `resolve_motion_prefs`, the egui glue (`spring_value`, `tween_value`, `entrance`, `fade_in_on_change`, `fade_in_on_stable_change`, `pending_star_rotation`) and `MotionControl`; `motion::portal` reads the desktop reduced-motion preference once |
-| `overlay` | Face overlay of the live video (boxes, PAD crop area, landmarks), drawn from the painted frame only |
+| `interface` | the enum `Ask`: everything a person can ask for with the mouse or the keyboard. A page is a function of the state that draws and returns an `Ask`; it reads no file, starts no thread and submits no task |
+| `interface::grid` | the grid for any window: unit, tabs, tiles of each page, place of the picture (pure) |
+| `interface::stage`, `interface::glass` | the background, its repaint rate and its pause, the start-up; one glass tile |
+| `interface::shell` | bar, tabs, status line, service menu, notices, message, dialog, the veil of a change of page |
+| `interface::controls`, `interface::icons` | buttons, switch, segments, stepper, field, menu, chip, tag: one look, one keyboard mark and one name each; the icons as strokes |
+| `interface::feed`, `interface::camera` | the picture of the camera, shared by Live and Enrollment, or the card that says why there is none |
+| `interface::{live, enrollment, profiles, settings, tour}`, `interface::head`, `interface::dialogs` | the pages, the avatar tile and the questions |
+| `theme` | colours, durations, easings, fonts and the egui style. Older tokens keep their value: the phone page and the lock screens are tested against this file |
+| `brand` | the "SOOS" wordmark and the star, rasterized once per size and colour (`paint_wordmark`, `paint_star`), and `window_icon` |
+| `motion` | springs, tweens, fades and the reduced-motion preference; `motion::portal` reads the one of the desktop once |
+| `overlay` | box, liveness area and landmarks over the picture, from the painted frame only |
+| `reveal` | the start-up: the logo, then the opening of the interface |
 
-Symbols missing from the default fonts (check, cross, warning, info) are painted as shapes.
+`app.rs` wires them: it holds the state, builds the views, draws the open page and carries out the `Ask` it returns.
+Nothing else submits a task or starts an administrator prompt.
 
-### 5.3 Header and Daemon Switch
+### 5.2 Bar and service
 
-A 44-point blue band holds the wordmark, the tabs (the active tab is a pale folder shape joined
-to the body) and, aligned with the right column, the daemon panel. The panel replaces the old
-Pause/Resume buttons with a toggle switch (`header::DaemonSwitch`):
+The bar holds the four tabs, the logo and, under it, the status line of the service: green when it runs, amber when it
+is stopped, dotted and pale when its state was not read. A click on the logo opens the menu of the service, which
+replaces the old switch of the header:
 
-| `DaemonState` | Switch | Click |
+| `DaemonState` | Menu | Button |
 |---|---|---|
-| `Active` | on (green track) | `PrivilegedAction::PauseDaemon` |
-| `Inactive` | off | `PrivilegedAction::ResumeDaemon` |
-| `Unknown` | no knob, inert | nothing |
-| `Active` / `Inactive`, privileged action pending | pending star, "Waiting for authorization..." | nothing |
-| `Unknown`, privileged action pending | pending star, "Daemon status unknown" | nothing |
+| `Active` | "Service active", and what it was read to do | "Pause": `PrivilegedAction::PauseDaemon` |
+| `Inactive` | "Service paused" after a pause made by this window, "Service stopped" otherwise | "Resume": `PrivilegedAction::ResumeDaemon` |
+| `Unknown` | "The state of the service is not known." | none |
+| any, administrator prompt open | "Waiting for the administrator password." | none |
 
-The action goes through `submit_privileged` exactly as the buttons did, followed by
-`request_refresh()`. The result of a daemon action is shown as a success or error banner at
-the top of the body, under the developer-store banner when present.
+The action goes through `submit_privileged` and is followed by `request_refresh()`. A success is said by a short
+message at the bottom of the window; a failure stays as a notice at the top until it is closed or the action succeeds.
+While an administrator prompt is open for more than 0.4 s a dialog says so. It has no "Cancel": the app cannot close the
+window of the system.
 
 **Pause lifetime** (GitHub #550, GUI-05). `PauseDaemon` is `pkexec systemctl stop`, which lasts
 until the next boot or a manual start, not until soos-gui exits. `daemon_pause::DaemonPauseGuard`
 (a pure state machine on the UI thread) remembers a pause made by this session, from its
 submission until `DaemonPaused(Err)` or a successful `DaemonResumed`. When the window is asked to
 close while that pause is pending, or holds and the daemon is not seen running again, the close
-is cancelled (`ViewportCommand::CancelClose`) and a "Resume soos-daemon?" modal names what stays
-off (face unlock, presence auto-unlock, failed-password evidence, the phone camera view):
+is cancelled (`ViewportCommand::CancelClose`) and a question names what stays off (face unlock,
+auto-lock, the alerts for wrong passwords, the camera view on the phone):
 
 | Choice | Effect |
 |---|---|
-| Resume and close | submits exactly `PrivilegedAction::ResumeDaemon`; the window closes only after `DaemonResumed(Ok)`; a refused submission or a failed resume shows the modal again with the error |
-| Keep paused and close | closes with no privileged action |
+| Resume and close | submits exactly `PrivilegedAction::ResumeDaemon`; the window closes only after `DaemonResumed(Ok)`; a refused submission or a failed resume shows the question again with the error |
+| Close and stay paused | closes with no privileged action |
 | Cancel, Escape or a click outside | keeps the window open; the next close asks again |
 
 "Running again" needs the `DaemonMonitor` to have reported the daemon not running at least once
 since `DaemonPaused(Ok)` (`DaemonPauseGuard::observe_daemon`, fed every frame): the monitor still
 publishes the pre-pause `Active` until its next probe, which must not release the close. If the
-pause fails, or a resume from the header succeeds, while the modal is shown, nothing is left to
+pause fails, or a resume from the menu succeeds, while the question is shown, nothing is left to
 resume and the requested close goes ahead. A close without a pause by this session, or after the
-daemon was started again (from the header or outside the GUI), is never delayed. The guard does
+daemon was started again (from the menu or outside the GUI), is never delayed. The guard does
 not cover a GUI killed by a signal.
 
-### 5.4 Page Layout
+### 5.3 Pages
 
-The body below the band is `theme::content_rect` (padding `Metrics::pad`, 40 pt at 1512 pt and
-at least 20 pt) and is split by `Metrics::split_columns` into a main area and a right column of
-`(259 * k).clamp(250, 300)` points, separated by `Metrics::gap_main`. These formulas replace the
-former Live sidebar `(x * 0.32).clamp(280, 380)`, Enrollment sidebar `(x * 0.35).clamp(300, 420)`
-and 16-point gap; the CLP4 / GARP3 minimum canvas sizes still hold with the developer banner
-(`brand_layout_tests::test_gux12_*`). `crates/gui/tests/it/layout_tests.rs` is unchanged.
+The size of every tile comes from `interface::grid` and follows the window. The guarantees of the older layout hold
+(CLP4, GARP3, GUX11, GUX12): the picture keeps its least size in the smallest window with a notice, and the decoration
+gets smaller, then leaves, before a function loses its place.
 
-- **Live Model Diagnostic**: the video keeps the frame aspect, centered horizontally at the top
-  of the main area with 16-point corners and rule-of-thirds guides. The five overlay toggles are
-  pill chips floating over the video (compact size when one row does not fit), so they never
-  shrink the canvas. Face and inset captions sit on a translucent ink backing. The right column
-  stacks the "Telemetry & Analysis" card (all telemetry rows and the "Live 1-to-1 Match Test"),
-  a stat tile (match score while a listed profile is selected, otherwise PAD liveness) and, when
-  the height allows, the pink star tile. A selected profile that leaves the list clears the match
-  reference.
-- **Guided Enrollment**: same video panel with the oval reticle (pale idle, blue capturing, pink
-  on a rejected sample, green when complete) and the guidance message in a caption pill. The
-  enrollment card holds the target fields, a brand progress bar (no fill at 0 %, label always
-  readable), the four-step checklist (compact 30-point rows on short columns, hint in the
-  tooltip) and the feedback banner; Start / Cancel / Save stay in a fixed footer.
-- **Biometric Profiles**: one main card with the title, Refresh, a store notice (Info for the
-  system and Polkit stores, Warning for the developer store) and the table (blue header row,
-  40-point rows, red outline Delete). The right column holds the "TEMPLATES" count tile and a
-  star tile filling the rest of the height. "Confirm Deletion" is an `egui::Modal`: the backdrop
-  blocks every click behind it, and Escape or a backdrop click cancels.
+- **Live**: the picture with four layers over it ("Face box", "Landmarks", "Liveness area", "Aligned face"), the
+  analysis of the frame on screen in rows, the score and the avatar. The score is the likeness with the profile chosen
+  in "Compare with", or the liveness when this account cannot read the templates. It belongs to the face in view: it
+  goes with it, and one second after the last new picture.
+- **Enrollment**: the picture with one pipe per sample that the session holds, the account to enrol with its live
+  check, the four angles, and the avatar that builds itself with the samples.
+- **Profiles**: nothing is read before "Show profiles". Then the list, the details of one person with "Test live",
+  "Enroll again" and "Delete", and one pipe per face on this PC.
+- **Settings**: eleven sections with a search field ([`SETTINGS_CRATE.md`](SETTINGS_CRATE.md)). Every value that was
+  read is shown, with what it needs. What the app can change has its control; the rest names the command.
 
-In the right column (`column_stack_card_first`), the card first gets the height its content
-needs (measured on the previous frame), the stat tile shrinks toward 140 points, and the tiles
-are dropped entirely before the card would have to scroll. Because a second egui pass in the
-same frame can read the new measurement and show or hide a tile above the card, each card's
-content runs in an explicit id scope (`widgets::card_scope_id`: the parent's stable id and the
-card's `id_salt`, never the parent's auto-id counter), so its widget ids never shift between
-passes (no "Widget rect changed id between passes" warning, no lost hover or scroll state).
+Deleting and replacing a profile ask first, with the name of the person, and "Cancel" has the keyboard.
 
-### 5.5 Motion
+**The camera belongs to Live and Enrollment.** On the two other pages the analysis stops and no picture is asked for, so
+the light of the camera goes off once the camera is released.
 
-**Start-up brand reveal** (GitHub #709 PR 2, ADR 2026-12-07, walkthrough 294): the owner-chosen V17
-sequence plays once on every launch; the normative text is [`UI_MOTION.md`](UI_MOTION.md) section 12, the
-spec `AI/architect_spec_brand_reveal.md` section 2. The pure timeline and geometry live in the
-`soos-brand-reveal` crate ([`BRAND_REVEAL_CRATE.md`](BRAND_REVEAL_CRATE.md)); `crates/gui/src/reveal.rs`
-(`RevealDriver`, held by `SoosApp`) drives it in egui.
+### 5.4 Start-up and motion
 
-- **Order in `SoosApp::ui()`**: `MotionControl::apply` returns `(MotionPrefs, pending)`;
-  `RevealDriver::begin_frame(ctx, prefs, pending)` runs right after it, before any widget; the whole app
-  (state reads, banners, header, tabs, first-run tour) is then built exactly as without the reveal (security
-  truth first); `RevealDriver::paint(ctx, layout)` runs after `render_tour` and paints the overlay on an
-  `Area` on `Order::Tooltip`.
-- **Motion preference**: while the preference is pending (at most the 200 ms portal deadline) only the static
-  splash colour `SPLASH_LIGHT` (`#0047BB`, the GUI is light-only) covers the window; full motion starts the
-  reveal, reduced motion cancels it before anything moves (no cover, no texture, no repaint). The README
-  capture scenes run with reduced motion, so the committed screenshots are unchanged.
-- **Skip**: a click, a tap or any key press (bare modifiers, releases and hover do not skip) ends the reveal at
-  once. While the reveal is up the driver strips key, text, pointer-button, paste, copy, cut and IME events
-  before any widget runs, and the interactable overlay `Area` holds the pointer, so the skipping press never
-  reaches a button, a field or the first-run tour modal (the tour stays open and unseen). The button of a
-  pointer skip is held back until its release, bounded by `SKIP_HOLD_MAX_S` (1 s), pointer gone or focus lost.
-- **Drawing**: two white masks (wordmark union and star) are rasterized once on the first running frame,
-  sized `[MASK_MIN_SIDE_PX, min(MASK_MAX_SIDE_PX, max_texture_side)]` (8 to 2048 px), tinted with vertex
-  colours and freed on every end path; laser trails, CRT switch-off, the four-blade star window as polar
-  rings, the pink rim and the centre glow are meshes and polylines from fixed buffers.
-- **Step 12**: while the reveal is running (never in `Waiting` or `Finished`), `SoosApp` records the shape
-  ranges of the header blocks (wordmark, tab band, band between the tabs and the daemon panel, daemon panel)
-  and of the opening tab (video panel or the status card shown instead, right column; the whole content
-  area on the other tabs), and scales each with the guarded `transform_range` by
-  `depth_scale(block_settle(t, d))` about the window centre (uniform scale, owner answer Q1).
-- **Step 13**: the GUI opens on Live Model Diagnostic, so step 13 is the header daemon switch, drawn
-  undetermined (track, no knob) until 7.85 s and then easing into its real state
-  (`toggle_switch(.., reveal_knob)`; never "off" for an active daemon, never "on" for an inactive one), and
-  the glint round the main card (the video panel, or the status card shown instead). The Refresh turn and the
-  first-row sweep are computed by the timeline (`RevealFrame::refresh_turn_deg`, `row_sweep`) but not wired:
-  they belong to the Profiles tab, which is never the opening screen.
-- **Budget**: `request_repaint()` every pass while waiting or running; while the window is minimised or
-  occluded the reveal pauses and repaints at most every 100 ms; `REVEAL_HARD_CAP_S` (12 s of visible
-  wall-clock time) ends it on a slow or stalled renderer; once `Finished` (natural end, skip, cap or
-  cancel) there is no overlay, no texture, no recorded range and no repaint request (BRV6). The reveal is
-  never replayed in the same session.
+`crates/gui/src/reveal.rs` (`RevealDriver`, held by `SoosApp`) plays the logo of `soos-brand-reveal` up to the opening of
+the star, then `soos_scene::Opening` ([`UI_MOTION.md`](UI_MOTION.md) section 13.3). The page is drawn from the first
+frame on, under it, exactly as without it, so a state is never late.
 
-Motion follows [`UI_MOTION.md`](UI_MOTION.md) (ADR "[2026-10-13] Motion System for soos-gui and
-soos-remote"; GitHub #438, walkthrough 234). The tokens (durations, exits, stagger, easings, spring,
-`MAX_MOTION_DT`, `AMBIENT_REPAINT_MS`, `PORTAL_READ_DEADLINE_MS`, `RISE_PX`, `SLIDE_PX`,
-`STAR_TURN_DEG`) live in `theme.rs`; `motion.rs` holds the pure maths and the egui glue (one small
-state per animated widget in egui temp storage, stepped at most once per pass with `stable_dt`
-clamped to 0.05 s).
+- **Preference**: while the reduced-motion preference is not known yet (200 ms at most) only the plain colour of the
+  start covers the window. Reduced motion never starts it. The preference "Opening animation" turns it off and "Play
+  now" plays it again.
+- **Skip**: a click, a tap or any key ends it. While it plays, the driver strips key, text, pointer-button, paste, copy,
+  cut and IME events before any control runs, so the press that skips never reaches the page or the first-run tour. The
+  button of a pointer skip is held back until its release, `SKIP_HOLD_MAX_S` (1 s) at most.
+- **Warnings**: a notice that is known ends it at once.
+- **Budget**: `REVEAL_HARD_CAP_S` (12 s of visible time) ends it on a slow machine; while the window is minimised or
+  covered it pauses. Once it is over there is no overlay, no texture of it and no repaint request left (BRV6).
 
-| Element | Motion |
-|---|---|
-| Daemon switch | the thumb moves on the spring (overshoot at most 4 %, retargetable), the track colour cross-fades over `T_SHORT`; while a privileged action is pending the star mark (blue on the pale panel) turns a quarter turn per 1.2 s in place of the old spinner and "Waiting for authorization..." stays visible |
-| Tabs | the pale active-tab shape slides to the newly active tab (`T_MEDIUM`, standard easing) and follows its tab at once on a window resize; icon and label colours cross-fade over `T_FAST` |
-| Right column | on a tab change the card, the stat tile and the star tile fade in and rise 6 pt, 30 ms apart; a stat tile fades its value in when what it shows changes (caption, or em dash / value) after being stable for 2 × `T_SHORT`, never on live numeric updates; a caption flickering with face detection never restarts the fade, so the value is fully opaque at most `T_SHORT` after the first change |
-| Banners | a banner that appears fades in and slides 8 pt (`T_SHORT`); a kind change cross-fades its colours; the daemon result leaves over `T_SHORT_EXIT` when it is cleared; nothing auto-dismisses |
-| Progress bar | the fill eases over `T_MEDIUM` |
-| Camera status card | the new state is drawn at once; an Info state fades in over `T_SHORT` (title colour cross-fading from the previous severity), a Warning or Error is at full opacity in its own colour on the frame it arrives; Info states show the pending star |
-| Star tiles | the star turns 45° on the spring while the daemon is confirmed paused (`DaemonState::Inactive`) |
-| Face overlay | never animated: boxes, landmarks and live/spoof colours come from the frame being painted |
-| Windows and popups | egui's built-in fade with `Style::animation_time` = `T_SHORT` |
-
-**Reduced motion** (`MotionPrefs`), in this order: `soos --reduce-motion`; `SOOS_REDUCE_MOTION=1`
+**Reduced motion** (`MotionPrefs`), in this order: the preference "Reduce motion" of the page Settings;
+`soos --reduce-motion`; `SOOS_REDUCE_MOTION=1`
 (reduce) or `=0` (full motion, overriding the desktop; any other value or more than 8 bytes is ignored);
 the XDG desktop portal (`org.freedesktop.portal.Settings.ReadOne`, fallback `Read`, for
 `org.freedesktop.appearance` `reduced-motion`, then `org.gnome.desktop.interface` `enable-animations`),
@@ -864,11 +794,19 @@ session connection, under a 200 ms deadline (no portal, an error, an invalid val
 dead reader = no preference = full motion; no retry); otherwise full motion. The portal is not contacted
 when the switch or the variable decides. Until the answer arrives the GUI counts motion as reduced, and
 a desktop setting changed while the GUI runs applies at the next launch. With reduced motion every
-helper returns its target on the first frame, `Style::animation_time` is 0, the pending star is static
-and nothing requests a motion repaint.
+helper returns its target on the first frame, `Style::animation_time` is 0, the pending star is static, the cascade
+stands still and nothing requests a motion repaint.
 
-**Repaint budget**: motion code calls `request_repaint()` only while something is unsettled and stops on
-the frame it settles; the pending star uses `request_repaint_after(33 ms)` (at most 30 Hz); once every
-animation has settled, motion requests no repaint (GMO6, GMO7). The README capture scenes run with
-reduced motion, and every widget at rest paints exactly what it painted before this change (RAC1).
-The GUI dark variant is out of scope.
+**Repaint budget** ([`UI_MOTION.md`](UI_MOTION.md) section 13.4): the cascade is the one thing that moves at rest, at
+most 20 times per second and only while the window has the focus; the pictures of the camera carry it on Live and
+Enrollment; everything else asks for frames only until it has arrived (GMO6, GMO7).
+
+### 5.5 Fonts, screen readers, tests
+
+The default proportional family is the regular weight and `soos-medium` the medium one. Both hold the font of egui until
+the owner decides on the one of the design. Every control and every drawing has its name for assistive tools, but eframe
+is built without `accesskit`, so no screen reader hears them yet.
+
+The pages are tested without a window: `crates/gui/tests/common/page_bench.rs` draws a page, moves the pointer, types,
+and reads the texts and the `Ask`. With `SOOS_PAGE_PICTURES=<folder>` it also writes what was drawn as PNG files. Matrix
+rows DUI30 to DUI109.
