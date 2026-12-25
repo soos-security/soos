@@ -9,13 +9,12 @@ use crate::catalogue::{
 pub(super) const ALLOW_LOCATION: Command = Command {
     turns: Some(true),
     say: "As root, add these lines to /etc/geoclue/geoclue.conf, with your own uid (id -u). Then \
-          run the last line as a command.",
+          run `sudo systemctl restart geoclue`.",
     lines: &[
         "[soos-remote]",
         "allowed=true",
         "system=true",
         "users=<your uid>",
-        "sudo systemctl restart geoclue",
     ],
 };
 

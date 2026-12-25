@@ -236,3 +236,23 @@ fn test_dui50_a_default_is_a_value_that_the_page_offers() {
         );
     }
 }
+
+/// DUI110: what is copied at once goes to one place: lines for a file, or commands to run. A command
+/// pasted in a file can make its reader refuse the whole file.
+#[test]
+fn test_dui110_no_step_mixes_a_file_and_commands() {
+    let programs = ["sudo ", "systemctl ", "soos-", "tailscale ", "./scripts/"];
+    let mut steps = 0;
+    for row in entries() {
+        let needed = row.needs.iter().filter_map(|need| need.command);
+        for command in row.commands.iter().chain(needed) {
+            let lines = command.lines.iter().filter(|line| !line.starts_with('#'));
+            let runs: BTreeSet<bool> = lines
+                .map(|line| programs.iter().any(|program| line.starts_with(program)))
+                .collect();
+            assert_eq!(runs.len(), 1, "{}: {:?}", row.title, command.lines);
+            steps += 1;
+        }
+    }
+    assert!(steps > 40, "every step was read: {steps}");
+}

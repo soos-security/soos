@@ -586,12 +586,11 @@ Show where it is. Only when you ask from the phone. This PC then sends the addre
   needs: remote.rp_id on
   needs: LocationAllowed (can be turned on before)
   also off: remote.locate_funnel
-  command: As root, add these lines to /etc/geoclue/geoclue.conf, with your own uid (id -u). Then run the last line as a command.
+  command: As root, add these lines to /etc/geoclue/geoclue.conf, with your own uid (id -u). Then run `sudo systemctl restart geoclue`.
     : [soos-remote]
     : allowed=true
     : system=true
     : users=<your uid>
-    : sudo systemctl restart geoclue
   found with: locate location position gps find lost geoclue
 
 Find it over the Internet. Also when the VPN app is off on the phone.
@@ -984,9 +983,10 @@ Pattern of the keyboard light. The other lights and the lock screen still flash.
   kind: own, at once
   needs: unit.soos-lights on
   more: To pulse once per second instead, SOOS_REDUCE_MOTION=1 in a drop-in of soos-lights.service and in the environment of your lock screen.
-  command: Save these lines in ~/.config/systemd/user/soos-lights.service.d/reduce-motion.conf, then run the last two as commands.
+  command: Save these lines in ~/.config/systemd/user/soos-lights.service.d/reduce-motion.conf.
     : [Service]
     : Environment=SOOS_REDUCE_MOTION=1
+  command: Then restart the lights.
     : systemctl --user daemon-reload
     : systemctl --user restart soos-lights.service
   command: Add this line to the script that starts your lock screen.

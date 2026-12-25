@@ -132,11 +132,13 @@ pub(super) const SECTION: Section = Section {
                         Command {
                             turns: None,
                             say: "Save these lines in ~/.config/systemd/user/\
-                                  soos-lights.service.d/reduce-motion.conf, then run the last two \
-                                  as commands.",
+                                  soos-lights.service.d/reduce-motion.conf.",
+                            lines: &["[Service]", "Environment=SOOS_REDUCE_MOTION=1"],
+                        },
+                        Command {
+                            turns: None,
+                            say: "Then restart the lights.",
                             lines: &[
-                                "[Service]",
-                                "Environment=SOOS_REDUCE_MOTION=1",
                                 "systemctl --user daemon-reload",
                                 "systemctl --user restart soos-lights.service",
                             ],

@@ -68,20 +68,23 @@ The independent reviews before the push (fresh context, raw diff only) found, an
   nothing (DUI14).
 - The question before closing did not say why a resume that was asked for before it had failed (DUI37).
 - "Enroll now" of the tour could open what an earlier session had left (DUI116).
+- Two sheets copied lines of a file and a command together. A command pasted in the file of the location service would
+  make it refuse the whole file. What is copied at once now goes to one place (DUI110).
 
 ## 3. Contracts that changed
 
-The list was approved with GitHub #920 (section 11), completed on 2026-12-25 with the rows marked "added". Every other
-test is untouched. No row lost a guarantee: when the function under test left, the test follows the function that draws
-the same thing now.
+The list was approved with GitHub #920 (section 11). The rows marked "added" were found while building, on 2026-12-25:
+section 11 names them too, and they **wait for the approval of the owner**, who is asked in the pull request. Every
+other test is untouched. No row lost a guarantee: when the function under test left, the test follows the function that
+draws the same thing now.
 
 | Contract | Before | Now |
 |---|---|---|
 | GUX3 | `Metrics::for_width`: right column 250 to 300 points, margins 20 to 40 | `Grid::new`: exact values at the design frame; margin at least 20 and right column at least 250 points down to 900 x 600; never above the largest scale |
 | GUX4 (added) | the switch of the header: on and `PauseDaemon` when active, off and `ResumeDaemon` when inactive, inert when not known or busy, "Waiting for authorization..." | the menu of the service: `Ask::Pause`, `Ask::Resume`, no button when not known or busy, "Waiting for the administrator password."; "paused" only for a pause made by this window |
 | GUX8 | three tab names; old widgets draw in a bare context | "Live", "Enrollment", "Profiles", "Settings", exact; the new controls draw in a bare context |
-| GUX9 | passes of the false bold land on distinct whole pixels | weights are font families installed by `theme::apply`; no letter is painted twice, at 1, 1.25, 1.5 and 2 |
-| GUX10 | progress bar: no fill at 0, label readable | pipes: none stands at 0, exactly one per sample, sixteen at most, the waiting ones stay low |
+| GUX9 (added) | passes of the false bold land on distinct whole pixels | weights are font families installed by `theme::apply`; no letter is painted twice, at 1, 1.25, 1.5 and 2 |
+| GUX10 (added) | progress bar: no fill at 0, label readable | pipes: none stands at 0, exactly one per sample, sixteen at most, the waiting ones stay low |
 | GUX11 | tiles shrink, then leave, before the card scrolls; the profiles column ends level | the decoration shrinks, then leaves, before a function loses its place, also under three notices; every column ends level |
 | GUX12 | picture at least 500 x 350 at 1120 x 780, 450 x 300 at 900 x 600, 450 x 250 for a 16:9 enrolment | the same numbers on the real grid |
 | GFP3 (added) | ids inside a card do not depend on what is drawn before | the same for every control and for the buttons of a dialog |
@@ -93,21 +96,21 @@ the same thing now.
 | GMO13 | the star tile turns when the daemon is paused | the line under the logo tells a confirmed state, whole on its first frame |
 | GMO21 | a stat tile that flickers is whole within `T_SHORT` | the same for the score tile, and a refusal or a missing reading never fades, compared with a profile or not, during a change of page and the start-up too |
 | GMO22 (added) | camera problems whole on their first frame, title in `WARN_TEXT` or `DANGER` | the same on the new card, for every error kind, title in the colour of a title; the strength is read from the colour, which is how egui fades a text. Each notice of the window has the same test (DUI74) |
-| BRV2, BRV6 | V17 to 9.5 s, switch of the header last | V17 to 8.0 s, then "Orgue" to 10.0 s, status line last; frame counts 590 to 610 and 630 |
+| BRV2, BRV6 (frame counts of BRV6: added) | V17 to 9.5 s, switch of the header last | V17 to 8.0 s, then "Orgue" to 10.0 s, status line last; frame counts 590 to 610 and 630 |
 | GLP2, GLP3, GLP6 | the list is asked for once, when the tab opens | only by a click, one question per click, never again by itself |
-| RAC3 | "12.5 ms" on the picture | "12 ms", whole milliseconds |
+| RAC3 (added) | "12.5 ms" on the picture | "12 ms", whole milliseconds |
 | PXY45, HWG3, SSW8 | exact words of the state rows | the new words, as exact, with their note |
 | OBT1, OBT14-OBT16 | `FEATURES.len() + 2` = 11 pages, an overview reopened by "Features" | 4 pages in order, saturating at both ends, reopened by Settings; the same assertions on `interface/tour.rs` |
 | GDP2 (`test_550_every_tour_page_...`) | the note of a paused feature names the header | the exact note on the three rows that need the service, and "Not known for your account" where the state is unknown |
-| BRV5, BRV6 (tour in the harness) | fields of the old `TourView` | fields of the new one, same assertions |
-| ITA17, ITA34 (part), ITA70 | constants and `threshold_line` of the old row; the old sentence of the alarm that went off | the row of Settings from the files: off, armed, kill switch, unreadable, root; the same seven cases of the threshold; the sentence of Annex B, as exact |
-| LEY5, review 6 of #840 | constants of the old row, `row_detail` | `file_refused` and the exact words of the row; the switch works without quickshell |
+| BRV5, BRV6 (tour in the harness, added) | fields of the old `TourView` | fields of the new one, same assertions |
+| ITA17, ITA34 (part, added), ITA70 | constants and `threshold_line` of the old row; the old sentence of the alarm that went off | the row of Settings from the files: off, armed, kill switch, unreadable, root; the same seven cases of the threshold; the sentence of Annex B, as exact |
+| LEY5, review 6 of #840 (added) | constants of the old row, `row_detail` | `file_refused` and the exact words of the row; the switch works without quickshell |
 | PTR-S5, CWD1 | "Features" in the phone tour and the setup | "Settings" |
-| Paths of the crate split (IA1b, AFC7, CWD2, LEY, polkit, presence, PTR) | `crates/gui/src/...` | `crates/gui-onboarding/src/...`, both crates scanned where a rule covers the app (GPA6, the restart check), each place proven to hold sources |
+| Paths of the crate split (IA1b, AFC7, CWD2, LEY, polkit, presence, PTR; added) | `crates/gui/src/...` | `crates/gui-onboarding/src/...`, both crates scanned where a rule covers the app (GPA6, the restart check), each place proven to hold sources |
 | SORT-S1 (added) | the five crates that contain `ort`, exact | six: `soos-gui-onboarding` left `soos-gui` |
 | Rules of the interface thread (OBT, GLP6, and added: `test_app_ui_code_spawns_no_process`), LEF10 (added) | `app.rs`; the first level of each `src` | the same, and `app/settings_page.rs` and every page of `interface/`; every level |
 | PFP1 | closed list of the files that name `presence.disable` | the catalogue added |
-| `gcv_review_tests` | two invented times in a frame; the message of two faces contains "one face" | the fields that remain; the message is exactly "Only one person at a time" |
+| `gcv_review_tests` (two faces: added) | two invented times in a frame; the message of two faces contains "one face" | the fields that remain; the message is exactly "Only one person at a time" |
 | `store_task_tests` (added) | the message of a busy store contains "another soos operation is using the template store" and "try again" | exactly "Another soos operation is using the profiles. Try again." |
 
 `scripts/candid_review.sh` (added): a deleted file counted as a dropped `forbid(unsafe_code)`. The rule now looks at
