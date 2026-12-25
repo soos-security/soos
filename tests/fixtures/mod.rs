@@ -549,8 +549,10 @@ pub mod readme_web {
         )
     }
 
+    /// `GET /api/auth/state` of a signed-in phone on the own network of the PC (`AuthStateView`).
     const AUTH_STATE_BODY: &str = "{\"mode\":\"tailnet\",\"authenticated\":true,\"passkeys\":true,\
-         \"unlock_enabled\":true,\"enrollment\":false}";
+         \"unlock_enabled\":true,\"enrollment\":false,\"session\":true,\"session_required\":true,\
+         \"lock\":\"allowed\",\"locate\":\"off\",\"camera_while_unlocked\":false}";
     const PUSH_BODY: &str = "{\"state\":\"disabled\",\"reason\":null,\"public_key\":null,\
          \"subscriptions\":0,\"devices\":[],\"last_delivery\":null,\"sender\":\"unknown\"}";
     const CAMERA_BODY: &str = "{\"enabled\":true,\"reachable\":true,\"state\":\"idle\",\

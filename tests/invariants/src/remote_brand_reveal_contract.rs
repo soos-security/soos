@@ -1067,6 +1067,15 @@ fn test_rbr_s8_hard_cap_step_clamp_and_teardown() {
     ] {
         assert!(skip.contains(needle), "skip: `{needle}`");
     }
+    // A phone without memory left for a canvas: drawing the background fails, the end does not.
+    let at = code
+        .find("function drawBackground() {")
+        .expect("drawBackground");
+    let background = flat(&code[at..=matching(&code, at + "function drawBackground() ".len())]);
+    assert!(
+        background.contains("try { if (canvas !== null && fit(canvas)) { drawCascade(canvas, 1, () => 1); } } catch (error) { }"),
+        "skip() cannot fail on the drawing: {background}"
+    );
     assert!(
         !code.contains("\"pageshow\"") && !code.contains("'pageshow'"),
         "no replay on a bfcache restore (N4(d))"

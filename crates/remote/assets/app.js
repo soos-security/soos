@@ -488,7 +488,7 @@ function reasonFor(result, extra, fallback) {
   return fallback;
 }
 
-// --- base64url <-> ArrayBuffer (no padding), written by hand -------------------------
+// --- base64url <-> ArrayBuffer (no padding), written by hand
 
 function toBase64Url(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -510,7 +510,7 @@ function fromBase64Url(text) {
   return bytes.buffer;
 }
 
-// --- JSON requests --------------------------------------------------------------------
+// --- JSON requests
 
 // One POST with a JSON body, or none. The challenge of a check belongs to the sheet that asked
 // for it: stopped meanwhile, it is thrown away; refused, the sheet closes.
@@ -617,7 +617,7 @@ function getAssertion(options, nameCredentials) {
   return answered(asked, navigator.credentials.get({ publicKey: publicKey, signal: signalOf(asked) }));
 }
 
-// --- the question before a protected action, and the wait for the passkey --------------
+// --- the question before a protected action, and the wait for the passkey
 // One sheet for every question. No request leaves before its button, which works only for a
 // press that starts on it at least SHEET_GUARD_MS after the sheet opened; a repeated key never
 // confirms, and the focus starts on "Cancel". While the passkey is awaited the same sheet says
@@ -785,7 +785,7 @@ questionSheet.addEventListener("close", function () {
   }
 });
 
-// --- screens ------------------------------------------------------------------------
+// --- screens
 
 // The tab of the app, kept while another screen is shown.
 let openTab = "pc";
@@ -975,7 +975,7 @@ function sessionEnded(result) {
   return true;
 }
 
-// --- the state of the PC -------------------------------------------------------------
+// --- the state of the PC
 
 // Buttons that ask for the lock, on three tabs; each has its own line.
 const lockButtons = [lockButton, document.querySelector(".lock-for-view"), answerLockButton];
@@ -1085,7 +1085,7 @@ function renderFunctions() {
   scene.refresh();
 }
 
-// --- battery level ------------------------------------------------------------------
+// --- battery level
 
 // A whole number of percent, or null.
 function batteryLevel(view) {
@@ -1334,7 +1334,7 @@ function fetchStatus(markUnreachableOnFailure) {
     });
 }
 
-// --- words shared by the lists --------------------------------------------------------
+// --- words shared by the lists
 
 function plural(count, word) {
   return count + " " + word + (count === 1 ? "" : "s");
@@ -1392,7 +1392,7 @@ function labelOf(table, key, other) {
   return Object.prototype.hasOwnProperty.call(table, key) ? table[key] : other;
 }
 
-// --- failed-password alerts -----------------------------------------------------------
+// --- failed-password alerts
 
 function countOf(view, key) {
   return view !== null && typeof view[key] === "number" ? view[key] : 0;
@@ -1519,7 +1519,7 @@ function renderAnswer(count, unseen) {
   answerButtons.hidden = alertsAckButton.hidden && answerLockButton.hidden && answerAlarmButton.hidden;
 }
 
-// --- the thread of the day --------------------------------------------------------------
+// --- the thread of the day
 
 // One entry per attempt and per offline period: { at, title, detail, count, minutes }.
 function attemptLines(records, seen) {
@@ -1632,7 +1632,7 @@ function fetchAlerts() {
     });
 }
 
-// --- offline history ------------------------------------------------------------------
+// --- offline history
 
 function renderOffline(view) {
   if (signedOut || view === null || typeof view !== "object") {
@@ -1703,7 +1703,7 @@ function requestAlertsAck() {
     });
 }
 
-// --- lock -----------------------------------------------------------------------------
+// --- lock
 
 function lockEnded() {
   lockRequestedAt = 0;
@@ -1773,7 +1773,7 @@ function lockFrom(line) {
   });
 }
 
-// --- unlock (a fresh passkey assertion every time) -------------------------------------
+// --- unlock (a fresh passkey assertion every time)
 
 function unlockFailed(status, result) {
   unlockRequestedAt = 0;
@@ -1861,7 +1861,7 @@ function requestUnlock() {
   );
 }
 
-// --- lost mode (a fresh passkey assertion every time; arms only, never clears) ----------
+// --- lost mode (a fresh passkey assertion every time; arms only, never clears)
 
 // When this page turned it on, or null: nothing else tells the page about it.
 let lostModeSentAt = null;
@@ -1932,7 +1932,7 @@ function requestLostMode() {
   );
 }
 
-// --- locate this PC (GitHub #679; a fresh passkey assertion every time) -----------------
+// --- locate this PC (GitHub #679; a fresh passkey assertion every time)
 // The position is shown on this page only, never stored. It leaves the page only when the owner taps
 // "Copy" or a map app, whose address is built at that moment by one function.
 
@@ -2122,9 +2122,9 @@ locateAgainButton.addEventListener("click", withSession(requestLocate));
 locateCopyButton.addEventListener("click", copyLocatePosition);
 locateMapsButton.addEventListener("click", openLocateInMaps);
 locateGoogleButton.addEventListener("click", openLocateInMaps);
-// --- end locate this PC -----------------------------------------------------------------
+// --- end locate this PC
 
-// --- sign in / sign out (internet access through Tailscale Funnel) ---------------------
+// --- sign in / sign out (internet access through Tailscale Funnel)
 
 // The automatic passkey prompt (ADR 2026-12-20). Two triggers arm one attempt each: the page opens
 // on the sign-in screen (not an #enroll= landing, whose phone has no passkey yet), or that screen
@@ -2292,7 +2292,7 @@ function askLogout() {
   );
 }
 
-// --- passkey enrollment (tailnet only, with a code from `soos-remote enroll-code`) -----
+// --- passkey enrollment (tailnet only, with a code from `soos-remote enroll-code`)
 
 // The transports the browser reports for a new passkey (known names only, at most 8);
 // an old browser without `getTransports`, or one that throws, sends none.
@@ -2407,7 +2407,7 @@ function leaveEnroll() {
   });
 }
 
-// --- pairing link of `soos-remote phone` (GitHub #735) -----------------------------------
+// --- pairing link of `soos-remote phone` (GitHub #735)
 // The QR code opens /#enroll=<code>. The fragment is read once, before the tour and any request,
 // and always dropped in place: a well-formed code only fills the field, never stored or sent before
 // the tap on the button. The page then offers the Android app through an intent link that names the
@@ -2469,7 +2469,7 @@ function readFragment() {
   }
 }
 
-// --- push notifications (iPhone home-screen app or a supporting browser) ---------------
+// --- push notifications (iPhone home-screen app or a supporting browser)
 
 const PUSH_REASONS = {
   unsupported_push_service:
@@ -2866,7 +2866,7 @@ function watchNotificationTaps() {
   });
 }
 
-// --- passkeys (GitHub #478) -----------------------------------------------------------
+// --- passkeys (GitHub #478)
 
 const PASSKEY_BACKUP_LABELS = {
   synced: "synced",
@@ -2919,7 +2919,7 @@ function fetchPasskeys() {
     });
 }
 
-// --- live camera view (ADR 2026-10-07) --------------------------------------------------
+// --- live camera view (ADR 2026-10-07)
 
 const CAMERA_PATH = "/api/camera";
 const CAMERA_OPTIONS_PATH = "/api/auth/camera/options";
@@ -3489,7 +3489,7 @@ function startCameraView() {
   );
 }
 
-// --- find my PC (GitHub #678) -----------------------------------------------------------
+// --- find my PC (GitHub #678)
 
 const RING_PATH = "/api/ring";
 const RING_OPTIONS_PATH = "/api/auth/ring/options";
@@ -3721,7 +3721,7 @@ function ringDurationChosen(event) {
   });
 }
 
-// --- intruder alarm (GitHub #743) -------------------------------------------------------
+// --- intruder alarm (GitHub #743)
 
 const INTRUDER_PATH = "/api/intruder-alarm";
 const INTRUDER_ARM_PATH = "/api/intruder-alarm/arm";
@@ -4103,7 +4103,7 @@ function stopIntruderRing() {
     });
 }
 
-// --- feature tour (ADR 2026-10-17, GitHub #414; four pages, GitHub #921) ----------------
+// --- feature tour (ADR 2026-10-17, GitHub #414; four pages, GitHub #921)
 
 // The tour reads no data of the PC, makes no request and switches nothing.
 const TOUR_STEPS = [
@@ -4220,7 +4220,7 @@ function offerTour() {
   });
 }
 
-// --- the guide, and what the two reading sheets share --------------------------------------
+// --- the guide, and what the two reading sheets share
 
 const guideSheet = document.querySelector("dialog.guide");
 
@@ -4265,7 +4265,7 @@ function showFrom(event) {
   showPlace(name);
 }
 
-// --- life cycle -----------------------------------------------------------------------
+// --- life cycle
 
 function resume() {
   fetch(AUTH_STATE_PATH, { method: "GET", cache: "no-store" })

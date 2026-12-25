@@ -29,7 +29,8 @@
     return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
   }
 
-  // The backing store follows the box of the canvas; false while the canvas is not shown.
+  // The backing store follows the box of the canvas; false while the canvas is not shown, or
+  // when the phone has no memory left for it.
   function fit(canvas) {
     const size = canvas.clientWidth * canvas.clientHeight;
     if (size === 0) {
@@ -42,10 +43,10 @@
       canvas.width = w;
       canvas.height = h;
     }
-    return true;
+    return canvas.getContext("2d") !== null;
   }
 
-  // --- the curtain -----------------------------------------------------------------------
+  // --- the curtain ---
 
   // Seconds, spec section 6.
   const REVEAL_HARD_CAP_S = 12.0;
@@ -149,8 +150,12 @@
 
   function drawBackground() {
     const canvas = document.querySelector(".cascade");
-    if (canvas !== null && fit(canvas)) {
-      drawCascade(canvas, 1, () => 1);
+    try {
+      if (canvas !== null && fit(canvas)) {
+        drawCascade(canvas, 1, () => 1);
+      }
+    } catch (error) {
+      // The page keeps its plain colour.
     }
   }
 
@@ -269,9 +274,6 @@
     });
     root.setAttribute("data-curtain", "over");
     drawBackground();
-    waiting.splice(0).forEach((next) => {
-      next();
-    });
   }
 
   function endGestureSoon() {
@@ -345,6 +347,9 @@
     document.removeEventListener("visibilitychange", onVisibility);
     reduceQuery.removeEventListener("change", teardown);
     root.removeAttribute("data-curtain");
+    waiting.splice(0).forEach((next) => {
+      next();
+    });
   }
 
   // Nothing at all with reduced motion, on a hidden page, or in a browser that lacks a part.
@@ -375,9 +380,9 @@
     }
   }
 
-  // --- end of the curtain ----------------------------------------------------------------
+  // --- end of the curtain ---
 
-  // --- the drawings ----------------------------------------------------------------------
+  // --- the drawings ---
 
   // One loop for every drawing; it sleeps as soon as nothing moves.
   const moving = new Set();
@@ -685,7 +690,7 @@
     });
   }
 
-  // --- movements: the change of page, a row that opens, a sheet ---------------------------
+  // --- movements: the change of page, a row that opens, a sheet
 
   // Each one ends at once when the next starts, when the page is hidden and with reduced
   // motion. What app.js asks for is applied in every case.
@@ -836,11 +841,12 @@
     root.style.setProperty("--screen-radius", radius + "px");
   }
 
+  // Not before the end of the gesture that skipped the curtain: it must not reach the tour.
   function afterCurtain(next) {
-    if (playing) {
-      waiting.push(next);
-    } else {
+    if (done) {
       next();
+    } else {
+      waiting.push(next);
     }
   }
 
@@ -874,7 +880,7 @@
     endCurtain: teardown,
     afterCurtain: afterCurtain,
   });
-  // --- end of the drawings ---------------------------------------------------------------
+  // --- end of the drawings ---
 
   startCurtain();
 })();

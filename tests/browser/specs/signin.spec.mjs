@@ -4,6 +4,8 @@ import {
   test,
   expect,
   openApp,
+  openTab,
+  confirmSheet,
   fulfillJson,
   ensureWebAuthnSurface,
   SIGN_IN_AUTH_STATE,
@@ -16,16 +18,18 @@ test("sign-in screen renders with an enabled passkey button", async ({ page, app
   await openApp(page, app, { tourSeen: false });
   const login = page.locator("#login");
   await expect(login).toBeVisible();
-  await expect(login.locator("h2")).toHaveText("Sign in");
+  await expect(login.locator("h2")).toHaveText("Welcome back");
   await expect(page.locator("#login-button")).toBeVisible();
   await expect(page.locator("#login-button")).toBeEnabled();
   await expect(page.locator("#login-feedback")).not.toHaveText(appText("PASSKEY_UNSUPPORTED_TEXT"));
   for (const hidden of ["#status-card", "#alerts", "#push", "#enroll", "#logout"]) {
     await expect(page.locator(hidden)).toBeHidden();
   }
-  await expect(page.locator("section.offline")).toBeHidden();
+  for (const hidden of ["section.thread", "section.viewer", "section.ring", "nav.tabs"]) {
+    await expect(page.locator(hidden)).toBeHidden();
+  }
   // The feature tour never covers the sign-in screen.
-  await expect(page.locator("section.tour")).toBeHidden();
+  await expect(page.locator("dialog.tour")).toBeHidden();
 });
 
 // RTI5 (review RWEB-02, GitHub #616): Sign out on a Funnel session first drops this phone's push
@@ -91,9 +95,13 @@ test("sign out drops this phone's notifications before ending the session", asyn
     });
   });
   await openApp(page, app);
+  await openTab(page, "settings");
   const logout = page.locator("#logout");
   await expect(logout).toBeVisible();
   await logout.click();
+  // The page asks first (GitHub #921), and nothing is sent before the answer.
+  expect(order).toEqual([]);
+  await confirmSheet(page, "Sign out");
   await expect(page.locator("#login")).toBeVisible();
   await expect(page.locator("#login-feedback")).toHaveText("Signed out");
   expect(order).toEqual(["push-unsubscribe", "logout"]);
@@ -148,10 +156,14 @@ test("sign out still ends the session when the worker registration never settles
     });
   });
   await openApp(page, app);
+  await openTab(page, "settings");
   const logout = page.locator("#logout");
   await expect(logout).toBeVisible();
   const registerCallsBefore = await page.evaluate(() => window.soosPushRecord.registerCalls);
   await logout.click();
+  // The page asks first (GitHub #921), and nothing is sent before the answer.
+  expect(order).toEqual([]);
+  await confirmSheet(page, "Sign out");
   await expect(page.locator("#login")).toBeVisible();
   await expect(page.locator("#login-feedback")).toHaveText("Signed out");
   expect(order).toEqual(["logout"]);
