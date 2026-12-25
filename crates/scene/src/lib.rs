@@ -20,7 +20,8 @@ pub use bands::{Bands, Fit, FRAME};
 pub use glass::{Glass, GLASS_PALE, GLASS_SIZE};
 pub use horizon::{Horizon, Reading};
 pub use opening::{
-    bar, status_line, tile, Arrival, Opening, BAR_AT_S, OPENING_END_S, OPENING_START_S, STATUS_AT_S,
+    bar, status_line, tile, tile_light, Arrival, Opening, BAR_AT_S, OPENING_END_S, OPENING_START_S,
+    STATUS_AT_S,
 };
 pub use paint::{Mesh, Vertex};
 pub use pipes::{tube, Pipes, Stage, Tube, PIPES};

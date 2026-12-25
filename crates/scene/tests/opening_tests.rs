@@ -1,6 +1,6 @@
-//! Contract of the opening "Orgue" (matrix DUI6 picture, DUI7 end, DUI8 arrival of the tiles and of the
-//! bar, DUI9 any number and size of the mesh). The colours were read on the pictures of the approved
-//! prototype, 5 x 5 pixels each unless it is said, and the arrivals come from its formulas.
+//! Contract of the opening (matrix DUI6 picture, DUI7 end, DUI8 arrival of the tiles and of the bar, DUI9
+//! any number and size of the mesh). The colours were read on the pictures of the approved prototype,
+//! 5 x 5 pixels each unless it is said, and the arrivals come from its formulas.
 
 #![allow(
     clippy::indexing_slicing,
@@ -13,8 +13,8 @@ mod common;
 
 use common::Canvas;
 use soos_scene::{
-    bar, status_line, tile, Arrival, Bands, Fit, Mesh, Opening, Vertex, BAR_AT_S, OPENING_END_S,
-    OPENING_START_S, STATUS_AT_S,
+    bar, status_line, tile, tile_light, Arrival, Bands, Fit, Mesh, Opening, Vertex, BAR_AT_S,
+    GLASS_PALE, OPENING_END_S, OPENING_START_S, STATUS_AT_S,
 };
 
 const WHOLE: Fit = Fit {
@@ -258,6 +258,44 @@ fn test_dui8_tiles_rise_from_the_middle_outwards_and_text_follows_the_glass() {
 }
 
 #[test]
+fn test_dui8_the_fill_is_as_opaque_as_the_glass_and_turns_pale_with_its_content() {
+    for glass in [0.0, 0.2, 0.5, 0.9, 1.0] {
+        let fill = |text: f32| {
+            let arrival = Arrival {
+                glass,
+                text,
+                rise: 0.0,
+                scale: 1.0,
+            };
+            let (picture, [.., over]) = arrival.layers();
+            let over = f32::from(over) / 255.0;
+            let behind = (1.0 - picture) * (1.0 - over);
+            assert!((behind + glass - 1.0).abs() < 3e-3, "{glass} {text}");
+            over
+        };
+        let [clear, half, pale] = [0.0, 0.5 * glass, glass].map(fill);
+        assert!(clear <= half && half <= pale, "{glass}");
+        assert!((pale - GLASS_PALE * glass).abs() < 3e-3, "{glass}");
+    }
+}
+
+#[test]
+fn test_dui8_the_light_on_the_tiles_comes_before_them_and_leaves_before_the_end() {
+    for (at, light) in [
+        (OPENING_START_S, 0.0),
+        (8.3, 0.0),
+        (8.7, 0.448),
+        (8.8, 0.5),
+        (9.0, 0.5),
+        (9.3, 0.3418),
+        (9.8, 0.0),
+        (OPENING_END_S, 0.0),
+    ] {
+        assert!((tile_light(at) - light).abs() < 2e-3, "{at}");
+    }
+}
+
+#[test]
 fn test_dui8_the_bar_comes_from_above_and_the_status_line_is_drawn_last() {
     let close = |a: f32, b: f32| (a - b).abs() < 2e-3;
     for (at, glass, rise) in [
@@ -337,6 +375,48 @@ fn test_dui9_the_opening_accepts_any_number() {
     for t in [f64::NAN, f64::INFINITY] {
         assert_eq!(show(8.5, t), show(8.5, 0.0), "{t}");
     }
+}
+
+#[test]
+fn test_dui9_the_fill_and_the_light_of_a_tile_accept_any_number() {
+    for a in ODD {
+        for b in ODD {
+            let arrival = Arrival {
+                glass: a,
+                text: b,
+                rise: b,
+                scale: a,
+            };
+            let (picture, over) = arrival.layers();
+            assert!((0.0..=1.0).contains(&picture), "{a} {b}");
+            assert!((0.0..=0.5).contains(&tile_light(a)));
+            for light in [a, 0.5] {
+                let light = arrival.edge_light(light, [a, b], [b, a], b);
+                for [red, green, blue, alpha] in [over, light] {
+                    assert!(red.max(green).max(blue) <= alpha, "premultiplied, {a} {b}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_dui9_the_flames_are_as_smooth_after_days_as_at_the_start() {
+    let mut opening = Opening::new();
+    let mut same = |s: f64, t: f64| {
+        let [a, b] = [s, t].map(|t| {
+            opening.light(8.7, t);
+            opening.mesh().vertices.clone()
+        });
+        a.iter().zip(&b).all(|(a, b)| step(&a.color, &b.color) <= 1)
+    };
+    // The flames and the waves of light are all back at the same place after 1,024,000 seconds.
+    for t in [0.0, 28.7, 512.2] {
+        assert!(same(t, t + 1_024_000.0), "{t} s");
+        assert!(!same(t, t + 0.2), "the flames move");
+    }
+    // And they get there without a jump.
+    assert!(same(1_023_999.999_8, 1_024_000.000_2));
 }
 
 #[test]

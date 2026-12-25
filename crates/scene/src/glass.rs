@@ -32,13 +32,13 @@ struct Texel {
 #[derive(Clone, Debug)]
 pub struct Glass {
     texels: Vec<Texel>,
+    /// Number of corners of the drawing they were found on: it tells the opening from the cascade at rest.
+    corners: usize,
     taps: [f32; TAPS],
     /// The picture, sharp then blurred, 0 to 255; and the same lying on its side, blurred one way.
     picture: Vec<Rgb>,
     side: Vec<Rgb>,
     pixels: Vec<[u8; 4]>,
-    /// Share of the pale in the pixels.
-    pale: f32,
 }
 
 /// The items whose number lies between the lowest and the highest of three places.
@@ -79,25 +79,45 @@ fn blur(from: &[Rgb], width: usize, taps: &[f32; TAPS], to: &mut [Rgb]) {
 }
 
 impl Glass {
-    /// Finds what each texel shows. The picture itself is made by [`Glass::update`].
+    /// The glass at rest. Its picture is made by [`Glass::update`].
     pub fn new(bands: &Bands) -> Self {
-        Self::over(bands.mesh(), &bands.spots, GLASS_PALE)
+        Self::over(bands.mesh(), &bands.spots)
     }
 
-    /// The same behind the tiles of the opening, without the pale: each tile adds its own share of it,
-    /// see [`crate::Arrival::layers`]. The picture is made by [`Glass::follow`].
+    /// The glass of the tiles that arrive. Its picture is made by [`Glass::follow`].
     pub fn of_opening(opening: &Opening) -> Self {
-        Self::over(opening.mesh(), &opening.spots, 0.0)
+        Self::over(opening.mesh(), &opening.spots)
     }
 
-    fn over(mesh: &Mesh, spots: &[Spot], pale: f32) -> Self {
+    fn over(mesh: &Mesh, spots: &[Spot]) -> Self {
+        // The prototype blurs 160 columns with exp(-f * f / 22).
+        let mut taps = [0.0; TAPS];
+        for (k, tap) in taps.iter_mut().enumerate() {
+            let away = (k as f32 - REACH as f32) * 160.0 / GLASS_SIZE[0] as f32;
+            *tap = (-away * away / 22.0).exp();
+        }
+        let sum: f32 = taps.iter().sum();
+        let mut glass = Self {
+            texels: vec![Texel::default(); TEXELS],
+            corners: 0,
+            taps: taps.map(|tap| tap / sum),
+            picture: vec![[0.0; 3]; TEXELS],
+            side: vec![[0.0; 3]; TEXELS],
+            pixels: vec![[0, 0, 0, 255]; TEXELS],
+        };
+        glass.find(mesh, spots);
+        glass
+    }
+
+    /// Finds what each texel shows of a drawing.
+    fn find(&mut self, mesh: &Mesh, spots: &[Spot]) {
+        self.corners = spots.len();
         let size = GLASS_SIZE.map(|n| n as f32);
         // Counted in texels, a whole number at the centre of each one.
         let place = |corner: u32| {
             let [x, y] = spots.get(corner as usize)?.at;
             Some([x / FRAME[0] * size[0] - 0.5, y / FRAME[1] * size[1] - 0.5])
         };
-        let mut texels = vec![Texel::default(); TEXELS];
         for triangle in mesh.indices.as_chunks::<3>().0 {
             let &[i, j, k] = triangle;
             let (Some(a), Some(b), Some(c)) = (place(i), place(j), place(k)) else {
@@ -108,7 +128,8 @@ impl Glass {
                 continue;
             }
             // In painting order: the last triangle over a texel is the one that shows.
-            let rows = texels
+            let rows = self
+                .texels
                 .as_chunks_mut::<{ GLASS_SIZE[0] }>()
                 .0
                 .iter_mut()
@@ -127,35 +148,25 @@ impl Glass {
                 }
             }
         }
-
-        // The prototype blurs 160 columns with exp(-f * f / 22).
-        let mut taps = [0.0; TAPS];
-        for (k, tap) in taps.iter_mut().enumerate() {
-            let away = (k as f32 - REACH as f32) * 160.0 / size[0];
-            *tap = (-away * away / 22.0).exp();
-        }
-        let sum: f32 = taps.iter().sum();
-        Self {
-            taps: taps.map(|tap| tap / sum),
-            picture: vec![[0.0; 3]; TEXELS],
-            side: vec![[0.0; 3]; TEXELS],
-            pixels: vec![[0, 0, 0, 255]; TEXELS],
-            texels,
-            pale,
-        }
     }
 
     /// Makes the picture from the colours the bands hold at that moment.
     pub fn update(&mut self, bands: &Bands) {
-        self.show(bands.mesh());
+        self.show(bands.mesh(), &bands.spots, GLASS_PALE);
     }
 
-    /// Makes the picture from the colours the opening holds at that moment.
+    /// Makes the picture from the colours the opening holds at that moment, without the pale: each tile
+    /// adds its own share of it, see [`crate::Arrival::layers`]. It is right once the bands are down and
+    /// opaque, which is before the first tile comes.
     pub fn follow(&mut self, opening: &Opening) {
-        self.show(opening.mesh());
+        self.show(opening.mesh(), &opening.spots, 0.0);
     }
 
-    fn show(&mut self, mesh: &Mesh) {
+    fn show(&mut self, mesh: &Mesh, spots: &[Spot], pale: f32) {
+        // The app has gone on to the other drawing.
+        if self.corners != spots.len() {
+            self.find(mesh, spots);
+        }
         let corners = &mesh.vertices;
         for (out, texel) in self.picture.iter_mut().zip(&self.texels) {
             *out = [0.0; 3];
@@ -169,8 +180,8 @@ impl Glass {
         blur(&self.picture, GLASS_SIZE[0], &self.taps, &mut self.side);
         blur(&self.side, GLASS_SIZE[1], &self.taps, &mut self.picture);
         for (pixel, color) in self.pixels.iter_mut().zip(&self.picture) {
-            for ((out, blurred), pale) in pixel.iter_mut().zip(color).zip(PALE) {
-                *out = (mix(*blurred, pale * 255.0, self.pale) + 0.5) as u8;
+            for ((out, blurred), tint) in pixel.iter_mut().zip(color).zip(PALE) {
+                *out = (mix(*blurred, tint * 255.0, pale) + 0.5) as u8;
             }
         }
     }
@@ -186,7 +197,8 @@ impl Glass {
         [clamp01(x / FRAME[0]), clamp01(y / FRAME[1])]
     }
 
-    /// The darkest and the brightest value each part of the colour can ever take.
+    /// The darkest and the brightest value that each part of the colour can ever take at rest, after
+    /// [`Glass::update`]. The opening goes beyond both.
     pub fn bounds() -> ([u8; 3], [u8; 3]) {
         ([179, 197, 236], [238, 239, 254])
     }
@@ -198,18 +210,41 @@ mod tests {
 
     #[test]
     fn test_dui4_a_frame_of_glass_allocates_nothing() {
-        let mut bands = Bands::new();
-        let mut glass = Glass::new(&bands);
+        let (mut opening, mut bands) = (Opening::new(), Bands::new());
+        let mut glass = Glass::of_opening(&opening);
         let memory = |g: &Glass| {
             let sizes = [&g.picture, &g.side].map(|v| (v.as_ptr(), v.capacity()));
-            (sizes, g.pixels.as_ptr(), g.pixels.capacity())
+            let texels = (g.texels.as_ptr(), g.texels.capacity());
+            (sizes, texels, g.pixels.as_ptr(), g.pixels.capacity())
         };
         let first = memory(&glass);
+        // The opening, then the cascade at rest: the change of drawing allocates nothing either.
+        for frame in 0..200_u8 {
+            opening.light(6.4 + f32::from(frame) * 0.02, f64::from(frame));
+            glass.follow(&opening);
+            assert_eq!(memory(&glass), first);
+        }
         for frame in 0..200_u8 {
             bands.rest(f64::from(frame) * 1.7);
             glass.update(&bands);
             assert_eq!(memory(&glass), first);
         }
+    }
+
+    #[test]
+    fn test_dui4_the_texels_are_only_searched_when_the_drawing_changes() {
+        let (opening, bands) = (Opening::new(), Bands::new());
+        let mut glass = Glass::new(&bands);
+        // A search costs several times the rest of the frame. It fills the emptied texels again.
+        let mut searched = |show: &dyn Fn(&mut Glass)| {
+            glass.texels.fill(Texel::default());
+            show(&mut glass);
+            glass.texels.iter().any(|texel| texel.weights != [0.0; 3])
+        };
+        assert!(!searched(&|glass| glass.update(&bands)));
+        assert!(searched(&|glass| glass.follow(&opening)));
+        assert!(!searched(&|glass| glass.follow(&opening)));
+        assert!(searched(&|glass| glass.update(&bands)));
     }
 
     #[test]

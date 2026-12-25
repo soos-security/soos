@@ -11,8 +11,8 @@
 use std::f32::consts::FRAC_PI_2;
 
 use eframe::egui::epaint::{RectShape, WHITE_UV};
-use eframe::egui::{vec2, Color32, Mesh, Pos2, Rect, Shape, TextureId, Vec2};
-use soos_scene::Arrival;
+use eframe::egui::{self, pos2, vec2, Color32, Mesh, Pos2, Rect, Shape, TextureId, Vec2};
+use soos_scene::{Arrival, FRAME};
 
 use super::grid::Unit;
 
@@ -20,11 +20,19 @@ use super::grid::Unit;
 const RADIUS: f32 = 12.5;
 /// Steps of a rounded corner.
 const CORNER_STEPS: u8 = 6;
-/// Distance from the edge (design pixels, outside) and strength of each row of the shadow:
-/// `0.19 exp(-0.9 e^2 - 0.55 e)` with `e` the distance over 26.
+/// Distance from the edge (design pixels, outside) of each row of the shadow.
 const SHADOW: [f32; 7] = [0.0, 8.0, 16.0, 26.0, 38.0, 52.0, 72.0];
 /// Distance from the edge (negative: inside) and strength of each row of the rim.
 const RIM: [(f32, f32); 3] = [(0.0, 1.0), (-0.9, 1.0), (-3.2, 0.0)];
+/// Distance from the edge (design pixels, inside) of each row of the light of the opening.
+const LIT: [f32; 7] = [0.0, 1.0, 3.0, 5.0, 7.0, 23.0, 46.0];
+/// A tile at its place.
+const THERE: Arrival = Arrival {
+    glass: 1.0,
+    text: 1.0,
+    rise: 0.0,
+    scale: 1.0,
+};
 
 /// The blurred cascade, ready to fill tiles.
 #[derive(Clone, Copy)]
@@ -44,19 +52,27 @@ impl Glass {
 
     /// The tile `rect`: shadow, fill, rim.
     pub fn tile(&self, rect: Rect, unit: Unit) -> Shape {
-        self.layers(rect, unit, 1.0, 1.0, Color32::TRANSPARENT)
+        self.layers(rect, unit, THERE, 0.0, 1.0, Color32::TRANSPARENT)
     }
 
-    /// The same tile while it arrives: the glass is clear before it carries anything.
-    pub fn arriving(&self, rect: Rect, unit: Unit, arrival: Arrival) -> Shape {
+    /// The same tile while it arrives: the glass is clear before it carries anything, and the opening
+    /// lights it from below with the strength `light` (`soos_scene::tile_light`).
+    pub fn arriving(&self, rect: Rect, unit: Unit, arrival: Arrival, light: f32) -> Shape {
         let (picture, [r, g, b, a]) = arrival.layers();
         let over = Color32::from_rgba_premultiplied(r, g, b, a);
-        self.layers(rect, unit, arrival.glass, picture, over)
+        self.layers(rect, unit, arrival, light, picture, over)
     }
 
-    /// `edge`: strength of the shadow and the rim; `picture`: opacity of the blurred cascade; `over`:
-    /// colour laid on it.
-    fn layers(&self, rect: Rect, unit: Unit, edge: f32, picture: f32, over: Color32) -> Shape {
+    /// `picture`: opacity of the blurred cascade; `over`: colour laid on it.
+    fn layers(
+        &self,
+        rect: Rect,
+        unit: Unit,
+        arrival: Arrival,
+        light: f32,
+        picture: f32,
+        over: Color32,
+    ) -> Shape {
         if !rect.is_positive() {
             return Shape::Noop;
         }
@@ -71,12 +87,51 @@ impl Glass {
         } else {
             fill(over).into()
         };
+        // The light stands in the middle of the lower border of the frame.
+        let to_light = (pos2(0.5, 1.0) - self.uv(rect.center())) * vec2(FRAME[0], FRAME[1]);
         Shape::Vec(vec![
-            Shape::mesh(shadow(rect, unit, edge)),
+            Shape::mesh(shadow(rect, unit, arrival, light, to_light)),
             glass.into(),
             over,
-            Shape::mesh(rim(rect, unit, edge)),
+            Shape::mesh(rim(rect, unit, arrival.glass)),
+            Shape::mesh(self.lit(rect, unit, arrival, light)),
         ])
+    }
+
+    /// The light of the opening along the three edges that can face it.
+    fn lit(&self, rect: Rect, unit: Unit, arrival: Arrival, light: f32) -> Mesh {
+        let mut mesh = Mesh::default();
+        if light <= 0.0 {
+            return mesh;
+        }
+        // Where it looks, where it starts, where it goes, how long it is.
+        for (out, from, along, length) in [
+            (Vec2::DOWN, rect.left_bottom(), Vec2::RIGHT, rect.width()),
+            (Vec2::LEFT, rect.left_bottom(), Vec2::UP, rect.height()),
+            (Vec2::RIGHT, rect.right_bottom(), Vec2::UP, rect.height()),
+        ] {
+            let columns = (length / unit.px(32.0)).ceil().clamp(2.0, 200.0) as u32;
+            for (row, deep) in LIT.into_iter().enumerate() {
+                // Two edges meet on the diagonal, inside the round corner.
+                let round = (RADIUS * RADIUS - (RADIUS - deep).powi(2)).max(0.0).sqrt();
+                let start = unit.px(deep.max(RADIUS - round)).min(length / 2.0);
+                let base = mesh.vertices.len() as u32;
+                for column in 0..=columns {
+                    let share = column as f32 / columns as f32;
+                    let p = from + along * egui::lerp(start..=length - start, share)
+                        - out * unit.px(deep).min(rect.size().min_elem());
+                    let place = self.uv(p).to_vec2() * vec2(FRAME[0], FRAME[1]);
+                    let [r, g, b, a] = arrival.edge_light(light, place.into(), out.into(), deep);
+                    mesh.colored_vertex(p, Color32::from_rgba_premultiplied(r, g, b, a));
+                    if row > 0 && column > 0 {
+                        let (here, before) = (base + column, base + column - columns - 1);
+                        mesh.add_triangle(before - 1, before, here);
+                        mesh.add_triangle(before - 1, here, here - 1);
+                    }
+                }
+            }
+        }
+        mesh
     }
 }
 
@@ -132,16 +187,21 @@ fn ring(
     mesh
 }
 
-fn shadow(rect: Rect, unit: Unit, edge: f32) -> Mesh {
+/// The soft shadow of a tile: `0.19 exp(-0.9 e^2 - 0.55 e)` with `e` the distance over 26 design pixels.
+/// While the opening lights the tile, it is a little darker and falls away from the light.
+fn shadow(rect: Rect, unit: Unit, arrival: Arrival, light: f32, to_light: Vec2) -> Mesh {
     let last = SHADOW.len() - 1;
-    ring(rect, unit, SHADOW.into_iter(), |row, _| {
-        let e = SHADOW.get(row).copied().unwrap_or(0.0) / 26.0;
-        let strength = if row == last {
-            0.0
-        } else {
-            edge * 0.19 * (-0.9 * e * e - 0.55 * e).exp()
-        };
-        Color32::from_black_alpha((strength * 255.0).round() as u8)
+    let carried = (arrival.text / arrival.glass.max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
+    let strength = arrival.glass * (0.19 + 0.10 * light) * (0.45 + 0.55 * carried);
+    let center = rect.center() - to_light.normalized() * unit.px(12.0 * light);
+    let straight = rect.size() / 2.0 - Vec2::splat(unit.px(RADIUS));
+    ring(rect, unit, SHADOW.into_iter(), |row, p| {
+        if row == last {
+            return Color32::TRANSPARENT;
+        }
+        let away = ((p - center).abs() - straight).max(Vec2::ZERO).length() - unit.px(RADIUS);
+        let e = away.max(0.0) / unit.px(26.0 + 4.0 * light);
+        Color32::from_black_alpha((strength * (-0.9 * e * e - 0.55 * e).exp() * 255.0).round() as u8)
     })
 }
 
@@ -165,8 +225,6 @@ fn rim(rect: Rect, unit: Unit, edge: f32) -> Mesh {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "test code")]
 mod tests {
-    use eframe::egui::pos2;
-
     use super::*;
 
     /// DUI33: the shadow fades out, the rim stays inside, and every number is finite.
@@ -177,7 +235,7 @@ mod tests {
             Rect::from_min_size(pos2(40.0, 60.0), vec2(300.0, 200.0)),
             Rect::from_min_size(pos2(0.0, 0.0), vec2(2.0, 1.0)),
         ] {
-            let shadow = shadow(rect, unit, 1.0);
+            let shadow = shadow(rect, unit, THERE, 0.0, vec2(0.0, 1.0));
             let per_row = shadow.vertices.len() / SHADOW.len();
             assert!(shadow.vertices[..per_row].iter().all(|v| v.color.a() == 48));
             assert!(shadow.vertices[per_row * (SHADOW.len() - 1)..]

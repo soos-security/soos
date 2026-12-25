@@ -126,6 +126,20 @@ fn test_dui2_the_mesh_is_whole_and_within_its_budget() {
     bands.place(Fit::cover(320.0, 181.0), 1.0);
     small.paint(bands.mesh(), 1.0, None);
     assert!(small.pixels.iter().all(|p| p[2] > 0.7));
+
+    // The sky, which comes first, would hide a hole in the bands. Without it, every column is glass from
+    // the outermost edge down to the last row.
+    let mut cascade = bands.mesh().clone();
+    cascade.indices.drain(..6);
+    let mut small = Canvas::new(320, 181, [0.0, 1.0, 0.0]);
+    small.paint(&cascade, 1.0, None);
+    let beside = [0, 319].map(|x| small.at(x, 160)[2]);
+    assert_eq!(beside, [0.0; 2], "no sky is left");
+    for x in 0..320 {
+        let glass = (0..181).map(|y| small.at(x, y)[2] > 0.7);
+        let below: Vec<_> = glass.skip_while(|glass| !glass).collect();
+        assert!(!below.is_empty() && below.iter().all(|&glass| glass), "{x}");
+    }
 }
 
 #[test]
@@ -182,7 +196,7 @@ fn test_dui2_corners_sit_on_the_bend_of_every_gradient() {
 type Seen = (f32, f32, [[u8; 3]; 4]);
 /// Place in the design frame, colour at 0, 3, 7.5 and 12 seconds.
 #[rustfmt::skip]
-const APPROVED: [Seen; 26] = [
+const APPROVED: [Seen; 29] = [
     // Sky.
     ( 200.0,  200.0, [[197, 143, 215], [197, 143, 215], [197, 143, 215], [197, 143, 215]]),
     (2400.0,  900.0, [[87, 103, 199], [87, 103, 199], [87, 103, 199], [87, 103, 199]]),
@@ -208,6 +222,10 @@ const APPROVED: [Seen; 26] = [
     (1531.0, 1189.0, [[208, 160, 222], [189, 134, 210], [215, 170, 227], [191, 138, 211]]),
     (1135.0, 1056.0, [[168, 126, 207], [180, 146, 216], [193, 161, 224], [168, 126, 206]]),
     (1450.0, 1249.0, [[200, 144, 214], [200, 147, 216], [225, 181, 231], [194, 135, 210]]),
+    // Last rows of the window: the bands go on to its border.
+    ( 300.0, 1446.0, [[208, 201, 239], [217, 210, 242], [206, 199, 238], [216, 209, 242]]),
+    (1280.0, 1446.0, [[209, 151, 217], [216, 165, 223], [235, 188, 232], [207, 148, 216]]),
+    (1660.0, 1446.0, [[242, 218, 244], [205, 166, 224], [213, 176, 228], [217, 183, 231]]),
     // Six pixels inside an outer edge, where some light always stays (3 x 3 pixels).
     ( 686.0,  143.0, [[85, 118, 212], [58, 92, 194], [103, 134, 223], [61, 95, 196]]),
     (1674.0,  100.0, [[35, 83, 191], [44, 92, 197], [77, 119, 214], [36, 84, 192]]),

@@ -1,5 +1,5 @@
-//! The opening "Orgue": night falls on the cascade, its bands light up one by one like the pipes of an
-//! organ, then the whole sky takes the note and settles into the cascade at rest.
+//! The opening: night falls on the cascade, its bands light up one by one like the pipes of an organ, then
+//! the whole sky takes the note and settles into the cascade at rest.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -35,17 +35,34 @@ pub struct Arrival {
 }
 
 impl Arrival {
-    /// The fill of a tile in two layers: opacity of the picture of [`crate::Glass::of_opening`], then the
+    /// The fill of a tile in two layers: opacity of the picture of [`crate::Glass::follow`], then the
     /// premultiplied colour laid over it. The glass is clear and pink before it carries anything.
     pub fn layers(self) -> (f32, [u8; 4]) {
-        let come = clamp01(self.text / self.glass.max(f32::MIN_POSITIVE));
-        let over = clamp01(self.glass) * mix(0.13, GLASS_PALE, come);
+        let glass = clamp01(self.glass);
+        let come = clamp01(self.text / glass.max(f32::MIN_POSITIVE));
+        let over = glass * mix(0.13, GLASS_PALE, come);
         let tint = mix3([0.95, 0.74, 0.90], PALE, come);
-        (
-            (clamp01(self.glass) - over) / (1.0 - over),
-            rgba(tint, over),
-        )
+        ((glass - over) / (1.0 - over), rgba(tint, over))
     }
+
+    /// The light of the opening on a tile: the premultiplied colour laid over the fill and the rim, along
+    /// the edges that face it. `light` comes from [`tile_light`]; `p` is a place of the tile in frame
+    /// pixels, `deep` pixels inside an edge that looks towards `out`. Rows of corners 0, 1, 3, 5, 7, 23
+    /// and 46 pixels inside, with a corner every 32 pixels along the edge, are enough to draw it.
+    pub fn edge_light(self, light: f32, p: [f32; 2], out: [f32; 2], deep: f32) -> [u8; 4] {
+        let [x, y] = [1280.0 - p[0], FRAME[1] - p[1]];
+        let far = x.hypot(y);
+        let faces = clamp01((x * out[0] + y * out[1]) / (far + 1.0));
+        let edge = 0.55 * sm(46.0, 0.0, deep) + sm(7.0, 1.0, deep);
+        let light = 0.62 * light * edge * faces * (-1.5 * far / FRAME[1]).exp();
+        rgba([1.0, 0.93, 0.97], self.glass * light)
+    }
+}
+
+/// Strength, `0.0..=0.5`, of the light that the opening throws on the tiles from the middle of the lower
+/// border of the frame.
+pub fn tile_light(at: f32) -> f32 {
+    0.5 * sm(8.3, 8.8, at) * (1.0 - sm(9.0, 9.8, at))
 }
 
 /// A slab of glass that starts `rise` pixels away at `from` and takes `lasts` seconds to settle.
@@ -158,8 +175,6 @@ impl Moment {
         let pipe = |band, after, high| Pipe::new(at, band, after, high);
         let come = heavy(seg(at, 6.6, OPENING_END_S));
         let breath = flick(at);
-        // The noise repeats after 1024 rows; after this time its three layers are back at their first.
-        let t = t.rem_euclid(20_480.0);
         Self {
             pipes: [
                 pipe(0.0, 0.30, 0.42),
@@ -244,6 +259,7 @@ fn noise(x: f32, y: f64) -> f32 {
     let ease = |k: f32| k * k * k * (k * (k * 6.0 - 15.0) + 10.0);
     let across = ease(x - column);
     let line = |row: f64| {
+        // It repeats after 1024 rows, so that no row is too large for f32 however long the light has run.
         let row = row.rem_euclid(1024.0) as f32;
         mix(grain(column, row), grain(column + 1.0, row), across)
     };

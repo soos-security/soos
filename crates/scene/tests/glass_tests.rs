@@ -1,5 +1,6 @@
-//! Contract of the glass of the tiles (matrix DUI4 picture, DUI5 bounds). The colours were read on the
-//! pictures of the approved prototype, where a tile shows its glass and nothing else.
+//! Contract of the glass of the tiles (matrix DUI4 picture, DUI5 bounds, DUI7 and DUI8 for the tiles that
+//! arrive). The colours were read on the pictures of the approved prototype, where a tile shows its glass
+//! and nothing else.
 
 #![allow(
     clippy::indexing_slicing,
@@ -10,7 +11,9 @@
 mod common;
 
 use common::{Canvas, Texture};
-use soos_scene::{tile, Bands, Fit, Glass, Mesh, Opening, Vertex, GLASS_SIZE, OPENING_END_S};
+use soos_scene::{
+    tile, tile_light, Bands, Fit, Glass, Mesh, Opening, Vertex, FRAME, GLASS_SIZE, OPENING_END_S,
+};
 
 const WHOLE: Fit = Fit {
     scale: 1.0,
@@ -116,6 +119,22 @@ fn test_dui4_the_picture_is_opaque_and_does_not_depend_on_the_window() {
 }
 
 #[test]
+fn test_dui4_a_glass_shows_the_drawing_it_is_given_whichever_it_was_made_from() {
+    let (mut opening, bands) = (Opening::new(), Bands::new());
+    opening.light(8.9, 28.9);
+    let show = |mut glass: Glass| {
+        glass.follow(&opening);
+        let first = glass.pixels().to_vec();
+        glass.update(&bands);
+        let then = glass.pixels().to_vec();
+        glass.follow(&opening);
+        assert!(glass.pixels() == first, "and back");
+        (first, then)
+    };
+    assert!(show(Glass::new(&bands)) == show(Glass::of_opening(&opening)));
+}
+
+#[test]
 fn test_dui4_places_in_the_picture_stay_inside_it() {
     assert_eq!(Glass::uv(WHOLE, [0.0, 0.0]), [0.0, 0.0]);
     assert_eq!(Glass::uv(WHOLE, [2559.0, 1449.0]), [1.0, 1.0]);
@@ -188,36 +207,105 @@ const ARRIVING: [Fill; 9] = [
     (2350.0, 1000.0, 2130.1, [[241, 106, 179], [224, 105, 185], [197, 108, 192]]),
 ];
 
+/// Lays a premultiplied colour over another one, 0 to 255.
+fn lay(under: [f32; 3], over: [u8; 4]) -> [f32; 3] {
+    let left = 1.0 - f32::from(over[3]) / 255.0;
+    [0, 1, 2].map(|k| under[k] * left + f32::from(over[k]))
+}
+
+/// Colour, 0 to 255, of one pixel of a tile that arrives: the opening behind it, then its two layers. The
+/// prototype was photographed with its light 20 seconds ahead of the clock of the start-up.
+fn fill(
+    opening: &mut Opening,
+    glass: &mut Glass,
+    at: f32,
+    centre: f32,
+    place: [f32; 2],
+) -> [f32; 3] {
+    let fit = Fit {
+        scale: 1.0,
+        x: -place[0],
+        y: -place[1],
+    };
+    opening.place(fit, 1.0);
+    opening.light(at, f64::from(at) + 20.0);
+    glass.follow(opening);
+    let mut pixel = Canvas::new(1, 1, [0.0; 3]);
+    pixel.paint(opening.mesh(), 1.0, None);
+    let behind = pixel.at(0, 0);
+    let picture = seen(glass, WHOLE, place);
+    let (shown, over) = tile(at, centre).layers();
+    let through = [0, 1, 2].map(|k| behind[k] * 255.0 * (1.0 - shown) + picture[k] * shown);
+    lay(through, over)
+}
+
 #[test]
 fn test_dui8_a_tile_of_the_opening_has_the_approved_glass() {
     let mut opening = Opening::new();
     let mut glass = Glass::of_opening(&opening);
     for (k, at) in [8.7_f32, 8.9, 9.1].into_iter().enumerate() {
         for (x, y, centre, approved) in ARRIVING {
-            opening.place(
-                Fit {
-                    scale: 1.0,
-                    x: -x,
-                    y: -y,
-                },
-                1.0,
-            );
-            opening.light(at, f64::from(at) + 20.0);
-            glass.follow(&opening);
-            let mut pixel = Canvas::new(1, 1, [0.0; 3]);
-            pixel.paint(opening.mesh(), 1.0, None);
-            let [r, g, b, _] = pixel.at(0, 0);
-            let picture = seen(&glass, WHOLE, [x, y]);
-            let (shown, over) = tile(at, centre).layers();
-            for (part, behind) in [r, g, b].into_iter().enumerate() {
-                let glass = behind * 255.0 * (1.0 - shown) + picture[part] * shown;
-                let got = glass * (1.0 - f32::from(over[3]) / 255.0) + f32::from(over[part]);
-                let want = f32::from(approved[k][part]);
+            let got = fill(&mut opening, &mut glass, at, centre, [x, y]);
+            for (got, want) in got.into_iter().zip(approved[k]) {
                 assert!(
-                    (got - want).abs() <= 4.0,
+                    (got - f32::from(want)).abs() <= 4.0,
                     "{got} for {want} at {x} {y}, {at} s"
                 );
             }
+        }
+    }
+}
+
+/// Camera tile and lowest tile on its right, at rest: left, top, right and bottom.
+const TILES: [[f32; 4]; 2] = [
+    [71.4, 122.0, 1749.4, 1396.0],
+    [1772.6, 884.1, 2487.6, 1396.0],
+];
+type Lit = (f32, usize, [f32; 2], [u8; 3]);
+/// Seconds, tile, place in the design frame, colour of that pixel.
+#[rustfmt::skip]
+const LIT: [Lit; 11] = [
+    // Lower edge of the camera tile: over the light, deeper inside, and far on its left.
+    (8.7, 0, [1300.0, 1376.0], [215, 102, 194]),
+    (8.9, 0, [1300.0, 1380.0], [204, 125, 206]),
+    (8.9, 0, [1300.0, 1366.0], [197, 111, 200]),
+    (8.9, 0, [ 900.0, 1380.0], [195, 110, 196]),
+    (9.1, 0, [1300.0, 1387.0], [200, 152, 217]),
+    (9.1, 0, [1300.0, 1380.0], [186, 129, 209]),
+    (9.3, 0, [1300.0, 1389.0], [191, 157, 221]),
+    // Left edge of the tile on the right.
+    (9.1, 1, [1760.0, 1250.0], [186, 131, 204]),
+    (9.3, 1, [1772.0, 1250.0], [188, 155, 217]),
+    // Edges that look away from the light.
+    (9.1, 0, [ 105.0,  900.0], [202, 112, 193]),
+    (9.1, 1, [2300.0,  900.0], [202, 110, 192]),
+];
+
+#[test]
+fn test_dui8_the_opening_lights_the_edges_of_the_tiles_that_face_it() {
+    let mut opening = Opening::new();
+    let mut glass = Glass::of_opening(&opening);
+    for (at, k, place, approved) in LIT {
+        let [left, top, right, bottom] = TILES[k];
+        let centre = (left + right) / 2.0;
+        let arrival = tile(at, centre);
+        let x = |x: f32| (x - FRAME[0] / 2.0) * arrival.scale + FRAME[0] / 2.0;
+        let y = |y: f32| (y - FRAME[1] / 2.0) * arrival.scale + FRAME[1] / 2.0 + arrival.rise;
+        // The centre of the pixel, and the nearest edge of the tile where it stands at that moment.
+        let p = place.map(|k| k + 0.5);
+        let edges = [
+            (p[0] - x(left), [-1.0, 0.0]),
+            (x(right) - p[0], [1.0, 0.0]),
+            (p[1] - y(top), [0.0, -1.0]),
+            (y(bottom) - p[1], [0.0, 1.0]),
+        ];
+        let near = edges.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
+        let (deep, out) = near.unwrap_or_default();
+        let dark = fill(&mut opening, &mut glass, at, centre, place);
+        let got = lay(dark, arrival.edge_light(tile_light(at), p, out, deep));
+        for (got, want) in got.into_iter().zip(approved) {
+            let off = (got - f32::from(want)).abs();
+            assert!(off <= 3.0, "{got} for {want} at {place:?}, {at} s");
         }
     }
 }

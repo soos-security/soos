@@ -263,8 +263,9 @@ impl<'a> Page<'a> {
         let glass = match self.here {
             None => self.glass.tile(rect, self.unit),
             Some(Arriving { arrival, place }) => {
+                let light = self.opening.map_or(0.0, soos_scene::tile_light);
                 self.glass
-                    .arriving(place.mul_rect(rect), self.unit, arrival)
+                    .arriving(place.mul_rect(rect), self.unit, arrival, light)
             }
         };
         self.put(veil.glass, glass);
