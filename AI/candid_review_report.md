@@ -1,144 +1,125 @@
 # Candid Review Report
 
-- **Date**: 2026-12-24
-- **Target Branch**: `fix/proximity-le-only-link`
-- **Base (merge-base)**: `e74b2915` (rebased onto #918, earlier onto #906 `d8d2f6f7`; first review against `ee8c17b3`)
-- **Reviewed-Diff-Fingerprint**: `6b3d911fcb239828a5f45fb9e918463f87485b2433e0ceae34985e693e54d26b`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_proximity_le_only_link.md`, `AI/walkthroughs/480_proximity_le_only_link.md`, `Cargo.lock`, `Docs/PROXIMITY_CRATE.md`, `Docs/PROXIMITY_PAIRING.md`, `Docs/PROXIMITY_TAP_UNLOCK.md`, `crates/bluez-pairing/src/zbus_client.rs`, `crates/daemon/Cargo.toml`, `crates/daemon/src/main.rs`, `crates/daemon/src/proximity/bluez.rs`, `crates/daemon/src/proximity/gatt_link.rs`, `crates/daemon/src/proximity/mod.rs`, `crates/proximity/src/gatt_profile.rs`, `crates/proximity/src/lib.rs`, `crates/proximity/src/link.rs`, `crates/proximity/tests/it/gatt_profile_tests.rs`, `crates/proximity/tests/it/link_tests.rs`, `crates/proximity/tests/it/main.rs`, `tests/invariants/src/lib.rs`, `tests/invariants/src/proximity_le_link_contract.rs`
+- **Date**: 2026-12-25
+- **Target Branch**: `feat/gui-interface-rework`
+- **Base (merge-base)**: `309fc5b8`
+- **Reviewed-Diff-Fingerprint**: `8cb3d0fefdd9a7787884d9309d6529c283e8708ea42003aba300e89caba82bf2`
+- **Audited Files** (every file of the patch; section 3 "Not covered" says which were only sampled or not read): `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_desktop_interface.md`, `AI/walkthroughs/481_desktop_interface.md`, `Cargo.lock`, `Cargo.toml`, `Docs/BRAND_REVEAL_CRATE.md`, `Docs/CI_CD_AND_SECURITY.md`, `Docs/DAEMON.md`, `Docs/GUI_APPLICATION.md`, `Docs/GUI_ONBOARDING_CRATE.md`, `Docs/INTRUDER_CRATE.md`, `Docs/NIXOS.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/PROXIMITY_CRATE.md`, `Docs/README.md`, `Docs/REMOTE_COMPANION.md`, `Docs/SCENE_CRATE.md`, `Docs/SETTINGS_CRATE.md`, `Docs/UI_DESIGN.md`, `Docs/UI_MOTION.md`, `Docs/assets/MANIFEST.toml`, `Docs/assets/screenshots/gui-guided-enrollment.png`, `Docs/assets/screenshots/gui-live-inspection.png`, `Docs/assets/screenshots/gui-profiles.png`, `Docs/prototypes/desktop_interface_prototype.html`, `README.md`, `crates/daemon/tests/it/main.rs`, `crates/daemon/tests/it/settings_catalogue_tests.rs`, `crates/gui-onboarding/Cargo.toml`, `crates/gui-onboarding/build.rs`, `crates/gui-onboarding/build_support/bindir.rs`, `crates/gui-onboarding/src/daemon_control.rs`, `crates/gui-onboarding/src/feature_control.rs`, `crates/gui-onboarding/src/intruder_switch.rs`, `crates/gui-onboarding/src/lib.rs`, `crates/gui-onboarding/src/lock_eyes_switch.rs`, `crates/gui-onboarding/src/onboarding.rs`, `crates/gui-onboarding/src/preferences.rs`, `crates/gui-onboarding/src/privileged.rs`, `crates/gui-onboarding/src/settings_state.rs`, `crates/gui/Cargo.toml`, `crates/gui/build.rs`, `crates/gui/build_support/bindir.rs`, `crates/gui/src/app.rs`, `crates/gui/src/app/capture.rs`, `crates/gui/src/app/settings_page.rs`, `crates/gui/src/app/tests.rs`, `crates/gui/src/camera_source.rs`, `crates/gui/src/camera_status.rs`, `crates/gui/src/daemon_control.rs`, `crates/gui/src/daemon_pause.rs`, `crates/gui/src/enrollment_target.rs`, `crates/gui/src/feature_control.rs`, `crates/gui/src/header.rs`, `crates/gui/src/hwkey_status.rs`, `crates/gui/src/interface.rs`, `crates/gui/src/interface/camera.rs`, `crates/gui/src/interface/controls.rs`, `crates/gui/src/interface/dialogs.rs`, `crates/gui/src/interface/enrollment.rs`, `crates/gui/src/interface/feed.rs`, `crates/gui/src/interface/glass.rs`, `crates/gui/src/interface/grid.rs`, `crates/gui/src/interface/head.rs`, `crates/gui/src/interface/icons.rs`, `crates/gui/src/interface/live.rs`, `crates/gui/src/interface/profiles.rs`, `crates/gui/src/interface/settings.rs`, `crates/gui/src/interface/settings/row.rs`, `crates/gui/src/interface/shell.rs`, `crates/gui/src/interface/stage.rs`, `crates/gui/src/interface/tour.rs`, `crates/gui/src/intruder_switch.rs`, `crates/gui/src/ipc_camera.rs`, `crates/gui/src/lib.rs`, `crates/gui/src/local_time.rs`, `crates/gui/src/lock_eyes_switch.rs`, `crates/gui/src/main.rs`, `crates/gui/src/motion.rs`, `crates/gui/src/onboarding.rs`, `crates/gui/src/onboarding_view.rs`, `crates/gui/src/overlay.rs`, `crates/gui/src/privileged.rs`, `crates/gui/src/profiles_load.rs`, `crates/gui/src/proximity_status.rs`, `crates/gui/src/reveal.rs`, `crates/gui/src/sonar_status.rs`, `crates/gui/src/state.rs`, `crates/gui/src/store_mode.rs`, `crates/gui/src/store_tasks.rs`, `crates/gui/src/theme.rs`, `crates/gui/src/thresholds.rs`, `crates/gui/src/widgets.rs`, `crates/gui/src/worker.rs`, `crates/gui/tests/camera_status_tests.rs`, `crates/gui/tests/common/mod.rs`, `crates/gui/tests/common/page_bench.rs`, `crates/gui/tests/common/reading.rs`, `crates/gui/tests/common/sources.rs`, `crates/gui/tests/it/bounded_output_tests.rs`, `crates/gui/tests/it/brand_layout_tests.rs`, `crates/gui/tests/it/camera_source_tests.rs`, `crates/gui/tests/it/card_id_stability_tests.rs`, `crates/gui/tests/it/daemon_pause_lifetime_tests.rs`, `crates/gui/tests/it/feature_control_tests.rs`, `crates/gui/tests/it/feature_restart_check_tests.rs`, `crates/gui/tests/it/gcv_review_tests.rs`, `crates/gui/tests/it/hwkey_status_tests.rs`, `crates/gui/tests/it/import_privacy_tests.rs`, `crates/gui/tests/it/interface_enrollment_tests.rs`, `crates/gui/tests/it/interface_grid_tests.rs`, `crates/gui/tests/it/interface_live_tests.rs`, `crates/gui/tests/it/interface_opening_tests.rs`, `crates/gui/tests/it/interface_profiles_tests.rs`, `crates/gui/tests/it/interface_settings_tests.rs`, `crates/gui/tests/it/interface_stage_tests.rs`, `crates/gui/tests/it/interface_tour_tests.rs`, `crates/gui/tests/it/interface_worker_tests.rs`, `crates/gui/tests/it/intruder_switch_tests.rs`, `crates/gui/tests/it/ipc_camera_tests.rs`, `crates/gui/tests/it/lock_eyes_row_tests.rs`, `crates/gui/tests/it/lock_eyes_switch_tests.rs`, `crates/gui/tests/it/main.rs`, `crates/gui/tests/it/motion_flicker_tests.rs`, `crates/gui/tests/it/motion_tests.rs`, `crates/gui/tests/it/onboarding_audit_tests.rs`, `crates/gui/tests/it/onboarding_state_tests.rs`, `crates/gui/tests/it/onboarding_view_tests.rs`, `crates/gui/tests/it/profiles_lazy_load_tests.rs`, `crates/gui/tests/it/responsiveness_tests.rs`, `crates/gui/tests/it/reveal_tests.rs`, `crates/gui/tests/it/settings_state_tests.rs`, `crates/gui/tests/it/sonar_status_tests.rs`, `crates/gui/tests/it/store_task_tests.rs`, `crates/gui/tests/it/theme_tests.rs`, `crates/gui/tests/it/thresholds_tests.rs`, `crates/gui/tests/readme_capture/mod.rs`, `crates/gui/tests/readme_snapshots.rs`, `crates/lights/tests/settings_catalogue_tests.rs`, `crates/remote/assets/app.js`, `crates/remote/tests/it/main.rs`, `crates/remote/tests/it/settings_catalogue_tests.rs`, `crates/scene/Cargo.toml`, `crates/scene/assets/head.bin`, `crates/scene/src/avatar.rs`, `crates/scene/src/bands.rs`, `crates/scene/src/glass.rs`, `crates/scene/src/horizon.rs`, `crates/scene/src/lib.rs`, `crates/scene/src/opening.rs`, `crates/scene/src/paint.rs`, `crates/scene/src/pipes.rs`, `crates/scene/tests/avatar_tests.rs`, `crates/scene/tests/bands_tests.rs`, `crates/scene/tests/common/mod.rs`, `crates/scene/tests/glass_tests.rs`, `crates/scene/tests/horizon_tests.rs`, `crates/scene/tests/opening_tests.rs`, `crates/scene/tests/pipes_tests.rs`, `crates/scene/tools/head.mjs`, `crates/settings/Cargo.toml`, `crates/settings/src/catalogue.rs`, `crates/settings/src/change.rs`, `crates/settings/src/known.rs`, `crates/settings/src/lib.rs`, `crates/settings/src/read.rs`, `crates/settings/src/search.rs`, `crates/settings/src/sections/about.rs`, `crates/settings/src/sections/advanced.rs`, `crates/settings/src/sections/alerts.rs`, `crates/settings/src/sections/auto_lock.rs`, `crates/settings/src/sections/camera.rs`, `crates/settings/src/sections/key.rs`, `crates/settings/src/sections/lock_screen.rs`, `crates/settings/src/sections/mod.rs`, `crates/settings/src/sections/needs.rs`, `crates/settings/src/sections/phone.rs`, `crates/settings/src/sections/protection.rs`, `crates/settings/src/sections/this_app.rs`, `crates/settings/src/sections/unlocking.rs`, `crates/settings/tests/catalogue.txt`, `crates/settings/tests/it/catalogue_tests.rs`, `crates/settings/tests/it/change_tests.rs`, `crates/settings/tests/it/main.rs`, `crates/settings/tests/it/parser_text_tests.rs`, `crates/settings/tests/it/read_tests.rs`, `crates/settings/tests/it/search_tests.rs`, `crates/settings/tests/it/state_tests.rs`, `crates/settings/tests/it/text_tests.rs`, `crates/settings/tests/parsers/daemon.txt`, `crates/settings/tests/parsers/lights.txt`, `crates/settings/tests/parsers/remote.txt`, `nix/package.nix`, `scripts/candid_review.sh`, `scripts/install.sh`, `scripts/setup.sh`, `tests/invariants/src/android_twa_contract.rs`, `tests/invariants/src/candid_review_contract.rs`, `tests/invariants/src/companion_wording_contract.rs`, `tests/invariants/src/desktop_design_contract.rs`, `tests/invariants/src/embedding_model_docs_contract.rs`, `tests/invariants/src/gcv_review_contract.rs`, `tests/invariants/src/gui_motion_contract.rs`, `tests/invariants/src/intruder_alarm_contract.rs`, `tests/invariants/src/lib.rs`, `tests/invariants/src/lock_eyes_contract.rs`, `tests/invariants/src/lock_eyes_face_contract.rs`, `tests/invariants/src/polkit_actions_contract.rs`, `tests/invariants/src/presence_defaults_contract.rs`, `tests/invariants/src/remote_tour_contract.rs`, `tests/invariants/src/scene_crate_contract.rs`, `tests/invariants/src/settings_catalogue_contract.rs`, `tests/invariants/src/settings_crate_contract.rs`, `tests/invariants/src/setup_contract.rs`, `tests/invariants/src/system_onnxruntime_contract.rs`, `tests/invariants/src/vision_threshold_contract.rs`
 
 ## 1. Executive Summary
 
-**Rebind after the second rebase (same day)**: the branch was rebased onto `e74b2915` (#918). The patch still touches the same 22 files. In `Docs/PROXIMITY_TAP_UNLOCK.md`, `Docs/PROXIMITY_PAIRING.md`, `AI/VERIFICATION_MATRIX.md`, `AI/DECISIONS.md` and `tests/invariants/src/lib.rs` the branch hunks only add lines; none removes a line and none has a conflict marker. #918 changes only the Android-side text in the two docs: token resume, the quiet tap sheet and the steady notice. That text sits next to this branch's PC-side sections ("The Bluetooth link: LE only" and "After pairing: phone calls and media audio") and neither duplicates nor contradicts them. The PLE section follows the existing matrix sections. No crates/ or tests/ source of the branch changed, so the verdict stands.
+Third review of the new interface of the desktop app (GitHub #920), at `8463aaa7`, without the context of the author. The
+report covers the whole diff; the earlier rounds were at `1fd168b1` (changes requested: F1 to F7) and at `ccf4cad7`
+(approved, with F7 and F8 left).
 
-**Rebind after rebase (same day)**: the branch was rebased onto `d8d2f6f7` (#906). The new patch touches the same 22 files. #906 overlaps them only in `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md` and `tests/invariants/src/lib.rs`, and in all three this branch only appends: one ADR entry, the PLE section with its 15 rows after the #901 section, and one `mod` line with its doc comment. The patch has no conflict markers and no removed lines in those hunks, and the fixes from the earlier re-review are still in place. No code changed, so the verdict stands.
+- F1 to F8 are gone. The last commit changes two sheets of commands, one test, and the records of the migrated contracts.
+- No CRITICAL, MAJOR or MINOR finding is left. Three suggestions follow (F9 to F11).
 
-**Re-review (same day)**: the delta from the earlier diff `fb2231d5…` was checked in the new patch. Findings 1–3 and suggestion 5 are RESOLVED: `Link::open` now creates the `MessageStream` before `tokio::spawn` and passes it to `serve`; the ADR names `soos_proximity::gatt_profile::{Registrar,dispatch}` (no `soos_gatt_profile` left) and describes `Release` as "acknowledged, no effect"; the `main.rs` comment now says one bounded unregister is tried within the stop budget and closing the connection drops the profile; the `serve` doc says it ends on the first stream error. Suggestion 4 is open (it would need new tests). The delta adds no new defect, and the PLE12 needles (`dispatch(&call, is_bluez)`, `MessageStream` only in `gatt_link.rs`) still hold.
-
-
-GitHub #917: the daemon stops calling `org.bluez.Device1.Connect` on the tap path, reads
-`Device1.Connected` instead (fail closed unless `Some(true)`), and, only while tap unlock runs,
-registers one static GATT profile application with BlueZ so BlueZ arms kernel LE auto-connect.
-The pure part (dispatch table, registrar, fixed log texts, link decision) lives in
-`soos-proximity` (std only); the adapter `gatt_link.rs` builds replies by hand on a
-`zbus::MessageStream`. The review found no fail-open path, no panic path in production code, no
-unbounded call, no sensitive logging and no edited pre-existing test. Three MINOR findings (a
-start-up race that contradicts a documented rule but self-heals, two doc/ADR claims that do not
-match the code, a shutdown comment that overstates the guarantee) and two suggestions.
+**This verdict is about the code. It does not replace the approval by the owner of the rows "Added" in section 11 of #920,
+which is still needed before the merge.** The ticket, the walkthrough and the ADR now all say so.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- Test files touched: `crates/proximity/tests/it/gatt_profile_tests.rs` (new),
-  `crates/proximity/tests/it/link_tests.rs` (new), `crates/proximity/tests/it/main.rs` (two
-  `mod` lines added), `tests/invariants/src/lib.rs` (one `mod proximity_le_link_contract;` line
-  plus its doc comment), `tests/invariants/src/proximity_le_link_contract.rs` (new).
-- Removed/changed assertions (`^-` with assert/#[test]/proptest/should_panic): **none**.
-- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance, epsilon): **none**.
-- Inline `mod tests` added/removed: **none**.
-- Pre-existing tests whose subject changed: `bluez.rs::test_ptu31_cache_hit_is_verified_before_use`
-  slices `tap_characteristic` up to `"\n    }\n"`; the new 8-space-indented `if ... { return }`
-  block does not end the slice early and every needle it asserts still sits in order. No existing
-  contract named `"Connect"` or `AlreadyConnected` in the daemon (grep of `tests/invariants/src`,
-  `crates/daemon/tests`, `crates/bluez-pairing`), so removing them breaks no existing test.
+2535 tests at the merge-base and 2882 now in the crates concerned; 23 test names gone, each with a replacement; about 65
+tests changed, each compared side by side with its old text. No `#[ignore]`, no `should_panic`, no tolerance added to an
+existing test, no weakened test. Since `ccf4cad7`: one test added, none changed, none removed.
+
+| Rows | State |
+|---|---|
+| GUX3, GUX8, GUX11, GUX12, GMO7, GMO9, GMO11, GMO13, GMO21, BRV2, BRV6 (parts), OBT1, GLP2, GLP3, GLP6, PXY45, HWG3, SSW8, ITA17, ITA70, LEY5 (words), PTR-S5, CWD, PFP1, `gcv_review_tests` (times), `vision_threshold_contract` | In the list of the ticket |
+| GUX4, GUX9, GUX10, GFP3, GRE6, GMO8, GMO22, BRV6 (frame counts) and `TourView`, LEY5 and review 6 of #840, ITA34, paths moved to `gui-onboarding`, `store_task_tests`, `gcv_review_tests` (two faces), RAC3, `test_app_ui_code_spawns_no_process`, LEF10, SORT-S1, the check of `candid_review.sh` | Marked "Added" in section 11: they wait for the owner. None is weaker than before |
+| Five tests of the tour and of the interface thread | No line of their own in section 11, see F10. None is weaker |
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Tap path (`bluez.rs` `tap_characteristic`): `Properties.Get(Device1, Connected)` through the
-  bounded `self.call` helper; transport error → `adapter_failure`; non-bool / absent → `None` →
-  `LinkStep::Wait` → `Err(BluezError::Call)` before any characteristic lookup. Tried: reply of a
-  wrong type, missing property, `false` → all fail the step. PASS.
-- `Registrar`: failures 0..5 give 1, 2, 4, 8, 16, 32 s via `checked_shl`, failures > 5 give 60 s;
-  success resets and verifies every 15 s; `Recovered`/`Registered`/`Reregistered`/`Failing`
-  emitted once per change; `saturating_add` everywhere. Matches docs and PLE10/PLE11. PASS.
-- `keep_link` loop: a failure drops the `Link` (connection closed, serving task aborted via
-  `Drop`), so BlueZ drops any half-registered app and the next attempt uses a fresh unique name;
-  `GetNameOwner` is re-asked before each attempt, so a restarted `bluetoothd` (new unique name)
-  is accepted before `RegisterApplication`. `is_registered()` and `link.is_some()` stay
-  consistent (both cleared together on `Failed`). PASS.
-- Start-up ordering: the serving task creates its `MessageStream` inside the spawned task
-  (`gatt_link.rs:195`), not before `register()` runs. zbus 6 keeps the unfiltered receiver
-  inactive with `set_await_active(false)` until a stream exists, so a message arriving before the
-  spawned task is first polled is dropped. If BlueZ's `GetManagedObjects` lands in that window,
-  `RegisterApplication` times out (2 s), the link is dropped and retried 1 s later; it self-heals
-  but contradicts the documented rule "the serving task starts before the first registration".
-  FINDING (MINOR 1).
-- Pairing client: `Connect` only when `Connected == Some(false)`; `None` skips it and the
-  existing bounded `ServicesResolved` loop follows. PASS.
-- Scope: no new BlueZ experimental API, config key, unit/sandbox change or D-Bus policy file;
-  `futures-core` is already in the lock file (same `"0.3"` form as `soos-bluez-pairing`). PASS.
+
+- Score after another page, after another comparison, with two passes in one frame, after a hidden window: no frame shows
+  the number of before: PASS.
+- Settings, all sections, three states of the kill switch and of `remote.toml`: the only amber words that arrive with the
+  page are the notes of closed rows, which `Docs/UI_MOTION.md` 13.1 exempts: PASS.
+- One prompt at a time, "Try again", delete, replace, save, resume that fails while the question before closing is open:
+  PASS.
+- Something to copy: the app writes to the clipboard in three places. The sheets of commands (every step read, F8 gone);
+  the card of the camera, one command; the address of the documentation. The lines that the code itself adds to a sheet
+  hold only the command, the line of the file is in the sentence. The phone page copies nothing: PASS.
+- `gui-onboarding` against the files of the merge-base: the guards of the writes and of the privileged commands are still
+  there: PASS.
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` untouched. Daemon side: connection build under `DBUS_CONNECT_TIMEOUT_MS`,
-  `GetNameOwner`/`UnregisterApplication` under 500 ms, `RegisterApplication` under 2 s (plus the
-  connection `method_timeout`), every reply send under 500 ms, queue bounded at 16 (zbus blocks
-  the reader rather than growing). PASS.
-- Shutdown (`main.rs` ~710–723): the tap task is aborted, then the link task is awaited under
-  `PROXIMITY_STOP_BUDGET` (500 ms) and aborted otherwise; worst case adds 500 ms to stop. The
-  inner `UnregisterApplication` bound is also 500 ms and the link task may be inside a 2 s
-  `RegisterApplication` when stop arrives (the `select!` does not cover it), so the unregister is
-  often cut; harmless (closing the connection drops the application) but the comment "unregisters
-  ... within its call bound" overstates it. FINDING (MINOR 3).
+
+- `crates/pam` is not in the diff. No process nor file read was found on the interface thread: PASS.
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/`panic!`/indexing in the new production code; `unwrap_or(u64::MAX)`,
-  `.ok()?`, `unwrap_or_default()`; `Mutex::lock` poisoning handled with `if let Ok` / `.ok()`.
-  `NonZeroUsize` constant built with a `match`. PASS.
-- No path from an error to an unlock: `Wait` and every adapter failure end the step; the GATT
-  profile handlers read nothing, unlock nothing and connect nothing. PASS.
+
+- Drawing crate: strange numbers, zero sizes, a cut or damaged `head.bin`: bounded values or a refusal, no panic: PASS.
+- An unknown or stopped service never looks active: PASS. No finding reaches an authentication decision.
 
 ### Test Integrity & Anti-Weakening
-- No pre-existing test edited (section 2). New tests can fail against plausible wrong code
-  (e.g. `link_step(None) == Use`, a backoff without cap, dispatch answering a non-BlueZ sender,
-  `Connect` reintroduced in the daemon → PLE4). PASS.
-- PLE3's second half (`Debug` of a copied `LinkStep`) asserts nothing about behaviour, and PLE12
-  pins needles but not the ordering "stream before register" nor that argument parsing is gated
-  on `is_bluez`. SUGGESTION 1.
+
+- `test_dui110_no_step_mixes_a_file_and_commands` reads the steps of every row and of every need. With each of the two old
+  sheets put back in a copy, it fails and names the row: PASS. Its limit is F9.
+- The 53 tests of `soos-settings` were run here at `8463aaa7` and pass; the 22 tests DUI14, DUI37, DUI87 and DUI116 of
+  `soos-gui` were run at `ccf4cad7`, and `crates/gui` has not changed since.
 
 ### Memory, Bounds & Secrets
-- Argument bodies parsed only for the BlueZ owner and only up to 1,024 bytes, signatures
-  `s`/`ss`/`ssv` only; everything else gets empty args and a fixed error. Signals, returns and
-  `NO_REPLY_EXPECTED` calls are never answered. Error replies carry a fixed name and no text. PASS.
-- Logs: four fixed `&'static str` lines; no address, path, UUID or identity logged. Exported data
-  is the public service UUID. No MAC address, user or host name in the diff. PASS.
+
+- No biometric value, credential or frame found in a log, an argument, a file or the clipboard: PASS.
+- The drawing functions called per frame allocate nothing after the first frame (tested): PASS.
 
 ### Supply Chain & Automation
-- One direct dependency (`futures-core 0.3`), already resolved in `Cargo.lock`; no new crate in
-  the graph, no `deny.toml`, CI or script change. PASS.
+
+- `crates/scene/tools/head.mjs` gives `head.bin` byte for byte; it reads nothing and writes one file: PASS.
+- `scripts/candid_review.sh` reads the programs of `src/bin` too: PASS.
 
 ### English-Only Policy
-- Code, comments, docs, ADR, matrix and walkthrough are in English. PASS.
+
+- PASS on the files read.
+
+### Not covered
+
+- `crates/settings/tests/catalogue.txt` was read. Of `crates/settings/tests/parsers/`, `lights.txt` was read; of `daemon.txt`
+  and `remote.txt` the list of the cases with their expected answers, and only the first texts of `daemon.txt`. The tests that
+  give them to the real parsers were read, not run here.
+- Not examined: the prototype and the pictures of the README. Documents sampled.
+- Nothing was run with a real camera, a real administrator prompt or a real service.
+- The full gate was not run here, and the performance figures of the walkthrough were not measured again.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR, RESOLVED]** `crates/daemon/src/proximity/gatt_link.rs:123` and `:195` — the `MessageStream` is
-  created inside the spawned `serve` task, so it may not be active when BlueZ calls
-  `GetManagedObjects` in reply to `RegisterApplication` (zbus 6 drops messages while the receiver
-  is inactive). Self-heals through the 1 s retry but breaks the documented rule "the serving task
-  starts before the first registration" (ADR item (4), `Docs/PROXIMITY_CRATE.md`). Fix: build
-  `let stream = zbus::MessageStream::from(&connection);` in `Link::open` before `tokio::spawn`
-  and pass it to `serve`.
-- **[MINOR, RESOLVED]** `AI/DECISIONS.md:328` — (a) item (7)(b) says `Release`'s "only effect is scheduling
-  a re-registration"; the code acknowledges it and does nothing (the periodic check covers it, as
-  `gatt_profile.rs` `Reply::Released` says). (b) Items (4) and (7)(b) name
-  `soos_gatt_profile::Registrar` / `soos_gatt_profile::dispatch`, a crate that does not exist
-  (dropped in revision 3); it is `soos_proximity::gatt_profile`. Fix the wording.
-- **[MINOR, RESOLVED]** `crates/daemon/src/main.rs:714` — the comment says the link task unregisters
-  "within its call bound"; with a 500 ms unregister bound equal to the 500 ms outer budget, and a
-  possible in-flight 2 s `RegisterApplication`, the unregister is frequently aborted. Harmless
-  (connection close drops the app); reword the comment, or select on `shutdown` around
-  `register()` and give the unregister a bound shorter than the budget.
-- **[SUGGESTION, OPEN]** `crates/proximity/tests/it/link_tests.rs:31` — the `Debug`-copy half of PLE3
-  is tautological; a new PLE12-style needle could pin that `MessageStream::from` precedes the
-  first `register()` and that body parsing is behind `!is_bluez` (new test only, no edit of
-  existing ones).
-- **[SUGGESTION, RESOLVED]** `crates/daemon/src/proximity/gatt_link.rs` `serve` — `while let Some(Ok(_))`
-  ends the serving task on the first stream error while the `Link` stays cached until the next
-  registration fails; acceptable (the next attempt times out and reconnects), worth one comment.
+- **[SUGGESTION]** F9 `crates/settings/tests/it/catalogue_tests.rs:244` — the new test knows a command by five beginnings
+  (`sudo `, `systemctl `, `soos-`, `tailscale `, `./scripts/`). Any other line counts as a line of a file.
+  - Checked in a copy: a step with `[Service]`, `Environment=...`, `mkdir -p ~/.config` and `loginctl lock-session` passes. No
+    step of today is wrong: all were read.
+  - The steps of a row are also in `catalogue.txt`, where a reader sees them; the steps of a need are not.
+  - Correction, if wanted: name the six steps that are for a file, and ask that every line of the others begins with a known
+    program. A new program then fails the test instead of passing.
+- **[SUGGESTION]** F10 `AI/walkthroughs/481_desktop_interface.md:103` — five changed tests have no line of their own in
+  section 11, while the walkthrough says that every row without a mark was approved with it.
+  - `test_obt_closed_tour_renders_nothing`, `test_obt_escape_closes_only_when_idle` (fields of the new `TourView`),
+    `test_obt_view_code_performs_no_io` (path), `test_obt_app_ui_code_still_spawns_no_process` and
+    `test_obt_every_task_submission_goes_through_submit_task` (they also read every page now). Section 11 names only one test
+    of `onboarding_view_tests.rs`, and the "Added" row of `TourView` names only `reveal_tests.rs`.
+  - Correction: name them in the "Added" rows of `TourView` and of the process rule, so that the owner approves a whole list.
+    The tests need no change.
+- **[SUGGESTION]** F11 `crates/settings/src/sections/needs.rs:230` — the step for a lock screen that is not watched says to add
+  `lock_screen_programs` to `remote.toml` and stops there. `soos-remote` reads its file when it starts, and
+  `Docs/REMOTE_COMPANION.md` asks for a restart as the next step.
+  - Nobody can see it today: no code sets `Fact::LockScreenWatched`, so the sheet never opens.
+  - Correction: add the restart to the sentence before that fact is read.
+
+State of the findings of the earlier rounds:
+
+- F1 (was MAJOR) gone: `Score::follow` (`crates/gui/src/interface/live.rs:222`) starts again when Live was not drawn in the
+  frame before and when the comparison changes.
+- F2 (was MINOR) gone: `crates/gui/src/daemon_pause.rs` keeps the error in the phase `Asking` too.
+- F3 (was MAJOR) gone: page, section, search and tour draw a group that warns whole and at its place.
+- F4, F5, F6 (were suggestions) gone.
+- F7 (was MINOR) gone: every "Added" row of section 11 has its mark in the walkthrough, and the ticket, the walkthrough and
+  item (10) of the ADR say that these rows wait for the owner.
+- F8 (was MINOR) gone: the lines for `geoclue.conf` are alone in their step, with the command to run in the sentence; the
+  lines of the drop-in of the lights and the two commands are two steps, in the right order.
 
 ## 5. Final Verdict
-
-No CRITICAL or MAJOR finding: the tap path fails closed, every D-Bus call is bounded, only the
-BlueZ owner is answered, no sensitive data is logged and no existing test was weakened. The
-three MINOR items are resolved in the re-reviewed diff.
 
 **VERDICT: APPROVED**
