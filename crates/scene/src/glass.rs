@@ -1,0 +1,194 @@
+//! The fill of the tiles: the cascade seen through thick pale glass, as a small picture.
+
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "only floating-point numbers are cast: they saturate, and NaN becomes 0"
+)]
+
+use crate::bands::{Bands, Fit, FRAME};
+use crate::paint::{clamp01, mix, Rgb, PALE};
+
+/// Columns and rows of the picture, which covers the design frame.
+pub const GLASS_SIZE: [usize; 2] = [96, 54];
+/// Share of the pale in the mix; the rest is the blurred cascade.
+pub const GLASS_PALE: f32 = 0.75;
+
+/// Texels the blur takes on each side, and in all: 240 frame pixels, like the 15 taps of the prototype
+/// on its 160 columns.
+const REACH: usize = 4;
+const TAPS: usize = 9;
+const TEXELS: usize = GLASS_SIZE[0] * GLASS_SIZE[1];
+
+/// The three corners of the cascade around the centre of a texel, and what each one weighs there.
+#[derive(Clone, Copy, Debug, Default)]
+struct Texel {
+    corners: [u32; 3],
+    weights: [f32; 3],
+}
+
+/// The glass of the tiles.
+#[derive(Clone, Debug)]
+pub struct Glass {
+    texels: Vec<Texel>,
+    taps: [f32; TAPS],
+    /// The picture, sharp then blurred, 0 to 255; and the same lying on its side, blurred one way.
+    picture: Vec<Rgb>,
+    side: Vec<Rgb>,
+    pixels: Vec<[u8; 4]>,
+}
+
+/// The items whose number lies between the lowest and the highest of three places.
+fn between<I: Iterator>(items: I, [a, b, c]: [f32; 3]) -> impl Iterator<Item = I::Item> {
+    let first = a.min(b).min(c).ceil().max(0.0);
+    let last = a.max(b).max(c).floor();
+    items
+        .skip(first as usize)
+        .take((last - first + 1.0) as usize)
+}
+
+/// Twice the area of a triangle, with the sign of its direction.
+fn cross(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/// Blurs the lines of a picture and writes them as columns, so that two passes blur both ways and bring
+/// the picture back upright.
+fn blur(from: &[Rgb], width: usize, taps: &[f32; TAPS], to: &mut [Rgb]) {
+    let height = from.chunks_exact(width).len();
+    let mut line = [[0.0; 3]; GLASS_SIZE[0] + TAPS - 1];
+    for (y, row) in from.chunks_exact(width).enumerate() {
+        // The first and the last texel go on beyond the border.
+        for (x, cell) in line.iter_mut().enumerate() {
+            let inside = row.get(x.saturating_sub(REACH)).or(row.last());
+            *cell = inside.copied().unwrap_or_default();
+        }
+        let column = to.iter_mut().skip(y).step_by(height);
+        for (out, around) in column.zip(line.windows(TAPS)) {
+            *out = [0.0; 3];
+            for (texel, tap) in around.iter().zip(taps) {
+                for (out, part) in out.iter_mut().zip(texel) {
+                    *out += part * tap;
+                }
+            }
+        }
+    }
+}
+
+impl Glass {
+    /// Finds what each texel shows. The picture itself is made by [`Glass::update`].
+    pub fn new(bands: &Bands) -> Self {
+        let size = GLASS_SIZE.map(|n| n as f32);
+        // Counted in texels, a whole number at the centre of each one.
+        let place = |corner: u32| {
+            let [x, y] = bands.spots.get(corner as usize)?.at;
+            Some([x / FRAME[0] * size[0] - 0.5, y / FRAME[1] * size[1] - 0.5])
+        };
+        let mut texels = vec![Texel::default(); TEXELS];
+        for triangle in bands.mesh().indices.as_chunks::<3>().0 {
+            let &[i, j, k] = triangle;
+            let (Some(a), Some(b), Some(c)) = (place(i), place(j), place(k)) else {
+                continue;
+            };
+            let area = cross(a, b, c);
+            if area == 0.0 {
+                continue;
+            }
+            // In painting order: the last triangle over a texel is the one that shows.
+            let rows = texels
+                .as_chunks_mut::<{ GLASS_SIZE[0] }>()
+                .0
+                .iter_mut()
+                .enumerate();
+            for (y, row) in between(rows, [a[1], b[1], c[1]]) {
+                for (x, texel) in between(row.iter_mut().enumerate(), [a[0], b[0], c[0]]) {
+                    let at = [x as f32, y as f32];
+                    let weights = [cross(b, c, at), cross(c, a, at), cross(a, b, at)];
+                    let weights = weights.map(|part| part / area);
+                    if weights.iter().all(|&part| part >= 0.0) {
+                        *texel = Texel {
+                            corners: [i, j, k],
+                            weights,
+                        };
+                    }
+                }
+            }
+        }
+
+        // The prototype blurs 160 columns with exp(-f * f / 22).
+        let mut taps = [0.0; TAPS];
+        for (k, tap) in taps.iter_mut().enumerate() {
+            let away = (k as f32 - REACH as f32) * 160.0 / size[0];
+            *tap = (-away * away / 22.0).exp();
+        }
+        let sum: f32 = taps.iter().sum();
+        Self {
+            taps: taps.map(|tap| tap / sum),
+            picture: vec![[0.0; 3]; TEXELS],
+            side: vec![[0.0; 3]; TEXELS],
+            pixels: vec![[0, 0, 0, 255]; TEXELS],
+            texels,
+        }
+    }
+
+    /// Makes the picture from the colours the bands hold at that moment.
+    pub fn update(&mut self, bands: &Bands) {
+        let corners = &bands.mesh().vertices;
+        for (out, texel) in self.picture.iter_mut().zip(&self.texels) {
+            *out = [0.0; 3];
+            for (corner, weight) in texel.corners.iter().zip(texel.weights) {
+                let color = corners.get(*corner as usize).map_or([0; 4], |c| c.color);
+                for (out, byte) in out.iter_mut().zip(color) {
+                    *out += f32::from(byte) * weight;
+                }
+            }
+        }
+        blur(&self.picture, GLASS_SIZE[0], &self.taps, &mut self.side);
+        blur(&self.side, GLASS_SIZE[1], &self.taps, &mut self.picture);
+        for (pixel, color) in self.pixels.iter_mut().zip(&self.picture) {
+            for ((out, blurred), pale) in pixel.iter_mut().zip(color).zip(PALE) {
+                *out = (mix(*blurred, pale * 255.0, GLASS_PALE) + 0.5) as u8;
+            }
+        }
+    }
+
+    /// Opaque, row by row from the top.
+    pub fn pixels(&self) -> &[[u8; 4]] {
+        &self.pixels
+    }
+
+    /// The place in the picture, `0.0..=1.0`, of a point of the window.
+    pub fn uv(fit: Fit, p: [f32; 2]) -> [f32; 2] {
+        let [x, y] = fit.to_frame(p);
+        [clamp01(x / FRAME[0]), clamp01(y / FRAME[1])]
+    }
+
+    /// The darkest and the brightest value each part of the colour can ever take.
+    pub fn bounds() -> ([u8; 3], [u8; 3]) {
+        ([179, 197, 236], [238, 239, 254])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_dui5_no_light_can_bring_the_glass_out_of_its_bounds() {
+        let mut bands = Bands::new();
+        let mut glass = Glass::new(&bands);
+        let (dark, bright) = Glass::bounds();
+        // Every step from the corners to the picture grows with the colours it is given: weights, blur,
+        // mix and roundings. So the extreme colours of the corners give the extreme pictures.
+        bands.extreme(false);
+        glass.update(&bands);
+        for texel in glass.pixels() {
+            assert!(texel.iter().zip(dark).all(|(k, b)| *k >= b), "{texel:?}");
+        }
+        bands.extreme(true);
+        glass.update(&bands);
+        for texel in glass.pixels() {
+            assert!(texel.iter().zip(bright).all(|(k, b)| *k <= b), "{texel:?}");
+        }
+    }
+}

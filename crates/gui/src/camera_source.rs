@@ -113,6 +113,19 @@ impl CameraSourcePlanner {
         self.current
     }
 
+    /// Whether a transient block is still probed again by itself.
+    pub fn is_trying(&self) -> bool {
+        self.transient_retries < self.max_retries
+    }
+
+    /// The person asked to try again: the next [`CameraSourcePlanner::step`] decides the source
+    /// anew, by the same rules, and may retry as long as after a change of the daemon.
+    pub fn ask_again(&mut self) {
+        self.current = None;
+        self.transient_retries = 0;
+        self.next_probe = None;
+    }
+
     /// Records that `mode` was installed outside [`CameraSourcePlanner::step`] (e.g. a failed
     /// direct open, or a handover release).
     pub fn force(&mut self, mode: CameraMode) {
@@ -146,7 +159,7 @@ impl CameraSourcePlanner {
 
         let daemon_active = handover || daemon == DaemonState::Active;
         let due = changed || self.next_probe.is_none_or(|at| now >= at);
-        let retry_left = self.transient_retries < self.max_retries;
+        let retry_left = self.is_trying();
         let should_probe = match self.current {
             None => due,
             Some(CameraMode::DirectV4l) => daemon_active,
@@ -431,6 +444,10 @@ struct SupervisorShared {
     planner: Mutex<CameraSourcePlanner>,
     handover: Mutex<Handover>,
     running: AtomicBool,
+    /// The person asked to try again; read by the next tick, so the UI never waits for a probe.
+    asked: AtomicBool,
+    /// Published copy of [`CameraSourcePlanner::is_trying`].
+    trying: AtomicBool,
     timing: SupervisorTiming,
 }
 
@@ -487,6 +504,9 @@ impl SupervisorShared {
 
     fn tick(&self) {
         let mut planner = self.planner.lock().unwrap_or_else(|e| e.into_inner());
+        if self.asked.swap(false, Ordering::AcqRel) {
+            planner.ask_again();
+        }
         let now = Instant::now();
         let daemon = self.daemon.state();
         let handover = self.handover_active(now, daemon);
@@ -494,6 +514,7 @@ impl SupervisorShared {
         if let Some(mode) = planner.step(now, daemon, handover, || backend.probe()) {
             self.apply(&mut planner, mode);
         }
+        self.trying.store(planner.is_trying(), Ordering::Release);
     }
 }
 
@@ -538,6 +559,8 @@ impl CameraSourceSupervisor {
             )),
             handover: Mutex::new(Handover::Idle),
             running: AtomicBool::new(true),
+            asked: AtomicBool::new(false),
+            trying: AtomicBool::new(true),
             timing,
         });
         let thread_shared = Arc::clone(&shared);
@@ -553,6 +576,16 @@ impl CameraSourceSupervisor {
             shared,
             handle: Some(handle),
         })
+    }
+
+    /// Decides the source again at the next tick, by the same fail-closed rules. Never waits.
+    pub fn ask_again(&self) {
+        self.shared.asked.store(true, Ordering::Release);
+    }
+
+    /// Whether a source that is blocked for the moment is still tried again by itself.
+    pub fn is_trying(&self) -> bool {
+        self.shared.trying.load(Ordering::Acquire)
     }
 
     /// Returns the handover handle used by [`HandoverExecutor`].

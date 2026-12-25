@@ -4202,6 +4202,7 @@ dependencies = [
  "soos-policy",
  "soos-protocol",
  "soos-proximity",
+ "soos-scene",
  "soos-test-fixtures",
  "soos-vision",
  "tempfile",
@@ -4554,6 +4555,10 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
 ]
+
+[[package]]
+name = "soos-scene"
+version = "0.1.0"
 
 [[package]]
 name = "soos-setup-tui"

@@ -10,16 +10,15 @@
     reason = "Telemetry calculation and GUI coordinate conversions"
 )]
 
-use soos_enrollment_cli::guided_enrollment::GuidedEnrollmentSession;
 use soos_enrollment_cli::service::EnrolledUserSummary;
 use soos_inference_ort::{FaceDetection, PadResult};
 use soos_vision::pose::HeadPose;
+use soos_vision::FaceQualityRejection;
 use zeroize::Zeroizing;
 
 use crate::enrollment_target::{
     process_default_enrollment_username, EnrollmentTarget, EnrollmentTargetError,
 };
-use crate::worker::GuiEnrollmentFeedback;
 
 /// Captured frame telemetry and neural model outputs ready for UI rendering.
 ///
@@ -40,18 +39,20 @@ pub struct LatestFrameData {
     /// Pipeline liveness decision (`VisionPipelineConfig::pad_passes`) for `pad_result`; the
     /// only value the GUI displays as LIVE (GitHub #215, never a GUI-local threshold).
     pub pad_live: bool,
+    /// Liveness from which that decision accepts a face, for this picture (colour or infrared).
+    pub pad_threshold: f32,
     /// Estimated 3D head rotation pose.
     pub pose: Option<HeadPose>,
     /// 112x112 aligned face crop for preview.
     pub aligned_crop: Option<Zeroizing<Vec<u8>>>,
-    /// Instantaneous pipeline latency in milliseconds.
-    pub pipeline_latency_ms: f64,
-    /// Detector inference latency in milliseconds.
-    pub det_latency_ms: f64,
-    /// PAD inference latency in milliseconds.
-    pub pad_latency_ms: f64,
-    /// Current video frame rate.
-    pub fps: f32,
+    /// Why the only face of the frame could not be judged, if so.
+    pub quality_rejection: Option<FaceQualityRejection>,
+    /// The analysis of the frame failed: only its picture and its size mean something.
+    pub failed: bool,
+    /// Time of the whole analysis in milliseconds; `None` when it failed.
+    pub pipeline_latency_ms: Option<f64>,
+    /// Analysed frames per second; `None` until one second was counted.
+    pub fps: Option<f32>,
     /// Monotonic frame sequence counter.
     pub sequence: u64,
 }
@@ -70,6 +71,8 @@ impl std::fmt::Debug for LatestFrameData {
                 "aligned_crop_len",
                 &self.aligned_crop.as_ref().map(|c| c.len()),
             )
+            .field("quality_rejection", &self.quality_rejection)
+            .field("failed", &self.failed)
             .field("pipeline_latency_ms", &self.pipeline_latency_ms)
             .field("fps", &self.fps)
             .field("sequence", &self.sequence)
@@ -77,58 +80,74 @@ impl std::fmt::Debug for LatestFrameData {
     }
 }
 
-/// GUI state for guided multi-step face enrollment.
+/// Where an enrolment stands, beside what its session says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum EnrollmentPhase {
+    /// Nothing has started.
+    #[default]
+    Ready,
+    /// The session takes samples, waits for Save, or was stopped.
+    Running,
+    /// The profile is being written.
+    Saving,
+    /// The profile of this account was written.
+    Saved(EnrollmentTarget),
+    /// The profile was not written, and why. The samples are kept.
+    NotSaved(String),
+}
+
+/// State of the enrolment page.
 #[derive(Debug, Clone)]
 pub struct EnrollmentGuiState {
-    /// Active guided enrollment session tracking steps and samples.
-    pub session: Option<GuidedEnrollmentSession>,
-    /// Whether enrollment is currently actively sampling.
-    pub is_active: bool,
+    /// Where the enrolment stands.
+    pub phase: EnrollmentPhase,
     /// Account to enroll (GitHub #547): the only target input; its UID is resolved from the
     /// account database when the template is saved, never typed.
     pub target_username: String,
-    /// UID whose listed template the next Save click replaces: set when Save first found a
-    /// template for the resolved account (the button then reads "Replace"), cleared when the
-    /// username changes or the template is saved.
+    /// UID whose template the next Save replaces: set by the answer to the question that Save
+    /// asked, cleared when the name changes or the template is saved.
     pub replacement_armed: Option<u32>,
     /// Resolution of `target_username` shown read-only under the field, cached until the
     /// field changes: `(field value, resolution)`.
     pub resolved_target: Option<(String, Result<EnrollmentTarget, EnrollmentTargetError>)>,
-    /// Last feedback received from state machine.
-    pub last_feedback: Option<GuiEnrollmentFeedback>,
-    /// Generated composite embedding ready for encryption and storage.
-    pub composite_embedding: Option<Vec<f32>>,
-    /// Status or error banner message.
-    pub status_message: Option<(String, bool)>, // (message, is_error)
 }
 
 impl Default for EnrollmentGuiState {
     fn default() -> Self {
         // GitHub #547: the invoking user, never an implicit root (empty field instead).
         Self {
-            session: None,
-            is_active: false,
+            phase: EnrollmentPhase::Ready,
             target_username: process_default_enrollment_username(),
             replacement_armed: None,
             resolved_target: None,
-            last_feedback: None,
-            composite_embedding: None,
-            status_message: None,
         }
     }
 }
 
-/// GUI state for biometric profiles and templates management.
+/// State of the profiles page.
 #[derive(Debug, Clone, Default)]
 pub struct ProfilesGuiState {
-    /// Enrolled user template summaries.
+    /// The enrolled people.
     pub profiles: Vec<EnrolledUserSummary>,
-    /// Currently selected UID for inspection or deletion.
+    /// The person whose details are shown.
+    pub shown_uid: Option<u32>,
+    /// The person the face is compared with on Live.
     pub selected_uid: Option<u32>,
-    /// Real-time live match comparison score against selected profile.
-    pub live_match_score: Option<f32>,
-    /// Status or confirmation message.
-    pub status_message: Option<(String, bool)>,
-    /// Confirmation dialog state for deletion.
-    pub confirm_delete_uid: Option<u32>,
+}
+
+impl ProfilesGuiState {
+    /// Name of the account `uid`, or its number.
+    pub fn name(&self, uid: u32) -> String {
+        self.profiles
+            .iter()
+            .find(|p| p.uid == uid)
+            .map_or_else(|| uid.to_string(), |p| p.username.clone())
+    }
+
+    /// Notes a profile that was just written, in place of an older one of the same account.
+    pub fn note_saved(&mut self, person: EnrolledUserSummary) {
+        self.profiles.retain(|p| p.uid != person.uid);
+        self.profiles.push(person);
+        self.profiles.sort_by_key(|p| p.uid);
+    }
 }

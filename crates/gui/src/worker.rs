@@ -36,8 +36,12 @@ pub struct WorkerSharedInput {
     /// Active reference embedding for live 1-to-1 verification testing: a copy of the enrolled
     /// template embedding, wiped when it is replaced, cleared or dropped (GitHub #298).
     pub match_reference: Mutex<Option<Zeroizing<Vec<f32>>>>,
-    /// Latest live match score against reference embedding.
+    /// Live match score of the last analysed frame against the reference embedding; `None` when
+    /// that frame gave no embedding, so a score never outlives its face (GitHub #920).
     pub live_match_score: Mutex<Option<f32>>,
+    /// No page shows the camera (GitHub #920): the worker neither asks for pictures nor keeps the
+    /// camera awake.
+    pub camera_idle: AtomicBool,
 }
 
 /// Replaces the live-verification match reference after a profile selection (GitHub #298).
@@ -110,6 +114,14 @@ pub fn update_live_match_score(shared: &WorkerSharedInput, live: &[f32]) {
             }
         }
     }
+}
+
+/// Withdraws the live match score of a frame that has no face to compare.
+fn clear_live_match_score(shared: &WorkerSharedInput) {
+    *shared
+        .live_match_score
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 /// Feedback shown by the GUI guided enrollment (GitHub #304): the session's own feedback, or
@@ -232,6 +244,9 @@ pub fn feed_guided_enrollment(
 /// Wait between two worker iterations that found no new camera frame.
 pub const WORKER_IDLE_POLL: Duration = Duration::from_millis(5);
 
+/// Wait between two looks at [`WorkerSharedInput::camera_idle`] while no page shows the camera.
+const CAMERA_IDLE_POLL: Duration = Duration::from_millis(20);
+
 /// Delay before the next worker iteration: none right after a frame was analyzed, so the next
 /// frame is picked up as soon as it is published, and [`WORKER_IDLE_POLL`] otherwise. A fixed
 /// sleep after every frame added to the analysis time and skipped frames (about 27 instead of
@@ -260,11 +275,19 @@ pub fn spawn_vision_worker(
             let mut last_seq = u64::MAX;
             let mut last_fps_time = Instant::now();
             let mut frames_in_second = 0u32;
-            let mut current_fps = 0.0f32;
+            let mut current_fps = None;
             // Whether a frame from the camera is currently published to the UI.
             let mut published = false;
 
             while running.load(Ordering::Acquire) {
+                if shared_input.camera_idle.load(Ordering::Acquire) {
+                    // The rate counted before the pause says nothing about the frames after it.
+                    current_fps = None;
+                    frames_in_second = 0;
+                    last_fps_time = Instant::now();
+                    std::thread::sleep(CAMERA_IDLE_POLL);
+                    continue;
+                }
                 camera.notify_activity();
                 let mut analyzed_frame = false;
 
@@ -277,7 +300,7 @@ pub fn spawn_vision_worker(
                         let now = Instant::now();
                         let elapsed_fps = now.duration_since(last_fps_time).as_secs_f32();
                         if elapsed_fps >= 1.0 {
-                            current_fps = (frames_in_second as f32) / elapsed_fps;
+                            current_fps = Some((frames_in_second as f32) / elapsed_fps);
                             frames_in_second = 0;
                             last_fps_time = now;
                         }
@@ -317,8 +340,11 @@ pub fn spawn_vision_worker(
                                 }
 
                                 // Handle live 1-to-1 verification matching if reference is set
-                                if let Some(emb) = &analysis.embedding {
-                                    update_live_match_score(&shared_input, emb.as_slice());
+                                match &analysis.embedding {
+                                    Some(emb) => {
+                                        update_live_match_score(&shared_input, emb.as_slice());
+                                    }
+                                    None => clear_live_match_score(&shared_input),
                                 }
 
                                 let frame_data = LatestFrameData {
@@ -329,11 +355,14 @@ pub fn spawn_vision_worker(
                                     detections: analysis.detections.clone(),
                                     pad_result: analysis.pad_result.clone(),
                                     pad_live: is_live,
+                                    pad_threshold: pipeline
+                                        .config()
+                                        .effective_pad_threshold(modality),
                                     pose: analysis.pose,
                                     aligned_crop: analysis.aligned_crop.clone(),
-                                    pipeline_latency_ms: total_latency,
-                                    det_latency_ms: total_latency * 0.45,
-                                    pad_latency_ms: total_latency * 0.25,
+                                    quality_rejection: analysis.quality_rejection,
+                                    failed: false,
+                                    pipeline_latency_ms: Some(total_latency),
                                     fps: current_fps,
                                     sequence: frame.sequence,
                                 };
@@ -348,6 +377,7 @@ pub fn spawn_vision_worker(
                                     frame.sequence,
                                     err
                                 );
+                                clear_live_match_score(&shared_input);
                                 if let Ok(rgb_buf) = soos_vision::convert_to_rgb(
                                     &frame.data,
                                     frame.width,
@@ -361,11 +391,12 @@ pub fn spawn_vision_worker(
                                         detections: Vec::new(),
                                         pad_result: None,
                                         pad_live: false,
+                                        pad_threshold: f32::NAN,
                                         pose: None,
                                         aligned_crop: None,
-                                        pipeline_latency_ms: 0.0,
-                                        det_latency_ms: 0.0,
-                                        pad_latency_ms: 0.0,
+                                        quality_rejection: None,
+                                        failed: true,
+                                        pipeline_latency_ms: None,
                                         fps: current_fps,
                                         sequence: frame.sequence,
                                     };

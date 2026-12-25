@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::proximity_status::RowTone;
+use crate::proximity_status::{RowTone, StatusRow};
 
 /// Shortest delay between two reads of `daemon.toml`.
 pub const SONAR_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -29,17 +29,6 @@ pub enum SonarView {
     OnWithoutAbsenceLock,
     /// Unreadable `daemon.toml`, invalid TOML or a value that is not a boolean.
     Unknown,
-}
-
-/// One row of the telemetry card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SonarRow {
-    /// Row label.
-    pub label: &'static str,
-    /// Row value (fixed text).
-    pub value: &'static str,
-    /// Colour class.
-    pub tone: RowTone,
 }
 
 /// Maps the `[presence]` keys of a `daemon.toml` text to the display enum.
@@ -76,31 +65,38 @@ pub fn read_sonar_view(path: &Path) -> SonarView {
     }
 }
 
-/// The `Sonar:` row of `view`.
+/// The row of `view`.
 #[must_use]
-pub fn sonar_row(view: SonarView) -> SonarRow {
-    let (value, tone) = match view {
-        SonarView::Off => ("off (experimental)", RowTone::Muted),
+pub fn sonar_row(view: SonarView) -> StatusRow {
+    let (value, note, tone) = match view {
+        SonarView::Off => ("Off", "Experimental.", RowTone::Muted),
         SonarView::On => (
-            "on (experimental; the camera still confirms you; never unlocks)",
+            "On, experimental",
+            "The camera still confirms that you are there. Sound never unlocks this PC.",
             RowTone::Good,
         ),
         SonarView::OnWithoutAbsenceLock => (
-            "on without the absence lock (soos-daemon refuses to start)",
+            "On, needs the automatic lock",
+            "The service refuses to start until Lock when I leave the camera is on.",
             RowTone::Warning,
         ),
-        SonarView::Unknown => ("unknown", RowTone::Muted),
+        SonarView::Unknown => (
+            "Not known",
+            "The settings of the service could not be read.",
+            RowTone::Muted,
+        ),
     };
-    SonarRow {
-        label: "Sonar:",
+    StatusRow {
+        label: "Ultrasonic sensing",
         value,
+        note,
         tone,
     }
 }
 
 /// The row the card shows: none while the sonar is off.
 #[must_use]
-pub fn shown_sonar_row(view: SonarView) -> Option<SonarRow> {
+pub fn shown_sonar_row(view: SonarView) -> Option<StatusRow> {
     (view != SonarView::Off).then(|| sonar_row(view))
 }
 

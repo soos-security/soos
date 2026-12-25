@@ -1,0 +1,191 @@
+//! One tile of glass: a soft shadow, the blurred cascade, a white rim lit from the top left.
+
+#![allow(
+    unknown_lints,
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "GUI coordinate calculations on bounded f32 values"
+)]
+
+use std::f32::consts::FRAC_PI_2;
+
+use eframe::egui::epaint::{RectShape, WHITE_UV};
+use eframe::egui::{vec2, Color32, Mesh, Pos2, Rect, Shape, TextureId, Vec2};
+
+use super::grid::Unit;
+
+/// Corner of a tile, in design pixels.
+const RADIUS: f32 = 12.5;
+/// Steps of a rounded corner.
+const CORNER_STEPS: u8 = 6;
+/// Distance from the edge (design pixels, outside) and strength of each row of the shadow:
+/// `0.19 exp(-0.9 e^2 - 0.55 e)` with `e` the distance over 26.
+const SHADOW: [f32; 7] = [0.0, 8.0, 16.0, 26.0, 38.0, 52.0, 72.0];
+/// Distance from the edge (negative: inside) and strength of each row of the rim.
+const RIM: [(f32, f32); 3] = [(0.0, 1.0), (-0.9, 1.0), (-3.2, 0.0)];
+
+/// The blurred cascade, ready to fill tiles.
+#[derive(Clone, Copy)]
+pub struct Glass {
+    /// The small blurred picture of the cascade.
+    pub texture: TextureId,
+    /// Place of the top left corner of the window in that picture.
+    pub origin: Pos2,
+    /// Size of one point of the window in that picture.
+    pub scale: Vec2,
+}
+
+impl Glass {
+    fn uv(&self, p: Pos2) -> Pos2 {
+        self.origin + p.to_vec2() * self.scale
+    }
+
+    /// The tile `rect`: shadow, fill, rim.
+    pub fn tile(&self, rect: Rect, unit: Unit) -> Shape {
+        if !rect.is_positive() {
+            return Shape::Noop;
+        }
+        let fill = RectShape::filled(rect, unit.radius(), Color32::WHITE)
+            .with_texture(
+                self.texture,
+                Rect::from_min_max(self.uv(rect.min), self.uv(rect.max)),
+            )
+            .with_round_to_pixels(false);
+        Shape::Vec(vec![
+            Shape::mesh(shadow(rect, unit)),
+            fill.into(),
+            Shape::mesh(rim(rect, unit)),
+        ])
+    }
+}
+
+/// Points round `rect` at `offset` design pixels from its edge, clockwise from the top left.
+fn outline(rect: Rect, unit: Unit, offset: f32) -> impl Iterator<Item = Pos2> {
+    let radius = unit
+        .px(RADIUS)
+        .min(rect.width() / 2.0)
+        .min(rect.height() / 2.0);
+    let reach = (radius + unit.px(offset)).max(0.0);
+    let inner = rect.shrink(radius);
+    [
+        (inner.left_top(), 2.0),
+        (inner.right_top(), 3.0),
+        (inner.right_bottom(), 0.0),
+        (inner.left_bottom(), 1.0),
+    ]
+    .into_iter()
+    .flat_map(move |(center, quarter)| {
+        (0..=CORNER_STEPS).map(move |step| {
+            let angle = (quarter + f32::from(step) / f32::from(CORNER_STEPS)) * FRAC_PI_2;
+            center + vec2(angle.cos(), angle.sin()) * reach
+        })
+    })
+}
+
+/// A closed strip round `rect`: one row of points per offset, joined by triangles.
+fn ring(
+    rect: Rect,
+    unit: Unit,
+    offsets: impl Iterator<Item = f32>,
+    color: impl Fn(usize, Pos2) -> Color32,
+) -> Mesh {
+    let count = 4 * (u32::from(CORNER_STEPS) + 1);
+    let mut mesh = Mesh::default();
+    for (row, offset) in offsets.enumerate() {
+        let base = mesh.vertices.len() as u32;
+        for p in outline(rect, unit, offset) {
+            mesh.vertices.push(eframe::egui::epaint::Vertex {
+                pos: p,
+                uv: WHITE_UV,
+                color: color(row, p),
+            });
+        }
+        if base > 0 {
+            for i in 0..count {
+                let j = (i + 1) % count;
+                let (a, b) = (base - count + i, base - count + j);
+                mesh.indices.extend([a, b, base + i, b, base + j, base + i]);
+            }
+        }
+    }
+    mesh
+}
+
+fn shadow(rect: Rect, unit: Unit) -> Mesh {
+    let last = SHADOW.len() - 1;
+    ring(rect, unit, SHADOW.into_iter(), |row, _| {
+        let e = SHADOW.get(row).copied().unwrap_or(0.0) / 26.0;
+        let strength = if row == last {
+            0.0
+        } else {
+            0.19 * (-0.9 * e * e - 0.55 * e).exp()
+        };
+        Color32::from_black_alpha((strength * 255.0).round() as u8)
+    })
+}
+
+fn rim(rect: Rect, unit: Unit) -> Mesh {
+    let (center, half) = (rect.center(), rect.size() / 2.0);
+    ring(
+        rect,
+        unit,
+        RIM.into_iter().map(|(offset, _)| offset),
+        |row, p| {
+            let strength = RIM.get(row).map_or(0.0, |(_, s)| *s);
+            let to = vec2((p.x - center.x) / half.x, (p.y - center.y) / half.y).normalized();
+            // Light from the top left, and a weaker one coming back from the bottom right.
+            let lit = -(to.x + to.y) * std::f32::consts::FRAC_1_SQRT_2;
+            let white = 0.22 + 0.55 * lit.max(0.0) + 0.25 * (-lit).max(0.0);
+            Color32::from_white_alpha((white * strength * 255.0).round() as u8)
+        },
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "test code")]
+mod tests {
+    use eframe::egui::pos2;
+
+    use super::*;
+
+    /// DUI33: the shadow fades out, the rim stays inside, and every number is finite.
+    #[test]
+    fn test_dui33_shadow_and_rim_stay_on_their_side_of_the_edge() {
+        let unit = Unit::new(vec2(1280.0, 725.0));
+        for rect in [
+            Rect::from_min_size(pos2(40.0, 60.0), vec2(300.0, 200.0)),
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(2.0, 1.0)),
+        ] {
+            let shadow = shadow(rect, unit);
+            let per_row = shadow.vertices.len() / SHADOW.len();
+            assert!(shadow.vertices[..per_row].iter().all(|v| v.color.a() == 48));
+            assert!(shadow.vertices[per_row * (SHADOW.len() - 1)..]
+                .iter()
+                .all(|v| v.color == Color32::TRANSPARENT));
+            let rim = rim(rect, unit);
+            assert!(rim.vertices.iter().all(|v| v.pos.is_finite()));
+            assert!(rim
+                .vertices
+                .iter()
+                .all(|v| rect.expand(0.01).contains(v.pos)));
+            for mesh in [&shadow, &rim] {
+                assert!(mesh.is_valid());
+                assert_eq!(mesh.indices.len() % 3, 0);
+            }
+        }
+        // The rim is brighter where the light comes from.
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 300.0));
+        let rim = rim(rect, unit);
+        let at = |corner: Pos2| {
+            rim.vertices
+                .iter()
+                .min_by(|a, b| a.pos.distance(corner).total_cmp(&b.pos.distance(corner)))
+                .unwrap()
+                .color
+                .a()
+        };
+        assert!(at(rect.left_top()) > at(rect.right_bottom()));
+        assert!(at(rect.right_bottom()) > at(rect.right_top()));
+    }
+}

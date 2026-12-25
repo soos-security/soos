@@ -152,10 +152,10 @@ fn test_hwg3_rows_show_enums_only() {
         status,
     };
     let rows = hwkey_rows(HwkeyView::OFF);
-    assert_eq!(rows[0].label, "Key Unlock:");
-    assert_eq!(rows[0].value, "off");
-    assert_eq!(rows[1].label, "Key Removal Lock:");
-    assert_eq!(rows[1].value, "off");
+    assert_eq!(rows[0].label, "Security key");
+    assert_eq!(rows[0].value, "Off");
+    assert_eq!(rows[1].label, "Lock when the key is unplugged");
+    assert_eq!(rows[1].value, "Off");
     assert!(shown_hwkey_rows(HwkeyView::OFF).is_none());
     assert!(
         shown_hwkey_rows(view(
@@ -171,65 +171,88 @@ fn test_hwg3_rows_show_enums_only() {
     for (mode, expected) in [
         (
             KeyUnlockView::KeyOnly,
-            "key only (face not used to unlock; no presence unlock)",
+            (
+                "Key only",
+                "Your face is not used to unlock. Nothing unlocks when you arrive.",
+            ),
         ),
         (
             KeyUnlockView::KeyAndFace,
-            "key and face (no presence unlock)",
+            (
+                "Key and face",
+                "Both are needed. Nothing unlocks when you arrive.",
+            ),
         ),
         (
             KeyUnlockView::Fallback,
-            "fallback (key when the camera is unavailable)",
+            (
+                "Backup",
+                "The key takes over when the camera is not available.",
+            ),
         ),
-        (KeyUnlockView::Unknown, "unknown"),
+        (
+            KeyUnlockView::Unknown,
+            (
+                "Not known",
+                "The settings of the service could not be read.",
+            ),
+        ),
     ] {
         let v = view(mode, RemovalSetting::Off, RemovalStatusView::Missing);
         let rows = shown_hwkey_rows(v).expect("shown while a mode is set or unknown");
-        assert_eq!(rows[0].value, expected);
-        assert_eq!(rows[1].value, "off");
+        assert_eq!((rows[0].value, rows[0].note), expected);
+        assert_eq!(rows[1].value, "Off");
         all.extend(rows);
     }
 
-    for (status, expected, tone) in [
+    for (status, expected, note, tone) in [
         (
             RemovalStatusView::Present,
-            "on, armed (key present)",
+            "On, key present",
+            "This PC locks when you unplug the key.",
             RowTone::Good,
         ),
         (
             RemovalStatusView::Absent,
-            "on, armed (key removed: locking)",
+            "On, no key",
+            "The key was unplugged: this PC locks.",
             RowTone::Bad,
         ),
         (
             RemovalStatusView::Disarmed,
-            "on, disarmed (no enrolled key verified yet)",
+            "On, no key used yet",
+            "It starts once a registered key has been used.",
             RowTone::Warning,
         ),
         (
             RemovalStatusView::KeyStateUnknown,
-            "on, key state unknown (never locks)",
+            "On, key not readable",
+            "Nothing locks while the key cannot be read.",
             RowTone::Warning,
         ),
         (
             RemovalStatusView::Missing,
-            "unknown (no status: soos-daemon stopped?)",
+            "Not known",
+            "The service does not report it. It may be stopped.",
             RowTone::Muted,
         ),
         (
             RemovalStatusView::Denied,
-            "unknown (no access)",
+            "Not known",
+            "This account cannot read it.",
             RowTone::Muted,
         ),
         (
             RemovalStatusView::Invalid,
-            "unknown (invalid status)",
+            "Not known",
+            "What the service wrote could not be understood.",
             RowTone::Muted,
         ),
     ] {
         let rows = shown_hwkey_rows(view(KeyUnlockView::Off, RemovalSetting::On, status))
             .expect("shown while the lock on removal is on");
         assert_eq!(rows[1].value, expected, "{status:?}");
+        assert_eq!(rows[1].note, note, "{status:?}");
         assert_eq!(rows[1].tone, tone, "{status:?}");
         all.extend(rows);
     }
@@ -238,7 +261,7 @@ fn test_hwg3_rows_show_enums_only() {
         RemovalSetting::Unknown,
         RemovalStatusView::Missing,
     ));
-    assert_eq!(unknown[1].value, "unknown");
+    assert_eq!(unknown[1].value, "Not known");
     all.extend(unknown);
     // A live status is shown even when the configuration reads off (not restarted yet).
     let live = hwkey_rows(view(
@@ -246,9 +269,10 @@ fn test_hwg3_rows_show_enums_only() {
         RemovalSetting::Off,
         RemovalStatusView::Present,
     ));
-    assert_eq!(live[1].value, "on, armed (key present)");
+    assert_eq!(live[1].value, "On, key present");
     for row in all {
-        assert!(!row.value.chars().any(|c| c.is_ascii_digit()), "{row:?}");
+        let words = format!("{}{}", row.value, row.note);
+        assert!(!words.chars().any(|c| c.is_ascii_digit()), "{row:?}");
     }
 }
 

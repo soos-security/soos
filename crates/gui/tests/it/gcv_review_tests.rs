@@ -377,12 +377,13 @@ fn test_gcv_latest_frame_buffers_are_zeroizing_and_redacted() {
         detections: Vec::new(),
         pad_result: None,
         pad_live: false,
+        pad_threshold: 0.0,
         pose: None,
         aligned_crop: Some(Zeroizing::new(vec![203u8; 12])),
-        pipeline_latency_ms: 0.0,
-        det_latency_ms: 0.0,
-        pad_latency_ms: 0.0,
-        fps: 0.0,
+        quality_rejection: None,
+        failed: false,
+        pipeline_latency_ms: Some(0.0),
+        fps: Some(0.0),
         sequence: 1,
     };
     let rgb: &Zeroizing<Vec<u8>> = &data.rgb;

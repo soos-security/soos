@@ -53,15 +53,15 @@ fn test_ssw8_parse_sonar_view() {
 fn test_ssw8_rows() {
     assert_eq!(shown_sonar_row(SonarView::Off), None);
     let on = shown_sonar_row(SonarView::On).unwrap();
-    assert_eq!(on.label, "Sonar:");
-    assert!(on.value.contains("experimental") && on.value.contains("never unlocks"));
+    assert_eq!(on.label, "Ultrasonic sensing");
+    assert!(on.value.contains("experimental") && on.note.contains("never unlocks"));
     assert_eq!(on.tone, RowTone::Good);
     assert_eq!(
         sonar_row(SonarView::OnWithoutAbsenceLock).tone,
         RowTone::Warning
     );
-    assert_eq!(sonar_row(SonarView::Unknown).value, "unknown");
-    assert!(sonar_row(SonarView::Off).value.starts_with("off"));
+    assert_eq!(sonar_row(SonarView::Unknown).value, "Not known");
+    assert!(sonar_row(SonarView::Off).value.starts_with("Off"));
 }
 
 /// SSW8: the poll reads at most every two seconds; the disabled poll never reads.

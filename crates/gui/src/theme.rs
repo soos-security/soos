@@ -47,6 +47,40 @@ pub const PINK: Color32 = Color32::from_rgb(0xE5, 0x9B, 0xDC);
 /// Pure white, reserved for text-edit backgrounds and text on danger buttons.
 pub const WHITE: Color32 = Color32::WHITE;
 
+// New interface (`Docs/UI_DESIGN.md`): names beside the older ones, whose values other surfaces share.
+
+/// Secondary text on glass.
+pub const INK_SECOND: Color32 = Color32::from_rgb(0x2B, 0x39, 0x50);
+/// Quiet text on glass, and marks of what is off or not known.
+pub const INK_QUIET: Color32 = Color32::from_rgb(0x46, 0x54, 0x6E);
+/// Good news on glass.
+pub const GOOD: Color32 = Color32::from_rgb(0x0F, 0x5A, 0x34);
+/// Something to know, on glass.
+pub const WATCH: Color32 = Color32::from_rgb(0x7A, 0x43, 0x00);
+/// Refusal and danger, on glass and as a button.
+pub const WINE: Color32 = Color32::from_rgb(0x9B, 0x29, 0x47);
+/// Hover tone of wine buttons.
+pub const WINE_HOVER: Color32 = Color32::from_rgb(0xB0, 0x32, 0x5A);
+/// Status line under the logo: the service runs.
+pub const LINE_ACTIVE: Color32 = Color32::from_rgb(0x0A, 0x9A, 0x29);
+/// Status line under the logo: the service is paused.
+pub const LINE_PAUSED: Color32 = Color32::from_rgb(0xFF, 0xB0, 0x20);
+/// Track of a switch that is off, and its edge.
+pub const SWITCH_OFF: Color32 = Color32::from_rgb(0xC3, 0xCB, 0xE0);
+/// Edge of a switch that is off.
+pub const SWITCH_EDGE: Color32 = Color32::from_rgb(0x5B, 0x6B, 0x8A);
+/// Fill of a text field.
+pub const FIELD: Color32 = Color32::from_rgb(0xF4, 0xF6, 0xFF);
+/// Dark strips: sentences over the picture, messages, the bar of unsaved changes.
+pub const DARK: Color32 = Color32::from_rgba_premultiplied(15, 23, 30, 242);
+/// Dot of a dark strip: something failed.
+pub const DOT_BAD: Color32 = Color32::from_rgb(0xFF, 0x7E, 0xA2);
+/// Dot of a dark strip: something to know. Also the box of each face when there are several.
+pub const DOT_WATCH: Color32 = Color32::from_rgb(0xFF, 0xC2, 0x4A);
+/// Check mark of a message, on dark.
+pub const MARK_DONE: Color32 = Color32::from_rgb(0x7F, 0xE0, 0xA8);
+/// Name of the number of the score tile.
+pub const SCORE_LABEL: Color32 = Color32::from_rgb(0x0B, 0x2A, 0x66);
 /// Success (live PAD, match accepted, completed steps).
 pub const SUCCESS: Color32 = Color32::from_rgb(0x29, 0xB5, 0x3B);
 /// Daemon switch track when the service runs.
@@ -73,9 +107,9 @@ pub const WARN_BG: Color32 = Color32::from_rgb(0xFF, 0xF4, 0xE0);
 pub const WARN_TEXT: Color32 = Color32::from_rgb(0x8A, 0x4B, 0x00);
 
 /// Face box of a live face on the video.
-pub const FACE_LIVE: Color32 = Color32::from_rgb(0x11, 0xDC, 0x79);
+pub const FACE_LIVE: Color32 = Color32::from_rgb(0x17, 0xD8, 0x73);
 /// Face box of a spoofed face on the video.
-pub const FACE_SPOOF: Color32 = Color32::from_rgb(0xFF, 0x17, 0x44);
+pub const FACE_SPOOF: Color32 = Color32::from_rgb(0xD4, 0x33, 0x5F);
 /// Eye landmarks.
 pub const EYE: Color32 = Color32::from_rgb(0x2E, 0xE2, 0xF8);
 /// Nose landmark.
@@ -306,11 +340,28 @@ pub fn visuals() -> Visuals {
     v
 }
 
+/// The letters: the built-in font of egui under every name the interface uses.
+///
+/// shortcut: titles and labels have the same weight as text, until the font of the design is
+/// bundled (decision B of the interface ticket).
+fn fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    let text = fonts
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let medium = egui::FontFamily::Name(crate::interface::grid::MEDIUM.into());
+    fonts.families.insert(medium, text);
+    fonts
+}
+
 /// Installs the brand theme on `ctx` for both the light and the dark system preference.
 ///
 /// Called once at start-up; it only mutates egui style state and never blocks.
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::ThemePreference::Light);
+    ctx.set_fonts(fonts());
     let brand = visuals();
     ctx.all_styles_mut(|style| {
         style.visuals = brand.clone();

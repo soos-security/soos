@@ -1,0 +1,263 @@
+# Architect Spec — New Interface of the soos App (`feat/gui-interface-rework`)
+
+Phase 1 document. The ticket is the product contract (screens, texts, settings, budgets); this file fixes the
+code: crates, modules, types, rules, test plan and the order of the work. Normative look: `Docs/UI_DESIGN.md`.
+Normative motion: `Docs/UI_MOTION.md` as amended by the ADR of this rework. Matrix prefix: `DUI`.
+
+## 1. What decides the architecture
+
+1. `crates/gui` holds 17,037 of 20,000 lines (BL7). The drawings are pure arithmetic and go to their own crate.
+2. No custom shader and no paint callback: the README pictures are made by a CPU rasteriser that only knows egui
+   meshes, and `soos-gui` forbids `unsafe`. Everything is triangles with a colour per corner, or a small texture.
+3. About fifteen contracts read the text of `crates/gui/src/app.rs`. The wiring stays there (constructor,
+   `submit_task`, task outcomes, save paths, notices); drawing leaves it.
+4. Truth first: a drawing never decides anything. It receives readings and states, and it shows them.
+
+## 2. Crate `soos-scene` (`crates/scene`)
+
+The pure drawings of the desktop interface: cascade, glass, opening, organ pipes, score relief, avatar head.
+
+- `std` only, no dependency of any kind, `#![forbid(unsafe_code)]`, workspace lints, no clock, no I/O, no egui, no
+  logging. Time and readings come from the caller. Only `soos-gui` depends on it.
+- Reference: the prototype approved by the owner. Where this file and the prototype differ, this file wins.
+- **Total**: every public function accepts any `f32` (NaN, infinities, negative sizes) and returns finite numbers.
+- **No allocation after the first frame** for the functions marked *per frame*: buffers are kept and refilled.
+- Colours are gamma-encoded sRGB in `0.0..=1.0` inside the crate and four 8-bit values **premultiplied by alpha** at
+  its border, which is what egui paints.
+
+### 2.1 `paint.rs`
+
+```rust
+/// One corner of a triangle. `x`, `y` in points, `u`, `v` in the light table (0 when there is no texture).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vertex { pub x: f32, pub y: f32, pub u: f32, pub v: f32, pub color: [u8; 4] }
+
+/// Triangles in painting order. Kept from one frame to the next, so a frame allocates nothing.
+#[derive(Clone, Debug, Default)]
+pub struct Mesh { pub vertices: Vec<Vertex>, pub indices: Vec<u32> }
+```
+
+`Mesh::clear` keeps the capacity. The module also holds what every drawing shares, `pub(crate)`: `clamp01`, `mix`,
+`mix3`, `seg`, `smooth`, `sm`, `heavy`, `glide`, `note`, `flick`, `Spring` (value, speed, `step(to, stiffness,
+damping, dt)` with `dt` split so that it stays stable up to 0.1 s), `rgba(rgb, alpha) -> [u8; 4]`.
+
+### 2.2 `bands.rs`: the cascade at rest
+
+```rust
+pub const FRAME: [f32; 2] = [2559.0, 1449.0];           // the design frame, in frame pixels
+
+/// Where the design frame lands in the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit { pub scale: f32, pub x: f32, pub y: f32 }
+impl Fit {
+    pub fn cover(width: f32, height: f32) -> Self;      // fills the window, centred, never distorted
+    pub fn to_window(self, p: [f32; 2]) -> [f32; 2];
+    pub fn to_frame(self, p: [f32; 2]) -> [f32; 2];
+}
+
+pub struct Bands { /* mesh, per-vertex constants, light of each step */ }
+impl Bands {
+    pub fn new() -> Self;
+    pub fn place(&mut self, fit: Fit, pixel: f32);       // positions; `pixel` = one physical pixel in points
+    pub fn rest(&mut self, t: f64);                      // per frame: colours at rest
+    pub fn mesh(&self) -> &Mesh;
+}
+```
+
+Geometry, gradient and light are those of the ticket, section 3. The outer edge of each band gets one more column,
+one physical pixel wide, whose alpha falls to 0: egui does not smooth the edges of a raw mesh. `t` is `f64` and is
+reduced to one period before any `f32` arithmetic, so the light is as smooth after a week as after a second.
+
+### 2.3 `glass.rs`: the fill of the tiles
+
+```rust
+pub const GLASS_SIZE: [usize; 2] = [96, 54];
+pub const GLASS_PALE: f32 = 0.75;                        // share of the pale in the mix
+pub struct Glass { /* texels -> triangle and weights, blurred picture */ }
+impl Glass {
+    pub fn new(bands: &Bands) -> Self;
+    pub fn update(&mut self, bands: &Bands);             // per frame
+    pub fn pixels(&self) -> &[[u8; 4]];                  // opaque, row by row from the top
+    pub fn uv(fit: Fit, p: [f32; 2]) -> [f32; 2];        // window point -> picture, 0..=1
+    pub fn bounds() -> ([u8; 3], [u8; 3]);               // darkest and brightest value it can ever take
+}
+```
+
+The picture is built from the colours the bands hold at that moment (three corners and three weights per texel, found
+once), blurred with the prototype's kernel (`exp(-f² / 22)`, 15 taps at 160 x 90) and mixed with the pale. `bounds`
+feeds the contrast tests: the text of the app must stay readable on both ends.
+
+### 2.4 `opening.rs`: "Orgue"
+
+```rust
+pub const OPENING_START_S: f32 = 6.5;                    // clock of the start-up: V17 plays before and behind it
+pub const OPENING_END_S: f32 = 10.0;
+pub const BAR_AT_S: f32 = 8.6;
+pub const STATUS_AT_S: f32 = 9.4;
+
+pub struct Arrival { pub glass: f32, pub text: f32, pub rise: f32, pub scale: f32 }
+pub fn tile(at: f32, centre_x: f32) -> Arrival;          // `centre_x` in frame pixels
+pub fn bar(at: f32) -> Arrival;
+pub fn status_line(at: f32) -> f32;                      // 0.0..=1.0 of its length
+
+pub struct Opening { /* small sky, mesh */ }
+impl Opening {
+    pub fn new() -> Self;
+    pub fn place(&mut self, fit: Fit, pixel: f32);
+    pub fn light(&mut self, at: f32, t: f64);            // per frame
+    pub fn mesh(&self) -> &Mesh;
+}
+```
+
+The sky (night, flame field, final gradient) is evaluated on a grid of 64 x 36 and the bands refract it corner by
+corner, as the prototype's glass material does. At `OPENING_END_S` the picture is the one of `Bands::rest` at the same
+`t`, within one step of 255 on every corner: nothing jumps when the drawing changes hands.
+
+### 2.5 `pipes.rs`: the organ pipes
+
+```rust
+pub const PIPES: usize = 16;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage { Idle, Running { taken: u8 }, Refused, Done }
+
+pub struct Pipes { /* springs, light, sheet, mesh */ }
+impl Pipes {
+    pub fn new() -> Self;
+    /// `yaw` in degrees leans the highlight. `still` = reduced motion: the final state at once.
+    pub fn step(&mut self, stage: Stage, yaw: f32, dt: f32, still: bool) -> bool;   // per frame; true = still moving
+    pub fn draw(&mut self, width: f32, height: f32, pixel: f32) -> &Mesh;           // per frame; 0,0 = top left
+    pub fn heights(&self) -> &[f32; PIPES];                                         // share of the picture height
+}
+
+/// One pipe of the Profiles page.
+pub struct Tube { pub left: f32, pub right: f32, pub top: f32, pub bottom: f32, pub chosen: f32, pub old: bool }
+pub fn tube(mesh: &mut Mesh, tube: &Tube, pixel: f32);
+```
+
+The drawing also darkens the two sides of the picture under the pipes and sends one sheet of light across it for each
+sample, as in the prototype. `taken` is the number of samples the session really holds. The pipes follow it with their own clock, because four
+samples can arrive within 0.13 s, and they never show more light than samples: `taken` pipes at most stand up.
+
+### 2.6 `horizon.rs`: the relief of the score
+
+```rust
+pub struct Horizon { /* ring of 64 readings, spring, held figure, mesh */ }
+impl Horizon {
+    pub fn new() -> Self;
+    /// One reading of the analysis. `None`: there is nothing to compare; the relief empties at once.
+    pub fn read(&mut self, reading: Option<Reading>);
+    pub fn step(&mut self, dt: f32, still: bool) -> bool;                            // per frame; true = still moving
+    pub fn draw(&mut self, width: f32, height: f32, pixel: f32) -> &Mesh;            // per frame
+    pub fn figure(&self) -> Option<u8>;                                              // percent on screen
+}
+pub struct Reading { pub score: f32, pub threshold: f32, pub accepted: bool }
+```
+
+- The figure is always a real reading, rounded, at most 330 ms old, held while the reading moves by less than 0.8
+  point. It is never an average and never the value of the spring.
+- `accepted` comes from the pipeline. The crate never compares a score with a threshold.
+- No reading: no relief, no figure, no trace of the previous person.
+
+### 2.7 `avatar.rs`: the head
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose { pub yaw: f32, pub pitch: f32, pub roll: f32 }                      // degrees, as the analysis gives them
+pub struct View { pub x: f32, pub y: f32, pub scale: f32, pub pixel: f32, pub built: f32 }
+
+pub const LIGHT_SIZE: [usize; 2];                                                    // the table of lights
+pub fn light_table() -> Vec<[u8; 4]>;                                                // opaque, made once
+pub struct Avatar { /* mesh, smoothing, sorted triangles */ }
+impl Avatar {
+    pub fn new() -> Self;
+    pub fn aim(&mut self, pose: Option<Pose>);                                       // None: nobody, faces front
+    pub fn step(&mut self, dt: f32, still: bool) -> bool;                            // per frame; true = still moving
+    pub fn draw(&mut self, view: &View) -> &Mesh;                                    // per frame; uses `u`, `v`
+    pub fn pose(&self) -> Pose;                                                      // what is drawn
+}
+```
+
+- The head comes from `assets/head.bin`, made by `tools/head.mjs` from signed distance functions; both are in the
+  repository. The file is embedded, read with bounded, checked arithmetic, and a test proves it is well formed: every
+  index in range, unit normals, closed parts, at most 5,000 corners and 9,000 triangles, at most 160 KiB.
+- Shading: the light depends on the material and on the turned normal only, so it is computed once into a table of
+  small spheres and each corner looks it up. Occlusion, cheeks and the shade of the hair go through the corner's colour.
+- Back faces are dropped, triangles are sorted by depth, and each edge between a front and a back face gets a strip of
+  one physical pixel that fades out, so the outline is smooth without multisampling.
+- `built` (0 to 1) raises the head level by level during an enrolment; 1 draws it whole. Above the level only thin
+  horizontal lines of the head show, and the level itself is a thin bright band.
+- The instrument round the head is part of the drawing: a ring round the neck for the yaw, an arc on the right for the
+  pitch, an arc over the head for the roll. Each is pale; the part between zero and the angle drawn is blue and ends
+  with a tick. The far half of the ring passes behind the head.
+- The eyes blink on a fixed uneven rhythm. It is decoration and is never fed by the camera; `still` keeps them open.
+
+## 3. Crate `soos-settings` (`crates/settings`)
+
+The catalogue of the Settings page and the list of changes that `soos-admin settings apply` accepts. Specified in its
+own section of this file before the settings step starts (section 9), after the security audit of the write path.
+
+## 4. `soos-gui`
+
+| File | Contents |
+|---|---|
+| `app.rs` | wiring only: constructor, worker, tasks, outcomes, notices, save paths, which page is open |
+| `interface/theme.rs` tokens in `theme.rs` | new names beside the old ones; no old value changes |
+| `interface/grid.rs` | the grid of the ticket for any window: `u`, tab pills, notch, tiles of each page (pure) |
+| `interface/stage.rs` | textures and meshes of `soos-scene`, repaint rate, pause when hidden, reduced motion |
+| `interface/glass.rs` | one tile: shadow, fill, rim |
+| `interface/controls.rs` | button, switch, segments, stepper, menu, slider, field, tag, row: one look, one focus mark, one name each |
+| `interface/icons.rs` | the line icons, as polylines |
+| `interface/shell.rs` | background, bar, tabs, notch, status line, service menu, notices, messages, dialogs, Fondu |
+| `interface/live.rs`, `enroll.rs`, `profiles.rs`, `settings.rs`, `phone.rs`, `tour.rs` | one file per page |
+
+Rules:
+
+1. A page is a function of the state: it returns what the person asked for (`Vec`-free enum of requests) and `app.rs`
+   carries it out. No page submits a task, reads a file or starts a thread.
+2. The tile content keeps its size in the worst state of its own page: nothing moves when a state changes.
+3. Warnings are painted at full strength on the first frame of a page, Fondu included.
+4. `App::logic` drains the outcomes and asks the question before closing, so a hidden window still answers.
+5. The camera only matters to Live and Enrollment. Profiles and Settings open without a frame.
+6. Repaint: Live and Enrollment at the rate of the frames; the cascade alone at 20 per second at most with
+   `request_repaint_after`; nothing when the window is hidden, minimised or covered, or when motion is reduced.
+7. The picture uses one texture for its whole life (`TextureHandle::set`).
+
+## 5. Security and truth invariants touched
+
+| Invariant | How it is kept |
+|---|---|
+| One administrator prompt at a time | `submit_task` stays the only caller of `self.tasks.submit(` |
+| Fail-closed camera rules | `camera_mode`, `camera_source`, `ipc_camera` are not edited |
+| Remote camera view notice first on every page | `render_notices` stays in `app.rs` and calls `remote_view_notice(` first |
+| Unknown daemon never looks active | `DaemonSwitch::present` is reused; the opening draws the status line from the same value |
+| No new information leaves the daemon | the match score of a normal user is not added here (owner decision A of the ticket) |
+| No biometric data kept longer | the new drawings receive numbers (score, pose), never a frame, a crop or an embedding |
+| Nothing new runs as root | the settings writer is a separate pull request with its own audit |
+
+## 6. Performance
+
+Budget: section 9 of the ticket. Measured before the first change on `309fc5b8` (release-fast, private headless
+display, window 2360 x 1500 points, simulated camera): interface thread 27 % of one core on Live and on Profiles, 150 MB
+resident (54 MB private), first window 70 to 76 ms, program 38.5 MB.
+
+## 7. Test plan
+
+| Rows | What they prove |
+|---|---|
+| DUI1 to DUI9 | `soos-scene`: finite for any input, no allocation after the first frame, geometry and light equal to the reference formulas, opening ends on the state at rest, light period, bounds of the glass |
+| DUI10 to DUI19 | pipes, relief and avatar: never more pipes than samples, the figure is a real reading, nothing left of the previous person, asset well formed, outline and depth order |
+| DUI20 to DUI29 | crate rules: `std` only, forbids `unsafe`, registered, documented, only `soos-gui` depends on it |
+| DUI30 to DUI49 | shell and pages: grid, contrast on both ends of the glass, focus, names, texts, states, Fondu, repaint policy, no camera needed for Profiles and Settings |
+| DUI50 to DUI69 | settings: one row per catalogue entry, state read and not asked, search, every text and command of the old tour still present |
+| DUI70 to DUI79 | opening: input held back, skip, reduced motion, hard cap, truth of the status line |
+
+Each row has a test that fails before its code exists. Migrated contracts keep their old name when they can, and the
+pull request lists the old and the new assertion side by side.
+
+## 8. Order of the work
+
+1. ADR, `Docs/UI_DESIGN.md`, `Docs/UI_MOTION.md`, this spec, its evaluation.
+2. `soos-scene` and its contract.
+3. Shell and Live, then Enrollment and Profiles, then Settings and tour, then the opening.
+4. `soos-admin settings apply` and the checks of `soos-remote`, in their own pull request.
+5. Phone tile, README pictures, measures, removal of the unused drawing code.

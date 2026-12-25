@@ -125,6 +125,16 @@ pub trait PrivilegedExecutor: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PkexecExecutor;
 
+/// The cause given when the administrator password was not given: `pkexec` ends with 126 (the
+/// window was closed) or 127 (not authorized) and nothing was run.
+pub const PASSWORD_NOT_GIVEN: &str = "The administrator password was not given";
+
+/// Whether `pkexec` ended without running anything because the password was not given.
+#[must_use]
+pub fn password_not_given(status: std::process::ExitStatus) -> bool {
+    matches!(status.code(), Some(126 | 127))
+}
+
 fn pkexec_status(args: &[&str], what: &str) -> Result<(), String> {
     let status = Command::new(PKEXEC_PROGRAM)
         .args(args)
@@ -133,6 +143,8 @@ fn pkexec_status(args: &[&str], what: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed to invoke pkexec: {e}"))?;
     if status.success() {
         Ok(())
+    } else if password_not_given(status) {
+        Err(PASSWORD_NOT_GIVEN.to_string())
     } else {
         Err(format!(
             "Failed to {what} (authorization denied or error, exit code {:?})",
@@ -206,6 +218,9 @@ fn list_profiles() -> Result<Vec<EnrolledUserSummary>, String> {
             return Err(format!("Failed to read the soos-enroll profile list: {e}"));
         }
     };
+    if password_not_given(status) {
+        return Err(PASSWORD_NOT_GIVEN.to_string());
+    }
     if !status.success() {
         return Err("Loading profiles via Polkit was denied or failed".to_string());
     }
@@ -301,6 +316,9 @@ pub fn import_template_with(
     let status = child
         .wait()
         .map_err(|e| format!("Failed to wait for pkexec: {e}"))?;
+    if password_not_given(status) {
+        return Err(PASSWORD_NOT_GIVEN.to_string());
+    }
     if !status.success() {
         return Err(format!(
             "Failed to import the template into the system store (authorization denied or \

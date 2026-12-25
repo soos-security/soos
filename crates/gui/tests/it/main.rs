@@ -38,6 +38,8 @@ mod guided_spoof_without_embedding_tests;
 mod hwkey_status_tests;
 mod import_json_presize_tests;
 mod import_privacy_tests;
+mod interface_grid_tests;
+mod interface_worker_tests;
 mod intruder_switch_tests;
 mod ipc_camera_failure_tests;
 mod ipc_camera_tests;

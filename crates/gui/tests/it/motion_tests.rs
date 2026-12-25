@@ -37,6 +37,7 @@ use eframe::egui::{self, pos2, vec2, Color32, Id, Rect};
 use soos_gui::args::GuiArgs;
 use soos_gui::daemon_control::DaemonState;
 use soos_gui::header::{self, DaemonSwitch};
+use soos_gui::interface::grid::Unit;
 use soos_gui::motion::portal::{
     interpret, PortalReader, PortalReadings, SettingValue, SettingsBus,
 };
@@ -48,7 +49,7 @@ use soos_gui::motion::{
 use soos_gui::overlay::{self, OverlayToggles};
 use soos_gui::state::LatestFrameData;
 use soos_gui::theme;
-use soos_inference_ort::{BoundingBox, FaceDetection};
+use soos_inference_ort::{BoundingBox, FaceDetection, PadResult};
 use zeroize::Zeroizing;
 
 // ---------------------------------------------------------------------------------------------
@@ -949,14 +950,15 @@ fn frame_with(pad_live: bool, x1: f32, sequence: u64) -> LatestFrameData {
             BoundingBox::new(x1, 100.0, x1 + 160.0, 300.0),
             0.97,
         )],
-        pad_result: None,
+        pad_result: Some(PadResult::new(pad_live, 0.5, None)),
         pad_live,
+        pad_threshold: 0.0,
         pose: None,
         aligned_crop: None,
-        pipeline_latency_ms: 10.0,
-        det_latency_ms: 4.0,
-        pad_latency_ms: 2.0,
-        fps: 30.0,
+        quality_rejection: None,
+        failed: false,
+        pipeline_latency_ms: Some(10.0),
+        fps: Some(30.0),
         sequence,
     }
 }
@@ -982,9 +984,10 @@ fn test_gmo8_face_overlay_is_never_interpolated() {
         landmarks: true,
         pad_crop: true,
     };
+    let unit = Unit::new(vec2(1120.0, 780.0));
     let live = frame_with(true, 100.0, 1);
     let shapes = pass_shapes(&ctx, |ui| {
-        overlay::paint_detections(ui.painter(), video, &live, toggles)
+        overlay::paint_detections(ui.painter(), video, &live, toggles, unit)
     });
     let live_boxes = stroked_rects(&shapes, theme::FACE_LIVE);
     assert_eq!(
@@ -995,7 +998,7 @@ fn test_gmo8_face_overlay_is_never_interpolated() {
 
     let spoof = frame_with(false, 300.0, 2);
     let shapes = pass_shapes(&ctx, |ui| {
-        overlay::paint_detections(ui.painter(), video, &spoof, toggles)
+        overlay::paint_detections(ui.painter(), video, &spoof, toggles, unit)
     });
     assert!(
         stroked_rects(&shapes, theme::FACE_LIVE).is_empty(),
@@ -1006,8 +1009,16 @@ fn test_gmo8_face_overlay_is_never_interpolated() {
         vec![Rect::from_min_max(pos2(340.0, 160.0), pos2(500.0, 360.0))],
         "drawn at the latest detection"
     );
-    assert_eq!(overlay::face_box_color(true), theme::FACE_LIVE);
-    assert_eq!(overlay::face_box_color(false), theme::FACE_SPOOF);
+    assert_eq!(overlay::face_box_color(1, Some(true)), theme::FACE_LIVE);
+    assert_eq!(overlay::face_box_color(1, Some(false)), theme::FACE_SPOOF);
+    // Without a verdict for one face, no colour of a verdict is drawn.
+    for undecided in [
+        overlay::face_box_color(1, None),
+        overlay::face_box_color(2, Some(true)),
+        overlay::face_box_color(2, Some(false)),
+    ] {
+        assert!(undecided != theme::FACE_LIVE && undecided != theme::FACE_SPOOF);
+    }
     let src = production(include_str!("../../src/overlay.rs"));
     assert!(
         !src.contains("motion::") && !src.contains("animate"),

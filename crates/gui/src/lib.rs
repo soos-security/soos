@@ -22,6 +22,7 @@ pub mod entry_point;
 pub mod feature_control;
 pub mod header;
 pub mod hwkey_status;
+pub mod interface;
 pub mod intruder_switch;
 pub mod ipc_camera;
 pub mod lock_eyes_switch;

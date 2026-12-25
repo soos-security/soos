@@ -33,6 +33,7 @@ members = [
     "crates/lockstatus",
     "crates/lock-widget",
     "crates/brand-reveal",
+    "crates/scene",
     "crates/intruder",
     "crates/locate",
     "crates/locate-types",
@@ -242,6 +243,8 @@ soos-lockstatus = { path = "crates/lockstatus", version = "0.1.0" }
 # Pure timeline and geometry of the soos-gui start-up brand reveal (GitHub #709, ADR 2026-12-07);
 # std only, only soos-gui depends on it
 soos-brand-reveal = { path = "crates/brand-reveal", version = "0.1.0" }
+# Pure drawings of the soos-gui interface (GitHub #920); std only, only soos-gui depends on it
+soos-scene = { path = "crates/scene", version = "0.1.0" }
 # Intruder alarm state machine, state file and strobe timing (GitHub #743).
 soos-intruder = { path = "crates/intruder", version = "0.1.0" }
 # On-request position of the PC through GeoClue2 (GitHub #679); only soos-remote depends on it
