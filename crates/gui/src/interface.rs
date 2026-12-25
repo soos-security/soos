@@ -13,6 +13,7 @@ pub mod grid;
 pub mod head;
 pub mod icons;
 pub mod live;
+pub mod profiles;
 pub mod shell;
 pub mod stage;
 

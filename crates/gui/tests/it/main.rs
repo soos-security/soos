@@ -42,6 +42,7 @@ mod interface_enrollment_tests;
 mod interface_grid_tests;
 mod interface_live_tests;
 mod interface_opening_tests;
+mod interface_profiles_tests;
 mod interface_worker_tests;
 mod intruder_switch_tests;
 mod ipc_camera_failure_tests;

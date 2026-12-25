@@ -45,6 +45,7 @@ use crate::interface::feed::Feed;
 use crate::interface::grid::{Grid, Unit};
 use crate::interface::head::Head;
 use crate::interface::live::{self, Comparison, Layers};
+use crate::interface::profiles;
 use crate::interface::shell::{self, Fondu, Message, Notice, Page, Service, Shared, Veil};
 use crate::interface::stage::Stage;
 use crate::interface::Ask;
@@ -52,6 +53,7 @@ use crate::intruder_switch::{
     probe_intruder_in, probe_intruder_threshold, validated_runtime_dir, wall_clock_unix_ms,
     IntruderSnapshot, ThresholdInfo, SUBTITLE_FLASHING,
 };
+use crate::local_time::{Zone, ZONE_FILE};
 use crate::lock_eyes_switch::{self, probe_lock_eyes};
 use crate::motion::{self, portal::PortalReader, MotionControl, MotionPrefs};
 use crate::onboarding::{
@@ -189,9 +191,12 @@ pub struct SoosApp {
 
     /// Start-up brand reveal (GitHub #709, `Docs/UI_MOTION.md` section 12).
     reveal: RevealDriver,
-    /// When the enrolled profiles are listed: never at start-up, the first time the Profiles
-    /// tab is opened (GitHub #553, GUI-08).
+    /// When the enrolled profiles are listed: never by itself, only after a click on "Show
+    /// profiles" or "Refresh" (GitHub #553, GUI-08).
     profiles_load: ProfilesLoadGate,
+    /// The clock that tells the age of a profile, and the time zone of its dates.
+    clock: fn() -> u64,
+    zone: Zone,
     /// Remote camera view indicator while the session is unlocked (GitHub #763): `None` when its
     /// thread could not start (nothing is shown then, as on a transport error).
     remote_view: Option<RemoteViewMonitor>,
@@ -229,6 +234,7 @@ struct Look {
     score: live::Score,
     organ: enrollment::Organ,
     head: Head,
+    profiles: profiles::State,
     /// The cause of the camera problem is open.
     details: bool,
 }
@@ -371,6 +377,8 @@ impl SoosApp {
             motion: MotionControl::fixed(MotionPrefs::REDUCED),
             reveal: RevealDriver::new(),
             profiles_load: ProfilesLoadGate::new(),
+            clock: unix_now,
+            zone: Zone::read(ZONE_FILE),
             remote_view,
             proximity: ProximityPoll::new(std::path::PathBuf::from(PROXIMITY_RUNTIME_DIR)),
             hwkey: HwkeyPoll::new(
@@ -385,7 +393,7 @@ impl SoosApp {
         app.refresh_features();
 
         // No privileged action at start-up (GitHub #553, GUI-08): a local store is read in
-        // process; the Polkit list waits for the first open of the Profiles tab.
+        // process; the Polkit list waits for a click on "Show profiles".
         if !app.store.uses_polkit() {
             app.load_local_profiles();
         }
@@ -495,44 +503,74 @@ impl SoosApp {
     /// for the administrator password, so only a click on "Show profiles" or "Refresh" gets here.
     pub fn refresh_profiles(&mut self) {
         if self.store.uses_polkit() {
-            self.submit_privileged(PrivilegedAction::ListProfiles);
-        } else {
-            self.load_local_profiles();
+            if self.profiles_load.take_first_open(true) {
+                self.submit_privileged(PrivilegedAction::ListProfiles);
+            }
+        } else if self.load_local_profiles() {
             self.message.say("List up to date");
         }
     }
 
-    /// Lists the templates readable from the GUI's own biometric store.
-    fn load_local_profiles(&mut self) {
+    /// Lists the templates readable from the GUI's own biometric store. Returns whether all of it
+    /// could be read; what could not is said, never shown as an empty list.
+    fn load_local_profiles(&mut self) -> bool {
         // Polkit mode keeps no local store: nothing to list in-process (GitHub #156).
         let Some(store) = self.store.local().map(Arc::clone) else {
             self.profiles.profiles.clear();
-            return;
+            return false;
         };
-        self.profiles_load.note_listed();
-        let uids = store.list_enrolled().unwrap_or_default();
+        let uids = match store.list_enrolled() {
+            Ok(uids) => uids,
+            Err(e) => {
+                self.failure = Some(sentence(&e.to_string()));
+                return false;
+            }
+        };
         let mut summaries = Vec::with_capacity(uids.len());
+        let (mut unread, mut names) = (Vec::new(), Vec::new());
 
         for uid in uids {
-            if let Ok(Some(template)) = store.get_metadata(uid) {
-                let username = match nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid)) {
-                    Ok(Some(u)) => u.name,
-                    _ => uid.to_string(),
-                };
-
-                summaries.push(EnrolledUserSummary {
+            let username = match nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid)) {
+                Ok(Some(u)) => u.name,
+                _ => uid.to_string(),
+            };
+            match store.get_metadata(uid) {
+                Ok(Some(template)) => summaries.push(EnrolledUserSummary {
                     uid,
                     username,
                     model_id: template.model_id,
                     model_version: template.model_version,
                     enrollment_timestamp: template.enrollment_timestamp,
                     embedding_dim: template.embedding_dim,
-                });
+                }),
+                // Deleted since the store was listed.
+                Ok(None) => {}
+                Err(_) => {
+                    unread.push(uid);
+                    names.push(username);
+                }
             }
         }
 
+        let failed_before = !self.profiles_load.is_listed() || !self.profiles.unread.is_empty();
+        // A store of which nothing could be read is not empty: who is enrolled is not known.
+        self.profiles_load = ProfilesLoadGate::new();
+        if unread.is_empty() || !summaries.is_empty() {
+            self.profiles_load.note_listed();
+        }
         summaries.sort_by_key(|s| s.uid);
         self.profiles.profiles = summaries;
+        self.profiles.unread = unread;
+        self.failure = match names.as_slice() {
+            // What could not be read before can be read now. Another failure stays.
+            [] => self.failure.take().filter(|_| !failed_before),
+            [name] => Some(format!("The profile of {name} could not be read.")),
+            all => Some(format!(
+                "The profiles of {} could not be read.",
+                all.join(", ")
+            )),
+        };
+        names.is_empty()
     }
 
     /// Submits a privileged action to the `TaskRunner`. Every submission goes through here so
@@ -609,6 +647,9 @@ impl SoosApp {
                     self.finish_delete(uid, result);
                 }
             }
+        }
+        if !self.tasks.is_busy() {
+            self.profiles_load.note_answered();
         }
     }
 
@@ -884,7 +925,7 @@ impl SoosApp {
         // The cache is bypassed: the account is resolved again at Save time.
         self.enrollment.resolved_target = None;
         let target = self.resolved_target().map_err(|e| e.to_string())?;
-        let enrolled: Vec<u32> = self.profiles.profiles.iter().map(|p| p.uid).collect();
+        let enrolled = self.profiles.enrolled();
         // Before the list was read in Polkit mode the target may already have a template, so Save
         // asks first (GitHub #553 keeps #547).
         let listed = self.profiles_load.is_listed();
@@ -1146,6 +1187,9 @@ impl SoosApp {
                             "Comparison not available. Only an administrator can read the profiles \
                               of this PC.",
                     },
+                    None if !self.profiles_load.is_listed() => Comparison::Nothing {
+                        why: "Open Profiles to choose someone",
+                    },
                     None if self.profiles.profiles.is_empty() => Comparison::Nothing {
                         why: "No one is enrolled yet",
                     },
@@ -1194,7 +1238,24 @@ impl SoosApp {
                 };
                 enrollment::show(page, &view, &mut self.look.organ, &mut self.look.head)
             }
-            AppTab::Profiles | AppTab::Settings => None,
+            AppTab::Profiles => {
+                let view = profiles::View {
+                    // Before it was read, the list is not empty: it is not known.
+                    people: self
+                        .profiles_load
+                        .is_listed()
+                        .then_some(self.profiles.profiles.as_slice()),
+                    unread: self.profiles.unread.len(),
+                    shown: self.profiles.shown_uid,
+                    readable: self.store.local().is_some(),
+                    developer: matches!(self.store, GuiStore::Developer { .. }),
+                    busy: self.prompt_open(),
+                    now: (self.clock)(),
+                    zone: &self.zone,
+                };
+                profiles::show(page, &view, &mut self.look.profiles)
+            }
+            AppTab::Settings => None,
         }
     }
 

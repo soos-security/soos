@@ -205,17 +205,16 @@ Verification: `crates/gui/tests/it/enrollment_target_tests.rs` (row EAB9).
 ### No administrator prompt at start-up (GitHub #553, GUI-08, part A)
 
 soos-gui never submits a privileged action from its constructor. In Polkit mode, listing the
-profiles runs `pkexec soos-enroll list --format json` (an administrator password dialog); it now
-runs the first time the **Profiles** tab is opened (`profiles_load::ProfilesLoadGate`), never at
-launch, because the GUI opens on Live Model Diagnostic. A root session or `--dev-store` still
+profiles runs `pkexec soos-enroll list --format json` (an administrator password dialog); it runs
+only after a click on **Show profiles** or **Refresh** (`profiles_load::ProfilesLoadGate`), never
+at launch and never because the **Profiles** page opens. A root session or `--dev-store` still
 reads its local store in process at start-up (no prompt).
 
-- The automatic load happens once: later frames on the tab, or reopening it, never submit it
-  again, so a dismissed Polkit dialog does not come back on its own. **Refresh** and the empty
-  state's **Load Profiles via System Authorization** button stay available. A load already
-  requested elsewhere (Refresh, the reload after an import or a delete) cancels the automatic one.
-- If the privileged runner is busy at the first open, the load is not retried; the Profiles tab
-  says why and Refresh loads the list.
+- One click asks one question: another click while it is open asks nothing, and a dismissed Polkit
+  dialog does not come back on its own. The next click asks again. After an import or a delete the
+  list on screen follows without a second question.
+- While a privileged action is open or running, both buttons are off.
+- Until a list was received the page says "Profiles are protected", never that nobody is enrolled.
 - Until a list was received, a guided-enrollment Save cannot know whether the account already
   has a template, so it always asks first ("Save the profile of <name>?"), and only **Save profile**
   in the question writes it (`profiles_load::save_needs_confirmation`). With a list, the #547 rule

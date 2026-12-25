@@ -24,6 +24,7 @@ pub mod hwkey_status;
 pub mod interface;
 pub mod intruder_switch;
 pub mod ipc_camera;
+pub mod local_time;
 pub mod lock_eyes_switch;
 pub mod logging;
 pub mod motion;

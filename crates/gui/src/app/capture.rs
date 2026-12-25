@@ -31,6 +31,7 @@ use crate::interface::shell::Message;
 use crate::motion::{MotionControl, MotionPrefs};
 use crate::onboarding::{FeatureSnapshot, Tour};
 use crate::privileged::{PrivilegedAction, PrivilegedExecutor, PrivilegedOutcome, TaskRunner};
+use crate::profiles_load::ProfilesLoadGate;
 use crate::state::{EnrollmentGuiState, LatestFrameData, ProfilesGuiState};
 use crate::store_mode::GuiStore;
 use crate::theme;
@@ -147,6 +148,19 @@ pub fn worker_channels(
         Arc::clone(&app.worker_input),
         Arc::clone(&app.latest_frame_slot),
     )
+}
+
+impl SoosApp {
+    /// The same window over `store`, as it is after the start: for the tests of what it says when
+    /// a store is locked or damaged. No capture calls it.
+    #[must_use]
+    pub fn with_store(mut self, store: GuiStore) -> Self {
+        self.store_banner = store.notice();
+        self.store = store;
+        self.profiles_load = ProfilesLoadGate::new();
+        self.load_local_profiles();
+        self
+    }
 }
 
 /// Thread-free camera: ready, never yields a frame (the scene frame is injected directly).
@@ -381,12 +395,15 @@ pub fn capture_app(
         motion: MotionControl::fixed(MotionPrefs::REDUCED),
         // Reduced motion cancels the reveal in the first pass, before any paint (C15).
         reveal: crate::reveal::RevealDriver::new(),
-        // The capture shows a fixed list: it never submits the first-open load (GitHub #553).
+        // The capture shows a fixed list: it never asks for one (GitHub #553).
         profiles_load: {
-            let mut gate = crate::profiles_load::ProfilesLoadGate::new();
+            let mut gate = ProfilesLoadGate::new();
             gate.note_listed();
             gate
         },
+        // The same day and the same hour on every machine: UTC.
+        clock: || CAPTURE_ENROLLED_AT_UNIX_S,
+        zone: crate::local_time::Zone::default(),
         // The capture never polls the daemon: no remote view notice (GitHub #763).
         remote_view: None,
         // The capture never reads the daemon's proximity status (GitHub #682).

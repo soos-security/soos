@@ -467,7 +467,15 @@ fn analysis(ui: &mut Ui, unit: Unit, tile: Rect, view: &View<'_>) -> Option<Ask>
     ask
 }
 
-fn row(ui: &Ui, unit: Unit, rect: Rect, label: &str, value: (&str, Option<Tone>), note: &str) {
+/// One line of a tile: a name on the left, its value on the right. Profiles has the same ones.
+pub(super) fn row(
+    ui: &Ui,
+    unit: Unit,
+    rect: Rect,
+    label: &str,
+    value: (&str, Option<Tone>),
+    note: &str,
+) {
     let (words, tone) = value;
     let width = match tone {
         Some(tone) => {

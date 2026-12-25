@@ -136,6 +136,8 @@ impl Default for EnrollmentGuiState {
 pub struct ProfilesGuiState {
     /// The enrolled people.
     pub profiles: Vec<EnrolledUserSummary>,
+    /// Accounts that have a profile on this PC which could not be read.
+    pub unread: Vec<u32>,
     /// The person whose details are shown.
     pub shown_uid: Option<u32>,
     /// The person the face is compared with on Live.
@@ -143,6 +145,12 @@ pub struct ProfilesGuiState {
 }
 
 impl ProfilesGuiState {
+    /// Every account that has a profile on this PC, whether it could be read or not.
+    pub fn enrolled(&self) -> Vec<u32> {
+        let read = self.profiles.iter().map(|p| p.uid);
+        read.chain(self.unread.iter().copied()).collect()
+    }
+
     /// Name of the account `uid`, or its number.
     pub fn name(&self, uid: u32) -> String {
         self.profiles
