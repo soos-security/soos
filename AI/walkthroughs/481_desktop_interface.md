@@ -113,7 +113,20 @@ Figures of 2026-12-25, one laptop on mains power in the mode "power-saver", simu
 camera), Settings at rest (4.9 % in this mode), and the first window by about 10 ms, within the spread of the
 measure. The analysis of a real face is not in these figures.
 
-(gate, candid review and critical path: completed before the pull request is ready)
+Clean `cargo build --locked --offline -p soos-gui --timings`, dev profile, no compiler cache, an empty target directory
+for each run; "before" is `309fc5b8`. Seconds.
+
+| Run | Total | Critical path | `soos-gui` lib | bin | `soos-gui-onboarding` | `soos-scene` | `soos-settings` |
+|---|---:|---|---:|---:|---:|---:|---:|
+| Before | 40.5 | `libc` → `mio` → `tokio` → `zbus` → `soos-gui` lib → bin | 2.7 | 1.0 | — | — | — |
+| Now | 38.4 | same | 3.1 | 0.9 | 3.1 | 4.0 | 1.8 |
+
+The path is the same and the three new crates build beside `zbus`, off the path. The difference of the totals is within
+the spread of the measure. `crates/gui/src` is 18,040 lines, under the 20,000 of BL7.
+
+The four commands of the full gate (format, clippy, tests, `cargo deny`) and the candid review are recorded in the pull
+request. `cargo deny` is not installed on this machine: only CI runs it, and `Cargo.lock` gains no package from outside
+the workspace.
 
 ## 5. Limits and what is left
 
