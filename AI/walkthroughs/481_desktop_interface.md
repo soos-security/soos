@@ -54,6 +54,16 @@ that failed before its correction, except the two of the review script, which ha
 - The question before a deletion from a developer store spoke of this PC (DUI91).
 - `scripts/candid_review.sh`: see section 3.
 
+The independent reviews before the push (fresh context, raw diff only) found, and tests now hold:
+
+- An administrator action started while the change of a setting ran was mistaken for that change: "Try again" repeated
+  the wrong one, and the notice of its failure went away with the success of the other. Each of the two now remembers
+  its own request (DUI37).
+- `remote.toml` could still lose `allow_funnel` under `locate_funnel` when its values were not known on the page. The
+  file is checked again just before it is written (DUI62).
+- Several warnings came in with the page that holds them. A tile that holds a warning now stands whole on its first
+  frame, on every page (DUI74, DUI87).
+
 ## 3. Contracts that changed
 
 The list was approved with GitHub #920 (section 11), completed on 2026-12-25 with the rows marked "added". Every other
@@ -124,7 +134,7 @@ for each run; "before" is `309fc5b8`. Seconds.
 | Now | 38.4 | same | 3.1 | 0.9 | 3.1 | 4.0 | 1.8 |
 
 The path is the same and the three new crates build beside `zbus`, off the path. The difference of the totals is within
-the spread of the measure. `crates/gui/src` is 18,370 lines, under the 20,000 of BL7.
+the spread of the measure. `crates/gui/src` is 18,534 lines, under the 20,000 of BL7.
 
 The four commands of the full gate (format, clippy, tests, `cargo deny`) and the candid review are recorded in the pull
 request. `cargo deny` is not installed on this machine: only CI runs it, and `Cargo.lock` gains no package from outside

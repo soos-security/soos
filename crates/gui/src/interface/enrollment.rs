@@ -141,6 +141,15 @@ impl View<'_> {
         self.enrollment.reading.as_deref()
     }
 
+    /// Whether the account that was typed is not one of this PC. An empty field is not a mistake.
+    fn wrong_account(&self) -> bool {
+        self.account().is_some_and(|account| {
+            account
+                .as_ref()
+                .is_err_and(|error| *error != EnrollmentTargetError::EmptyUsername)
+        })
+    }
+
     fn account(&self) -> Option<&Result<EnrollmentTarget, EnrollmentTargetError>> {
         let resolved = self.enrollment.resolved_target.as_ref();
         resolved.map(|(_, account)| account)
@@ -205,7 +214,7 @@ pub fn show(
     let state = State::of(view.enrollment);
     let fresh = organ.shown.frame(page.ui.ctx(), view.frame());
     let picture = picture_tile(page, tiles.get(0), view, state, organ, fresh);
-    let form = page.tile(tiles.get(1), |ui, unit| {
+    let form = page.tile_that(view.wrong_account(), tiles.get(1), |ui, unit| {
         form(ui, unit, tiles.get(1), view, state)
     });
     if let Some(tile) = tiles.all.get(2).copied().flatten() {

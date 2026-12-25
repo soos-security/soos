@@ -833,6 +833,40 @@ fn test_obt_executor_refuses_user_level_changes_as_root() {
     );
 }
 
+/// DUI62: `soos-remote` refuses `locate_funnel` without `allow_funnel`. The page asks for it first
+/// when it knows it; the file about to be written decides, whatever the page knew.
+#[test]
+fn test_dui62_the_file_is_not_written_while_the_position_over_the_internet_is_on() {
+    let keys = "locate = \"on_request\"\nallow_funnel = true\n";
+    for (more, refused) in [
+        ("locate_funnel = true\n", true),
+        ("locate_funnel = false\n", false),
+        ("", false),
+    ] {
+        let fx = fixture(false);
+        let text = format!("{keys}{more}");
+        std::fs::write(&fx.config, &text).unwrap();
+        let config = fx.config.clone();
+        let runner = Arc::new(RecordingRunner::default());
+        let executor = SystemFeatureExecutor::new(fx.paths, runner.clone());
+        let turn = |switch| applied(executor.execute(FeatureAction::DisableRemote(switch)));
+        let said = turn(RemoteSwitch::Funnel);
+        let after = std::fs::read_to_string(&config).unwrap();
+        if refused {
+            let said = said.unwrap_err();
+            assert!(said.contains("“Find it over the Internet”"), "{said}");
+            assert!(said.contains("locate_funnel = false"), "{said}");
+            assert_eq!(after, text, "nothing was written");
+            assert!(runner.calls.lock().unwrap().is_empty(), "nor restarted");
+        } else {
+            assert_eq!(said, Ok(()));
+            assert!(after.contains("allow_funnel = false"), "{after}");
+        }
+        // It is about that key only.
+        assert_eq!(turn(RemoteSwitch::Push), Ok(()));
+    }
+}
+
 #[test]
 fn test_obt_executor_disable_remote_edits_then_restarts() {
     let fx = fixture(false);

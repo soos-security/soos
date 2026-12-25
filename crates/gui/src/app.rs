@@ -168,8 +168,10 @@ pub struct SoosApp {
     message: Message,
     /// The question on screen.
     dialog: Option<Dialog>,
-    /// The last request that asks for the administrator password, for "Try again".
-    asked: Option<Ask>,
+    /// What the administrator action that runs was asked by.
+    prompted: Option<Ask>,
+    /// What the change of a setting that runs was asked by. Both can run at once.
+    changing: Option<Ask>,
     /// Remembers a daemon pause made by this session and holds the window close while it
     /// lasts (GitHub #550, GUI-05).
     pause_guard: DaemonPauseGuard,
@@ -191,7 +193,7 @@ pub struct SoosApp {
     /// A change ended, and the state after it is not read yet.
     settling: bool,
     /// A change asked for while the features were being read.
-    waiting_action: Option<FeatureAction>,
+    waiting_action: Option<(FeatureAction, Ask)>,
     /// What the change that is running turns off besides its own row.
     also_off: Option<String>,
     /// Everything that the Settings page shows, read after every refresh of the features.
@@ -245,7 +247,11 @@ enum Dialog {
     /// Delete the profile of this account.
     Delete { uid: u32 },
     /// The system did not run the action, for this reason.
-    Refused(String),
+    Refused {
+        cause: String,
+        /// What "Try again" does.
+        asked: Option<Ask>,
+    },
     /// Turn this row of the settings on or off.
     Turn {
         name: &'static str,
@@ -396,7 +402,8 @@ impl SoosApp {
             failure: None,
             message: Message::default(),
             dialog: None,
-            asked: None,
+            prompted: None,
+            changing: None,
             pause_guard: DaemonPauseGuard::new(),
             last_camera_status: None,
             camera_source: None,
@@ -647,20 +654,9 @@ impl SoosApp {
     /// Submits a privileged action; a runner that is busy is reported, never waited for.
     fn submit_privileged(&mut self, action: PrivilegedAction) {
         if let Err(cause) = self.submit_task(action) {
-            self.failure = Some(Failure::of(sentence(&cause), self.asked.clone()));
-        }
-    }
-
-    /// Whether an action runs, or a change waits for the features to be read.
-    fn acting(&self) -> bool {
-        self.prompt_open() || self.feature_runner.is_changing() || self.waiting_action.is_some()
-    }
-
-    /// Remembers what was asked, for "Try again" and for the notice of a failure. While another
-    /// action runs this one is about to be refused, and the running one stays the one asked for.
-    fn note_asked(&mut self, ask: Ask) {
-        if !self.acting() {
-            self.asked = Some(ask);
+            // While another one runs, the refusal is not about that one: it stays until it is closed.
+            let ask = self.prompted.clone().filter(|_| !self.prompt_open());
+            self.failure = Some(Failure::of(sentence(&cause), ask));
         }
     }
 
@@ -689,7 +685,7 @@ impl SoosApp {
                 self.message.say(done);
             }
             Err(cause) if [PASSWORD_NOT_GIVEN, NOT_ALLOWED].contains(&cause.as_str()) => {
-                self.dialog = Some(Dialog::Refused(cause));
+                self.dialog = Some(Dialog::Refused { cause, asked });
             }
             Err(cause) => {
                 tracing::warn!("an administrator action failed");
@@ -717,10 +713,10 @@ impl SoosApp {
                 PrivilegedOutcome::ProfilesListed(Ok(people)) => {
                     self.profiles.profiles = people;
                     self.profiles_load.note_listed();
-                    self.note_result(self.asked.clone(), Ok(()), "List up to date");
+                    self.note_result(self.prompted.clone(), Ok(()), "List up to date");
                 }
                 PrivilegedOutcome::ProfilesListed(Err(cause)) => {
-                    self.note_result(self.asked.clone(), Err(cause), "");
+                    self.note_result(self.prompted.clone(), Err(cause), "");
                 }
                 PrivilegedOutcome::TemplateImported { uid, result } => {
                     self.finish_save(uid, result);
@@ -1317,7 +1313,9 @@ impl SoosApp {
                 self.current_tab = tab;
             }
             Ask::Pause | Ask::Resume | Ask::ListProfiles | Ask::Delete(_) | Ask::Save => {
-                self.note_asked(ask.clone());
+                if !self.prompt_open() {
+                    self.prompted = Some(ask.clone());
+                }
                 match ask {
                     Ask::Pause => self.submit_privileged(PrivilegedAction::PauseDaemon),
                     Ask::Resume => self.submit_privileged(PrivilegedAction::ResumeDaemon),
@@ -1341,8 +1339,7 @@ impl SoosApp {
             }
             Ask::CloseFailure => self.failure = None,
             Ask::Disarm => {
-                self.note_asked(Ask::Disarm);
-                self.submit_feature(FeatureAction::SetIntruderAlarm(false));
+                self.submit_feature(FeatureAction::SetIntruderAlarm(false), Ask::Disarm);
             }
             Ask::Layer(layer) => {
                 self.look.layers.toggle(layer);
@@ -1442,7 +1439,7 @@ impl SoosApp {
                     ],
                 )
             }
-            Dialog::Refused(cause) => (
+            Dialog::Refused { cause, .. } => (
                 "Nothing was changed".to_string(),
                 format!("{cause}, so soos kept the previous settings."),
                 [(Kind::Quiet, "Cancel"), (Kind::Primary, "Try again")],
@@ -1480,7 +1477,7 @@ impl SoosApp {
                 None
             }
             Dialog::Commands(_) => None,
-            Dialog::Refused(_) => self.asked.clone(),
+            Dialog::Refused { asked, .. } => asked,
         };
         if let Some(next) = next {
             self.carry_out(ctx, next);

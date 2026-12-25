@@ -563,6 +563,9 @@ pub enum RemoteEditError {
     /// The edited text did not verify (nothing written).
     #[error("the edited remote.toml did not verify")]
     VerifyFailed,
+    /// `soos-remote` would not start with the edited file (nothing written).
+    #[error("“Find it over the Internet” needs this: turn it off first (locate_funnel = false)")]
+    LocateFunnelFirst,
 }
 
 /// Splits `<ws>key<ws>=<ws>rest` and returns `(indent, key, rest)` for a bare key line.
@@ -691,6 +694,12 @@ pub fn disable_remote_keys(
     } else {
         Ok(None)
     }
+}
+
+/// Whether the top-level `key` of `text` is `true`.
+fn still_on(text: &str, key: &str) -> bool {
+    text.parse::<toml::Table>()
+        .is_ok_and(|table| table.get(key) == Some(&toml::Value::Boolean(true)))
 }
 
 /// Writes `contents` over the user file `path` atomically (fresh 0600 temporary file in the same
@@ -1064,6 +1073,10 @@ impl SystemFeatureExecutor {
         let text = read_user_text(path)?.ok_or_else(|| "remote.toml does not exist".to_string())?;
         let edited =
             disable_remote_keys(&text, switch.keys_to_clear()).map_err(|e| e.to_string())?;
+        // The page asks for it first; it cannot when the file was not readable there.
+        if switch == RemoteSwitch::Funnel && still_on(&text, "locate_funnel") {
+            return Err(RemoteEditError::LocateFunnelFirst.to_string());
+        }
         match edited {
             Some(edited) => {
                 write_user_file_atomically(path, &edited)?;

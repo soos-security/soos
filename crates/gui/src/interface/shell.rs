@@ -289,6 +289,20 @@ impl<'a> Page<'a> {
         self.warning(add)
     }
 
+    /// Paints a tile whose words may warn: see [`Self::warning_tile`].
+    pub fn tile_that<R>(
+        &mut self,
+        warns: bool,
+        rect: Rect,
+        add: impl FnOnce(&mut Ui, Unit) -> R,
+    ) -> R {
+        if warns {
+            self.warning_tile(rect, add)
+        } else {
+            self.tile(rect, add)
+        }
+    }
+
     /// Paints words of this page that need no glass of their own.
     pub fn over<R>(&mut self, add: impl FnOnce(&mut Ui, Unit) -> R) -> R {
         self.words(self.veil.text, add)

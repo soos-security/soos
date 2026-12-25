@@ -20,9 +20,10 @@ use soos_gui::interface::camera::{card, Absence, Card};
 use soos_gui::interface::feed::Feed;
 use soos_gui::interface::head::Head;
 use soos_gui::interface::live::{self, Comparison, Layer, Layers, Score, Verdict, View};
-use soos_gui::interface::shell::Page;
+use soos_gui::interface::shell::{Page, Veil};
 use soos_gui::interface::Ask;
 use soos_gui::motion::MotionPrefs;
+use soos_gui::proximity_status::{RowTone, StatusRow};
 use soos_gui::state::LatestFrameData;
 use soos_gui::IpcPreviewError;
 use soos_inference_ort::{BoundingBox, FaceDetection, PadResult};
@@ -75,6 +76,7 @@ struct Live<'a> {
     frame: Option<&'a LatestFrameData>,
     with: Comparison<'a>,
     people: Vec<EnrolledUserSummary>,
+    lines: Vec<StatusRow>,
     card: Card,
     paused: bool,
     score: Score,
@@ -88,6 +90,7 @@ impl<'a> Live<'a> {
             frame,
             with,
             people: Vec::new(),
+            lines: Vec::new(),
             card: card(&Absence::NotStarted),
             paused: false,
             score: Score::default(),
@@ -121,7 +124,7 @@ impl<'a> Live<'a> {
             layers: Layers::default(),
             with: self.with,
             people: &self.people,
-            lines: &[],
+            lines: &self.lines,
         };
         let (score, head) = (&mut self.score, &mut self.head);
         (&mut self.bench, move |page: &mut Page<'_>| {
@@ -226,6 +229,60 @@ fn test_dui43_the_score_tile_says_what_this_frame_proves_and_nothing_else() {
             !numbers.iter().any(|(said, _)| said == "%"),
             "{title}: a number is left"
         );
+    }
+}
+
+/// DUI87: what warns in the analysis and over the picture is at full strength while the page still
+/// arrives, and leaves with it. What does not warn fades.
+#[test]
+fn test_dui87_every_warning_of_live_is_at_full_strength_while_the_page_arrives() {
+    let refused = LatestFrameData {
+        pad_live: false,
+        ..frame(1)
+    };
+    let line = |value, tone| StatusRow {
+        label: "Phone near",
+        value,
+        note: "",
+        tone,
+    };
+    const SEVERAL: &str = "Several faces in view. Only one person at a time.";
+    let (one, two) = (frame(1), frame(2));
+    for (picture, lines, said, warns) in [
+        (&refused, vec![], "Refused · 0.97", true),
+        (&two, vec![], SEVERAL, true),
+        (
+            &one,
+            vec![line("Ignored: Bluetooth is off", RowTone::Warning)],
+            "Ignored: Bluetooth is off",
+            true,
+        ),
+        (&one, vec![line("Refused", RowTone::Bad)], "Refused", true),
+        (&one, vec![], "Live · 0.97", false),
+        (&one, vec![line("Near", RowTone::Good)], "Near", false),
+        (&frame(0), vec![], "No face in view", false),
+    ] {
+        let mut page = Live::new(Some(picture), NOBODY);
+        page.lines = lines;
+        page.draw();
+        assert!((page.bench.strength(said) - 1.0).abs() < 1e-6, "at rest");
+        for at in [0.05, 0.4] {
+            page.bench.veil = Veil::coming(at);
+            page.draw();
+            if warns {
+                assert!((page.bench.strength(said) - 1.0).abs() < 1e-6, "{said}");
+            } else {
+                let there = page.bench.says(said);
+                assert!(!there || page.bench.strength(said) < 0.5, "{said}");
+            }
+        }
+        page.bench.veil = Veil::going(1.0);
+        let (bench, mut add) = page.parts();
+        bench.show(|leaving| {
+            leaving.ui.disable();
+            add(leaving)
+        });
+        assert!(!bench.says(said), "{said} stays on the page that arrives");
     }
 }
 

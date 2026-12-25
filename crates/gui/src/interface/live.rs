@@ -279,7 +279,12 @@ pub fn show(
     };
     let said = score.follow(page.ui.ctx(), fresh, said);
     let picture = picture_tile(page, tiles.get(0), view, fresh);
-    let compare = page.tile(tiles.get(1), |ui, unit| {
+    let warns = rows(fresh)
+        .iter()
+        .filter_map(|(_, (_, tone))| *tone)
+        .chain(view.lines.iter().map(|line| tone(line.tone)))
+        .any(Tone::warns);
+    let compare = page.tile_that(warns, tiles.get(1), |ui, unit| {
         analysis(ui, unit, tiles.get(1), view, fresh)
     });
     let tell = |ui: &mut Ui, unit: Unit| {
@@ -288,11 +293,7 @@ pub fn show(
             score_tile(ui, unit, tiles.get(2), &said, score);
         });
     };
-    if said.warns() {
-        page.warning_tile(tiles.get(2), tell);
-    } else {
-        page.tile(tiles.get(2), tell);
-    }
+    page.tile_that(said.warns(), tiles.get(2), tell);
     if let Some(tile) = tiles.all.get(3).copied().flatten() {
         head::show(page, tile, fresh, head, 1.0);
     }
@@ -327,7 +328,12 @@ fn picture_tile(
         _ => Some("Several faces in view. Only one person at a time."),
     });
     if let Some(sentence) = sentence {
-        page.over(|ui, unit| feed::caption(ui, unit, place, sentence, 104.0));
+        let caption = |ui: &mut Ui, unit: Unit| feed::caption(ui, unit, place, sentence, 104.0);
+        if fresh.is_some_and(|frame| frame.detections.len() > 1) && page.ui.is_enabled() {
+            page.warning(caption);
+        } else {
+            page.over(caption);
+        }
     }
     feed::paused(page, place, &view.feed).or(ask)
 }

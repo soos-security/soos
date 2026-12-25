@@ -26,7 +26,7 @@ use super::controls::{self, Kind, Tone};
 use super::grid::Unit;
 use super::icons::{self, Icon};
 use super::live;
-use super::shell::{self, Page, Veil};
+use super::shell::{self, Page};
 use super::stage::Triangles;
 use super::Ask;
 use crate::local_time::Zone;
@@ -125,15 +125,16 @@ fn age(days: i64) -> String {
 /// Paints the page.
 pub fn show(page: &mut Page<'_>, view: &View<'_>, state: &mut State) -> Option<Ask> {
     let tiles = page.grid.profiles();
-    let draw = |ui: &mut Ui, unit: Unit| list(ui, unit, tiles.get(0), view, state);
-    // An error does not fade in with the page: it is at full strength on its first frame.
-    let failed = view.people.is_none() && view.readable && page.ui.is_enabled();
-    let in_list = if failed {
-        page.veiled_tile(Veil::FULL, tiles.get(0), draw)
-    } else {
-        page.tile(tiles.get(0), draw)
-    };
-    let in_details = page.tile(tiles.get(1), |ui, unit| {
+    let warns = |person: &EnrolledUserSummary| status(person).1.warns();
+    let people = view.people.unwrap_or_default();
+    let failed = view.people.is_none() && view.readable;
+    let any = failed || people.iter().any(warns);
+    let in_list = page.tile_that(any, tiles.get(0), |ui, unit| {
+        list(ui, unit, tiles.get(0), view, state)
+    });
+    let shown = people.iter().find(|p| view.shown == Some(p.uid));
+    let warns = shown.is_some_and(warns);
+    let in_details = page.tile_that(warns, tiles.get(1), |ui, unit| {
         details(ui, unit, tiles.get(1), view)
     });
     let faces_tile = tiles.all.get(2).copied().flatten();

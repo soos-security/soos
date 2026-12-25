@@ -56,7 +56,8 @@ Rules:
 - Turning something on for the phone is a command, never a click: the same rule as before (ADR 2026-10-13 "First-Run
   Onboarding Tour and GUI Feature Switches in `soos-gui`").
 - "Reach this PC from anywhere" is not turned off while `locate_funnel` is on: `soos-remote` would refuse to start with
-  the key that is left. The way to turn that one off is shown first.
+  the key that is left. The way to turn that one off is shown first. The file is checked again just before it is
+  written, because its values may not be known on the page: it is then left as it is.
 - An app that runs as root never changes the files of the person.
 
 ## 4. Preferences (`preferences`)

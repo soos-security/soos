@@ -727,7 +727,8 @@ replaces the old switch of the header:
 | any, administrator prompt open | "Waiting for the administrator password." | none |
 
 The action goes through `submit_privileged` and is followed by `request_refresh()`. A success is said by a short
-message at the bottom of the window; a failure stays as a notice at the top until it is closed or the same action succeeds (DUI37).
+message at the bottom of the window; a failure stays as a notice at the top until it is closed or the same action
+succeeds, and "Try again" repeats the action that was refused, also when the change of a setting ran beside it (DUI37).
 While an administrator prompt is open for more than 0.4 s a dialog says so. It has no "Cancel": the app cannot close the
 window of the system.
 

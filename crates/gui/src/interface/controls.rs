@@ -205,6 +205,11 @@ impl Tone {
             Self::Quiet => theme::INK_QUIET,
         }
     }
+
+    /// Whether it says that something is wrong or needs attention: its tile never fades in.
+    pub fn warns(self) -> bool {
+        matches!(self, Self::Watch | Self::Bad)
+    }
 }
 
 /// Width of [`tag`], in points.

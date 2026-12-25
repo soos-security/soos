@@ -129,7 +129,8 @@ pub fn show(page: &mut Page<'_>, view: &View<'_>, state: &mut State) -> Option<A
     let tiles = page.grid.settings();
     let empty = Known::default();
     let known = view.reading.map_or(&empty, |reading| &reading.known);
-    let in_list = page.tile(tiles.get(0), |ui, unit| {
+    let stopped = service_state(view).1.warns();
+    let in_list = page.tile_that(stopped, tiles.get(0), |ui, unit| {
         list(ui, unit, tiles.get(0), view, known, state)
     });
     let glass = page.glass();
@@ -328,15 +329,19 @@ fn arrows(ui: &Ui, response: &Response, index: usize) -> Option<usize> {
     (to < SECTIONS.len()).then_some(to)
 }
 
-/// The state of the service, and the button that changes it.
-fn service(ui: &mut Ui, unit: Unit, rect: Rect, view: &View<'_>) -> Option<Ask> {
-    shell::hairline(ui, unit, rect.left_top(), rect.max.x);
-    let (text, tone) = match view.service.state {
+fn service_state(view: &View<'_>) -> (&'static str, Tone) {
+    match view.service.state {
         DaemonState::Active => ("Service active", Tone::Good),
         DaemonState::Inactive if view.service.paused_here => ("Service paused", Tone::Watch),
         DaemonState::Inactive => ("Service not running", Tone::Watch),
         DaemonState::Unknown => ("Service not known yet", Tone::Quiet),
-    };
+    }
+}
+
+/// The state of the service, and the button that changes it.
+fn service(ui: &mut Ui, unit: Unit, rect: Rect, view: &View<'_>) -> Option<Ask> {
+    shell::hairline(ui, unit, rect.left_top(), rect.max.x);
+    let (text, tone) = service_state(view);
     let middle = rect.max.y - unit.px(controls::BUTTON_H / 2.0);
     let left = rect.min.x + unit.px(12.0);
     controls::tag(ui, unit, pos2(left, middle), tone, text);

@@ -351,6 +351,28 @@ fn test_dui91_a_developer_store_never_promises_to_unlock() {
     }
 }
 
+/// DUI87: "Enroll again" is a warning: it is at full strength while the page still arrives.
+#[test]
+fn test_dui87_a_profile_to_make_again_is_at_full_strength_while_the_page_arrives() {
+    for (people, shown, tiles) in [
+        (three(), Some(1002), vec![0, 1]),
+        (three(), Some(1000), vec![0]),
+    ] {
+        let mut page = Profiles::new(DESIGN, Some(people));
+        page.shown = shown;
+        page.bench.veil = Veil::coming(0.0);
+        page.draw();
+        for tile in 0..2 {
+            assert_eq!(
+                !page.words(tile).is_empty(),
+                tiles.contains(&tile),
+                "tile {tile} with {shown:?}"
+            );
+        }
+        assert!((page.bench.strength("Enroll again") - 1.0).abs() < 1e-6);
+    }
+}
+
 #[test]
 fn test_dui92_the_list_says_the_facts_of_each_person() {
     let mut page = Profiles::new(DESIGN, Some(three()));

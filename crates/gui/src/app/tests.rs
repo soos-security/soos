@@ -20,6 +20,7 @@ use soos_test_fixtures::readme::create_placeholder_face_frame;
 use super::capture::{capture_app, CaptureScene};
 use super::*;
 use crate::motion::{MotionControl, MotionPrefs};
+use crate::privileged::PrivilegedExecutor;
 use crate::remote_view::{RemoteViewSource, REMOTE_VIEW_NOTICE};
 
 struct Window {
@@ -27,6 +28,7 @@ struct Window {
     app: SoosApp,
     frame: eframe::Frame,
     passes: u32,
+    events: Vec<egui::Event>,
 }
 
 impl Window {
@@ -42,12 +44,32 @@ impl Window {
             app,
             frame: eframe::Frame::_new_kittest(),
             passes: 0,
+            events: Vec::new(),
         }
     }
 
     /// Draws one frame and returns every text on it.
     fn draw(&mut self) -> Vec<String> {
         self.paint().0.into_iter().map(|(text, ..)| text).collect()
+    }
+
+    /// Clicks on the last text that is `words`.
+    fn click(&mut self, words: &str) {
+        self.paint();
+        let (texts, _) = self.paint();
+        let found = texts.iter().rev().find(|(text, ..)| text == words);
+        let at = found.unwrap_or_else(|| panic!("nothing says {words}")).1;
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let moved = egui::Event::PointerMoved(at.center());
+        for event in [moved, button(true), button(false)] {
+            self.events.push(event);
+            self.paint();
+        }
     }
 
     /// Draws one frame and returns every text on it, with its place and its strength, and the dark
@@ -71,6 +93,7 @@ impl Window {
             time: Some(f64::from(self.passes) / 60.0),
             predicted_dt: 1.0 / 60.0,
             focused: true,
+            events: std::mem::take(&mut self.events),
             ..Default::default()
         };
         let output = self
@@ -239,36 +262,136 @@ fn test_dui116_disarm_does_not_replace_a_change_that_waits() {
     let mut app = Window::new().app;
     let first = FeatureAction::SetIntruderAlarm(true);
     let asked = Ask::Turn("companion.intruder", true);
-    app.note_asked(asked.clone());
-    app.waiting_action = Some(first);
+    app.waiting_action = Some((first, asked.clone()));
 
     app.carry_out(&ctx, Ask::Disarm);
-    assert_eq!(app.waiting_action, Some(first));
+    assert_eq!(app.waiting_action, Some((first, asked)));
+    let refused = app.failure.take().unwrap();
     assert_eq!(
-        app.asked,
-        Some(asked),
-        "the running one stays the one asked"
+        refused.text,
+        "Another operation is in progress; try again in a moment."
     );
-    let said = app.failure.as_ref().map(|failure| failure.text.as_str());
-    assert_eq!(
-        said,
-        Some("Another operation is in progress; try again in a moment.")
-    );
+    assert_eq!(refused.ask, Some(Ask::Disarm), "the refusal is about it");
 
     // Alone, it is what waits or runs.
     app.waiting_action = None;
-    app.failure = None;
     app.carry_out(&ctx, Ask::Disarm);
-    assert_eq!(app.asked, Some(Ask::Disarm));
+    let waits = app.waiting_action.take().map(|(_, ask)| ask);
+    let next = waits.or(app.changing.take());
+    assert_eq!(next, Some(Ask::Disarm));
     assert!(app.failure.is_none());
+}
+
+/// What the system answers to every administrator action, and the actions that it was given.
+struct Answers(&'static str, Arc<std::sync::Mutex<Vec<String>>>);
+
+impl PrivilegedExecutor for Answers {
+    fn execute(&self, action: PrivilegedAction) -> PrivilegedOutcome {
+        self.1.lock().unwrap().push(format!("{action:?}"));
+        let cause = Err(self.0.to_owned());
+        match action {
+            PrivilegedAction::ListProfiles => {
+                PrivilegedOutcome::ProfilesListed(Err(self.0.to_owned()))
+            }
+            PrivilegedAction::PauseDaemon => PrivilegedOutcome::DaemonPaused(cause),
+            other => panic!("not asked here: {other:?}"),
+        }
+    }
+}
+
+/// Asks for `ask` while the change of another setting runs, then waits for the answer `says` of the
+/// system. That change is asked by `Ask::Disarm`, and needs no password.
+fn asked_during_a_change(
+    ask: &Ask,
+    says: &'static str,
+) -> (Window, Arc<std::sync::Mutex<Vec<String>>>) {
+    let mut window = Window::new();
+    let given = Arc::default();
+    let answers = Answers(says, Arc::clone(&given));
+    let app = &mut window.app;
+    app.reveal.end();
+    app.store = GuiStore::Polkit;
+    app.tasks = TaskRunner::new(Arc::new(answers), Arc::new(|| {}));
+    app.changing = Some(Ask::Disarm);
+    app.carry_out(&egui::Context::default(), ask.clone());
+    let limit = Instant::now() + Duration::from_secs(5);
+    while app.failure.is_none() && app.dialog.is_none() && Instant::now() < limit {
+        app.handle_task_outcomes();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    (window, given)
+}
+
+/// DUI37: an administrator action and the change of a setting can run together. The failure of the
+/// first names the first: the success of the change does not remove it.
+#[test]
+fn test_dui37_a_failure_is_not_given_to_the_change_that_runs_beside_it() {
+    for ask in [Ask::ListProfiles, Ask::Pause] {
+        let mut app = asked_during_a_change(&ask, "the store is locked").0.app;
+        let failure = app.failure.as_ref().unwrap();
+        assert_eq!(failure.ask.as_ref(), Some(&ask));
+        let changed = app.changing.take();
+        app.note_result(changed, Ok(()), "Alarm disarmed");
+        assert!(app.failure.is_some(), "{ask:?} still failed");
+        app.note_result(Some(ask), Ok(()), "Done");
+        assert!(app.failure.is_none());
+    }
+}
+
+/// DUI37: "Try again" asks again for what was refused, not for the change that runs beside it.
+#[test]
+fn test_dui37_try_again_repeats_what_was_refused() {
+    for ask in [Ask::ListProfiles, Ask::Pause] {
+        for cause in [PASSWORD_NOT_GIVEN, NOT_ALLOWED] {
+            let (mut window, given) = asked_during_a_change(&ask, cause);
+            window.click("Try again");
+            let limit = Instant::now() + Duration::from_secs(5);
+            while given.lock().unwrap().len() < 2 && Instant::now() < limit {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let given = given.lock().unwrap();
+            assert_eq!(given.len(), 2, "{ask:?}: {given:?}");
+            assert_eq!(given.first(), given.last());
+            assert_eq!(window.app.prompted, Some(ask.clone()));
+        }
+    }
+}
+
+/// DUI37: a request that is refused because another one runs does not take the place of that one, and
+/// the notice of the refusal does not go away when that one succeeds.
+#[test]
+fn test_dui37_a_refused_request_is_not_the_one_that_runs() {
+    let mut app = Window::new().app;
+    app.store = GuiStore::Polkit;
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    struct Held(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+    impl PrivilegedExecutor for Held {
+        fn execute(&self, _: PrivilegedAction) -> PrivilegedOutcome {
+            let _ = self.0.lock().unwrap().recv();
+            PrivilegedOutcome::ProfilesListed(Ok(Vec::new()))
+        }
+    }
+    app.tasks = TaskRunner::new(Arc::new(Held(wait.into())), Arc::new(|| {}));
+    let ctx = egui::Context::default();
+    app.carry_out(&ctx, Ask::ListProfiles);
+    app.carry_out(&ctx, Ask::Pause);
+    assert_eq!(app.prompted, Some(Ask::ListProfiles));
+    assert!(app.failure.is_some());
+    go.send(()).unwrap();
+    let limit = Instant::now() + Duration::from_secs(5);
+    while app.tasks.is_busy() && Instant::now() < limit {
+        app.handle_task_outcomes();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!app.tasks.is_busy());
+    assert!(app.failure.is_some(), "the pause was not carried out");
 }
 
 /// DUI37: the failure of an action names that action, whatever was asked since.
 #[test]
 fn test_dui37_a_failure_belongs_to_the_action_that_failed() {
     let mut app = Window::new().app;
-    app.note_asked(Ask::Delete(1001));
-    app.note_asked(Ask::Pause);
+    app.prompted = Some(Ask::Pause);
     app.finish_delete(1001, Err("the store is locked".to_owned()));
     app.note_result(Some(Ask::Pause), Ok(()), "Service paused");
     assert!(app.failure.is_some(), "another success does not hide it");

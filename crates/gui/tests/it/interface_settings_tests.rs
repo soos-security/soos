@@ -18,7 +18,7 @@ use soos_gui::interface::controls::Kind;
 use soos_gui::interface::dialogs::{self, Question};
 use soos_gui::interface::grid::Grid;
 use soos_gui::interface::settings::{self, State, View, DOCUMENTATION};
-use soos_gui::interface::shell::{Face, Page, Service};
+use soos_gui::interface::shell::{Face, Page, Service, Veil};
 use soos_gui::interface::Ask;
 use soos_gui::motion::MotionPrefs;
 use soos_gui::preferences::Preferences;
@@ -261,6 +261,28 @@ fn test_dui65_clicks() {
     settings.draw();
     assert!(settings.bench.says("Service not known yet"));
     assert!(!settings.bench.says("Resume") && !settings.bench.says("Pause"));
+}
+
+/// DUI87: a service that does not run is a warning: it is at full strength while the page still
+/// arrives. One that runs is not.
+#[test]
+fn test_dui87_a_stopped_service_is_at_full_strength_while_the_page_arrives() {
+    for (service, said, whole) in [
+        (DaemonState::Inactive, "Service paused", true),
+        (DaemonState::Active, "Service active", false),
+        (DaemonState::Unknown, "Service not known yet", false),
+    ] {
+        let mut settings = Settings::still();
+        settings.service = service;
+        settings.draw();
+        assert!(settings.bench.says(said), "{said} at rest");
+        settings.bench.veil = Veil::coming(0.0);
+        settings.draw();
+        assert_eq!(settings.bench.says(said), whole, "{said}");
+        if whole {
+            assert!((settings.bench.strength(said) - 1.0).abs() < 1e-6);
+        }
+    }
 }
 
 /// DUI65: the rows of this app change its own preferences.

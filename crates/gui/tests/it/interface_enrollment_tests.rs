@@ -851,6 +851,30 @@ fn test_dui87_a_warning_is_at_full_strength_while_the_page_still_arrives() {
     }
 }
 
+/// DUI87: an account that this PC does not have is an error; an empty field is not.
+#[test]
+fn test_dui87_an_unknown_account_is_at_full_strength_while_the_page_arrives() {
+    for (typed, error, whole) in [
+        (
+            "nobody-here",
+            EnrollmentTargetError::UnknownAccount("nobody-here".to_string()),
+            true,
+        ),
+        ("", EnrollmentTargetError::EmptyUsername, false),
+    ] {
+        let said = error.to_string();
+        let mut page = Enroll::new(EnrollmentPhase::Ready, None);
+        page.enrollment.target_username = typed.to_string();
+        page.enrollment.resolved_target = Some((typed.to_string(), Err(error)));
+        page.draw();
+        page.draw();
+        assert!(page.bench.says(&said), "{said} at rest");
+        page.bench.veil = Veil::coming(0.0);
+        page.draw();
+        assert_eq!(page.bench.says(&said), whole, "{said}");
+    }
+}
+
 #[test]
 fn test_dui87_a_picture_that_says_nothing_is_said_at_full_strength_too() {
     let failed = LatestFrameData {
