@@ -428,9 +428,8 @@ impl Tile {
     }
 
     fn corner(&self, x: f32, y: f32, color: [u8; 4]) -> Vertex {
-        let x = x.min(self.width);
         Vertex {
-            x: finite(x),
+            x: finite(x.max(0.0).min(self.width)),
             y: finite(y.max(0.0).min(self.height)),
             color,
             ..Vertex::default()

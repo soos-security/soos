@@ -413,7 +413,7 @@ const CLIMB: [f32; 11] = [
     -150.0, -105.0, -72.0, -45.0, -22.0, 0.0, 22.0, 45.0, 72.0, 105.0, 150.0,
 ];
 const MOST_ROWS: usize = 2 + STEPS as usize + CLIMB.len();
-const MOST_CORNERS: usize = 450 + PIPES * (HEAD + MOST_ROWS) * ACROSS;
+const MOST_CORNERS: usize = 650 + PIPES * (HEAD + MOST_ROWS) * ACROSS;
 
 /// The round head from its top to the shoulder, then one row of the straight body.
 type Head = [[Knot; ACROSS]; HEAD + 1];
@@ -500,8 +500,16 @@ impl Page {
         if self.power <= 0.0 {
             return;
         }
+        let top = [0.0]
+            .into_iter()
+            .chain(TURNS.map(|turn| turn * self.radius / self.high));
+        let rows = top
+            .clone()
+            .chain([0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875]);
         let first = mesh.vertices.len();
-        for v in [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0] {
+        for v in rows.chain(top.rev().map(|v| 1.0 - v)) {
+            // The round corners narrow the first and the last rows.
+            let cut = notch(v.min(1.0 - v) * self.high, self.radius, -self.edge);
             // Distance ahead of the left border; it grows to the left when the sheet comes from the right.
             let border = self.air.ahead(0.0, v);
             mesh.vertices.extend(AHEAD.map(|ahead| {
@@ -510,16 +518,13 @@ impl Page {
                 } else {
                     ahead - border
                 };
-                let x = x.clamp(0.0, WIDE);
+                let x = x.max(cut).min(WIDE - cut);
                 let light = self.power * fall(self.air.ahead(x, v));
                 // It hides the picture only where it is stronger than the veil. Elsewhere it adds to it.
                 let dim = self.air.dim(x, v);
                 let cover = (light - dim).max(0.0) / (1.0 - dim);
                 let color = plus([0.0; 3], sheet_color(v), light);
-                self.trimmed(
-                    self.corner(x, (1.0 - v) * self.high, color, cover),
-                    -self.edge,
-                )
+                self.corner(x, (1.0 - v) * self.high, color, cover)
             }));
         }
         cells(mesh, first, AHEAD.len());

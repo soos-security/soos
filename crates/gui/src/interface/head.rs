@@ -9,10 +9,10 @@
 )]
 
 use eframe::egui::{
-    pos2, Align2, Color32, ColorImage, Context, Rect, Sense, TextureHandle, TextureOptions,
+    pos2, Align2, Color32, ColorImage, Context, Pos2, Rect, Sense, TextureHandle, TextureOptions,
     WidgetInfo, WidgetType,
 };
-use soos_scene::{Avatar, Pose};
+use soos_scene::{Avatar, Pose, View};
 
 use super::shell::Page;
 use super::stage::Triangles;
@@ -27,6 +27,8 @@ pub const DASH: &str = "—";
 pub struct Head {
     avatar: Avatar,
     drawn: Triangles,
+    /// Where and how `drawn` was made: it is made again only when the head moves or this changes.
+    seen: Option<(Pos2, View)>,
     light: Option<TextureHandle>,
 }
 
@@ -57,20 +59,24 @@ pub fn show(
     page.veiled_tile(veil, tile, |ui, unit| {
         let ctx = ui.ctx().clone();
         let (dt, still) = (ctx.input(|i| i.stable_dt), motion::prefs(&ctx).reduced);
+        let before = head.avatar.pose();
         if head.avatar.step(dt, still) {
             ctx.request_repaint();
         }
         // The design of this tile is 715 x 511.9.
         let k = (tile.width() / 715.0).min(tile.height() / 511.9);
-        let mesh = head.avatar.draw(&soos_scene::View {
+        let view = View {
             x: tile.width() - (715.0 - 424.0) * k,
             y: tile.height() / 2.0 + (262.0 - 255.95) * k,
             scale: 190.0 * k,
             pixel: 1.0 / ctx.pixels_per_point(),
             built,
-        });
+        };
         let light = head.light.get_or_insert_with(|| light(&ctx)).id();
-        head.drawn.set(mesh, tile.min, light);
+        if head.avatar.pose() != before || head.seen != Some((tile.min, view)) {
+            head.seen = Some((tile.min, view));
+            head.drawn.set(head.avatar.draw(&view), tile.min, light);
+        }
         head.drawn.paint(&ui.painter_at(tile));
 
         let mut said = String::from("Position of the head.");

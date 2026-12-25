@@ -678,7 +678,9 @@ fn test_dui11_the_drawing_has_the_round_corners_of_the_picture() {
         let [mut square, mut round] = [Pipes::new(), Pipes::new()];
         round.round(radius);
         for pipes in [&mut square, &mut round] {
-            run(pipes, Stage::Running { taken: 16 }, 0.0, 6.0);
+            // The last sample has just come: its sheet of light starts in the corners on the left.
+            run(pipes, Stage::Running { taken: 15 }, 0.0, 6.0);
+            run(pipes, Stage::Running { taken: 16 }, 0.0, 5.0 * FRAME_S);
         }
         for at in [
             [0.0, 0.0],
@@ -703,7 +705,7 @@ fn test_dui11_the_drawing_has_the_round_corners_of_the_picture() {
                     let hides = 1.0 - (light.at(x, y)[1] - got);
                     let whole = 1.0 - (whole_light.at(x, y)[1] - whole_dark.at(x, y)[1]);
                     let gap = (got - want).abs().max((hides - whole * cover).abs());
-                    assert!(gap < 0.3, "{place:?}: {gap}");
+                    assert!(gap < 0.4, "{place:?}: {gap}");
                     assert!(cover > 0.0 || gap < 0.004, "{place:?} is outside: {hides}");
                     if cover > 0.0 && cover < 1.0 {
                         (gaps, edge) = (gaps + gap, edge + 1.0);

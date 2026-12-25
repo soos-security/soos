@@ -46,15 +46,8 @@ const RETURN: f32 = 5.0;
 /// first height, fully from the second one up.
 const PIVOT: Vec3 = [0.0, -0.62, -0.22];
 const HELD: Vec2 = [-1.3, -0.5];
-/// Height of the eyes; the lids close onto it.
-const EYE_LINE: f32 = 0.03;
 /// Light perspective: a point at depth `z` looks `1 / (1 - DEEP z)` times larger.
 const DEEP: f32 = 0.09;
-/// The two rhythms of the blink (period and start, seconds), when both start again together, how long a
-/// blink lasts.
-const BLINKS: [Vec2; 2] = [[4.7, 0.3], [7.9, 3.1]];
-const BLINK_CYCLE_S: f32 = 371.3;
-const BLINK_S: f32 = 0.19;
 /// Instrument: half length in radians, steps and radius of the ring round the neck (yaw), of the arc on the
 /// right (pitch) and of the arc above (roll); half width of the bands; how much the ring leans.
 const ARCS: [(f32, u8, f32); 3] = [(PI, 72, 1.12), (0.75, 24, 1.30), (0.62, 20, 1.22)];
@@ -75,18 +68,6 @@ fn dot(a: Vec3, b: Vec3) -> f32 {
 fn project(view: &View, [x, y, z]: Vec3) -> Vec2 {
     let k = view.scale / (1.0 - DEEP * z);
     [view.x + x * k, view.y - y * k]
-}
-
-/// How open the eyes are.
-fn lids(clock: f32) -> f32 {
-    BLINKS.iter().fold(1.0, |open: f32, [period, start]| {
-        let shut = ((clock + start) % period) / BLINK_S;
-        if shut < 1.0 {
-            open.min(1.0 - (PI * shut).sin())
-        } else {
-            open
-        }
-    })
 }
 
 /// Strength of the light of the level at a height `far` from it.
@@ -144,7 +125,6 @@ const STUFF: [Stuff; 5] = [
     ([0.03, 0.13, 0.44], [0.55, 60.0], 0.0),
 ];
 const SKIN: u8 = 0;
-const EYES: u8 = 2;
 /// Least slope towards the viewer: at the outline a pixel shows an average, not the last ray of light.
 const EDGE: f32 = 0.15;
 
@@ -323,7 +303,6 @@ fn blend(a: &Light, b: &Light, k: f32) -> Light {
 struct Point {
     at: Vec3,
     held: f32,
-    eye: bool,
 }
 
 /// A point seen from one material. Where skin and hair meet, a point has two corners.
@@ -401,13 +380,11 @@ impl Head {
             head.points.push(Point {
                 at,
                 held: held(at[1]),
-                eye: false,
             });
         }
         for &[p0, p1, x, y, z, open, stuff, layer] in take::<8>(&mut rest, [c0, c1])? {
             let point = u16::from_le_bytes([p0, p1]);
             let place = head.points.get_mut(usize::from(point))?;
-            place.eye |= stuff == EYES;
             head.corners.push(Corner {
                 point,
                 stuff,
@@ -677,13 +654,9 @@ impl Sheet {
     }
 
     /// Places the points and finds the faces that look at the viewer.
-    fn turn(&mut self, scene: &Scene<'_>, open: f32) {
+    fn turn(&mut self, scene: &Scene<'_>) {
         for (spot, p) in self.spots.iter_mut().zip(&scene.head.points) {
-            let [x, mut y, z] = p.at;
-            if p.eye {
-                y = EYE_LINE + (y - EYE_LINE) * mix(0.12, 1.0, open);
-            }
-            let to = scene.turn.point([x, y, z], p.held);
+            let to = scene.turn.point(p.at, p.held);
             let [x, y] = project(&scene.view, to);
             *spot = Spot {
                 x,
@@ -1098,8 +1071,6 @@ pub struct Avatar {
     shares: Shares,
     goal: Option<Pose>,
     pose: Pose,
-    clock: f32,
-    open: f32,
     sheet: Sheet,
 }
 
@@ -1118,8 +1089,6 @@ impl Avatar {
             shares: Shares::new(),
             goal: None,
             pose: Pose::default(),
-            clock: 0.0,
-            open: 1.0,
             sheet,
         }
     }
@@ -1140,8 +1109,8 @@ impl Avatar {
         });
     }
 
-    /// Moves by `dt` seconds. True when it is still moving after that: the head turns or the eyes blink. The
-    /// next blink needs the calls to go on. `still` is reduced motion: the pose at once and the eyes open.
+    /// Moves by `dt` seconds. True when it is still moving after that. `still` is reduced motion: the pose
+    /// at once.
     pub fn step(&mut self, dt: f32, still: bool) -> bool {
         let dt = finite(dt).max(0.0);
         let to = self.goal.unwrap_or_default();
@@ -1162,13 +1131,7 @@ impl Avatar {
         if !turning {
             self.pose = to;
         }
-        if still {
-            self.open = 1.0;
-        } else {
-            self.clock = (self.clock + dt) % BLINK_CYCLE_S;
-            self.open = lids(self.clock);
-        }
-        turning || self.open < 1.0
+        turning
     }
 
     /// What is drawn.
@@ -1204,7 +1167,7 @@ impl Avatar {
         let sheet = &mut self.sheet;
         sheet.mesh.clear();
         sheet.pieces.clear();
-        sheet.turn(&scene, self.open);
+        sheet.turn(&scene);
         sheet.outline(&scene);
         sheet.faces(&scene);
         if building {

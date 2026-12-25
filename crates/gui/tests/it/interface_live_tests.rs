@@ -1,4 +1,4 @@
-//! The Live page (matrix DUI43 to DUI48): the words of every state, taken from the frame that was
+//! The Live page (matrix DUI28 and DUI43 to DUI48): the words of every state, taken from the frame that was
 //! just analysed and from nothing else.
 
 #![allow(
@@ -9,6 +9,7 @@
     reason = "Contractual test suite utilizes direct assertions and exact values"
 )]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
@@ -598,4 +599,45 @@ fn test_dui48_the_relief_stops_with_the_camera() {
     let (repaint, score, none) = show(&one);
     assert_eq!(repaint, Duration::ZERO, "a new picture brings it back");
     assert!(score && !none);
+}
+
+/// The head is the dearest drawing of the page: it is computed when the head turns or its tile changes,
+/// and never for a window that is only painted again (matrix DUI28).
+#[test]
+fn test_dui28_a_head_that_does_not_move_is_not_computed_again() {
+    let mesh = |page: &Live<'_>| {
+        let meshes = page.bench.shapes().iter().filter_map(|s| match &s.shape {
+            egui::Shape::Mesh(mesh) if mesh.vertices.len() > 3_000 => Some(Arc::clone(mesh)),
+            _ => None,
+        });
+        // The background comes first.
+        meshes.last().unwrap()
+    };
+    let at = |yaw: f32| LatestFrameData {
+        pose: Some(soos_vision::pose::HeadPose {
+            yaw,
+            pitch: 2.0,
+            roll: 1.0,
+        }),
+        ..frame(1)
+    };
+    let (one, other) = (at(5.0), at(20.0));
+    let mut page = Live::new(Some(&one), NOBODY);
+    let first = mesh(&page);
+    page.draw();
+    assert!(Arc::ptr_eq(&first, &mesh(&page)), "nothing changed");
+
+    page.frame = Some(&other);
+    page.draw();
+    assert!(first.vertices != mesh(&page).vertices, "the head turned");
+
+    // Another window: the same head as in a page that never knew the first one.
+    page.bench = Bench::new([900.0, 600.0], MotionPrefs::REDUCED);
+    page.draw();
+    page.draw();
+    let mut fresh = Live::new(Some(&other), NOBODY);
+    fresh.bench = Bench::new([900.0, 600.0], MotionPrefs::REDUCED);
+    fresh.draw();
+    fresh.draw();
+    assert!(mesh(&fresh).vertices == mesh(&page).vertices);
 }

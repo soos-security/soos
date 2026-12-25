@@ -32,7 +32,7 @@ fn pose(yaw: f32, pitch: f32, roll: f32) -> Pose {
     Pose { yaw, pitch, roll }
 }
 
-/// A head that already shows this pose, eyes open.
+/// A head that already shows this pose.
 fn posed(at: Pose) -> Avatar {
     let mut avatar = Avatar::new();
     avatar.aim(Some(at));
@@ -307,11 +307,8 @@ fn test_dui18_with_nobody_there_the_head_returns_gently_to_the_front() {
 }
 
 #[test]
-fn test_dui18_reduced_motion_shows_the_pose_at_once_and_keeps_the_eyes_open() {
+fn test_dui18_reduced_motion_shows_the_pose_at_once() {
     let mut a = Avatar::new();
-    // It may be turned on in the middle of a blink.
-    assert!((0..1_000).any(|_| a.step(0.01, false)), "no blink in 10 s");
-    a.step(0.05, false);
     for k in 0..1_000_u16 {
         let to = pose(f32::from(k % 50), 3.0, -4.0);
         a.aim(Some(to));
@@ -319,8 +316,8 @@ fn test_dui18_reduced_motion_shows_the_pose_at_once_and_keeps_the_eyes_open() {
         assert_eq!(a.pose(), to);
     }
     let mut fresh = posed(a.pose());
-    let (open, still) = (fresh.draw(&VIEW), a.draw(&VIEW));
-    assert!(open.vertices == still.vertices && open.indices == still.indices);
+    let (one, other) = (fresh.draw(&VIEW), a.draw(&VIEW));
+    assert!(one.vertices == other.vertices && one.indices == other.indices);
 }
 
 #[test]
@@ -331,36 +328,14 @@ fn test_dui18_the_head_never_turns_further_than_it_can_be_drawn() {
     assert_eq!(far, pose(-60.0, 0.0, -45.0));
 }
 
+/// soos does not read the eyes: they never move by themselves, and neither does the head.
 #[test]
-fn test_dui18_the_eyes_blink_on_an_uneven_rhythm() {
-    let mut a = Avatar::new();
-    let (mut starts, mut last) = (Vec::new(), false);
-    for frame in 0..4_000_u16 {
-        let moves = a.step(0.01, false);
-        if moves && !last {
-            starts.push(f32::from(frame) / 100.0);
-        }
-        last = moves;
-    }
-    assert!((8..=16).contains(&starts.len()), "{starts:?}");
-    let gaps: Vec<f32> = starts.windows(2).map(|w| w[1] - w[0]).collect();
-    let (least, most) = gaps
-        .iter()
-        .fold((9.0_f32, 0.0_f32), |(l, m), &g| (l.min(g), m.max(g)));
-    assert!(most - least > 1.0, "{gaps:?}");
-
-    // Dark pixels of one eye, inside the rim of the glasses.
-    let eye = |a: &mut Avatar| {
-        let canvas = picture(a.draw(&VIEW), 1.0);
-        let window = (228..284).flat_map(|y| (350..396).map(move |x| (x, y)));
-        window.filter(|&(x, y)| rgb(&canvas, x, y)[0] < 90).count()
-    };
-    let mut a = Avatar::new();
-    let open = eye(&mut a);
-    a.step(starts[0], false);
-    a.step(0.095, false);
-    let shut = eye(&mut a);
-    assert!(open > 700 && shut * 4 < open, "open {open}, shut {shut}");
+fn test_dui18_a_head_that_nobody_moves_stays_still() {
+    let mut a = posed(pose(12.0, -5.0, 3.0));
+    let before = a.draw(&VIEW).clone();
+    assert!((0..4_000).all(|_| !a.step(0.01, false)));
+    let after = a.draw(&VIEW);
+    assert!(before.vertices == after.vertices && before.indices == after.indices);
 }
 
 #[test]
