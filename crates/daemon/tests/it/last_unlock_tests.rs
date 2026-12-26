@@ -328,6 +328,8 @@ async fn test_act11_an_arrival_is_noted_after_the_unlock_call() {
         *fx.logind.0.on_unlock.lock().unwrap() = Some(Box::new(move || {
             let now = current_boot_nanos().unwrap();
             *seen.lock().unwrap() = Some((now / MS_NS, table.view(UID, now).is_some()));
+            // Long enough that a time read after the call differs in milliseconds.
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }));
         fx.worker.tick().await;
         OFFSET.fetch_add(1000 * MS_NS, Ordering::SeqCst);
