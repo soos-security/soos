@@ -54,6 +54,9 @@ pub enum AuthenticatorError {
     /// None of the allowed credentials is on this key.
     #[error("no enrolled credential on this key")]
     NoCredentials,
+    /// The device answered for an allowed credential without proving it holds the enrolled key.
+    #[error("device did not prove an enrolled credential")]
+    Unproven,
     /// The device disappeared.
     #[error("key removed")]
     DeviceRemoved,

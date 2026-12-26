@@ -82,3 +82,18 @@ HWK29 (`crates/daemon/tests/it/hwkey_unlock_tests.rs`), HWK30
 - `DaemonConfig::key_mode_timeout_too_short`, the startup warning, and
   `soos_admin_cli::hwkey::key_unlock_summary` for `soos-admin status`.
 - `soos-ctap-pin` depends on `p256` with `arithmetic` only.
+
+## 6. Revision after the audit of 2026-12-24 (GitHub #928, finding F-004)
+
+ADR 2026-12-26 "Verified Key Before the PIN Relay"; branch `fix/pin-relay-verified-key`; matrix
+HWK46–HWK49; walkthrough 502.
+
+- `holds_credential(key, &CredentialStore, &UserName, deadline)` replaces the allow-list form: a
+  `ChallengeBook` challenge (`Purpose::Presence`), then `verify_presence`. No unverified form is
+  left.
+- `first_holding(candidates, store, user, deadline)`: the selection loop, separate from hidraw so
+  that it is tested.
+- `RelayOpener::open_holding` and `soos_daemon::hwkey_unlock::KeyOpener::open_holding` take the
+  store and the user instead of an allow list.
+- `AuthenticatorError::Unproven`: `Deny` / `PolicyRefused` in the daemon, `PAM_IGNORE` as every
+  refusal.

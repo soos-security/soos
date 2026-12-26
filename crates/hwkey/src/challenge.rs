@@ -23,7 +23,8 @@ const CLIENT_DATA_DOMAIN: &[u8] = b"soos-hwkey-assertion-v1\0";
 pub enum Purpose {
     /// An unlock: touch (UP) and PIN (UV) required.
     Unlock,
-    /// A silent presence check that only arms the removal lock; never unlocks.
+    /// A silent presence check: arms the removal lock and picks the key of an unlock (GitHub
+    /// #928); never unlocks.
     Presence,
 }
 
