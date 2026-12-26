@@ -1,4 +1,4 @@
-# 494: The denial timing test measures the daemon again
+# 495: The denial timing test measures the daemon again
 
 ## What changed
 
@@ -46,7 +46,7 @@ Not behind this failure: in the optimized build the two classes are 1 to 2 ms ap
 is still the mock frame.
 
 A smaller residual predates this change and is not fixed here. The loop awaits its last inference
-without a bound, so a non-match whose last inference is slower than its estimate is answered after the
+without a bound, so a non-match whose last inference is slower than its estimate can be answered after the
 floor. The mocks are too fast to show it. A throwaway extractor of 40 ms plus or minus 20 % made 1 of 90
 non-match requests late, by 0.09 ms. The rate and the size depend on how much the inference time varies
 and on how the captures fall against the deadline; the real models were not measured.
