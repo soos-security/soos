@@ -36,7 +36,9 @@ such capture refuses the whole request.
   during development: a fully saturated steady stream was taken for an unlit one.
 - `crates/camera-v4l/src/v4l_impl/supervisor_tests.rs`: ILP6–ILP8 on a scripted camera.
 - `ir_emitter_daemon_config_tests`, `virtual_camera_optin_tests`: ILP9.
-- Eleven deliberate defects were introduced one at a time; every one is caught.
+- Deliberate defects were introduced one at a time in the lamp, the filter and the supervisor; the
+  tests catch every one. The device number check of the production path is verified by review only.
+- The independent review found that a slow fade starved the stream; fixed, with a test.
 - No existing assertion was changed. Two comments of `ir_emitter_daemon_config_tests.rs` were
   updated because the daemon now drives the lamp.
 
@@ -45,7 +47,8 @@ such capture refuses the whole request.
 1. Install this version, then run the `configure` command of `Docs/CAMERA_V4L_CRATE.md` "Driving the
    lamp" and restart `soos-daemon`.
 2. In a dark room, open the desktop app: the face is visible and steady.
-3. Lock the session and unlock it with the face.
+3. Lock the session and unlock it with the face, then once more with `presence_intent =
+   "double_blink"` if that setting is used.
 4. Thirty seconds after closing the app, `soos-admin camera ir-emitter probe /dev/video2` shows the
    original value again.
 
@@ -55,4 +58,5 @@ If the face is visible but not recognised, enrol again: the templates were made 
 
 - The gap of 3 levels comes from one module.
 - The desktop app's direct camera mode (daemon stopped) and 16-bit greyscale modules stay unlit.
+- About 15 frames per second are published instead of 30.
 - `SIGKILL` may leave the control on; the lamp then lights only while a program uses the camera.

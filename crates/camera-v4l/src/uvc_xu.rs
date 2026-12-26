@@ -594,7 +594,7 @@ mod tests {
         }
     }
 
-    /// IRA5: request lengths follow the kernel rules.
+    /// ILP2: two descriptors are the same node when their device numbers are equal.
     #[test]
     fn test_ilp2_same_node_compares_device_numbers() {
         let open = |path: &str| File::open(path).unwrap();
@@ -606,6 +606,7 @@ mod tests {
         assert!(!control.is_same_node_as(-1));
     }
 
+    /// IRA5: request lengths follow the kernel rules.
     #[test]
     fn test_ira_request_length_rules() {
         assert!(check_request_length(XuQuery::GetLen, 2).is_ok());

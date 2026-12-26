@@ -120,7 +120,8 @@ Configures:
   `Duration::ZERO` disables both auto-standby and the idle throttle
 - `warmup_frames`: Discarded startup frames (default: 20). This is the library default: `soos-daemon` does not use this default: it runs with `DAEMON_DEFAULT_WARMUP_FRAMES` (0, `crates/daemon/src/config.rs`) whether or not `/etc/soos/daemon.toml` exists, unless `[pipeline] warmup_frames` is set (GitHub #205, `Docs/DAEMON.md` §1.4)
 - `min_backoff` & `max_backoff`: Error backoff limits (default: 100ms to 5s)
-- `ir_emitter`: Infrared lamp control driven while the matching camera streams (default: None);
+- `ir_emitter`: Infrared lamp control driven while the matching camera streams (default: None),
+  set from `[camera.ir_emitter]` with `mode = "auto"` (GitHub #1002, see "Driving the lamp")
 - `allow_virtual_device`: Opt-in to open a virtual or output-capable node (default: false);
   set from `[pipeline] allow_virtual_camera` (GitHub #307, see "Virtual and Output-Capable Nodes")
 
@@ -660,10 +661,17 @@ section) soos writes nothing to the camera.
   first buffer of a stream. A 30 fps module then publishes about 15 frames per second. Where the
   lamp changes the mean by less than 3 levels (daylight, a distant face), every frame is
   published.
-- The filter only removes captures: the IR gate, PAD, thresholds and consensus are unchanged, and
-  this is not liveness evidence.
-- `SIGKILL` or a power cut may leave the control on. The lamp then lights only while a program
-  streams from the camera.
+- At most 3 frames are withheld in a row, and a frame 3 levels brighter than the one just before
+  it is always published, so a slow fade never starves the stream.
+- A withheld frame is never judged, so it cannot veto a request either. The published frames pass
+  the same IR gate, PAD, thresholds and consensus, and this is not liveness evidence.
+- At about 15 frames per second, `presence_intent = "double_blink"` has little margin: one lost lit
+  frame exceeds its 100 ms limit and rejects the burst (fail closed).
+- The requests run on the capture thread: a module that stops answering delays the shutdown by the
+  `uvcvideo` control timeout.
+- `SIGKILL` or a power cut may leave the control on. soos then takes that value for the original one
+  until the camera is replugged or the host restarts; the lamp lights only while a program streams
+  from the camera.
 - Not covered: the direct camera mode of the desktop app while `soos-daemon` is stopped, and 16-bit
   greyscale modules.
 
