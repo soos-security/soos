@@ -60,6 +60,7 @@ fn detector_hit<T>(result: &Result<T, soos_vision::VisionError>) -> bool {
                 | VisionError::FaceTooClose { .. }
                 | VisionError::InconsistentFaceGeometry { .. }
                 | VisionError::FaceTooFar
+                | VisionError::NoColour
                 // Errors after the detection, whether or not presentation-attack detection
                 // passed, so the bit never depends on its outcome (candid review F1).
                 | VisionError::MissingLandmarks
@@ -698,6 +699,13 @@ async fn consensus_loop(
                                 | soos_vision::VisionError::InconsistentFaceGeometry { .. },
                             ) => {
                                 debug!("Face rejected by the pre-PAD quality gate");
+                                FrameEvaluation::no_face()
+                            }
+                            // ADR 2026-12-26 (F-040): an infrared picture, or a colour one too
+                            // dark to have colours. Unusable, never an attack: the owner in dim
+                            // light must not arm the back-off.
+                            Err(soos_vision::VisionError::NoColour) => {
+                                debug!("Face in a picture without colour; capture not used");
                                 FrameEvaluation::no_face()
                             }
                             // GitHub #685: a face too far from the screen for presence

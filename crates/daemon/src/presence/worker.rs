@@ -134,7 +134,7 @@ struct Candidate {
     template: BiometricTemplate,
 }
 
-/// Releases the "account check in flight" flag when the blocking check ends.
+/// Releases an "in flight" flag when its blocking check ends.
 struct InFlight(Arc<AtomicBool>);
 
 impl Drop for InFlight {
@@ -190,6 +190,9 @@ async fn bounded<T>(
         Err(_) => Err(PresenceLogindError::Timeout),
     }
 }
+
+/// Whether the machine has cameras but no usable colour one. Bounded, blocking device reads.
+pub type CameraRefusedCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// The presence auto-unlock worker.
 pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
@@ -260,6 +263,13 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     /// Absence watch of the maximum security mode (GitHub #811, `[presence] absence_lock`):
     /// `None` (the default) never samples an unlocked session.
     absence: Option<soos_presence_core::absence_lock::AbsenceWatch>,
+    /// Whether the only camera of the machine is refused, asked until a camera has worked once
+    /// ([`Self::with_camera_refusal_check`]); `None` afterwards.
+    camera_refused: Option<CameraRefusedCheck>,
+    /// Set while a `camera_refused` check runs on the blocking pool.
+    camera_check_in_flight: Arc<AtomicBool>,
+    /// The absence watch is held because of it (logged once).
+    absence_held: bool,
     /// Experimental sonar of the absence watch (GitHub #819 PR 3, `[presence] sonar_enabled`):
     /// `None` (the default) leaves the absence watch camera-only.
     sonar: Option<sonar::SonarLink>,
@@ -341,6 +351,9 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             last_intent_notice: None,
             proximity: None,
             absence: None,
+            camera_refused: None,
+            camera_check_in_flight: Arc::new(AtomicBool::new(false)),
+            absence_held: false,
             sonar: None,
             key_mode_allows_presence: true,
             key_mode_name: "off",
@@ -508,6 +521,18 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         config: soos_presence_core::absence_lock::AbsenceLockConfig,
     ) -> Self {
         self.absence = config.watch();
+        self
+    }
+
+    /// Holds the absence lock while `refused` says that the machine has cameras but no usable
+    /// colour one (ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven"): there,
+    /// "camera unavailable" would lock the session again after every unlock. It is asked again at
+    /// every due sample, on a blocking thread, because a camera may appear after the start; a
+    /// camera that is merely missing, busy or unplugged keeps locking. Once a camera has worked
+    /// it is never asked again.
+    #[must_use]
+    pub fn with_camera_refusal_check(mut self, refused: CameraRefusedCheck) -> Self {
+        self.camera_refused = Some(refused);
         self
     }
 
@@ -835,6 +860,8 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             self.tracker.clear();
             return self.skip(SkipReason::KillSwitch);
         }
+        // Also while the session is locked: a camera that worked once is never "refused" again.
+        self.note_working_camera();
         // 2. Reconnect backoff.
         if self
             .backoff_until

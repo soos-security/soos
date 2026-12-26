@@ -10,7 +10,8 @@
 use crate::deep_grey::delivered_formats;
 use crate::frame::PixelFormat;
 use crate::resolver::{
-    explain_camera_resolution, CameraEnumerator, CameraResolution, SelectionReason,
+    camera_refusal, explain_camera_resolution, CameraEnumerator, CameraRefusal, CameraResolution,
+    SelectionReason,
 };
 use crate::sensor::{
     device_frame_sizes, explain_sensor_classification, scan_video_node_names,
@@ -303,6 +304,8 @@ pub struct CameraDiagnostics {
     pub selected_node: Option<PathBuf>,
     /// Why this device was chosen.
     pub reason: SelectionReason,
+    /// Why no camera can be used under the colour-only rule, when that is the case.
+    pub refusal: Option<CameraRefusal>,
 }
 
 /// Bounds and sanitizes probe output before it is stored or rendered.
@@ -429,6 +432,7 @@ pub fn collect_camera_diagnostics(
     };
     let auto = explain_camera_resolution(None, preference, &inventory);
     let decision = explain_camera_resolution(explicit, preference, &inventory);
+    let refusal = camera_refusal(explicit, preference, &inventory);
 
     let selected_node = decision
         .selected
@@ -448,6 +452,7 @@ pub fn collect_camera_diagnostics(
         resolution: decision.resolution,
         selected_node,
         reason: decision.reason,
+        refusal,
     }
 }
 

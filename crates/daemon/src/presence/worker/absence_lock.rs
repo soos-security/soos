@@ -9,11 +9,13 @@
 //! face back-off veto, publishes nothing to the lock screen, and has no path that releases a
 //! lock. Logs carry the UID, an enum cause and counts only.
 
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tracing::{debug, info, warn};
 
-use super::{bounded, PresenceTick, PresenceWorker, SkipReason};
+use super::{bounded, InFlight, PresenceTick, PresenceWorker, SkipReason};
 use crate::consensus::MAX_CAMERA_WAKE_WAIT_MS;
 use crate::consensus::{run_face_consensus, wake_camera, ConsensusContext, ConsensusRun};
 use crate::inference::{InferencePriority, RequestDeadline, RESPONSE_WRITE_MARGIN_MS};
@@ -27,6 +29,9 @@ use soos_policy::ConsensusDecision;
 use soos_presence_core::absence_lock::{
     MissCause, WatchDecision, WatchSample, ABSENCE_LOCK_ACTION_TIMEOUT_MS,
 };
+
+/// Longest wait for the camera refusal check, which opens every camera of the machine once.
+const CAMERA_REFUSAL_CHECK_TIMEOUT_MS: u64 = 1000;
 
 /// Result of one absence watch sample (GitHub #811).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +128,13 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
                 link.reset();
             }
         }
+        if self.only_camera_is_refused().await {
+            // Nothing can see the owner: the delay restarts, the session is not locked.
+            if let Some(watch) = self.absence.as_mut() {
+                let _ = watch.record(now_ns, WatchSample::Seen);
+            }
+            return self.skip(SkipReason::NoLockedSession);
+        }
         let sample = match self.absence_sample(&target).await {
             Ok(sample) => sample,
             // No sample this tick (PAM priority, shutdown) or no watch (no usable template).
@@ -156,6 +168,44 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         };
         self.last_skip = None;
         PresenceTick::Watched(outcome)
+    }
+
+    /// Drops the refusal check for good once a camera works
+    /// ([`Self::with_camera_refusal_check`]).
+    pub(super) fn note_working_camera(&mut self) {
+        if self.camera_refused.is_some() && self.pipeline.camera.health().is_operational() {
+            self.camera_refused = None;
+            if std::mem::take(&mut self.absence_held) {
+                info!("Absence lock: a colour camera works; the watch starts");
+            }
+        }
+    }
+
+    /// Whether the watch is held because the machine has no usable colour camera. Bounded, with
+    /// one check in flight at most; a late or failed check does not hold it (fail closed).
+    async fn only_camera_is_refused(&mut self) -> bool {
+        let Some(check) = self.camera_refused.clone() else {
+            return false;
+        };
+        let refused = if self.camera_check_in_flight.swap(true, Ordering::SeqCst) {
+            false
+        } else {
+            let in_flight = InFlight(Arc::clone(&self.camera_check_in_flight));
+            let job = tokio::task::spawn_blocking(move || {
+                let _in_flight = in_flight;
+                check()
+            });
+            let limit = Duration::from_millis(CAMERA_REFUSAL_CHECK_TIMEOUT_MS);
+            matches!(tokio::time::timeout(limit, job).await, Ok(Ok(true)))
+        };
+        if refused && !self.absence_held {
+            warn!(
+                "[presence] absence_lock is on but there is no usable colour camera: the session \
+                 is NOT locked when you leave, until a colour camera works"
+            );
+        }
+        self.absence_held = refused;
+        refused
     }
 
     /// One camera sample for the owner. `Err((reason, keep_period))` when no sample runs.

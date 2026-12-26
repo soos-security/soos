@@ -15,7 +15,9 @@ use soos_enrollment_cli::args::{
     resolve_target_uid, Cli, Commands, KeysSubcommand, OutputFormat, PresenceSubcommand,
 };
 use soos_enrollment_cli::error::EnrollmentCliError;
-use soos_enrollment_cli::service::{format_account_warnings, MOCK_EMBEDDING_MODEL_ID};
+use soos_enrollment_cli::service::{
+    format_account_warnings, format_colour_camera_notes, MOCK_EMBEDDING_MODEL_ID,
+};
 use soos_enrollment_cli::{
     build_evidence_for_migration, build_full_service_with_notes, build_key_paths,
     build_rekey_paths, build_store_only, build_templates_for_migration, check_privileges,
@@ -294,6 +296,9 @@ fn run() -> Result<(), EnrollmentCliError> {
             // GitHub #499: templates whose account no longer owns the UID (or that record no
             // account) are flagged on standard error; the JSON document stays unchanged.
             for line in format_account_warnings(&service.list_account_bindings()?) {
+                eprintln!("{line}");
+            }
+            for line in format_colour_camera_notes(&service.list_without_colour_camera()?) {
                 eprintln!("{line}");
             }
 

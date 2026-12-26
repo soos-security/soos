@@ -22,7 +22,9 @@ use soos_daemon::lost_mode::{LostMode, LostModeArm, LostModeSign, LOST_MODE_STAT
 use soos_daemon::lost_mode_guard::{
     prepare_state_dir, spawn_lost_mode_lock, StateDirOutcome, LOST_MODE_POLL_INTERVAL_MS,
 };
-use soos_daemon::pipeline::{initialize_pipeline, warmed_inference_gate, EMBEDDING_MODEL_ID};
+use soos_daemon::pipeline::{
+    initialize_pipeline, pipeline_camera_refusal, warmed_inference_gate, EMBEDDING_MODEL_ID,
+};
 use soos_daemon::presence::absence_lock::AbsenceLockMode;
 use soos_daemon::presence::account::SystemAccountGuard;
 use soos_daemon::presence::display::SysfsDisplayProbe;
@@ -150,6 +152,26 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             return Err(err.into());
         }
     };
+
+    // Colour cameras only (ADR 2026-12-26): said once at start, with the reason.
+    if let Some(refusal) = pipeline_camera_refusal(
+        &config.pipeline,
+        &soos_camera_v4l::SystemCameraEnumerator::default(),
+    ) {
+        warn!("Face authentication is unavailable: {refusal}");
+    }
+    // A template that cannot be read is reported where it is used.
+    let templates_without_colour = components
+        .biometric_store
+        .uids_without_colour_camera()
+        .map_or(0, |uids| uids.len());
+    if templates_without_colour > 0 {
+        info!(
+            templates = templates_without_colour,
+            "Some enrolled faces were recorded before soos used colour cameras only; if one is not \
+             recognized, enrol it again"
+        );
+    }
 
     if config.preview.enabled {
         info!(
@@ -602,6 +624,16 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         .with_absence_arm()
         // GitHub #811: opt-in maximum security mode (`[presence] absence_lock = "on"`).
         .with_absence_lock(config.presence_absence_lock)
+        .with_camera_refusal_check({
+            let pipeline = config.pipeline.clone();
+            Arc::new(move || {
+                pipeline_camera_refusal(
+                    &pipeline,
+                    &soos_camera_v4l::SystemCameraEnumerator::default(),
+                )
+                .is_some()
+            })
+        })
         // GitHub #817: `key_only` and `key_and_face` require the key, which presence cannot
         // ask for: presence never unlocks then (the absence lock keeps locking).
         .with_key_mode(
@@ -628,6 +660,13 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                 "Absence lock on: the camera samples the owner while the session is unlocked and \
                  the owner's seat sessions lock once the owner is not seen for the delay"
             );
+            if templates_without_colour > 0 {
+                warn!(
+                    "[presence] absence_lock is on and some faces were enrolled before soos used \
+                     colour cameras only: if yours is not recognized, the session locks again \
+                     after each unlock until you enrol it again"
+                );
+            }
         }
         let worker = match dead_man {
             Some(ref rule) => worker.with_dead_man_rule(Arc::clone(rule)),

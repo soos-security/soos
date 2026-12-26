@@ -117,12 +117,12 @@ fn test_default_sentinel_handled_like_auto() {
 }
 
 #[test]
-fn test_no_config_prefers_ir_by_id_alias() {
-    let resolved = resolve_camera_device(None, SensorPreference::default(), &dual_sensor_laptop());
+fn test_prefer_ir_selects_ir_by_id_alias() {
+    let resolved = resolve_camera_device(None, SensorPreference::PreferIr, &dual_sensor_laptop());
     assert_eq!(
         resolved.path,
         PathBuf::from("/dev/v4l/by-id/usb-Cam_IR-video-index0"),
-        "Default resolution must pick the IR capture node through its stable by-id alias"
+        "PreferIr must pick the IR capture node through its stable by-id alias"
     );
     assert_eq!(resolved.source, CameraResolutionSource::AutoDetected);
 }

@@ -20,7 +20,7 @@ When an authentication request arrives, consumer vision pipelines query `latest_
 6. **Error Recovery with Bounded Backoff (Criterion C3 & C7)**: Handles `ENODEV`, `EBUSY`, and `EIO` without crashing. Uses exponential backoff (100ms → 200ms → 400ms → cap at 5,000ms) with fail-closed availability reporting. Seamlessly re-initializes and warms up when a hot-unplugged device is reconnected.
 7. **Hardware-Free Mocking (Criterion C1)**: Provides `MockCameraManager` for testing in headless CI and Docker environments. It is compiled unconditionally (it is part of the public API used by `soos-enroll --mock` and `soos-gui --mock`); the `mock-camera` Cargo feature exists but gates nothing (GitHub #314, S1).
 8. **Automatic Format Negotiation (Criterion C6)**: Discovers device capabilities via `VIDIOC_ENUM_FMT` and automatically negotiates capture format across preference priority `RGB24 -> YUYV -> NV12 -> MJPEG -> Grey` with graceful fallback. `plan_capture` classifies the opened node with `classify_sensor`; on an `Infrared` node auto negotiation prefers `Grey`, and every captured `Frame` is stamped with the node's `SensorType` (`Frame::sensor_type`, GitHub #169) so the IR PAD policy applies even when an IR node streams a colour format.
-9. **Dual-Sensor Device Discrimination (Criterion C8)**: Distinguishes RGB color sensors from Infrared sensors (e.g. on ThinkPad dual-camera laptops) and selects according to `sensor_preference`. The code default is `SensorPreference::PreferIr` (`CameraConfig::default`, also the `soos-enroll` default); `PreferRgb` and `Any` are explicit overrides. Grey frames and every frame tagged `SensorType::Infrared` are subject to the format-aware PAD policy of `soos-vision` (GitHub #169, see "IR Sensors and Emitter Requirements" below).
+9. **Dual-Sensor Device Discrimination (Criterion C8)**: Distinguishes RGB color sensors from Infrared sensors (e.g. on ThinkPad dual-camera laptops) and uses the colour one only: the code default is `SensorPreference::RgbOnly` (`CameraConfig::default`), and every build without the `infrared-lab` feature applies it whatever the caller asks (see "Colour cameras only" below); `PreferIr`, `PreferRgb` and `Any` exist for developer builds. Grey frames and every frame tagged `SensorType::Infrared` are subject to the format-aware PAD policy of `soos-vision` (GitHub #169, see "IR Sensors and Emitter Requirements" below).
 10. **Device Re-Resolution (CSH1–CSH4, GitHub #151)**: `V4lCameraManager::spawn_with_resolver` takes a `DevicePathResolver` (any `Fn() -> Option<PathBuf> + Send + Sync`) that the supervisor consults once per backoff period after `DeviceNotFound` / `UnsupportedCapability`, so a camera re-enumerated under a new `/dev/videoN` (suspend, replug, boot race) is reopened without a restart. `V4lCameraManager::spawn` never substitutes the configured path. **Identity pin (security review 2026-11-10 batch 14, GitHub #491):** the supervisor pins the sensor type of the first node it accepts (all open checks passed) for its lifetime. A later open of a node classified otherwise is refused before `VIDIOC_S_FMT` with `CameraError::SensorMismatch` (kind `UnsupportedDevice`, camera not ready, re-resolution allowed), and the resolver is asked with `DevicePathResolver::resolve_for(Some(sensor))` (the default method calls `resolve`; the daemon's `AutoCameraResolver` returns only a node of that type through `resolve_camera_device_matching`, never the `Unknown` or first-node fallback). Before any node was accepted (boot race, sentinel) the resolver is asked with `None` and the plain auto selection applies. `CameraManager::identity_changes()` counts device changes after a node was accepted: a re-resolution to another path (logged at `warn`) and another device answering the same path (`VIDIOC_QUERYCAP` `bus_info` differs on a reopen, `warn`). The daemon suspends face authentication when it increases (`Docs/DAEMON.md` §6.1). USB descriptor strings (card name, by-id name, VID:PID, serial) are chosen by the device and are never an identity: a gadget that clones them and takes the port of the removed camera keeps the alias and the bus and is not detected (documented residual, G302-01 #538). **Image control pin (G301-01, GitHub #537, `image_controls.rs`):** the exposure-related controls of `PINNED_IMAGE_CONTROLS` (auto exposure, autogain, auto exposure priority, absolute exposure, gain, brightness, contrast, saturation, backlight compensation; only readable, writable, active, non-volatile scalar controls) are recorded at the first accepted open; every later open of the same device compares them after `VIDIOC_S_FMT` and restores a changed control (auto modes first, `warn` line with the control name and value) before the stream starts; a control that still differs refuses the stream (`CameraError::ControlsTampered`, kind `Io`, plain backoff). A device change resets the recorded controls. Values changed by the owner while the daemon runs are restored as well (restart `soos-daemon` after tuning a camera). Changes made during a stream and the IR emitter state are not checked (the daemon never drives the emitter, #353). `stable_device_path` maps an enumerated node to its `/dev/v4l/by-id/...` link by delegating to the resolver's single bounded by-id scanner (`SystemCameraEnumerator::by_id_aliases`, `MAX_BY_ID_ENTRIES`).
 11. **Truthful Lifecycle Health (CSH5–CSH6, GitHub #153)**: `CameraManager::health()` returns a `CameraHealth` (`Starting`, `Streaming`, `Standby`, `Recovering`, `Dead`). Unlike `is_ready()`, it distinguishes an idle auto-standby (healthy, `is_operational() == true`) from a missing/busy device. The supervisor runs inside `catch_unwind`; a panic marks the camera `Dead`, withdraws frames and is never restarted (fail-closed).
 
@@ -107,7 +107,7 @@ Configures:
 - `width` & `height`: Frame resolution (default: 640×480)
 - `format`: Pixel format (`PixelFormat::Yuyv`, `Rgb24`, `Grey`, `Mjpeg`, `Nv12`) (default: `Yuyv`)
 - `auto_format`: Automatic priority-based format negotiation (default: true)
-- `sensor_preference`: Dual-sensor device preference (`SensorPreference::PreferRgb`, `PreferIr`, `Any`) (default: `PreferIr`)
+- `sensor_preference`: Dual-sensor device preference (`SensorPreference::RgbOnly`, `PreferRgb`, `PreferIr`, `Any`) (default: `RgbOnly`)
 - `fps`: Full streaming frame rate (default: 30), requested from the driver with `VIDIOC_S_PARM`
   (GitHub #193) through `capture::apply_frame_rate`, which takes the ioctl as a closure; the
   granted interval is logged, the poll timeout follows the granted rate, and a driver without
@@ -139,11 +139,27 @@ enrollment and authentication always use the same sensor:
    verbatim (`CameraResolutionSource::Explicit`). Callers order their explicit sources
    (CLI flag, then `[pipeline] camera_device`).
 2. Otherwise the enumerated V4L2 capture nodes are ranked by `select_camera_device` with the
-   `SensorPreference` (default `PreferIr`; `parse_sensor_preference` accepts
+   `SensorPreference` this build applies (`RgbOnly`; `parse_sensor_preference` accepts
    `prefer_ir`/`ir`, `prefer_rgb`/`rgb`, `any`). The selected node is reported through its
    `/dev/v4l/by-id/` alias when one exists (Criterion C4). Aliases are only matched against capture
    nodes, so a metadata node (`...-video-index1`) is never selected (`AutoDetected`).
-3. Without any capture node the sentinel is returned (`Fallback`).
+3. Without any capture node, or without any colour one, the sentinel is returned (`Fallback`).
+
+**Colour cameras only (ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven").**
+
+- `SensorPreference::enforced()` is `RgbOnly` in every build without the `infrared-lab` Cargo
+  feature. The resolver and the capture supervisor both apply it, so no setting, flag or caller can
+  select an infrared or unclassified node in an installed build. The feature is never a default and
+  never named by a package, an installer or a normal dependency (`soos-invariants`, CCO17).
+- `applied_sensor_preference(configured, allow_infrared)` is what programs apply for the file:
+  `RgbOnly` unless the build has the feature and `[pipeline] allow_infrared = true`.
+  `ignored_infrared_settings` is the one warning text for settings that ask for infrared in vain.
+- `open_and_stream` refuses an opened node that is not `Rgb` with `CameraError::NotColour` (kind
+  `CameraErrorKind::NotColour`, re-resolution allowed) before `VIDIOC_S_FMT` and before any stream,
+  an explicit `camera_device` included.
+- `camera_refusal(explicit, preference, enumerator)` says why no camera can be used
+  (`CameraRefusal::NoColourCamera` or `ExplicitNotColour`); its text is what every program shows. It
+  is `None` when no camera is present: a missing camera is not a refused one.
 
 `SystemCameraEnumerator` reads `/sys/class/video4linux` and at most `MAX_BY_ID_ENTRIES` (64)
 by-id aliases (dangling aliases skipped); tests inject a hermetic `CameraEnumerator`.
@@ -341,6 +357,14 @@ in the by-id hint, so the supervisor can stamp a node `Infrared` where the resol
 never the reverse (`supervisor_classification_tests::*`). Applying the resolver's rule there would
 turn exactly those nodes from `Infrared` into `Rgb` and weaken their PAD policy. Cost: the RGB node
 of such a composite module streams under the IR PAD policy (more `Deny`, password fallback).
+**Amended on 2026-12-26 for the colour-only rule:** the supervisor would now refuse that RGB node.
+When a name alone decided, it asks the resolver which names are shared
+(`CaptureBackend::shared_names`) and classifies again without them. The card name can be shared too: a
+node with a colour format whose card name is also the one of a greyscale-only node is the colour half of
+the module, and neither name counts for it (`CandidateClassification::card_hint_ignored`), with one
+by-id link or two. The infrared half is still refused by its formats or frame sizes, and otherwise by
+the picture check of `soos-vision` (`VisionError::NoColour`). In a developer build that
+allows infrared the supervisor keeps the former rule.
 
 **Explained resolution.** `explain_camera_resolution` returns a `CameraResolutionReport`: the
 classification of every candidate with the scorer rule that decided it
@@ -398,13 +422,16 @@ the shared reader `soos_camera_v4l::daemon_config` (below), with the daemon's fi
 shared vocabulary (`parse_sensor_preference`, `is_auto_camera_device`), at most
 `MAX_DAEMON_CONFIG_BYTES` (1 MiB). Precedence for each setting:
 `--device` / `--sensor-preference` (`--sensor-preference` counts only when typed, never the clap
-default), then the file, then the soos-daemon default (auto-detection, `prefer_ir`). A sentinel
+default), then the file, then the soos-daemon default (auto-detection, colour cameras only). A sentinel
 device (`auto`, `default`, empty, `/dev/v4l/by-id/default-camera`) means auto-detection wherever it
 comes from, so `--device auto` overrides a configured device. A missing, non-regular, unreadable,
 oversized or malformed file (TOML error or a camera key of the wrong type, which the daemon
 refuses too) falls back to the defaults. The settings used and their origin are printed on stderr
 (the JSON on stdout keeps its schema), including a note when `sensor_preference` is not recognized
-(the daemon ignores it). Tests: `camera_config_tests::*`. `scripts/install.sh` runs the command
+(the daemon ignores it) or asks for infrared (ignored too). When no colour camera can be used the
+table has a `not used:` line with the reason, the JSON `reason` is `no_colour_camera` or
+`explicit_not_colour`, and the exit code is 1. Tests: `camera_config_tests::*`,
+`colour_camera_only_tests::*`. `scripts/install.sh` runs the command
 through `scripts/camera_report.sh` at the end of a live install (informational, bounded, never
 fatal; `Docs/PACKAGING_AND_PROVISIONING.md` §3.2).
 
@@ -440,7 +467,7 @@ its clients share one reader (`Docs/DAEMON.md` §1).
   (`NotARegularFile`, promptly); a dangling link is `NotFound`.
 - **File-level failures** (`DaemonConfigError`: `NotFound`, `NotARegularFile`, `Unreadable`, `TooLarge`, `Malformed` for a TOML / UTF-8 error or a `[pipeline]` that is not a
   table) are returned to the caller, which uses the soos-daemon defaults (auto-detection,
-  `prefer_ir`) and prints a note.
+  colour cameras only) and prints a note.
 - **A key of the wrong type** (`camera_device = 5`, `sensor_preference = [..]`) falls back to its
   own default and is listed in `DaemonCameraConfig::mistyped_keys`; the other key still applies.
   `DaemonCameraConfig::warnings()` names the key, never its value (the same holds for an
@@ -460,7 +487,7 @@ Tests: `daemon_config_reader_tests::*` (this crate), `camera_config_shared_reade
 
 ### Virtual and Output-Capable Nodes (`sensor.rs`, GitHub #307, CAM-NEW-3)
 
-A v4l2loopback node streaming `GREY` is classified `Infrared` and would win under `PreferIr`,
+A v4l2loopback node streaming `GREY` is classified `Infrared` and would win under `PreferIr` (developer builds),
 or be adopted on re-resolution after the real camera disappeared: any local process able to
 write to the loopback could then inject frames. `virtual_node_rejection(driver, device_caps)`
 refuses, in this order:
@@ -589,6 +616,9 @@ a later host hook, no double wrapping) and `v4l_teardown_guard_tests::*`.
 
 ## IR Sensors and Emitter Requirements (GitHub #169, #378)
 
+> Developer builds only since 2026-12-26: an installed soos never opens an infrared camera for face
+> unlock (see "Colour cameras only" above).
+
 `soos-daemon` still does **not** drive the IR emitter: it only reads frames from the V4L2 node.
 On an IR sensor the capture is usable only if the near-infrared (typically 850 or 940 nm) emitter
 is lit while frames are captured. Since GitHub #378 (PR 1 of the active-IR epic #353) the crate
@@ -608,8 +638,7 @@ them with strict IR mode (split item 4).
   availability, not security.
 - **Strobing emitters.** Emitters that light only alternate frames can produce unlit captures in
   which a face is still detected; such a capture vetoes the whole request (fail-closed). Prefer a
-  steady emitter mode, or select the RGB sensor (`sensor_preference = "rgb"` in the daemon
-  `[pipeline]` section) until the device is characterized. The strobe classifier below is the
+  steady emitter mode until the device is characterized. The strobe classifier below is the
   first step to turn this into a liveness signal.
 - **Liveness on IR is uncalibrated.** MiniFASNetV2 is RGB-trained; on Grey frames the pipeline
   applies a stricter, conservative threshold (`DEFAULT_IR_PAD_THRESHOLD = 0.95`) whose value is not

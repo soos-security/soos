@@ -44,8 +44,8 @@ with a half-applied configuration.
 after the file is validated, so it does not make a file with `enforce_active_session = false`
 acceptable (§1.3).
 
-Non-fatal problems (an unknown `sensor_preference`, and `allow_virtual_camera = true`, which
-weakens the camera trust boundary; GitHub #318) are collected in
+Non-fatal problems (an unknown `sensor_preference`, infrared settings that are not applied, and
+`allow_virtual_camera = true`, which weakens the camera trust boundary; GitHub #318) are collected in
 `DaemonConfig::warnings` while the file is parsed and logged at `warn` level by `main.rs` once
 logging is initialized; a warning names the key, never its value.
 
@@ -80,7 +80,8 @@ logging is initialized; a warning names the key, never its value.
 |---|---|---|---|
 | `camera_device` | path | auto (`/dev/v4l/by-id/default-camera` sentinel) | `""`, `auto` and `default` keep auto-detection; any other value is used verbatim (ADR 2026-09-30 "Single Camera Resolver"). A value holding a NUL byte is a startup error naming the key, never the value (GitHub #318; no path can hold one and `v4l` would panic on it). |
 | `allow_virtual_camera` | bool | `false` | Opt-in to open a virtual or output-capable V4L2 node (v4l2loopback, vivid, output or memory-to-memory capability), copied to `CameraConfig::allow_virtual_device` (GitHub #318, ADR 2026-10-02 "Virtual V4L2 Nodes Are Never Biometric Cameras"). Test rigs only: when `true` the daemon logs a configuration warning at startup, because any local writer of such a node can inject frames. A value that is not a boolean is a startup error. |
-| `sensor_preference` | string | `prefer_ir` | `prefer_ir`/`ir`, `prefer_rgb`/`rgb`, `any` (case-insensitive); an unknown value keeps the default and is logged as a configuration warning (GitHub #315). |
+| `sensor_preference` | string | colour cameras only | soos uses colour cameras only (ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven", §6.8). `prefer_ir`/`ir`, `prefer_rgb`/`rgb` and `any` (case-insensitive) are still read, so an existing file stays valid, but no value selects an infrared camera: `prefer_ir` and `any` are logged as ignored. An unknown value is logged as a configuration warning (GitHub #315). |
+| `allow_infrared` | bool | `false` | Development only: applied by a build with the `infrared-lab` feature of `soos-camera-v4l`, which no package or installer enables. The project's own tests enable it, so never install a daemon that `cargo test --release` left in `target/release`: run a normal `cargo build --release` first. Any other build ignores it with a warning. A value that is not a boolean is a startup error. |
 | `idle_timeout_secs` | integer (s) | `10` | Inactivity delay before the capture thread drops to its idle rate / standby. |
 | `warmup_frames` | integer | `0` (`DAEMON_DEFAULT_WARMUP_FRAMES`) | Frames discarded after each camera (re)start. The daemon default is the same with and without a config file (GitHub #205); the camera crate's library default of 20 does not apply to the daemon. |
 | `use_mock_camera` | bool | `false` | Simulated camera (development only). `true` is logged as a startup warning; `[dispatcher] enforce_active_session = false` is reported as a configuration warning at startup and by `--check-config` (GitHub #540). |
@@ -288,7 +289,6 @@ connection_timeout_ms = 2500
 
 [pipeline]
 camera_device = "auto"
-sensor_preference = "prefer_ir"
 warmup_frames = 0
 
 [pipeline.thresholds]
@@ -1133,7 +1133,7 @@ ADR 2026-12-12 "Presence Absence Lock (Maximum Security Mode)".
   applications cannot open it in this mode, §6.3), and one PAD consensus runs every
   `scan_interval_ms` (CPU and battery drain on a laptop). False locks happen in poor light, with
   strong backlight, with the owner out of frame (standing, leaning far aside) or with a second
-  person in the frame; the IR sensor reduces the first ones. A closed lid locks (a docked laptop
+  person in the frame. A closed lid locks (a docked laptop
   used lid closed cannot use this mode). Raise `absence_lock_delay_s` to trade speed for fewer
   false locks.
 - **Visibility.** `soos-admin status` prints an `Absence Lock:` line from `daemon.toml`: `off`, or
@@ -1218,6 +1218,36 @@ Source of truth: `crates/presence-core/src/sonar.rs` (`SonarScheduler`, pure),
   `Docs/SONAR_HELPER_CRATE.md` §5.1) and `systemctl --user enable --now
   soos-sonar-helper.service`. Neither soos-admin nor setup plays a tone or starts the helper.
 - **Not done yet.** Hardware validation (PR 5).
+
+### 6.8 Colour Cameras Only (ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven")
+
+- **Rule.** Only a camera classified as a colour camera may unlock, enrol or feed presence. No setting
+  re-enables infrared in an installed build. No liveness or match threshold changed.
+- **Infrared-only machine, or `camera_device` set to an infrared node.** Face authentication is
+  unavailable, PAM returns `PAM_IGNORE` and the password is asked. The daemon logs the reason at
+  start (`pipeline_camera_refusal`) and keeps looking, at most every 5 s: a colour camera plugged in later is used
+  without a restart in auto mode. An explicit device is never replaced by another one.
+- **Pictures without colour.** An infrared node that calls itself a colour camera, a black-and-white
+  print, or the owner in very little light gives `VisionError::NoColour`: the capture is unusable, like
+  a frame without a face. It never passes and is not counted as an attack.
+- **Absence lock.** While the machine has cameras but no usable colour one, `absence_lock = "on"` is
+  held (`PresenceWorker::with_camera_refusal_check`), with a warning: the session is **not** locked when
+  the owner leaves. Otherwise "camera unavailable" would lock the session again after every unlock.
+  The check is repeated at each due sample until a camera has worked once, so a camera that appears after the
+  start is handled. From then on a busy or unplugged camera locks as before. A laptop with a built-in
+  infrared camera whose colour webcam was already absent when the daemon started is in the first case:
+  the mode is off there until the webcam has worked.
+- **After an upgrade.** On a machine that used to prefer its infrared camera, the enrolled face may not
+  match a colour picture. With `absence_lock = "on"` the session then locks again after each unlock:
+  enrol again (`sudo soos-enroll enroll`), or set `absence_lock = "off"` first. The daemon logs a
+  warning at start.
+- **Limits of the recognition.** A webcam that offers no picture larger than 640x400 looks like an
+  infrared sensor and is refused, and so is a camera with `IR` in its name, unless a greyscale-only
+  camera has the same name (the two halves of one module).
+- **Existing templates** stay valid. A template that does not record a colour enrolment is counted in one
+  log line at start; `soos-enroll list` names it.
+- **Not proven.** The liveness of the colour path has never been measured on a real camera (matrix PH5,
+  PVA9). This rule does not make it stronger against a phone screen.
 
 ## 7. Lock-Screen State Snapshot (GitHub #380)
 

@@ -190,12 +190,12 @@ fn test_decision_budget_calibrated_to_pam_deadline() {
 }
 
 #[test]
-fn test_pipeline_default_sensor_preference_is_prefer_ir() {
+fn test_pipeline_default_sensor_preference_is_colour_only() {
     let config = DaemonConfig::default();
     assert_eq!(
         config.pipeline.camera.sensor_preference,
-        soos_camera_v4l::SensorPreference::PreferIr,
-        "Daemon pipeline camera config must default to PreferIr"
+        soos_camera_v4l::SensorPreference::RgbOnly,
+        "Daemon pipeline camera config must default to RgbOnly"
     );
     assert_eq!(
         // One effective daemon default (GitHub #205, user-approved 2026-10-01).

@@ -11,6 +11,9 @@ publish.workspace = true
 [features]
 default = []
 mock-camera = []
+# Developers only: makes `[pipeline] allow_infrared` available. Never in an installed build
+# (ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven", soos-invariants CCO17).
+infrared-lab = []
 
 [dependencies]
 soos-frame = { workspace = true }

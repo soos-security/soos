@@ -14,11 +14,14 @@ use soos_camera_v4l::diagnostics::{
     sanitize_display_text, CameraDiagnostics, NodeDiagnostics, NodeStatus, V4lDeviceProbe,
 };
 use soos_camera_v4l::{
-    is_auto_camera_device, CameraEnumerator, CameraResolutionSource, PixelFormat, SensorPreference,
-    SensorType, SystemCameraEnumerator, DEFAULT_BY_ID_DIR, SYSFS_VIDEO4LINUX_DIR,
+    applied_sensor_preference, ignored_infrared_settings, is_auto_camera_device, CameraEnumerator,
+    CameraRefusal, CameraResolutionSource, PixelFormat, SensorPreference, SensorType,
+    SystemCameraEnumerator, DEFAULT_BY_ID_DIR, SYSFS_VIDEO4LINUX_DIR,
 };
 
-use crate::daemon_config::{read_daemon_camera_settings, DaemonCameraSettings, DaemonConfigError};
+use crate::daemon_config::{
+    read_allow_infrared, read_daemon_camera_settings, DaemonCameraSettings, DaemonConfigError,
+};
 
 /// Directories the camera diagnostics read (overridable for tests and chroots).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,7 +76,7 @@ pub enum SettingOrigin {
     CommandLine,
     /// `[pipeline]` of the daemon configuration.
     DaemonConfig,
-    /// The soos-daemon default (auto-detection, `prefer_ir`).
+    /// The soos-daemon default (auto-detection, colour cameras only).
     Default,
 }
 
@@ -88,10 +91,12 @@ pub struct CameraListSettings {
     pub explicit_device: Option<PathBuf>,
     /// Origin of [`Self::explicit_device`].
     pub device_origin: SettingOrigin,
-    /// Sensor preference handed to the resolver.
+    /// Sensor preference as written; [`Self::applied_preference`] is handed to the resolver.
     pub sensor_preference: SensorPreference,
     /// Origin of [`Self::sensor_preference`].
     pub preference_origin: SettingOrigin,
+    /// `[pipeline] allow_infrared` of the configuration.
+    pub allow_infrared: bool,
 }
 
 /// Combines the command-line overrides with the daemon configuration at `config_path`.
@@ -133,10 +138,20 @@ pub fn resolve_list_settings(
         device_origin,
         sensor_preference,
         preference_origin,
+        allow_infrared: read_allow_infrared(config_path),
     }
 }
 
 impl CameraListSettings {
+    /// The preference soos-daemon applies for these settings: colour only in every installed
+    /// build.
+    #[must_use]
+    pub fn applied_preference(&self) -> SensorPreference {
+        let written =
+            (self.preference_origin != SettingOrigin::Default).then_some(self.sensor_preference);
+        applied_sensor_preference(written, self.allow_infrared)
+    }
+
     /// Human-readable note: which configuration was used and where each setting came from.
     #[must_use]
     pub fn note(&self) -> String {
@@ -168,6 +183,13 @@ impl CameraListSettings {
             preference_label(self.sensor_preference),
             origin_label(self.preference_origin, "--sensor-preference")
         );
+        if ignored_infrared_settings(Some(self.sensor_preference), self.allow_infrared).is_some() {
+            let _ = writeln!(
+                out,
+                "  note: this setting is ignored; soos uses colour cameras only, infrared cameras \
+                 are not used for face unlock"
+            );
+        }
         let unrecognized = self
             .config
             .as_ref()
@@ -204,6 +226,7 @@ pub fn probe_report(
 /// Label of a sensor preference, in the `daemon.toml` `sensor_preference` vocabulary.
 const fn preference_label(preference: SensorPreference) -> &'static str {
     match preference {
+        SensorPreference::RgbOnly => "colour_only",
         SensorPreference::PreferIr => "prefer_ir",
         SensorPreference::PreferRgb => "prefer_rgb",
         SensorPreference::Any => "any",
@@ -370,25 +393,33 @@ pub struct CameraListReport {
     pub source: &'static str,
     pub reason: &'static str,
     pub nodes: Vec<NodeReport>,
+    /// Why no camera can be used, for the table (the JSON names it in `reason`).
+    #[serde(skip)]
+    pub refusal: Option<CameraRefusal>,
 }
 
 impl CameraListReport {
     /// Builds the report from collected diagnostics.
     #[must_use]
     pub fn from_diagnostics(diagnostics: &CameraDiagnostics) -> Self {
-        let has_device = diagnostics.resolution.source != CameraResolutionSource::Fallback;
+        let has_device = diagnostics.resolution.source != CameraResolutionSource::Fallback
+            && diagnostics.refusal.is_none();
         Self {
             preference: preference_label(diagnostics.preference),
             selected: has_device.then(|| path_text(&diagnostics.resolution.path)),
             selected_node: diagnostics.selected_node.as_deref().map(path_text),
             sensor_type: diagnostics.resolution.sensor_type.map(sensor_label),
             source: source_label(diagnostics.resolution.source),
-            reason: diagnostics.reason.as_str(),
+            reason: match diagnostics.refusal {
+                Some(CameraRefusal::ExplicitNotColour { .. }) => "explicit_not_colour",
+                _ => diagnostics.reason.as_str(),
+            },
             nodes: diagnostics
                 .nodes
                 .iter()
                 .map(NodeReport::from_node)
                 .collect(),
+            refusal: diagnostics.refusal,
         }
     }
 
@@ -442,6 +473,9 @@ impl CameraListReport {
         );
         let _ = writeln!(out, "  source:       {}", self.source);
         let _ = writeln!(out, "  reason:       {}", self.reason);
+        if let Some(refusal) = self.refusal {
+            let _ = writeln!(out, "  not used:     {refusal}");
+        }
         out
     }
 }

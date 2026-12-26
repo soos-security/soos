@@ -417,6 +417,11 @@ mod ir_emitter_contract;
 #[cfg(all(test, unix))]
 mod ir_active_contract;
 
+/// Colour cameras only: the `infrared-lab` developer feature never reaches a shipped build, and the
+/// two barriers stay in place (spec AI/architect_spec_colour_camera_only.md; rows CCO17-CCO18).
+#[cfg(all(test, unix))]
+mod colour_camera_contract;
+
 /// Browser capability detection and graceful degradation of the `soos-remote` web app: one pure
 /// probe, guarded browser APIs, passkey/push/camera/status degradation with fixed texts, no
 /// User-Agent logic, CSS fallbacks, unchanged network surface, documentation (GitHub #366, PR 1

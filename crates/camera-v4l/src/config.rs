@@ -52,7 +52,7 @@ impl Default for CameraConfig {
             height: 480,
             format: PixelFormat::Yuyv,
             auto_format: true,
-            sensor_preference: SensorPreference::PreferIr,
+            sensor_preference: SensorPreference::RgbOnly,
             fps: 30,
             idle_fps: 5,
             idle_timeout: Duration::from_secs(10),

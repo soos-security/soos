@@ -62,7 +62,12 @@ fn pipeline(pad_result: PadResult) -> (VisionPipeline, Arc<CountingPad>) {
         detector,
         pad.clone(),
         extractor,
-        VisionPipelineConfig::default(),
+        // These tests judge the infrared policy itself: they opt in, colour only being the default
+        // (ADR 2026-12-26).
+        VisionPipelineConfig {
+            allow_monochrome: true,
+            ..VisionPipelineConfig::default()
+        },
     );
     (pipeline, pad)
 }
