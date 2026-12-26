@@ -288,6 +288,11 @@ fn picture_tile(
     // What is not about the picture is said without one too.
     let foot = place.unwrap_or_else(|| tile.shrink(page.unit.px(15.4)));
     match (state, &view.enrollment.phase, view.frame()) {
+        (State::Ready | State::Running, _, Some(frame))
+            if fresh.is_some() && frame.detections.is_empty() && frame.is_black() =>
+        {
+            page.warning(|ui, unit| sentence(ui, unit, foot, feed::BLACK));
+        }
         (State::Ready, _, Some(_)) => page.over(|ui, unit| {
             marks(ui, foot);
             sentence(ui, unit, foot, CENTER);

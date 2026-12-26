@@ -616,6 +616,29 @@ fn test_dui83_a_picture_that_could_not_be_analysed_gives_no_advice() {
         .contains(&"To the left: 1 of 4 samples".to_string()));
 }
 
+/// DUI118: nobody is asked to centre their face in front of a camera that sees nothing.
+#[test]
+fn test_dui118_a_black_picture_asks_for_light_and_not_for_a_face() {
+    let black = LatestFrameData {
+        rgb: Zeroizing::new(vec![0; 320 * 240 * 3]),
+        detections: Vec::new(),
+        pad_result: None,
+        ..frame()
+    };
+    for (phase, reading) in [
+        (EnrollmentPhase::Ready, None),
+        (
+            EnrollmentPhase::Running,
+            Some(said(0, Feedback::PromptHoldStill)),
+        ),
+    ] {
+        let page = Enroll::new(phase, reading).with(|page| page.frame = Some(black.clone()));
+        page.must_say(&["Black picture. Check the cover and the light of the camera."]);
+        assert!(!page.says("Center your face in the frame"));
+        assert!(!page.says("Hold still"));
+    }
+}
+
 // -------------------------------------------------------------------------------------------------
 // Refused pictures
 // -------------------------------------------------------------------------------------------------

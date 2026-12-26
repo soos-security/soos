@@ -553,6 +553,45 @@ fn test_dui45_the_score_belongs_to_the_face_in_view() {
     }
 }
 
+/// DUI118: a picture with no light in it is said to be black. "No face in view" would send the person
+/// in front of a camera that sees nothing.
+#[test]
+fn test_dui118_a_black_picture_is_said_to_be_black() {
+    const BLACK: &str = "Black picture. Check the cover and the light of the camera.";
+    const NO_FACE: &str = "No face in view";
+    let lit = |luma: u8, share: usize| {
+        let pixels = 320 * 180;
+        let mut rgb = [luma; 3].repeat(pixels * share / 100);
+        rgb.resize(pixels * 3, 3);
+        LatestFrameData {
+            rgb: Zeroizing::new(rgb),
+            ..frame(0)
+        }
+    };
+    // Black with the noise of a sensor, then a dim room, then one lamp in the dark.
+    for (picture, black) in [
+        (lit(0, 100), true),
+        (lit(12, 100), true),
+        (lit(40, 100), false),
+        (lit(200, 5), false),
+    ] {
+        let mut page = Live::new(Some(&picture), NOBODY);
+        assert_eq!(page.bench.says(BLACK), black);
+        assert_eq!(page.bench.says(NO_FACE), !black);
+        if black {
+            page.bench.veil = Veil::coming(0.05);
+            page.draw();
+            assert!((page.bench.strength(BLACK) - 1.0).abs() < 1e-6, "a warning");
+        }
+    }
+    // A face that was found says more than the light.
+    let found = LatestFrameData {
+        rgb: Zeroizing::new(vec![0; 320 * 180 * 3]),
+        ..frame(1)
+    };
+    assert!(!Live::new(Some(&found), NOBODY).bench.says(BLACK));
+}
+
 /// What is said over the picture, and why there is none, with the way out.
 #[test]
 fn test_dui46_the_picture_says_what_is_wrong_and_offers_the_way_out() {

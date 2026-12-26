@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use soos_enrollment_cli::service::EnrolledUserSummary;
 use soos_inference_ort::{FaceDetection, PadResult};
+use soos_vision::ir_liveness::IR_MIN_MEAN_LUMA;
 use soos_vision::pose::HeadPose;
 use soos_vision::FaceQualityRejection;
 use zeroize::Zeroizing;
@@ -59,6 +60,18 @@ pub struct LatestFrameData {
     /// Number of the frame. The worker counts the frames it publishes, from 1: a number never
     /// comes back, whatever the camera does.
     pub sequence: u64,
+}
+
+impl LatestFrameData {
+    /// Whether the picture has no light in it: at most one pixel in a hundred is as bright as the
+    /// darkest face that the infrared rule accepts.
+    #[must_use]
+    pub fn is_black(&self) -> bool {
+        let seen = self.rgb.as_chunks::<3>().0.iter().step_by(31);
+        let all = seen.len();
+        let lit = |pixel: &&[u8; 3]| pixel.iter().any(|c| f32::from(*c) >= IR_MIN_MEAN_LUMA);
+        seen.filter(lit).count() * 100 <= all
+    }
 }
 
 impl std::fmt::Debug for LatestFrameData {

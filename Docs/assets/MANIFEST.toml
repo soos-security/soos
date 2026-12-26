@@ -4,19 +4,19 @@
 [[asset]]
 path = "screenshots/gui-guided-enrollment.png"
 generator = "soos-gui readme_snapshots"
-sha256 = "e02fd970bec6fb166fef7fcda194f96b0600e41e582e0c84436fe6e852918f58"
+sha256 = "fdb24254657c4f820230e9fa90ab4d221b35d9132520c121b19cd691a64ed5c5"
 source = "synthetic"
 
 [[asset]]
 path = "screenshots/gui-live-inspection.png"
 generator = "soos-gui readme_snapshots"
-sha256 = "80fb8b91065d3685b7b2a2b50db10a85c637d974f34554b158b3cbe3d1bfbadf"
+sha256 = "8472e6b6f7f76c38af06ab1bc7a704a5a4564321d2465fc22e18d11db3f51671"
 source = "synthetic"
 
 [[asset]]
 path = "screenshots/gui-profiles.png"
 generator = "soos-gui readme_snapshots"
-sha256 = "a9986055d64b5f5033b706d02b2f8c65ecd96aa64b7e85942dd3f089e48eec29"
+sha256 = "01dedb8c14d619a6b2ce92d52218592ce6ebed2a8d34d02e6b444a6a6e344875"
 source = "synthetic"
 
 [[asset]]

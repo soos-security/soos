@@ -341,13 +341,15 @@ fn picture_tile(
     });
     let sentence = fresh.and_then(|frame| match frame.detections.len() {
         _ if frame.failed => None,
+        0 if frame.is_black() => Some(feed::BLACK),
         0 => Some("No face in view"),
         1 => None,
         _ => Some("Several faces in view. Only one person at a time."),
     });
     if let Some(sentence) = sentence {
         let caption = |ui: &mut Ui, unit: Unit| feed::caption(ui, unit, place, sentence, 104.0);
-        if fresh.is_some_and(|frame| frame.detections.len() > 1) && page.ui.is_enabled() {
+        let warns = sentence == feed::BLACK || fresh.is_some_and(|f| f.detections.len() > 1);
+        if warns && page.ui.is_enabled() {
             page.warning(caption);
         } else {
             page.over(caption);

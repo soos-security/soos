@@ -604,6 +604,14 @@ preview worker stops). A problem is drawn whole on the frame it arrives (GMO22).
 | Unknown format code, `255` with data, zero dimension with data, length mismatch | `SourceProtocol`, reconnect | `SourceProtocol`, reconnect |
 | Greyscale (`format = 1`, how the daemon sends every infrared frame) | Monochrome PAD path (IR gate, IR threshold) | same |
 
+`soos-daemon` ends every connection after 30 s. `IpcCameraManager` then connects again at once and keeps the picture on
+screen: it says a failure only when the new connection fails too, or when the service hangs (200 ms or more without an
+answer) instead of hanging up.
+
+A picture that arrives and has no light in it (at most one pixel in a hundred reaches
+`soos_vision::ir_liveness::IR_MIN_MEAN_LUMA`, the darkest face the infrared rule accepts) and no face is said to be
+black, in Live and in Enrollment, as a warning: "Black picture. Check the cover and the light of the camera."
+
 Unknown format codes used to be decoded as RGB24 and an empty preview used to leave the last
 frame frozen on screen as `Ready`. The reply buffer and the published frame copies
 (`LatestFrameData::rgb`, `aligned_crop`) are `Zeroizing`, and `LatestFrameData`'s `Debug`
@@ -786,7 +794,7 @@ frame on, under it, exactly as without it, so a state is never late.
 
 - **Preference**: while the reduced-motion preference is not known yet (200 ms at most) only the plain colour of the
   start covers the window. Reduced motion never starts it. The preference "Opening animation" turns it off and "Play
-  now" plays it again.
+  now" plays it again, unless a notice or a problem of the camera would end it at once: the row then says which.
 - **Skip**: a click, a tap or any key ends it. While it plays, the driver strips key, text, pointer-button, paste, copy,
   cut and IME events before any control runs, so the press that skips never reaches the page or the first-run tour. The
   button of a pointer skip is held back until its release, `SKIP_HOLD_MAX_S` (1 s) at most.
@@ -814,8 +822,8 @@ Enrollment; everything else asks for frames only until it has arrived (GMO6, GMO
 
 ### 5.5 Fonts, screen readers, tests
 
-The default proportional family is the regular weight and `soos-medium` the medium one. Both hold the font of egui until
-the owner decides on the one of the design. Every control and every drawing has its name for assistive tools, but eframe
+The default proportional family is Geist 400 and `soos-medium` Geist 500 (`crates/gui/fonts/`, 95 kB together, built by
+`scripts/build_fonts.py`), with the fonts of egui behind them. Every control and every drawing has its name for assistive tools, but eframe
 is built without `accesskit`, so no screen reader hears them yet.
 
 The pages are tested without a window: `crates/gui/tests/common/page_bench.rs` draws a page, moves the pointer, types,

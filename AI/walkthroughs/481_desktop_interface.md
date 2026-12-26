@@ -142,7 +142,7 @@ for each run; "before" is `309fc5b8`. Seconds.
 | Now | 38.4 | same | 3.1 | 0.9 | 3.1 | 4.0 | 1.8 |
 
 The path is the same and the three new crates build beside `zbus`, off the path. The difference of the totals is within
-the spread of the measure. `crates/gui/src` is 18,624 lines, under the 20,000 of BL7.
+the spread of the measure. `crates/gui/src` is 18,738 lines, under the 20,000 of BL7.
 
 The four commands of the full gate (format, clippy, tests, `cargo deny`) and the candid review are recorded in the pull
 request. `cargo deny` is not installed on this machine: only CI runs it, and `Cargo.lock` gains no package from outside
@@ -154,7 +154,7 @@ The owner started the app on a screen of 2560 x 1600 at one pixel per point.
 
 - **The tabs did not follow the window.** The scale stopped at 0.62, on the wrong idea that the design frame was always
   shown at two pixels per point. On that screen the interface was drawn at 62 % of the design and each pair of tabs took
-  a third of its side of the bar. The scale now goes up to 1, the size of the design. In a window that is wider in
+  less than half of its side of the bar. The scale now goes up to 1, the size of the design. In a window that is wider in
   proportion than the design frame the columns and the tabs keep their share of the width. Up to 1587 points wide, a
   window that is not low (900 x 600, 1120 x 780, 1366 x 768) does not change, nor do the pictures of the README.
 - **The start-up did not play.** This was right: the command had `--dev-store`, whose notice stays on screen, and a
@@ -171,10 +171,26 @@ letters.
 
 Time of a frame of Live in a window of 2560 x 1536, program optimized, no screen: 0.70 ms before, 0.71 ms now.
 
-## 6. Limits and what is left
+## 6. After the second try by the owner (2026-12-26)
+
+The owner saw the start-up and the tabs, and agreed to the typeface. Three changes.
+
+- **A black picture.** Live showed a black rectangle while the light of the camera was on, and said "No face in view".
+  The app draws what it receives: `soos-daemon` had chosen the infrared camera, and nothing on the way to the screen
+  changes a grey picture. That the infrared light does not work is likely and not measured yet. The app now says that
+  the picture is black, in Live and in Enrollment, at full strength on the first frame (DUI118).
+- **A flash every 30 seconds.** `soos-daemon` ends every connection after 30 s. The app took this for a failure: it
+  withdrew the picture and showed the card of a lost camera for a tenth of a second. It now connects again at once and
+  says a failure only if that fails too (DUI117). A service that hangs is still a failure after 2.5 s.
+- **Geist**, 400 and 500, in place of the font of egui (DUI119). `scripts/build_fonts.py` checks the SHA-256 of the
+  official files of release v1.10.0, leaves out the signs that the interface never writes and gives every digit the same
+  width, so the figures of Live do not move. The same source gives the same bytes. 95 kB in the program. The licence
+  allows changed copies under the same licence and no name is reserved; the names, the copyright and the licence stay
+  in the files. The pictures of the README are drawn again.
+
+## 7. Limits and what is left
 
 - Not seen with a real camera nor with a real administrator prompt: DUI109, by the owner.
-- The typeface is still the one of egui: Geist has to be downloaded and bundled, which is a question to the owner.
 - The menu of the service says "Face unlock is turned on" where the approved text said "ready": lost mode refuses the
   face too, and only an administrator can read it. #920.6 brings that reading.
 - No screen reader hears the app yet: every control has its name, eframe is built without `accesskit`.

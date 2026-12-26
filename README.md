@@ -543,4 +543,5 @@ soos is free software licensed under the **GNU Affero General Public License v3.
 (SPDX `AGPL-3.0-or-later`); the full text is in [`LICENSE`](LICENSE). The `license` key of
 `[workspace.package]` in the root `Cargo.toml` is the single source of truth: every crate inherits
 it (`license.workspace = true`) and the RPM spec and Arch PKGBUILD declare the same expression.
-Third-party dependencies are restricted to permissive licenses by `deny.toml`.
+Third-party dependencies are restricted to permissive licenses by `deny.toml`. The desktop app embeds
+the Geist typeface under the SIL Open Font License 1.1 (`LICENSES/Geist-OFL.txt`).

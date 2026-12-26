@@ -420,13 +420,18 @@ enum PollStep {
     Cadence,
     /// Keep polling on the same connection after the given back-off.
     Continue(Duration),
+    /// The service ended a connection that was answering, as it does every 30 s: connect again at
+    /// once. It is a failure only if that connection fails too.
+    Renew,
     /// Drop the connection and reconnect after `RECONNECT_DELAY`.
     Reconnect,
     /// Stop the worker permanently (authorization refused).
     Stop,
 }
 
-fn poll_once(stream: &mut UnixStream, uid: u32, state: &WorkerState) -> PollStep {
+/// One request. `answered`: this connection has already answered one.
+fn poll_once(stream: &mut UnixStream, uid: u32, state: &WorkerState, answered: bool) -> PollStep {
+    let started = Instant::now();
     match request_preview(stream, uid).and_then(|mut resp| frame_from_preview(&mut resp)) {
         Ok(Some(frame)) => {
             state.latest_frame.store(Some(Arc::new(frame)));
@@ -462,6 +467,10 @@ fn poll_once(stream: &mut UnixStream, uid: u32, state: &WorkerState) -> PollStep
             state.not_ready();
             PollStep::Continue(UNAVAILABLE_BACKOFF)
         }
+        // A service that hangs is not one that hung up.
+        Err(IpcPreviewError::Io) if answered && started.elapsed() < RECONNECT_DELAY => {
+            PollStep::Renew
+        }
         Err(err @ (IpcPreviewError::Protocol | IpcPreviewError::Io)) => {
             state.set_error(Some(err));
             state.not_ready();
@@ -496,12 +505,20 @@ fn run_ipc_camera_worker(socket_path: PathBuf, state: &WorkerState) {
             }
         };
         configure_stream(&stream);
+        let mut answered = false;
+        let mut renew = false;
 
         while state.running.load(Ordering::Acquire) && wanted() {
             let started = Instant::now();
-            match poll_once(&mut stream, uid, state) {
+            let step = poll_once(&mut stream, uid, state, answered);
+            answered = true;
+            match step {
                 PollStep::Cadence => thread::sleep(frame_cadence_delay(started.elapsed())),
                 PollStep::Continue(delay) => thread::sleep(delay),
+                PollStep::Renew => {
+                    renew = true;
+                    break;
+                }
                 PollStep::Reconnect => break,
                 PollStep::Stop => {
                     state.running.store(false, Ordering::Release);
@@ -511,6 +528,9 @@ fn run_ipc_camera_worker(socket_path: PathBuf, state: &WorkerState) {
         }
 
         drop(stream);
+        if renew {
+            continue;
+        }
         state.not_ready();
         if state.running.load(Ordering::Acquire) {
             thread::sleep(UNAVAILABLE_BACKOFF);

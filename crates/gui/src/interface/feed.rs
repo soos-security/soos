@@ -62,6 +62,9 @@ pub fn show(page: &mut Page<'_>, tile: Rect, feed: &Feed<'_>) -> Result<Rect, Op
     Ok(place)
 }
 
+/// Said of a picture with no light in it, in place of any word about a face.
+pub const BLACK: &str = "Black picture. Check the cover and the light of the camera.";
+
 /// A sentence at the bottom of the picture, `up` design pixels above its edge.
 pub fn caption(ui: &Ui, unit: Unit, place: Rect, text: &str, up: f32) {
     let width = place.width() - unit.px(120.0);

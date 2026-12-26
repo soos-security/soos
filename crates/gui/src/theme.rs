@@ -271,19 +271,26 @@ pub fn visuals() -> Visuals {
     v
 }
 
-/// The letters: the built-in font of egui under every name the interface uses.
-///
-/// shortcut: titles and labels have the same weight as text, until the font of the design is
-/// bundled (decision B of the interface ticket).
+/// The letters: Geist in two weights (`scripts/build_fonts.py`, licence in `LICENSES/`), and the
+/// built-in fonts behind it for the signs it does not have.
 fn fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
-    let text = fonts
+    let built_in = fonts
         .families
-        .get(&egui::FontFamily::Proportional)
-        .cloned()
+        .remove(&egui::FontFamily::Proportional)
         .unwrap_or_default();
     let medium = egui::FontFamily::Name(crate::interface::grid::MEDIUM.into());
-    fonts.families.insert(medium, text);
+    let regular: &[u8] = include_bytes!("../fonts/Geist-Regular.ttf");
+    let bold: &[u8] = include_bytes!("../fonts/Geist-Medium.ttf");
+    for (family, name, file) in [
+        (egui::FontFamily::Proportional, "Geist-Regular", regular),
+        (medium, "Geist-Medium", bold),
+    ] {
+        let data = egui::FontData::from_static(file);
+        fonts.font_data.insert(name.to_owned(), data.into());
+        let names = std::iter::once(name.to_owned()).chain(built_in.iter().cloned());
+        fonts.families.insert(family, names.collect());
+    }
     fonts
 }
 

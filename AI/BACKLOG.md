@@ -2213,7 +2213,7 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 > **Branch**: `feat/gui-interface-rework` (#920.1 to #920.5 and #920.8); one branch of its own for #920.6 and for #920.7
 > **Spec**: `AI/architect_spec_desktop_interface.md`
 > **ADR**: 2026-12-25 "New Interface of the soos App"
-> **VERIFICATION_MATRIX**: DUI1–DUI116 (49, 75 to 79 and 107 are not used); migrated rows GUX3, GUX4, GUX8–GUX12, GFP3, GRE6, GLP2, GLP3, GLP6, GMO7–GMO9, GMO11, GMO13, GMO21, GMO22, BRV2, BRV6
+> **VERIFICATION_MATRIX**: DUI1–DUI119 (49, 75 to 79 and 107 are not used); migrated rows GUX3, GUX4, GUX8–GUX12, GFP3, GRE6, GLP2, GLP3, GLP6, GMO7–GMO9, GMO11, GMO13, GMO21, GMO22, BRV2, BRV6
 > **Status**: owner's go-ahead of 2026-12-25; in progress on its branch (draft pull request until every box below that belongs to it is checked).
 
 - [x] **#920.1** — rules and foundations: ADR, `Docs/UI_DESIGN.md`, `Docs/UI_MOTION.md` section 13, prototype, architect spec and plan evaluation, crate `soos-scene` (DUI1–DUI27)

@@ -69,8 +69,10 @@ in the prototype (`#46546E` and `#9B2947` reach 4.4 and 4.3 at the darkest place
 
 ## 4. Letters
 
-Family names: the default proportional family (weight 400) and `soos-medium` (weight 500). Today both hold the font of
-egui; the design asks for Geist 400 and 500 (licence OFL 1.1), whose files are added only with the owner's agreement.
+Family names: the default proportional family is Geist 400 and `soos-medium` is Geist 500, both inside the program
+(licence OFL 1.1, `LICENSES/Geist-OFL.txt`). The built-in fonts of egui stand behind them for a sign that Geist does not
+have, so a name in another alphabet is never a row of empty boxes. Every digit has the same width: a number that changes
+does not move. `scripts/build_fonts.py` makes the files from the official release and refuses any other source.
 Sizes, in design pixels: title 34, label and button 25, text 24, small text 22, figure of the score 112. Sentence case
 everywhere, plain English, no abbreviation that a person outside the project would not know.
 

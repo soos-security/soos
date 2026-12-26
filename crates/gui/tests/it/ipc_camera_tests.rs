@@ -292,3 +292,59 @@ fn test_dui111_no_page_with_a_picture_means_no_request_to_the_service() {
     server.join().unwrap();
     let _ = std::fs::remove_file(&sock_path);
 }
+
+/// DUI117: the service ends every connection after 30 s. The next one takes over at once: the
+/// picture stays, no failure is said, and nothing covers the page. A service that does not answer
+/// again is a failure as soon as the new connection fails.
+#[test]
+fn test_dui117_the_end_of_a_connection_is_not_a_failure_of_the_camera() {
+    let sock_path = temp_socket("renew");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let connections = Arc::new(AtomicU64::new(0));
+    let serving = Arc::new(AtomicBool::new(true));
+    let (counted, go_on) = (Arc::clone(&connections), Arc::clone(&serving));
+    let server = std::thread::spawn(move || {
+        while go_on.load(Ordering::SeqCst) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            };
+            counted.fetch_add(1, Ordering::SeqCst);
+            stream.set_nonblocking(false).unwrap();
+            // Three pictures, then the connection is over.
+            for number in 1..=3 {
+                if read_request(&mut stream).is_none() || stream.write_all(&frame(number)).is_err()
+                {
+                    break;
+                }
+            }
+        }
+    });
+
+    let manager = IpcCameraManager::spawn(&sock_path);
+    assert!(wait_until(SETTLE_TIMEOUT, || {
+        manager.notify_activity();
+        manager.is_ready()
+    }));
+    let start = connections.load(Ordering::SeqCst);
+    let renewed = Instant::now();
+    while connections.load(Ordering::SeqCst) < start + 6 {
+        manager.notify_activity();
+        assert!(manager.is_ready());
+        assert!(manager.latest_frame().is_some());
+        assert_eq!(manager.last_error(), None);
+        assert_eq!(manager.status(), CameraStatus::Ready);
+        assert!(renewed.elapsed() < SETTLE_TIMEOUT, "it is never renewed");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    serving.store(false, Ordering::SeqCst);
+    server.join().unwrap();
+    assert!(wait_until(SETTLE_TIMEOUT, || {
+        manager.notify_activity();
+        manager.last_error() == Some(IpcPreviewError::Io) && !manager.is_ready()
+    }));
+    drop(manager);
+    let _ = std::fs::remove_file(&sock_path);
+}
