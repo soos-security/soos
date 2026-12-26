@@ -1,4 +1,4 @@
-# Walkthrough 488: `install.sh` rollback restores directory modes; tests pass under `umask 002`
+# Walkthrough 493: `install.sh` rollback restores directory modes; tests pass under `umask 002`
 
 Branch `fix/install-rollback-dir-modes`. Matrix LKI3 (extended).
 

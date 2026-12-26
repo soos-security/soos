@@ -2,19 +2,20 @@
 
 - **Date**: 2026-12-26
 - **Target Branch**: `fix/install-rollback-dir-modes`
-- **Base (merge-base)**: `58ce053b`
-- **Reviewed-Diff-Fingerprint**: `a19b7d9ad6a1790bfd53bcc878113a2ba38f3c15804e9d36b7349049c93c1f04`
-- **Audited Files**: `scripts/install.sh`, `tests/invariants/src/lockscreen_installer_contract.rs`, `tests/invariants/src/setup_contract.rs`, `tests/invariants/src/setup_user_phase_contract.rs`, `Docs/PACKAGING_AND_PROVISIONING.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/488_install_rollback_dir_modes.md`
+- **Base (merge-base)**: `b9847b5e`
+- **Reviewed-Diff-Fingerprint**: `2f61887287a7f59da4e78b36b9673222944b3e062211c70a7e13a37cd8611511`
+- **Audited Files**: `scripts/install.sh`, `tests/invariants/src/lockscreen_installer_contract.rs`, `tests/invariants/src/setup_contract.rs`, `tests/invariants/src/setup_user_phase_contract.rs`, `Docs/PACKAGING_AND_PROVISIONING.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/493_install_rollback_dir_modes.md`
 
 ## 1. Executive Summary
 
-Second review. The first one (fingerprint `945f5641…`) approved the change with one minor finding and two suggestions. The minor finding and the first suggestion are now fixed in `scripts/install.sh`; comparing the two frozen patches shows no other change. The staging runs of section 3 were repeated on the new version; the rest of the first review was not redone.
+Third review, on the branch after two merges of `origin/main` (#1004, then #998) and the renumbering of the walkthrough from 488 to 493. The whole new patch was read again. Outside the walkthrough and this report, the change against `main` is the same as the one reviewed before the merges (same `git patch-id`). The merges lost and duplicated nothing, and #998 depends on nothing this branch changes.
 
 `install.sh` now records the mode of an existing soos-owned directory before it changes it, and the rollback restores it. The defect is real and the fix works: with the base script a failed staging install left the changed modes behind; with the new script the tree is identical again. One suggestion remains (test coverage), not blocking.
 
 Not done by this review:
 
-- No cargo command was run: the Rust tests were read, not executed. The author reports `soos-invariants` passing under `umask 002` and `umask 022`, 1742 tests in each. That is the author's result; this review neither repeated it nor established whether it was obtained before or after the two fixes.
+- No cargo command was run: the Rust tests were read, not executed. The author is running `soos-invariants` again under `umask 002` and `umask 022` on this merged tree; the result is not known. The 1742 passes reported earlier for each umask are the author's result, from before the merge of #998. Section 5 of the walkthrough is therefore not confirmed for this tree.
+- The setup screen (`./setup.sh`) of #998 was read where it meets `install.sh`, not run and not reviewed as a whole.
 - No live or root install. The `chown` steps, `/run/soos`, the master key, the PAM snapshot, group creation and removal, and systemd were only read.
 - `shellcheck` (a CI step) is not installed here; `bash -n` and layer 1 (`scripts/candid_review.sh`) pass.
 - Only GNU coreutils was used; BusyBox `stat` and `chmod`, and directories with access control lists, were not tried.
@@ -26,6 +27,7 @@ Not done by this review:
 - `lockscreen_installer_contract.rs`, LKI3: four existing directories with explicit modes are added before the unchanged whole-tree comparison, which includes modes. This makes the test stricter; the same directory modes on the base script leave differences.
 - `setup_contract.rs`, `test_rh8`: `~/.cargo` is set to 0755. The refusal case now depends only on the 0664 file, so it is not weaker.
 - `setup_user_phase_contract.rs`: a `create_config_dir` helper sets 0755, and `daemon.toml` is set to 0644 before the first snapshot. The refusal of a writable configuration directory is still tested by `test_set_u20`, unchanged, with an explicit 0775.
+- Next to the new tests of #998 (`setup_screen_contract.rs`): they reuse the harness of `setup_contract.rs`, which this branch does not change (only the body of `test_rh8`), and `create_config_dir` exists only in `setup_user_phase_contract.rs`. No overlap found by reading.
 
 ## 3. Deep Reasoning Audit
 
@@ -38,6 +40,10 @@ Staging runs in a scratch directory, with a model that fails verification:
 - Directories created by the run are removed and never recorded for a mode restore: PASS.
 - Reverse order restores children before their parents: PASS.
 - Successful install with a 0700 `SoosLockEyes`: exit 0, both eyes directories 0755, backup directory removed: PASS.
+- Merges: both merge commits equal the automatic merge of their parents, this report aside, which was the only conflict. Against `main`, the merged tree differs only by this branch's files. No conflict marker, one LKI3 row, no duplicate SSC row: PASS.
+- `main` did not change `install.sh`, `uninstall.sh`, `scripts/setup.sh` or the three test files of this branch. The two shared documents, the verification matrix and the packaging page, were changed in other places: PASS.
+- #998 and the output of `install.sh`: the setup screen shows the last `[ERROR]` or `[FAIL]` line of the log as the reason. The final line of a failed install is unchanged in the normal case. When a mode cannot be restored, it is the existing "rollback was incomplete" text. The "Installing executable binaries..." line that `test_ssc24` needs is unchanged. Read only: PASS.
+- #998 and modes: `./setup.sh` runs with `umask 077`, but `install.sh` sets `umask 022` itself: PASS.
 - `chmod` refused during the install (`chmod` stub): the rollback skips the unchanged directory, reports "all changes were rolled back", leaves the tree identical and removes the backup directory: PASS (minor finding of the first review, fixed).
 - `stat` failing in the rollback gives an empty mode, so `chmod` is still tried and a failure still reported. Read only: PASS.
 - `set -e`: `previous` is declared separately from its assignment, so a failing `stat` aborts before any change; no caller runs `ensure_dir` in a condition: PASS.
