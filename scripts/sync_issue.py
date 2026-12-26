@@ -17,10 +17,12 @@ Usage:
   python3 scripts/sync_issue.py --issue 1 --complete-all [--local-only]
   python3 scripts/sync_issue.py --auto [--branch <branch_name>] [--local-only]
   python3 scripts/sync_issue.py --print-github-issue [--branch <branch_name>]
+  python3 scripts/sync_issue.py --print-issue-reference [--branch <branch_name>]
 
 Branches that fix a GitHub-only issue (review findings without a backlog id) are
 intentionally NOT registered in BRANCH_TO_ISSUE: --auto is a visible no-op for them and the
-commit message references the GitHub issue with an explicit "Closes #N".
+commit message references the GitHub issue with an explicit "Closes #N" when the change resolves the
+whole issue, "Refs #N" otherwise.
 
 Exit status: 0 success, 1 self-check or usage failure, 2 GitHub sync failed (the local
 backlog is not modified by the failure and nothing on GitHub is overwritten).
@@ -400,6 +402,26 @@ def github_failed(github_issue):
     return EXIT_GITHUB_FAILED
 
 
+def issue_reference(branch, content):
+    """Returns the pull request reference of the branch's GitHub issue, or None.
+
+    GitHub closes the issue on merge for "Closes", so it is used only when the backlog section
+    lists sub-issues and every checkbox in it, whatever its notation, is checked.
+    """
+    backlog_issue = BRANCH_TO_ISSUE.get(branch)
+    github_issue = BACKLOG_TO_GITHUB.get(backlog_issue)
+    if github_issue is None:
+        return None
+    boxes = [
+        box
+        for start, end in backlog_sections(content).get(backlog_issue, [])
+        for box in re.findall(r"^\s*[-*+] \[(.)\]", content[start:end], re.MULTILINE)
+    ]
+    subs = section_subissues(content, backlog_issue)
+    delivered = bool(subs) and all(done for _, done in subs) and all(b in "xX" for b in boxes)
+    return f"{'Closes' if delivered else 'Refs'} #{github_issue}"
+
+
 def run_auto(args, content):
     """Mirrors the branch's already-checked sub-issues to GitHub; never writes the backlog."""
     branch = args.branch or get_current_branch()
@@ -407,7 +429,7 @@ def run_auto(args, content):
         print(
             f"[INFO] Branch '{branch}' is not registered in BRANCH_TO_ISSUE (GitHub-only review "
             "finding or tooling branch): nothing to sync. Reference the GitHub issue with "
-            "'Closes #N' in the commit message."
+            "'Closes #N' in the commit message if the change resolves all of it, else 'Refs #N'."
         )
         return EXIT_OK
     backlog_issue = BRANCH_TO_ISSUE[branch]
@@ -449,6 +471,11 @@ def main():
         help="Mirror the branch's checked sub-issues to GitHub (never writes AI/BACKLOG.md)",
     )
     parser.add_argument("--print-github-issue", action="store_true", help="Print the branch's GitHub issue, if any")
+    parser.add_argument(
+        "--print-issue-reference",
+        action="store_true",
+        help="Print 'Closes #N' if every sub-issue is checked, else 'Refs #N'; nothing without an issue",
+    )
     parser.add_argument("--comment", type=str, help="Optional progress comment to post on GitHub issue")
     parser.add_argument("--branch", type=str, help="Branch name (default: current branch)")
     parser.add_argument("--backlog", type=str, default=BACKLOG_PATH, help="Path to AI/BACKLOG.md")
@@ -470,6 +497,12 @@ def main():
         github_issue = BACKLOG_TO_GITHUB.get(BRANCH_TO_ISSUE.get(branch))
         if github_issue:
             print(github_issue)
+        return EXIT_OK
+
+    if args.print_issue_reference:
+        reference = issue_reference(args.branch or get_current_branch() or "", content)
+        if reference:
+            print(reference)
         return EXIT_OK
 
     # Every syncing mode refuses to run on inconsistent mapping tables.

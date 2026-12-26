@@ -1,23 +1,21 @@
 # Candid Review Report
 
 - **Date**: 2026-12-26
-- **Target Branch**: `chore/contribution-rules`
-- **Base (merge-base)**: `58ce053b`
-- **Reviewed-Diff-Fingerprint**: `82dffa30482ba2542f9968825e6476eaa2fda4f54ac339771b15365f0a7de82c`
-- **Audited Files**: `.github/CODEOWNERS`, `.github/ISSUE_TEMPLATE/bug_report.yml`, `.github/ISSUE_TEMPLATE/config.yml`, `.github/ISSUE_TEMPLATE/feature_request.yml`, `.github/PULL_REQUEST_TEMPLATE.md`, `AI/walkthroughs/487_contribution_rules.md`, `CONTRIBUTING.md`, `Docs/CI_CD_AND_SECURITY.md`, `README.md`, `SECURITY.md`, `scripts/pr_checks_gate.sh`
+- **Target Branch**: `chore/maintainer-autonomy-refs`
+- **Base (merge-base)**: `03e0d7c8`
+- **Reviewed-Diff-Fingerprint**: `0d797e598cbbd626c3ff6208035e5af9a6da46e486eeb0fa5db9f7053d53cb00`
+- **Audited Files**: `.agents/skills/dev-workflow/SKILL.md`, `.agents/skills/traceability-agent/SKILL.md`, `AGENTS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/491_maintainer_agents_and_issue_reference.md`, `Docs/DEVELOPMENT_WORKFLOW.md`, `save.sh`, `scripts/pr_loop.sh`, `scripts/sync_issue.py`, `tests/invariants/src/sync_issue_contract.rs`
 
 ## 1. Executive Summary
 
-Second review. Contribution rules, GitHub metadata and a comment-only script edit. The first review (fingerprint `2ac9d294…`) requested changes: 1 major, 6 minor, 3 suggestions. Findings 1 to 9 are fixed. Finding 10 concerns `save.sh`, which this change does not touch; it is left to the owner. Three suggestions remain, none blocking.
+Second review. The change limits the autonomous merge loop to maintainers' agents and replaces an unconditional `Closes #N` in two release scripts with a reference computed by `scripts/sync_issue.py`. The first review (fingerprint `0e03de29…`) had 3 minor findings and 2 suggestions. The defects reported in findings 1 to 4 are fixed. Finding 5 was left alone on purpose, which is acceptable. No critical or major finding. One new minor finding: the text promises "any notation", and a few notations are still missed. One suggestion on the test.
 
-The patch of the first review had already been overwritten, so the new patch was compared with an earlier freeze (`87a7e70a…`). That comparison covers every later change.
-
-Not done: no cargo command was run, `soos-invariants` included. `shellcheck` was not run; `bash -n` passes on `scripts/pr_checks_gate.sh`. GitHub validates the issue forms and CODEOWNERS only once the files are pushed.
+Not done by the reviewer: the full `soos-invariants` suite, clippy and `cargo fmt --check` (the author reports 1744 passed and both checks clean; not verified here), `cargo deny`, and `shellcheck` (not installed). Only the `sync_issue` test filter was run: 15 passed. `save.sh` and `scripts/pr_loop.sh` were never run for real.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- Test files touched: none.
-- Removed or changed assertions: none.
+- Test files touched: `tests/invariants/src/sync_issue_contract.rs`, additions only (one helper, two tests).
+- Removed or changed assertions relative to the base: none.
 - New escape hatches: none.
 - Inline test modules: none.
 
@@ -25,45 +23,44 @@ Not done: no cargo command was run, `soos-invariants` included. `shellcheck` was
 
 ### Logic & Architecture
 
-- Ran the documented `git push --no-verify -u origin HEAD` in a scratch clone with a `pre-push` hook that always fails and no user git configuration: the first push and a follow-up push both succeed: PASS (finding 1 fixed).
-- The maintainer steps fetch `origin/main` before `--prepare`; the first review showed that a stale one gives another fingerprint: PASS (finding 2 fixed).
-- The documentation now says that the gate checks the verdict and the fingerprint, not the author, as `scripts/candid_subagent.sh` does: PASS (finding 3 fixed).
-- `ci.yml` matches "The candid review": the lint job name, the skipped dependents, the red `CI Success`, and `Clippy`, tests and `Security` running without `lint`: PASS.
-- The ruleset and settings statements match the API values read during the first review; `PROTECT_MAIN` was read again and is unchanged: PASS.
-- The walkthrough's description of #999 matches the pull request and its closing comment: PASS (finding 7 fixed); see suggestion 2.
+- Real backlog, all 55 registered branches: 52 `Closes`, 3 without a GitHub issue, 0 `Refs`. The stricter rule changes no existing result: PASS.
+- One checked sub-issue plus an open `**#22.2 (PR 2)**` box, `[~]`, `*` bullet, item without a box, nested box, tab indent, CRLF line, or box under a `####` heading: all give `Refs`: PASS (first finding 1 fixed).
+- Open box in a numbered list, in a block quote, with two spaces after the bullet, or an unboxed `- **#22.2 (PR 2)**`: gives `Closes`: FINDING 1.
+- `AGENTS.md`, `CONTRIBUTING.md`, the pull request template, `Docs/COMMIT_CONVENTION.md`, `Docs/DEVELOPMENT_WORKFLOW.md` section 7 and the `dev-workflow` skill now agree on who may run the loop and on the keywords: PASS (first finding 3 fixed).
+- The walkthrough now calls the closing keyword one of the reasons for closing #999, which matches the closing comment: PASS (first finding 4 fixed).
+- First finding 5 (older text in `Docs/DEVELOPMENT_WORKFLOW.md`, phase 5 box, and `Docs/CI_CD_AND_SECURITY.md` section 3): it predates this change, and `AGENTS.md` and section 7 state the limit. Leaving it is acceptable: PASS.
 
 ### PAM Concurrency & Deadlines
 
-- No file of `crates/pam` changes: PASS.
+- No file under `crates/` changes: PASS.
 
 ### Panic Safety & Fail-Closed
 
-- No production code changes: PASS.
+- No production Rust changes. A failed lookup gives an empty reference and a visible warning: PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- The invariants that read `scripts/pr_checks_gate.sh` select the `readonly ADVISORY_CHECKS=(` line, which is unchanged: PASS (by reading, not by running them).
+- Five wrong versions of the rule (sub-issues only, boxes only, boxes plus non-empty list, `-` bullets only, blank boxes only), checked against a copy of the fixtures: each breaks an assertion: PASS.
+- Removing `$ISSUE_REFERENCE` from `PR_BODY`, or adding a hard-coded `Fixes #`, breaks the script test's conditions in both scripts: PASS (first finding 2 fixed).
+- Adding a hard-coded `Closed #` does not: SUGGESTION 2.
 
 ### Memory, Bounds & Secrets
 
-- `scripts/secret_scan.sh --staged` passes. The documented `--unpushed HEAD` scan is the one the hook runs, and `&&` stops the push on a finding: PASS.
+- The new mode reads one local file and makes no network call. The new pattern has no nested repetition: PASS.
 
 ### Supply Chain & Automation
 
-- `scripts/pr_checks_gate.sh`: only header comment lines change: PASS.
-- CODEOWNERS changes only in its comments since the first freeze, where every pattern matched tracked files and the three owners had write access. The list is now described as a selection: PASS (finding 4 fixed).
-- `config.yml` parses, and its text no longer contradicts `SECURITY.md`, which now names the form to use: PASS (finding 5 fixed).
-- No gate is weakened: the review stays required, and the maintainer is told to read the diff before approving the CI run or checking it out: PASS.
+- `save.sh` and `scripts/pr_loop.sh` have the same blob ids as in the first review. Its fragment runs therefore still apply: with a fake `gh` under `set -euo pipefail`, `sync_issue.py` printing, printing nothing, failing or missing never stopped the script or put stray text in the body: PASS.
+- `bash -n` on both scripts: PASS. No workflow, dependency or permission change: PASS.
 
 ### English-Only Policy
 
-- Layer 1 (`scripts/candid_review.sh`) passes: PASS.
+- All added text is English: PASS.
 
 ## 4. Detailed Findings & Action Items
 
-1. **[SUGGESTION]** `SECURITY.md:13` — the bug form also makes the reporter tick "This report describes no vulnerability". Say that the box may be ticked in this case, since the issue holds no detail.
-2. **[SUGGESTION]** `AI/walkthroughs/487_contribution_rules.md`, "Why" — the closing comment gives first that #922 replaces the code changed by #999. The walkthrough omits this reason.
-3. **[SUGGESTION]** `save.sh` (not in this diff, carried over) — it opens pull requests with its own body, so the maintainers' pull requests skip the new template and its AI disclosure.
+1. **[MINOR]** `scripts/sync_issue.py:418` — the pattern `^\s*[-*+] \[(.)\]` misses open boxes in a numbered list (`1. [ ]`), in a block quote or with two spaces after the bullet, and an unboxed `- **#22.2 (PR 2)**` item is missed too. `Closes` is printed in those cases, while the docstring says "whatever its notation" and matrix row SIT6 says "in any notation". No registrable `### Issue #N` section uses these forms today, so no current branch is affected. Correction: name the supported form (a `-`, `*` or `+` list checkbox) in both texts, or widen the pattern.
+2. **[SUGGESTION]** `tests/invariants/src/sync_issue_contract.rs:386` — the keyword list omits `closed`, `fixed` and `resolved`, which GitHub also treats as closing keywords. Add them.
 
 ## 5. Final Verdict
 

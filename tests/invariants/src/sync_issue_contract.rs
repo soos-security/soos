@@ -311,3 +311,83 @@ fn test_release_scripts_never_silence_sync_failures() {
         }
     }
 }
+
+/// SIT6: the pull request reference printed for a branch registered to backlog #22 (GitHub #61).
+fn printed_reference(tag: &str, branch: &str, backlog: &str) -> String {
+    let copy = scratch_dir(tag).join("BACKLOG.md");
+    fs::write(&copy, backlog).expect("write backlog fixture");
+    let output = run_python(
+        &script_path(),
+        &[
+            "--print-issue-reference",
+            "--branch",
+            branch,
+            "--backlog",
+            copy.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert!(output.status.success(), "{}", combined(&output));
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn test_issue_reference_closes_only_a_fully_delivered_issue() {
+    let branch = "feat/camera-format-negotiation";
+    let done = "### Issue #22: camera\n\n- [x] **#22.1** — a\n- [x] **#22.2** — b\n";
+    let partial = "### Issue #22: camera\n\n- [x] **#22.1** — a\n- [ ] **#22.2** — b\n";
+    let empty = "### Issue #22: camera\n\nNo sub-issue.\n";
+    assert_eq!(printed_reference("ref_done", branch, done), "Closes #61");
+    assert_eq!(
+        printed_reference("ref_partial", branch, partial),
+        "Refs #61"
+    );
+    // An open box in a notation that the sub-issue pattern does not know still counts.
+    for (n, open) in [
+        "- [ ] **#22.2 (PR 2)**",
+        "- [~] **#22.2**",
+        "* [ ] **#22.2**",
+        "- **#22.2**",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let backlog = format!("### Issue #22: camera\n\n- [x] **#22.1** — a\n{open} — b\n");
+        let tag = format!("ref_other_{n}");
+        assert_eq!(
+            printed_reference(&tag, branch, &backlog),
+            "Refs #61",
+            "{open}"
+        );
+    }
+    // Nothing proves that the issue is delivered: never close it.
+    assert_eq!(printed_reference("ref_empty", branch, empty), "Refs #61");
+    assert_eq!(printed_reference("ref_none", "fix/some-finding", done), "");
+}
+
+#[test]
+fn test_release_scripts_take_the_issue_reference_from_sync_issue() {
+    for rel in ["save.sh", "scripts/pr_loop.sh"] {
+        let text = fs::read_to_string(workspace_root().join(rel)).expect("read release script");
+        assert!(
+            text.contains("sync_issue.py --print-issue-reference --branch \"$CURRENT_BRANCH\""),
+            "{rel} must ask sync_issue.py for the issue reference"
+        );
+        let body = text
+            .split_once("PR_BODY=\"")
+            .and_then(|(_, rest)| rest.split_once("\"\n"))
+            .map(|(body, _)| body)
+            .expect("PR_BODY string");
+        assert!(
+            body.lines().any(|line| line == "$ISSUE_REFERENCE"),
+            "{rel} must write the reference in the pull request body"
+        );
+        let lower = text.to_lowercase();
+        for keyword in ["close", "closes", "fix", "fixes", "resolve", "resolves"] {
+            assert!(
+                !lower.contains(&format!("{keyword} #")),
+                "{rel} must never write a closing keyword itself: a partial change would close the issue"
+            );
+        }
+    }
+}
