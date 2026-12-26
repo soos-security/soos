@@ -324,19 +324,19 @@ async fn exchange_on(
     Ok(decode_reply(&buf, request_id))
 }
 
-/// Decodes a framed reply: a refusal bound to the request, or a preview frame.
+/// Decodes a framed reply: a `Response` (always a refusal, never a frame) or a preview frame.
 fn decode_reply(buf: &[u8], request_id: &RequestId) -> Result<PreviewFrame, PreviewError> {
     if buf.len() <= MAX_MESSAGE_SIZE.saturating_add(4) {
         if let Ok(resp) = decode::<Response>(buf) {
-            if resp.matches_request(request_id) {
-                if resp
+            // Never retried as a frame: a foreign nonce can also decode as a `PreviewResponse`.
+            if !resp.matches_request(request_id)
+                || resp
                     .check_freshness(monotonic_now_ns(), MAX_RESPONSE_FUTURE_SKEW_NS)
                     .is_err()
-                {
-                    return Err(PreviewError::Protocol);
-                }
-                return Err(map_refusal(&resp));
+            {
+                return Err(PreviewError::Protocol);
             }
+            return Err(map_refusal(&resp));
         }
     }
     let mut resp: PreviewResponse = decode_preview(buf).map_err(|_| PreviewError::Protocol)?;

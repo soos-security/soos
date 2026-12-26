@@ -501,8 +501,9 @@ without an exit.
 and the next one comes in 180 ms each, the light of the
 curtain in 260 ms; while a scan runs there is one movement per 1200 ms, for at most 4.8 s after the
 scan started, then nothing is redrawn until the state changes. The banner and the curtain draw
-nothing at rest. The eyes are paced by their core (about 20 frames per second), which slows down and
-sleeps by itself (§14).
+nothing at rest. The eyes are paced by their core, which slows down and sleeps by itself (§14): about
+20 frames per second at rest, 6 to 8 % of one core, and 30 while they look around during a scan, about
+40 % (at most 5.5 s, then a pause; measured headless at 2560x1600, battery use: GitHub #1018).
 
 **Checking a change.** `scripts/gnome_lockscreen_check.sh [directory]` plays every design and every
 state in a real GNOME Shell inside a sandbox (no network, no system bus, its own home), checks what

@@ -125,6 +125,19 @@ mod tests {
             let back: PreviewResponse = decode_preview(&bytes).unwrap();
             prop_assert_eq!(back, resp);
         }
+
+        /// PHS8: a served preview (the empty one, or any frame of 64 bytes or more) never
+        /// decodes as a `Response`, so a client may treat every `Response` as "not a frame".
+        #[test]
+        fn prop_served_preview_is_never_a_response(resp in arb_preview_response()) {
+            let mut empty = resp.clone();
+            empty.data.clear();
+            prop_assert!(decode::<Response>(&encode_preview(&empty).unwrap()).is_err());
+            let mut frame = resp;
+            let size = frame.data.len().max(64);
+            frame.data.resize(size, 0);
+            prop_assert!(decode::<Response>(&encode_preview(&frame).unwrap()).is_err());
+        }
     }
 
     proptest! {
@@ -192,5 +205,35 @@ mod tests {
             decode_preview::<PreviewResponse>(&declared_over),
             Err(CodecError::DeclaredSizeTooLarge { .. })
         ));
+    }
+
+    /// PHS8: the longest payload the decoder accepts as a `Response` (every varint padded to
+    /// its maximum length) is 63 bytes, so no frame of 64 bytes or more can be one.
+    #[test]
+    fn test_longest_response_payload_is_63_bytes() {
+        let padded = |len: usize| {
+            let mut varint = vec![0x80u8; len];
+            varint[len - 1] = 0;
+            varint
+        };
+        let framed = |varints: [usize; 4]| {
+            let mut payload = vec![CURRENT_VERSION];
+            payload.extend_from_slice(&[0x11; REQUEST_ID_LEN]);
+            payload.extend(varints.into_iter().flat_map(padded));
+            let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+            frame.extend(payload);
+            frame
+        };
+        let longest = framed([5, 5, 10, 10]);
+        assert_eq!(longest.len() - 4, 63);
+        assert!(decode::<Response>(&longest).is_ok());
+        for longer in [
+            [6, 5, 10, 10],
+            [5, 6, 10, 10],
+            [5, 5, 11, 10],
+            [5, 5, 10, 11],
+        ] {
+            assert!(decode::<Response>(&framed(longer)).is_err());
+        }
     }
 }
