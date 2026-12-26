@@ -3,7 +3,7 @@
 - **Date**: 2026-12-26 (fifth review; replaces the one of `a682fbfd…`)
 - **Target Branch**: `feat/gnome-lock-designs`
 - **Base (merge-base)**: `309fc5b8` (the merge of `2053e2bb`, which holds `origin/main` `58ce053b`, is staged and not committed)
-- **Reviewed-Diff-Fingerprint**: `0da0309396df24e2ff6a9d56d7403e053a2a6f084c773167e51a1c9bb1446d9e`
+- **Reviewed-Diff-Fingerprint**: `4235b39debc2d91ba52f657a22130066dd77d65851bc6a2a540a6d499f3b1117`
 - **Audited Files**: the 55 files of the patch. Read in full: every change since `d7d3ba4f` except
   `AI/audits/2026-12-24/**` and walkthrough 481, which are byte for byte those of `origin/main`. The design files of
   `d7d3ba4f` that did not change since then rest on the fourth review and on the runs below.
