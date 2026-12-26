@@ -21,7 +21,8 @@ logo. The owner chose proposal A (same silhouette, repaired) on a before/after s
    (nonzero), because the background is another layer.
 4. The PNG icons do not change: at 96, 180, 192, 408 and 512 px the centre falls on a pixel edge.
 5. `crates/gui/src/brand.rs` stays the source; the web page and the motion prototype carry the same
-   path. The start-up reveal and `./setup.sh` already use welded contours and stay as they are.
+   path. The start-up reveal already uses welded contours, and `./setup.sh` draws its own pixel logo
+   (GitHub #998): both stay as they are.
 
 ## 3. Out of scope
 
