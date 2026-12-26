@@ -34,10 +34,11 @@ Item {
     readonly property int pendingMs: 1200
     readonly property int pendingBeats: 4
 
-    /* The design that did not load or stopped: the banner takes its place until the next lock. */
-    property string broken: ""
-    readonly property string picked: design !== "" && design === broken ? "banner" : design
-    readonly property bool hidden: (picked !== "curtain" && (topTaken || !primary)) || broken === "banner"
+    /* A design that did not load or stopped: the banner takes its place until the next lock. */
+    property bool designBroken: false
+    property bool bannerBroken: false
+    readonly property string picked: designBroken ? "banner" : design
+    readonly property bool hidden: (picked !== "curtain" && (topTaken || !primary)) || bannerBroken
     readonly property var files: ({curtain: "Curtain.qml", banner: "Banner.qml", eyes: "Eyes.qml"})
     readonly property bool pending: shown === "scanning" || shown === "awaiting_intent"
 
@@ -54,9 +55,14 @@ Item {
         return part.item.leave();
     }
 
-    function fail() {
-        if (picked !== "" && picked !== "off")
-            broken = picked;
+    function check() {
+        if (part.status !== Loader.Error && !part.stopped)
+            return;
+        part.stopped = false;
+        if (picked === "banner")
+            bannerBroken = true;
+        else
+            designBroken = true;
     }
 
     function startBeats() {
@@ -78,12 +84,12 @@ Item {
 
     Loader {
         id: part
+        property bool stopped: false
         anchors.fill: parent
         source: host.hidden || host.files[host.picked] === undefined ? "" : Qt.resolvedUrl(host.files[host.picked])
-        onStatusChanged: {
-            if (status === Loader.Error)
-                host.fail();
-        }
+        /* From one file that fails to the next, the status stays Error and does not change. */
+        onSourceChanged: checking.restart()
+        onStatusChanged: checking.restart()
         onLoaded: {
             item.reduced = Qt.binding(() => host.reduced);
             item.primary = Qt.binding(() => host.primary);
@@ -96,8 +102,16 @@ Item {
     Connections {
         target: part.item
         function onFailed() {
-            host.fail();
+            part.stopped = true;
+            checking.restart();
         }
+    }
+
+    /* Not at once: `picked` may be what is changing when a part fails. */
+    Timer {
+        id: checking
+        interval: 1
+        onTriggered: host.check()
     }
 
     /* One beat of the design per pendingMs while a scan runs, at most pendingBeats. */

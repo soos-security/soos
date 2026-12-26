@@ -6,6 +6,7 @@
  * Plasma5Support "executable" engine, at most one run at a time, and publishes `scanState`
  * (idle, scanning, not_recognized or awaiting_intent) and `remoteView`. The command is a fixed
  * absolute path without shell metacharacters, so KProcess runs it directly, without a shell.
+ * A second fixed command, `soos-lockstatus --design`, gives the user's design once.
  * Every failure reads Idle: a run that does not finish within WATCHDOG_TICKS polls is dropped,
  * and a view older than STALE_TICKS polls is cleared.
  *
@@ -29,14 +30,18 @@ Item {
     readonly property int watchdogTicks: 6
     readonly property int staleTicks: 6
     readonly property string command: Once.commandFor(Qt.resolvedUrl("."))
+    readonly property string designCommand: Once.designCommandFor(Qt.resolvedUrl("."))
 
     property string scanState: "idle"
     property bool remoteView: false
+    /* The user's design, empty until it is read: once, like the greeter itself lives once. */
+    property string design: ""
     /* Counts the transitions into not_recognized (one shake each). */
     property int failures: 0
 
     property int pendingTicks: 0
     property int idleTicks: 0
+    property int designTicks: 0
 
     readonly property bool switchedOff: killSwitch.status !== FolderListModel.Ready || killSwitch.count > 0
     readonly property bool running: active && !switchedOff
@@ -55,6 +60,7 @@ Item {
             bridge.disconnectSource(sources[i]);
         pendingTicks = 0;
         idleTicks = 0;
+        designTicks = 0;
         applyView(Once.idleView());
     }
 
@@ -62,7 +68,16 @@ Item {
         idleTicks = idleTicks + 1;
         if (idleTicks > staleTicks)
             applyView(Once.idleView());
-        if (bridge.connectedSources.length > 0) {
+        if (design === "") {
+            if (bridge.connectedSources.indexOf(designCommand) < 0)
+                bridge.connectSource(designCommand);
+            designTicks = designTicks + 1;
+            if (designTicks > watchdogTicks) {
+                bridge.disconnectSource(designCommand);
+                design = Once.DEFAULT_DESIGN;
+            }
+        }
+        if (bridge.connectedSources.indexOf(command) >= 0) {
             pendingTicks = pendingTicks + 1;
             if (pendingTicks <= watchdogTicks)
                 return;
@@ -95,6 +110,11 @@ Item {
         connectedSources: []
         onNewData: (sourceName, data) => {
             bridge.disconnectSource(sourceName);
+            if (sourceName === feed.designCommand) {
+                if (feed.running && feed.design === "")
+                    feed.design = Once.designFrom(data);
+                return;
+            }
             feed.pendingTicks = 0;
             if (!feed.running || sourceName !== feed.command)
                 return;
