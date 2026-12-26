@@ -41,7 +41,9 @@ tokio::task_local! {
 /// detection: one face (live or not, matching or not), several faces, a quality-gate rejection,
 /// a face too far, a presentation-attack refusal, or an error of a later stage. No face, a face
 /// below the detector confidence, an input error before the detection and an inference error
-/// (whose stage is unknown) are not hits. Without this wrapper nothing is stamped (the absence-lock probe).
+/// (whose stage is unknown) are not hits. An inference cut off by the deadline counts as a hit
+/// whatever it would have found, so the bit never tells a slow live face from a spoof veto
+/// (VPAD-01, GitHub #631). Without this wrapper nothing is stamped (the absence-lock probe).
 pub async fn observe_faces<F: std::future::Future>(marker: FaceMarker, run: F) -> F::Output {
     FACE_MARKER.scope(marker, run).await
 }
@@ -604,6 +606,11 @@ async fn consensus_loop(
                                 let Ok(outcome) = tokio::time::timeout(budget, job).await else {
                                     debug!("Inference overran the deadline; finalizing without it");
                                     inference_abandoned = true;
+                                    // A spoof veto stamps the face-in-view bit: so must this
+                                    // capture, or the bit would tell the two apart.
+                                    if let Some(marker) = face_marker.as_ref() {
+                                        marker.mark(start_ns, None);
+                                    }
                                     break;
                                 };
                                 outcome

@@ -1,5 +1,5 @@
 //! Contract tests of the denial release cut-off (review VPAD-01, GitHub #631; ADR 2026-12-26
-//! "A Face Denial Never Waits for a Late Inference"; matrix DRC1–DRC7).
+//! "A Face Denial Never Waits for a Late Inference"; matrix DRC1–DRC8).
 //!
 //! Every face denial is released at the request deadline. A non-match runs captures until that
 //! deadline, so its last inference could overrun it and delay the answer, while a
@@ -39,6 +39,7 @@ use soos_daemon::inference::{
     InferenceGate, InferencePriority, RequestDeadline, MAX_INFERENCE_ESTIMATE_MS,
     RESPONSE_WRITE_MARGIN_MS,
 };
+use soos_daemon::lock_state::LockStateBoard;
 use soos_daemon::pipeline::{current_boot_nanos, current_monotonic_nanos};
 use soos_inference_ort::{AttackType, FaceDetector, PadResult};
 use soos_policy::{ConsensusDecision, FrameClass, ThresholdConfig};
@@ -193,6 +194,15 @@ async fn test_drc_background_run_still_waits_for_its_inference() {
 /// Answer to one `Auth` through a real dispatcher with the production reason disclosure:
 /// verdict, reason, and milliseconds between the request and the issued response.
 async fn auth(parts: &PipelineParts, uid: u32) -> (Verdict, ReasonClass, u64) {
+    auth_on_board(parts, uid, LockStateBoard::new()).await
+}
+
+/// [`auth`] publishing its scan on `board`.
+async fn auth_on_board(
+    parts: &PipelineParts,
+    uid: u32,
+    board: LockStateBoard,
+) -> (Verdict, ReasonClass, u64) {
     let health = Arc::new(HealthState::new());
     health.set_socket_ready(true);
     health.set_camera_ready(true);
@@ -203,7 +213,8 @@ async fn auth(parts: &PipelineParts, uid: u32) -> (Verdict, ReasonClass, u64) {
         enforce_active_session: false,
         logind_sessions_dir: parts.temp.path().to_path_buf(),
     };
-    let dispatcher = ConnectionDispatcher::with_pipeline(config, health, parts.components.clone());
+    let dispatcher = ConnectionDispatcher::with_pipeline(config, health, parts.components.clone())
+        .with_lock_state_board(board);
     let sock_path = parts.temp.path().join("drc.sock");
     let listener = UnixListener::bind(&sock_path).unwrap();
     tokio::spawn(async move {
@@ -310,4 +321,28 @@ async fn test_drc_abandoned_capture_after_empty_ones_answers_like_a_spoof() {
     });
     assert_plain_denial_at_the_floor("after empty captures", auth(&parts, uid).await);
     assert_eq!(parts.inferences(), 1, "the face was reached and stalled");
+}
+
+/// DRC8: the face-in-view bit of the lock screen (GitHub #840) does not tell them apart either:
+/// a spoof veto sets it, so an abandoned capture sets it too, and `LockStateFace` still never
+/// depends on the presentation-attack result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_drc_abandoned_capture_sets_the_face_bit_like_a_spoof() {
+    let uid = nix::unistd::getuid().as_raw();
+    for (what, spoof) in [("spoof", true), ("live", false)] {
+        let parts = auth_parts(uid).await;
+        if spoof {
+            parts
+                .pad
+                .set_result(PadResult::spoof(0.05, AttackType::ScreenReplay));
+        }
+        stall_inference(&parts, 1, STALL);
+        let board = LockStateBoard::new();
+        let (verdict, ..) = auth_on_board(&parts, uid, board.clone()).await;
+        assert_eq!(verdict, Verdict::Deny, "{what}");
+        assert!(
+            board.face_in_view(uid, current_monotonic_nanos().unwrap()),
+            "{what}: face-in-view bit"
+        );
+    }
 }

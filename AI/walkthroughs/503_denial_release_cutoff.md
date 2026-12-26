@@ -6,8 +6,9 @@
   `tokio::time::timeout`, bounded by what is left of the request deadline. On expiry the run is finalized with
   the captures already evaluated. A presence (`Background`) run waits as before.
 - `crates/daemon/src/dispatcher.rs`: such a run is always answered `Deny` / `ScoreBelowThreshold`, what a
-  non-root peer gets for a spoof veto.
-- `crates/daemon/tests/it/denial_release_cutoff_tests.rs`: contracts DRC1 to DRC7.
+  non-root peer gets for a spoof veto. The abandoned capture also sets the face-in-view bit of the lock screen,
+  as a spoof veto does.
+- `crates/daemon/tests/it/denial_release_cutoff_tests.rs`: contracts DRC1 to DRC8.
 - ADR 2026-12-26 "A Face Denial Never Waits for a Late Inference", `Docs/DAEMON.md` §4,
   `Docs/POLICY_CRATE.md` §4.2.
 
@@ -29,7 +30,8 @@ corrected once while writing it: one sample is clamped to 1000 ms and weighs 1/4
 The first candid review found that the cut-off alone moved the leak from the timing to the verdict. The
 embedding runs only after PAD passed, so a client that tunes its deadline could have a live first capture
 abandoned (`Unavailable`) and a spoof evaluated in time (`Deny`). DRC6 and DRC7 failed on that version and pass
-with the dispatcher rule.
+with the dispatcher rule. The second review found the same difference in the face-in-view bit (`LockStateFace`,
+GitHub #840), set by a spoof and not by an abandoned capture: DRC8 failed, then passed once both set it.
 
 ## Measurements
 
@@ -55,11 +57,15 @@ requests before and after when not loaded. When loaded:
 - after, 249 of 250: the one refusal is a cut-off. Its third inference had run for 353 ms (estimate 269 ms) at the
   floor; whether it would have ended within the 50 ms is not known.
 
-These runs predate the dispatcher rule for abandoned inferences, which changes the reason, not the timing.
+These runs predate the dispatcher rule for abandoned inferences, which changes the verdict and the reason, not
+the timing.
 
 ## Limits
 
 - Measured on one PC, with a mock camera and outside the service's cgroup.
 - An unlock whose last capture ends in the 50 ms after the floor is now refused, and a spoof seen only by the
   abandoned capture does not arm the back-off (ADR item (4)).
+- An empty room whose inference is cut off also sets the face-in-view bit (ADR item (4)).
+- How long the inference slot stays busy and the latency estimate still depend on earlier inferences, as before
+  this change (ADR item (6)).
 - The reliability of the VPAD-01 test itself under full load is GitHub #1026.
