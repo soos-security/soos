@@ -629,7 +629,7 @@ boot unit that would write host state (`systemd-sysctl`, `systemd-modules-load`,
 V4L2, media, TPM and rfkill nodes before systemd starts, and the script fails if the host
 `kernel.*`, `vm.*` or `fs.*` sysctls differ after the run (`--privileged` keeps `CAP_MKNOD`, so
 these are mitigations: the image never runs untrusted code). It rebuilds
-`soos-daemon` and `soos-admin` (`cargo build --locked --release`), installs them with
+`soos-daemon`, `soos-admin` and `pam_soos.so` (`cargo build --locked --release`), installs them with
 `scripts/install.sh --allow-missing --skip-models --distro none`, and asserts:
 
 | Part | Behaviour observed with `systemctl` |
@@ -639,9 +639,11 @@ these are mitigations: the image never runs untrusted code). It rebuilds
 | 3 | Manifest present, corrupt models: 5 runs, then "Start request repeated too quickly" (about 11 s, inside `StartLimitIntervalSec=320`); a later start is refused. systemd 255 reports `Result=exit-code`, the first failure of the run |
 | 2 | Models deployed by `scripts/download_models.sh`, `[pipeline] use_mock_camera = true`: `systemctl start` returns after `READY=1` with the socket already bound (`0660 root:soos`); start-to-ready about 0.7–0.8 s on a 16-thread laptop CPU; `scripts/wait_daemon_ready.sh` reports healthy |
 | 5 | `systemctl stop`: graceful drain, exit 0, socket removed, no SIGKILL |
+| 6 | Upgrade over a live install (section 9.5) |
+| 7 | The packaged `doas`, whose PAM file includes `common-auth`, reaches the real `pam_soos.so` and the real daemon: refused the face under the default `[auth]` policy; with `elevation = "allow"` the same request reaches the enrolment lookup (GitHub #927) |
 
 `--models auto` (default) copies the host's `/var/lib/soos/models` read-only when present,
-otherwise parts 2 and 5 are reported as SKIPPED; `--models download` (CI job `systemd-unit`)
+otherwise parts 2, 5 and 7 are reported as SKIPPED; `--models download` (CI job `systemd-unit`)
 downloads and verifies them inside the container.
 
 ### 8.2 `daemon.toml` is validated fail-closed

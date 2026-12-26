@@ -77,3 +77,76 @@ fn test_dipc04_unknown_value_is_a_hard_error() {
         assert_toml_rejected(&toml, "[auth] elevation");
     }
 }
+
+// GitHub #927: `[auth] extra_face_services`.
+
+const EXTRA_KEY: &str = "[auth] extra_face_services";
+
+#[test]
+fn test_efs9_extra_face_services_default_to_none() {
+    for toml in ["", "[auth]\n", "[auth]\nextra_face_services = []\n"] {
+        assert!(accepted(toml).auth.extra_face_services.is_empty(), "{toml}");
+    }
+}
+
+/// The key is applied, known to the unknown-key check, and leaves the default policy alone.
+#[test]
+fn test_efs9_extra_face_services_are_read() {
+    let config = accepted("[auth]\nextra_face_services = [\"mylock\", \"other.lock\"]\n");
+    assert_eq!(config.auth.extra_face_services, ["mylock", "other.lock"]);
+    assert_eq!(config.auth.elevation, ElevationPolicy::Deny);
+    assert!(config.warnings.is_empty(), "{:?}", config.warnings);
+}
+
+/// A privilege tool, one of its aliases or a malformed name refuses the whole file, and the
+/// error never repeats the value.
+#[test]
+fn test_efs9_privilege_tools_and_malformed_names_are_a_hard_error() {
+    for name in [
+        "sudo",
+        "sudo-i",
+        "su",
+        "su-l",
+        "runuser",
+        "runuser-l",
+        "polkit-1",
+        "doas",
+        "please",
+        "",
+        ".hidden",
+        "../sudo",
+        "my lock",
+        "my\\nlock",
+    ] {
+        let toml = format!("[auth]\nextra_face_services = [\"mylock\", \"{name}\"]\n");
+        assert_toml_rejected(&toml, EXTRA_KEY);
+    }
+    let long = "a".repeat(65);
+    assert_toml_rejected(
+        &format!("[auth]\nextra_face_services = [\"{long}\"]\n"),
+        EXTRA_KEY,
+    );
+    let Err(err) = DaemonConfig::from_toml_str("[auth]\nextra_face_services = [\"zz/zz\"]\n")
+    else {
+        panic!("must be refused");
+    };
+    assert!(!err.to_string().contains("zz/zz"), "{err}");
+}
+
+#[test]
+fn test_efs9_extra_face_services_are_bounded() {
+    let list = |n: usize| {
+        let names: Vec<String> = (0..n).map(|i| format!("\"lock{i}\"")).collect();
+        format!("[auth]\nextra_face_services = [{}]\n", names.join(", "))
+    };
+    assert_eq!(accepted(&list(16)).auth.extra_face_services.len(), 16);
+    assert_toml_rejected(&list(17), EXTRA_KEY);
+}
+
+#[test]
+fn test_efs9_wrong_type_is_refused() {
+    for value in ["\"mylock\"", "[1]", "true"] {
+        let toml = format!("[auth]\nextra_face_services = {value}\n");
+        assert!(DaemonConfig::from_toml_str(&toml).is_err(), "{toml}");
+    }
+}

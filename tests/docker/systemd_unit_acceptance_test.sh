@@ -39,6 +39,12 @@
 #           byte-identical and the unit enabled; with models, an active daemon
 #           is restarted on the new binary (plain re-run and --start) and
 #           reports is_healthy. Without models the health half is SKIPPED.
+#   Part 7. The real doas (GitHub #927): the packaged /etc/pam.d/doas includes
+#           common-auth, so doas loads the real pam_soos.so and asks the real
+#           daemon. With the shipped [auth] default the daemon refuses the
+#           service "doas" before any face step and the command does not run;
+#           with elevation = "allow" the same request reaches the enrolment
+#           lookup, which proves that the refusal is the policy's.
 #
 # Model sources for parts 2 and 5 (--models):
 #   auto      host if /var/lib/soos/models/manifest.toml exists on the host,
@@ -87,6 +93,7 @@ readonly HOST_MODELS_DIR="/var/lib/soos/models"
 readonly IN_CONTAINER_HOST_MODELS="/host-models"
 readonly BUILDER_IMAGE="soos-sua-builder"
 readonly RUNTIME_IMAGE="soos-sua-runtime"
+readonly DOAS_USER="soos-doas"
 readonly SHIPPED_START_LIMIT_BURST=5
 readonly SHIPPED_START_LIMIT_INTERVAL_S=320
 # "Well under TimeoutStartSec=60": readiness must take less than half of it.
@@ -229,6 +236,10 @@ if [[ "${MODE}" = "host" ]]; then
     "${DOCKER}" run "${build_args[@]}" \
         "${BUILDER_IMAGE}" \
         cargo build --locked --release -p soos-daemon -p soos-admin-cli
+    info "Building the release PAM module (part 7: real doas)..."
+    "${DOCKER}" run "${build_args[@]}" \
+        "${BUILDER_IMAGE}" \
+        cargo build --locked --release -p soos-pam
 
     run_args=(
         --detach --name "${CONTAINER}"
@@ -763,6 +774,62 @@ part6_reinstall_preserves_state() {
     success "Part 6: re-running scripts/install.sh kept master.key, ${UPGRADE_TEMPLATE}, /etc/soos/daemon.toml, /etc/pam.d, /var/lib/pam and the PAM snapshot byte-identical; ${UNIT} stays enabled."
 }
 
+# Part 7 helper — starts the daemon on a mock-camera daemon.toml with the given [auth] lines,
+# runs `doas true` as ${DOAS_USER} without a terminal (so no password can be typed) and prints
+# the daemon's journal of that run, without colours.
+doas_attempt_journal() {
+    printf '%s\n' '# doas test: no camera and no logind in the container' \
+        '[pipeline]' 'use_mock_camera = true' \
+        '[dispatcher]' 'enforce_active_session = false' "$@" > /etc/soos/daemon.toml
+    # The runs of the earlier parts count towards StartLimitBurst.
+    systemctl reset-failed "${UNIT}"
+    systemctl restart "${UNIT}"
+    bash /workspace/scripts/wait_daemon_ready.sh --socket "${SOCKET}" \
+        --manifest "${MANIFEST}" --admin /usr/bin/soos-admin --timeout 10 >/dev/null \
+        || fail "Part 7: the daemon is not ready"
+    local cursor
+    cursor="$(journal_cursor)"
+    if timeout 30 setsid -w runuser -u "${DOAS_USER}" -- doas true </dev/null >/dev/null 2>&1; then
+        fail "Part 7: doas ran a command as root without a password"
+    fi
+    journalctl --sync
+    journal_since "${cursor}" | sed -e 's/\x1b\[[0-9;]*m//g'
+}
+
+# Part 7 — the real doas gets no face under the shipped default (GitHub #927, EFS11).
+part7_doas_gets_no_face_by_default() {
+    if [[ ! -f "${MANIFEST}" ]]; then
+        warn "SKIPPED: part 7 (real doas) needs the real models (--models host|download)."
+        return 0
+    fi
+    [[ -u /usr/bin/doas ]] || fail "Part 7: /usr/bin/doas is not a setuid program"
+    grep -Eq '^@include[[:space:]]+common-auth' /etc/pam.d/doas \
+        || fail "Part 7: the packaged /etc/pam.d/doas no longer includes common-auth"
+    grep -q 'pam_soos\.so' /etc/pam.d/common-auth || fail "Part 7: soos is not active in common-auth"
+    [[ -f "$(find /usr/lib /lib -name pam_soos.so -print -quit)" ]] || fail "Part 7: pam_soos.so is not installed"
+    id "${DOAS_USER}" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "${DOAS_USER}"
+    printf '%s:%s\n' "${DOAS_USER}" 'container-only' | chpasswd
+    (umask 077 && printf 'permit %s as root\n' "${DOAS_USER}" > /etc/doas.conf)
+
+    local refusal='refuses face authentication for a service that is not a known login or lock screen'
+    local not_enrolled='Target UID is not enrolled' log
+    log="$(doas_attempt_journal)"
+    grep -F "${refusal}" <<< "${log}" | has -F 'service="doas"' \
+        || fail "Part 7: the daemon did not refuse the service doas by default: ${log}"
+    if grep -qF "${not_enrolled}" <<< "${log}"; then
+        fail "Part 7: a refused doas still reached the enrolment lookup"
+    fi
+
+    # Control: the same doas, opted in, passes the policy step and stops at the enrolment lookup.
+    log="$(doas_attempt_journal '[auth]' 'elevation = "allow"')"
+    grep -qF "${not_enrolled}" <<< "${log}" \
+        || fail "Part 7: with elevation = allow, doas did not reach the enrolment lookup: ${log}"
+    if grep -qF "${refusal}" <<< "${log}"; then
+        fail "Part 7: elevation = allow still refuses doas"
+    fi
+    success "Part 7: the real doas is refused the face under the shipped [auth] default, before the enrolment lookup; with elevation = allow the same request passes the policy step."
+}
+
 case "${STAGE}" in
     install)
         wait_for_boot
@@ -786,6 +853,7 @@ case "${STAGE}" in
         ;;
     upgrade)
         part6_reinstall_preserves_state
+        part7_doas_gets_no_face_by_default
         ;;
     *)
         fail "Unknown stage '${STAGE}' (expected install, after-reboot or upgrade)"

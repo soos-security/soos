@@ -192,9 +192,12 @@ follows the `/etc` symlink into the store and checks the target is a regular fil
 indirection is safe.
 
 **Face for `sudo` is a second opt-in.** Listing `sudo` in `services.soos.pam.services` is not
-enough since ADR 2026-12-03: the daemon refuses face for `sudo`, `su`, `runuser` and `polkit-1`
-by default (`[auth] elevation = "deny"`). To get face `sudo` back, also set
+enough since ADR 2026-12-03: the daemon refuses face for `sudo` and every other service that is
+not a known login or lock screen by default (`[auth] elevation = "deny"`). To get face `sudo` back, also set
 `services.soos.settings = { auth.elevation = "allow"; };` (the daemon restarts on the change).
+For a lock screen that the daemon does not know, use
+`services.soos.settings = { auth.extra_face_services = [ "my-lock-screen" ]; };` instead
+(`Docs/DAEMON.md`, `[auth]`).
 
 **PAM activation stays opt-in**, exactly as everywhere else in soos (`scripts/setup.sh` never
 activates PAM either). For each name in `services.soos.pam.services` the module inserts:
