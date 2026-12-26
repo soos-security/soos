@@ -1,9 +1,9 @@
 # Candid Review Report
 
-- **Date**: 2026-12-26
+- **Date**: 2026-12-27
 - **Target Branch**: `fix/elevation-allow-list`
-- **Base (merge-base)**: `9b06446c`
-- **Reviewed-Diff-Fingerprint**: `57bb63e741fc13514103fb0987c7a4f883378bf019cfd2d17c6e4c58d8dc5d13`
+- **Base (merge-base)**: `90e324e9`
+- **Reviewed-Diff-Fingerprint**: `2bf1a6c238bdccbbb4cf17d0ca7c6fd6fdf5f79c31f607614576bc84a6f5e8cf`
 - **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_face_service_allow_list.md`, `AI/walkthroughs/501_face_service_allow_list.md`, `Docs/CI_CD_AND_SECURITY.md`, `Docs/DAEMON.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/DIY_SECURITY_KEY.md`, `Docs/NIXOS.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/PAM_MODULE.md`, `README.md`, `crates/daemon/src/config.rs`, `crates/daemon/src/dispatcher.rs`, `crates/daemon/tests/it/auth_elevation_config_tests.rs`, `crates/daemon/tests/it/face_service_scope_tests.rs`, `crates/daemon/tests/it/hwkey_unlock_tests.rs`, `crates/daemon/tests/it/last_unlock_tests.rs`, `crates/daemon/tests/it/proximity_gate_tests.rs`, `crates/protocol/src/service.rs`, `tests/docker/Dockerfile.systemd`, `tests/docker/systemd_unit_acceptance_test.sh`, `tests/invariants/src/face_service_scope_contract.rs`, `tests/physical/screensaver_test.md`
 
 ## 1. Executive Summary
@@ -12,11 +12,15 @@ Under the default `[auth] elevation = "deny"`, dispatcher step 6f now accepts a 
 
 No CRITICAL or MAJOR defect was found, and no MINOR finding is open.
 
-**Second pass**, at `4f4f2d36`. The first pass read the staged change on `00d3c555` (fingerprint `250fb646...`) and left three MINOR findings. The two frozen patches were compared line by line. The differences are: the three corrections, the walkthrough number (503 to 501) and its section 7, two line counts, the rustfmt layout of one assertion, and the new neighbour in `AI/DECISIONS.md`. No line of production code, no test logic and no line of the Docker harness differs.
+**Third pass**, at `56dc966f`. The first pass (base `00d3c555`) left three MINOR findings; the second (base `9b06446c`, fingerprint `57bb63e7...`) found them corrected. The frozen patches of the second and third passes were compared line by line. Only documents differ: EFS11 is Verified, with the matching line of the walkthrough and item (8) of the ADR; one line count (19,473, checked); and the new neighbour in `AI/DECISIONS.md`. The change makes the same edits to production code, tests and the Docker harness as before.
 
-**Merge**: `4f4f2d36` joins `b6c88d82` and `9b06446c` (GitHub #1031). Compared with an automatic merge, only `AI/DECISIONS.md` (both entries kept, no marker left), the spec, the walkthrough and this report differ. `AI/DECISIONS.md` equals the one of `main` plus one line. #1031 moves the preview frame preparation to `soos-vision` and does not touch the files of the policy. `crates/daemon/src` has 19,469 lines, as the walkthrough says.
+**Merge**: `56dc966f` joins `7ae65ee0` and `90e324e9` (GitHub #1032). Compared with an automatic merge, only `AI/DECISIONS.md` (both entries kept, no marker left), the matrix, the walkthrough and this report differ. `AI/DECISIONS.md` equals the one of `main` plus one line.
 
-**This review was made by reading only.** Nothing was compiled and no test, clippy, `cargo deny` or Docker harness was run: a full test run was in progress during both passes and its result is unknown to the reviewer. Part 7 of the systemd harness has never run anywhere; it was traced by hand.
+**With GitHub #1032** (the key is verified before the PIN relay): that change alters how the relay picks a key, inside `KeyUnlock::run`. It does not alter the decision to start the relay: `dispatcher.rs`, `wants_key`, `skips_face` and `face_outcome` are untouched. A service refused at step 6f returns `Unavailable`/`PolicyRefused`, which `face_outcome` reads as `NotMatched`; `wants_key` then answers `None` in the three modes, so neither the new probe nor the PIN exchange runs. `test_efs6` still proves it: the test opener counts a call before it runs the new `holds_credential`, the test expects zero calls and no challenge, and the new `Unproven` refusal answers `Deny`, not the expected `Unavailable`.
+
+**This review was made by reading only.** Nothing was compiled and no test, clippy, `cargo deny` or Docker harness was run: a full test run was in progress during each pass and its result is unknown to the reviewer.
+
+**EFS11 evidence, read in the CI log**: job 160848589564 ("systemd unit acceptance (Docker)", run 52021993485, head `7ae65ee0`, success, models downloaded) prints the `[OK] Part 7` line. That run is older than the merge of #1032. The harness, the PAM module, the protocol crate, the packaging and the scripts are the same at the present head; in the daemon only `hwkey_unlock.rs` changed, and the harness sets no key mode.
 
 ## 2. Test Changes (mechanical listing)
 
@@ -50,7 +54,7 @@ No CRITICAL or MAJOR defect was found, and no MINOR finding is open.
 
 ### Supply Chain & Automation
 - One Ubuntu package (`opendoas`, universe) in a test image; no crate, no workflow change. PASS.
-- Part 7, traced line by line:
+- Part 7, traced line by line in the first pass, then passed in CI:
   - `set -e` is off inside `$(doas_attempt_journal)`, but each failure there ends in the readiness probe, whose explicit `fail` leaves the subshell with 1 and stops the script at `log=`. PASS.
   - `reset-failed` on an active unit clears the start-limit counter, so the two restarts cannot meet `StartLimitBurst=5`. PASS.
   - The noble package ships `/etc/pam.d/doas` and a 4755 `/usr/bin/doas`; the Debian patch replaces `system-auth` with `@include common-auth`. PASS.
@@ -73,9 +77,9 @@ Not blocking:
 
 - **[SUGGESTION]** `crates/protocol/src/service.rs:92` — the extra key accepts `chsh`, `chfn`, `passwd` and `sshd`, although the ADR names `chsh` and `chfn` as part of the problem. This follows the six names of the owner decision; the documentation warns about it. Kept by the author for that reason.
 - **[SUGGESTION]** `crates/gui/src/onboarding.rs:92` — "It is off for sudo, su and polkit" is still true but no longer complete. Left to the rework of that interface.
-- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md` EFS1 to EFS10 — marked Verified while a full test run was still in progress. Confirm its result before the push. EFS11 is correctly Pending.
+- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md` EFS1 to EFS10 — marked Verified while a full test run was still in progress. Confirm its result before the push.
 
-Not verified: the result of any test; part 7 in a real container; the service names `lxdm` and `cinnamon-screensaver` (the spec states this limit) and the other names not listed in section 3; any lock screen on real hardware; the walkthrough's account of the red phase.
+Not verified: the result of the full test run; part 7 at the present head; the service names `lxdm` and `cinnamon-screensaver` (the spec states this limit) and the other names not listed in section 3; any lock screen on real hardware; the walkthrough's account of the red phase.
 
 ## 5. Final Verdict
 
