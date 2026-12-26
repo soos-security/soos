@@ -1,4 +1,5 @@
-//! Daemon-side preparation of preview frames (review finding CAM-14, GitHub #196).
+//! Preparation of the camera preview frames served by `soos-daemon` (review finding CAM-14,
+//! GitHub #196). The daemon re-exports it as `soos_daemon::preview_image` (GitHub #671).
 //!
 //! A raw camera frame can exceed `MAX_PREVIEW_MESSAGE_SIZE` (2 MiB): a 1920x1080 YUYV frame is
 //! 4,147,200 bytes. Encoding it failed with `CodecError::MessageTooLarge`, which closed the
@@ -22,10 +23,10 @@
 //! only Grey, YUYV (even width) and RGB24 up to 640x480: [`remote_preview_image_for_frame`]
 //! prepares its frames, decoding MJPEG and NV12 and bounding both dimensions.
 //!
-//! Only preview-authorized peers ever receive the result (see [`crate::preview`]); no pixel
-//! data is logged, and every intermediate buffer is zeroized.
+//! Only preview-authorized peers ever receive the result (the daemon checks them, see
+//! `soos_daemon::preview`); no pixel data is logged, and every intermediate buffer is zeroized.
 
-use soos_camera_v4l::{Frame, PixelFormat, SensorType};
+use soos_frame::{Frame, PixelFormat, SensorType};
 use soos_protocol::types::MAX_PREVIEW_MESSAGE_SIZE;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -127,7 +128,7 @@ pub fn preview_image_for_frame(frame: &Frame) -> PreviewImage {
 /// IR rule first (greyscale, bounded like any other frame), then a Grey or RGB24 frame within
 /// 640x480 (and YUYV with an even width) is forwarded unchanged; anything else (MJPEG, NV12,
 /// odd-width YUYV, taller or wider frames) is decoded with the bounded
-/// `soos_vision::convert_to_rgb` (MJPEG only) and decimated by the integer step
+/// [`crate::convert_to_rgb`] (MJPEG only) and decimated by the integer step
 /// `max(ceil(w/640), ceil(h/480), 1)` into Grey (Grey sources) or RGB24. An unconvertible
 /// frame is the explicit empty image. The output never exceeds 640x480x3 bytes.
 pub fn remote_preview_image_for_frame(frame: &Frame) -> PreviewImage {
@@ -205,8 +206,7 @@ fn infrared_luma(frame: &Frame) -> Option<Zeroizing<Vec<u8>>> {
         PixelFormat::Rgb24 => rgb_luma(data.get(..pixels.checked_mul(3)?)?),
         PixelFormat::Mjpeg => {
             let rgb = Zeroizing::new(
-                soos_vision::convert_to_rgb(&frame.data, frame.width, frame.height, frame.format)
-                    .ok()?,
+                crate::convert_to_rgb(&frame.data, frame.width, frame.height, frame.format).ok()?,
             );
             rgb_luma(rgb.get(..pixels.checked_mul(3)?)?)
         }
@@ -256,11 +256,11 @@ fn downscale_within(
         return None;
     }
 
-    // MJPEG is decoded first (bounded by soos-vision's MJPEG limits); the decoded RGB24 buffer
+    // MJPEG is decoded first (bounded by this crate's MJPEG limits); the decoded RGB24 buffer
     // is zeroized when this function returns.
     let decoded: Option<Zeroizing<Vec<u8>>> = if frame.format == PixelFormat::Mjpeg {
-        let rgb = soos_vision::convert_to_rgb(&frame.data, frame.width, frame.height, frame.format)
-            .ok()?;
+        let rgb =
+            crate::convert_to_rgb(&frame.data, frame.width, frame.height, frame.format).ok()?;
         Some(Zeroizing::new(rgb))
     } else {
         None
@@ -404,7 +404,7 @@ fn sample_rgb(
 /// Chroma value of a colourless pixel.
 const NEUTRAL_CHROMA: u8 = 128;
 
-/// Full-range fixed-point YUV to RGB conversion (same coefficients as `soos_vision`).
+/// Full-range fixed-point YUV to RGB conversion (same coefficients as [`crate::color`]).
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "Inputs are u8 widened to i32 and multiplied by constants below 2048: every \

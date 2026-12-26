@@ -284,5 +284,10 @@ fn test_hwk49_the_key_is_verified_before_any_pin_exchange() {
     }
     let docs = read("Docs/HWKEY_ADAPTER_CRATE.md");
     assert!(docs.contains("inline"), "the remaining limit is documented");
-    assert!(read("AI/DECISIONS.md").contains("Verified Key Before the PIN Relay"));
+    let decisions = read("AI/DECISIONS.md");
+    let adr = decisions
+        .lines()
+        .find(|line| line.starts_with("* **[2026-12-26] Verified Key Before the PIN Relay"))
+        .expect("the ADR");
+    assert!(adr.contains("a device that can forward the probe to the genuine key"));
 }

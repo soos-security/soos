@@ -31,3 +31,4 @@
 /crates/ctap-pin/           @Mysticaly622 @Willi363363 @MateoBusalli
 /crates/biometric-store/    @Mysticaly622 @Willi363363 @MateoBusalli
 /crates/web-crypto/         @Mysticaly622 @Willi363363 @MateoBusalli
+/crates/vision/src/preview_image.rs @Mysticaly622 @Willi363363 @MateoBusalli

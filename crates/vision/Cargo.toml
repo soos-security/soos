@@ -18,6 +18,8 @@ system-onnxruntime = ["soos-inference-ort/system-onnxruntime"]
 [dependencies]
 soos-inference-ort = { workspace = true }
 soos-frame = { workspace = true }
+# Preview wire bounds only (`preview_image`, GitHub #671, SPL25).
+soos-protocol = { workspace = true }
 thiserror = { workspace = true }
 jpeg-decoder = { workspace = true }
 zeroize = { workspace = true }

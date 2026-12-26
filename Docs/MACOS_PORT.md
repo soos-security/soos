@@ -65,7 +65,7 @@ embeddings within tolerance as the CPU baseline.
 | `soos-policy` | portable | zero I/O |
 | `soos-push-protocol` | portable | pure wire contract |
 | `soos-inference-ort` | portable on Apple Silicon | `ort` CPU (§4) |
-| `soos-vision` | portable | depends on `soos-frame`, no longer on `soos-camera-v4l` |
+| `soos-vision` | portable | depends on `soos-frame`, no longer on `soos-camera-v4l`; takes the preview bounds from the portable `soos-protocol` |
 | `soos-biometric-store` | portable by inspection, compiled on macOS by CI; tests not yet run on macOS | only POSIX calls through `nix`/`libc`: `geteuid`, `flock` (`nix::fcntl::Flock`), `fstatat`, `unlinkat`, `O_NOFOLLOW`, `O_DIRECTORY`, `O_NONBLOCK`, `S_IFMT`/`S_IFREG`, `std::os::unix` metadata and permissions. Unverified on macOS: BSD group inheritance of new files, the `/var` → `/private/var` temp-dir symlink, `flock` on directories |
 | `soos-pam`, `soos-daemon`, `soos-camera-v4l`, `soos-remote`, `soos-push-sender`, `soos-gui`, `soos-admin-cli`, `soos-enrollment-cli` | Linux-only by design or application crates | PAM ABI, logind/zbus, V4L2, systemd, desktop stacks |
 | `soos-evidence-store` | not classified (not needed for phase 1) | same system-call profile as the biometric store |
