@@ -1,65 +1,78 @@
 # Candid Review Report
 
 - **Date**: 2026-12-26
-- **Target Branch**: `chore/audit-2026-12-24-report`
-- **Base (merge-base)**: `309fc5b8`
-- **Reviewed-Diff-Fingerprint**: `26290983b0b948f14a013a84df6cc001e1bd163f266675a14f761c8b2af5d0ec`
-- **Audited Files**: `AI/audits/2026-12-24/README.md`, the 12 files of `AI/audits/2026-12-24/proofs/`, `AI/walkthroughs/481_audit_2026_12_24_report.md`
+- **Target Branch**: `test/umask-independent-fixtures`
+- **Base (merge-base)**: `58ce053b`
+- **Reviewed-Diff-Fingerprint**: `70164860bab88a402e47b161c6711414ddd164be51e42134e931e2d83e1ee48b`
+- **Audited Files**: `AI/walkthroughs/490_umask_independent_fixtures.md`; `crates/biometric-store/tests/{crud,encryption,metadata}_tests.rs`; `crates/enrollment-cli/tests/{debug_vision,import}_tests.rs`; `crates/remote/tests/common/{camera,harness,passkey,ring}.rs`; `crates/remote/tests/it/{alerts_server,android_app,android_push,battery_server,config,credentials,enroll,lock_screen_reresolve,offline_server,passkey_visibility_server,passkey_watch,push_receipt,push_server,push,server,tap_notice}_tests.rs`
 
 ## 1. Executive Summary
 
-Second review. Documentation-only change: an audit report, 12 proof files outside every crate, and a walkthrough. The first review (fingerprint `29d0a615…`) requested changes: 3 major, 5 minor, 2 suggestions. All ten are fixed, and comparing the two frozen patches shows no other change. No finding remains.
+Second review. The first one (fingerprint `f14b4b66…`) approved the change with four MINOR findings and one SUGGESTION. All five are resolved, and I found no new defect in the code. One MINOR finding remains: the walkthrough states test results that no complete log supports yet for this version.
 
-The publication of unfixed findings is an owner decision and was not treated as a defect.
+Both main claims still hold: no assertion changed, and no production code of the three crates creates a file or directory with a umask-dependent mode and then refuses it.
 
-Not done: no proof was compiled or run to completion, no test suite was run, and `shellcheck` (a CI step for every tracked `.sh`) is not installed here. `bash -n`, `scripts/secret_scan.sh --staged` and layer 1 (`scripts/candid_review.sh`) pass. Claims about third-party software (OpenSSH, sudo, polkit, BlueZ, PipeWire, authselect) were not checked. The code was compared with 32 of the 278 confirmed findings in the first review; the others were checked for path existence and consistency only.
+Not checked:
+
+- No build or test was run. For this version nothing shows yet that it compiles or passes: `after002.log` was incomplete when read, and `after022.log` belongs to the previous version (`0700` helper).
+- There is no log of the unchanged tests under `umask 022`. That they passed is supported only by the green CI run of `58ce053b` on `main`.
+- `cargo fmt`, `clippy` and the workspace gate.
+- Other crates under `umask 002`.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- Test files touched: none. The `.rs` files under `proofs/` belong to no crate and are not compiled.
-- Removed or changed assertions: none.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerances): none.
+- 25 test files touched. The grep for removed or changed checks returns one line, an import in `server_tests.rs`: not an assertion.
+- New escape hatches (`#[ignore]`, `should_panic`, tolerances): none. Inline test modules: none touched.
+- `tempdir()` / `TempDir::new()` to `tempdir_0755()`: under `umask 022` the mode is the one these fixtures already had, so CI tests the same conditions as before.
+- `encryption_tests`, `metadata_tests`, `import_tests`: the store creates its own directory (`0700`). An existing `0755` directory stays covered by `crud_tests` and `directory_validation_tests.rs:82`.
+- `config_tests`, `android_app_tests`: configuration files written with an explicit `0644`, the mode `umask 022` gave. Same bytes.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Counted the tables: 37 medium, 160 low, 81 informational (278), 35 plausible (3/31/1), 11 rejected, 324 in total; no duplicate ID, no ID in two sections: PASS.
-- Every repository path with a line number in the report exists at that length (prose abbreviations such as `main.rs:901` excluded): PASS.
-- Read the code for F-001, F-002, F-004, F-005, F-006, F-011, F-014, F-021, F-022, F-023, F-042, F-044, F-056, F-058, F-062, F-072, F-074, F-077, F-091, F-124, F-126, F-134, F-152, F-182, F-194, F-226, F-227, F-229, T-degraded-X-07, alarm-ring-intruder-X-01, gui-render-X-01 and gui-render-X-09. Location and title match the code: PASS.
-- Every finding ID used in the report is defined in it, and no auditor-local number is left: PASS.
-- The "How to run" column names a target path, package and arguments for each proof; package names match the manifests: PASS.
+- Can `0755` be refused where `0700` was not? `validate_store_dir`, `open_pinned_report_dir`, `check_parent_dir` and `check_config_dir` test `0o022` only. The checks that need `0o077` on a directory (ring restore file, `XDG_RUNTIME_DIR`) use separate directories set to `0700` by their fixtures: PASS.
+- `tempfile` 3.27.0 passes the mode to `mkdir`, so the result is `0755` under `002` and `022` (and `0700` under `077`, also accepted): PASS.
+- No reference to the old helper name is left in the three crates; every file that calls the new one defines or imports it: PASS (by reading).
+- Production code that creates then refuses: unchanged since the first review, which read every creation site of the three crates and of `soos-companion-state`: PASS.
 
 ### PAM Concurrency & Deadlines
 
-- No file of `crates/pam` changes: PASS.
+Not applicable: no PAM code.
 
 ### Panic Safety & Fail-Closed
 
-- No production code changes: PASS.
+Not applicable: no production code. The refusals of group-writable directories are unchanged.
 
 ### Test Integrity & Anti-Weakening
 
-- Compared the assertions of the F-001, F-002, F-004 and F-005 proofs with the claims made from them: they assert what is claimed: PASS.
+- First finding 1 (lost `0755` acceptance): the stores and the `debug-vision` report are again exercised in a `0755` directory, so tightening a check to `0o077` would fail tests: RESOLVED.
+- Refusal tests that `umask 002` satisfied through the directory mode alone (symlink output, existing report, lock file) reach the intended check: PASS.
+- Explicit refusal tests for group-writable directories are untouched: PASS.
 
 ### Memory, Bounds & Secrets
 
-- Searched for account names, home paths, the host name, tailnet names, network and hardware addresses: none, except the fixture address `A4:C1:38:00:11:22` already used by the repository's tests and the documentation address `203.0.113.7`: PASS.
-- Searched for facts about the audit machine: the two found in the first review are gone: PASS.
-- Read every proof for harmful behaviour. They use mocks, temporary directories, throw-away keys or a private mount namespace, and none is a ready-to-use attack: PASS.
-- Ran `audit_pgp_tag.sh` on a non-empty directory and on a relative path: both refused with exit 2, and the directory was left intact: PASS.
+Not applicable to production code. A `0755` temp directory holds only synthetic keys and passkeys, in files that stay `0600`, as in CI today.
 
 ### Supply Chain & Automation
 
-- No workflow, dependency or project script changes. CI lints the new `.sh` files (`bash -n`, `shellcheck --severity=error`); the second was not run here: PASS with that limit.
+Not applicable: no manifest, script or workflow change.
 
 ### English-Only Policy
 
-- All added text is English: PASS.
+PASS.
+
+### Walkthrough accuracy
+
+- Finding 2 (dangling "Walkthrough 488"): now names the branch, which does cover `soos-invariants`: RESOLVED.
+- Finding 3: `lock_screen_reresolve_tests.rs:298` uses the helper, and the sentence is limited to the passkey, push and offline stores. Every remaining plain `tempdir()` in the `soos-remote` tests was checked: none holds one of these stores without an explicit mode. Leaving `alerts_tests.rs:1374` is right: `read_ack_file` and `write_ack_file` do not check the directory: RESOLVED.
+- Finding 4 (suites or tests) and the suggestion (tap notice store): reworded correctly: RESOLVED.
+- Failure counts (5 + 6 + 79 = 90) match `before002.log`: PASS.
+- Section 4, test results: FINDING 1.
 
 ## 4. Detailed Findings & Action Items
 
-None open. Before merging, post the final bodies of issues #925 to #928 and update #997: `AI/audits/2026-12-24/README.md:5` says every confirmed finding is described in an issue, which is true only then.
+- **[MINOR]** `AI/walkthroughs/490_umask_independent_fixtures.md`, section 4 — It says that the three crates pass under `umask 002` and `umask 022`. The complete logs that showed this are of the previous version. Required before the commit: both runs finish on this version with only `test_camera_device_path_uses_stable_by_id` failing. If so, the text is right as it stands; if not, fix the cause and review again.
 
 ## 5. Final Verdict
 

@@ -61,6 +61,16 @@ pub fn store_json(user_handle: &[u8], passkeys: &[StoredPasskey]) -> String {
     )
 }
 
+/// A temp directory with mode `0755` under `umask 002` too: the companion refuses a
+/// group-writable state or configuration directory, and accepts one that others can read.
+pub fn tempdir_0755() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o755))
+        .tempdir()
+        .expect("create temp dir")
+}
+
 /// Writes `bytes` to `path` with `mode` (created or truncated, mode forced).
 pub fn write_file_mode(path: &Path, bytes: &[u8], mode: u32) {
     let _ = fs::remove_file(path);

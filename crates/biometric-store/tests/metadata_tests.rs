@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 fn test_b3_metadata_tracking_and_model_migration_support() {
     let tmp = TempDir::new().expect("tempdir");
     let key = MasterKey::generate().expect("key");
-    let store = BiometricStore::new(tmp.path(), key).expect("store");
+    let store = BiometricStore::new(tmp.path().join("biometrics"), key).expect("store");
 
     let model_id = "glintr100".to_string();
     let model_version = "2.1.0".to_string();
