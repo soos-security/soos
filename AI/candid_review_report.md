@@ -2,11 +2,15 @@
 
 - **Date**: 2026-12-26
 - **Target Branch**: `fix/preview-refusal-nonce`
-- **Base (merge-base)**: `b9847b5e`
-- **Reviewed-Diff-Fingerprint**: `984b88c32e22c1ab9a0952238329aaa22ebe4ff1bfec7c4a0dff089b7b57ce23`
+- **Base (merge-base)**: `aa86b661` (`main` merged in the branch by `c5096e43`; the earlier reviews were against `b9847b5e`)
+- **Reviewed-Diff-Fingerprint**: `391a6c87571a9523012ae1b6f8f7ef8710d5497c8b33f96f21cf88a29d963250`
 - **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_live_camera.md`, `AI/walkthroughs/494_preview_refusal_nonce.md` (new), `Docs/IPC_PROTOCOL.md`, `crates/gui/src/ipc_camera.rs`, `crates/gui/tests/it/ipc_camera_failure_tests.rs`, `crates/protocol/tests/preview_property_tests.rs`, `crates/remote/src/camera_ipc.rs`, `crates/remote/tests/it/camera_ipc_tests.rs`
 
 ## 1. Executive Summary
+
+**Third review (same day, after the merge `c5096e43` of `main`)**: the reviewed change is the approved one. The patch of commit `7fe4a2e9` against `b9847b5e`, rebuilt, has the approved
+fingerprint `984b88c3...`; the new patch differs from it only in the blob hashes and three hunk line numbers of `AI/VERIFICATION_MATRIX.md`, where `main` added one row above. The merge dropped
+and altered nothing from `main` outside this report. No finding is open.
 
 **Second review (same day, whole patch read again)**: the four findings of the first review (fingerprint `63e4409a...`) are resolved, and the production logic is the one reviewed then. No finding
 is open.
@@ -14,8 +18,8 @@ is open.
 Both preview clients decoded a reply as a `Response`, and when its nonce was foreign decoded the same bytes again as a `PreviewResponse`, which sometimes succeeds. The change makes a decoded
 `Response` final: foreign nonce or bad stamp is `Protocol`, a bound fresh one is the refusal. The fix is correct in both clients and fails closed.
 
-Both reviews were done by reading the code, the `postcard` 1.1.3 sources and a throwaway simulation. No cargo build or test was run by the reviewer (another build was using the target
-directory), so "it compiles and the tests pass" is not attested here.
+The reviews were done by reading the code, the `postcard` 1.1.3 sources and a throwaway simulation. The reviewer ran no cargo build or test. Stated by the author for `c5096e43`, not verified
+here: `soos-invariants` 1749 passed; `soos-remote`, `soos-gui` and `soos-protocol` with all features, no failure.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
@@ -48,6 +52,12 @@ directory), so "it compiles and the tests pass" is not attested here.
 - **Reworded texts**: the `request_preview` doc comment matches the code (every decoded `Response` ends in `map_refusal` or `Protocol`). Walkthrough section 3 now names `probe_preview`, which did
   answer `Ok(())` on a misread reply, and its claim that the daemon echoes the nonce of preview requests holds for every preview refusal of the dispatcher → PASS.
 
+- **The merge**: `git merge-tree` of the two parents gives the committed tree except for `AI/candid_review_report.md`, the one conflict, where the branch version was kept byte for byte (this
+  review replaces it). Against `main`, the merge commit changes only the nine files of the patch and this report. The one other file both sides touched, `AI/VERIFICATION_MATRIX.md`, keeps
+  `main`'s new row SIT6 and its amended install row → PASS.
+- **Rules brought by `main`** (#1010): `Closes #N` only for a fully delivered issue, and the push and merge loop only for agents of a person with write access. The commits name no issue, so the
+  first does not apply; the second concerns who runs the loop, not this diff. #1006 (install rollback) shares no code with the change → PASS.
+
 ### PAM Concurrency & Deadlines
 
 `crates/pam` is not touched; its client checks the nonce and has no preview decoding → PASS.
@@ -73,7 +83,7 @@ Length check before allocation, `Zeroizing` buffers and the absence of logging a
 
 ### Supply Chain & Automation
 
-No `Cargo.*`, workflow or script change → not applicable.
+No `Cargo.*`, workflow or script change in the patch; the script changes in the merge are those of `main` → not applicable.
 
 ### English-Only Policy
 
@@ -81,7 +91,7 @@ PASS.
 
 ## 4. Detailed Findings & Action Items
 
-None open. Findings of the first review, all resolved in this diff:
+None open, and none new after the merge. Findings of the first review, all resolved in this diff:
 
 - **[MINOR]** `crates/gui/src/ipc_camera.rs:252` — doc comment stated the old rule. Reworded.
 - **[MINOR]** `AI/walkthroughs/494_preview_refusal_nonce.md` section 3 — `probe_preview` was not named as a user that checks nothing. Corrected.
