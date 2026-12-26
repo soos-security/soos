@@ -6,16 +6,19 @@
 //! - RMO-S1 the seventeen tokens and the gated spring curve, declared once each in `:root`;
 //! - RMO-S2 every timing value outside `:root` uses the tokens only;
 //! - RMO-S3 only compositor-friendly and colour properties are transitioned;
-//! - RMO-S4 keyframes move `transform` and `opacity` only, every name is declared once, loops
-//!   only under `.is-pending`, the attention nudge runs two cycles;
+//! - RMO-S4 the one keyframes block moves `transform` only and loops under a wait only;
 //! - RMO-S5 the single reduced-motion block removes every animation and transition;
-//! - RMO-S6 the brand is kept (no new shadow, gradient, filter or `:has()`; the star turn);
-//! - RMO-S7 `@starting-style` entries for sections revealed from `[hidden]`, instant exits;
+//! - RMO-S6 the exact shadows, one gradient, no filter, one `:has()`, nothing turns but the arrows;
+//! - RMO-S7 the movements of `scene.js` always apply what `app.js` asked, at once without motion;
 //! - RMO-S8 `app.js` hooks: class toggles and one guarded `startViewTransition`;
 //! - RMO-S9 security truth first: state, text and `disabled` before any motion class;
-//! - RMO-S10 the pending star follows the request flags and is bounded by the 5 s timers;
-//! - RMO-S11 the list stagger runs on the first render after the section appears only;
+//! - RMO-S10 the waiting mark follows the request flags and is bounded by the 5 s timers;
+//! - RMO-S11 no list arrives in steps: a line of a list is there as soon as it is known;
 //! - RMO-S12 unchanged surface: CSP, asset set, element ids and labels.
+//!
+//! Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the phone page of
+//! `Docs/UI_MOTION.md` section 14 replaces the one of sections 5 and 6. Each migrated test says
+//! what it checked before. RMO-S1 and RMO-S5 are unchanged.
 //!
 //! The project has no JavaScript runtime in CI: the checks are static. The module carries its
 //! own copy of a one-level CSS parser and a small JavaScript function extractor (self-tested),
@@ -36,6 +39,7 @@ use std::path::{Path, PathBuf};
 
 const STYLE: &str = "crates/remote/assets/style.css";
 const APP_JS: &str = "crates/remote/assets/app.js";
+const SCENE_JS: &str = "crates/remote/assets/scene.js";
 const INDEX: &str = "crates/remote/assets/index.html";
 // Moved to `soos-companion-http` by GitHub #671 PR 3 (spec rule 3: path migration only).
 const HTTP_RS: &str = "crates/companion-http/src/http.rs";
@@ -86,6 +90,18 @@ const SPRING_FALLBACK: &str = "cubic-bezier(0.37, 0.73, 0.1, 1.15)";
 const SPRING_LINEAR: &str = "linear(0, 0.0063 1.5%, 0.0263 3%, 0.0595 4.8%, 0.1065 6.6%, 0.1522 8.2%, 0.2104 10%, 0.4504 16.9%, 0.5562 20.1%, 0.6552 23.4%, 0.7391 26.6%, 0.8083 29.6%, 0.8658 32.8%, 0.9136 35.9%, 0.9524 39.3%, 0.9829 42.9%, 1.0052 46.8%, 1.0197 51%, 1.0271 55.9%, 1.0269 63.8%, 1.0085 84.4%, 1)";
 const SPRING_GATE: &str = "@supports (transition-timing-function: linear(0, 1))";
 
+/// The tokens of the phone page only (`Docs/UI_MOTION.md` section 14), declared once in `:root`.
+const PHONE_TOKENS: [(&str, &str); 5] = [
+    ("--t-choice", "200ms"),
+    ("--t-line", "300ms"),
+    ("--t-padlock", "250ms"),
+    ("--t-waiting", "1300ms"),
+    ("--ease-phone", "cubic-bezier(0.22, 1, 0.36, 1)"),
+];
+
+/// The number of timing declarations of `style.css` outside `:root`.
+const TIMING_DECLARATIONS: usize = 16;
+
 const REDUCE_NEEDLE: &str = "prefers-reduced-motion: reduce";
 
 /// Timing properties whose values must use the tokens (Part B.1 item 2).
@@ -121,159 +137,147 @@ const KEYFRAME_PROPERTIES: [&str; 5] = ["transform", "translate", "scale", "rota
 /// The transform family: the only properties the spring curve may drive (§3).
 const TRANSFORM_FAMILY: [&str; 4] = ["transform", "translate", "scale", "rotate"];
 
-/// Rules that may transition `box-shadow`: the elements that already draw a 2 px inset
-/// outline (buttons and the unlocked status dot); no shadow is added.
-const BOX_SHADOW_TRANSITION_RULES: [&str; 4] = [
-    "button",
-    ".push button",
-    ".stat-dot",
-    "button:active:not(:disabled)",
-];
-
-/// Every `box-shadow` declaration of the base tree `3f76090` (`selectors`, value); the set
-/// stays exactly this (no new shadow, Part B.1 item 6).
-const BASE_BOX_SHADOWS: [(&str, &str); 6] = [
+/// Every `box-shadow` declaration of `style.css` (`selectors`, value). Outside the rings of 1 and
+/// 2 px, the three surfaces that float (a tile, the tab bar, a sheet) have one shadow each.
+const BOX_SHADOWS: [(&str, &str); 7] = [
     (
-        ".stat-tile:has(.state-unlocked) .stat-dot",
-        "inset 0 0 0 var(--stroke-card) var(--dot-unlocked)",
+        ".card::before",
+        "inset 0 0 0 1px var(--card-border), 0 8px 26px var(--card-shadow)",
     ),
     (
-        "button.secondary",
-        "inset 0 0 0 var(--stroke-card) var(--secondary-fg)",
+        "button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visible, .camera-canvas:focus-visible",
+        "0 0 0 2px var(--focus-gap)",
     ),
+    (".monitor", "0 0 0 1px var(--monitor-edge)"),
+    (".line-count", "0 0 0 2px var(--count-ring)"),
     (
-        "button.secondary.danger",
-        "inset 0 0 0 var(--stroke-card) var(--danger-fg)",
+        ".tabs",
+        "inset 0 0 0 1px var(--card-border), 0 8px 30px var(--bar-shadow)",
     ),
-    ("button:disabled", "none"),
+    (".tabs button:focus-visible", "none"),
     (
-        "button.secondary:disabled, button.secondary.danger:disabled",
-        "inset 0 0 0 var(--stroke-card) var(--divider)",
-    ),
-    (
-        ".stat-tile[data-state=\"unlocked\"] .stat-dot",
-        "inset 0 0 0 var(--stroke-card) var(--dot-unlocked)",
+        ".sheet",
+        "inset 0 0 0 1px var(--card-border), 0 -10px 50px var(--sheet-shadow)",
     ),
 ];
-
-/// `(state class selector, keyframe name)`: one keyframe name per state class (W1).
-const STATE_KEYFRAMES: [(&str, &str); 6] = [
-    (".state-locked", "soos-state-locked"),
-    (".state-unlocked", "soos-state-unlocked"),
-    (".state-no_session", "soos-state-no-session"),
-    (".state-unavailable", "soos-state-unavailable"),
-    (".state-unreachable", "soos-state-unreachable"),
-    (".state-unknown", "soos-state-unknown"),
-];
-
-/// The selectors `@starting-style` may target: elements revealed from `[hidden]` (W4, W5, W7
-/// and the feature tour card).
-const ENTRY_SELECTORS: [&str; 8] = [
-    ".card.login",
-    ".card.alerts",
-    ".card.push",
-    ".card.enroll",
-    ".card.camera",
-    ".tour",
-    ".banner",
-    ".push button",
-];
-
-const STAR_TURN_SELECTOR: &str = ".stat-tile[data-state=\"unlocked\"] .stat-star";
-
-/// The scaled star mark of the pending star (508 → 16 units).
-const PENDING_STAR_PATH: &str =
-    "path(\"M8 0C8 4.418 11.582 8 16 8L8 8ZM0 8C4.418 8 8 11.582 8 16V8H0Z\")";
 
 /// The single pending-state helper of `app.js` (spec D-12), compared without whitespace.
 const CANONICAL_SYNC_PENDING: &str = r#"
 function syncPending() {
-  lockButton.classList.toggle("is-pending", lockRequestedAt !== 0);
+  lockButtons.forEach(function (button) {
+    button.classList.toggle("is-pending", lockRequestedAt !== 0);
+  });
   unlockButton.classList.toggle("is-pending", unlockRequestedAt !== 0);
-  statTile.classList.toggle("is-pending", lockRequestedAt !== 0 || unlockRequestedAt !== 0);
 }
 "#;
 
 /// The camera full-screen class writer (spec D-14): it reads the current flag.
 const CANONICAL_APPLY_CAMERA_FULL: &str = r#"
 function applyCameraFull() {
-  const c = buildCameraCard();
-  c.stage.classList.toggle("camera-full", cameraFull);
+  cameraStage.classList.toggle("camera-full", cameraFull);
   document.documentElement.classList.toggle("camera-lock", cameraFull);
-  c.closeButton.hidden = !cameraFull;
+  cameraExit.hidden = !cameraFull;
 }
 "#;
 
 /// The CSP of every response (`crates/companion-http/src/http.rs`), unchanged.
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-/// The twelve embedded web assets: the eleven of the base tree plus `reveal.js`, the start-up brand
-/// reveal (GitHub #709 PR 3, ADR 2026-12-07, recorded contract migration of architect spec 3.7).
-const ASSET_FILES: [&str; 12] = [
+/// The thirteen embedded web assets. `scene.js` replaces `reveal.js` and the font is one more (GitHub
+/// #921).
+const ASSET_FILES: [&str; 13] = [
     "app.js",
     "apple-touch-icon.png",
     "badge-96.png",
+    "geist-6db7e691.woff2",
     "icon-192.png",
     "icon-512.png",
     "icon-maskable-512.png",
     "icon.svg",
     "index.html",
     "manifest.webmanifest",
-    "reveal.js",
+    "scene.js",
     "style.css",
     "sw.js",
 ];
 
-/// Every element id of `index.html` at the base tree.
-const ELEMENT_IDS: [&str; 30] = [
+/// Every element id of `index.html`: the ones `app.js` reads, the three that name a sheet, and
+/// the signs.
+const ELEMENT_IDS: [&str; 53] = [
     "login",
-    "login-button",
-    "login-feedback",
     "status-card",
+    "alerts",
+    "push",
+    "enroll",
+    "login-feedback",
     "state",
     "activity",
     "updated",
-    "lock",
-    "unlock",
     "feedback",
-    "logout",
-    "lost-mode",
-    "alerts",
     "alerts-summary",
     "alerts-coverage",
-    "alerts-history",
-    "alerts-ack",
     "alerts-feedback",
-    "push",
     "push-state",
-    "push-devices",
     "push-hint",
+    "push-feedback",
+    "enroll-feedback",
+    "push-devices",
+    "login-button",
+    "lock",
+    "unlock",
+    "logout",
+    "lost-mode",
+    "alerts-ack",
     "push-enable",
     "push-test",
     "push-disable",
-    "push-feedback",
-    "enroll",
-    "enroll-code",
     "enroll-button",
-    "enroll-feedback",
+    "enroll-code",
+    "sheet-title",
+    "sheet-text",
+    "tour-title",
+    "i-pc",
+    "i-live",
+    "i-protect",
+    "i-activity",
+    "i-settings",
+    "i-lock",
+    "i-open",
+    "i-bell",
+    "i-pin",
+    "i-siren",
+    "i-alert",
+    "i-key",
+    "i-camera",
+    "i-phone",
+    "i-out",
+    "i-info",
+    "i-chevron",
+    "i-expand",
+    "i-turn",
+    "i-close",
+    "i-bolt",
 ];
 
-/// `(button id, label)` of `index.html`, unchanged.
+/// `(button id, label)` of `index.html`, without its sign.
 const BUTTON_LABELS: [(&str, &str); 10] = [
     ("login-button", "Sign in with your passkey"),
     ("lock", "Lock now"),
-    ("unlock", "Unlock now"),
-    ("logout", "Sign out"),
-    ("lost-mode", "Lost mode"),
-    ("alerts-ack", "Acknowledge"),
-    ("push-enable", "Enable notifications"),
-    ("push-test", "Send test notification"),
-    ("push-disable", "Disable notifications"),
-    ("enroll-button", "Add this device&#39;s passkey"),
+    ("unlock", "Unlock the PC"),
+    ("logout", "Sign out Your passkey opens it again"),
+    ("lost-mode", "Turn on lost mode"),
+    ("alerts-ack", "It was me"),
+    ("push-enable", "Turn on notifications"),
+    ("push-test", "Send a test"),
+    ("push-disable", "Turn off"),
+    ("enroll-button", "Create my passkey"),
 ];
 
-/// The delays of the five `setTimeout` calls of the base tree: motion adds none (item 9).
-const TIMEOUT_DELAYS: [&str; 5] = [
+/// The delays of the seven `setTimeout` calls of `app.js`: motion adds none (item 9). The five of
+/// the base tree, plus the next try after a failure and the end of the short message.
+const TIMEOUT_DELAYS: [&str; 7] = [
+    "MESSAGE_MS",
+    "retryWait",
     "Math.max(0, deadline - Date.now())",
     "LOCK_CONFIRM_UI_MS",
     "UNLOCK_CONFIRM_UI_MS",
@@ -306,11 +310,11 @@ fn exists(rel: &str) -> bool {
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Rule {
+pub(crate) struct Rule {
     /// The enclosing at-rule prelude (whitespace normalized), if any.
-    at: Option<String>,
-    selectors: Vec<String>,
-    decls: Vec<(String, String)>,
+    pub(crate) at: Option<String>,
+    pub(crate) selectors: Vec<String>,
+    pub(crate) decls: Vec<(String, String)>,
 }
 
 impl Rule {
@@ -409,8 +413,9 @@ fn parse_css(css: &str) -> Result<Vec<Rule>, String> {
     }
 }
 
-fn css_rules() -> Vec<Rule> {
-    parse_css(&read(STYLE)).unwrap_or_else(|e| panic!("style.css does not parse: {e}"))
+pub(crate) fn css_rules() -> Vec<Rule> {
+    let css = read(STYLE).replacen(crate::remote_brand_contract::FONT_FACE, "", 1);
+    parse_css(&css).unwrap_or_else(|e| panic!("style.css does not parse: {e}"))
 }
 
 /// Whether an at-rule prelude is the reduced-motion media block.
@@ -628,7 +633,7 @@ fn matching_brace(code: &str, open: usize) -> usize {
 }
 
 /// The full text (`function name(...) { ... }`) of the single top-level function `name`.
-fn function_text<'a>(code: &'a str, name: &str) -> &'a str {
+pub(crate) fn function_text<'a>(code: &'a str, name: &str) -> &'a str {
     let needles = [
         format!("\nfunction {name}("),
         format!("\nasync function {name}("),
@@ -644,7 +649,7 @@ fn function_text<'a>(code: &'a str, name: &str) -> &'a str {
 }
 
 /// The text of `code` without `//` and `/* */` comments (strings kept).
-fn strip_js_comments(code: &str) -> String {
+pub(crate) fn strip_js_comments(code: &str) -> String {
     let bytes = code.as_bytes();
     let mut out = String::with_capacity(code.len());
     let mut i = 0usize;
@@ -687,7 +692,7 @@ fn strip_js_comments(code: &str) -> String {
     out
 }
 
-fn no_whitespace(s: &str) -> String {
+pub(crate) fn no_whitespace(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
@@ -892,6 +897,10 @@ fn test_rmo_s1_motion_tokens_declared_once_with_pinned_values() {
 /// RMO-S2 (RMO2, Part B.1 item 2): outside `:root`, every timing value uses the duration and
 /// easing tokens (and `calc()` of `--t-stagger` by an integer ≤ 5); no literal duration or
 /// curve; the only literal allowed is `0s` inside the reduced-motion block.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the same rule. Before, "at
+/// least 20" declarations kept it from being empty; now their exact number, and the five tokens
+/// of the phone page have their exact values.
 #[test]
 fn test_rmo_s2_timing_values_use_the_tokens_only() {
     let rules = css_rules();
@@ -907,7 +916,21 @@ fn test_rmo_s2_timing_values_use_the_tokens_only() {
             checked += 1;
         }
     }
-    assert!(checked >= 20, "timing declarations found: {checked}");
+    assert_eq!(checked, TIMING_DECLARATIONS, "timing declarations found");
+    for (name, value) in PHONE_TOKENS {
+        let found: Vec<(&Rule, &String)> = rules
+            .iter()
+            .flat_map(|r| {
+                r.decls
+                    .iter()
+                    .filter(|d| d.0 == name)
+                    .map(move |d| (r, &d.1))
+            })
+            .collect();
+        assert_eq!(found.len(), 1, "{name} is declared once");
+        assert!(found[0].0.is_top_root(), "{name} lives in :root");
+        assert_eq!(found[0].1, value, "{name}");
+    }
     let clean = strip_css_comments(&read(STYLE));
     for (at, _) in clean.match_indices("cubic-bezier(") {
         let line_start = clean[..at].rfind(['{', ';']).map_or(0, |p| p + 1);
@@ -932,6 +955,9 @@ fn test_rmo_s2_timing_values_use_the_tokens_only() {
 /// RMO-S3 (RMO3, Part B.1 item 3): only `transform`, the individual transform properties,
 /// `opacity` and colour properties are transitioned; `box-shadow` only where the inset outline
 /// already exists; never `all` nor a layout property; the spring drives the transform family only.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before, `box-shadow` could
+/// be transitioned by four rules; now by none.
 #[test]
 fn test_rmo_s3_only_compositor_and_colour_properties_transition() {
     let rules = css_rules();
@@ -949,13 +975,12 @@ fn test_rmo_s3_only_compositor_and_colour_properties_transition() {
                     "`{} {{ {prop}: {value} }}` transitions `{p}`",
                     rule.selector_text()
                 );
-                if p == "box-shadow" {
-                    assert!(
-                        BOX_SHADOW_TRANSITION_RULES.contains(&rule.selector_text().as_str()),
-                        "box-shadow is only transitioned on an existing inset outline, not `{}`",
-                        rule.selector_text()
-                    );
-                }
+                assert_ne!(
+                    p,
+                    "box-shadow",
+                    "no shadow is transitioned: `{}`",
+                    rule.selector_text()
+                );
                 seen.insert(p.clone());
             }
             if prop == "transition" {
@@ -972,13 +997,7 @@ fn test_rmo_s3_only_compositor_and_colour_properties_transition() {
             }
         }
     }
-    for wanted in [
-        "transform",
-        "rotate",
-        "opacity",
-        "background-color",
-        "border-color",
-    ] {
+    for wanted in ["transform", "opacity", "background-color", "color"] {
         assert!(seen.contains(wanted), "a `{wanted}` transition exists");
     }
     let clean = strip_css_comments(&read(STYLE));
@@ -998,123 +1017,68 @@ fn test_rmo_s3_only_compositor_and_colour_properties_transition() {
 // RMO-S4 — keyframes
 // ---------------------------------------------------------------------------------------------
 
-/// RMO-S4 (RMO4, Part B.1 item 4): keyframes move the transform family and opacity only; each
-/// name is declared once and used; `infinite` only under `.is-pending`; the attention nudge
-/// runs exactly two cycles; one keyframe name per state class (W1).
+/// RMO-S4 (RMO4, Part B.1 item 4): one keyframes block, the mark of a wait, that moves
+/// `transform` only; one rule runs it, `infinite` only while something is really awaited
+/// (`.is-pending`, or `.waiting`, which `app.js` shows while a passkey or a position is awaited).
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: at least nine
+/// keyframes (state word, nudge of the alert, entries, steps of a list), only `.is-pending`
+/// looped. Now the state changes in the drawing of the PC (`scene.js`) and nothing else moves by
+/// itself, so the exact list has one entry.
 #[test]
-fn test_rmo_s4_keyframes_loops_and_state_word() {
+fn test_rmo_s4_keyframes_and_loops() {
     let css = read(STYLE);
     let rules = css_rules();
-    let declared = keyframe_names(&css);
-    let unique: BTreeSet<&String> = declared.iter().collect();
     assert_eq!(
-        unique.len(),
-        declared.len(),
-        "each @keyframes name is declared once: {declared:?}"
-    );
-    assert!(declared.len() >= 9, "keyframes declared: {declared:?}");
-    for rule in rules
-        .iter()
-        .filter(|r| r.at.as_deref().is_some_and(|a| a.starts_with("@keyframes")))
-    {
-        for (prop, _) in &rule.decls {
-            assert!(
-                KEYFRAME_PROPERTIES.contains(&prop.as_str()),
-                "`{}` step `{}` declares `{prop}`",
-                rule.at.as_deref().unwrap_or_default(),
-                rule.selector_text()
-            );
-        }
-    }
-
-    let mut used = BTreeSet::new();
-    for rule in rules
-        .iter()
-        .filter(|r| !r.at.as_deref().is_some_and(|a| a.starts_with("@keyframes")))
-    {
-        for (prop, value) in &rule.decls {
-            if prop != "animation"
-                && prop != "animation-name"
-                && prop != "animation-iteration-count"
-            {
-                continue;
-            }
-            let words = css_words(value);
-            if words.iter().any(|w| w == "infinite") {
-                assert!(
-                    rule.selectors.iter().all(|s| s.contains(".is-pending")),
-                    "`infinite` only under .is-pending, not `{}`",
-                    rule.selector_text()
-                );
-            }
-            if prop == "animation-iteration-count" {
-                continue;
-            }
-            for name in animation_names(value) {
-                assert!(
-                    declared.contains(&name),
-                    "`{}` uses the undeclared animation `{name}`",
-                    rule.selector_text()
-                );
-                used.insert(name);
-            }
-        }
-    }
-    for name in &declared {
-        assert!(used.contains(name), "@keyframes {name} is used");
-    }
-
-    let nudge = top_rules(&rules, ".alerts-attention .alerts-summary");
-    assert_eq!(nudge.len(), 1, "one attention rule");
-    let value = nudge[0].value("animation").expect("the attention nudge");
-    assert_eq!(
-        value, "soos-nudge var(--t-medium) var(--ease-standard) 2",
-        "the nudge runs two cycles of --t-medium, never infinite"
+        keyframe_names(&css),
+        ["soos-waiting"],
+        "one keyframes block"
     );
     let steps: Vec<&Rule> = rules
         .iter()
-        .filter(|r| r.at.as_deref() == Some("@keyframes soos-nudge"))
+        .filter(|r| r.at.as_deref().is_some_and(|a| a.starts_with("@keyframes")))
         .collect();
-    assert_eq!(steps.len(), 2, "the nudge has two steps");
-    for rule in &steps {
-        assert_eq!(rule.decls.len(), 1);
-        let (prop, v) = &rule.decls[0];
-        assert_eq!(prop, "translate", "the nudge moves `translate`");
-        assert!(v == "-3px 0" || v == "3px 0", "the nudge is ±3 px: {v}");
+    assert_eq!(steps.len(), 1, "one step");
+    assert_eq!(steps[0].selectors, ["to"]);
+    assert_eq!(
+        steps[0].decls,
+        [("transform".to_string(), "translateX(88px)".to_string())]
+    );
+    for (prop, _) in &steps[0].decls {
+        assert!(KEYFRAME_PROPERTIES.contains(&prop.as_str()));
     }
 
-    let mut names = BTreeSet::new();
-    for (selector, name) in STATE_KEYFRAMES {
-        let found: Vec<&Rule> = top_rules(&rules, selector)
-            .into_iter()
-            .filter(|r| r.value("animation").is_some())
-            .collect();
-        assert_eq!(found.len(), 1, "{selector} has one animation rule");
-        assert_eq!(
-            found[0].value("animation"),
-            Some(format!("{name} var(--t-medium) var(--ease-enter)").as_str()),
-            "{selector} re-enters with its own keyframes"
-        );
-        names.insert(name);
-        let steps: Vec<&Rule> = rules
-            .iter()
-            .filter(|r| r.at.as_deref() == Some(format!("@keyframes {name}").as_str()))
-            .collect();
-        assert_eq!(steps.len(), 1, "{name}: one `from` step");
-        assert_eq!(steps[0].selectors, ["from"]);
-        assert_eq!(
-            steps[0].decls,
-            [
-                ("opacity".to_string(), "0.4".to_string()),
-                ("translate".to_string(), "0 4px".to_string())
-            ],
-            "{name}: opacity 0.4 and a 4 px rise to the element's own values"
-        );
+    let mut running = Vec::new();
+    for rule in rules.iter().filter(|r| {
+        !r.at
+            .as_deref()
+            .is_some_and(|a| a.starts_with("@keyframes") || is_reduce_block(a))
+    }) {
+        for (prop, value) in &rule.decls {
+            if !prop.starts_with("animation") {
+                continue;
+            }
+            // The full screen of the camera: times of the browser's own snapshot (W8).
+            if rule
+                .selectors
+                .iter()
+                .all(|s| s.contains("::view-transition-"))
+            {
+                assert_ne!(prop, "animation", "no keyframes on a snapshot");
+                continue;
+            }
+            assert_eq!(prop, "animation", "only the shorthand");
+            assert_eq!(animation_names(value), ["soos-waiting"]);
+            running.push((rule.selector_text(), value.as_str()));
+        }
     }
     assert_eq!(
-        names.len(),
-        STATE_KEYFRAMES.len(),
-        "one name per state class"
+        running,
+        [(
+            ".waiting::after, button.is-pending::after".to_string(),
+            "soos-waiting var(--t-waiting) var(--ease-standard) infinite alternate"
+        )],
+        "the loop runs only while something is awaited"
     );
 }
 
@@ -1195,12 +1159,17 @@ fn test_rmo_s5_single_reduced_motion_block_removes_motion() {
 // RMO-S6 — brand kept
 // ---------------------------------------------------------------------------------------------
 
-/// RMO-S6 (RMO6, Part B.1 item 6): no new `box-shadow`, gradient, filter, blur or `:has()`; the
-/// star turn is keyed on `data-state` and the star turns about its centre on the spring.
+/// RMO-S6 (RMO6, Part B.1 item 6): the exact `box-shadow` declarations; one gradient, the level of
+/// the battery; no filter, blur or text shadow, so a phone composes flat layers; one `:has()`;
+/// only the arrow of an open row turns, and the camera picture of a phone held sideways.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: six shadows, one
+/// gradient on `html`, five `:has()` and the star that turns. Now: the seven shadows of
+/// [`BOX_SHADOWS`], one gradient in a role, one `:has()`, no star.
 #[test]
-fn test_rmo_s6_brand_kept_and_star_turn() {
+fn test_rmo_s6_shadows_gradient_and_turns() {
     let rules = css_rules();
-    let shadows: BTreeSet<(String, String)> = rules
+    let shadows: Vec<(String, String)> = rules
         .iter()
         .flat_map(|r| {
             r.decls
@@ -1209,33 +1178,33 @@ fn test_rmo_s6_brand_kept_and_star_turn() {
                 .map(move |d| (r.selector_text(), d.1.clone()))
         })
         .collect();
-    let base: BTreeSet<(String, String)> = BASE_BOX_SHADOWS
+    let expected: Vec<(String, String)> = BOX_SHADOWS
         .iter()
         .map(|(s, v)| ((*s).to_string(), (*v).to_string()))
         .collect();
-    assert_eq!(
-        shadows, base,
-        "the box-shadow declarations are the base set"
-    );
-    let shadow_count: usize = rules
-        .iter()
-        .map(|r| r.decls.iter().filter(|d| d.0 == "box-shadow").count())
-        .sum();
-    assert_eq!(shadow_count, BASE_BOX_SHADOWS.len(), "no box-shadow added");
+    assert_eq!(shadows, expected, "the box-shadow declarations");
 
     let clean = strip_css_comments(&read(STYLE)).to_ascii_lowercase();
+    assert_eq!(clean.matches("gradient(").count(), 1, "one gradient");
+    let mut turns = Vec::new();
+    let mut has = Vec::new();
     for rule in &rules {
         for (prop, value) in &rule.decls {
             if value.contains("gradient(") {
-                assert_eq!(rule.selectors, ["html"], "a gradient only on html: {value}");
-                assert!(!value.contains("radial-") && !value.contains("conic-"));
+                assert!(rule.is_top_root() || rule.selectors == [":root"]);
+                assert_eq!(prop, "--battery-fill", "the gradient is a role");
+                assert!(value.starts_with("linear-gradient("));
             }
             assert!(
-                prop != "filter" && prop != "backdrop-filter" && prop != "-webkit-backdrop-filter",
+                !prop.ends_with("filter"),
                 "no {prop} in `{}`",
                 rule.selector_text()
             );
+            if value.contains("rotate(") || prop == "rotate" {
+                turns.push((rule.selector_text(), value.clone()));
+            }
         }
+        has.extend(rule.selectors.iter().filter(|s| s.contains(":has(")));
     }
     for needle in ["blur(", "drop-shadow(", "text-shadow"] {
         assert!(
@@ -1243,50 +1212,21 @@ fn test_rmo_s6_brand_kept_and_star_turn() {
             "style.css must not contain `{needle}`"
         );
     }
-    let has: usize = rules
-        .iter()
-        .flat_map(|r| r.selectors.iter())
-        .filter(|s| s.contains(":has("))
-        .count();
-    assert_eq!(has, 5, "the five pinned :has() selectors only (RXB-S7)");
-
-    let turn = top_rules(&rules, STAR_TURN_SELECTOR);
-    assert_eq!(turn.len(), 1, "one star-turn rule");
+    assert_eq!(has, [".reach:has(:focus-visible)"], "one :has() (RXB-S7)");
+    let quarter = "rotate(90deg)".to_string();
     assert_eq!(
-        turn[0].decls,
-        [("rotate".to_string(), "var(--star-turn)".to_string())]
-    );
-    let star_turn_uses = rules
-        .iter()
-        .flat_map(|r| r.decls.iter())
-        .filter(|d| d.1.contains("var(--star-turn)"))
-        .count();
-    assert_eq!(
-        star_turn_uses, 1,
-        "--star-turn is used by the star-turn rule only"
-    );
-    let star = top_rules(&rules, ".stat-star");
-    assert_eq!(star.len(), 1, "one .stat-star rule");
-    assert!(
-        matches!(
-            star[0].value("transform-origin"),
-            Some("center" | "50% 50%")
-        ),
-        "the star turns about its centre"
-    );
-    assert_eq!(
-        star[0].value("transition"),
-        Some("rotate var(--t-spring) var(--ease-spring)"),
-        "the star moves between angles on the spring"
-    );
-    assert!(
-        rules
-            .iter()
-            .flat_map(|r| r.decls.iter())
-            .filter(|d| d.0 == "rotate")
-            .count()
-            == 1,
-        "only the star-turn rule sets `rotate`"
+        turns,
+        [
+            (
+                ".fold.is-open .chevron, details[open] .chevron".to_string(),
+                quarter.clone()
+            ),
+            (
+                ".camera-stage.camera-full.camera-landscape .camera-canvas".to_string(),
+                quarter
+            ),
+        ],
+        "only the arrow of an open row, and the picture of a phone held sideways"
     );
 }
 
@@ -1294,116 +1234,126 @@ fn test_rmo_s6_brand_kept_and_star_turn() {
 // RMO-S7 — entries
 // ---------------------------------------------------------------------------------------------
 
-/// RMO-S7 (RMO7, Part B.1 item 7): one top-level `@starting-style` block setting only opacity
-/// and transform on elements revealed from `[hidden]`, each with a matching transition and no
-/// rest transform; no `allow-discrete`, so every hide is instant.
+/// The function `name` of the comment-free `scene.js`, whitespace removed.
+fn scene_function(code: &str, name: &str) -> String {
+    let needle = format!("\n  function {name}(");
+    assert_eq!(code.matches(&needle).count(), 1, "scene.js: one `{name}`");
+    let start = code.find(&needle).unwrap() + 1;
+    let open = start + code[start..].find('{').expect("function body");
+    no_whitespace(&code[start..=matching_brace(code, open)])
+}
+
+/// RMO-S7 (RMO7, Part B.1 item 7): a movement never decides what is shown. `scene.js` moves the
+/// change of page, a row and a sheet; each of them applies what `app.js` asked in every case,
+/// at once when motion is reduced, when the page is hidden, or when the next one starts; no
+/// movement lasts more than 400 ms; it moves opacity, the place and the size of the glass, never
+/// a rest transform on a tile (it would contain the full-screen camera).
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: `@starting-style`
+/// entries of the sections revealed from `[hidden]`, by opacity and transform, every exit
+/// instant, no rest transform. Now the tiles keep their place and the pages change, so the entry
+/// is the one of `scene.js`; `@starting-style` and `allow-discrete` are gone from `style.css`.
 #[test]
-fn test_rmo_s7_starting_style_entries_for_revealed_sections() {
-    let css = read(STYLE);
-    let clean = strip_css_comments(&css);
-    assert_eq!(
-        clean.matches("@starting-style").count(),
-        1,
-        "one @starting-style block"
-    );
-    for needle in ["allow-discrete", "transition-behavior"] {
-        assert!(!clean.contains(needle), "exits stay instant: no `{needle}`");
+fn test_rmo_s7_a_movement_always_applies_what_was_asked() {
+    let clean = strip_css_comments(&read(STYLE));
+    for needle in ["@starting-style", "allow-discrete", "transition-behavior"] {
+        assert!(!clean.contains(needle), "style.css: no `{needle}`");
     }
-    let rules = css_rules();
-    let entries: Vec<&Rule> = rules
-        .iter()
-        .filter(|r| r.at.as_deref() == Some("@starting-style"))
-        .collect();
-    let mut targeted = BTreeSet::new();
-    for rule in &entries {
-        for selector in &rule.selectors {
-            assert!(
-                ENTRY_SELECTORS.contains(&selector.as_str()),
-                "@starting-style targets `{selector}`, not a revealed element"
-            );
-            targeted.insert(selector.clone());
-        }
-        for (prop, _) in &rule.decls {
-            assert!(
-                matches!(prop.as_str(), "opacity" | "transform" | "translate"),
-                "@starting-style sets `{prop}` in `{}`",
-                rule.selector_text()
-            );
-        }
-        // Each entry has a base transition covering what it sets, and no rest transform.
-        for selector in &rule.selectors {
-            let base: Vec<&Rule> = rules
-                .iter()
-                .filter(|r| r.at.is_none() && r.selectors.iter().any(|s| s == selector))
-                .collect();
-            let props: BTreeSet<String> = base
-                .iter()
-                .filter_map(|r| r.value("transition"))
-                .flat_map(transition_properties)
-                .collect();
-            for (prop, _) in &rule.decls {
+    for rule in css_rules() {
+        let tile = rule
+            .selectors
+            .iter()
+            .any(|s| s.ends_with(".card") || s.ends_with(".panel") || s.ends_with(".page"));
+        if tile {
+            for prop in ["transform", "translate", "scale", "rotate", "will-change"] {
                 assert!(
-                    props.contains(prop),
-                    "`{selector}` enters on `{prop}` but does not transition it: {props:?}"
+                    rule.value(prop).is_none(),
+                    "`{}` keeps no rest `{prop}` (the fixed camera stage)",
+                    rule.selector_text()
                 );
             }
-            for r in &base {
-                if ENTRY_SELECTORS[..5].contains(&selector.as_str()) {
-                    assert!(
-                        r.value("transform").is_none() && r.value("translate").is_none(),
-                        "`{selector}` keeps no rest transform (the fixed camera stage)"
-                    );
-                }
-            }
         }
     }
-    let all: BTreeSet<String> = ENTRY_SELECTORS.iter().map(|s| (*s).to_string()).collect();
-    assert_eq!(targeted, all, "every revealed element enters");
 
-    // The targets are revealed from [hidden].
-    let html = read(INDEX);
-    for id in [
-        "login",
-        "alerts",
-        "push",
-        "enroll",
-        "alerts-coverage",
-        "push-enable",
-        "push-test",
-        "push-disable",
-    ] {
-        let at = html
-            .find(&format!("id=\"{id}\""))
-            .unwrap_or_else(|| panic!("index.html #{id}"));
-        let tag_end = at + html[at..].find('>').unwrap();
-        assert!(
-            html[at..tag_end].contains(" hidden"),
-            "#{id} starts hidden in index.html"
-        );
+    let code = strip_js_comments(&read(SCENE_JS));
+    assert_eq!(
+        scene_function(&code, "still"),
+        "functionstill(){returnreduceQuery.matches||document.visibilityState===\"hidden\"||typeofroot.animate!==\"function\";}",
+        "no movement with reduced motion, on a hidden page, or without animations"
+    );
+    assert_eq!(
+        scene_function(&code, "later"),
+        "functionlater(ms,finish){constonce=()=>{if(pending.delete(once)){clearTimeout(timer);finish();}};consttimer=setTimeout(once,ms);pending.add(once);}",
+        "the end of a movement runs once"
+    );
+    assert_eq!(
+        scene_function(&code, "settle"),
+        "functionsettle(){Array.from(pending).forEach((finish)=>{finish();});}",
+        "and at once when the next movement starts"
+    );
+    assert!(
+        no_whitespace(&code).contains("if(document.visibilityState===\"hidden\"){settle();}"),
+        "or when the page is hidden"
+    );
+
+    let change = scene_function(&code, "change");
+    assert!(change.starts_with("functionchange(apply){settle();"));
+    assert!(change.contains("if(playing&&!risen){apply();return;}"));
+    assert!(change.contains("teardown();if(still()||from===null){apply();refresh();return;}"));
+    assert!(change.contains("later(100,()=>{apply();"));
+    assert_eq!(change.matches("apply();").count(), 3, "in every case");
+
+    let fold = scene_function(&code, "fold");
+    assert!(fold.starts_with(
+        "functionfold(body,opens,apply){settle();if(still()){apply();refresh();return;}"
+    ));
+    assert!(fold.contains("if(opens){apply();"));
+    assert!(fold.ends_with("later(330,()=>{apply();closing.cancel();});}"));
+    assert_eq!(fold.matches("apply();").count(), 3, "in every case");
+
+    let out = scene_function(&code, "sheetOut");
+    assert!(out.starts_with("functionsheetOut(sheet,close){if(still()){close();return;}"));
+    assert!(out.contains("later(260,()=>{close();leaving.cancel();"));
+    assert_eq!(out.matches("close();").count(), 2, "in every case");
+    assert!(
+        scene_function(&code, "sheetIn")
+            .starts_with("functionsheetIn(sheet){settle();refresh();if(!still()){"),
+        "a sheet is open before it moves"
+    );
+
+    // An animation that the browser refuses changes nothing else: the page still opens and "Cancel"
+    // still closes the sheet.
+    assert_eq!(
+        scene_function(&code, "move"),
+        "functionmove(node,frames,time){try{returnnode.animate(frames,time);}\
+         catch(error){return{cancel(){}};}}"
+    );
+    let moves =
+        &code[code.find("function change(").unwrap()..code.find("function corner(").unwrap()];
+    assert!(
+        !moves.contains(".animate(") && moves.matches("move(").count() > 8,
+        "every movement goes through `move`"
+    );
+
+    // Exact times, in milliseconds, of what app.js can ask for.
+    let movements =
+        &code[code.find("function change(").unwrap()..code.find("function corner(").unwrap()];
+    let mut times: Vec<u32> = Vec::new();
+    for needle in ["duration: ", "later("] {
+        for (at, _) in movements.match_indices(needle) {
+            let digits: String = movements[at + needle.len()..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            times.push(digits.parse().expect("a literal time"));
+        }
     }
-    let app = read(APP_JS);
-    for (class_line, hidden_line) in [
-        (
-            "section.className = \"card camera\";",
-            "section.hidden = true;",
-        ),
-        (
-            "section.className = \"card tour\";",
-            "section.hidden = true;",
-        ),
-        (
-            "offlineMonitor.className = \"banner banner-warn\";",
-            "offlineMonitor.hidden = true;",
-        ),
-    ] {
-        let at = app
-            .find(class_line)
-            .unwrap_or_else(|| panic!("app.js {class_line}"));
-        assert!(
-            app[at..].find(hidden_line).is_some_and(|d| d < 200),
-            "{class_line} is followed by {hidden_line}"
-        );
-    }
+    times.sort_unstable();
+    assert_eq!(
+        times,
+        [100, 100, 170, 260, 260, 300, 330, 340, 340, 340, 360, 400],
+        "the times of the movements, none above 400 ms"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1414,6 +1364,10 @@ fn test_rmo_s7_starting_style_entries_for_revealed_sections() {
 /// call, inside `withViewTransition`, which is the helper of `Docs/UI_MOTION.md` §6 verbatim;
 /// it is called only for the CSS-overlay full-screen path, after `cameraFull` is written, with
 /// a callback that reads the flag; the view-ending exits apply the classes directly.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the same rule; the parts of
+/// the camera are in the markup, so `cameraStage` and `cameraExit` replace `c.stage` and
+/// `c.closeButton`. `scene.js` animates, `app.js` still does not.
 #[test]
 fn test_rmo_s8_app_hooks_and_guarded_view_transition() {
     let app = read(APP_JS);
@@ -1512,14 +1466,14 @@ fn test_rmo_s8_app_hooks_and_guarded_view_transition() {
         .expect("enter writes the flag");
     let branch = enter
         .find(
-            "if(!elementFullscreenAvailable(c.stage)){withViewTransition(applyCameraFull);return;}",
+            "if(!elementFullscreenAvailable(cameraStage)){withViewTransition(applyCameraFull);return;}",
         )
         .expect("the overlay-only branch runs the View Transition");
     let direct = enter
         .find("applyCameraFull();")
         .expect("direct apply otherwise");
     let request = enter
-        .find("request.call(c.stage)")
+        .find("request.call(cameraStage)")
         .expect("element fullscreen request");
     assert!(written < branch && branch < direct && direct < request);
 
@@ -1532,7 +1486,7 @@ fn test_rmo_s8_app_hooks_and_guarded_view_transition() {
         .find("cameraFull=false;")
         .expect("exit writes the flag");
     let branch = exit
-        .find("if(animate===true&&!elementFullscreenAvailable(c.stage)){withViewTransition(applyCameraFull);return;}")
+        .find("if(animate===true&&!elementFullscreenAvailable(cameraStage)){withViewTransition(applyCameraFull);return;}")
         .expect("only an animated overlay exit runs the View Transition");
     let direct = exit
         .find("applyCameraFull();")
@@ -1563,8 +1517,8 @@ fn test_rmo_s8_app_hooks_and_guarded_view_transition() {
         "the definition, two direct exits and three animated ones: {exits:?}"
     );
     assert!(
-        no_whitespace(function_text(&code, "buildCameraCard")).contains(
-            "closeButton.addEventListener(\"click\",function(){exitCameraFullscreen(true);});"
+        no_whitespace(&code).contains(
+            "cameraExit.addEventListener(\"click\",function(){exitCameraFullscreen(true);});"
         ),
         "the close button animates the overlay exit"
     );
@@ -1581,8 +1535,13 @@ fn test_rmo_s8_app_hooks_and_guarded_view_transition() {
 
 /// RMO-S9 (RMO9, Part B.1 item 9): `render()` writes the state word, its class, both
 /// `data-state` attributes and the `disabled` flags before any motion hook; `requestUnlock`
-/// never writes a state before the answer and keeps `window.confirm` then the passkey; motion
-/// adds no timer and no animation-end listener.
+/// never writes a state before the answer and keeps the question, then the passkey; motion adds
+/// no timer and no animation-end listener.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: `window.confirm` was
+/// the question. Now: the sheet of the page (`askFirst`); nothing is sent before its button,
+/// and the button does not listen for its first half second, so a stray second tap opens
+/// nothing (`remote_phone_interface_contract.rs`).
 #[test]
 fn test_rmo_s9_security_truth_first() {
     let code = strip_js_comments(&read(APP_JS));
@@ -1598,10 +1557,10 @@ fn test_rmo_s9_security_truth_first() {
     .min()
     .expect("render confirms requests");
     for write in [
-        "setText(stateNode, label);",
+        "setText(stateNode, LABELS[known]);",
         "stateNode.dataset.state = state;",
         "stateNode.className = ",
-        "statTile.dataset.state = ",
+        "statTile.dataset.state = known;",
         "lockButton.disabled = ",
         "unlockButton.disabled = ",
     ] {
@@ -1631,7 +1590,15 @@ fn test_rmo_s9_security_truth_first() {
             "requestUnlock writes no state before the answer: `{forbidden}`"
         );
     }
-    let confirm = unlock.find("window.confirm(").expect("native confirmation");
+    let confirm = unlock.find("askFirst(").expect("the question");
+    let asked = unlock[confirm..]
+        .find("function () {")
+        .map(|d| confirm + d)
+        .expect("what the button of the sheet runs");
+    assert!(
+        !unlock[..asked].contains("fetch(") && !unlock[..asked].contains("postJson("),
+        "nothing is sent before the button of the sheet"
+    );
     let options = unlock
         .find("postJson(UNLOCK_OPTIONS_PATH")
         .expect("options request");
@@ -1641,7 +1608,11 @@ fn test_rmo_s9_security_truth_first() {
         .expect("pending flag");
     let request = unlock.find("fetch(UNLOCK_PATH").expect("unlock request");
     assert!(
-        confirm < options && options < passkey && passkey < pending && pending < request,
+        confirm < asked
+            && asked < options
+            && options < passkey
+            && passkey < pending
+            && pending < request,
         "confirm, then the passkey, then the pending flag, then the request"
     );
 
@@ -1674,10 +1645,14 @@ fn test_rmo_s9_security_truth_first() {
 
 /// RMO-S10 (RMO10, Part B.1 item 10): `is-pending` is written only by `syncPending()`, which
 /// reads the two request flags; every write of a flag is followed by `syncPending();`, so the
-/// star starts with the request and stops at its confirmation, failure or 5 s deadline; the
-/// CSS draws the button star with `clip-path: path()` and `currentColor` without moving the label.
+/// mark starts with the request and stops at its confirmation, failure or 5 s deadline; it is a
+/// line under the button, which never moves the label.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: a star beside the
+/// label and the star of the status tile. Now: the line `.waiting`, on the three lock buttons
+/// and the unlock button; `lockEnded()` holds the two resets that `requestLock` repeated.
 #[test]
-fn test_rmo_s10_pending_star_follows_the_request_flags() {
+fn test_rmo_s10_the_waiting_mark_follows_the_request_flags() {
     let code = strip_js_comments(&read(APP_JS));
     let sync = function_text(&code, "syncPending");
     assert_eq!(
@@ -1719,187 +1694,148 @@ fn test_rmo_s10_pending_star_follows_the_request_flags() {
             );
         }
         assert_eq!(sets, 1, "{flag} is set once (the request)");
-        let minimum = if flag == "lockRequestedAt" { 4 } else { 3 };
-        assert!(resets >= minimum, "{flag} resets found: {resets}");
+        assert_eq!(resets, 3, "{flag} resets: confirmed, ended, not confirmed");
     }
     for (function, flag) in [
         ("confirmLock", "lockRequestedAt"),
+        ("lockEnded", "lockRequestedAt"),
         ("confirmUnlock", "unlockRequestedAt"),
         ("unlockFailed", "unlockRequestedAt"),
     ] {
         assert!(
             no_whitespace(function_text(&code, function))
                 .contains(&format!("{flag}=0;syncPending();")),
-            "{function} clears the pending star"
+            "{function} clears the waiting mark"
         );
     }
     let lock = no_whitespace(function_text(&code, "requestLock"));
     assert_eq!(
         lock.matches("lockRequestedAt=0;syncPending();").count(),
-        3,
-        "requestLock clears the star on the deadline, a refusal and a failure"
+        1,
+        "the lock deadline clears the mark"
+    );
+    assert_eq!(
+        lock.matches("lockEnded();").count(),
+        2,
+        "a refusal and a failure clear it"
     );
     let unlock = no_whitespace(function_text(&code, "requestUnlock"));
     assert!(
         unlock.contains("unlockRequestedAt=0;syncPending();"),
-        "the unlock deadline clears the star"
+        "the unlock deadline clears the mark"
     );
 
     let rules = css_rules();
-    let after = top_rules(&rules, "button.is-pending::after");
-    assert_eq!(after.len(), 1, "one pending star rule");
-    let star = after[0];
-    for (prop, value) in [
-        ("content", "\"\""),
-        ("position", "absolute"),
-        ("width", "16px"),
-        ("height", "16px"),
-        ("background", "currentColor"),
-        ("clip-path", PENDING_STAR_PATH),
-        (
-            "animation",
-            "soos-pending-turn var(--t-pending) var(--ease-standard) infinite",
-        ),
-    ] {
-        assert_eq!(
-            star.value(prop),
-            Some(value),
-            "button.is-pending::after {prop}"
-        );
-    }
     let host = top_rules(&rules, "button.is-pending");
     assert_eq!(host.len(), 1, "one pending button rule");
     assert_eq!(
         host[0].decls,
         [("position".to_string(), "relative".to_string())]
     );
-    let tile = top_rules(&rules, ".stat-tile.is-pending .stat-star");
-    assert_eq!(tile.len(), 1, "one pending tile star rule");
-    assert_eq!(
-        tile[0].decls,
-        [(
-            "animation".to_string(),
-            "soos-pending-turn var(--t-pending) var(--ease-standard) infinite".to_string()
-        )]
-    );
-    let turn: Vec<&Rule> = rules
+    // The mark is a line under the button, out of the flow: the label never moves.
+    for (selector, expected) in [
+        (
+            ".waiting, button.is-pending::before",
+            vec![
+                ("display", "block"),
+                ("width", "132px"),
+                ("height", "3px"),
+                ("border-radius", "2px"),
+                ("background", "var(--track)"),
+            ],
+        ),
+        (
+            ".waiting::after, button.is-pending::after",
+            vec![
+                ("content", "\"\""),
+                ("position", "absolute"),
+                ("left", "0"),
+                ("top", "0"),
+                ("width", "44px"),
+                ("height", "3px"),
+                ("border-radius", "2px"),
+                ("background", "var(--accent)"),
+                (
+                    "animation",
+                    "soos-waiting var(--t-waiting) var(--ease-standard) infinite alternate",
+                ),
+            ],
+        ),
+        (
+            "button.is-pending::before",
+            vec![
+                ("content", "\"\""),
+                ("position", "absolute"),
+                ("top", "calc(100% + 5px)"),
+                ("left", "calc(50% - 66px)"),
+            ],
+        ),
+        (
+            "button.is-pending::after",
+            vec![("top", "calc(100% + 5px)"), ("left", "calc(50% - 66px)")],
+        ),
+    ] {
+        let found = top_rules(&rules, selector);
+        assert_eq!(found.len(), 1, "one rule `{selector}`");
+        let decls: Vec<(&str, &str)> = found[0]
+            .decls
+            .iter()
+            .map(|(p, v)| (p.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(decls, expected, "`{selector}`");
+    }
+    let others = rules
         .iter()
-        .filter(|r| r.at.as_deref() == Some("@keyframes soos-pending-turn"))
-        .collect();
-    assert_eq!(turn.len(), 2, "from and to");
-    assert_eq!(
-        turn[0].decls,
-        [("transform".to_string(), "rotate(0deg)".to_string())]
-    );
-    assert_eq!(
-        turn[1].decls,
-        [("transform".to_string(), "rotate(90deg)".to_string())]
-    );
+        .flat_map(|r| r.selectors.iter())
+        .filter(|s| s.contains("is-pending"))
+        .count();
+    assert_eq!(others, 5, "no other rule for a waiting button");
 }
 
 // ---------------------------------------------------------------------------------------------
 // RMO-S11 — stagger
 // ---------------------------------------------------------------------------------------------
 
-/// RMO-S11 (RMO11, Part B.1 item 11): `stagger-once` is set on the alert history and device
-/// lists for the first render after their section becomes visible and removed on the next;
-/// the CSS staggers the first six items (at most 5 × `--t-stagger` = 150 ms of delay).
+/// RMO-S11 (RMO11, Part B.1 item 11): a list never arrives in steps: no class of a first render
+/// in `app.js`, so an attempt is on the page as soon as it is known. The one delay of `style.css`
+/// is the padlock drawn on the screen of the PC, which closes after the bands: a decoration, the
+/// word "Locked" is written at once.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: the first six items
+/// of two lists rose one after the other on their first render, 150 ms at most. Now: none waits.
 #[test]
-fn test_rmo_s11_stagger_on_first_render_only() {
+fn test_rmo_s11_no_list_arrives_in_steps() {
     let code = strip_js_comments(&read(APP_JS));
-    assert_eq!(
-        code.matches("\"stagger-once\"").count(),
-        2,
-        "two list hooks"
-    );
-    for (function, section, list) in [
-        ("renderAlerts", "alertsSection", "alertsHistory"),
-        ("renderPush", "pushSection", "pushDevices"),
-    ] {
-        let text = no_whitespace(function_text(&code, function));
-        let read_at = text
-            .find(&format!("constfirstShow={section}.hidden;"))
-            .unwrap_or_else(|| panic!("{function} reads the hidden flag first"));
-        let reveal = text
-            .find(&format!("{section}.hidden=false;"))
-            .unwrap_or_else(|| panic!("{function} reveals the section"));
-        let toggle = text
-            .find(&format!(
-                "{list}.classList.toggle(\"stagger-once\",firstShow);"
-            ))
-            .unwrap_or_else(|| panic!("{function} toggles stagger-once from firstShow"));
+    for needle in ["stagger", "firstShow"] {
+        assert!(!code.contains(needle), "app.js: no `{needle}`");
+    }
+    let mut padlock = 0usize;
+    for rule in css_rules() {
+        for (prop, value) in &rule.decls {
+            assert_ne!(prop, "animation-delay", "`{}`", rule.selector_text());
+            if prop == "transition-delay" {
+                assert!(
+                    rule.selectors.iter().all(|s| s.ends_with("> .padlock")),
+                    "nothing waits in `{}`",
+                    rule.selector_text()
+                );
+                assert_eq!(value, "var(--t-padlock)");
+                padlock += 1;
+            }
+            if rule.selectors != [":root"] {
+                assert!(
+                    !value.contains("--t-stagger"),
+                    "nothing waits in `{}`",
+                    rule.selector_text()
+                );
+            }
+        }
         assert!(
-            read_at < reveal && reveal < toggle,
-            "{function}: read, reveal, toggle"
-        );
-        assert!(
-            !text[reveal..toggle].contains("return"),
-            "{function}: no early return between the reveal and the toggle"
-        );
-        let clear = text
-            .find(&format!("while({list}.firstChild)"))
-            .unwrap_or_else(|| panic!("{function} rebuilds the list"));
-        assert!(
-            toggle < clear,
-            "{function}: the class is set before the items are built"
+            rule.selectors.iter().all(|s| !s.contains("stagger")),
+            "no rule of steps"
         );
     }
-
-    let rules = css_rules();
-    let stagger: Vec<&Rule> = rules
-        .iter()
-        .filter(|r| r.selectors.iter().any(|s| s.contains(".stagger-once")))
-        .collect();
-    let base = top_rules(&rules, ".stagger-once li");
-    assert_eq!(base.len(), 1, "one stagger animation rule");
-    assert_eq!(
-        base[0].decls,
-        [(
-            "animation".to_string(),
-            "soos-rise-in var(--t-medium) var(--ease-enter) backwards".to_string()
-        )]
-    );
-    let expected = [
-        (".stagger-once li:nth-child(2)", "var(--t-stagger)"),
-        (
-            ".stagger-once li:nth-child(3)",
-            "calc(var(--t-stagger) * 2)",
-        ),
-        (
-            ".stagger-once li:nth-child(4)",
-            "calc(var(--t-stagger) * 3)",
-        ),
-        (
-            ".stagger-once li:nth-child(5)",
-            "calc(var(--t-stagger) * 4)",
-        ),
-        (
-            ".stagger-once li:nth-child(n+6)",
-            "calc(var(--t-stagger) * 5)",
-        ),
-    ];
-    assert_eq!(stagger.len(), expected.len() + 1, "no other stagger rule");
-    for (selector, delay) in expected {
-        let found = top_rules(&rules, selector);
-        assert_eq!(found.len(), 1, "{selector}");
-        assert_eq!(
-            found[0].decls,
-            [("animation-delay".to_string(), delay.to_string())],
-            "{selector} waits {delay}"
-        );
-    }
-    let rise: Vec<&Rule> = rules
-        .iter()
-        .filter(|r| r.at.as_deref() == Some("@keyframes soos-rise-in"))
-        .collect();
-    assert_eq!(rise.len(), 1, "one `from` step");
-    assert_eq!(
-        rise[0].decls,
-        [
-            ("opacity".to_string(), "0".to_string()),
-            ("translate".to_string(), "0 var(--rise)".to_string())
-        ]
-    );
+    assert_eq!(padlock, 1, "one delay, the padlock");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1907,9 +1843,12 @@ fn test_rmo_s11_stagger_on_first_render_only() {
 // ---------------------------------------------------------------------------------------------
 
 /// RMO-S12 (RMO12, Part B.1 item 12): the CSP, every element id and button label are those of the
-/// base tree; motion hooks live in `style.css` and `app.js` only. The asset set is the base tree's
-/// eleven files plus `reveal.js` (GitHub #709 PR 3, the start-up brand reveal of `Docs/UI_MOTION.md`
-/// section 12, which creates no element id either).
+/// base tree; motion lives in `style.css` and `scene.js` only; neither script creates an id.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the policy header is still
+/// byte for byte the one of the base tree. The ids, the labels and the thirteen files are the
+/// new exact lists; `scene.js` takes the place of `reveal.js` in each check, and the font is one more
+/// file since 2026-12-26.
 #[test]
 fn test_rmo_s12_csp_assets_ids_and_labels_unchanged() {
     let http = read(HTTP_RS);
@@ -1933,15 +1872,12 @@ fn test_rmo_s12_csp_assets_ids_and_labels_unchanged() {
     files.sort();
     let mut expected: Vec<String> = ASSET_FILES.iter().map(|s| (*s).to_string()).collect();
     expected.sort();
-    assert_eq!(
-        files, expected,
-        "the twelve assets (the base eleven plus reveal.js), no other new file"
-    );
+    assert_eq!(files, expected, "the thirteen assets, no other file");
     let assets = read(ASSETS_RS);
     assert_eq!(
         assets.matches("include_bytes!(\"../assets/").count(),
         ASSET_FILES.len(),
-        "twelve embedded assets"
+        "thirteen embedded assets"
     );
 
     let html = read(INDEX);
@@ -1955,18 +1891,29 @@ fn test_rmo_s12_csp_assets_ids_and_labels_unchanged() {
     ids.sort();
     let mut pinned: Vec<String> = ELEMENT_IDS.iter().map(|s| (*s).to_string()).collect();
     pinned.sort();
-    assert_eq!(ids, pinned, "the element ids are unchanged");
+    assert_eq!(ids, pinned, "the element ids");
     for (id, label) in BUTTON_LABELS {
         let at = html.find(&format!("id=\"{id}\"")).expect("button id");
         let open_end = at + html[at..].find('>').unwrap() + 1;
         let close = open_end + html[open_end..].find("</button>").expect("button end");
-        let text = html[open_end..close].replace("&#39;", "'");
-        assert_eq!(text, label.replace("&#39;", "'"), "#{id} keeps its label");
+        let mut text = String::new();
+        let mut in_tag = false;
+        for ch in html[open_end..close].chars() {
+            match ch {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                _ if !in_tag => text.push(ch),
+                _ => {}
+            }
+        }
+        assert_eq!(squash(&text), label, "#{id} keeps its label");
     }
     let lower = html.to_ascii_lowercase();
     for needle in [
         "is-pending",
-        "stagger-once",
+        "is-waiting",
+        "is-shown",
+        "data-curtain",
         "view-transition",
         "<style",
         " style=",
@@ -1980,11 +1927,11 @@ fn test_rmo_s12_csp_assets_ids_and_labels_unchanged() {
             "app.js creates no element id: `{needle}`"
         );
     }
-    let reveal = read(&format!("{ASSETS_DIR}/reveal.js"));
+    let scene = read(SCENE_JS);
     for needle in [".id = ", ".id=", "setAttribute(\"id\"", "setAttribute('id'"] {
         assert!(
-            !reveal.contains(needle),
-            "reveal.js creates no element id: `{needle}`"
+            !scene.contains(needle),
+            "scene.js creates no element id: `{needle}`"
         );
     }
 }

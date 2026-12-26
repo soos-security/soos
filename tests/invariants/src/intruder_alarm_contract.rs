@@ -559,7 +559,7 @@ mod ia1c {
 
     /// The `<section class="card intruder" …>` of the page (to its `</section>`).
     fn intruder_section(html: &str) -> &str {
-        let open = "<section class=\"card intruder\" hidden aria-live=\"polite\">";
+        let open = "<section class=\"card intruder fold\">";
         let start = html
             .find(open)
             .unwrap_or_else(|| panic!("{INDEX} has `{open}`"));
@@ -569,19 +569,35 @@ mod ia1c {
 
     /// Test 38 (ITA23): the card is placed after "Find my PC", has no `id` and carries the
     /// fixed classes; `app.js` finds every node through `intruderSection.querySelector`.
+    ///
+    /// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: a hidden card
+    /// that was one live region. Now: a row of Protect that opens; its state, its alert and its
+    /// answers are three small live regions or lines, so a screen reader hears what changed only.
     #[test]
     fn test_ia1c_card_markup_is_class_only() {
         let html = read(INDEX);
         let section = intruder_section(&html);
         let ring = html
-            .find("<section class=\"card ring\"")
+            .find("<section class=\"card ring fold\">")
             .expect("the ring card");
         assert!(
             html.find(section).unwrap() > ring,
             "the intruder card follows the Find my PC card"
         );
         assert!(!section.contains(" id="), "no new element id: {section}");
-        assert!(section.contains("<h2>Intruder alarm</h2>"), "{section}");
+        assert!(
+            section.contains("<h2><button class=\"row\" type=\"button\" aria-expanded=\"false\">")
+                && section.contains("<span class=\"row-title\">Intruder alarm</span>"),
+            "{section}"
+        );
+        for live in ["intruder-banner", "intruder-feedback"] {
+            assert!(
+                section
+                    .lines()
+                    .any(|line| line.contains(live) && line.contains("role=\"status\"")),
+                "a screen reader hears .{live}"
+            );
+        }
         for class in [
             "intruder-state",
             "intruder-reason",
@@ -590,7 +606,7 @@ mod ia1c {
             "intruder-disarm",
             "intruder-stop",
             "intruder-feedback",
-            "hint",
+            "intruder-hint",
         ] {
             assert!(section.contains(class), "class {class} in the card");
         }
@@ -615,14 +631,19 @@ mod ia1c {
         }
     }
 
-    /// The fixed English strings of §1c.7; `{…}` marks a value inserted by the page, so each
+    /// The fixed English strings of the alarm; `{…}` marks a value inserted by the page, so each
     /// literal piece between them must be present.
+    ///
+    /// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the words of the
+    /// approved screen, exact (Annex A). The seven reasons and the results that say why nothing
+    /// changed keep their words; every case of before still has one sentence of its own.
     const CARD_TEXTS: &[&str] = &[
-        "Off. Arm it before you leave the PC.",
-        "Armed: after {threshold} wrong passwords on the lock screen, the PC rings at full volume for 30 seconds.",
-        "Armed: after 1 wrong password on the lock screen, the PC rings at full volume for 30 seconds.",
-        " Wrong passwords so far: {count}.",
-        "Armed, but the PC cannot count lock-screen passwords right now.",
+        "\"Off\"",
+        "It rings for 30 seconds. A closed lid or a switched-off PC cannot ring.",
+        "Someone typed {threshold} on the lock screen. ",
+        "The PC rings at full volume.",
+        "Wrong passwords so far: {count}",
+        "Armed, but it cannot ring now",
         "soos is turned off on the PC (/etc/soos/disabled); the alarm stays silent until it is turned back on.",
         "The PC cannot play sound right now.",
         "Failed-password alerts are not working on the PC.",
@@ -630,27 +651,30 @@ mod ia1c {
         "The lock screen is not monitored (lock_screen_programs in remote.toml).",
         "The lock screen does not tell the system it is locked, so its passwords are not counted.",
         "The alarm stopped working on the PC; restart soos-remote.",
-        "The intruder alarm is starting…",
-        "The intruder alarm is ringing ({remaining_s} s left).",
-        "The saved alarm setting on the PC could not be read; it is treated as off. Arm it again.",
+        "\"Starting\"",
+        "Ringing, {remaining_s} s left",
+        "The saved setting could not be read. The alarm is treated as off.",
         "Arm the alarm",
         "Disarm the alarm",
-        "Stop the alarm",
+        "Stop the sound",
+        "Armed: {threshold}",
         "Armed.",
         "Already armed.",
-        "Disarmed.",
-        "Disarmed, and the alarm stopped.",
+        "The alarm is off",
         "Disarmed. The alarm stopped, but the previous volume could not be restored yet.",
         "Already off.",
         "The PC could not save the setting; nothing changed.",
         "The alarm is not available on the PC right now; nothing changed, try again.",
         "The intruder alarm is off on the PC (intruder_alarm in remote.toml).",
-        "The alarm stopped. It stays armed.",
+        "The sound stopped. Still armed",
         "The alarm is not ringing.",
-        "Only the lock screen counts, not sudo or the login screen. A closed lid, a suspended or switched-off PC cannot ring.",
+        "Counted on the lock screen only",
         // Part 2b (§2b.5, test 21): the `flashing` state and the hint sentence.
-        "The alarm went off. The lock screen keeps flashing until you disarm the alarm or the PC is unlocked.",
-        "Disarming stops the alarm; it never unlocks the PC.",
+        "It went off, the screen flashes",
+        "The sound is over. The lock screen flashes until you disarm the alarm or unlock the PC.",
+        "Disarming stops the alarm. It never unlocks the PC.",
+        "The PC no longer rings after wrong passwords.",
+        " It stays locked.",
     ];
 
     /// Test 38 (ITA23): every intruder string is in the fixed tables of `app.js` or the page,
@@ -682,13 +706,16 @@ mod ia1c {
         }
         assert!(!app.contains("innerHTML"), "{APP_JS} never uses innerHTML");
         assert!(
-            app.contains("intruderDisarm: \"Disarm the intruder alarm. \" + PASSKEY_PROMPT_TEXT"),
-            "PASSKEY_PROMPTS.intruderDisarm"
+            app.contains("intruderDisarm: \"Disarm the alarm\","),
+            "PASSKEY_TITLES.intruderDisarm"
         );
         assert!(
-            app.contains("PASSKEY_PROMPTS.intruderDisarm"),
+            app.contains("purpose: \"intruderDisarm\","),
             "the disarm shows its prompt"
         );
+        // The singular of every counted sentence.
+        assert!(app.contains("return plural(count, \"wrong password\");"));
+        assert!(app.contains("return count + \" \" + word + (count === 1 ? \"\" : \"s\");"));
         for needle in [
             "/api/intruder-alarm/arm",
             "\"intruder-arm\"",
@@ -1569,7 +1596,7 @@ mod ia839 {
 
     /// The `<section class="card intruder" …>` of the page (to its `</section>`).
     fn intruder_section(html: &str) -> &str {
-        let open = "<section class=\"card intruder\" hidden aria-live=\"polite\">";
+        let open = "<section class=\"card intruder fold\">";
         let start = html
             .find(open)
             .unwrap_or_else(|| panic!("{INDEX} has `{open}`"));
@@ -1589,14 +1616,15 @@ mod ia839 {
         &rest[..end + 2]
     }
 
-    /// The fixed English strings of §5; `{…}` marks a value inserted by the page.
+    /// The fixed English strings of the number; `{…}` marks a value inserted by the page.
     const THRESHOLD_TEXTS: &[&str] = &[
-        "Wrong passwords before the alarm",
-        "Save the threshold",
-        "Changing the threshold needs your passkey. The PC keeps it and uses it instead of intruder_alarm_threshold in remote.toml.",
-        "Saved: the alarm now goes off after {N} wrong passwords.",
-        "Saved: the alarm now goes off after 1 wrong password.",
-        "Already set to {N}.",
+        "Wrong passwords before it rings",
+        "Counted on the lock screen only",
+        "\"Save \"{N}",
+        "Change the alarm?",
+        "It will ring after {N} on the lock screen.",
+        "Save with my passkey",
+        "It rings after {N}",
         "Choose a number from 1 to 10.",
     ];
 
@@ -1605,6 +1633,11 @@ mod ia839 {
     /// and the hint follow it; the §5 strings are in the page or the fixed tables of `app.js`;
     /// `PASSKEY_PROMPTS.intruderThreshold`; `function saveIntruderThreshold(` names both paths
     /// and both action words and asks for the registered credentials; no `innerHTML`.
+    ///
+    /// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: a `<select>` of ten
+    /// options in a label. Now: one number between "Less" and "More", off until the PC gives its
+    /// number, that never leaves 1 to 10; "Save" is hidden until the number differs from that of the
+    /// PC, and the question of the page comes before the passkey.
     #[test]
     fn test_ia839_card_threshold_control() {
         let html = read(INDEX);
@@ -1614,45 +1647,27 @@ mod ia839 {
             .find("<div class=\"intruder-threshold-row\">")
             .unwrap_or_else(|| panic!("the threshold row in the card: {section}"));
         let reason = section.find("intruder-reason").expect("the reason line");
-        let first_button = section.find("<button class=\"intruder-arm\"").expect("arm");
+        let first_button = section
+            .find("<button class=\"intruder-arm primary\"")
+            .expect("arm");
         assert!(
             reason < row && row < first_button,
             "the row follows .intruder-reason and precedes the buttons"
         );
-        let label_open = section
-            .find("<label class=\"intruder-threshold-label\">")
-            .expect("the label wraps the select");
-        let select_open = section
-            .find("<select class=\"intruder-threshold\">")
-            .expect("the .intruder-threshold select");
-        let select_close = section.find("</select>").expect("closed select");
-        let label_close = section.find("</label>").expect("closed label");
-        assert!(
-            label_open < select_open && select_close < label_close,
-            "the select is inside the label"
-        );
-        let select = &section[select_open..select_close];
-        assert_eq!(
-            select.matches("<option").count(),
-            10,
-            "ten options: {select}"
-        );
-        for n in 1..=10 {
-            assert!(
-                select.contains(&format!("<option value=\"{n}\">{n}</option>")),
-                "option {n}: {select}"
-            );
+        let mut last = row;
+        for part in [
+            "<div class=\"stepper\" role=\"group\" aria-label=\"Wrong passwords before it rings\">",
+            "<button class=\"intruder-less\" type=\"button\" aria-label=\"Less\" disabled>",
+            "<output class=\"intruder-threshold\"></output>",
+            "<button class=\"intruder-more\" type=\"button\" aria-label=\"More\" disabled>",
+            "<button class=\"intruder-threshold-save\" type=\"button\" hidden></button>",
+        ] {
+            let at = section
+                .find(part)
+                .unwrap_or_else(|| panic!("the control has {part}: {section}"));
+            assert!(last < at && at < first_button, "the order of {part}");
+            last = at;
         }
-        assert!(
-            section.contains(
-                "<button class=\"intruder-threshold-save secondary\" type=\"button\" disabled>Save the threshold</button>"
-            ),
-            "the save button: {section}"
-        );
-        assert!(
-            section.contains("<p class=\"hint intruder-threshold-hint\">"),
-            "the threshold hint: {section}"
-        );
 
         let app = read(APP_JS);
         for text in THRESHOLD_TEXTS {
@@ -1685,8 +1700,13 @@ mod ia839 {
             "const INTRUDER_THRESHOLD_OPTIONS_PATH = \"/api/auth/intruder-alarm/threshold/options\";",
             "const INTRUDER_THRESHOLD_PATH = \"/api/intruder-alarm/threshold\";",
             "const INTRUDER_MIN_THRESHOLD = 1;",
+            "const INTRUDER_MAX_THRESHOLD = 10;",
+            "boundedInteger(intruderThresholdChosen + by, INTRUDER_MIN_THRESHOLD, INTRUDER_MAX_THRESHOLD)",
+            "intruderLessButton.disabled = fixed || chosen <= INTRUDER_MIN_THRESHOLD;",
+            "intruderMoreButton.disabled = fixed || chosen >= INTRUDER_MAX_THRESHOLD;",
+            "chosen === intruderThresholdValue;",
             "INTRUDER_THRESHOLD_RESULTS",
-            "intruderThreshold: \"Change the intruder alarm threshold. \" + PASSKEY_PROMPT_TEXT",
+            "intruderThreshold: \"Change the alarm\",",
         ] {
             assert!(app.contains(needle), "{APP_JS} has {needle}");
         }
@@ -1697,7 +1717,7 @@ mod ia839 {
             "\"intruder-threshold-options\"",
             "\"intruder-threshold\"",
             "getAssertion(options.body, true)",
-            "PASSKEY_PROMPTS.intruderThreshold",
+            "purpose: \"intruderThreshold\",",
         ] {
             assert!(
                 save.contains(needle),

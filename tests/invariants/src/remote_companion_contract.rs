@@ -735,6 +735,10 @@ fn test_rmc_s3_no_unlock_or_locked_hint_literal() {
 
 /// ADR 2026-10-06 "Remote Unlock in soos-remote": the operator documentation covers the
 /// opt-in unlock and its accepted risk (the default itself is pinned by `config_tests`).
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: the button
+/// "Unlock now" and the box of the browser. Now: "Unlock the PC" and the question of the page, whose
+/// button alone starts the request (RXB-S3, RMO-S9).
 #[test]
 fn test_rmc_unlock_is_opt_in_and_documented() {
     let doc = read("Docs/REMOTE_COMPANION.md");
@@ -755,8 +759,10 @@ fn test_rmc_unlock_is_opt_in_and_documented() {
     for required in [
         "/api/unlock",
         "\"X-Soos-Action\": \"unlock\"",
-        "Unlock now",
-        "window.confirm(",
+        "title: \"Unlock the PC?\",",
+        "text: \"Its screen opens for anyone sitting in front of it.\",",
+        "button: \"Unlock with my passkey\",",
+        "askFirst(",
         "unlock_disabled",
     ] {
         assert!(
@@ -765,8 +771,10 @@ fn test_rmc_unlock_is_opt_in_and_documented() {
         );
     }
     assert!(
-        read("crates/remote/assets/index.html").contains("id=\"unlock\""),
-        "index.html carries the unlock button"
+        read("crates/remote/assets/index.html")
+            .contains("<button id=\"unlock\" type=\"button\" class=\"primary\" hidden disabled>")
+            && read("crates/remote/assets/index.html").contains("</svg>Unlock the PC</button>"),
+        "index.html carries the unlock button, hidden and off until the PC says that it is locked"
     );
     let decisions = read("AI/DECISIONS.md");
     assert!(
@@ -1263,6 +1271,10 @@ fn test_rmc_s8_assets_exist_load_nothing_remote_and_have_no_inline_script() {
     );
 }
 
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: two https
+/// addresses in the script, and the words "Lock now", "Lock requested", "LockedHint unchanged" in it.
+/// Now: a third address, Google Maps, opened by a tap only (LOC-S7, LOC-S10); "Lock now" is in the
+/// markup; the wait and the missing confirmation are said in words that anyone reads.
 #[test]
 fn test_rmc_s8_app_js_is_textcontent_only_and_carries_the_ui_constants() {
     for asset in [
@@ -1279,11 +1291,17 @@ fn test_rmc_s8_app_js_is_textcontent_only_and_carries_the_ui_constants() {
     // The one https URL allowed is the APK fallback of the "Open in the soos app" intent link, a
     // navigation target the user taps, never fetched by the page (ADR 2026-12-11, ATW3).
     // The Apple Maps universal link base of the locate tap (LOC-S10), also a tapped navigation
-    // target never fetched, is the second and last exemption, once.
+    // target never fetched, is the second exemption, once, and the Google Maps link base the third
+    // and last.
     let js = read("crates/remote/assets/app.js")
         .replacen(APK_URL_CONSTANT, "", 1)
         .replacen(
             crate::remote_locate_contract::APPLE_MAPS_URL_CONSTANT,
+            "",
+            1,
+        )
+        .replacen(
+            crate::remote_locate_contract::GOOGLE_MAPS_URL_CONSTANT,
             "",
             1,
         );
@@ -1314,15 +1332,19 @@ fn test_rmc_s8_app_js_is_textcontent_only_and_carries_the_ui_constants() {
         "STALE_UI_MS = 45000",
         "LOCK_CONFIRM_UI_MS = 5000",
         "Unreachable",
-        "Lock now",
-        "Lock requested",
-        "LockedHint unchanged",
+        "const ASKED_TEXT = \"Asked. Waiting for the PC…\";",
+        "setText(lockLine, ASKED_TEXT);",
+        "\"The PC did not confirm. Check that it is really locked.\"",
     ] {
         assert!(
             js.contains(required),
             "app.js must contain `{required}` (spec §2.11)"
         );
     }
+    assert!(
+        read("crates/remote/assets/index.html").contains("</svg>Lock now</button>"),
+        "index.html carries the words of the lock button"
+    );
     let manifest = read("crates/remote/assets/manifest.webmanifest");
     for required in [
         "\"display\": \"standalone\"",

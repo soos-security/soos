@@ -312,19 +312,20 @@ pub mod readme_web {
     /// Read and write timeout of a connection.
     pub const FIXTURE_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
-    /// The files of `crates/remote/assets` (`/` serves `index.html`), `reveal.js` (the start-up
-    /// brand reveal, GitHub #709 PR 3) included.
-    pub const ASSET_NAMES: [&str; 12] = [
+    /// The files of `crates/remote/assets` (`/` serves `index.html`), `scene.js` (the drawings and
+    /// the start-up, GitHub #709 PR 3, #921) and the font included.
+    pub const ASSET_NAMES: [&str; 13] = [
         "app.js",
         "apple-touch-icon.png",
         "badge-96.png",
+        "geist-6db7e691.woff2",
         "icon-192.png",
         "icon-512.png",
         "icon-maskable-512.png",
         "icon.svg",
         "index.html",
         "manifest.webmanifest",
-        "reveal.js",
+        "scene.js",
         "style.css",
         "sw.js",
     ];
@@ -549,8 +550,10 @@ pub mod readme_web {
         )
     }
 
+    /// `GET /api/auth/state` of a signed-in phone on the own network of the PC (`AuthStateView`).
     const AUTH_STATE_BODY: &str = "{\"mode\":\"tailnet\",\"authenticated\":true,\"passkeys\":true,\
-         \"unlock_enabled\":true,\"enrollment\":false}";
+         \"unlock_enabled\":true,\"enrollment\":false,\"session\":true,\"session_required\":true,\
+         \"lock\":\"allowed\",\"locate\":\"off\",\"camera_while_unlocked\":false}";
     const PUSH_BODY: &str = "{\"state\":\"disabled\",\"reason\":null,\"public_key\":null,\
          \"subscriptions\":0,\"devices\":[],\"last_delivery\":null,\"sender\":\"unknown\"}";
     const CAMERA_BODY: &str = "{\"enabled\":true,\"reachable\":true,\"state\":\"idle\",\
@@ -597,6 +600,7 @@ pub mod readme_web {
             Some("css") => "text/css; charset=utf-8",
             Some("png") => "image/png",
             Some("svg") => "image/svg+xml",
+            Some("woff2") => "font/woff2",
             Some("webmanifest") => "application/manifest+json",
             _ => "application/octet-stream",
         }

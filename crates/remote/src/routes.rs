@@ -259,7 +259,7 @@ pub fn route(method: Method, path: &str) -> Route {
     let read_route = match path {
         "/" | "/index.html" => Some(Route::Asset(AssetId::Index)),
         "/app.js" => Some(Route::Asset(AssetId::AppJs)),
-        "/reveal.js" => Some(Route::Asset(AssetId::RevealJs)),
+        "/scene.js" => Some(Route::Asset(AssetId::SceneJs)),
         "/style.css" => Some(Route::Asset(AssetId::StyleCss)),
         "/manifest.webmanifest" => Some(Route::Asset(AssetId::Manifest)),
         "/icon.svg" => Some(Route::Asset(AssetId::IconSvg)),
@@ -269,6 +269,7 @@ pub fn route(method: Method, path: &str) -> Route {
         "/icon-512.png" => Some(Route::Asset(AssetId::Icon512)),
         "/icon-maskable-512.png" => Some(Route::Asset(AssetId::IconMaskable512)),
         "/badge-96.png" => Some(Route::Asset(AssetId::Badge96)),
+        "/geist-6db7e691.woff2" => Some(Route::Asset(AssetId::Font)),
         "/api/status" => Some(Route::Status),
         "/api/events" => Some(Route::Events),
         AUTH_STATE_PATH => Some(Route::AuthState),

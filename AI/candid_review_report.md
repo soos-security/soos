@@ -1,144 +1,92 @@
 # Candid Review Report
 
-- **Date**: 2026-12-24
-- **Target Branch**: `fix/proximity-le-only-link`
-- **Base (merge-base)**: `e74b2915` (rebased onto #918, earlier onto #906 `d8d2f6f7`; first review against `ee8c17b3`)
-- **Reviewed-Diff-Fingerprint**: `6b3d911fcb239828a5f45fb9e918463f87485b2433e0ceae34985e693e54d26b`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_proximity_le_only_link.md`, `AI/walkthroughs/480_proximity_le_only_link.md`, `Cargo.lock`, `Docs/PROXIMITY_CRATE.md`, `Docs/PROXIMITY_PAIRING.md`, `Docs/PROXIMITY_TAP_UNLOCK.md`, `crates/bluez-pairing/src/zbus_client.rs`, `crates/daemon/Cargo.toml`, `crates/daemon/src/main.rs`, `crates/daemon/src/proximity/bluez.rs`, `crates/daemon/src/proximity/gatt_link.rs`, `crates/daemon/src/proximity/mod.rs`, `crates/proximity/src/gatt_profile.rs`, `crates/proximity/src/lib.rs`, `crates/proximity/src/link.rs`, `crates/proximity/tests/it/gatt_profile_tests.rs`, `crates/proximity/tests/it/link_tests.rs`, `crates/proximity/tests/it/main.rs`, `tests/invariants/src/lib.rs`, `tests/invariants/src/proximity_le_link_contract.rs`
+- **Date**: 2026-12-26
+- **Target Branch**: `feat/remote-interface-rework`
+- **Base (merge-base)**: `309fc5b8`
+- **Reviewed-Diff-Fingerprint**: `4565997aae197ae062629711b1ba3d0c86399d856f5b80648145340c1be70b38`
+- **Audited Files**: this round, the 7 files of `d04a4fb1`, all of them among those of the round before; the seventh round, in depth, the 23 files of `9b740f31`: `crates/companion-http/{src/http.rs,tests/http_tests.rs}`, `crates/remote/assets/{app.js,style.css,geist-6db7e691.woff2}`, `crates/remote/src/{assets.rs,routes.rs}`, `crates/remote/tests/it/scene_asset_tests.rs`, `scripts/build_fonts.py`, `LICENSES/Geist-OFL.txt`, `tests/browser/specs/cards.spec.mjs`, `tests/fixtures/{mod.rs,tests/readme_fixture_tests.rs}`, `tests/invariants/src/{remote_brand_contract,remote_cross_browser_contract,remote_motion_contract}.rs`, `Docs/REMOTE_COMPANION.md`, `AI/{ARCHITECTURE,BACKLOG,DECISIONS,VERIFICATION_MATRIX,architect_spec_phone_interface}.md`, `AI/walkthroughs/482_phone_interface.md`. Earlier rounds: the rest of the branch (`crates/remote/assets/{index.html,app.js,scene.js,style.css,sw.js}`, `crates/remote/src`, `crates/remote/tests/it`, `tests/invariants/src`, `tests/fixtures`, `tests/browser`, the documents; `Docs/prototypes/phone_app_prototype.html` scanned, not read line by line).
+
+---
 
 ## 1. Executive Summary
 
-**Rebind after the second rebase (same day)**: the branch was rebased onto `e74b2915` (#918). The patch still touches the same 22 files. In `Docs/PROXIMITY_TAP_UNLOCK.md`, `Docs/PROXIMITY_PAIRING.md`, `AI/VERIFICATION_MATRIX.md`, `AI/DECISIONS.md` and `tests/invariants/src/lib.rs` the branch hunks only add lines; none removes a line and none has a conflict marker. #918 changes only the Android-side text in the two docs: token resume, the quiet tap sheet and the steady notice. That text sits next to this branch's PC-side sections ("The Bluetooth link: LE only" and "After pairing: phone calls and media audio") and neither duplicates nor contradicts them. The PLE section follows the existing matrix sections. No crates/ or tests/ source of the branch changed, so the verdict stands.
+Eighth review of the branch, at `d04a4fb1`. Rounds one to six covered the diff up to `ce5d4854`. The seventh read `9b740f31`, which serves the font Geist to the phone page, in depth. This one read `d04a4fb1`, the answer to its findings: seven files, of which one value of the style sheet, one more check, and texts. The older code was not read again.
 
-**Rebind after rebase (same day)**: the branch was rebased onto `d8d2f6f7` (#906). The new patch touches the same 22 files. #906 overlaps them only in `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md` and `tests/invariants/src/lib.rs`, and in all three this branch only appends: one ADR entry, the PLE section with its 15 rows after the #901 section, and one `mod` line with its doc comment. The patch has no conflict markers and no removed lines in those hunks, and the fixes from the earlier re-review are still in place. No code changed, so the verdict stands.
+The font is the only answer that a browser may keep, the policy header did not change, nothing else lost `no-store`, a visitor without a session learns nothing new, and the page works the same when the file is refused or late. Findings 1 to 7 of the seventh review are gone. No CRITICAL, MAJOR or MINOR finding is left; two NIT remain besides those of older code. Hence APPROVED.
 
-**Re-review (same day)**: the delta from the earlier diff `fb2231d5…` was checked in the new patch. Findings 1–3 and suggestion 5 are RESOLVED: `Link::open` now creates the `MessageStream` before `tokio::spawn` and passes it to `serve`; the ADR names `soos_proximity::gatt_profile::{Registrar,dispatch}` (no `soos_gatt_profile` left) and describes `Release` as "acknowledged, no effect"; the `main.rs` comment now says one bounded unregister is tried within the stop budget and closing the connection drops the profile; the `serve` doc says it ends on the first stream error. Suggestion 4 is open (it would need new tests). The delta adds no new defect, and the PLE12 needles (`dispatch(&call, is_bluez)`, `MessageStream` only in `gatt_link.rs`) still hold.
+## 2. Test Changes
 
-
-GitHub #917: the daemon stops calling `org.bluez.Device1.Connect` on the tap path, reads
-`Device1.Connected` instead (fail closed unless `Some(true)`), and, only while tap unlock runs,
-registers one static GATT profile application with BlueZ so BlueZ arms kernel LE auto-connect.
-The pure part (dispatch table, registrar, fixed log texts, link decision) lives in
-`soos-proximity` (std only); the adapter `gatt_link.rs` builds replies by hand on a
-`zbus::MessageStream`. The review found no fail-open path, no panic path in production code, no
-unbounded call, no sensitive logging and no edited pre-existing test. Three MINOR findings (a
-start-up race that contradicts a documented rule but self-heals, two doc/ADR claims that do not
-match the code, a shutdown comment that overstates the guarantee) and two suggestions.
-
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
-
-- Test files touched: `crates/proximity/tests/it/gatt_profile_tests.rs` (new),
-  `crates/proximity/tests/it/link_tests.rs` (new), `crates/proximity/tests/it/main.rs` (two
-  `mod` lines added), `tests/invariants/src/lib.rs` (one `mod proximity_le_link_contract;` line
-  plus its doc comment), `tests/invariants/src/proximity_le_link_contract.rs` (new).
-- Removed/changed assertions (`^-` with assert/#[test]/proptest/should_panic): **none**.
-- New escape hatches (`#[ignore]`, `cfg(any())`, `should_panic`, tolerance, epsilon): **none**.
-- Inline `mod tests` added/removed: **none**.
-- Pre-existing tests whose subject changed: `bluez.rs::test_ptu31_cache_hit_is_verified_before_use`
-  slices `tap_characteristic` up to `"\n    }\n"`; the new 8-space-indented `if ... { return }`
-  block does not end the slice early and every needle it asserts still sits in order. No existing
-  contract named `"Connect"` or `AlreadyConnected` in the daemon (grep of `tests/invariants/src`,
-  `crates/daemon/tests`, `crates/bluez-pairing`), so removing them breaks no existing test.
+- `ASSET_FILES` (RMC-S54, RMO-S12), `ASSET_NAMES` (RAC8) and the count of RXB-S8: 12 to 13 files, still exact lists. Section 12 of the specification names this change.
+- `@font-face` and `url(` (RMC-S49, RXB-S8): from "never" to one rule, compared word for word and taken out once. A second `@font-face`, a second `url(`, another `font-display` or the font named in `:root` still fail (each was tried).
+- `css_rules` of two contracts and RXB-S7 take the same rule out before they read the others. Every other rule is read as before.
+- RMC-S54 gains: one font, its size, its hash, no name of it in `index.html`, one line in `app.js`, the licence file.
+- New: `test_the_font_is_the_only_answer_that_is_kept`, `test_the_font_is_served_and_is_the_only_file_that_is_kept`, and one browser test. No `#[ignore]`, no skipped test, no wider tolerance.
+- Nothing was found that the old tests refused and the new ones accept, beyond the one font.
+- `d04a4fb1` only adds to RMC-S54: `--font` may be set in `:root` and `.geist` and nowhere else. The other test lines that it changes are comments and messages.
+- Mutations, in a separate copy of the code at `9b740f31`: ten of eleven were caught (cache on every status, on the style sheet or on the icon; an extra header line; `font-display: block`; the font in `:root`; two rules; a second address; a font loaded by `scene.js`; one more byte in the file). The eleventh, another `--font` in some other rule, was played again at `d04a4fb1` and now fails.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Tap path (`bluez.rs` `tap_characteristic`): `Properties.Get(Device1, Connected)` through the
-  bounded `self.call` helper; transport error → `adapter_failure`; non-bool / absent → `None` →
-  `LinkStep::Wait` → `Err(BluezError::Call)` before any characteristic lookup. Tried: reply of a
-  wrong type, missing property, `false` → all fail the step. PASS.
-- `Registrar`: failures 0..5 give 1, 2, 4, 8, 16, 32 s via `checked_shl`, failures > 5 give 60 s;
-  success resets and verifies every 15 s; `Recovered`/`Registered`/`Reregistered`/`Failing`
-  emitted once per change; `saturating_add` everywhere. Matches docs and PLE10/PLE11. PASS.
-- `keep_link` loop: a failure drops the `Link` (connection closed, serving task aborted via
-  `Drop`), so BlueZ drops any half-registered app and the next attempt uses a fresh unique name;
-  `GetNameOwner` is re-asked before each attempt, so a restarted `bluetoothd` (new unique name)
-  is accepted before `RegisterApplication`. `is_registered()` and `link.is_some()` stay
-  consistent (both cleared together on `Failed`). PASS.
-- Start-up ordering: the serving task creates its `MessageStream` inside the spawned task
-  (`gatt_link.rs:195`), not before `register()` runs. zbus 6 keeps the unfiltered receiver
-  inactive with `set_await_active(false)` until a stream exists, so a message arriving before the
-  spawned task is first polled is dropped. If BlueZ's `GetManagedObjects` lands in that window,
-  `RegisterApplication` times out (2 s), the link is dropped and retried 1 s later; it self-heals
-  but contradicts the documented rule "the serving task starts before the first registration".
-  FINDING (MINOR 1).
-- Pairing client: `Connect` only when `Connected == Some(false)`; `None` skips it and the
-  existing bounded `ServicesResolved` loop follows. PASS.
-- Scope: no new BlueZ experimental API, config key, unit/sandbox change or D-Bus policy file;
-  `futures-core` is already in the lock file (same `"0.3"` form as `soos-bluez-pairing`). PASS.
+
+- **Cache.** `replacen` changes the first `no-store` of the head, before the extra headers are added. Status text and content type are fixed texts that cannot hold that word, so only the cache line can change. `HEAD` goes through the same function. Refusals (`503`, `404`, `405`, `421`) are JSON with `no-store`. The event stream and the camera stream have their own heads, which do not pass there. PASS.
+- **Page without the font.** Played in a private headless Firefox against a mock of the routes, at 390 and 320 px and with large text, with the font served, refused with `503` and three seconds late: same state, no script error, nothing wider than the screen. The font is asked for after `app.js`, so after the question on the session. PASS. The words of the bar, which touched each other at 320 px with large text, now fit in their buttons at 320 and 390 px at every size that was tried (15 px at most).
+- **iPhone.** The rule that follows the text size of the system sets `font` on `html`; the body takes its family from `--font`, which `.geist` replaces. By reading, both work together. Not seen on an iPhone.
 
 ### PAM Concurrency & Deadlines
-- `crates/pam` untouched. Daemon side: connection build under `DBUS_CONNECT_TIMEOUT_MS`,
-  `GetNameOwner`/`UnregisterApplication` under 500 ms, `RegisterApplication` under 2 s (plus the
-  connection `method_timeout`), every reply send under 500 ms, queue bounded at 16 (zbus blocks
-  the reader rather than growing). PASS.
-- Shutdown (`main.rs` ~710–723): the tap task is aborted, then the link task is awaited under
-  `PROXIMITY_STOP_BUDGET` (500 ms) and aborted otherwise; worst case adds 500 ms to stop. The
-  inner `UnregisterApplication` bound is also 500 ms and the link task may be inside a 2 s
-  `RegisterApplication` when stop arrives (the `select!` does not cover it), so the unregister is
-  often cut; harmless (closing the connection drops the application) but the comment "unregisters
-  ... within its call bound" overstates it. FINDING (MINOR 3).
+
+Not touched by the diff.
 
 ### Panic Safety & Fail-Closed
-- No `unwrap`/`expect`/`panic!`/indexing in the new production code; `unwrap_or(u64::MAX)`,
-  `.ok()?`, `unwrap_or_default()`; `Mutex::lock` poisoning handled with `if let Ok` / `.ok()`.
-  `NonZeroUsize` constant built with a `match`. PASS.
-- No path from an error to an unlock: `Wait` and every adapter failure end the step; the GATT
-  profile handlers read nothing, unlock nothing and connect nothing. PASS.
+
+No new `unwrap`, `expect` or indexing in production code. A font that never comes leaves the font of the phone.
 
 ### Test Integrity & Anti-Weakening
-- No pre-existing test edited (section 2). New tests can fail against plausible wrong code
-  (e.g. `link_step(None) == Use`, a backoff without cap, dispatch answering a non-BlueZ sender,
-  `Connect` reintroduced in the daemon → PLE4). PASS.
-- PLE3's second half (`Debug` of a copied `LinkStep`) asserts nothing about behaviour, and PLE12
-  pins needles but not the ordering "stream before register" nor that argument parsing is gated
-  on `is_bluez`. SUGGESTION 1.
+
+See section 2. At `d04a4fb1`, this review ran the `remote_` contracts of `soos-invariants`: 313 passed, 0 failed; the author reports 1,767 passed for the whole crate and a clean clippy. The full gate was run on the commit before, `9b740f31`: `fmt` and `clippy` pass; 8,366 tests pass and one fails, `test_camera_device_path_uses_stable_by_id` (`crates/enrollment-cli/tests/model_id_tests.rs:73`). It asks the real cameras of the machine and got `/dev/video2`, which has no link in `/dev/v4l/by-id` there. The branch changes neither `enrollment-cli` nor `camera-v4l`. It was not run on `main` for comparison.
 
 ### Memory, Bounds & Secrets
-- Argument bodies parsed only for the BlueZ owner and only up to 1,024 bytes, signatures
-  `s`/`ss`/`ssv` only; everything else gets empty args and a fixed error. Signals, returns and
-  `NO_REPLY_EXPECTED` calls are never answered. Error replies carry a fixed name and no text. PASS.
-- Logs: four fixed `&'static str` lines; no address, path, UUID or identity logged. Exported data
-  is the public service UUID. No MAC address, user or host name in the diff. PASS.
+
+- A visitor of the Funnel without a session gets the font as he gets `app.js`: same file for everybody, no cookie, same limits of connections (two at once for one visitor). The slot is given back once the 20 kB are written.
+- `private` keeps the file out of shared caches. The one thing kept on the phone is a public font.
 
 ### Supply Chain & Automation
-- One direct dependency (`futures-core 0.3`), already resolved in `Cargo.lock`; no new crate in
-  the graph, no `deny.toml`, CI or script change. PASS.
+
+- `scripts/build_fonts.py` with fontTools 4.69.1 and brotli 1.2.1 gives the same 19,744 bytes, again at `d04a4fb1`, SHA-256 `6db7e6911c3f...`. It refuses a source file with another hash. No build or installation runs it.
+- In the file: 340 characters, every character written in the four files of the page is there; weights 400 to 600; all digits of one width at 400, 500 and 600; copyright and licence records kept.
+- `LICENSES/Geist-OFL.txt` is the file that came with the sources, byte for byte. No reserved font name.
+- The author reports that the sources were downloaded at the tag v1.10.0 and that their git blob hashes are those of the repository at that tag. This review did not check it on GitHub. The file calls itself version 1.800.
 
 ### English-Only Policy
-- Code, comments, docs, ADR, matrix and walkthrough are in English. PASS.
+
+Respected.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR, RESOLVED]** `crates/daemon/src/proximity/gatt_link.rs:123` and `:195` — the `MessageStream` is
-  created inside the spawned `serve` task, so it may not be active when BlueZ calls
-  `GetManagedObjects` in reply to `RegisterApplication` (zbus 6 drops messages while the receiver
-  is inactive). Self-heals through the 1 s retry but breaks the documented rule "the serving task
-  starts before the first registration" (ADR item (4), `Docs/PROXIMITY_CRATE.md`). Fix: build
-  `let stream = zbus::MessageStream::from(&connection);` in `Link::open` before `tokio::spawn`
-  and pass it to `serve`.
-- **[MINOR, RESOLVED]** `AI/DECISIONS.md:328` — (a) item (7)(b) says `Release`'s "only effect is scheduling
-  a re-registration"; the code acknowledges it and does nothing (the periodic check covers it, as
-  `gatt_profile.rs` `Reply::Released` says). (b) Items (4) and (7)(b) name
-  `soos_gatt_profile::Registrar` / `soos_gatt_profile::dispatch`, a crate that does not exist
-  (dropped in revision 3); it is `soos_proximity::gatt_profile`. Fix the wording.
-- **[MINOR, RESOLVED]** `crates/daemon/src/main.rs:714` — the comment says the link task unregisters
-  "within its call bound"; with a 500 ms unregister bound equal to the 500 ms outer budget, and a
-  possible in-flight 2 s `RegisterApplication`, the unregister is frequently aborted. Harmless
-  (connection close drops the app); reword the comment, or select on `shutdown` around
-  `register()` and give the unregister a bound shorter than the budget.
-- **[SUGGESTION, OPEN]** `crates/proximity/tests/it/link_tests.rs:31` — the `Debug`-copy half of PLE3
-  is tautological; a new PLE12-style needle could pin that `MessageStream::from` precedes the
-  first `register()` and that body parsing is behind `!is_bluez` (new test only, no edit of
-  existing ones).
-- **[SUGGESTION, RESOLVED]** `crates/daemon/src/proximity/gatt_link.rs` `serve` — `while let Some(Ok(_))`
-  ends the serving task on the first stream error while the `Link` stays cached until the next
-  registration fails; acceptable (the next attempt times out and reconnects), worth one comment.
+### NIT
+
+1. **[NIT]** The first load weighs 259,889 bytes for a budget of 260,000. Ten comments of the style sheet were removed or cut to make room; one told where the palette comes from (`crates/gui/src/theme.rs`). More room, or a count without comments, is a decision for the owner.
+2. **[NIT]** `scripts/build_fonts.py:10` — The new line sends two files to `crates/gui/fonts/`, a folder that comes with the desktop branch (#920) and does not exist here. Both branches add this script: when the first one is merged, the other must take the same text, or git reports a conflict on the whole file.
+
+### Findings of the seventh review
+
+| Seventh review | Now |
+|---|---|
+| 1 PHI13 "Verified" before the browser test ran | gone: the row says that this test is to be read in the next run |
+| 2 four rows of the matrix with twelve files or `no-store` everywhere | gone |
+| 3 sentences of the specification on the font | gone: they say what the code and the tests do |
+| 4 old words in comments, messages and the walkthrough | gone |
+| 5 name of the built file | gone: written in the header of the script |
+| 6 words of the bar that touch at 320 px | gone, measured |
+| 7 `--font` in some other rule | gone, refused by RMC-S54 |
+| 8 weight of the first load | finding 1 |
+
+### Findings of the earlier reviews
+
+The NIT 1 to 4 of the sixth review concern code that did not change (`followCamera`, `unlockFailed`, the line after a lost sign-out, a sign-out without an answer): they stay, not replayed here. NIT 5 (runs named by their date only) stays. NIT 6 is finding 1. The "Added" row of section 12 is written as approved by the owner on 2026-12-26; this review cannot check that.
 
 ## 5. Final Verdict
 
-No CRITICAL or MAJOR finding: the tap path fails closed, every D-Bus call is bounded, only the
-BlueZ owner is answered, no sensitive data is logged and no existing test was weakened. The
-three MINOR items are resolved in the re-reviewed diff.
-
 **VERDICT: APPROVED**
+
+No CRITICAL, MAJOR or MINOR finding. Not covered: the full gate on `d04a4fb1`, a real iPhone or Android phone, Chromium and WebKit, a run of the browser bench on this commit, the real service behind a real Funnel, and the origin of the font sources on GitHub.

@@ -144,6 +144,9 @@ the same damped oscillator over each frame's `dt` (exact and frame-rate independ
 
 ## 6. Web components (`feat/remote-motion`)
 
+> **The phone page has its own choreography since GitHub #921: section 14.** The table below is what the page did
+> before. What it says about truth, tokens, View Transitions and missing browser features still holds.
+
 All motion lives in `style.css`. `app.js` may only toggle classes and call a feature-detected
 `document.startViewTransition`; no `.animate(`, no Web Animations API (its CSP status under
 `style-src-attr` is unclear), no `requestAnimationFrame` style writes, no `.style.`, no `cssText`, no
@@ -320,6 +323,9 @@ and `feat/gui-motion` merge.
 
 ## 12. Start-up brand reveal (ADR 2026-12-07)
 
+> **`soos-gui` only since GitHub #921.** The phone page starts with the curtain of section 14.2; the rules of 12.1 on
+> truth, skipping, reduced motion and the 12 s cap are kept there.
+
 ADR "[2026-12-07] Start-Up Brand Reveal (V17 "Pinwheel Exit") in soos-gui and the soos-remote Web App" in
 `AI/DECISIONS.md` (GitHub #709, owner decisions 1 to 5 of 2026-12-07); architect spec
 `AI/architect_spec_brand_reveal.md`; prototype `Docs/prototypes/brand_reveal_prototype.html` (opens on V17;
@@ -380,3 +386,75 @@ the cubic out curve.
 - **Window**: the four-blade star cut-out reveals the real app; only its curved edges carry the pink rim, the
   straight edges through the centre never draw a line; cut-outs are filled and stroked so no hairline survives.
 - **3D**: perspective 1500 px about the window centre; only `translateZ`, `rotateX`, `rotateY` on whole blocks.
+
+## 14. The phone page (GitHub #921)
+
+ADR "[2026-12-25] New Interface of the Phone Page" in `AI/DECISIONS.md`; spec `AI/architect_spec_phone_interface.md`
+(formulas in its Annex B); prototype `Docs/prototypes/phone_app_prototype.html`; matrix PHI1–PHI11 and BRV8–BRV11. It
+replaces, for the web app only, the choreography of section 6 (W1 to W7 and W9) and the reveal of section 12.
+
+### 14.1 What stays above everything
+
+1. **Truth first** (section 1, principle 6). The state, its colour and `disabled` are written before any movement, and no
+   movement leads them: the bands of the monitor move after the PC has answered.
+2. **At rest nothing moves.** No frame is asked for, no timer beyond the one of each second. The cascade of the
+   background is a still picture once the start-up is over.
+3. **One file draws.** `scene.js` holds every drawing, every frame and every style written by script, in two marked
+   parts. `app.js` has no `.style.`, `.animate(` or `requestAnimationFrame`: it writes data attributes and classes, and
+   calls the few functions of `window.soosScene`. The Content Security Policy is unchanged.
+4. **Reduced motion** removes every movement: no start-up, plain changes, every drawing still there, still. A change to
+   reduced motion during the start-up ends it at once.
+5. **A missing piece never blocks.** Without the animation interface, without a canvas or without its memory the page is
+   the same page, plain.
+
+### 14.2 The curtain
+
+Every load starts with it, over the screen that comes first (PC, sign in, link). Seconds:
+
+| From | To | What |
+|---|---|---|
+| 0.15 | 0.60 | the logo fades in, at 42 % of the height and 1.58 times its size. It is the logo of the header: nothing is swapped |
+| 0.20 | 1.45 | the light climbs in the shut bands, from the centre outwards, 0.06 later for each band |
+| 1.05 | 2.60 | the bands fall into the curves of the cascade |
+| 1.10 | 2.25 | the logo flies to its place |
+| 1.85 | ≈ 3.5 | the tiles appear, glass first, their text 0.22 later, 0.15 apart; the bar follows the last tile |
+| 2.40 | 3.00 | the line under the logo |
+
+A touch, a key or the wheel ends it, and that gesture reaches nothing under it: not a button, not the tour that opens
+afterwards. A modifier alone does not skip, and a shortcut keeps its own action. One clock drives everything and a slow
+frame counts for 0.12 s at most: a stall delays the end, never cuts it. `REVEAL_HARD_CAP_S` (12 s) ends it on the real
+clock. It never plays with reduced motion, on a hidden page or on a return from the history, and it removes everything
+that it added. When the answer of the PC changes the screen under it, it ends at once.
+
+### 14.3 Movements
+
+| # | Event | Movement |
+|---|---|---|
+| P1 | Change of tab | the text leaves in 100 ms, the glass plates glide to their new size in 340 ms, the new text arrives, 170 ms. The glass never disappears |
+| P2 | Locked, unlocked | the bands of the monitor shut or fall open in 900 ms (cubic in and out); the padlock fades in over `--t-line` after `--t-padlock` and leaves at once |
+| P3 | A row of Protect | opens and closes in 340 ms, its arrow turns in 300 ms. One is open at a time |
+| P4 | A sheet | rises in 400 ms, its veil in 300 ms. Its button answers once it stands still and 0.5 s after it opened, only to a press that starts on it |
+| P5 | The reach (volume) | the arcs follow the finger, `1 - e^(-26 dt)`. While the PC rings they follow the tone that it plays, cycle of 460 ms, each arc 46 ms after the one before |
+| P6 | First picture of the camera | the two halves of the bands part in 800 ms |
+| P7 | Attempts of Activity | each band rises in 700 ms |
+| P8 | Waiting for the PC or for the passkey | a part of a thin bar goes back and forth, `--t-waiting` each way, 5 s at most for the PC |
+| P9 | Message at the bottom | appears in `--t-choice`, stays 2.4 s |
+| P10 | Press of a button, choice of a duration, colour of the line under the logo | `--t-fast`, `--t-choice`, `--t-line` |
+
+### 14.4 Tokens of the page
+
+| CSS | Value | Use |
+|---|---|---|
+| `--t-choice` | `200ms` | choice of a duration, message at the bottom |
+| `--t-line` | `300ms` | line under the logo, arrow of a row, padlock |
+| `--t-padlock` | `250ms` | wait of the padlock, so that the bands have moved first |
+| `--t-waiting` | `1300ms` | one way of the waiting mark |
+| `--ease-phone` | `cubic-bezier(0.22, 1, 0.36, 1)` | every movement of the page, unless said otherwise |
+
+They belong to the phone: `theme.rs` has no copy. The tokens of section 2 keep their names and values on both sides.
+
+### 14.5 Exceptions to section 1
+
+The cascade, the monitor and the battery are gradients; a tile, the bar and a sheet have one soft shadow each. The glass
+is a flat transparent colour: no blur and no filter, so that scrolling stays smooth. Nothing else of the list of
+principle 2 is allowed.

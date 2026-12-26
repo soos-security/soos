@@ -15,7 +15,7 @@
 > PC (section 2c), never the typed password, and with `push_notifications = true` sends them to
 > the phone as push notifications even when the app is closed (section 2d). With
 > `camera_view = true` and the daemon's `[preview] remote_view = true` it also shows a live view
-> of the PC camera after a passkey check (section 2f), never recorded. The status card also shows the
+> of the PC camera after a passkey check (section 2f), never recorded. The tab PC also shows the
 > PC's battery level, charge state and mains presence (section 2g, on by default,
 > `battery_status = false` turns it off). Nothing else (see "Out of scope").
 > Source of truth: `crates/remote/src/lib.rs` (constants; the WebAuthn and Web Push crypto
@@ -89,7 +89,7 @@
   (`RequestKind::PreviewFrame`) and streams them as JPEG to the page after a fresh passkey
   assertion (section 2f).
 - unless `battery_status = false`, reads the battery level, charge state and mains presence
-  from `/sys/class/power_supply` (read-only, bounded) and shows them on the status card
+  from `/sys/class/power_supply` (read-only, bounded) and shows them on the tab PC
   (section 2g).
 - when `ring = true`, can make the PC play one fixed alarm at a chosen volume so that you find
   it (the Find my PC section below), only after a fresh passkey assertion with user
@@ -267,9 +267,9 @@ just before the flag is never redeemed). A camera view that is already running e
 before `UnlockSession`. Status, lock, alerts
 and push keep working. The account checks of the presence auto-unlock (`pam_faillock`, account
 and password expiry) are **not** applied to remote unlock: the service runs as the owner and
-cannot read them (section 8). The page shows an *Unlock now* button (enabled only while the
-session is `Locked`) that asks for a confirmation tap, then for the passkey check, before sending the
-request.
+cannot read them (section 8). While the session is `Locked` the main button of the page is *Unlock the PC*. It
+opens a sheet that says what an unlock does; its button asks for the passkey, and only then the request leaves
+(section 2e).
 
 **Security key modes** (GitHub #817, owner decision of 2026-12-19: "key required" means required
 everywhere). With `[hwkey] mode = "key_only"` or `"key_and_face"` in the daemon's
@@ -514,10 +514,10 @@ Rules on the Funnel path (requests carrying `Tailscale-Funnel-Request: ?1`):
   remove it (fail closed);
 - **Sign out** also turns off this phone's notifications (review finding RWEB-02, #616): before
   ending the session the page asks the PC to forget this browser's endpoint (the request of
-  *Disable notifications*) and drops the browser's push subscription in the background; both are
+  *Turn off*, under Notifications) and drops the browser's push subscription in the background; both are
   best effort and the session ends in every case. Sign out never starts a service worker
   registration: it reuses the one already made, or looks up an existing one, so a registration
-  that never settles cannot hold the logout back. Enable notifications again after the next
+  that never settles cannot hold the logout back. Turn the notifications on again after the next
   sign-in to keep receiving them. A phone that is already gone is removed on the PC with
   `soos-remote push remove N`.
 - **Automatic passkey prompt** (GitHub #893, owner decisions of 2026-12-20): the sign-in screen
@@ -565,9 +565,9 @@ passkey) is one small atomic write waited for at most 500 ms on the lock.
 ## 2c. Failed-password alerts (off by default, on after `scripts/setup.sh`)
 
 When someone types a wrong password on the PC (lock screen, `sudo`, GDM or console login, any
-other local PAM password check), the page shows a banner such as
-"3 failed password attempts, last at 14:07 (lock screen)", a short history and an
-*Acknowledge* button. The phone sees it on the tailnet and over a Funnel session; an anonymous
+other local PAM password check), the tab **Activity** answers first ("3 wrong passwords", when the last one was and
+where, and whether the PC is locked now), shows the attempts in the thread of the day, and offers *It was me*. The
+number not looked at yet is also on the tab and on the last tile of **PC**. The phone sees it on the tailnet and over a Funnel session; an anonymous
 Funnel visitor never does. Live attempts of the `lock_screen` class also feed the intruder alarm
 when it is on and armed (section "Intruder alarm (`intruder_alarm`)", GitHub #743); the page and
 the push alerts are unchanged.
@@ -675,12 +675,11 @@ acknowledgement per second (`429`). The event stream adds `event: alerts` (at mo
 second). Only the acknowledgement marker is stored, in `remote-alerts.json` (`0600`, next to the
 passkey store); the history itself is rebuilt from the journal at each start.
 
-**Acknowledge moves the entries to an "Acknowledged" list for 24 hours (#563).** A successful
+**"It was me" (the acknowledgement) moves the entries to an "Acknowledged" list for 24 hours (#563).** A successful
 acknowledgement removes the acknowledged entries from `history` and from the unacknowledged
 counts at once (the `200` body, `GET /api/alerts` and the next `event: alerts`), and lists them
 unchanged in `acknowledged` (newest first, at most 32, same fields as `history`). The page (and
-the Android app, which shows the web page) displays them under *Acknowledged in the last 24
-hours*, muted. An entry leaves that list 24 hours after its newest attempt. The rule is the same
+the Android app, which shows the web page) keeps them in the thread of the day, marked "Seen". An entry leaves that list 24 hours after its newest attempt. The rule is the same
 for every acknowledgement, over the tailnet or a Funnel session: an acknowledgement can never
 erase the evidence, so whoever acknowledges with a stolen session cookie only moves the attempts
 to the list the owner still sees. After a service restart, an attempt replayed from the journal
@@ -704,8 +703,8 @@ Push notifications are not affected: an acknowledgement neither cancels nor rese
 **The system journal is never modified: journal entries are never deleted.** `journald` cannot
 delete a single entry, and the only removal tools (`journalctl --vacuum-*`, `--rotate`, deleting
 journal files) are root-only, act on whole files and would destroy unrelated logs together with
-the evidence of the very intrusion attempts the page reports. *Acknowledge* only stops the page
-from showing what you have seen; the raw history stays available to root through `journalctl`.
+the evidence of the very intrusion attempts the page reports. *It was me* only stops the page
+from counting what you have seen; the raw history stays available to root through `journalctl`.
 
 **Limits.** Any process running as you can write log lines that look like lock-screen failures,
 so it can create **false alerts** (and, while it keeps doing so, hide the 2nd and later
@@ -804,7 +803,7 @@ in `notification.data` next to `t`, a sequence number `s` and a receipt tag `r`:
 "Delivered" (`last_delivery`) on the PC still means that the push service accepted the message.
 The phone's receipt is shown apart: `GET /api/push` gains `receipt` (`{"unix_ms", "current"}`,
 the PC time of the newest receipt and whether every device confirmed its newest accepted
-message) once a receipt arrived since the service started, and the card says
+message) once a receipt arrived since the service started, and the page says
 "Delivered to the phone at …" (several devices: "Every device confirmed the last notification, latest at …"), or
 "…; not yet confirmed by the phone (last delivered to the phone at …)" while a newer message is
 unconfirmed. Without any receipt it keeps "The push service accepted the last notification; the
@@ -892,13 +891,13 @@ without the tap sentence, then without the tap part, so a tap unlock never costs
    `systemctl --user restart soos-remote`.
 4. On the iPhone, open the app **from the home-screen icon** (section 4); on Android, open the
    page in Chrome, Samsung Internet or Firefox, installed or in a tab (section 2h). Tap
-   **Enable notifications** and allow them. The card then lists the device ("Apple device,
+   **Turn on notifications** (tab Settings) and allow them. The page then lists the device ("Apple device,
    enabled …" with an endpoint on `web.push.apple.com`, "Android / Chrome (Google) device" on
    `fcm.googleapis.com`, "Firefox (Mozilla) device" on `updates.push.services.mozilla.com`).
-5. Tap **Send test notification**. Then lock the phone and type a wrong password at the PC's lock
+5. Tap **Send a test**. Then lock the phone and type a wrong password at the PC's lock
    screen: one notification arrives within about 10 s.
 
-**Devices.** At most 4 devices receive notifications. The card lists each one (push service and
+**Devices.** At most 4 devices receive notifications. The page lists each one (push service and
 date). Anyone signed in to the page (your tailnet identity, or a Funnel passkey session) can add
 a device, so check the list after enabling and whenever a device is unknown:
 `soos-remote push list` prints `<N>  <push host>  created <unix time>`,
@@ -909,7 +908,7 @@ update, so a renewal never leaves a stale device in one of the 4 slots. Some bro
 and iPhone alike) give the worker no old subscription, or the two endpoints together exceed the
 2048-byte request limit: the stale device then stays until the push service reports it gone
 (404/410) or `soos-remote push remove N`. `soos-remote push reset` replaces the push key and
-removes every device (each phone must tap *Enable notifications* again); use it as well if the
+removes every device (each phone must tap *Turn on notifications* again); use it as well if the
 page says the notification store was removed.
 
 **Topics and `soos-remote push reset`.** The `Topic` header of each message kind (alert summary,
@@ -1033,126 +1032,101 @@ closed). A bind added under `/run` by a drop-in (for example `BindReadOnlyPaths=
 **not** detected: the resolver binds legitimately add files there.
 
 
-## 2e. Page design (soos brand)
+## 2e. Page design
 
-The phone page follows the soos brand, which is the brand of the whole project (ADR "[2026-10-06]
-soos Brand Direction Applied to the `soos-remote` Web App" in `AI/DECISIONS.md`):
+The page has the look of the desktop app (GitHub #921, ADR "[2026-12-25] New Interface of the Phone Page"; it amends
+the look of ADR "[2026-10-06] soos Brand Direction Applied to the `soos-remote` Web App"). Every screen, state and
+sentence, the formulas of the drawings and the exact measures are in `AI/architect_spec_phone_interface.md`; the
+approved picture is `Docs/prototypes/phone_app_prototype.html`; the movements are in `Docs/UI_MOTION.md` section 14.
 
-| Color | Value | Use on the page |
-|---|---|---|
-| Brand blue (Pantone 2728 C) | `#0047BB` | header band, status tile, primary buttons, card borders |
-| Brilliant White | `#EDF1FF` | light body and cards, text on blue |
-| Ink (Pantone Black 6 C) | `#101820` | text in light mode, body in dark mode |
-| Pink (Pantone 244 C) | `#E59BDC` | the star accent on the status and login tiles |
-
-- **One set of tokens with the desktop GUI.** `style.css` declares the palette as CSS custom
-  properties named after the constants of `crates/gui/src/theme.rs` (`--blue` = `BLUE`,
-  `--pale-2` = `PALE_2`, `--danger-text` = `DANGER_TEXT`, ...), with the same values, plus the
-  GUI radii and strokes (`--r-card` 20 px, `--r-table` 14 px, `--r-input` 10 px, `--stroke-card`
-  2 px). Fourteen web-only dark tints (`--ink-2`, `--blue-soft`, ...) are integer-percentage mixes
-  of two palette colors. Components use role tokens only (`--page`, `--card`, `--tile`,
-  `--primary`, `--danger-fg`, ...); no other color literal exists in the stylesheet.
-- **Light by default, dark through `prefers-color-scheme`.** The dark variant keeps the blue band
-  and tiles and switches the body to ink `#101820` with ink cards and a softened blue border. No
-  manual switch (it would need storage).
-- **Layout.** A blue header band carries the SOOS wordmark (inline SVG, the owner's vector) and a
-  static "Remote" pill; the pale body is cut out of the band with 20 px top corners. The lock
-  state is a big blue tile with a pale caption strip, a state dot (decorative: the state is
-  always written in words), the state in large white type and the pink star. Cards have a 2 px
-  blue border; lists sit in pale inner tables; alerts use banners (info, danger when attempts wait
-  for acknowledgement, warn for the lock-screen coverage note).
-- **Buttons.** `Lock now` is the primary (blue) button. `Unlock now` is a danger outline button
-  (it lowers protection; it stays behind the confirmation dialog and Face ID). Its text and
-  border use `--danger-text` (light) or `--danger-soft` (dark) so it meets WCAG AA; the GUI
-  outline uses `DANGER`, which is below AA on pale, and should follow later. Disabled buttons use
-  a grey fill, never a faded copy of the enabled look.
-- **Intruder alarm card** (GitHub #743 part 1c, section 2n). `<section class="card intruder" hidden
-  aria-live="polite">`, right after "Find my PC", shown only while the status says `enabled: true`.
-  It adds no element id: `app.js` finds every node with `intruderSection.querySelector(".intruder-…")`
-  (`intruder-state`, `intruder-reason`, `intruder-banner`, `intruder-arm`, `intruder-disarm`,
-  `intruder-stop`, `intruder-feedback`) and writes text with `textContent` only. Every sentence is
-  a fixed English string of `app.js` (`INTRUDER_REASONS`, `INTRUDER_RESULTS`, the armed text with its
-  singular form for a threshold of 1); only `threshold` (1 to 10), `count` (0 to 10) and
-  `remaining_s` (0 to 30) are inserted, each after an integer and range check. The warn banner
-  shows "The intruder alarm is starting…" or "The intruder alarm is ringing (N s left)." with the
-  **Stop the alarm** button, which posts `/api/ring/stop` (`ring-stop`, no passkey; the alarm stays
-  armed). While the status says `flashing` (part 2b) it shows "The alarm went off. The lock screen
-  keeps flashing until you disarm the alarm or the PC is unlocked." with **Disarm the alarm** only
-  (Arm and Stop hidden: there is no siren to stop). The hint ends with "Disarming stops the alarm;
-  it never unlocks the PC." **Arm the alarm** needs no passkey; **Disarm the alarm** shows
-  `PASSKEY_PROMPTS.intruderDisarm` and runs the user-verified passkey ceremony. The card polls the
-  status on load, when the page becomes visible, and every second only while the alarm fires,
-  rings or flashes; a refused disarm is never retried on its own.
-- **Notifications card.** It has no on/off switch: the page can only know that the PC has at
-  least one registered device, not that this phone receives alerts, so `#push-state` (text) stays
-  the only statement of the push state.
-- **Accessibility.** Text contrast at least 4.5:1 in both themes, a 3 px focus ring for keyboard
-  focus, 48 px buttons and 44 px links, safe-area insets on all sides, reduced motion under
-  `prefers-reduced-motion` (below), zoom kept.
-- **Start-up brand reveal** (GitHub #709 PR 3, ADR 2026-12-07; `Docs/UI_MOTION.md` section 12; architect spec
-  `AI/architect_spec_brand_reveal.md` section 3; matrix BRV8–BRV11): on every load the web app plays a copy of the
-  owner-chosen V17 "Pinwheel exit" (same sequence, timing, colours, laser trails, sheens, CRT switch-off,
-  unfolding four-blade star window with its thin pink rim, 3D settle of the cards and centre glow), never a
-  simplified version.
-  - *Asset and loading*: the twelfth embedded asset `reveal.js` (`AssetId::RevealJs`, `GET /reveal.js`,
-    `text/javascript`, public like the other assets, the shared `Cache-Control: no-store` and the unchanged CSP)
-    is a classic script, the first child of `<body>` in `index.html`, so its overlay exists before `app.js` builds
-    or paints anything. `style.css` is unchanged: the overlay is styled through CSSOM property writes only.
-  - *Overlay*: one `<canvas class="brand-reveal" aria-hidden="true">`, fixed over the whole viewport
-    (`inset: 0`, `z-index` above the camera stage), no id, no other element, no SVG, no text drawn. The splash
-    colour follows `prefers-color-scheme` (`#0047BB` light, `#101820` dark). The timeline, the wordmark and star
-    union contours and every constant are verbatim copies of `crates/brand-reveal` (checked by RBR-S2 and
-    RBR-S3); the contours are parsed once at start; the backing store is capped at a device pixel ratio of 2
-    and about 4 megapixels.
-  - *Step 12 and 13 on the web*: at 6.85 s the visible blocks (`section.status > .stat-tile`,
-    `section.status > .card`, `main.page > .card:not([hidden])`, `.tour:not([hidden])`) start 90 px deep and
-    tilted (up to 11° about Y, 9° about X) about one shared vanishing point at the viewport centre, and come
-    forward flat; the inline `transform`, `transform-origin` and `transition` are cleared at the end or on a
-    skip. Step 13 is a laser glint round the status tile and a light sweep across the state line, drawn on
-    the canvas from the live rectangles; the sweep never hides the state word.
-  - *Truth first and input*: the app is built and its real state written under the overlay from the first
-    frame; `reveal.js` never reads or writes app state, storage, the network or element ids. A press, a tap, a
-    key (not a bare modifier), the wheel or a lone click skips at once and shows the settled app; the rest of
-    that gesture is swallowed (window capture listeners, `stopImmediatePropagation`) until its click or 600 ms
-    after its release, so it never reaches Lock now, Unlock or the tour. A shortcut held with Ctrl, Meta or Alt
-    keeps its default action.
-  - *Lifetime*: nothing is created under `prefers-reduced-motion: reduce`, on a hidden page or without a 2D
-    canvas, `requestAnimationFrame` or `Path2D`; a hidden page, `pagehide`, a switch to reduced motion, an
-    exception or the 12 s hard cap end it; the teardown removes every listener, timer, inline style and the
-    canvas. It runs once per load and is never replayed from the back-forward cache.
-  - *Deterministic tests and captures*: the Playwright bench runs under `reducedMotion: "reduce"` except
-    `motion.spec.mjs` and `reveal.spec.mjs`, and `scripts/capture_readme_web.sh` passes
-    `--force-prefers-reduced-motion`, so README captures never contain the overlay.
-  - *Implementation choices* (recorded at delivery, within owner decision 4): the frame is painted in the order of
-    the V17 prototype render (splash cover, pink star and its unfolded blades, the four-blade window cut through
-    both, pink rim on the curved edges, wordmark, laser trails, centre glow, step-13 effects) rather than the order listed in spec section 3.1, so the result matches V17 pixel for
-    pixel; the star window is cut by filling the star `Path2D` (at 0° and 90°) with `destination-out` instead of
-    computing the polar window and rim rings of `crates/brand-reveal`, the geometry staying the same contours;
-    the clock is `performance.now()` with every frame step clamped to `MAX_STEP_S` (50 ms), so a stalled or slow
-    frame slows the reveal instead of jumping ahead, and the 12 s `setTimeout` hard cap still bounds it; the
-    step-13 glint uses `lighter` compositing with the laser tint and a white core in the dark theme and
-    `source-over` with the brand blue (`#0047BB` glow, a lighter blue core) in the light theme, where additive
-    light would vanish on the pale cards.
-- **Motion** (ADR "[2026-10-13] Motion System for soos-gui and soos-remote", normative document
-  `Docs/UI_MOTION.md`; implemented by `feat/remote-motion`, GitHub #433, which merges only after the
-  owner approves the prototype `Docs/prototypes/ui_motion_prototype.html`). Motion only explains a
-  state change: the state word re-enters, the status dot colour cross-fades, the pink star turns 45° on a spring when
-  the PC is confirmed unlocked and back when it locks, buttons press and release on the spring, a
-  pending star ticks inside `Lock now` / `Unlock now` while the request waits (at most the existing
-  5 s confirmation window), revealed cards rise 6 px, banners slide 8 px, lists stagger on their first
-  render only. The tokens (`--t-fast` 120 ms unchanged, `--t-short`, `--t-medium`, `--t-long`,
-  `--t-spring`, exit tokens at 0.7 ×, `--ease-standard`, `--ease-enter`, `--ease-exit`,
-  `--ease-spring`) mirror `crates/gui/src/theme.rs`. Only `transform` and `opacity` move, plus colour
-  cross-fades between role tokens: still no gradient and no decorative shadow. The state text,
-  `aria-live` regions, `.state-*` / `data-state` and `disabled` change first, on the same frame; the
-  page never shows "Unlocked" before the PC confirms, and the unlock confirmation stays the native
-  dialog plus the passkey. `app.js` only toggles classes (`is-pending`, `stagger-once`) and, for the
-  camera full-screen overlay on phones without element fullscreen, calls `document.startViewTransition`
-  when the browser has it. Under `prefers-reduced-motion` every animation and transition is removed
-  (the page changes at once, the strict end of the 120 ms ceiling of `Docs/UI_MOTION.md` §8) and
-  `startViewTransition` is skipped.
-  Engines without `linear()`, `@starting-style` or View Transitions (section 2i) get a
-  `cubic-bezier` spring fallback or today's instant change; no polyfill.
+- **Five tabs.** **PC** (state, battery, one main button at a time: *Unlock the PC*, *Lock now* or *Try again*), **Live** (camera), **Protect** (Find my PC, Locate this PC,
+  Intruder alarm, Lost mode), **Activity** (failed passwords and offline periods) and **Settings** (notifications,
+  passkeys, tour, guide, sign out). The sign-in and "Link this phone" screens have no bar. It is one page: no router and
+  no address for a tab. A function that is off keeps its row and says "Off on this PC. It can be turned on in soos on
+  the PC, in Settings."
+- **The files.** `index.html` holds every screen; no element id is made by script. `app.js` holds the logic and writes
+  text, classes and data attributes only. `scene.js` holds every drawing and every movement, in two marked parts (the
+  curtain of the start-up, the drawings), and is the only file that writes a style. It reads the listed data attributes
+  and what `app.js` hands to it, asks the network for nothing and writes no text. `style.css` holds the tokens, one dark
+  block and one reduced-motion block.
+- **One set of tokens with the desktop app.** `style.css` declares the palette as custom properties named after the
+  constants of `crates/gui/src/theme.rs` (`--blue` = `BLUE`, `--danger-text` = `DANGER_TEXT`, ...), with the same
+  values: brand blue `#0047BB`, Brilliant White `#EDF1FF`, ink `#101820`, pink `#E59BDC`. Components use role tokens
+  only (`--card`, `--accent`, `--bad`, ...). The transparent values are listed in the
+  two role blocks and nowhere else. The corners of 12.5, 17.5 and 26 px belong to the phone.
+- **Light by default, dark through `prefers-color-scheme`.** No manual switch: it would need storage. `theme-color` is
+  `#0047BB` in light and `#00317F` in dark, the top of the cascade.
+- **Layout.** The cascade fills the window. The tiles scroll inside a frame with rounded corners, under the logo and
+  above the bar. On a tablet, a computer or a phone lying down everything keeps one centred column of 480 px at most.
+- **The bar follows the phone.** Its two bottom corners take the corner of the screen minus their distance to the edge.
+  No web page can read that corner. The home-screen app of an iPhone has a table by screen size, written as media
+  queries; any other home-screen app uses 40 px; a browser tab has no corner to follow. The Android app can give the
+  exact number in the fragment of the address (`/#r=47`, 0 to 80), which never reaches the server and is kept nowhere.
+- **The state is always written.** The monitor, the reach, the bands and the colours repeat what a text says, and are
+  hidden from assistive tools.
+- **Sheets.** Every protected action asks its question in a sheet (`<dialog>`), then asks for the passkey in the same
+  one. Its button answers only once the sheet stands still, 0.5 s after it opened at the earliest, and only to a press
+  that starts on it: a double tap or a held key never confirms. The focus starts on "Cancel". No request leaves before
+  that button. "Cancel", Escape, the back gesture and a tap outside stop the passkey check itself
+  (`AbortController`); an answer that comes later is thrown away without a request. The sheet closes, and sends nothing,
+  when the session ends, when the PC changes state and when the page is left. A question also closes when the page is
+  hidden or when the PC stops answering, so that no button waits for a press. A passkey check that already runs does not
+  stop there: on a phone the window of the passkey itself can hide the page, and its answer is a new act of the person,
+  with the fingerprint, the face or the code of the phone. The button of the action stays off until the PC answered.
+- **Lines and messages.** Each function has its own line under its button, read aloud, where the answer of the PC stays
+  until the next action. The short message at the bottom (2.4 s) is for a success or a cancelled check only, never for a
+  refusal.
+- **When the PC does not answer** nothing old is shown as current. After 45 s without news, or after a failed return to
+  the page, the state is "Unreachable", the buttons are off with the reason, and the page tries again by itself with
+  longer and longer pauses (2 s, then twice as long each time, 30 s at most), only while it is visible; the pauses start
+  again once the state was read. An answer that the stream overtook is not drawn. When the PC answers again, the ring,
+  the alarm and the camera are asked at once, the rest with the next try, and "All quiet" waits for the new list.
+  Whatever could not be read (attempts, times offline, notifications, passkeys, camera, ring, alarm) is asked again with
+  the next news of the PC, 15 s at most; a ring or an alarm that could not be read three times in a row says "It cannot be
+  read now". While Live is on screen, a camera view that is open on another device is followed each second, and for 3 s
+  after "Stop" the page never takes the view that it just ended for one of another device. "Signed out" is said only when
+  the PC ended the session.
+- **A signed-in phone knows what is open to it.** `GET /api/auth/state` tells a caller with a web session whether
+  locking and the position are allowed from its network, and whether the camera is allowed while the PC is unlocked. The
+  page says so instead of offering a button that would be refused. A caller without a session gets the answer of before.
+- **Intruder alarm row** (GitHub #743 part 1c, section 2n). It adds no element id: `app.js` finds every node with
+  `intruderSection.querySelector(".intruder-…")` and writes text with `textContent` only. Every sentence is a fixed
+  English string (`INTRUDER_REASONS`, `INTRUDER_RESULTS`); only `threshold` (1 to 10), `count` (0 to 10) and
+  `remaining_s` (0 to 30) are inserted, each after an integer and range check. "Armed" is written only while the PC says
+  that it watches; otherwise "Armed, but it cannot ring now" and why. The number of wrong passwords is saved by its own
+  button: a number that was not saved is never used. "Stop the sound" (`ring-stop`, no passkey) leaves the alarm armed.
+  Arming needs no passkey; disarming and the number do. While it rings or flashes, the tab Protect carries a mark. The
+  status is polled every second only while the alarm fires, rings or flashes; a refused disarm is never retried.
+- **Notifications.** No on/off switch: "on" is about this phone, and is written only when its permission, its
+  subscription and the answer of the PC agree. The devices are listed by push service, because the PC does not know the
+  model of a phone.
+- **Accessibility.** Text contrast of at least 4.5:1 in both themes, computed by a test against every band that can be
+  behind the glass; a 3 px focus ring; buttons of 52 px and targets of 44 px at least; the size of text of the system is
+  followed; zoom kept; reduced motion respected. Only the state, the line of each function and the message are live
+  regions, so a change of tab reads nothing by itself. A button that is off is the same button at 42 % opacity, with the
+  reason under it.
+- **Motion** (ADR "[2026-10-13] Motion System for soos-gui and soos-remote", `Docs/UI_MOTION.md`; the page is its section
+  14). Motion explains a change and never leads it. The tokens (`--t-fast` 120 ms, `--ease-standard`, ...) mirror
+  `crates/gui/src/theme.rs`; five more belong to the phone. `scene.js` moves the start-up, the change of tab, a row and
+  a sheet; `style.css` the presses and the colours; `app.js` only calls `document.startViewTransition`, for the full
+  screen of the camera on phones without element fullscreen, when the browser has it. Under `prefers-reduced-motion`
+  every movement is removed and the page changes at once.
+- **Weight.** A first load is at most 260,000 bytes, pinned by PHI4 (225 kB before the new interface).
+- **Start-up** (matrix BRV8–BRV11). Every load plays the curtain of `Docs/UI_MOTION.md` 14.2: the bands of the locked
+  PC light up and fall into the cascade, in about 3.5 s. A touch, a key or the wheel ends it, and that gesture reaches
+  nothing under it. The real state is written under it from the first moment. Nothing is created with reduced motion, on
+  a hidden page or in a browser that lacks a part; a hidden page, `pagehide`, a switch to reduced motion, an exception
+  or the 12 s cap end it; the end removes every listener, timer and element that it added. `scene.js` is the twelfth
+  embedded asset (`AssetId::SceneJs`, `GET /scene.js`, public like the others, `Cache-Control: no-store`, unchanged
+  CSP), a classic script at the top of `<body>`, so that the page is covered before it is built. The Playwright bench
+  runs with reduced motion, except `motion.spec.mjs` and `reveal.spec.mjs`, and `scripts/capture_readme_web.sh` passes
+  `--force-prefers-reduced-motion`: no README picture contains the start-up.
+- **Letters.** Geist, weights 400 to 600, one file of 20 kB that the PC serves (`AssetId::Font`,
+  `GET /geist-6db7e691.woff2`, public like the others). `app.js` adds the class that asks for it, so a page whose
+  script does not run, and the time before the file is there, use the font of the phone; a letter that Geist does not
+  have does so too. All digits have the same width. The name of the file is the start of its SHA-256, and this answer
+  alone is kept by the browser (`Cache-Control: private, max-age=31536000, immutable`, only with status `200`).
+  `scripts/build_fonts.py` makes the file from the official release; licence OFL 1.1 in `LICENSES/Geist-OFL.txt`.
 - **Icons.** `icon.svg` (also the favicon) is the owner's star mark. `apple-touch-icon.png`
   (180 x 180, opaque RGB, deterministic bytes) is generated from it on a developer machine:
 
@@ -1206,7 +1180,7 @@ soos Brand Direction Applied to the `soos-remote` Web App" in `AI/DECISIONS.md`)
 - **Unchanged by the brand redesign.** The Content Security Policy, `app.js`, `sw.js`, every
   element id and label, and the routes (the later Android support of section 2h kept the CSP and
   every element id, but changed the login label, `app.js`, `sw.js` and added the four PNG
-  routes). The page uses the system font stack (no font file, no CDN) and contains no raster
+  routes). The page loads nothing from a CDN (its one font file came later, see Letters) and contains no raster
   from the brand archive. The later camera card (section 2f) is built by `app.js` at runtime with
   the same tokens and adds no element id.
 
@@ -1279,8 +1253,8 @@ Funnel session, carried only in the path, never logged); the page then opens
 maximum duration of `camera_max_view_s`. There is **no cooldown** between views (removed at
 the owner's request on 2026-10-07): right after a view ends (stop, maximum duration, error) a
 new one can start at once, still behind its own fresh Face ID assertion and the shared
-failure lockout. The view also ends on *Stop camera view*
-(`POST /api/camera/stop`, any signed-in caller may stop), when the page is hidden or closed,
+failure lockout. The view also ends on *Stop the view*
+(`POST /api/camera/stop`, any signed-in caller may stop), when the tab Live is left, when the page is hidden or closed,
 when the connection closes, when a part cannot be written within 2 s, when the Funnel web
 session expires or, with `camera_view_unlocked = false`, the owner's session unlocks (both
 checked every 5 s), when no new frame could be sent for 5 s, on a daemon
@@ -1300,18 +1274,17 @@ for the companion (ADR 2026-10-12: Grey, YUYV or RGB24 within 640x480, decimated
 step, so a 640x512 sensor is shown at 320x256); `soos-remote` itself still contains no image
 decoder.
 
-**Full screen, portrait and landscape.** A tap on the live image toggles **full screen**: the image
-fills the screen on the brand ink background, inside the iPhone safe areas, scaled to fit
-without cropping. Where the browser offers element fullscreen (iPad, desktop browsers) the
-page also requests it; iPhone Safari has none, so there the page uses a fixed full-viewport
-overlay, which in the home-screen app covers the whole screen. Full screen is left by tapping
-the image again, by the **✕** button ("Exit full screen"), by the Escape key or the browser's
-own exit gesture, and always when the view ends (stop, maximum duration, error, page hidden or
-left). One button switches between two modes, in the card as in full screen: **landscape**
-(the default, the image as the camera captures it) and **portrait** (the image turned by 90°
-and refitted to the box); the button names the mode it switches to. The mode is applied with
-a CSS class only (the Content Security Policy is unchanged), is kept in memory for the life
-of the page, so the next view starts in the same mode, and is never stored.
+**Full screen, landscape and portrait.** A tap on the picture, or its button, toggles **full screen**: the
+picture fills the screen on a dark background, inside the safe areas, scaled to fit without cropping. Where the
+browser offers element fullscreen (iPad, desktop browsers) the page also requests it; iPhone Safari has none, so there
+the page uses a fixed full-viewport layer, which in the home-screen app covers the whole screen. Full screen is left by
+a tap on the picture, by its cross ("Exit full screen"), by Escape, by the back gesture or the browser's own exit
+gesture, and always when the view ends (stop, maximum duration, error, page hidden or left). "Stop" stays at hand.
+One button switches between two modes, in the tile as in full screen, and names the mode it switches to:
+**Portrait**, the picture as the camera takes it (the default), and **Landscape**, the picture turned by 90° so that it
+fills a phone held sideways. Before GitHub #921 the two words had the opposite meaning. The mode is applied with a CSS
+class only (the Content Security Policy is unchanged), is kept in memory for the life of the page, so the next view
+starts in the same mode, and is never stored.
 
 **Awareness.** The camera **LED** lights while the daemon captures, and stays on for about 10 s
 after the last frame. The LED does **not** tell a person at
@@ -1401,8 +1374,8 @@ terms require the following attribution, reproduced here because it comes throug
 3. In `remote.toml`, set `camera_view = true` (and, for Funnel, `camera_view_funnel = true`),
    then `systemctl --user restart soos-remote`. `scripts/install_remote.sh` writes these keys
    commented out and prints the `daemon.toml` snippet; it never writes it.
-4. On the iPhone, open the app from the home-screen icon; the **Camera** card appears. Tap
-   **Start camera view**, confirm, pass Face ID.
+4. On the iPhone, open the app from the home-screen icon and its tab **Live**. Tap **Start the view**, then
+   **Start with my passkey**, and pass Face ID.
 
 **Owner hardware check (matrix row RLC16).** With the setup above, from the iPhone home-screen
 app on the tailnet:
@@ -1411,10 +1384,10 @@ app on the tailnet:
    120 s; the camera LED is on;
 2. with the soos desktop app closed, face unlock at the PC's lock screen still works during the view;
 3. no push notification arrives for the view, even when section 2d is set up;
-4. *Stop camera view* ends the view at once; a new start right after it succeeds (after Face
+4. *Stop the view* ends the view at once; a new start right after it succeeds (after Face
    ID, no countdown, no waiting);
-5. a tap on the image shows it full screen; tapping again or **✕** returns to the card;
-   **Portrait** / **Landscape** switches between the two modes, in the card and in full screen;
+5. a tap on the image shows it full screen; tapping again or the cross returns to the tile;
+   **Portrait** / **Landscape** switches between the two modes, in the tile and in full screen;
 6. after a full logout at the PC, a start is refused (`camera_refused`);
 7. optionally, over Funnel with `camera_view_funnel = true`, steps 1 and 4 again (the frame
    rate over Funnel is bounded by Tailscale's relay throughput).
@@ -1450,14 +1423,14 @@ view is `{"state":"disabled",…}` and no `event: battery` is ever sent.
 - **Cadence.** While at least one event stream is open, a sampler reads every 5 s; with no
   stream open there is no sysfs traffic at all. `GET /api/battery` reuses a reading at most 5 s
   old.
-- **Page.** The battery line of the status card is fed only by `event: battery` on the existing
+- **Page.** The battery at the right of the state (tab PC) is fed only by `event: battery` on the existing
   `GET /api/events` stream (the page never fetches `/api/battery`): one frame right after the
   first `status` (and `alerts`) frame of every stream, then a frame only when the view changes.
-  The line is hidden while the PC is unreachable, while the stream is down (it reappears with the
-  first battery frame of the reopened stream) and while signed out. Texts: "Battery 82%, on
-  battery", "Battery 41%, charging", "Battery 100%, full", "Battery 80%, plugged in, not
-  charging", "Battery 64%, plugged in" (charge state unknown, mains online), "No battery",
-  "Battery: unknown".
+  It is hidden while the PC is unreachable, while the stream is down (it reappears with the
+  first battery frame of the reopened stream), while signed out and on a PC without a battery. It
+  shows the level and one word: "On battery", "Charging", "Full", "Plugged in, not charging",
+  "Plugged in" (charge state unknown, mains online), "Low, on battery" (20 % or less, not plugged
+  in), and "Battery unknown" without a number when the PC cannot read it.
 - **Aggregation.** One battery: its firmware `capacity` (never recomputed from energy). Several:
   energy-weighted when every battery reports a usable pair of the same kind (`energy_*` or
   `charge_*`), else the floor mean of the capacities, else unknown. Charge state: any charging →
@@ -1496,7 +1469,7 @@ and battery level work the same way. Owner steps and caveats:
    **Home screen**. The launcher uses the maskable icon (section 2e). If Chrome only offers a
    shortcut, it still opens the page standalone. Push works in a normal Chrome tab too: unlike
    iPhone, no installation is needed for notifications.
-3. **Notification permission.** Tap **Enable notifications**; on Android 13 or later the system
+3. **Notification permission.** Tap **Turn on notifications** (tab Settings); on Android 13 or later the system
    also asks whether Chrome may post notifications (if refused: Settings → Apps → Chrome →
    Notifications). The site permission is under Chrome → Site settings → Notifications.
 4. **Lock-screen privacy.** Notifications are shown on the **locked** phone with their full text by
@@ -1566,8 +1539,8 @@ and battery level work the same way. Owner steps and caveats:
     Firefox if available): (1) over the tailnet with the Tailscale app, Chrome **Install app**
     adds the soos icon (maskable, not clipped) and opens standalone with the blue status bar;
     (2) enroll a passkey with `soos-remote enroll-code`, sign in over Funnel with fingerprint or
-    screen lock; (3) **Enable notifications** (Android 13+ system prompt accepted), the device
-    list shows "Android / Chrome (Google) device"; (4) **Send test notification** arrives with
+    screen lock; (3) **Turn on notifications** (Android 13+ system prompt accepted), the device
+    list shows "Android / Chrome (Google) device"; (4) **Send a test** arrives with
     the soos icon and the white star badge; two failed-password bursts under the same tag both
     sound or vibrate; (5) a failed password at the PC with the phone screen off and Chrome set to
     Unrestricted arrives within about 1 min; (5b) with the Tailscale VPN and Funnel off, a
@@ -1595,18 +1568,18 @@ owner decisions of 2026-10-13 on #355):
   CSRF, `Origin`, `Sec-Fetch-Site`, passkey user verification, web session) is the same for every
   browser, so a capability flag can never open a server path.
 - **No polyfill, no CDN, no framework, no bundler**: the CSP is unchanged and the asset set is
-  the twelve embedded files (the eleven of this policy plus `reveal.js`, the start-up brand reveal of
-  GitHub #709); per-feature messages only (no "this browser" panel).
+  the thirteen embedded files (the eleven of this policy, `scene.js`, which draws the page and its
+  start-up, and the font, GitHub #921); per-feature messages only (no "this browser" panel).
 
 What each feature does when the browser lacks it:
 
 | Feature | Needs | Without it |
 |---|---|---|
 | Status, live updates, **Lock now** | `fetch`; `EventSource` for live updates | Without `EventSource` the page fetches the status every 15 s instead (no battery line). Lock never depends on passkeys. |
-| Sign-in, **Unlock now**, *Add a passkey*, camera start | WebAuthn (`PublicKeyCredential`) | The buttons stay disabled with "This browser cannot use passkeys, so sign-in, unlock, passkey enrollment and the camera view are off here; lock and status still work on the tailnet". A cancelled or timed-out passkey check shows a fixed sentence, never the browser's own error text. |
+| Sign-in, **Unlock the PC**, *Add a passkey*, camera, ring, position, lost mode, disarming and the number of the alarm | WebAuthn (`PublicKeyCredential`) | The buttons stay off with "This browser cannot use passkeys, so sign-in, unlock, the camera view and every other protected action are off here". When the PC asks for a session (`rp_id` configured, GitHub #751) no session can be opened either: the page then shows the state of the PC and offers no action, with the same sentence. A cancelled or timed-out passkey check shows a fixed sentence, never the browser's own error text. |
 | Notifications | service worker, `PushManager`, `Notification` | iPhone or iPad outside the home-screen app: "On iPhone and iPad, notifications only work in the home-screen app: tap Share, then Add to Home Screen, …"; no service worker (private window): "Notifications need a service worker, which this window does not allow …"; other browsers: the existing "this browser does not support them" sentence. |
 | Notifications, at subscribe time | a working push service the PC accepts | Permission refused: "Notifications are blocked …"; no push service or subscribe refused (Brave with Google push off, Chromium builds without Google keys): "This browser has no working push service: in Brave, turn on Use Google services for push messaging; …"; an older subscription in the way: "reload the page, then enable notifications again"; the PC's `unsupported_push_service` (Edge on a computer, `*.notify.windows.com`): "The PC does not accept this browser's push service (Edge on a computer, for example) …", and the refused subscription is dropped again. The whole tap ends within 10 s of the permission answer. |
-| Live camera view | streamed `fetch` (`ReadableStream`, `AbortController`), `createImageBitmap` | The start button is hidden: "This browser cannot show the live camera view (no streamed download or image decoding) …". |
+| Live camera view | streamed `fetch` (`ReadableStream`, `AbortController`), `createImageBitmap` | No start button: "This browser cannot show the live camera view (no streamed download or image decoding) …". |
 | Styling | `:has()`, container query units, `dvh` | `@supports not selector(:has(*))` repeats the status dot colours and the feedback spacing on hooks set by `app.js`; `@supports not (container-type: size)` sizes the portrait camera canvas with percentages and viewport units; `100vh` precedes `100dvh`. |
 
 Compatibility matrix. "OK (row)" is verified on hardware by that row; "Expected (row)" is the
@@ -1650,7 +1623,7 @@ notifications, the home-screen app subscribes; RXB13 Safari macOS: page, passkey
 camera; RXB14 Chrome desktop and Android; RXB15 Firefox desktop: notifications (Mozilla), the
 private-window sentence, the secure-DNS note; RXB16 Firefox Android; RXB17 Samsung Internet;
 RXB18 Brave: the push-service sentence, then a working subscription once the Google push setting
-is on; RXB19 Edge desktop: page, passkey and camera work, *Enable notifications* shows the Edge
+is on; RXB19 Edge desktop: page, passkey and camera work, *Turn on notifications* shows the Edge
 sentence and nothing stays subscribed (`soos-remote push list` unchanged); RXB20 a private
 window (Chrome incognito and Firefox private): the matching push sentence while status and lock
 keep working.
@@ -1660,8 +1633,8 @@ page on Chromium, Firefox and WebKit with Playwright, through `scripts/remote_br
 (the official Playwright image pinned by digest, the npm lockfile with integrity hashes, the
 tests in a container with no network). The pages come from the loopback-only README fixture
 server of `tests/fixtures` (synthetic scenes, fixed clock), never from a real companion or the
-owner's data. It covers the sign-in screen (RPW1); the status, alerts, offline history and
-battery cards (RPW2); the feature tour shown once and again with blocked site data (RPW3);
+owner's data. It covers the sign-in screen (RPW1); the state, the battery, the attempts and the
+offline periods (RPW2); the tour shown once and again with blocked site data (RPW3);
 motion under `prefers-reduced-motion` (RPW4); and the per-feature messages when WebAuthn,
 `EventSource`, push or the service worker is removed before the page loads (RPW5). Every test
 also fails on an uncaught page error. The Linux WebKit build of Playwright has no
@@ -1742,43 +1715,40 @@ exception in the whole companion is the opt-in, on-request **Locate this PC** of
 (ADR 2026-12-12 "Locate the PC on Request From the Phone: a Narrow Exception to the No-Location
 Rule"): the offline history itself still never reads a location.
 
-**Page**: the "Offline history" card (`GET /api/offline`, the visibility of `/api/alerts`)
-lists the 10 newest intervals with start, end, duration and reason.
+**Page**: the thread of the tab Activity (`GET /api/offline`, the visibility of `/api/alerts`)
+holds the 10 newest intervals with start, end, duration and reason, each at its time of the day.
 
 **Owner hardware checks** (matrix rows ROA12–ROA14):
 
 - ROA12: turn Wi-Fi off for more than a minute, then on again. The phone receives one back-online
-  notification, and the card shows a `wifi_disabled` row.
-- ROA13: suspend the PC, then resume it. The card shows a `sleep` row, and no notification
+  notification, and Activity shows "Wi-Fi turned off".
+- ROA13: suspend the PC, then resume it. Activity shows "Asleep", and no notification
   arrives.
-- ROA14: hard power-off, then boot. At the next start, a `shutdown_or_crash` row appears and one
+- ROA14: hard power-off, then boot. At the next start, "Shut down or crashed" appears and one
   notification arrives.
 
-## 2k. Feature tour (phone web app)
+## 2k. Feature tour and guide (phone web app)
 
 ADR 2026-10-17 "Phone Onboarding Tour in the `soos-remote` Web App and Its Single Storage
-Exception" (GitHub #414, PR 2 of #363; the soos desktop app tour is PR 1, `Docs/GUI_APPLICATION.md`).
-A short tour explains every feature of the phone page, what it exposes and where to turn it off.
+Exception" (GitHub #414, PR 2 of #363; the soos desktop app tour is PR 1, `Docs/GUI_APPLICATION.md`), amended by ADR
+2026-12-25 "New Interface of the Phone Page" (GitHub #921): a tour of four short pages, and the long texts in a guide.
 
-- **When.** It opens once on its own: on the first visit over the tailnet, or right after the
-  first passkey sign-in over Funnel (never over the sign-in screen). **Feature tour** at the
-  bottom of the page reopens it at any time. **Skip tour**, **Done** and Escape close it.
-- **Steps.** An introduction, then one step per feature: Phone companion, Battery level, Remote
+- **The tour.** It opens once on its own, in a sheet: on the first visit over the tailnet, or right after the
+  first passkey sign-in over Funnel; never over the sign-in screen, never after a pairing link, and after the start-up.
+  Four pages, "Next", "Skip", then "Start" and "Close"; Escape closes it. **Discover soos** in the tab Settings opens it
+  again at any time.
+- **The guide.** **What each function does**, in the tab Settings: Phone companion, Battery level, Remote
   lock and unlock, Find my PC, Internet access, Failed-password history, Push alerts, Live camera
   view, Offline alerts. The six features the PC tour also covers keep its exact titles, explanations
-  and "Off:" lines (`crates/gui/src/onboarding.rs`). Each step says where to turn the feature
+  and "Off:" lines (`crates/gui/src/onboarding.rs`). Each one says where to turn the feature
   off: **Features** in the soos desktop app where it has a switch, otherwise the exact `remote.toml` key,
   always with the keys that depend on it (for example `push_notifications = false` together
   with `offline_alerts = false`, `allow_funnel = false` together with `camera_view_funnel =
   false`), because `soos-remote` refuses a file that leaves a dependent
-  key on (exit 78). **Show it on this page** moves to the matching card when it is shown (the
-  status card, Find my PC, Sign out, the failed-password card, Notifications, Camera, Offline history).
-- **What it never does.** The tour switches nothing on its own, makes no request and shows fixed
+  key on (exit 78). **Show it** opens the tab of the function, when the page shows it.
+- **What they never do.** They switch nothing on their own, make no request and show fixed
   English text only: no server data (alert counts, devices, battery level, camera state) and no
-  user data. The card and the footer button are built by `app.js` (no new markup id, no inline
-  style, CSP unchanged). Motion: the card enters with the `Docs/UI_MOTION.md` W4 entry
-  (`--t-medium`, `--ease-enter`, `--rise`) where `@starting-style` exists, and at once otherwise
-  or with reduced motion.
+  user data. Their text is in `index.html` and `app.js`; no inline style, CSP unchanged.
 - **What the browser stores.** The only storage of the web app, a narrow exception approved by
   the owner on 2026-10-17 (#363): one `localStorage` key `soos-remote-tour-v1` whose only value
   is the fixed word `seen`, written when the tour is closed. It holds nothing personal and is
@@ -1914,7 +1884,7 @@ when the PC is offline (section 1, "after the fact").
 
 GitHub #678, ADR 2026-12-03 "Find-My-PC Ring in `soos-remote` Through the New `soos-ring` Crate",
 matrix rows RNG1 to RNG19, invariant `remote_ring_contract`. The phone web app has a **Find my PC**
-card: a volume slider (1 to 100 %, default 60 since GitHub #741; 100 % was too loud on laptop speakers), a duration (5, 15, 30, 60 or 120 s, default 30)
+row in its tab Protect: a volume, set on a drawing of how far the ring reaches (1 to 100 %, default 60 since GitHub #741; 100 % was too loud on laptop speakers), a duration (5, 15, 30, 60 or 120 s, default 30)
 and **Ring the PC** / **Stop the ring**. The PC plays one alarm that is generated in code (a
 two-part call, a short steady "pi" at 1.6 kHz then a longer "biiiiu" falling from 2.3 to 1.75 kHz, repeating every 0.46 s, with a one-second fade-in; GitHub #743 replaced the earlier PASS-style pattern; no sound file, no temporary file) on its audio output,
 at the chosen volume, for at most the chosen time. The Android app and the lock-screen notice
@@ -1968,7 +1938,7 @@ follow in a later pull request; the routes below are the contract they consume.
 - **Limits you must know.** It cannot override a hardware mute handled in firmware, or an ALSA
   auto-mute of the speakers when the headphone jack is used. With headphones plugged into the PC the
   ring plays in the headphones (the jack and the speakers are two ports of one output, and the ring
-  never changes a port), which is why the card says so. A Bluetooth or HDMI default output sends
+  never changes a port), which is why the page says so. A Bluetooth or HDMI default output sends
   the alarm to the internal speakers only when exactly one internal analog output is detected. A
   suspended or offline PC cannot ring (nothing runs; waking a suspended PC is a separate feature,
   #359). The find-my ring is a locator, **not** a theft deterrent or a recovery tool (a thief can
@@ -2006,7 +1976,7 @@ be caused by failed passwords that journald attributes to a configured lock-scre
 - **Arming.** A separate switch arms and disarms it: the **Intruder alarm** row of the soos desktop app
   (shown only while `intruder_alarm = true`; it writes `remote-intruder-alarm.json` next to
   `remote.toml`, mode 0600, and never touches `remote.toml`; refused when the soos desktop app runs as root),
-  and the phone card (section 2e, above). The service reads the file every second. A missing file
+  and its row in the tab Protect of the phone (section 2e, above). The service reads the file every second. A missing file
   means disarmed; an unreadable file (wrong owner, open mode, symbolic link, too large, malformed)
   also means disarmed and is shown as `state_file: "unreadable"` with the audit line
   `intruder alarm state unreadable`. A file that goes missing or unreadable while armed disarms with
@@ -2026,8 +1996,8 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   `503 unavailable` or `503 state_not_saved` **after** its passkey assertion was used: nothing changed,
   the alarm stays armed, and a retry needs a new passkey check.
 - **Threshold from the phone** (GitHub #839, ADR 2026-12-14 "Phone-Set Intruder Alarm Threshold").
-  The card shows the threshold in use and a **Wrong passwords before the alarm** select (1 to 10)
-  with **Save the threshold**. Saving takes the disarm posture, because a higher threshold weakens
+  The row shows the number in use, **Wrong passwords before it rings** (1 to 10, with − and +), and offers
+  to save it only once it was changed. A number that was not saved is never used, not even by arming. Saving takes the disarm posture, because a higher threshold weakens
   the alarm: `POST /api/auth/intruder-alarm/threshold/options` then
   `POST /api/intruder-alarm/threshold` with `{"threshold": N, "assertion": {...}}`, a fresh
   user-verified passkey of its own purpose (`IntruderThreshold`: own challenge pools, never valid for
@@ -2052,7 +2022,7 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   sent for a change; the audit line is `intruder alarm threshold set source=phone path=…
   credential=<8 hex> threshold=N`. Saving the value already held by a valid phone file answers
   `threshold_unchanged` and writes nothing. A failure to save answers `503 state_not_saved` (the
-  card says nothing changed); in the rare case where only the directory sync after the rename failed,
+  page says nothing changed); in the rare case where only the directory sync after the rename failed,
   the file already holds the new value and the next tick applies it with one `changed source=file`
   line. The service reads `remote.toml` once at its start, while the soos desktop app reads it live: after an
   edit of `intruder_alarm_threshold` the two can differ until `soos-remote` restarts.
@@ -2097,9 +2067,9 @@ be caused by failed passwords that journald attributes to a configured lock-scre
   corrupting the state file), when a **successful unlock** is observed, or on the kill switch,
   session loss, or a stop or crash of the service; all of these are fail-off. `/api/ring/stop` stops
   the siren but not the flash. **Disarming never unlocks the PC**: the PC stays locked and you still
-  type your password. While flashing, the status says `flashing`, the phone card says "The alarm went
-  off. The lock screen keeps flashing until you disarm the alarm or the PC is unlocked." with only
-  **Disarm** shown, and the soos desktop app row says so too. Re-arm while flashing works as before: the
+  type your password. While flashing, the status says `flashing`, the phone says "The sound is over.
+  The lock screen flashes until you disarm the alarm or unlock the PC." with only
+  **Disarm the alarm** shown, and the soos desktop app row says so too. Re-arm while flashing works as before: the
   next `threshold` failures ring again without interrupting the flash. While flashing the service
   reads logind every second to see the unlock. **Limit (GitHub #706):** when logind does not report
   an unlock (a stuck `LockedHint`), the flash lasts until a disarm; the vignette itself is gone with
@@ -2243,12 +2213,11 @@ The same QR code still works with the phone's camera app (step 3 above); the app
 in the phone's default browser when that browser supports Trusted Web Activities (Chrome, and
 Chromium browsers such as Brave), so the web session belongs to that browser.
 
-**When the page comes over Funnel.** The page shows **Open in the soos app** in its own card on
-every `#enroll=` landing, also on the sign-in screen served over Funnel: storing the PC address
-in the app grants nothing, so the app can always be paired at once. Adding a passkey stays
-tailnet-only. On such a landing the card says "This page reached the PC over the internet
-(Tailscale Funnel), not over your tailnet" and the sign-in card says "Connect Tailscale on this
-phone, then scan again". If Tailscale is already connected on the phone, the phone looked the
+**When the page comes over Funnel.** The code can create a passkey only from your tailnet, never over the internet. The screen "Link this phone" opens on
+every `#enroll=` landing, over Funnel too, whether the phone is signed in or not, with **Open in the soos app**: storing
+the PC address in the app grants nothing, so the app can always be paired at once. Adding a passkey stays
+tailnet-only. On such a landing the screen says "This page came over the Internet. To link this
+phone, connect Tailscale on it, with Tailscale DNS on, then scan the code again." If Tailscale is already connected on the phone, the phone looked the
 PC's name up outside Tailscale:
 
 - turn on **Use Tailscale DNS** in the Tailscale app;
@@ -2342,7 +2311,7 @@ tailnet-only PC: the app opens with an address bar.
 GitHub #679, ADR 2026-12-12 "Locate the PC on Request From the Phone: a Narrow Exception to the
 No-Location Rule", crate `soos-locate` (`Docs/LOCATE_CRATE.md`), matrix rows LOC1 to LOC8, RLOC1
 to RLOC12 and LOC-S1 to LOC-S9, invariant `remote_locate_contract`. The phone web app (and the
-Android app, which is the same page) has a **Locate this PC** card. One tap, one passkey check,
+Android app, which is the same page) has a **Locate this PC** row in its tab Protect. One tap, one passkey check,
 one position: the PC asks its location service once and answers the coordinates, the accuracy
 radius and the time of the fix to that phone only.
 
@@ -2385,18 +2354,20 @@ radius and the time of the fix to that phone only.
   of the write, and copies held by the kernel, Tailscale or the phone, are outside its reach); the
   response type's debug output shows the body length only. The journal gets one `remote location request outcome=<word>` line per
   request, with the outcome only (`answered`, `unavailable`, `denied`, `timeout`, `no_fix`,
-  `refused`, `rate_limited`, `busy`; refusals rate gated). **"Open in maps"** is built only when
-  you tap it, from the position the page holds in memory (six decimals), and handed to your
-  phone's own map app, which then learns the position. On iPhone and iPad (every iOS browser is
+  `refused`, `rate_limited`, `busy`; refusals rate gated). **The two buttons of the map apps** ("Your position
+  goes to the app you choose.") build their address only when you tap one, from the position the page holds in memory
+  (six decimals), and hand it to that app, which then learns the position. **Copy** puts the coordinates in the
+  clipboard, on a tap only. "Google Maps" is on every phone:
+  `https://www.google.com/maps/search/?api=1&query=<lat>%2C<lon>`. The other one is the map app of the phone. On iPhone and iPad (every iOS browser is
   WebKit, which has no `geo:` handler and answered "the address is invalid") it is the Apple Maps
   universal link `https://maps.apple.com/?ll=<lat>,<lon>&q=<lat>,<lon>`, which iOS opens straight
-  in the Maps app; on every other platform (Android included) it stays a `geo:<lat>,<lon>?q=<lat>,<lon>`
+  in the Maps app ("Apple Maps"); on every other platform (Android included) it is "Open in maps", a `geo:<lat>,<lon>?q=<lat>,<lon>`
   link. The page tells them apart with the same feature probe that words the iPhone push hints
   (`"standalone" in navigator`, true for iPadOS in desktop mode too), never the User-Agent. The
   tap is a top-level navigation, not a request of the page: the Content-Security-Policy
   (`default-src 'self'`, `connect-src 'self'`) still forbids the page to load a map, a tile or
   any third-party resource, and `Referrer-Policy: no-referrer` keeps the companion's address out
-  of the request to Apple. If a platform has no map app for `geo:`, the coordinates stay shown
+  of the request to Apple or Google. If a platform has no map app for `geo:`, the coordinates stay shown
   on the page to copy.
 - **Who may ask.** A signed-in web session (on the tailnet too, like every state-changing route
   with `rp_id`) **and** a fresh passkey assertion with user verification of its own purpose,
@@ -2783,12 +2754,12 @@ nothing is written.
 
 | Method + path | Response |
 |---|---|
-| `GET /`, `/index.html`, `/app.js`, `/reveal.js`, `/style.css`, `/manifest.webmanifest`, `/icon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, `/badge-96.png` | the embedded page (strict CSP `default-src 'self'`, no inline script, no CDN) |
+| `GET /`, `/index.html`, `/app.js`, `/scene.js`, `/style.css`, `/manifest.webmanifest`, `/icon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/icon-maskable-512.png`, `/badge-96.png` | the embedded page (strict CSP `default-src 'self'`, no inline script, no CDN) |
 | `GET /api/status` | `200 application/json` `{state, active, idle, idle_since_unix_s, checked_unix_ms}`; one fresh logind read |
 | `GET /api/events` | `200 text/event-stream`; first event = the stream's own fresh read; then an event on every change and a keep-alive at least every 15 s; `503` beyond 4 tailnet streams or 2 Funnel streams, `403 forbidden` for a cross-site request (section 2); closed after 30 min (the browser reconnects). With the battery level on, an `event: battery` follows the first status (and alerts) event, then one on every change of the battery view (section 2g) |
 | `POST /api/lock` | `202 {"result":"lock_requested"}`, `403 login_required` (no web session: Funnel, or the tailnet with `rp_id` configured; GitHub #751, as for `/api/alerts/ack`, `/api/push/subscribe`, `/api/push/unsubscribe`, `/api/push/test`, `/api/camera/stop`, `/api/ring/stop` and `/api/intruder-alarm/arm`), `403 lock_disabled` (`allow_lock = false`) / `lock_tailnet_only` (`allow_lock_funnel = false`, Funnel), `409 no_session` / `already_locked`, `429 rate_limited` (one lock per 2 s and per caller: the tailnet, or one Funnel web session), `503 unavailable`; every accepted lock logs `remote lock requested` |
 | `POST /api/unlock` | JSON assertion body (section 2a). `403 unlock_disabled` (default, or the kill switch), `403 key_required` (`[hwkey] mode` requires the security key, section 2a; GitHub #817), `403 passkeys_not_configured`, `403 passkey_required` (no body), `403 passkey_rejected`, `400 bad_request`, `413 body_too_large`, `202 {"result":"unlock_requested"}`, `202 {"result":"unlock_unconfirmed"}` (`UnlockSession` was sent but its reply timed out or the flow deadline passed after it: logind may have unlocked the session, so the page keeps waiting for the status stream instead of reporting a failure; GitHub #612), `409 no_session` / `already_unlocked`, `429 rate_limited` (one unlock per 2 s, independent of the lock; or the failure lockout), `503 unavailable` / `store_unavailable` |
-| `GET /api/auth/state` | `{"mode":"tailnet"\|"funnel","authenticated",…}`; an anonymous Funnel caller gets only `{"mode":"funnel","authenticated":false}`; on the tailnet also `session_required` (`rp_id` configured) and `session` (a valid web session was presented; GitHub #751) |
+| `GET /api/auth/state` | `{"mode":"tailnet"\|"funnel","authenticated",…}`; an anonymous Funnel caller gets only `{"mode":"funnel","authenticated":false}`; on the tailnet also `session_required` (`rp_id` configured) and `session` (a valid web session was presented; GitHub #751). A caller with a web session, and nobody else, also gets `lock` and `locate` (`allowed`, `off` or `tailnet_only`, for the network of the request) and `camera_while_unlocked` (GitHub #921) |
 | `POST /api/auth/login/options`, `POST /api/auth/login/verify` | Funnel, or the tailnet (GitHub #751; the caller's own limiter key and challenge pool): passkey login (`200 logged_in` + `Set-Cookie`), `403 passkey_rejected`, `409 no_passkey`, `429 rate_limited` / `too_many_sessions`, `503 busy` (Funnel) |
 | `POST /api/auth/logout` | Funnel or tailnet: `200 logged_out`, ends the presented session and clears the cookie |
 | `POST /api/auth/unlock/options` | tailnet, or Funnel with a session: an `unlock` challenge (`200 {allow_credentials, challenge, rp_id, timeout_ms}`; `allow_credentials` = every registered passkey as `{"id": <base64url>, "transports": [..]}`, store order, the stored transports or `["internal", "hybrid"]`). The login options stay `{challenge, rp_id, timeout_ms}` (no credential id) |
@@ -2830,7 +2801,7 @@ nothing is written.
 `unavailable`: the service never reports `unlocked` unless a fresh read returned
 `LockedHint == false`. The body never contains the uid, user name, session id or seat.
 
-Every response carries `Cache-Control: no-store`, the CSP, `X-Content-Type-Options: nosniff`,
+Every response carries `Cache-Control: no-store` (except the font, section 2e, Letters), the CSP, `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` and `Connection: close`. Requests are
 bounded: 16 connections, 8 KiB head, 32 headers, 256-byte path, 5 s to send the head, 2 s per
 write, no request body except on the four passkey body routes, `POST /api/camera/start`, `POST /api/ring/start`, `POST /api/lost-mode`, `POST /api/locate` and the two
@@ -2880,7 +2851,7 @@ reason classes.
 | The address does not resolve with the VPN off | Funnel is not active (`tailscale funnel status` empty), the `funnel` node attribute is missing, *shields up* is on, or the public DNS name is younger than about 10 minutes | Section 2b prerequisites; wait and retry |
 | `tailscale funnel` refuses to start | The tailnet lacks HTTPS certificates or MagicDNS, or the node lacks the `funnel` attribute | Enable them in the admin console (section 2b) |
 | Passkey prompt (Face ID, fingerprint or screen lock) never appears / `passkey_rejected` on every try | The page was not opened on `https://<rp_id>` (the passkey is bound to that exact name), the passkey was removed, or user verification was skipped | Open the exact `rp_id` address; `soos-remote passkeys list`; register again over the tailnet |
-| No **Camera** card on the page | `camera_view` is absent or `false` | Section 2f |
+| The tab Live says "Off on this PC" | `camera_view` is absent or `false` | Section 2f |
 | Camera: "The PC refused the camera view" (`403 camera_refused`) | The daemon refused the preview: `[preview] enabled`, `allowed_uids` or `remote_view` not set, or nobody is logged in at the PC's seat (SSH only, full logout) | Section 2f setup, step 2; log in at the PC |
 | Camera: `503 camera_unavailable` | The daemon is stopped, the camera gives no frame, or the daemon connection failed | `systemctl status soos-daemon`; retry |
 | Camera: `503 camera_format_unsupported` | A daemon older than the 2026-10-12 hardening (it forwards NV12 or MJPEG previews, which `soos-remote` does not convert), or a frame the daemon could not convert | Update and restart `soos-daemon`; check the camera with the soos desktop app |
@@ -2891,7 +2862,7 @@ reason classes.
 | Camera: `403 camera_tailnet_only` | Over Funnel without `camera_view_funnel = true` | Use the tailnet, or section 2f |
 | Camera: `409 view_in_progress` | Another view is open (one view for the whole PC; there is no cooldown after a view) | Stop the other view, then start again |
 | Face unlock falls back to the password during a view | The view and the soos desktop app hold both daemon connections of your UID (`max_connections_per_uid` = 2) and the lock screen did not send its request on the auth-reserved connection within 200 ms (a slow PAM conversation), or another process of yours holds that reserve | Close the soos desktop app during a view, or raise `max_connections_per_uid` (section 2f) |
-| The page shows "Battery: unknown" | The power-supply class could not be read completely within the bounds (an entry without a readable `type`, more than 64 entries or 8 batteries, a driver slower than 500 ms) | `cat /sys/class/power_supply/*/type`; a desktop without a battery shows "No battery" |
+| The page shows "Battery unknown" | The power-supply class could not be read completely within the bounds (an entry without a readable `type`, more than 64 entries or 8 batteries, a driver slower than 500 ms) | `cat /sys/class/power_supply/*/type`; a desktop without a battery shows nothing |
 | Signed in in Safari but the home-screen app asks again | Safari and the home-screen app keep separate cookies | Sign in once in each |
 | Android: no notification while the screen is off | A battery saver restricts Chrome (or Firefox) | Set the browser to **Unrestricted** battery usage (section 2h) |
 | "Notifications could not start: the service worker did not register" | `/sw.js` could not be registered or did not activate within 10 s | Reload the page and try again; check that `/sw.js` answers `200` |
@@ -2900,8 +2871,8 @@ reason classes.
 | "This browser has no working push service…" | The browser refused the subscription (`AbortError` or `NotSupportedError`): Brave without *Use Google services for push messaging*, Chromium builds without Google keys | Turn the Brave setting on, or use a mandatory browser (section 2i) |
 | "Notifications need a service worker, which this window does not allow…" | A private window, or a browser without service workers | Open the page in a normal window |
 | "On iPhone and iPad, notifications only work in the home-screen app…" | The page is open in a Safari tab or another iOS browser | Share → **Add to Home Screen**, then open soos from the icon (iOS 16.4 or later) |
-| "The browser's push service did not answer in time" / "The PC did not confirm the subscription in time" / "The PC could not be reached to save the subscription" | The subscribe or the hand-off to the PC did not finish within 10 s of the permission answer, or the PC was unreachable | Check the connection (tailnet, Funnel) and tap **Enable notifications** again |
-| Passkey buttons disabled with "This browser cannot use passkeys…" | The browser (or an in-app WebView) has no WebAuthn | Use a mandatory browser; lock and status keep working on the tailnet |
+| "The browser's push service did not answer in time" / "The PC did not confirm the subscription in time" / "The PC could not be reached to save the subscription" | The subscribe or the hand-off to the PC did not finish within 10 s of the permission answer, or the PC was unreachable | Check the connection (tailnet, Funnel) and tap **Turn on notifications** again |
+| Passkey buttons disabled with "This browser cannot use passkeys…" | The browser (or an in-app WebView) has no WebAuthn | Use a mandatory browser; the state of the PC stays shown on the tailnet |
 | Phone gets `ERR_CONNECTION_CLOSED` over Funnel while the PC answers on the tailnet; from outside, TLS ends at once (`unexpected eof`) | The Funnel ingress has not taken the node's Funnel registration yet, although `tailscale funnel status` lists the URL and the admin console shows the Funnel badge (seen on 2026-10-23) | Re-register the node: `sudo tailscale down`, `sudo tailscale up`, then check from a network outside the tailnet (mobile data) after 1 to 2 minutes; the `serve`/`funnel` configuration is kept |
 | Phone with the Tailscale app turned off still fails with `ERR_CONNECTION_CLOSED` after Funnel works | Chrome kept the tailnet (`100.x`) address of the name from when the VPN was on | In Chrome open `chrome://net-internals/#dns` → *Clear host cache* and `chrome://net-internals/#sockets` → *Flush socket pools*, or use mobile data |
 | `keytool -list -v … \| grep SHA256` prints nothing (exit status 1) | `keytool` output is localised: the French one prints `SHA 256:` with a space | Run it without the filter and copy the `SHA256`/`SHA 256` line, or use `apksigner verify --print-certs app.apk` |
@@ -3064,7 +3035,7 @@ reason classes.
   `Retry-After` retry and is sent at once;
   any signed-in caller (an allowed tailnet identity or a Funnel session) can register a device
   (check the device list); a stolen Funnel session can acknowledge failed-password alerts, but
-  acknowledged entries stay listed under *Acknowledged in the last 24 hours* (section 2c, #563),
+  acknowledged entries stay in the thread of Activity for 24 hours, marked "Seen" (section 2c, #563),
   so it cannot hide them from the page; a renewal without the old subscription (some browsers) or above the
   2048-byte limit leaves the stale device until a 404/410 or `push remove`; the sender still
   reads world-readable files outside its hidden paths (`/etc`, `/usr`) and the `/proc` entries of
@@ -3108,7 +3079,7 @@ reason classes.
   same for every browser); feature detection cannot see a push service that is present but broken until
   `subscribe` answers (bounded by 10 s); a browser without `EventSource` polls the status every 15 s, which
   refreshes a Funnel web session's idle timer while the page is open (as an open stream does) and shows no
-  battery line; engines without container queries get an approximate portrait camera box (clipped when the card
+  battery line; engines without container queries get an approximate box for the turned camera picture (clipped when the
   stage is capped by `max-height: 70vh`; in full screen the box ignores the safe-area padding and `100vh` is the
   large viewport on mobile); pre-Baseline engines (Firefox ESR 115 included) are best effort; there is no
   automated cross-engine run yet (hardware rows RXB12–RXB20).
@@ -3204,8 +3175,8 @@ reason classes.
   inside `soos-remote` (the daemon converts frames for it), and any embedding or evidence access.
 - Any phone-chosen sound, text-to-speech or remote volume control: the ring (section 2m) plays one
   embedded alarm only; audio capture of any kind stays out of scope.
-- Continuous tracking, location history, geofencing, a position in a notification, a map or
-  tile inside the page, locating a PC that is offline, suspended or off, and any location source
+- Continuous tracking, location history, geofencing, a position in a notification, a map loaded by the
+  phone (a map drawn from data that the PC downloads is part 3 of GitHub #921, with its own ADR), locating a PC that is offline, suspended or off, and any location source
   that needs a paid API key on the PC (section 2p is one fix per owner request only; GitHub #679).
 - Battery time-to-empty or time-to-full, battery health or cycle count, peripheral batteries
   (`scope=Device`), low-battery notifications, any write to sysfs, UPower.

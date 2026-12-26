@@ -76,9 +76,13 @@ const GUARDS: [(&str, &str); 7] = [
     ("createImageBitmap(", "!browserCapabilities().imageBitmap"),
 ];
 
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 15, defect 7). Before: "…so
+/// sign-in, unlock, passkey enrollment and the camera view are off here; lock and status still work
+/// on the tailnet", which is wrong on every PC that asks for a web session on its own network
+/// (`require_web_session_on_tailnet`, set by `scripts/setup.sh`). Now: only what is always true.
 const PASSKEY_UNSUPPORTED: (&str, &str) = (
     "PASSKEY_UNSUPPORTED_TEXT",
-    "This browser cannot use passkeys, so sign-in, unlock, passkey enrollment and the camera view are off here; lock and status still work on the tailnet",
+    "This browser cannot use passkeys, so sign-in, unlock, the camera view and every other protected action are off here",
 );
 
 const CAMERA_UNSUPPORTED: (&str, &str) = (
@@ -136,28 +140,7 @@ const PASSKEY_ERROR_TEXTS_BODY: &str = "NotAllowedError: \"The passkey check was
 const ENROLL_ERROR_TEXTS_LINE: &str = "const ENROLL_ERROR_TEXTS = Object.assign({}, PASSKEY_ERROR_TEXTS, { InvalidStateError: PASSKEY_REASONS.already_registered, });";
 
 /// `(:has() selector, fallback selector)` (spec §4).
-const HAS_FALLBACKS: [(&str, &str); 5] = [
-    (
-        ".stat-tile:has(.state-locked) .stat-dot",
-        ".stat-tile[data-state=\"locked\"] .stat-dot",
-    ),
-    (
-        ".stat-tile:has(.state-unlocked) .stat-dot",
-        ".stat-tile[data-state=\"unlocked\"] .stat-dot",
-    ),
-    (
-        ".stat-tile:has(.state-unavailable) .stat-dot",
-        ".stat-tile[data-state=\"unavailable\"] .stat-dot",
-    ),
-    (
-        ".stat-tile:has(.state-unreachable) .stat-dot",
-        ".stat-tile[data-state=\"unreachable\"] .stat-dot",
-    ),
-    (
-        ".card > .feedback:has(+ [hidden]:last-child)",
-        ".card > .feedback.feedback-last",
-    ),
-];
+const HAS_FALLBACKS: [(&str, &str); 1] = [(".reach:has(:focus-visible)", ".reach:focus-within")];
 
 const HAS_BLOCK: &str = "@supports not selector(:has(*))";
 const CQ_BLOCK: &str = "@supports not (container-type: size)";
@@ -743,6 +726,11 @@ fn test_rxb_s2_browser_apis_are_called_behind_the_probe() {
 
 /// RXB-S3 (RXB3, spec D-4, §3.3): passkey controls disabled with a fixed text without WebAuthn;
 /// lock and status never depend on passkeys.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: `window.confirm`
+/// had to follow the guard, and every assignment named the probe. Now: the question of the page has
+/// to follow it, and must be there; a button may also depend on `unlockRefusal()` or
+/// `passkeyRefusal()`, whose first refusal is pinned to be the probe. Four more buttons are read.
 #[test]
 fn test_rxb_s3_passkey_controls_degrade_without_webauthn() {
     let code = app();
@@ -757,18 +745,42 @@ fn test_rxb_s3_passkey_controls_degrade_without_webauthn() {
         "enrollButton.disabled =",
         "unlockButton.disabled =",
         "startButton.disabled =",
+        "ringStartButton.disabled =",
+        "intruderDisarmButton.disabled =",
+        "lostModeButton.disabled =",
+        "locateButton.disabled =",
     ] {
         for (at, _) in code.match_indices(target) {
             let rest = &code[at + target.len()..];
             let rhs = rest[..rest.find(';').expect("statement end")].trim();
             assert!(
-                rhs == "true" || rhs.contains("browserCapabilities().webauthn"),
+                rhs == "true"
+                    || rhs.contains("browserCapabilities().webauthn")
+                    || (target.starts_with("unlockButton")
+                        && rhs.ends_with(" || unlockRefusal() !== null"))
+                    || rhs.contains("passkeyRefusal() !== null || ")
+                    || (target.starts_with("locateButton")
+                        && rhs.starts_with("why !== null || ")
+                        && code.contains(
+                            "const why = access.locate === \"tailnet_only\" ? LOCATE_TAILNET_TEXT : passkeyRefusal();"
+                        )),
                 "`{target} {rhs}` must be true or depend on browserCapabilities().webauthn"
             );
             assignments += 1;
         }
     }
-    assert!(assignments >= 9, "assignments found: {assignments}");
+    assert!(assignments >= 13, "assignments found: {assignments}");
+    for refusal in ["unlockRefusal", "passkeyRefusal"] {
+        let text = no_whitespace(function_text(&functions, refusal));
+        let probe = "if(!browserCapabilities().webauthn){returnPASSKEY_UNSUPPORTED_TEXT;}";
+        let at = text
+            .find(probe)
+            .unwrap_or_else(|| panic!("{refusal} refuses without WebAuthn: {text}"));
+        assert!(
+            !text[..at].contains("null"),
+            "{refusal} answers `null` only after the probe: {text}"
+        );
+    }
 
     for handler in [
         "requestLogin",
@@ -780,10 +792,15 @@ fn test_rxb_s3_passkey_controls_degrade_without_webauthn() {
         let guard = text
             .find("!browserCapabilities().webauthn")
             .unwrap_or_else(|| panic!("{handler} checks webauthn first"));
-        for request in ["window.confirm(", "postJson(", "fetch("] {
+        for request in ["askFirst(", "waitForPasskey(", "postJson(", "fetch("] {
             if let Some(at) = text.find(request) {
                 assert!(guard < at, "{handler}: the guard precedes `{request}`");
             }
+        }
+        if ["requestUnlock", "startCameraView"].contains(&handler) {
+            let question = text.find("askFirst(").expect("the question of the page");
+            let request = text.find("postJson(").expect("the first request");
+            assert!(question < request, "{handler}: asked before any request");
         }
         let block = block_from(text, guard);
         assert!(
@@ -794,9 +811,9 @@ fn test_rxb_s3_passkey_controls_degrade_without_webauthn() {
     for user in [
         "showLogin",
         "showApp",
-        "renderCamera",
         "getAssertion",
         "requestEnroll",
+        "lockRefusal",
     ] {
         assert!(
             function_text(&functions, user).contains(name),
@@ -809,7 +826,7 @@ fn test_rxb_s3_passkey_controls_degrade_without_webauthn() {
     );
     assert!(
         no_whitespace(function_text(&functions, "render")).contains(
-            "unlockButton.disabled=!(reachable&&view.state===\"locked\"&&browserCapabilities().webauthn);"
+            "unlockButton.disabled=!(reachable&&view.state===\"locked\")||running.has(\"unlock\")||unlockRequestedAt!==0||unlockRefusal()!==null;"
         ),
         "render keeps the unlock button off without WebAuthn"
     );
@@ -819,6 +836,10 @@ fn test_rxb_s3_passkey_controls_degrade_without_webauthn() {
             "{independent} never depends on passkeys"
         );
     }
+    // The lock needs a passkey only where the PC asks for a session, which needs one.
+    assert!(no_whitespace(function_text(&functions, "actionsOffered")).contains(
+        "returnbrowserCapabilities().webauthn||access.session_required!==true||access.session===true;"
+    ));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1104,9 +1125,15 @@ fn test_rxb_s6_no_user_agent_logic() {
 // ---------------------------------------------------------------------------------------------
 
 /// RXB-S7 (RXB7, spec D-9, §3.7, §4): CSS fallbacks for `:has()`, container units and `dvh`.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: four `:has()`
+/// rules for the dot of the status tile and one for the margin of the last line of a card. Now: the
+/// dot is gone, a line with nothing to say takes no room by a class that `setText` writes, and the
+/// one `:has()` left is the ring of focus of the volume. The picture turned by 90 degrees exists in
+/// full screen only, and is the landscape mode.
 #[test]
 fn test_rxb_s7_css_fallbacks() {
-    let rules = parse_css(&read(STYLE));
+    let rules = parse_css(&read(STYLE).replacen(crate::remote_brand_contract::FONT_FACE, "", 1));
     let has_block = in_block(&rules, HAS_BLOCK);
     let cq_block = in_block(&rules, CQ_BLOCK);
     assert!(!has_block.is_empty(), "a `{HAS_BLOCK}` block exists");
@@ -1125,10 +1152,18 @@ fn test_rxb_s7_css_fallbacks() {
             );
         }
     }
+    let empty = decls_of(&outside, ".is-empty");
+    for (name, value) in [("position", "absolute"), ("clip-path", "inset(50%)")] {
+        assert!(
+            empty.contains(&(name.to_string(), value.to_string())),
+            "an empty line takes no room without :has()"
+        );
+    }
     assert!(
-        decls_of(&outside, ".card > .feedback:last-child")
-            .contains(&("margin-bottom".to_string(), "-16px".to_string())),
-        "the last-child feedback margin survives without :has()"
+        empty
+            .iter()
+            .all(|(name, _)| name != "display" && name != "visibility"),
+        "a live line stays there for a screen reader"
     );
     let mut seen = 0usize;
     for rule in &outside {
@@ -1187,21 +1222,17 @@ fn test_rxb_s7_css_fallbacks() {
     assert_eq!(
         decls_of(
             &cq_block,
-            ".camera-stage.camera-full.camera-portrait .camera-canvas"
+            ".camera-stage.camera-full.camera-landscape .camera-canvas"
         ),
         [
             ("width".to_string(), "100vh".to_string()),
             ("height".to_string(), "100vw".to_string())
         ],
-        "the full-screen portrait canvas uses the viewport"
+        "the full-screen landscape canvas uses the viewport"
     );
-    assert_eq!(
-        decls_of(&cq_block, ".camera-stage.camera-portrait .camera-canvas"),
-        [
-            ("width".to_string(), "133.333%".to_string()),
-            ("height".to_string(), "75%".to_string())
-        ],
-        "the card portrait canvas is the 3:4 stage turned"
+    assert!(
+        !read(STYLE).contains("camera-portrait"),
+        "no other turned picture"
     );
 
     let code = app();
@@ -1214,33 +1245,39 @@ fn test_rxb_s7_css_fallbacks() {
         function_text(&functions, "render").contains("statTile.dataset.state ="),
         "render sets the tile state"
     );
-    let logout = function_text(&functions, "setLogoutHidden");
     assert!(
-        logout.contains("logoutButton.hidden = hidden;")
-            && logout.contains("feedbackNode.classList.toggle(\"feedback-last\", hidden);"),
-        "setLogoutHidden keeps the feedback hook: {logout}"
+        function_text(&functions, "setText")
+            .contains("node.classList.toggle(\"is-empty\", text.trim() === \"\");"),
+        "setText keeps the hook of an empty line"
     );
     assert_eq!(
         code.matches("logoutButton.hidden =").count(),
         1,
-        "only setLogoutHidden hides the Sign out button"
+        "only showApp shows the Sign out button"
     );
-    assert!(function_text(&functions, "showLogin").contains("setLogoutHidden(true)"));
-    assert!(
-        function_text(&functions, "showApp").contains("setLogoutHidden(state.mode !== \"funnel\")")
-    );
+    assert!(function_text(&functions, "showApp")
+        .contains("logoutButton.hidden = !(state.mode === \"funnel\" || state.session === true);"));
+    // Signed out, the page shows the sign-in screen or "Link this phone" alone: no tab, so no
+    // Settings and no Sign out.
+    assert!(function_text(&functions, "showLogin")
+        .contains("showPanel(enrollLanding ? \"enroll\" : \"login\");"));
+    assert!(function_text(&functions, "showPanel").contains("tabsNode.hidden = alone;"));
 }
 
 // ---------------------------------------------------------------------------------------------
 // RXB-S8
 // ---------------------------------------------------------------------------------------------
 
-/// The start-up brand reveal (GitHub #709 PR 3), the twelfth web asset.
-const REVEAL_JS: &str = "crates/remote/assets/reveal.js";
+/// The drawings and the start-up (GitHub #709 PR 3, #921), the twelfth web asset.
+const SCENE_JS: &str = "crates/remote/assets/scene.js";
 
 /// RXB-S8 (RXB8, spec D-10): no new network surface; CSP unchanged; the asset set is the base
-/// eleven files plus `reveal.js` (GitHub #709 PR 3, ADR 2026-12-07), which carries the same scheme
+/// eleven files plus `scene.js` (GitHub #709 PR 3, ADR 2026-12-07), which carries the same scheme
 /// bans as `app.js`.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): `scene.js` takes the
+/// place of `reveal.js`, and one more tapped address is exempt, once: the Google Maps link base.
+/// 2026-12-26: the font of the design is one more file, and the one address in `style.css`.
 #[test]
 fn test_rxb_s8_no_new_network_surface() {
     let http = read(HTTP_RS);
@@ -1259,11 +1296,8 @@ fn test_rxb_s8_no_new_network_surface() {
         .filter_map(Result::ok)
         .filter(|e| e.path().is_file())
         .count();
-    assert_eq!(
-        assets, 12,
-        "the asset set keeps eleven files plus reveal.js"
-    );
-    for rel in [APP_JS, SW_JS, STYLE, MANIFEST, REVEAL_JS] {
+    assert_eq!(assets, 13, "eleven files, scene.js and the font");
+    for rel in [APP_JS, SW_JS, STYLE, MANIFEST, SCENE_JS] {
         // Only the APK fallback constant of the intent link (a tapped navigation target, never
         // fetched) is exempt, once (ADR 2026-12-11, ATW3).
         let text = read(rel)
@@ -1271,6 +1305,11 @@ fn test_rxb_s8_no_new_network_surface() {
             // and the Apple Maps universal link base of the locate tap (LOC-S10), once.
             .replacen(
                 crate::remote_locate_contract::APPLE_MAPS_URL_CONSTANT,
+                "",
+                1,
+            )
+            .replacen(
+                crate::remote_locate_contract::GOOGLE_MAPS_URL_CONSTANT,
                 "",
                 1,
             )
@@ -1288,7 +1327,9 @@ fn test_rxb_s8_no_new_network_surface() {
             );
         }
     }
-    let css = read(STYLE).to_ascii_lowercase();
+    let css = read(STYLE)
+        .replacen(crate::remote_brand_contract::FONT_FACE, "", 1)
+        .to_ascii_lowercase();
     for forbidden in ["url(", "@import", "@font-face"] {
         assert!(
             !css.contains(forbidden),
