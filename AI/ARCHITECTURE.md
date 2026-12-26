@@ -310,7 +310,7 @@ soos/
 │   ├── pam/                      # cdylib pam_soos.so, synchronous std-only IPC
 │   ├── daemon/                   # root binary, Tokio, supervisor
 │   ├── activity/                 # soos-activity pure in-memory history of the locks and unlocks of one session (std only; ADR 2026-12-26, GitHub #921)
-│   ├── admission/                # soos-admission Tokio-free admission logic of soos-daemon: session policy, peer origin, subuid, limits, event gate (ADR 2026-12-12, GitHub #671)
+│   ├── admission/                # soos-admission Tokio-free admission logic of soos-daemon: session policy, peer origin, subuid, limits, event gate, last yes of each account (ADR 2026-12-12, GitHub #671)
 │   ├── presence-core/            # soos-presence-core Tokio-free presence state of soos-daemon: config, lock tracker, account guard, display gate (ADR 2026-12-12, GitHub #671)
 │   ├── camera-v4l/               # V4L2 MMAP capture, mock-camera feature
 │   ├── frame/                    # soos-frame pure Frame/PixelFormat/SensorType (portable)

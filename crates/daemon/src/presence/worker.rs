@@ -47,13 +47,14 @@ use crate::pipeline::{
     current_unix_nanos, PipelineComponents, TemplateModelBinding, DECISION_BUDGET_MS,
 };
 use crate::proximity::ProximityGate;
+use crate::unlock_grants::UnlockGrants;
 use soos_biometric_store::BiometricTemplate;
 use soos_inference_ort::EyeStateEstimator;
 use soos_intent::{IntentGesture, IntentOutcome, RejectReason};
 use soos_policy::{
     AttentionConfig, AttentionRefusal, BackoffDecision, ConsensusDecision, FaceBackoffConfig,
 };
-use soos_protocol::types::ReasonClass;
+use soos_protocol::types::{ReasonClass, UnlockMethod};
 use soos_proximity::GatePath;
 
 pub use soos_presence_core::skip_reason::SkipReason;
@@ -236,6 +237,8 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     /// the dispatcher: evaluated with both kill-switch checks, a presence unlock restarts its
     /// countdown. `None` (the default) disables it.
     dead_man: Option<Arc<DeadManRule>>,
+    /// Where an arrival unlock is noted (GitHub #921), information only.
+    unlock_grants: UnlockGrants,
     /// Presence face distance gate (`[presence] min_face_ratio`, GitHub #685).
     min_face_ratio: f32,
     /// Lock period `(session, epoch)` whose "face too far" refusal was last logged, so the
@@ -332,6 +335,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             absence_armed: None,
             periods: PeriodLedger::default(),
             dead_man: None,
+            unlock_grants: UnlockGrants::default(),
             min_face_ratio: DEFAULT_PRESENCE_MIN_FACE_RATIO,
             last_too_far_notice: None,
             attention: None,
@@ -485,6 +489,13 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
     #[must_use]
     pub fn with_dead_man_rule(mut self, rule: Arc<DeadManRule>) -> Self {
         self.dead_man = Some(rule);
+        self
+    }
+
+    /// Shares the table of the last yes for each account with the dispatcher (GitHub #921).
+    #[must_use]
+    pub fn with_unlock_grants(mut self, grants: UnlockGrants) -> Self {
+        self.unlock_grants = grants;
         self
     }
 
@@ -1477,6 +1488,8 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         match bounded(self.logind.unlock_session(&id)).await {
             Ok(()) => {
                 self.tracker.mark_unlock_requested(&id, unlock_ns);
+                self.unlock_grants
+                    .record(uid, UnlockMethod::Arrival, unlock_boot_ns);
                 if let Some(ref rule) = self.dead_man {
                     rule.record_success();
                 }

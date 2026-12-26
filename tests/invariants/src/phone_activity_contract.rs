@@ -109,3 +109,117 @@ fn test_act18_only_the_companion_may_hold_the_history() {
     }
     assert!(seen > 40, "the manifests were read");
 }
+
+const DISPATCHER: &str = "crates/daemon/src/dispatcher.rs";
+const TABLE: &str = "crates/admission/src/unlock_grants.rs";
+
+/// Source text without comment lines.
+fn code(rel: &str) -> String {
+    strip(&read(rel))
+}
+
+fn strip(text: &str) -> String {
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+/// ACT6 and ACT10: the question is routed before the pipeline (a kind that is not routed falls
+/// into the face check), its answer is no verdict and depends on no other state, and a yes is
+/// noted only after the answer was written, with a time read before it.
+#[test]
+fn test_act10_the_question_never_reaches_the_pipeline() {
+    let dispatcher = code(DISPATCHER);
+    let at = |text: &str| {
+        assert_eq!(dispatcher.matches(text).count(), 1, "{text}");
+        dispatcher.find(text).unwrap()
+    };
+    let routed = at("if req.kind == RequestKind::LastUnlock {");
+    assert!(at("if let Err(err) = verify_peer_credentials(") < routed);
+    assert!(routed < at(".authorize_auth(&cred_struct, req.uid_hint)"));
+
+    let (_, handler) = dispatcher
+        .split_once("async fn handle_last_unlock(")
+        .unwrap();
+    let (handler, _) = handler.split_once("\n    }\n").unwrap();
+    assert!(handler.contains(".lock_state_limiter"));
+    assert!(handler.contains("self.unlock_grants.view(uid_hint, now)"));
+    for banned in [
+        "Verdict::Allow",
+        "lost_mode",
+        "dead_man",
+        "key_mode",
+        "hwkey",
+        ".record(",
+        "info!(",
+        "warn!(",
+        "error!(",
+    ] {
+        assert!(!handler.contains(banned), "{banned}");
+    }
+
+    let noted = at("self.unlock_grants.record(uid, method, boot_ns);");
+    let (before, _) = dispatcher.split_at(noted);
+    let written = before
+        .rfind("self.write_response(&mut stream, encoded_resp).await?;")
+        .expect("the answer is written first");
+    let clock = before.rfind("(self.boot_clock_fn)()").unwrap();
+    assert!(clock < written, "the time is read before the answer");
+}
+
+/// ACT17, daemon part: the table says nothing: no log, file or clock, and no `Debug`.
+#[test]
+fn test_act17_the_table_of_the_daemon_is_silent() {
+    let table = code(TABLE);
+    for (at, _) in table.match_indices("std::") {
+        let item = &table[at..];
+        assert!(
+            item.starts_with("std::collections::BTreeMap")
+                || item.starts_with("std::sync::{Arc, Mutex}"),
+            "unexpected use of std: {}",
+            item.lines().next().unwrap_or_default()
+        );
+    }
+    for banned in ["Debug", "tracing", "print!", "println!", "dbg!", "log::"] {
+        assert!(!table.contains(banned), "`{banned}` in {TABLE}");
+    }
+}
+
+/// ACT18, daemon part: a yes is noted at three places, read at one, the answer to the phone, and
+/// never seen by the PAM module or the policy crate: nothing is authorised from it.
+#[test]
+fn test_act18_the_daemon_decides_nothing_from_the_table() {
+    let (mut noted, mut read_at) = (Vec::new(), Vec::new());
+    for (rel, text) in crate::remote_companion_contract::daemon_family_rust_files() {
+        // Without line breaks and spaces, so the layout of a call does not matter.
+        let code: String = strip(&text).split_whitespace().collect();
+        for _ in code.matches("grants.record(") {
+            noted.push(rel.clone());
+        }
+        for _ in code.matches("grants.view(") {
+            read_at.push(rel.clone());
+        }
+    }
+    noted.sort();
+    assert_eq!(
+        noted,
+        [
+            DISPATCHER,
+            "crates/daemon/src/presence/worker.rs",
+            "crates/daemon/src/proximity/tap_unlock.rs"
+        ]
+    );
+    assert_eq!(read_at, [DISPATCHER]);
+    for dir in ["crates/pam/src", "crates/policy/src"] {
+        for entry in fs::read_dir(workspace_root().join(dir)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                let text = fs::read_to_string(&path).unwrap();
+                for banned in ["LastUnlock", "UnlockGrant", "unlock_grants"] {
+                    assert!(!text.contains(banned), "{banned} in {}", path.display());
+                }
+            }
+        }
+    }
+}

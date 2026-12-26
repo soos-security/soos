@@ -61,6 +61,7 @@ mod inference_warmup_tests;
 mod ir_emitter_daemon_config_tests;
 mod key_rotation_guard_tests;
 mod key_sealing_guard_tests;
+mod last_unlock_tests;
 mod lock_state_board_tests;
 mod lock_state_dispatcher_tests;
 mod lock_state_face_board_tests;

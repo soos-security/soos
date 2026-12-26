@@ -43,6 +43,7 @@ use soos_daemon::shutdown::{
 };
 use soos_daemon::socket::bind_socket;
 use soos_daemon::sonar_report::SonarBoard;
+use soos_daemon::unlock_grants::UnlockGrants;
 use soos_proximity::PROXIMITY_SERVICE_UUID;
 
 /// Poll interval of the camera health transition logger.
@@ -280,6 +281,8 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     let sonar_board =
         (config.presence_sonar.enabled && config.presence.enabled && enforce_active_session)
             .then(SonarBoard::new);
+    // GitHub #921: how soos last opened each session, in memory only.
+    let unlock_grants = UnlockGrants::default();
     let mut dispatcher_builder =
         ConnectionDispatcher::with_pipeline(config.dispatcher, health.clone(), components)
             .with_inference_gate(inference_gate)
@@ -290,6 +293,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             .with_camera_trust(Arc::clone(&camera_trust))
             .with_face_backoff_store(Arc::clone(&face_backoff))
             .with_lost_mode(lost_mode.clone())
+            .with_unlock_grants(unlock_grants.clone())
             .with_lost_mode_sign(LostModeSign::new(
                 config.lost_mode.lock_screen_sign,
                 config.lost_mode.lock_screen_contact.clone(),
@@ -463,6 +467,8 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                     (Some(driver), Some(board)) => Some(driver.with_notice_board(board)),
                     (driver, _) => driver,
                 };
+                let tap_driver =
+                    tap_driver.map(|driver| driver.with_unlock_grants(unlock_grants.clone()));
                 // The tap limiter is shared with the remote unlock through the same board.
                 let tap_driver = match (tap_driver, unlock_arbiter.as_ref()) {
                     (Some(driver), Some(board)) => Some(driver.with_unlock_arbiter(board.clone())),
@@ -590,6 +596,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         .with_lock_state_board(lock_state.clone())
         .with_camera_trust(Arc::clone(&camera_trust))
         .with_face_backoff_store(Arc::clone(&face_backoff))
+        .with_unlock_grants(unlock_grants.clone())
         // GitHub #685: a face too far from the screen never unlocks.
         .with_min_face_ratio(config.presence_face_distance.min_face_ratio)
         // GitHub #686: opt-in attention gate (`[presence] attention = "head"`).
