@@ -601,8 +601,8 @@ fn test_lkg8_palette_tokens_and_wordmark_mirror_their_sources() {
         .contains("pub const PENDING_LOOP_MAX_MS: u64 = 4800;"));
     // The wordmark is the one of the app: the same commands with the same numbers, in order.
     let brand = read("crates/gui/src/brand.rs");
-    let from = brand.find("pub const WORDMARK: [&[Cmd]; 6] = [").unwrap();
-    let source = &brand[from..from + brand[from..].find("\n];").unwrap()];
+    let from = brand.find("pub const WORDMARK: [&[Cmd]; 1] = [").unwrap();
+    let source = &brand[from..from + brand[from..].find("\n]];").unwrap()];
     let from = code.find("const WORDMARK = [").expect("WORDMARK");
     let ours = &code[from..from + code[from..].find("\n];").unwrap()];
     let numbers = |text: &str| -> Vec<f64> {
@@ -619,6 +619,11 @@ fn test_lkg8_palette_tokens_and_wordmark_mirror_their_sources() {
     assert!(numbers(&body(source)).len() > 150, "the paths were found");
     assert_eq!(numbers(&body(ours)), numbers(&body(source)));
     assert_eq!(letters(&body(ours)), letters(&body(source)));
+    // One shape (LOG1), drawn with strokes of whole pixels.
+    assert!(code.contains("const WORDMARK_WIDTH = 512;"));
+    assert_eq!(body(ours).matches("['M'").count(), 1);
+    assert!(code.contains("const stroke = Math.max(1, Math.round(10 * k));"));
+    assert!(code.contains("width: 32 * stroke,"));
 }
 
 #[test]

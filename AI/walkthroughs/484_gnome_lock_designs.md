@@ -58,5 +58,10 @@ keeps `y_expand` with `y_align START`. All others are unchanged.
 
 ## 6. Left
 
-The choice in the settings of the desktop app is part 3 of #924 and builds on the new interface. The
-check on the owner's lock screen (LKD12) is pending.
+The choice in the settings of the desktop app is part 3 of #924 and builds on the new interface.
+
+The owner tried the designs at rest and their exits on the real lock screen on 2026-12-26 (GNOME 46,
+Wayland). The only remark was the logo: thin lines on the squares between the two O. This branch takes
+in `fix/logo-single-shape` (walkthrough 488), and the banner draws that one-shape logo with strokes
+of a whole number of pixels, centred on the island. Still pending in LKD12: scanning, blink, not
+recognized, remote view, two monitors and the battery use of the eyes.

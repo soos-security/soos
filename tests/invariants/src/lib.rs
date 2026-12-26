@@ -363,6 +363,11 @@ mod remote_push_contract;
 #[cfg(all(test, unix))]
 mod remote_brand_contract;
 
+/// The SOOS logo is one welded shape everywhere (owner decision of 2026-12-26; spec
+/// AI/architect_spec_logo_single_shape.md; rows LOG1–LOG3).
+#[cfg(test)]
+mod brand_logo_contract;
+
 /// Live PC battery level in the `soos-remote` web app: read-only bounded sysfs reader, single
 /// `/sys` source, page line fed only by `event: battery`, documentation, no new dependency,
 /// bounded runtime shutdown (GitHub #346, ADR 2026-10-07; spec
