@@ -69,7 +69,8 @@ async fn post(h: &Harness, via: &Via, path: &str, action: &str) -> HttpResponse 
         .await
 }
 
-/// RTSR1: the rule names exactly the eight state-changing routes of the decision.
+/// RTSR1: the rule names exactly the eight state-changing routes of the decision, the two locate
+/// routes (GitHub #679) and the one read that needs a session, the history (GitHub #921, ACT12).
 #[test]
 fn test_rtsr1_requires_tailnet_session_names_exactly_the_state_changing_routes() {
     let guarded = [
@@ -81,6 +82,9 @@ fn test_rtsr1_requires_tailnet_session_names_exactly_the_state_changing_routes()
         Route::CameraStop,
         Route::RingStop,
         Route::IntruderArm,
+        Route::LocateOptions,
+        Route::Locate,
+        Route::Activity,
     ];
     for route in guarded {
         assert!(requires_tailnet_session(route), "{route:?} needs a session");

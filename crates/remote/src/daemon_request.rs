@@ -1,9 +1,10 @@
 //! One short-lived, bounded request to the daemon socket, shared by the lost-mode arming
-//! ([`crate::lost_mode`]), the remote unlock permit ([`crate::unlock_permit`]) and the tap
-//! unlock notice ([`crate::tap_notice`]).
+//! ([`crate::lost_mode`]), the remote unlock permit ([`crate::unlock_permit`]), the tap unlock
+//! notice ([`crate::tap_notice`]) and the question of the history ([`crate::unlock_grant`]).
 //!
 //! One connection per request, closed when the reply is read: the first two are rare and
-//! human-paced, the notice is polled every few seconds at most. The daemon peer must have the
+//! human-paced, the notice is polled every few seconds at most, the question is
+//! asked once per unlock. The daemon peer must have the
 //! expected uid (root in production), checked before any byte is written; connect and the
 //! exchange each have their own bound. `send` returns a framed `Response` bound to the request
 //! and fresh; `exchange` returns the raw frame for a kind with an answer type of its own, and

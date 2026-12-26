@@ -139,8 +139,9 @@ pub(crate) fn rust_files(rel: &str) -> Vec<(String, String)> {
 /// crate extracted from it (GitHub #671, spec `AI/architect_spec_split_remote_daemon.md` rule 5,
 /// SPL4). Every directory-scan invariant over the companion's sources reads them through
 /// [`remote_family_rust_files`], so a module moved into an extracted crate stays covered.
-pub(crate) const REMOTE_FAMILY_SRC_DIRS: [&str; 11] = [
+pub(crate) const REMOTE_FAMILY_SRC_DIRS: [&str; 12] = [
     "crates/remote/src",
+    "crates/activity/src",
     "crates/web-crypto/src",
     "crates/preview-jpeg/src",
     "crates/companion-http/src",
@@ -852,6 +853,8 @@ fn test_rmc_s4_remote_is_a_leaf_crate() {
                         || key == "soos-intruder"
                         // GitHub #679: soos-locate (on-request position, GeoClue2).
                         || key == "soos-locate"
+                        // GitHub #921: soos-activity (lock and unlock history, in memory).
+                        || key == "soos-activity"
                         || key == "soos-web-crypto"
                         || key == "soos-preview-jpeg"
                         || key == "soos-companion-http"

@@ -520,6 +520,8 @@ pub struct LoadedConfig {
     pub locate_funnel: bool,
     /// `device_bound_actions` (GitHub #354): absent = policy off.
     pub device_bound: DeviceBoundPolicy,
+    /// `unlock_history` (GitHub #921): default `false`; has no effect without `rp_id`.
+    pub unlock_history: bool,
 }
 
 /// An Android application id: 1..=`MAX_ANDROID_PACKAGE_LEN` bytes, at least two `.`-separated
@@ -651,6 +653,8 @@ struct FileConfig {
     locate_funnel: Option<bool>,
     /// Actions that accept only a device-bound credential (GitHub #354): `unlock`, `camera`.
     device_bound_actions: Option<Vec<String>>,
+    /// Lock and unlock history in memory (GitHub #921); default `false`.
+    unlock_history: Option<bool>,
     android: Option<FileAndroid>,
 }
 
@@ -1151,6 +1155,7 @@ pub fn parse_config_with_android(
         locate,
         locate_funnel,
         device_bound,
+        unlock_history: file.unlock_history.unwrap_or(false),
     })
 }
 

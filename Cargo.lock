@@ -4524,6 +4524,7 @@ dependencies = [
  "qrcodegen",
  "serde",
  "serde_json",
+ "soos-activity",
  "soos-companion-audit",
  "soos-companion-credentials",
  "soos-companion-http",

@@ -235,6 +235,7 @@ const ROUTES: &[(&str, &str, &[(&str, &str)])] = &[
     ("GET", "/api/camera", &[]),
     ("GET", "/api/offline", &[]),
     ("GET", "/api/passkeys", &[]),
+    ("GET", "/api/activity", &[]),
     ("GET", "/api/auth/state", &[]),
     ("GET", "/api/ring", &[]),
     ("POST", "/api/lock", &[("X-Soos-Action", "lock")]),

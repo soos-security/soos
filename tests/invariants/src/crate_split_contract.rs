@@ -348,7 +348,7 @@ const ADMISSION_MODULES: [&str; 8] = [
 
 /// The `soos-*` crates `soos-remote` may depend on in `[dependencies]`: the pre-split set plus
 /// every crate extracted from it (spec section 4 graph).
-const REMOTE_SOOS_DEPS: [&str; 15] = [
+const REMOTE_SOOS_DEPS: [&str; 16] = [
     "soos-protocol",
     "soos-push-protocol",
     "soos-ring",
@@ -366,6 +366,9 @@ const REMOTE_SOOS_DEPS: [&str; 15] = [
     // GitHub #679: locate the PC on request (ADR 2026-12-12 "Locate the PC on Request From the
     // Phone: a Narrow Exception to the No-Location Rule").
     "soos-locate",
+    // GitHub #921: the lock and unlock history (ADR 2026-12-26 "History of Locks and Unlocks in
+    // Memory"). A new crate, not an extracted one.
+    "soos-activity",
 ];
 
 /// The moved constants of PR 1, each defined once in `crates/web-crypto/src/lib.rs`.
