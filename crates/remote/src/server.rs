@@ -11,9 +11,9 @@
 //! (`421`) → classification (tailnet identity or Funnel marker, `403`) → Funnel class permit
 //! (`503 busy`) and Funnel host = `rp_id` (`421`) → route → Funnel session (revocation, then
 //! validation; `403 login_required`, register routes `403 forbidden`) and anonymous permit →
-//! tailnet session of the state-changing tailnet routes when `rp_id` is configured (GitHub
-//! #751; `403 login_required`) → route CSRF (`403`) → route gates (`allow_unlock`, `rp_id`,
-//! body presence, lockout) → anonymous body-read reservation → bounded body read (no mutex
+//! tailnet session of the state-changing tailnet routes and of `/api/activity` when `rp_id` is
+//! configured (GitHub #751, #921; `403 login_required`) → route CSRF (`403`) → route gates
+//! (`allow_unlock`, `rp_id`, body presence, lockout) → anonymous body-read reservation → bounded body read (no mutex
 //! held) → handler. No logind call, stream slot, subscriber registration or body read happens
 //! before every check has passed, and every unlock needs a fresh passkey assertion with user
 //! verification.
@@ -1787,8 +1787,8 @@ struct RequestContext {
     /// The tailnet caller (`Some` exactly for the tailnet class).
     tailnet: Option<TailnetCaller>,
     /// SHA-256 of a valid web-session token presented on the tailnet path (GitHub #751): read
-    /// only with `rp_id` configured, on the state-changing tailnet routes, the auth state, the
-    /// login verification and the logout. Kept apart from [`Self::session`] so the limiter
+    /// only with `rp_id` configured, on the state-changing tailnet routes, `/api/activity`, the
+    /// auth state, the login verification and the logout. Kept apart from [`Self::session`] so the limiter
     /// keys, challenge bindings, camera view owner and stream of a tailnet caller never change.
     tailnet_session: Option<[u8; 32]>,
     /// Anonymous rate-limit bucket (Funnel only; `UNKNOWN` on the tailnet, never used there).
@@ -2100,8 +2100,8 @@ async fn handle_connection<S: SessionSource>(
         }
     }
     // GitHub #751 (second half of remedy (a) of review RIDN-01, GitHub #601): with `rp_id`
-    // configured, the state-changing tailnet routes need a valid web session, checked after
-    // the self-origin refusal and before any route work. The session is only read on the
+    // configured, the state-changing tailnet routes and `/api/activity` (#921) need a valid web
+    // session, checked after the self-origin refusal and before any route work. The session is only read on the
     // routes that use it; without `rp_id` no session can exist and the tailnet stays one-tap.
     let mut tailnet_session = None;
     if class == PathClass::Tailnet && config.auth.rp_id.is_some() {

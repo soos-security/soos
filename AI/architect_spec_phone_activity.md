@@ -768,6 +768,7 @@ Who could gain something from this step, and what stops them.
 | A program poses as the daemon | Peer uid 0 before any byte is sent; answer bound to a random request id; closed list of words | ACT24 |
 | Many requests load logind | One reading at a time. A request waits 2,500 ms at most, then `503`. Only a signed-in phone gets there, under the connection limits that exist | ACT12, ACT13 |
 | Memory grows | 64 events, 24 h, one session, a session id of 64 bytes at most | ACT4 |
+| Lost mode is guessed | **Stays a limit (2.4).** While it is on, new unlocks have no method, like with a password: a suspicion, not a proof. An opening with a method says that lost mode was off at that moment. A web session is enough to see this, also a copied cookie; before this step it took a fresh passkey check. Without a session nothing new is learned, and no file of the history reads lost mode | ACT12, LMV16 |
 
 **Accepted.** A program of the same account can read the memory of `soos-remote`, change `LockedHint`, or turn
 the key on in `remote.toml`. It can already watch the lock by itself, so it gains nothing.

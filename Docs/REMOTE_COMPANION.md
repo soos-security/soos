@@ -2527,7 +2527,7 @@ camera view and another client), the question is refused and the daemon writes i
 auth-reserved connection"; nothing more is asked for 10 minutes. When the reserved one is taken too, the line is
 "Connection limit reached" and can come back at the next unlock. A hibernation image contains the
 memory of the service: use an encrypted swap, or no hibernation. While lost mode is on, new unlocks have no method, so a
-signed-in phone can suspect it. An allowed tailnet login can still watch `/api/status` live and keep its own list.
+signed-in phone can suspect it without a new passkey check; an unlock with a method says that it was off then. An allowed tailnet login can still watch `/api/status` live and keep its own list.
 
 **Before going back to an older version,** remove the line: an older `soos-remote` refuses a key it does not know (exit
 78).
@@ -3027,7 +3027,7 @@ reason classes.
 - **Stolen Funnel session cookie** (review RWAN-01, GitHub #614, #749). A copied
   `__Host-soos_session` cookie reads the status (and the locks and unlocks of the last 24 hours when `unlock_history` is on,
   section 2s) and locks the PC over Funnel without a passkey
-  until its session expires (15 min idle, refreshed by each request; 8 h absolute). Remedy:
+  until its session expires (15 min idle, refreshed by each request except the files of the page and `/api/activity`; 8 h absolute). Remedy:
   `soos-remote sessions revoke-all` on the PC ends every web session at its next request or
   keep-alive without removing a passkey (section 2b); sign in again on your phone afterwards. A
   cookie stolen together with a passkey needs `soos-remote passkeys remove N` as well. The
