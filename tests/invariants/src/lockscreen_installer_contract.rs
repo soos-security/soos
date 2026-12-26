@@ -288,6 +288,11 @@ fn test_lde11_install_and_uninstall_the_designs() {
         fs::read(workspace_root().join("packaging/lockscreen/soos-banner.png")).unwrap()
     );
 
+    // A directory the locker could not read is repaired by the next install.
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(code(&install(&stage)), 0);
+    assert_eq!(mode_of(&staged), 0o755);
+
     let foreign = staged.join("Mine.qml");
     fs::write(&foreign, "// mine\n").unwrap();
     let out = run_uninstall(&stage);
@@ -332,6 +337,7 @@ fn test_lki3_late_failure_rolls_back_the_adapters() {
     // puts them back. Explicit modes, so that the test does not depend on the umask.
     for (rel, mode) in [
         (EXT_STAGE_DIR, 0o775),
+        ("usr/share/soos/quickshell/SoosLockDesigns", 0o775),
         ("usr/share/soos/quickshell/SoosLockEyes", 0o775),
         ("usr/share/soos/quickshell/SoosLockEyes/core", 0o775),
         ("var/lib/soos/biometrics", 0o755),

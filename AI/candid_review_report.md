@@ -1,65 +1,70 @@
 # Candid Review Report
 
-- **Date**: 2026-12-26 (fourth review; replaces the one of `78fcf384…`)
+- **Date**: 2026-12-26 (fifth review; replaces the one of `28882322…`)
 - **Target Branch**: `feat/lock-designs-everywhere`
-- **Base (merge-base)**: `b9847b5e`
-- **Reviewed-Diff-Fingerprint**: `28882322933e77ef3b2ee68ee13e07d5ef94b308c33063055fb7e32fbd89d4c0`
-- **Audited Files**: every hunk of `cea4f3b4` (7 files) with the code around it. The rest of the branch rests on the three
-  reviews of today, and the commits of `fix/logo-single-shape` and `feat/gnome-lock-designs` on their own approvals.
+- **Base (merge-base)**: `aadbf9dd`
+- **Reviewed-Diff-Fingerprint**: `edefcf16277eb0583bdee0baaa2ada1cf51d8c96dd81342450bd684b79ba2520`
+- **Audited Files**: the merge `c099b56b` (its 7 files, the conflict of this report included) and the installer steps of this
+  branch under the new rollback rules. The rest of the branch is unchanged since the four reviews of today and rests on them.
 
 ## 1. Executive Summary
 
-Both MINOR findings of the third review are solved: a change of the output size shows no red, and the records say that the
-cost of the alarm over the curtain awaits the owner. No defect was found in the correction. **The owner has not agreed to
-that cost yet: this approval does not replace the answer, which is due before the merge.**
+The merge changed nothing but what `main` brought (#1006), and the diff of the branch against `main` has the same lines as
+before. The new installs of this branch roll back completely under the new rules: measured on real runs of `install.sh`
+into scratch stages. One MINOR finding: the mode of an existing `SoosLockDesigns` directory is not corrected, unlike its
+siblings. **The owner has not agreed yet to the cost of the alarm over the curtain (7 to 9 % of one core, accepted bound 2 %):
+this approval does not replace that answer, due before the merge into `main`.**
 
 ## 2. Test Changes
 
-- `lock_designs_contract.rs` (LDE5): the pinned `Behavior` is the one on `share` instead of `y`; still exactly one, and still
-  off with `reduced`. Same strictness.
-- `scripts/lock_designs_qml_check.sh`: two checks added, red during a refusal and none after a resize at rest. With the
-  former animation of `y` put back the probe fails ("red without a refusal"), so it does catch the defect.
-- No assertion removed or loosened.
+- By the merge, all from #1006 and already in `main`: LKI3 gets four existing directories with other modes (stricter);
+  fixtures of `setup_contract.rs` and `setup_user_phase_contract.rs` set their modes explicitly. No assertion changed.
+- By this branch: none since the fourth review. `test_lde11_install_and_uninstall_the_designs` stands next to the extended
+  LKI3, both whole.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Share of the red at each drawn frame, `basic` and `threaded` loops, in the four centre bands:
-  - refusal in and out: 0 to 1 and back over about 260 ms, from the value on the screen, no flash → PASS;
-  - resize during a refusal: stays 1; at rest: stays 0; in the middle of the rise: goes on from 0.52 → PASS;
-  - out, then in again after 80 ms: turns round at 0.48, ends at 1 → PASS;
-  - reduced motion: 0 or 1 in the first frame, a resize included → PASS;
-  - `leave()` during a refusal: down to 0 while the bands rise → PASS;
-  - curtain loaded during a refusal: rises from 0 → PASS.
-- Records: the ADR, matrix row ITA47 and walkthrough 492 section 6 give 7 to 9 % against the accepted 2 %, "about 2 %" for the
-  banner, and say that the owner has not agreed yet. Honest → PASS.
+- Merge: the automatic merge of both parents equals the commit, except for this report, the only conflict, where the version
+  of the branch was kept. Changed lines from the first parent equal those of #1006; changed lines of the branch against `main`
+  are the same before and after → PASS.
+- `scripts/install.sh` run unprivileged with `--destdir`, `umask 002`, whole stage compared (path, type, mode, link, content):
+  - empty stage, failure at the model step after the designs were installed: stage as before → PASS;
+  - older `Banner.qml` (0600), older picture, a foreign file and a directory at 0775, same failure: all as before → PASS;
+  - the same stage, success: the six files and the picture 0644 → PASS;
+  - a link in place of `SoosLockDesigns`, `quickshell` or `lockscreen`: refused, stage as before, nothing written behind the
+    link → PASS;
+  - a link in place of `Curtain.qml`, late failure: link back, its target untouched → PASS;
+  - an existing directory at 0700, success → FINDING M1.
+- No plain `chmod` in the steps of this branch, so no change of mode escapes the journal → PASS.
 ### PAM Concurrency & Deadlines
-- Nothing in `crates/pam`, `crates/daemon` or `crates/protocol` changes → PASS.
+- Nothing in `crates/` changes in the merge → PASS.
 ### Panic Safety & Fail-Closed
-- No Rust production code changes in this commit → PASS.
+- A failed install ends non-zero and says that everything was rolled back, which was true in every run → PASS.
 ### Test Integrity & Anti-Weakening
 - See section 2 → PASS.
 ### Memory, Bounds & Secrets
 - Unchanged → PASS.
 ### Supply Chain & Automation
-- The probe stays offscreen → PASS.
+- `stat` joins the required tools of the preflight (coreutils, like the others) → PASS.
 ### English-Only Policy
 - PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION] S1** `AI/DECISIONS.md:330` — "asked in the pull request of GitHub #1008" is true only once the pull request
-  puts the question; its description must do so. When the owner has answered, replace this sentence, the one of ITA47 and the
-  one of walkthrough section 6 with the answer.
-- **[SUGGESTION] S2** `Docs/LOCKSCREEN_WIDGET.md:191` — the user page gives the 7 to 9 % without saying that it is above the
-  accepted bound or awaits an answer. The records say it, so this is optional.
+- **[MINOR] M1** `scripts/install.sh:1278` (older than the merge) — `ensure_dir "${TARGET_LOCK_DESIGNS_DIR}" 0755` lacks
+  `owned`, which the GNOME extension, the KDE wallpaper and, since #1006, `SoosLockEyes` have. The mode of an existing
+  directory is then left as it is. Measured: with both directories at 0700 before, a successful install leaves
+  `SoosLockDesigns` at 0700 and puts `SoosLockEyes` at 0755. On a real system the lock screen of the user could then not read
+  the designs (KDE shows only the blue background), and a new install would not repair it; a directory open to others would
+  stay open too. It needs a directory made by something other than this script. Correction: add `owned`; the rollback of
+  #1006 then covers the mode, and `SoosLockDesigns` belongs in the list of LKI3.
 
-Tests run: `soos-invariants -- lock`: 255 pass and `test_lkg7_*` fails, as documented for the stacked branch.
-`cargo fmt --check` is clean. Both QML probes pass with Qt 6. The Rust crates did not change since the third review, where
-their tests passed; they were not run again.
+Tests run: no cargo command, as asked. The installer runs above, and `bash -n scripts/install.sh`.
 
-Not checked: real Plasma 6, quickshell, swaylock-plugin or hyprlock (LDE13); the widget in a headless compositor; the CPU
-figures; the full workspace gate, clippy, `cargo deny` and package builds; whether the pull request asks the question.
+Not checked: the Rust tests, clippy and the workspace gate on the merged tree (run by the author at the same time; the push
+must wait for them); an install as root on a live system; the packages; real Plasma 6, quickshell, swaylock-plugin or
+hyprlock (LDE13); the CPU figures; whether the pull request asks the owner about the cost.
 
 ## 5. Final Verdict
 

@@ -1275,7 +1275,7 @@ if [[ -d "${LOCK_DESIGNS_SRC}" ]]; then
             exit 1
         fi
     done
-    ensure_dir "${TARGET_LOCK_DESIGNS_DIR}" 0755
+    ensure_dir "${TARGET_LOCK_DESIGNS_DIR}" 0755 owned
     for lock_designs_file in "${LOCK_DESIGNS_FILES[@]}"; do
         tracked_install 0644 "${LOCK_DESIGNS_SRC}/${lock_designs_file}" "${TARGET_LOCK_DESIGNS_DIR}/${lock_designs_file}"
     done
