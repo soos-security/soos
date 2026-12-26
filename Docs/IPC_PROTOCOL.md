@@ -310,7 +310,7 @@ The rate limit is shared by every preview client of one UID (GUI and companion).
 
 #### Preview frame size (GitHub #196, CAM-14)
 
-A raw capture can exceed `MAX_PREVIEW_MESSAGE_SIZE` (2 MiB; a 1920x1080 YUYV frame is 4,147,200 bytes). The daemon therefore prepares every frame with `soos_daemon::preview::preview_image_for_frame` before encoding:
+A raw capture can exceed `MAX_PREVIEW_MESSAGE_SIZE` (2 MiB; a 1920x1080 YUYV frame is 4,147,200 bytes). The daemon therefore prepares every frame with `soos_daemon::preview::preview_image_for_frame` (defined in `soos-vision`, `crates/vision/src/preview_image.rs`) before encoding:
 
 - a frame at most `MAX_PREVIEW_WIDTH` (640) pixels wide, or a compressed MJPEG frame of any width, whose payload fits `MAX_PREVIEW_PIXEL_BYTES` (`MAX_PREVIEW_MESSAGE_SIZE - 1024`) is forwarded unchanged (format, size and bytes);
 - a larger frame is downscaled by integer decimation to at most 640 pixels wide and within the budget: `Grey` stays `Grey` (format `1`), `Rgb24` / `YUYV` / `NV12` / `MJPEG` become RGB24 (format `0`; MJPEG is decoded with the bounded `soos_vision::convert_to_rgb`);

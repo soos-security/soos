@@ -107,7 +107,7 @@ and the daemon's log line gives the exact name to add.
 
 ## 11. Size
 
-`crates/daemon/src` is at 19,862 lines of the 20,000 allowed by BL7: the rules live in `soos-protocol` and
+`crates/daemon/src` was at 19,862 lines of the 20,000 allowed by BL7 when this was written (19,437 after GitHub #1031): the rules live in `soos-protocol` and
 the daemon gets only the wiring.
 
 ## 12. Test hooks

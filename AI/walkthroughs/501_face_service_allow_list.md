@@ -52,12 +52,14 @@ Clearance: CLEARED.
 - `soos-protocol`: `FACE_SERVICES`, `MAX_EXTRA_FACE_SERVICES`, `is_face_service`, `is_valid_extra_face_service`; `doas` and
   `please` join `ELEVATION_SERVICES`.
 - `soos-daemon`: `[auth] extra_face_services`, `AuthConfig::accepts_face`, and one condition at step 6f. The crate has
-  19,894 lines in `src/` (limit 20,000).
+  19,469 lines in `src/` (limit 20,000).
 - `tests/docker/systemd_unit_acceptance_test.sh` part 7: the packaged `doas`, the real module, the real daemon.
 
 ## 7. Candid Review
 
-See `AI/candid_review_report.md`.
+Done by a separate agent without the context of this change: approved, no defect in the code, three inexact sentences in
+`Docs/DAEMON.md` and `tests/physical/screensaver_test.md`, all corrected. Kept as it is: the extra key accepts `chsh` and
+`chfn`, because the owner named the six tools it refuses. See `AI/candid_review_report.md`.
 
 ## 8. Verification Results
 
