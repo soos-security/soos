@@ -2,18 +2,20 @@
 
 - **Date**: 2026-12-26
 - **Target Branch**: `fix/pin-relay-verified-key`
-- **Base (merge-base)**: `00d3c555`
-- **Reviewed-Diff-Fingerprint**: `c30e102f71b98504a773fd8319d61e6a62228cfe688161d04bd258fb5fb5c315`
+- **Base (merge-base)**: `9b06446c`
+- **Reviewed-Diff-Fingerprint**: `e8ebd30eb7b11e91943aef474b0e0afeb76b77b2471892904452bd2c383f6d4a`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_hwkey_pin_relay.md`, `AI/walkthroughs/502_pin_relay_verified_key.md`, `Docs/DAEMON.md`, `Docs/HWKEY_ADAPTER_CRATE.md`, `Docs/IPC_PROTOCOL.md`, `crates/daemon/src/hwkey_unlock.rs`, `crates/daemon/tests/it/hwkey_unlock_tests.rs`, `crates/daemon/tests/it/remote_unlock_permit_tests.rs`, `crates/hwkey-adapter/src/authenticator.rs`, `crates/hwkey-adapter/src/lib.rs`, `crates/hwkey-adapter/src/relay.rs`, `crates/hwkey-adapter/tests/it/relay_tests.rs`, `crates/hwkey/src/assertion.rs`, `crates/hwkey/src/challenge.rs`, `tests/invariants/src/hwkey_relay_contract.rs`
 - **Read for how the change lands**: `crates/hwkey/src/record.rs`, `crates/hwkey-adapter/src/{removal_monitor,ctap2,transport,hid_authenticator,hidraw,random,mock}.rs`, `crates/hwkey-adapter/tests/it/fake_key.rs`, the relay call of `crates/daemon/src/dispatcher.rs`, GitHub #928
 
 ## 1. Executive Summary
 
-Second pass. The change closes the reported hole: the device that receives the PIN hash is chosen by a silent assertion over a fresh random challenge, verified against the enrolled public key, and the same open descriptor is used afterwards.
+Third pass, at the merge commit `c79927aa`. The change closes the reported hole: the device that receives the PIN hash is chosen by a silent assertion over a fresh random challenge, verified against the enrolled public key, and the same open descriptor is used afterwards.
 
-The first pass (fingerprint `4f08f341…`) left four MINOR findings and one SUGGESTION. All five are corrected, and the corrections introduce no defect. Two SUGGESTIONS are open, both about text or evidence; none concerns production code.
+The first pass left four MINOR findings and one SUGGESTION, the second pass two SUGGESTIONS. All seven are corrected and nothing is open. No production code of this change differs from the second pass.
 
-**This review was made by reading only.** The reviewer did not compile the workspace, did not run any test, clippy or `cargo deny`, and used no hardware. The gate script `scripts/candid_subagent.sh` was run on this report; its deterministic checks (Layer 1) passed. The change was not committed yet: Layer 1 takes its file list from commits and does not see the untracked walkthrough, so it should run again after the commit.
+**Merge of `origin/main` (`9b06446c`, #1031).** The merge commit was compared with an automatic merge of its two parents. Apart from this report it differs in three files only: the conflict of `AI/DECISIONS.md`, and the two corrections of the second pass. In `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md` and `Docs/IPC_PROTOCOL.md`, the files changed on both sides, a line count against the merge-base and both parents finds exactly the changes of each side: nothing lost and nothing extra. No conflict marker is left. The diff against `main` holds the 17 files of this change and nothing of #1031.
+
+**This review was made by reading only.** The reviewer did not compile the workspace, did not run any test, clippy or `cargo deny`, and used no hardware. The gate script `scripts/candid_subagent.sh` was run on this report; its deterministic checks (Layer 1) passed on the committed change.
 
 Acceptance criteria of #928:
 
@@ -25,15 +27,17 @@ Acceptance criteria of #928:
 | The probe costs no PIN retry | Met: HWK25 reads the count right after the probe, and HWK47 shows that the probe is one `getAssertion` |
 | ADR and crate page describe the check and the inline limit | Met |
 
-Corrections of the first pass:
+Corrections of the earlier passes:
 
-| First finding | Correction | Checked |
+| Finding | Correction | Checked |
 |---|---|---|
 | Retry assertions that proved nothing | HWK47 now asserts the exact commands of the genuine key (`02 04 06 06`); the HWK48 assertion and both matrix claims are gone | Right. These assertions were new in this branch, so nothing contractual was removed |
 | ADR verdict wrong for some device orders | `first_holding` keeps `Unproven` once met, with a test; ADR, matrix, crate page and walkthrough follow | Right. A device that verifies later is still selected, because success returns first |
 | Limit described only as inline | Four places now name any device that can forward the probe | Right |
 | YubiKey not named in the ADR | Items (3) and (6) name it, and say that a key which does not count silent assertions is refused | Right |
 | Stale comments, no ADR status | Both comments and the status line corrected | Right |
+| `Docs/DAEMON.md` gave the verdict only for a lying device alone | It now says: when no key qualifies | Right |
+| HWK49 looked only for the title of the ADR | It now finds the ADR entry and looks for the limit in it; the text it needs is in that entry | Right, stricter |
 
 ## 2. Test Changes (mechanical listing)
 
@@ -66,7 +70,7 @@ No assertion that exists on `main` was weakened.
 
 ### Test Integrity & Anti-Weakening
 - By reading: dropping the verification fails HWK46 and HWK47; a fixed challenge fails the recorded-answer test; skipping the counter rule fails `test_hwk46_the_stored_record_decides`; returning the last error fails the new case of `test_hwk47_lying_devices_alone_select_nothing`; an extra PIN command to the genuine key fails the request list of HWK47. PASS
-- Static contract HWK49: SUGGESTION 2.
+- HWK49 now fails when the limit is deleted from the ADR entry. PASS
 
 ### Memory, Bounds & Secrets
 - At most four devices, taken lazily; a refused one is dropped before the next is opened. Nothing sensitive is logged. PASS
@@ -79,8 +83,7 @@ No assertion that exists on `main` was weakened.
 
 ## 4. Detailed Findings & Action Items
 
-1. **[SUGGESTION]** `Docs/DAEMON.md:1303` — a device that does not verify "alone gives `Deny` / `PolicyRefused`". Since `Unproven` is kept, this also holds when other devices were tried and none qualified. Correction: "and when no key qualifies gives …".
-2. **[SUGGESTION]** `tests/invariants/src/hwkey_relay_contract.rs`, end of `test_hwk49_the_key_is_verified_before_any_pin_exchange` — matrix row HWK49 says that the ADR records the remaining limit, but the test looks only for the title of the ADR. Correction: look for the limit in the ADR entry too, or shorten the matrix row.
+None open.
 
 Firmware statement of the walkthrough, read in the first pass in the public sources of pico-fido v8.0, OpenSK, Solo 1 and the Nitrokey fido-authenticator: each signs a silent assertion for an allowed credential and advances its counter. The last three were read on their current main branch, not on a release.
 
@@ -88,4 +91,4 @@ Firmware statement of the walkthrough, read in the first pass in the public sour
 
 **VERDICT: APPROVED**
 
-No CRITICAL, MAJOR or MINOR finding. Not checked: compilation of the workspace, test results, the red-first claim, real keys (YubiKey included), and the scan order of two devices.
+No finding is open. Not checked: compilation of the workspace, test results, the red-first claim, real keys (YubiKey included), and the scan order of two devices.
