@@ -1,0 +1,62 @@
+# `soos-activity` Crate — History of Locks and Unlocks in Memory
+
+## 1. Purpose
+
+`soos-activity` (`crates/activity`) keeps the locks and unlocks of one session for the Activity page of the phone
+companion (GitHub #921, ADR 2026-12-26 "History of Locks and Unlocks in Memory", spec
+`AI/architect_spec_phone_activity.md` section 3). It answers three questions: since when is this PC open or locked,
+when was it opened in the last 24 hours, and how, **when soos knows it**.
+
+**Status: nothing uses it yet.** The question to the daemon, the reading by `soos-remote`, the route and the page are
+the next steps of the spec (S2 to S5).
+
+## 2. Rules
+
+- `#![forbid(unsafe_code)]`, `std` only: no dependency, no file, no clock, no log (ACT17). The caller passes every
+  time.
+- **Information, never proof.** Any program of the account can change logind `LockedHint`. Only `soos-remote` may
+  depend on the crate (ACT18), so the daemon, the policy and the PAM module can never decide from it.
+- The history says when a person was in front of the PC. `History` and `View` have no `Debug`.
+
+## 3. How it works
+
+| Item | Role |
+|---|---|
+| `History::observe` | takes one good reading of the lock, every 5 s |
+| `History::note_own` | takes an unlock made by `soos-remote` itself |
+| `History::take_question`, `History::answer` | one question to the daemon per unlock without a method, and its answer |
+| `History::view` | the present state, "since", "watching since" and the events, newest first |
+
+**What makes an event.** Only a change between two readings. The first reading makes none, because nobody saw the
+change. A yes of soos makes none either: it proves that a check passed, not that the screen opened.
+
+**Dates.** A lock is dated at the last reading that still said "open", an unlock at its yes, or else at the reading
+that saw it. An unlock is never dated before a reading that still saw the PC locked. Times are kept on the boot clock
+and converted for each view, so a change of the wall clock moves them all together.
+
+**How an unlock gets its method.** A yes names the newest unlock only when all of this is true:
+
+- it came after the first reading that saw the PC locked, so a yes of `doas` just before a lock, or one already used,
+  names nothing;
+- it did not come after the reading that saw the PC open;
+- it is at most 10 s older than that reading, counted through a sleep.
+
+Otherwise the method is `None`. The words are `face`, `arrival`, `tap`, `security_key`, `usb_stick`, `phone` and
+`phone_internet`. There is no word for a password.
+
+**What empties the history.** More than 20 s awake without a good reading, a clock that goes back, nobody signed in,
+or another session. The next reading starts a new watch.
+
+**Limits.** 64 events. A period leaves 24 h after its end. The newest event never leaves, so "since" stays true for a
+PC locked for a week.
+
+## 4. Known limits
+
+- Two changes within one 5 s reading are not seen.
+- A locker that never sets `LockedHint` gives no event.
+- A yes that opened nothing, followed within 10 s by a typed password, can name that unlock.
+
+```sh
+cargo test --locked -p soos-activity --all-features
+cargo test --locked -p soos-invariants --all-features phone_activity
+```

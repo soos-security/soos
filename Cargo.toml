@@ -5,6 +5,7 @@ members = [
     "crates/pam",
     "crates/policy",
     "crates/daemon",
+    "crates/activity",
     "crates/admission",
     "crates/presence-core",
     "crates/camera-v4l",
@@ -225,6 +226,8 @@ soos-password-alerts = { path = "crates/password-alerts", version = "0.1.0" }
 # Tokio-free Web Push domain of soos-remote (subscription store, coalescing scheduler,
 # payloads and notices, transport seam, view types; GitHub #671); only soos-remote depends on it
 soos-push-core = { path = "crates/push-core", version = "0.1.0" }
+# Pure in-memory history of locks and unlocks of the phone page (GitHub #921)
+soos-activity = { path = "crates/activity", version = "0.1.0" }
 # Tokio-free admission logic of soos-daemon (session policy, peer origin, subordinate IDs,
 # connection and event limits; GitHub #671); only soos-daemon depends on it
 soos-admission = { path = "crates/admission", version = "0.1.0" }

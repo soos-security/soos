@@ -3927,6 +3927,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "soos-activity"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "soos-admin-cli"
 version = "0.1.0"
 dependencies = [
