@@ -526,14 +526,14 @@ Architecture and security reference:
 
 ## Contributing and security
 
+- Contribution rules, AI use included: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - How changes are made: [`Docs/DEVELOPMENT_WORKFLOW.md`](Docs/DEVELOPMENT_WORKFLOW.md) (topic branches,
   test-first cycle, review) and [`AI/ROLES_AND_WORKFLOW.md`](AI/ROLES_AND_WORKFLOW.md).
 - Commit messages: [`Docs/COMMIT_CONVENTION.md`](Docs/COMMIT_CONVENTION.md) (Conventional Commits, enforced by
   `.githooks/commit-msg`).
 - Secure coding rules: [`Docs/SECURITY_AND_QUALITY_GUIDELINES.md`](Docs/SECURITY_AND_QUALITY_GUIDELINES.md) and
   [`Docs/CI_CD_AND_SECURITY.md`](Docs/CI_CD_AND_SECURITY.md).
-- Reporting a vulnerability: see [`SECURITY.md`](SECURITY.md) (private report, never a public issue). There is
-  no separate `CONTRIBUTING.md` yet.
+- Reporting a vulnerability: see [`SECURITY.md`](SECURITY.md) (private report, never a public issue).
 
 ---
 
