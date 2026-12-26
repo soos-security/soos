@@ -132,3 +132,53 @@ pub struct ProfilesGuiState {
     /// Confirmation dialog state for deletion.
     pub confirm_delete_uid: Option<u32>,
 }
+
+impl ProfilesGuiState {
+    /// Replaces the listed templates and reconciles the pending delete question.
+    ///
+    /// The question is dropped when its UID is no longer listed (including an emptied or
+    /// failed list), so it cannot reopen later for a template that was enrolled again.
+    pub fn replace_profiles(&mut self, profiles: Vec<EnrolledUserSummary>) {
+        self.profiles = profiles;
+        if let Some(uid) = self.confirm_delete_uid {
+            if !self.profiles.iter().any(|summary| summary.uid == uid) {
+                self.confirm_delete_uid = None;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(uid: u32) -> EnrolledUserSummary {
+        EnrolledUserSummary {
+            uid,
+            username: format!("user{uid}"),
+            model_id: "model".to_string(),
+            model_version: "1".to_string(),
+            enrollment_timestamp: 0,
+            embedding_dim: 512,
+        }
+    }
+
+    #[test]
+    fn confirm_delete_is_dropped_when_uid_leaves_the_list() {
+        let mut state = ProfilesGuiState::default();
+        state.replace_profiles(vec![summary(1000), summary(1001)]);
+        state.confirm_delete_uid = Some(1001);
+
+        // The UID is still listed: the question stays open.
+        state.replace_profiles(vec![summary(1000), summary(1001)]);
+        assert_eq!(state.confirm_delete_uid, Some(1001));
+
+        // A failed or emptied list drops the question.
+        state.replace_profiles(Vec::new());
+        assert_eq!(state.confirm_delete_uid, None);
+
+        // A later load that lists the UID again must not reopen it.
+        state.replace_profiles(vec![summary(1001)]);
+        assert_eq!(state.confirm_delete_uid, None);
+    }
+}

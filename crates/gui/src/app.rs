@@ -466,7 +466,7 @@ impl SoosApp {
     fn load_local_profiles(&mut self) {
         // Polkit mode keeps no local store: nothing to list in-process (GitHub #156).
         let Some(store) = self.store.local().map(Arc::clone) else {
-            self.profiles.profiles.clear();
+            self.profiles.replace_profiles(Vec::new());
             return;
         };
         self.profiles_load.note_listed();
@@ -492,7 +492,7 @@ impl SoosApp {
         }
 
         summaries.sort_by_key(|s| s.uid);
-        self.profiles.profiles = summaries;
+        self.profiles.replace_profiles(summaries);
     }
 
     /// Submits a privileged action to the `TaskRunner`. Every submission goes through here so
@@ -538,7 +538,7 @@ impl SoosApp {
                     });
                 }
                 PrivilegedOutcome::ProfilesListed(Ok(summaries)) => {
-                    self.profiles.profiles = summaries;
+                    self.profiles.replace_profiles(summaries);
                     self.profiles_load.note_listed();
                 }
                 PrivilegedOutcome::ProfilesListed(Err(e)) => {
