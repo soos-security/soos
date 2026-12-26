@@ -1,34 +1,36 @@
 # Candid Review Report
 
 - **Date**: 2026-12-26
-- **Target Branch**: `chore/audit-2026-12-24-report`
-- **Base (merge-base)**: `309fc5b8`
-- **Reviewed-Diff-Fingerprint**: `26290983b0b948f14a013a84df6cc001e1bd163f266675a14f761c8b2af5d0ec`
-- **Audited Files**: `AI/audits/2026-12-24/README.md`, the 12 files of `AI/audits/2026-12-24/proofs/`, `AI/walkthroughs/481_audit_2026_12_24_report.md`
+- **Target Branch**: `chore/contribution-rules`
+- **Base (merge-base)**: `58ce053b`
+- **Reviewed-Diff-Fingerprint**: `82dffa30482ba2542f9968825e6476eaa2fda4f54ac339771b15365f0a7de82c`
+- **Audited Files**: `.github/CODEOWNERS`, `.github/ISSUE_TEMPLATE/bug_report.yml`, `.github/ISSUE_TEMPLATE/config.yml`, `.github/ISSUE_TEMPLATE/feature_request.yml`, `.github/PULL_REQUEST_TEMPLATE.md`, `AI/walkthroughs/487_contribution_rules.md`, `CONTRIBUTING.md`, `Docs/CI_CD_AND_SECURITY.md`, `README.md`, `SECURITY.md`, `scripts/pr_checks_gate.sh`
 
 ## 1. Executive Summary
 
-Second review. Documentation-only change: an audit report, 12 proof files outside every crate, and a walkthrough. The first review (fingerprint `29d0a615…`) requested changes: 3 major, 5 minor, 2 suggestions. All ten are fixed, and comparing the two frozen patches shows no other change. No finding remains.
+Second review. Contribution rules, GitHub metadata and a comment-only script edit. The first review (fingerprint `2ac9d294…`) requested changes: 1 major, 6 minor, 3 suggestions. Findings 1 to 9 are fixed. Finding 10 concerns `save.sh`, which this change does not touch; it is left to the owner. Three suggestions remain, none blocking.
 
-The publication of unfixed findings is an owner decision and was not treated as a defect.
+The patch of the first review had already been overwritten, so the new patch was compared with an earlier freeze (`87a7e70a…`). That comparison covers every later change.
 
-Not done: no proof was compiled or run to completion, no test suite was run, and `shellcheck` (a CI step for every tracked `.sh`) is not installed here. `bash -n`, `scripts/secret_scan.sh --staged` and layer 1 (`scripts/candid_review.sh`) pass. Claims about third-party software (OpenSSH, sudo, polkit, BlueZ, PipeWire, authselect) were not checked. The code was compared with 32 of the 278 confirmed findings in the first review; the others were checked for path existence and consistency only.
+Not done: no cargo command was run, `soos-invariants` included. `shellcheck` was not run; `bash -n` passes on `scripts/pr_checks_gate.sh`. GitHub validates the issue forms and CODEOWNERS only once the files are pushed.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- Test files touched: none. The `.rs` files under `proofs/` belong to no crate and are not compiled.
+- Test files touched: none.
 - Removed or changed assertions: none.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerances): none.
+- New escape hatches: none.
+- Inline test modules: none.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Counted the tables: 37 medium, 160 low, 81 informational (278), 35 plausible (3/31/1), 11 rejected, 324 in total; no duplicate ID, no ID in two sections: PASS.
-- Every repository path with a line number in the report exists at that length (prose abbreviations such as `main.rs:901` excluded): PASS.
-- Read the code for F-001, F-002, F-004, F-005, F-006, F-011, F-014, F-021, F-022, F-023, F-042, F-044, F-056, F-058, F-062, F-072, F-074, F-077, F-091, F-124, F-126, F-134, F-152, F-182, F-194, F-226, F-227, F-229, T-degraded-X-07, alarm-ring-intruder-X-01, gui-render-X-01 and gui-render-X-09. Location and title match the code: PASS.
-- Every finding ID used in the report is defined in it, and no auditor-local number is left: PASS.
-- The "How to run" column names a target path, package and arguments for each proof; package names match the manifests: PASS.
+- Ran the documented `git push --no-verify -u origin HEAD` in a scratch clone with a `pre-push` hook that always fails and no user git configuration: the first push and a follow-up push both succeed: PASS (finding 1 fixed).
+- The maintainer steps fetch `origin/main` before `--prepare`; the first review showed that a stale one gives another fingerprint: PASS (finding 2 fixed).
+- The documentation now says that the gate checks the verdict and the fingerprint, not the author, as `scripts/candid_subagent.sh` does: PASS (finding 3 fixed).
+- `ci.yml` matches "The candid review": the lint job name, the skipped dependents, the red `CI Success`, and `Clippy`, tests and `Security` running without `lint`: PASS.
+- The ruleset and settings statements match the API values read during the first review; `PROTECT_MAIN` was read again and is unchanged: PASS.
+- The walkthrough's description of #999 matches the pull request and its closing comment: PASS (finding 7 fixed); see suggestion 2.
 
 ### PAM Concurrency & Deadlines
 
@@ -40,26 +42,28 @@ Not done: no proof was compiled or run to completion, no test suite was run, and
 
 ### Test Integrity & Anti-Weakening
 
-- Compared the assertions of the F-001, F-002, F-004 and F-005 proofs with the claims made from them: they assert what is claimed: PASS.
+- The invariants that read `scripts/pr_checks_gate.sh` select the `readonly ADVISORY_CHECKS=(` line, which is unchanged: PASS (by reading, not by running them).
 
 ### Memory, Bounds & Secrets
 
-- Searched for account names, home paths, the host name, tailnet names, network and hardware addresses: none, except the fixture address `A4:C1:38:00:11:22` already used by the repository's tests and the documentation address `203.0.113.7`: PASS.
-- Searched for facts about the audit machine: the two found in the first review are gone: PASS.
-- Read every proof for harmful behaviour. They use mocks, temporary directories, throw-away keys or a private mount namespace, and none is a ready-to-use attack: PASS.
-- Ran `audit_pgp_tag.sh` on a non-empty directory and on a relative path: both refused with exit 2, and the directory was left intact: PASS.
+- `scripts/secret_scan.sh --staged` passes. The documented `--unpushed HEAD` scan is the one the hook runs, and `&&` stops the push on a finding: PASS.
 
 ### Supply Chain & Automation
 
-- No workflow, dependency or project script changes. CI lints the new `.sh` files (`bash -n`, `shellcheck --severity=error`); the second was not run here: PASS with that limit.
+- `scripts/pr_checks_gate.sh`: only header comment lines change: PASS.
+- CODEOWNERS changes only in its comments since the first freeze, where every pattern matched tracked files and the three owners had write access. The list is now described as a selection: PASS (finding 4 fixed).
+- `config.yml` parses, and its text no longer contradicts `SECURITY.md`, which now names the form to use: PASS (finding 5 fixed).
+- No gate is weakened: the review stays required, and the maintainer is told to read the diff before approving the CI run or checking it out: PASS.
 
 ### English-Only Policy
 
-- All added text is English: PASS.
+- Layer 1 (`scripts/candid_review.sh`) passes: PASS.
 
 ## 4. Detailed Findings & Action Items
 
-None open. Before merging, post the final bodies of issues #925 to #928 and update #997: `AI/audits/2026-12-24/README.md:5` says every confirmed finding is described in an issue, which is true only then.
+1. **[SUGGESTION]** `SECURITY.md:13` — the bug form also makes the reporter tick "This report describes no vulnerability". Say that the box may be ticked in this case, since the issue holds no detail.
+2. **[SUGGESTION]** `AI/walkthroughs/487_contribution_rules.md`, "Why" — the closing comment gives first that #922 replaces the code changed by #999. The walkthrough omits this reason.
+3. **[SUGGESTION]** `save.sh` (not in this diff, carried over) — it opens pull requests with its own body, so the maintainers' pull requests skip the new template and its AI disclosure.
 
 ## 5. Final Verdict
 
