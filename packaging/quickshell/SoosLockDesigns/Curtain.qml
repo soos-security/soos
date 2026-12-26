@@ -108,14 +108,14 @@ Item {
             SequentialAnimation {
                 id: waving
                 PauseAnimation { duration: (curtain.bandCount / 2 - 1 - band.place) * 110 }
-                NumberAnimation { target: band; property: "level"; from: band.rest; to: band.rest + curtain.lightRise; duration: curtain.pendingMs * 0.4; easing.type: Easing.InOutSine }
+                NumberAnimation { target: band; property: "level"; to: band.rest + curtain.lightRise; duration: curtain.pendingMs * 0.4; easing.type: Easing.InOutSine }
                 NumberAnimation { target: band; property: "level"; to: band.rest; duration: curtain.pendingMs * 0.4; easing.type: Easing.InOutSine }
             }
 
             SequentialAnimation {
                 id: dips
                 loops: 2
-                NumberAnimation { target: band; property: "level"; from: curtain.lightBlink; to: curtain.lightShut; duration: curtain.pendingMs / 6; easing.type: Easing.InOutSine }
+                NumberAnimation { target: band; property: "level"; to: curtain.lightShut; duration: curtain.pendingMs / 6; easing.type: Easing.InOutSine }
                 NumberAnimation { target: band; property: "level"; to: curtain.lightBlink; duration: curtain.pendingMs / 6; easing.type: Easing.InOutSine }
             }
 

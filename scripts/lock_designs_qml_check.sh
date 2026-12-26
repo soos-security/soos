@@ -124,6 +124,16 @@ Window {
         return words(host).indexOf(text) >= 0;
     }
 
+    /* The island and the logo are the only Canvas items of the banner. */
+    function paintings(item) {
+        if (!item || !item.visible || item.opacity < 1)
+            return 0;
+        let found = item.getContext ? 1 : 0;
+        for (let i = 0; i < item.children.length; i++)
+            found += paintings(item.children[i]);
+        return found;
+    }
+
     readonly property var steps: [
         [700, () => {
             const host = good.item;
@@ -170,6 +180,21 @@ Window {
         [300, () => {
             need(words(good.item).join() === "Remote camera view", "notice with off");
             need(good.item.leave() === 0, "off has no exit");
+            good.item.remoteView = false;
+            good.item.design = "banner";
+        }],
+        /* Two changes within one fade: the last one wins. */
+        [600, () => good.item.shown = "scanning"],
+        [100, () => good.item.shown = "idle"],
+        [900, () => {
+            need(words(good.item).length === 0 && paintings(good.item) === 2, "the logo is back");
+            good.item.shown = "scanning";
+        }],
+        [900, () => good.item.shown = "idle"],
+        [100, () => good.item.shown = "scanning"],
+        [900, () => {
+            need(words(good.item).join() === "Scanning" && paintings(good.item) === 1, "the word is back");
+            good.item.shown = "idle";
             good.item.design = "curtain";
         }],
         [300, () => {

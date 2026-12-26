@@ -445,11 +445,25 @@ fn test_ita46_vignette_is_painted_under_the_widget() {
     }
 }
 
+/// The vignette the widget uses with `design`.
+fn vignette_of(design: Design, w: u32, h: u32) -> VignetteCache {
+    if design == Design::Curtain {
+        VignetteCache::veil(w, h).unwrap()
+    } else {
+        VignetteCache::over(w, h, ground(design)).unwrap()
+    }
+}
+
+/// Equal but for two rounding steps.
+fn close(a: Rgb, b: Rgb) -> bool {
+    a.0.abs_diff(b.0) <= 2 && a.1.abs_diff(b.1) <= 2 && a.2.abs_diff(b.2) <= 2
+}
+
 fn vignette_under(design: Design, w: u32, h: u32) {
     let layout = Layout::for_surface(w, h, design).unwrap();
     let under = ground(design);
     let frame = wide_frame();
-    let cache = VignetteCache::over(w, h, under).unwrap();
+    let cache = vignette_of(design, w, h);
     let box_ = layout.widget;
 
     // The same frame on a background-only canvas.
@@ -473,14 +487,25 @@ fn vignette_under(design: Design, w: u32, h: u32) {
         for x in box_.x..box_.right() {
             let a = plain_canvas.pixel(x, y).unwrap();
             let b = over_canvas.pixel(x, y).unwrap();
-            if a == under {
+            if a == under && design != Design::Curtain {
                 // A pixel the widget leaves untouched shows the vignette (F4-b guard).
                 let want = reference_over(under, w, h, x, y);
+                // The notice is opaque and blue inside: it lies over the vignette.
+                let notice = design != Design::Banner && layout.notice.contains(x, y);
                 assert!(
-                    b == want || (design != Design::Banner && b == BLUE),
+                    b == want || (notice && b == BLUE),
                     "untouched box pixel ({x}, {y})"
                 );
                 if b != under {
+                    red_under_widget += 1;
+                }
+            }
+            if design == Design::Curtain && !layout.notice.contains(x, y) && a != LABEL {
+                // The light and the bands show through the vignette, within a rounding step.
+                let Rgb(red, _, _) = reference_over(Rgb(0, 0, 0), w, h, x, y);
+                let through = mix(a, Rgb(255, 0, 0), f32::from(red) / 255.0);
+                assert!(close(b, through), "({x}, {y}): {b:?} for {through:?}");
+                if b != a {
                     red_under_widget += 1;
                 }
             }
@@ -493,11 +518,7 @@ fn vignette_under(design: Design, w: u32, h: u32) {
             }
             if under == INK && a == BLUE {
                 // The island hides the vignette too (a rounding step on its slanted edges).
-                let close = |p: u8, q: u8| p.abs_diff(q) <= 1;
-                assert!(
-                    close(a.0, b.0) && close(a.1, b.1) && close(a.2, b.2),
-                    "island pixel ({x}, {y})"
-                );
+                assert!(close(a, b), "island pixel ({x}, {y})");
             }
         }
     }

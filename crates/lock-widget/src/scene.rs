@@ -4,12 +4,13 @@
 //! `AI/architect_spec_lock_designs_everywhere.md` section 4; motion tokens of
 //! `Docs/UI_MOTION.md`):
 //!
-//! - the words of a new state are in the first frame after [`Scene::update`];
+//! - the words of a new state are in the first frame after [`Scene::update`] (the banner draws them
+//!   once the words it shows have left, `T_SHORT_MS` later);
 //! - a scan has four beats of `T_PENDING_MS`: the light of the curtain rises in a wave from the
 //!   centre one beat out of two, or goes down twice for the double-blink prompt; the line of the
 //!   banner travels or closes twice. Nothing moves later than `PENDING_LOOP_MAX_MS` after the scan
 //!   started, also when the same scan is seen again after a transient error;
-//! - a new state settles over `T_MEDIUM_MS` from what is on the screen, so nothing jumps;
+//! - a new state settles over `T_MEDIUM_MS` from what is on the screen, so the light and the red never jump;
 //! - reduced motion: the still picture of the state, at once;
 //! - the remote camera view line (GitHub #763) follows the polled flag in the first frame after
 //!   [`Scene::update`], without any motion, whatever the scan state.
@@ -226,7 +227,16 @@ impl Scene {
         if pending(presented) {
             match self.scan_start {
                 Some((scan, _)) if scan == sequence => {}
-                _ => self.scan_start = Some((sequence, now_ms)),
+                _ => {
+                    self.scan_start = Some((sequence, now_ms));
+                    if same_picture {
+                        // Another scan of the same kind: its beats start from what is shown.
+                        self.from_levels = shown.levels;
+                        self.from_refusal = shown.refusal;
+                        self.still = true;
+                        self.entered_ms = now_ms;
+                    }
+                }
             }
         }
     }

@@ -52,6 +52,10 @@ Item {
         return mediumMs;
     }
 
+    /* What was asked for last: the label itself changes only halfway through a fade. */
+    property string asked: ""
+    property bool askedWarn: false
+
     function putWord() {
         label.text = word;
         label.warn = inside;
@@ -59,8 +63,10 @@ Item {
 
     /* The notice is there at once and leaves at once; everything else fades. */
     function say() {
-        if (word === label.text && inside === label.warn)
+        if (word === asked && inside === askedWarn)
             return;
+        asked = word;
+        askedWarn = inside;
         swap.stop();
         if (reduced || inside || label.warn) {
             putWord();

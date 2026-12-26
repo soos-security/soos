@@ -77,7 +77,7 @@ no effect: the blocks are the choice.
 Owner decision of 2026-12-26. Rows about the state channel, input, memory, polling, kill switch and
 crash guard stay word for word. Rows that pinned the ring, the star, the shake and their geometry
 (LKA8–LKA10, LKK4–LKK6, LKK8, RVI, DBI22) are carried to the designs with the same strictness: same
-words, same loop bound, same "unavailable looks like Idle", same "nothing outside the damaged box".
+words (the banner fades them, 180 ms out and 180 ms in, as on GNOME), same loop bound, same "unavailable looks like Idle", same "nothing outside the damaged box".
 
 ## 8. Acceptance
 

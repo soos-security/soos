@@ -341,6 +341,69 @@ fn test_lde5_the_beats_are_bounded() {
     }
 }
 
+/// LDE4 and LDE5: the words on the screen are the closed set of the bridge, in every design, and
+/// nothing moves with reduced motion.
+#[test]
+fn test_lde5_the_words_are_closed_and_reduced_motion_is_still() {
+    let format = read("crates/lockstatus/src/format.rs");
+    let text = |name: &str| {
+        let at = format
+            .find(&format!("pub const {name}: &str = "))
+            .expect(name);
+        format[at..].split('"').nth(1).unwrap().to_string()
+    };
+    let words = format!(
+        "({{idle: \"\", scanning: \"{}\", not_recognized: \"{}\", awaiting_intent: \"{}\"}})",
+        text("SCANNING_TEXT"),
+        text("NOT_RECOGNIZED_TEXT"),
+        text("AWAITING_INTENT_TEXT"),
+    );
+    for (name, shown) in [
+        ("Curtain.qml", &["curtain.words[curtain.shown] || \"\""][..]),
+        (
+            "Banner.qml",
+            &[
+                "leaving ? \"\" : inside ? \"Remote camera view\" : words[shown] || \"\"",
+                "\"\"",
+            ],
+        ),
+        ("Eyes.qml", &["eyes.words[eyes.shown] || \"\""]),
+    ] {
+        assert_eq!(qml(name, "words"), words, "{name}");
+        let code = code(name);
+        let texts: Vec<&str> = code
+            .lines()
+            .map(str::trim)
+            .filter_map(|l| {
+                l.strip_prefix("text: ")
+                    .or_else(|| l.strip_prefix("readonly property string word: "))
+            })
+            .collect();
+        assert_eq!(texts, shown, "{name} says nothing else");
+    }
+
+    // The host starts no beat and no exit with `reduced` (test above); what is left to a design is
+    // the change of state.
+    let host = compact(&code("SoosDesigns.qml"));
+    assert!(host.contains("if(reduced||part.item===null)return0;"));
+    let curtain = compact(&code("Curtain.qml"));
+    assert!(curtain.contains("duration:curtain.reduced?0:curtain.mediumMs"));
+    assert!(curtain.contains("Behaviorony{enabled:!curtain.reduced"));
+    assert_eq!(curtain.matches("Behavioron").count(), 1);
+    for start in ["wave()", "dip()", "rise()"] {
+        assert_eq!(
+            curtain.matches(&format!(".{start}")).count(),
+            1,
+            "only a beat or the exit moves a band"
+        );
+    }
+    let banner = compact(&code("Banner.qml"));
+    assert!(banner.contains("if(reduced||inside||label.warn){putWord();"));
+    assert!(!banner.contains("Behavioron"));
+    let eyes = compact(&code("Eyes.qml"));
+    assert!(eyes.contains("reduced:reduced"), "the core knows");
+}
+
 /// LDE6: one step from a broken design to the banner, one from a broken banner to nothing.
 #[test]
 fn test_lde6_a_broken_design_is_the_banner_once() {

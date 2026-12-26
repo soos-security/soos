@@ -597,15 +597,19 @@ fn test_lkk9_package_change_set_leaves_pam_daemon_protocol_and_bridge_alone() {
             "crates/pam/",
             "crates/daemon/",
             "crates/protocol/",
-            // The state channel of the bridge. Its modes may grow (`--design`, GitHub #1008).
-            "crates/lockstatus/src/client.rs",
-            "crates/lockstatus/src/format.rs",
-            "crates/lockstatus/src/poll.rs",
-            "crates/lockstatus/src/shared.rs",
-            "crates/lockstatus/src/view.rs",
+            "crates/lockstatus/",
         ] {
+            // The mode `--design` (GitHub #1008): its command line, its tests, and the comments of
+            // the motion tokens. Everything else of the bridge stays guarded.
+            let design_mode = [
+                "crates/lockstatus/src/args.rs",
+                "crates/lockstatus/src/main.rs",
+                "crates/lockstatus/src/motion.rs",
+                "crates/lockstatus/tests/lockstatus_design_tests.rs",
+            ]
+            .contains(&file);
             assert!(
-                !file.starts_with(guarded),
+                !file.starts_with(guarded) || design_mode,
                 "a KDE lock screen change set must not touch {file}"
             );
         }

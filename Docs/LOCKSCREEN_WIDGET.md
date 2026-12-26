@@ -188,7 +188,8 @@ per output pixel; an output whose cache would pass it shows no vignette). The wi
 most 30 times per second and only while something moves; once the state is stable it draws
 nothing. It re-reads the alarm signal file every 500 ms; while the alarm is live it repaints the
 vignette bands at each strobe edge (about 7.9 times per second, 2 with reduced motion), at a cost
-estimated offline under 2 % of one core (host measurement E-W2 pending).
+of about 2 % of one core with the banner and 7 % with the curtain, which is repainted at every edge
+(2560x1600, headless sway, software rendering; host measurement E-W2 pending).
 
 ## 5. hyprlock
 
@@ -361,8 +362,8 @@ portal setting is not read on the lock screen (that would need a D-Bus client in
 lock-state ADR excludes). KDE Plasma follows its own animation speed (§15.3).
 
 Motion with full motion (`Docs/UI_MOTION.md` tokens): the words of the curtain change on the first
-frame, those of the banner fade out and in over 180 ms each; the light and the red settle over 260 ms
-from what is on the screen, so nothing jumps. A scan has four beats of 1200 ms at most, counted from
+frame, those of the banner fade out, then in, over 180 ms each; the light and the red settle over 260 ms
+from what is on the screen, so they never jump; the line of the banner changes at once. A scan has four beats of 1200 ms at most, counted from
 its first poll: nothing moves later than 4.8 s after the scan started.
 
 ## 9. Troubleshooting
@@ -836,7 +837,7 @@ Nothing to configure: the widget of §4 shows the vignette by itself (GitHub #74
   output flashes in step (one draw of all outputs per edge).
 - **Layering.** The vignette is drawn on the widget's background layer: what lies behind the design
   (the bands of the curtain included), vignette, then the island, the words and the remote view line,
-  which stay on top of it where they overlap. The vignette never writes the centre
+  which stay on top of it where they overlap. The light of the curtain shows through the red. The vignette never writes the centre
   (64 % × 64 %), and swaylock-plugin draws its own indicator above the layer. No seat is bound: the
   vignette can neither read nor block input.
 - **Skipped, never shifted.** When the compositor still holds every buffer of an output, the frame
@@ -1610,7 +1611,7 @@ The designs of the GNOME lock screen (§11 describes them) are drawn by every lo
 **One setting.** `~/.config/soos/lock-screen.toml`, one line, described in §11, applies to all of them
 from the next lock. `soos-lockstatus --design` prints the word that applies (`curtain`, `banner`,
 `eyes` or `off`) without a newline and exits 0. It asks no daemon, and prints `banner` whenever the
-file is missing, not valid or not trusted. It combines with no other option.
+file is missing, not valid or not trusted. It combines with no other mode (`--once`, `--watch`…).
 
 **What never changes.** The notice "Remote camera view" shows with every design and with `off`, and
 never moves. No design takes input, unlocks, starts a scan or wakes the camera. A design that does not
@@ -1673,7 +1674,7 @@ Loader {
   without a Qt 6 `qml` runtime.
 - `soos-lock-widget` draws the words with its small bitmap font and leaves with the locker: it learns
   nothing of the unlock, so it plays no exit. The KDE wallpaper plays none either.
-- A curtain on swaylock-plugin repaints the whole output while something moves: about 9 % of one core
-  at 2560x1600 during the 4.8 s of a scan, nothing at rest (measured in a headless sway, software
+- A curtain on swaylock-plugin repaints the whole output while something moves: 9 to 11 % of one core
+  at 2560x1600 during the 4.8 s of a scan (4 % for the banner), nothing at rest (measured in a headless sway, software
   rendering).
 - Real Plasma 6, quickshell, swaylock-plugin and hyprlock sessions: matrix LDE13 (pending).

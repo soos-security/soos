@@ -174,6 +174,10 @@ fn test_lka8_presence_cadence_never_jumps() {
     let mut s = Scene::new(FULL, 0);
     let mut events = Vec::new();
     let mut start = 0u64;
+    // Another scan first, seen while the light of this one is at its highest.
+    events.push((0, v(ViewState::Scanning, 101)));
+    events.push((700, v(ViewState::Scanning, 102)));
+    start += 3000;
     for k in 0..7u64 {
         let seen = start + if k % 2 == 0 { 0 } else { 500 };
         let state = if k % 3 == 2 {
@@ -186,11 +190,16 @@ fn test_lka8_presence_cadence_never_jumps() {
         start += 4240;
     }
     let end = start + 6000;
-    // The steepest step: a level crosses at most LIGHT_BLINK - LIGHT_SHUT in one half blink, the
-    // red crosses 1 in T_MEDIUM_MS (ease out: twice the mean speed at the start).
+    // The steepest step: half a blink crosses LIGHT_BLINK - LIGHT_SHUT in 200 ms (sine), a change of
+    // state crosses at most the highest wave down to LIGHT_SHUT in T_MEDIUM_MS (ease out).
     let frame = AMBIENT_REPAINT_MS as f32;
-    let level_step = 1.2 * (LIGHT_BLINK - LIGHT_SHUT) * 1.58 * frame / 200.0;
-    let red_step = 2.0 * frame / T_MEDIUM_MS as f32;
+    let first = 1.0 - (1.0 - frame / T_MEDIUM_MS as f32).powi(2);
+    let highest = LIGHT_REST[0] + LIGHT_RISE;
+    let level_step = ((LIGHT_BLINK - LIGHT_SHUT) * 1.58 * frame / 200.0)
+        .max((highest - LIGHT_SHUT) * first)
+        + 0.001;
+    assert!(level_step < 0.2, "far below a jump");
+    let red_step = first;
     let (mut next, mut t) = (0, 0);
     let mut previous = s.frame(0);
     while t <= end {

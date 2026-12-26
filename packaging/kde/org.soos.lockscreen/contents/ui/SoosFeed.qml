@@ -36,8 +36,6 @@ Item {
     property bool remoteView: false
     /* The user's design, empty until it is read: once, like the greeter itself lives once. */
     property string design: ""
-    /* Counts the transitions into not_recognized (one shake each). */
-    property int failures: 0
 
     property int pendingTicks: 0
     property int idleTicks: 0
@@ -47,10 +45,7 @@ Item {
     readonly property bool running: active && !switchedOff
 
     function applyView(view) {
-        const next = Once.STATE_NAMES.indexOf(view.state) >= 0 ? view.state : "idle";
-        if (next === "not_recognized" && scanState !== "not_recognized")
-            failures = failures + 1;
-        scanState = next;
+        scanState = Once.STATE_NAMES.indexOf(view.state) >= 0 ? view.state : "idle";
         remoteView = view.remoteView === true;
     }
 

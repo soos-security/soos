@@ -165,6 +165,8 @@ struct OutputSurface {
     /// The cache of the configured size was refused (over `MAX_VIGNETTE_CACHE_BYTES` with the
     /// other surfaces, or not allocated): no vignette on this surface until the size changes.
     vignette_refused: bool,
+    /// State of the alarm vignette in the last buffer given to the compositor.
+    vignette_shown: Option<bool>,
 }
 
 struct Widget {
@@ -443,6 +445,7 @@ impl Widget {
             pixels: 0,
             vignette: None,
             vignette_refused: false,
+            vignette_shown: None,
         });
     }
 
@@ -555,7 +558,11 @@ impl Widget {
                     h: layout.height,
                 });
             } else {
-                if let Some(cache) = cache.filter(|_| *vignette_painted != Some(wanted)) {
+                // Painted into this buffer when it holds another state; reported whenever the
+                // output shows another state, which may come from the other buffer.
+                let stale = *vignette_painted != Some(wanted);
+                let other = stale || surface.vignette_shown != Some(wanted);
+                if let Some(cache) = cache.filter(|_| other) {
                     let all = Rect {
                         x: 0,
                         y: 0,
@@ -581,6 +588,7 @@ impl Widget {
             }
             *painted = true;
             *vignette_painted = Some(wanted);
+            surface.vignette_shown = Some(wanted);
             if buffer.attach_to(wl_surface).is_err() {
                 retry = true;
                 continue;
@@ -615,7 +623,11 @@ impl Widget {
             let fits = vignette_cache_bytes(layout.width, layout.height)
                 .is_some_and(|bytes| others.saturating_add(bytes) <= MAX_VIGNETTE_CACHE_BYTES);
             surface.vignette = if fits {
-                VignetteCache::over(layout.width, layout.height, ground(layout.design))
+                if layout.design == Design::Curtain {
+                    VignetteCache::veil(layout.width, layout.height)
+                } else {
+                    VignetteCache::over(layout.width, layout.height, ground(layout.design))
+                }
             } else {
                 None
             };

@@ -36,14 +36,19 @@ drew the star in its ring, hyprlock a bare text, and quickshell had only the opt
 ## 4. Contracts that moved
 
 The rows about the ring, the star and the shake (LKA8–LKA10, LKK4–LKK6, LKK8, RVI6, DBI22, ITA46, LMS8)
-describe the designs now, with the same limits: words in the first frame, four beats, nothing outside
-the damaged box, unavailable looks like Idle, still pictures with reduced motion. **LKK9 is narrower**:
-a KDE change set may now touch `args.rs` and `main.rs` of `soos-lockstatus`, where `--design` lives; the
-files of the state channel stay guarded.
+describe the designs now, with the same limits: four beats, nothing outside the damaged box, unavailable
+looks like Idle, still pictures with reduced motion. Two things differ. The words of the banner are not
+on the screen in the first frame, as those of the ring were: the old ones leave first, for 180 ms, as on
+GNOME. **LKK9 is narrower**: a KDE change set may now touch `args.rs`, `main.rs`, the comments of
+`motion.rs` and the test of `--design` in `crates/lockstatus`; every other file of it stays guarded.
 
 LKG7 (a GNOME change set leaves `soos-lockstatus` alone) fails in a full clone while this branch is
 stacked on the GNOME branch, because the two change sets are then compared as one. It is untouched and
 passes once the GNOME branch is in `main`. CI tests a shallow clone, where it skips.
+
+The independent review found that the banner of the QML module could stay on the wrong picture after two
+changes within 180 ms, that the words and the stillness of the QML designs were pinned nowhere in CI,
+and that the alarm vignette wiped the light of the curtain. All three are fixed and tested.
 
 ## 5. Checks
 
@@ -51,8 +56,8 @@ passes once the GNOME branch is in `main`. CI tests a shallow clone, where it sk
 - `scripts/lock_designs_qml_check.sh` and `scripts/kde_lockscreen_qml_check.sh` with Qt 6.4: all designs,
   all states, missing module, broken design, broken banner, kill switch. The twenty pictures were looked at.
 - `soos-lock-widget` in a private headless sway 1.9 at 2560x1600 against a stand-in daemon: 24 pictures
-  looked at. No measurable CPU at rest; during a scan about 9 % of one core for the curtain and 4 % for
-  the banner; 36 MB resident.
+  looked at, and the alarm vignette over both designs. No measurable CPU at rest; during a scan 9 to
+  11 % of one core for the curtain and 4 % for the banner; during the alarm 7 % and 2 %; 36 MB resident.
 
 ## 6. Not done
 

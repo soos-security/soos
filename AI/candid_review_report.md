@@ -1,79 +1,115 @@
 # Candid Review Report
 
-- **Date**: 2026-12-26 (fifth review; replaces the one of `a682fbfd…`)
-- **Target Branch**: `feat/gnome-lock-designs`
-- **Base (merge-base)**: `309fc5b8` (the merge of `2053e2bb`, which holds `origin/main` `58ce053b`, is staged and not committed)
-- **Reviewed-Diff-Fingerprint**: `4235b39debc2d91ba52f657a22130066dd77d65851bc6a2a540a6d499f3b1117`
-- **Audited Files**: the 55 files of the patch. Read in full: every change since `d7d3ba4f` except
-  `AI/audits/2026-12-24/**` and walkthrough 481, which are byte for byte those of `origin/main`. The design files of
-  `d7d3ba4f` that did not change since then rest on the fourth review and on the runs below.
-
-**Fingerprint after the merge commit.** Once the merge is committed, the merge-base becomes `58ce053b` and the same
-tree gives `4235b39debc2d91ba52f657a22130066dd77d65851bc6a2a540a6d499f3b1117` (computed by `candid_subagent.sh` in a
-scratch clone holding that commit). That diff is this one without the 14 files already in `origin/main`, so this
-review covers it too. The pre-push hook and CI will ask for that value.
+- **Date**: 2026-12-26
+- **Target Branch**: `feat/lock-designs-everywhere`
+- **Base (merge-base)**: `b9847b5e`
+- **Reviewed-Diff-Fingerprint**: `50778a3828f391f5f9cff090dd307f2792d7122d401272cdd72643b8af34c018`
+- **Audited Files**: the patch is stacked. Read in full: what this branch adds on `feat/gnome-lock-designs`
+  (`crates/lockstatus`, `crates/lock-eyes/src/design.rs`, `crates/lock-widget`, `packaging/quickshell/SoosLockDesigns`,
+  `packaging/kde`, `packaging/lockscreen`, `packaging/{arch,rpm}`, `nix/package.nix`, `scripts/{install,uninstall,setup}.sh`,
+  the two QML check scripts, the lock-screen contracts, spec, ADR, matrix rows, walkthrough 492, `Docs/LOCKSCREEN_WIDGET.md`).
+  The commits of `fix/logo-single-shape` and `feat/gnome-lock-designs` were approved before and were only listed here.
 
 ## 1. Executive Summary
 
-No defect was found. The merge took each side unchanged: the logo files equal `2053e2bb`, the design files equal
-`d7d3ba4f`, and `AI/DECISIONS.md` keeps both ADRs of 2026-12-26 with no line lost. The banner draws the welded logo with
-sharp edges and no joint. No unlock path, input, spawn, timer or signal changed.
+No unlock path, input, IPC, PAM or secret is touched, and `--design`, the installers and the raster bounds hold. Two
+MAJOR findings block: the QML banner can stay without its logo, or without the word of the state, after two quick
+changes (reproduced); and two contracts said to be carried to the shared QML module (its words, and the still picture
+of reduced motion) are pinned by no test, as a mutation run shows.
 
 ## 2. Test Changes
 
-- `lockscreen_gnome_contract.rs` (LKG8): follows the one-shape `WORDMARK`; still compares every number and letter with
-  `brand.rs`, and now also pins one path, the width 512 and the stroke of whole pixels. Stricter.
-- `remote_brand_contract.rs` (RMC83, RMC84), `desktop_metadata_contract.rs` (DSK4), `theme_tests.rs` (GUX5): pin the
-  new drawing instead of the old one, by owner decision (ADR "The SOOS Logo Is One Welded Shape"). Exact comparisons
-  stay exact; GUX5 goes from "at least 6" to "exactly 3" subpaths.
-- New: `brand_logo_contract.rs` (LOG1-LOG3), LOG4.
-- The card assertions removed from `lockscreen_gnome_contract.rs` belong to `d7d3ba4f` and were justified in the
-  fourth review (spec section 7).
-- No `#[ignore]`, `should_panic` or tolerance was added.
+- `lock_widget_scene_tests.rs`, `lock_widget_render_tests.rs` (LKA8 to LKA10, RVI6, DBI22): the ring, star and shake
+  assertions go with the drawing (owner decision, spec section 7). Loop bound, transient error, neutral answer, daemon
+  epoch, clock skew, tiny surfaces, box and pixel equality are kept, some stricter (`paint_widget` now equals
+  `paint_full` inside the box). Not the same: finding M4.
+- `lock_widget_vignette_tests.rs` (ITA46): now over three designs; one assertion is looser than needed, finding S1.
+- `lock_widget_lost_sign_tests.rs` (LMS8): kept for banner and off; the curtain gets a clear-of-the-words rule. Justified.
+- `lockscreen_kde_contract.rs`: LKK4 extended by the second fixed command, justified. LKK5, LKK6 and LKK8 lost
+  assertions that have no replacement: finding 2. LKK9 narrowed on purpose: finding M3.
+- `lockscreen_adapters_contract.rs` (LKA11, LKA12): one allowed dependency and other colours. Justified.
+- `lock_eyes_contract.rs`: `code_only` made visible to the crate. No assertion changed.
+- New: `lockstatus_design_tests.rs`, `lock_designs_contract.rs`, `test_lde11_install_and_uninstall_the_designs`.
+- No `#[ignore]`, no `should_panic`, no new tolerance escape.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Old and new wordmark compared at 524,288 points (0.25 unit apart), widths matched: no difference; winding numbers are
-  only 0 and 1, so no renderer can fill a spike or a crossing by mistake: PASS.
-- Old and new Android mark at 64,516 points: no difference; it is the exact complement of the two icon spikes: PASS.
-- Banner in the real shell at 2560 and at 1920 pixels wide (both give the island an odd width): straight edges go from
-  background to full in one pixel, the joints of S and O and of the star show no line: PASS.
-- Logo against the line below it for the whole range of scales (0.5 to 2): no overlap: PASS.
-- Other copies of the old drawing: none left in a product file; the KDE card uses the two-spike star: PASS.
-- README pictures: only the header band changed, digests match `MANIFEST.toml`: PASS.
+- `soos-lockstatus --design`: missing file, FIFO, relative `XDG_CONFIG_HOME`, no home, full stdout, another mode, unknown
+  option: `banner` or nothing, exit 0, no stderr → PASS.
+- Widget, partial repaint with two buffers: the curtain damages the whole surface; the banner repaints and damages its
+  whole box; the lost-mode sign repainted outside that box rewrites identical pixels → PASS.
+- Widget, a new scan seen while the last one still shows → FINDING M1. Alarm vignette over the curtain → FINDING M2.
+- QML host: broken curtain, broken banner, an eyes core that throws while it is created → falls back, PASS.
+- QML banner, `idle, scanning, idle` and `scanning, idle, scanning` in less than 180 ms → FINDING 1.
+- KDE: kill switch, missing module, fixed commands, setting read once → PASS (probe run with Qt 6).
 ### PAM Concurrency & Deadlines
-Not touched: PASS.
+- Nothing in `crates/pam`, `crates/daemon` or `crates/protocol` changes → PASS.
 ### Panic Safety & Fail-Closed
-The new banner code runs in the constructor that already falls back to the notice; the injected faults still leave the
-banner and the notice: PASS.
+- Shape, text and rectangle code at 1x1 to 8192 px, NaN and clipped geometry: checked access, saturating arithmetic → PASS.
 ### Test Integrity & Anti-Weakening
-See section 2: PASS.
+- Mutation in a scratch copy: another word for Not recognized in the three designs, and reduced motion removed from
+  `Curtain.qml` and `Banner.qml`: all 255 `lock` contracts still pass → FINDING 2.
 ### Memory, Bounds & Secrets
-No new input, file or log: PASS.
+- Buffer and cache budgets unchanged; the setting is read bounded and owner-checked, only one of four words is printed → PASS.
 ### Supply Chain & Automation
-No dependency, workflow or script change since `d7d3ba4f`: PASS.
+- No new external crate. Installer: links refused, files tracked for rollback; uninstaller: named files only, foreign file
+  and link kept; `setup.sh` compares the new files; Arch, RPM and Nix list the six files and the picture → PASS.
 ### English-Only Policy
-PASS.
-
-Runs: `soos-invariants` 1755 passed, `soos-gui` all passed, `soos-remote` all passed, `soos-lock-eyes` 38 passed,
-`cargo fmt --check` clean, clippy with `-D warnings` clean on `soos-invariants`, `soos-gui` and `soos-lock-eyes`,
-`scripts/gnome_lockscreen_check.sh` 105 checks and RESULT ok (and again on a scratch copy at 1920 x 1080),
-`scripts/candid_review.sh` passed.
-
-One clippy run first failed with "could not find `design` in `soos_lock_eyes`". The cause is the shared `target`
-directory: it holds builds of that crate made from the logo branch, which has no `design.rs`. With an empty target
-directory the same commands pass, so it is not a defect of the diff.
+- PASS.
 
 ## 4. Detailed Findings & Action Items
 
-1. **[SUGGESTION]** `AI/walkthroughs/488_logo_single_shape.md`, section 5 — it still lists the GNOME banner's own copy of
-   the logo as left to do; this merge does it. Walkthrough 484 says so, so nothing is wrong, only out of date.
+- **[MAJOR] 1** `packaging/quickshell/SoosLockDesigns/Banner.qml:61` — `say()` compares the new word with `label.text`,
+  which changes only 180 ms later, in the middle of `swap`. A change back within that time returns early and leaves the
+  running animation with targets for the other word. Reproduced offscreen, 100 ms apart and 3 s later: `idle, scanning,
+  idle` leaves the island empty (logo opacity 0); `scanning, idle, scanning` shows the logo and hides "Scanning"
+  (opacity 0). It stays so until the next change. Reachable: on KDE a run that answers late is followed by the next one
+  a few milliseconds after, and any failed run reads Idle; in quickshell two lines are read together after a stall, and
+  the end of the bridge sets Idle at any time. The GNOME extension compares with the last word asked for (`_word`).
+  Correction: do the same, and add both sequences to `scripts/lock_designs_qml_check.sh`.
+- **[MAJOR] 2** `tests/invariants/src/lockscreen_kde_contract.rs:377` and `:462` — the comments say that the words on the
+  screen and the absence of motion with `reduced` are pinned by `lock_designs_contract.rs`. They are not: that file never
+  reads the `words` maps, and LDE5 checks only the beats. Before, LKK5 pinned the four words and LKK6 the 0 ms change and
+  the skipped shake. The QML probes skip in CI and see only some words. Example: a design that prints a refusal reason on
+  the lock screen passes CI. Correction: pin the three `words` maps against `format.rs`, and the `reduced` guards of
+  `Curtain.qml` (`settle`, the `Behavior`) and `Banner.qml` (`say()`).
+- **[MINOR] M1** `crates/lock-widget/src/scene.rs:216` and `:229`; `packaging/quickshell/SoosLockDesigns/Curtain.qml:70`
+  — "nothing jumps" (`scene.rs:12`, `Docs/LOCKSCREEN_WIDGET.md:365`) is not true. Widget: a new scan sequence seen while
+  Scanning still shows restarts the beats without settling; at 1030 ms the outer level goes from 0.74 to 0.34 in one
+  frame. QML: from Not recognized to Scanning, `wave()` stops `settle`, and the level goes from 0.05 to 0.34 at once.
+  Settle from the shown level, or correct both texts.
+- **[MINOR] M2** `crates/lock-widget/src/wayland.rs:618` — with the curtain, the alarm vignette is mixed with plain blue
+  and written opaque, so its bands erase the light of the curtain (the lowest 18 % of the height, where the light is)
+  at each flash, with a visible edge during a scan. `Docs/LOCKSCREEN_WIDGET.md:838` says the bands lie under it. Say so,
+  or blend.
+- **[MINOR] M3** `tests/invariants/src/lockscreen_kde_contract.rs:600`, `AI/walkthroughs/492_lock_designs_everywhere.md:40`
+  — LKK9 is disclosed as narrowed, and the ADR and matrix name the five files that stay guarded. The walkthrough however
+  says that a KDE change set may now touch `args.rs` and `main.rs`; it may also touch `alarm.rs`, `face.rs`,
+  `lost_mode.rs`, `motion.rs`, `lib.rs` (socket path, budgets, poll limits) and `Cargo.toml`. Exempt only the two files
+  (and the tests), or write what is really open.
+- **[MINOR] M4** `AI/walkthroughs/492_lock_designs_everywhere.md:39`, spec section 7, matrix LKA8, `scene.rs:7` — "words
+  in the first frame" with "the same strictness" is not true for the banner, the default design: its first frame still
+  shows the old content (`test_lde9_the_banner_is_drawn_as_agreed` asserts it) and the new words start after 180 ms. The
+  user page section 8 says it correctly; the records must too.
+- **[MINOR] M5** `packaging/kde/org.soos.lockscreen/contents/ui/SoosFeed.qml:39` — `failures` counts shakes that no longer
+  exist and nothing reads it. Remove it. `crates/lockstatus/src/motion.rs:11-21` still describes the shake and the star.
+- **[SUGGESTION] S1** `crates/lock-widget/tests/lock_widget_vignette_tests.rs:480` — `|| b == BLUE` accepts a missing
+  vignette on any pixel of the curtain; limit it to `layout.notice`.
+- **[SUGGESTION] S2** `Docs/LOCKSCREEN_WIDGET.md:1613` — "It combines with no other option": `--design --socket X` and
+  `--design --reduce-motion` are accepted and print the word.
+- **[SUGGESTION] S3** (older than this branch, not counted) `crates/lock-widget/src/wayland.rs:558` — the damage of the
+  vignette bands compares with the state of the buffer being drawn, not with the one last committed. With the banner and
+  a compositor that holds buffers, an "off" buffer can follow an "on" one without damage, and red bands can stay. Found by
+  reading, not reproduced.
 
-Not covered: GNOME 45 and 47 to 51, X11, HiDPI and fractional scaling, the logo on a real lock screen (LKD12 pending), an
-Android phone (LOG5 pending), a browser rendering of the page and icons, `cargo deny` (not installed), and the full
-workspace gate.
+Tests run: `soos-lock-widget`, `soos-lock-eyes`, `soos-lockstatus` all pass; `soos-invariants -- lock`: 254 pass and
+`test_lkg7_*` fails, as documented for the stacked branch. Both QML probes pass with Qt 6.
+
+Not checked: real Plasma 6, quickshell, swaylock-plugin or hyprlock (LDE13); the widget in a headless compositor and the
+CPU figures of the walkthrough; the full workspace gate, clippy, `cargo deny`; package builds; that the PNG was rendered
+from the SVG (only its size, format and pinned sum).
 
 ## 5. Final Verdict
 
-**VERDICT: APPROVED**
+**VERDICT: CHANGES_REQUESTED**
