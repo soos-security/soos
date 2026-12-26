@@ -253,7 +253,8 @@ fn test_lki2_adapters_are_optional_artifacts() {
 }
 
 /// LKI3: a late failure (model verification) rolls back the adapters too: the stage is left
-/// exactly as it was, and an existing older extension file gets its previous content back.
+/// exactly as it was, an existing older extension file gets its previous content back and an
+/// existing directory its previous mode.
 #[test]
 fn test_lki3_late_failure_rolls_back_the_adapters() {
     let dir = scratch("rollback");
@@ -263,6 +264,17 @@ fn test_lki3_late_failure_rolls_back_the_adapters() {
     fs::create_dir_all(previous.parent().unwrap()).unwrap();
     fs::write(&previous, "// previous version\n").unwrap();
     fs::set_permissions(&previous, fs::Permissions::from_mode(0o644)).unwrap();
+    // Existing soos-owned directories with other modes: the run changes them, the rollback
+    // puts them back. Explicit modes, so that the test does not depend on the umask.
+    for (rel, mode) in [
+        (EXT_STAGE_DIR, 0o775),
+        ("usr/share/soos/quickshell/SoosLockEyes", 0o775),
+        ("usr/share/soos/quickshell/SoosLockEyes/core", 0o775),
+        ("var/lib/soos/biometrics", 0o755),
+    ] {
+        fs::create_dir_all(stage.join(rel)).unwrap();
+        fs::set_permissions(stage.join(rel), fs::Permissions::from_mode(mode)).unwrap();
+    }
     let before = tree(&stage);
 
     let model = dir.join("model.onnx");
