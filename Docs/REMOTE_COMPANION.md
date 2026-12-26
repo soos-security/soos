@@ -157,8 +157,8 @@ sign-in screen; the passkey login (`POST /api/auth/login/options` and `/verify`)
 are served on the tailnet too, with the caller's own limiter key and challenge pool, and the
 session cookie is the Funnel one (8 h absolute lifetime). The read routes (status, events,
 alerts, notification devices, camera state, battery, offline history, passkeys, auth state)
-stay open on the tailnet without signing in, except the history of locks and unlocks
-(`GET /api/activity`, section 2s), which says when you were at the PC, and the routes that verify a fresh passkey per
+stay open on the tailnet without signing in. One read is not: the history of locks and unlocks
+(`GET /api/activity`, section 2s) says when you were at the PC, so it needs a web session. The routes that verify a fresh passkey per
 action (unlock, lost mode, camera start, ring start, intruder disarm) or an enrollment code
 (registration) are unchanged. Without `rp_id` no passkey and so no session can exist: those
 routes keep their one-tap tailnet behaviour (the self-origin refusal still applies).
@@ -2507,7 +2507,8 @@ Then `systemctl --user restart soos-remote`. To turn it off, set `false` and res
 - **How the PC was opened.** An unlock from the phone page is known here. For a face, an arrival, a tap, a security key
   or a USB stick, the service asks the daemon once per unlock (`Docs/IPC_PROTOCOL.md` section 21). A password is never
   named: soos does not know it for certain. A daemon older than the question writes a line for each one, so it is
-  only tried once at the start and every 10 minutes.
+  only tried once at the start and every 10 minutes. (A daemon replaced by an older one while the service runs writes one
+  line at the next unlock; then only the tries every 10 minutes.)
 - **Who can read it.** Only a phone with a web session, on the tailnet too. Reading it does not extend the session.
 - **It decides nothing.** Any program of your account can change `LockedHint`: the history is information, never proof.
 
@@ -2519,8 +2520,10 @@ console empties the history, and so does its end.
 **What can be wrong.** A yes of soos that opened nothing can name an unlock made with a password within the next 10 s.
 
 **What "in memory only" does not cover.** The journal already has dated lines for an arrival, an accepted tap and an
-unlock from the phone; that does not change. When your account already uses all its connections to the daemon, the
-question is refused and the daemon writes its usual "Connection limit reached" line. A hibernation image contains the
+unlock from the phone; that does not change. When your account already uses both its connections to the daemon (the
+camera view and another client), the question is refused and the daemon writes its usual line, "Non-Auth message on the
+auth-reserved connection"; nothing more is asked for 10 minutes. When the reserved one is taken too, the line is
+"Connection limit reached" and can come back at the next unlock. A hibernation image contains the
 memory of the service: use an encrypted swap, or no hibernation. While lost mode is on, new unlocks have no method, so a
 signed-in phone can suspect it. An allowed tailnet login can still watch `/api/status` live and keep its own list.
 
@@ -2587,7 +2590,7 @@ key's `--<feature> on` (security review 2026-11-10, GitHub #480; GitHub #678). I
 a `remote.toml` you wrote yourself is first saved as `remote.toml.bak-<UTC>`, mode 0600, and its
 explicit `false` values and the hardening keys `allowed_hosts`
 (written as `["<rp_id>"]`), `push_previews`, `battery_status`, `lock_screen_programs` and
-`credentials_path`, and the settings `vapid_subject` and `poll_interval_ms` (GitHub #597) are kept, but no table, not even an `[android]` override (section 2o); a file setup cannot read entirely keeps every feature off),
+`credentials_path`, and the settings `vapid_subject`, `poll_interval_ms` (GitHub #597) and `unlock_history` (GitHub #921) are kept, but no table, not even an `[android]` override (section 2o); a file setup cannot read entirely keeps every feature off),
 runs `scripts/install_remote.sh`, validates the file with `soos-remote passkeys list`, enables
 and starts the user units, creates the daemon `[preview]` section when `/etc/soos/daemon.toml`
 does not exist yet, and prints the steps below that need your Tailscale account (it runs no
@@ -3020,7 +3023,8 @@ reason classes.
   `allow_lock = false` (or `allow_lock_funnel = false` for Funnel) turns it off, and
   `soos-remote passkeys remove N` drops the sessions of a passkey (GitHub #607).
 - **Stolen Funnel session cookie** (review RWAN-01, GitHub #614, #749). A copied
-  `__Host-soos_session` cookie reads the status and locks the PC over Funnel without a passkey
+  `__Host-soos_session` cookie reads the status (and the locks and unlocks of the last 24 hours when `unlock_history` is on,
+  section 2s) and locks the PC over Funnel without a passkey
   until its session expires (15 min idle, refreshed by each request; 8 h absolute). Remedy:
   `soos-remote sessions revoke-all` on the PC ends every web session at its next request or
   keep-alive without removing a passkey (section 2b); sign in again on your phone afterwards. A

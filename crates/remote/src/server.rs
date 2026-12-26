@@ -451,7 +451,6 @@ impl<S: SessionSource> ServerState<S> {
         self
     }
 
-    /// Wires the battery level (production and tests). Ignored unless
     /// Turns the lock and unlock history on (`unlock_history = true`, GitHub #921). Ignored without
     /// `rp_id`: nobody could sign in to read it, so nothing is kept.
     #[must_use]
@@ -460,6 +459,7 @@ impl<S: SessionSource> ServerState<S> {
         self
     }
 
+    /// Wires the battery level (production and tests). Ignored unless
     /// `config.battery.enabled` (ADR 2026-10-07 "Live Battery Level in `soos-remote`" item (4)).
     #[must_use]
     pub fn with_battery(mut self, source: Arc<dyn BatterySource>) -> Self {

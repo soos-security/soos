@@ -142,8 +142,9 @@ One note under the thread, by state of the history:
 
 - This feature writes nothing itself. The system journal already holds dated lines for an arrival, an
   accepted tap and an unlock from the phone. That does not change.
-- When the account already uses all its connections to the daemon (camera view plus another client),
-  the question is refused and the daemon writes its usual "Connection limit reached" line at that time.
+- When the account already uses both its connections to the daemon (camera view plus another client), the
+  question is refused and the daemon writes its usual line, "Non-Auth message on the auth-reserved connection",
+  at that time. When the reserved connection is taken too, the line is "Connection limit reached".
 - A hibernation image contains the memory of `soos-remote` and of the daemon. `MemorySwapMax=0` works
   only when the memory controller is delegated to the user manager. The advice is the one of the camera
   view: encrypted swap, or no hibernation.
@@ -391,7 +392,7 @@ it would write the time of every unlock to the journal, against the decision of 
 |---|---|
 | Old daemon, new `soos-remote` | "Unlocked" without a method. One line per 10 minutes in the journal, never one per unlock |
 | New daemon, old `soos-remote` | The request is never sent |
-| Current daemon, no connection left for the account | No method for this unlock, one journal line (2.4), then a pause until the next probe |
+| Current daemon, no connection left for the account | No method for this unlock, one journal line (2.4), then a pause until the next probe. No pause when the reserved connection is taken too: the client cannot tell this from an absent daemon, so the next unlock may leave a line as well |
 | `pam_soos.so` | No change |
 
 ### 5.4 Latency of authentication
@@ -761,7 +762,7 @@ Who could gain something from this step, and what stops them.
 | The history slips into an answer that is open on the tailnet | Its own route. Status, event stream and `auth/state` do not name it | ACT14 |
 | It records without a decision of the owner | Off by default. Off means no task, no bus call and no question to the daemon | ACT15, ACT19 |
 | The page asks by itself, so a forgotten phone stays signed in | The session is checked with `Touch::Keep` on both paths | ACT25 |
-| The time of an unlock reaches the journal | No log line in the client, the runtime and the handler; no `Debug` on what holds times; no audit line. An old daemon is probed at times that no unlock decides | ACT17, ACT24 |
+| The time of an unlock reaches the journal | No log line in the client, the runtime and the handler; no `Debug` on the history; no audit line. An old daemon is probed at times that no unlock decides | ACT17, ACT24 |
 | It reaches the disk | No file. The body of the answer is wiped after it is written, as for every answer | ACT17 |
 | The history, or a wrong word of the daemon, opens something | It is read at one place, the answer. `unlock_flow` only writes to it, after `UnlockSession` was sent | ACT18 |
 | A slow bus or daemon delays an unlock from the phone | `unlock_flow` takes one short lock that is never held over an await | ACT16 |
