@@ -45,6 +45,10 @@ const UNAVAILABLE_BACKOFF: Duration = Duration::from_millis(100);
 /// Delay between reconnection attempts after a transport failure.
 const RECONNECT_DELAY: Duration = Duration::from_millis(200);
 
+/// Without a question from the app for this long, no page shows the camera: the service is asked for
+/// nothing, so its camera goes to sleep.
+const REST_AFTER: Duration = Duration::from_secs(2);
+
 /// Failure reported by the daemon (or the transport) for a preview request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum IpcPreviewError {
@@ -84,6 +88,8 @@ pub struct IpcCameraManager {
     latest_frame: Arc<ArcSwapOption<Frame>>,
     is_ready: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    /// The app asked for a picture since the thread last looked.
+    wanted: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<IpcPreviewError>>>,
     status: Arc<CameraStatusCell>,
     worker_handle: Option<JoinHandle<()>>,
@@ -96,6 +102,7 @@ impl IpcCameraManager {
         let latest_frame = Arc::new(ArcSwapOption::empty());
         let is_ready = Arc::new(AtomicBool::new(false));
         let running = Arc::new(AtomicBool::new(true));
+        let wanted = Arc::new(AtomicBool::new(true));
         let last_error = Arc::new(Mutex::new(None));
         let status = Arc::new(CameraStatusCell::new());
 
@@ -104,6 +111,7 @@ impl IpcCameraManager {
             had_frame: AtomicBool::new(false),
             is_ready: Arc::clone(&is_ready),
             running: Arc::clone(&running),
+            wanted: Arc::clone(&wanted),
             last_error: Arc::clone(&last_error),
             status: Arc::clone(&status),
         };
@@ -119,6 +127,7 @@ impl IpcCameraManager {
             latest_frame,
             is_ready,
             running,
+            wanted,
             last_error,
             status,
             worker_handle: handle,
@@ -169,7 +178,7 @@ impl CameraManager for IpcCameraManager {
     }
 
     fn notify_activity(&self) {
-        // Querying preview frames continuously wakes daemon camera activity on demand.
+        self.wanted.store(true, Ordering::Release);
     }
 
     fn stop(&self) {
@@ -204,6 +213,7 @@ struct WorkerState {
     had_frame: AtomicBool,
     is_ready: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    wanted: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<IpcPreviewError>>>,
     status: Arc<CameraStatusCell>,
 }
@@ -232,6 +242,15 @@ impl WorkerState {
 
     fn not_ready(&self) {
         self.is_ready.store(false, Ordering::Release);
+    }
+
+    /// Nobody looks: nothing of the last picture is kept, and the next one is a first one.
+    fn rest(&self) {
+        self.not_ready();
+        self.latest_frame.store(None);
+        self.had_frame.store(false, Ordering::Release);
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.status.set(CameraStatus::Starting);
     }
 }
 
@@ -401,13 +420,18 @@ enum PollStep {
     Cadence,
     /// Keep polling on the same connection after the given back-off.
     Continue(Duration),
+    /// The service ended a connection that was answering, as it does every 30 s: connect again at
+    /// once. It is a failure only if that connection fails too.
+    Renew,
     /// Drop the connection and reconnect after `RECONNECT_DELAY`.
     Reconnect,
     /// Stop the worker permanently (authorization refused).
     Stop,
 }
 
-fn poll_once(stream: &mut UnixStream, uid: u32, state: &WorkerState) -> PollStep {
+/// One request. `answered`: this connection has already answered one.
+fn poll_once(stream: &mut UnixStream, uid: u32, state: &WorkerState, answered: bool) -> PollStep {
+    let started = Instant::now();
     match request_preview(stream, uid).and_then(|mut resp| frame_from_preview(&mut resp)) {
         Ok(Some(frame)) => {
             state.latest_frame.store(Some(Arc::new(frame)));
@@ -443,6 +467,10 @@ fn poll_once(stream: &mut UnixStream, uid: u32, state: &WorkerState) -> PollStep
             state.not_ready();
             PollStep::Continue(UNAVAILABLE_BACKOFF)
         }
+        // A service that hangs is not one that hung up.
+        Err(IpcPreviewError::Io) if answered && started.elapsed() < RECONNECT_DELAY => {
+            PollStep::Renew
+        }
         Err(err @ (IpcPreviewError::Protocol | IpcPreviewError::Io)) => {
             state.set_error(Some(err));
             state.not_ready();
@@ -453,8 +481,22 @@ fn poll_once(stream: &mut UnixStream, uid: u32, state: &WorkerState) -> PollStep
 
 fn run_ipc_camera_worker(socket_path: PathBuf, state: &WorkerState) {
     let uid = nix::unistd::getuid().as_raw();
+    let mut asked = Instant::now();
+    let mut wanted = || {
+        if state.wanted.swap(false, Ordering::AcqRel) {
+            asked = Instant::now();
+        }
+        asked.elapsed() < REST_AFTER
+    };
 
     while state.running.load(Ordering::Acquire) {
+        if !wanted() {
+            state.rest();
+            thread::sleep(UNAVAILABLE_BACKOFF);
+            continue;
+        }
+        // shortcut: no deadline for a hung service whose queue is full (the pages stop reading the
+        // picture after 1 s), needed when a page shows more than that.
         let mut stream = match UnixStream::connect(&socket_path) {
             Ok(s) => s,
             Err(_) => {
@@ -465,12 +507,20 @@ fn run_ipc_camera_worker(socket_path: PathBuf, state: &WorkerState) {
             }
         };
         configure_stream(&stream);
+        let mut answered = false;
+        let mut renew = false;
 
-        while state.running.load(Ordering::Acquire) {
+        while state.running.load(Ordering::Acquire) && wanted() {
             let started = Instant::now();
-            match poll_once(&mut stream, uid, state) {
+            let step = poll_once(&mut stream, uid, state, answered);
+            answered = true;
+            match step {
                 PollStep::Cadence => thread::sleep(frame_cadence_delay(started.elapsed())),
                 PollStep::Continue(delay) => thread::sleep(delay),
+                PollStep::Renew => {
+                    renew = true;
+                    break;
+                }
                 PollStep::Reconnect => break,
                 PollStep::Stop => {
                     state.running.store(false, Ordering::Release);
@@ -480,6 +530,9 @@ fn run_ipc_camera_worker(socket_path: PathBuf, state: &WorkerState) {
         }
 
         drop(stream);
+        if renew {
+            continue;
+        }
         state.not_ready();
         if state.running.load(Ordering::Acquire) {
             thread::sleep(UNAVAILABLE_BACKOFF);

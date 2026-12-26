@@ -6,6 +6,11 @@ Normative motion specification for the desktop GUI (`crates/gui`, egui 0.35) and
 contract `AI/tester_contract_motion.md`; static invariants `tests/invariants/src/ui_motion_spec_contract.rs`
 (matrix UIM1–UIM6).
 
+**Amended on 2026-12-25** for the desktop app by ADR "[2026-12-25] New Interface of the soos App" (GitHub #920):
+section 13 replaces, in `soos-gui` only, principles 1 and 2 of section 1 where it says so, the star of section 5, rows
+G2, G3, G4 and G8 of section 7, the idle rule of section 9 and the start-up of section 12 from 8.0 s on. Everything
+else applies unchanged, and the older text stays as the history of the web app and of the shared tokens.
+
 This document is a specification. The motion lands in two pull requests: `feat/remote-motion`
 (`style.css`, class hooks in `app.js`) and `feat/gui-motion` (GitHub #438: `theme.rs` tokens, `motion.rs`,
 `motion/portal.rs`, animated widgets; walkthrough 234). A third, `test/ui-motion-owner-check`, records the
@@ -135,7 +140,7 @@ the same damped oscillator over each frame's `dt` (exact and frame-rate independ
   `app.js` already sets synchronously. No new `:has()` selector is added: RXB-S7 pins exactly five.
 - **Pending**: while an action waits for its answer, the star turns a quarter turn per `--t-pending`
   (1.2 s, standard easing): a calm tick, not a spinner. It replaces `egui::Spinner` in
-  `camera_status.rs` and `header.rs`. Web: the loop is scoped to `.is-pending`, set when `app.js` sets
+  `camera_status.rs` and in the former header. Web: the loop is scoped to `.is-pending`, set when `app.js` sets
   `lockRequestedAt` / `unlockRequestedAt` (for unlock, after the passkey assertion, never during
   `window.confirm` or the passkey sheet) and cleared with it, so it lasts at most `LOCK_CONFIRM_UI_MS` /
   `UNLOCK_CONFIRM_UI_MS` = 5000 ms, within WCAG 2.2.2's 5 s limit.
@@ -227,7 +232,7 @@ instant change:
 | G2 | Header daemon switch | thumb on the spring (retargetable), track colour cross-fade `T_SHORT` standard (replaces the fixed 0.15 s); busy: the pending star replaces the `egui::Spinner`; the authorization text stays visible |
 | G3 | Tabs | a pill indicator slides between tabs (`T_MEDIUM`, `EASE_STANDARD`); labels change colour `T_FAST` |
 | G4 | Cards and stat tiles | on a mode or tab change, cards fade in and rise `RISE_PX` (`T_MEDIUM`, `EASE_ENTER`), staggered `T_STAGGER`, at most 6; a stat tile whose caption or em dash / value presence changes fades its value in over `T_SHORT`, but only when the previous content had been on screen for at least 2 × `T_SHORT`: a change during a running fade never restarts it and a change sooner after a fade is drawn at once, so a caption flickering with face detection is fully opaque at most `T_SHORT` after the first change (`motion::fade_in_on_stable_change`); live numeric updates under the same caption are drawn at once (never counted up, never faded at camera rate) |
-| G5 | Banners (`widgets::banner`) | enter with a fade and `SLIDE_PX` (`T_SHORT`, `EASE_ENTER`), leave in `T_SHORT_EXIT` (`EASE_EXIT`); a kind change cross-fades the colours; nothing auto-dismisses (there is no toast component and none is added) |
+| G5 | Banners | enter with a fade and `SLIDE_PX` (`T_SHORT`, `EASE_ENTER`), leave in `T_SHORT_EXIT` (`EASE_EXIT`); a kind change cross-fades the colours; nothing auto-dismisses (there is no toast component and none is added) |
 | G6 | Progress bar | the fill eases toward its target in `T_MEDIUM` with `EASE_STANDARD` (replaces the fixed 0.25 s) |
 | G7 | Camera status card (`camera_status.rs`) | a new banner state is drawn on the frame it arrives (security truth first: the previous text is never kept on screen); an Info state fades in over `T_SHORT`, its title colour cross-fading from the previous severity's colour, while a Warning or Error is drawn at full opacity in its own colour on that frame (a problem is never faded in); the pending star replaces the spinner of Info states |
 | G8 | Star tiles | turn 45° with the spring when the confirmed daemon state changes (section 5) |
@@ -380,3 +385,92 @@ the cubic out curve.
 - **Window**: the four-blade star cut-out reveals the real app; only its curved edges carry the pink rim, the
   straight edges through the centre never draw a line; cut-outs are filled and stroked so no hairline survives.
 - **3D**: perspective 1500 px about the window centre; only `translateZ`, `rotateX`, `rotateY` on whole blocks.
+
+## 13. The new interface of `soos-gui` (ADR 2026-12-25)
+
+ADR "[2026-12-25] New Interface of the soos App" in `AI/DECISIONS.md` (GitHub #920); the look is in
+`Docs/UI_DESIGN.md`; prototype `Docs/prototypes/desktop_interface_prototype.html`; matrix DUI1 to DUI119. The drawings
+are in `soos-scene` (`Docs/SCENE_CRATE.md`), the shell in `crates/gui/src/interface/`.
+
+### 13.1 What stays above everything
+
+1. **Truth first** (section 1, principle 6) is unchanged. A state is written before any movement starts and no movement
+   leads it.
+2. **A warning does not move.** Notices, the "service paused" sentence over the picture and the message of a camera
+   problem are drawn whole, at their place, on the first frame, also in the middle of a change of page or of the
+   start-up. Nothing fades them in and nothing covers them. A tile that holds a warning or a refusal (a value in the
+   amber or in the wine colour) stands whole with it: `Page::tile_that`. When another section of Settings opens, a group
+   that holds a warning is there at once and at its place, and the section that leaves is not drawn over it; the page of
+   the tour with the switches does the same. The note beside a setting that is closed says why its switch does not
+   answer; it belongs to its row and moves with it.
+3. **The picture and the face never move.** The camera picture keeps its place when the page changes between Live and
+   Enrollment; the box, the points and the colours over a face are the ones of the frame on screen (row G9).
+4. **Reduced motion** removes every movement of this section: no start-up, a still cascade, a plain change of page,
+   pipes and relief in their final state.
+
+### 13.2 Movements
+
+| # | Event | Movement |
+|---|---|---|
+| N1 | At rest | the light of the cascade runs slowly down the bands, for ever; the glass of the tiles follows it. The two waves share no short period, so no loop shows |
+| N2 | Change of page ("Fondu") | 0.28 s. Over `x` from 0 to 1: the old text leaves over 0 to 0.34, the new glass arrives over 0 to 0.6, the new text over 0.30 to 1, the old glass leaves over 0.55 to 1. The glass never disappears. The picture and the avatar, shared by Live and Enrollment, do not move. A second change during the first starts from what is on screen |
+| N3 | Tab | the pill of the opened tab fades in at its place (0.2 s); it does not slide |
+| N4 | Section of Settings | the marker slides to the section (0.36 s); the old page leaves in 0.17 s over 18 design pixels; after 0.06 s the title, then each group as one block, arrive in 0.38 s, 0.038 s apart, over 26 design pixels, in the direction of the list, curve `cubic-bezier(0.22, 1, 0.36, 1)` |
+| N5 | Switch, button, menu, dialog | `T_SHORT`, `T_FAST` and the easings of section 2 |
+| N6 | Message | shown for 3.6 s after an action really succeeded, then it leaves. A failure is a notice, never a message |
+| N7 | Score relief | one point every 220 ms, 64 points; the figure is refreshed every 330 ms at most and is held while the reading moves by less than 0.8 point; when the face goes, everything goes at once; when no new reading has come for 1 s, the score goes as well and the tile says so |
+| N8 | Pipes of the enrolment | one pipe stands up per sample the session holds, on a spring; four samples that come together stand up 0.09 s apart |
+| N9 | Avatar | follows the measured pose with `1 - exp(-16 dt)`; its eyes do not move |
+
+How the rows of section 7 stand in the new interface:
+
+| Row | Now |
+|---|---|
+| G2 | the knob of every switch rides the spring and the colour of its track crosses in `T_SHORT` (`interface/controls.rs`). The switch of the bar became the menu of the service; while an administrator prompt is open, a dialog says so beside the pending star (`interface/dialogs.rs`) |
+| G3 | replaced by N3 |
+| G4 | the cards arrive with N2. The words of the score fade in over `T_SHORT` when the tile begins to speak of something else (another person, no face), with `motion::fade_in_on_stable_change`, so a face that comes and goes at the rate of the camera never leaves them faint. "Refused" is a warning: it never fades |
+| G5 | a notice stands at once and leaves at once (13.1, rule 2) |
+| G6 | replaced by N8 |
+| G7 | unchanged, but for the pending star, which the card (`interface/feed.rs`) does not draw: it fades in over `T_SHORT` only for a camera on its way; a problem, and a card with a way out, stand whole on their first frame |
+| G8 | the star tile is gone; the state of the service is the colour of the line under the logo, written whole on the first frame that knows it |
+| G9, G10 | unchanged |
+
+Rows N1 and N6 are the two exceptions to section 1, principle 1 ("nothing moves while the user is idle"), and to row
+G5 ("nothing auto-dismisses"). Gradients, glass and the soft shadow of a tile are the exception to principle 2; the
+other prohibitions of that principle stay: no neon, no emoji, no confetti, no parallax, no particle, no animation
+library, no sound, no haptics.
+
+### 13.3 Start-up, "Orgue"
+
+Steps 1 to 11 of section 12.2 are unchanged up to 8.0 s: the wordmark, the star and its opening. Steps 12 and 13 are
+replaced, in `soos-gui`, by:
+
+| Time (s) | What happens |
+|---|---|
+| 6.5 + 0.03 x (6 - band) | behind the star, the light pours down each band of the cascade in 1 s, the centre column first |
+| 7.6 to 8.4 | seven organ pipes of light rise, mirrored, each at its own moment and height |
+| 7.95 to 9.35 | the sky glides to its colours at rest |
+| 8.35 to 9.15 | the pipes melt into the bands |
+| 8.48 + 0.24 d | each tile arrives in 1.25 s, glass first, then its text; `d` is the distance of its middle to the middle of the window, divided by half its width |
+| 8.6 | the bar comes down in 1.1 s |
+| 9.4 to 9.9 | the status line draws itself in the colour of the real state |
+| 10.0 | the start-up is over. Its last picture is the first one of the page: nothing jumps |
+
+- **A warning ends it.** The start-up ends at once, like a skip, when the camera is being viewed remotely, the alarm
+  went off, the developer store is in use, the camera has a problem or an action failed, whether this is known before
+  the first frame or in the middle. A service that is stopped does not end it: its sentence over the picture stands
+  whole from the first frame of the page, and the status line has its colour.
+- Everything of section 12.1 stays: once per launch, any click or key skips it and is not given to the page, reduced
+  motion never starts it, 12 s of visible time at most, no texture left behind. "Play now" in Settings plays it again
+  and is the only way to see it twice; while a notice is on screen or the camera has a problem it would end at once,
+  so the row says which one instead of the button. The preference "Opening animation" turns it off.
+- The first-run tour waits for its end.
+
+### 13.4 Repaint budget
+
+- The cascade is the one thing that moves at rest: at most 20 pictures per second, asked with `request_repaint_after`,
+  only while the window has the focus and is visible. Without the focus, minimised or covered, it stands still.
+- On Live and Enrollment the pictures of the camera carry it; no other frame is asked for.
+- On Profiles and Settings the analysis stops and the camera is not asked for pictures, so its light goes off.
+- Every other movement asks for frames only until it has arrived, as in section 9.
+- A drawing allocates nothing after its first frame (tested in `soos-scene`).

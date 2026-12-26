@@ -121,6 +121,7 @@ mod sd_notify_stamp_tests;
 mod sd_notify_tests;
 mod session_policy_tests;
 mod session_scope_tests;
+mod settings_catalogue_tests;
 mod sface_template_binding_tests;
 mod shutdown_exit_bound_tests;
 mod socket_dir_mode_tests;

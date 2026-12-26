@@ -50,7 +50,8 @@ fn raw_input(pass: usize) -> egui::RawInput {
     let mut input = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(w, h))),
         max_texture_side: Some(raster::MAX_SIDE),
-        time: Some(pass as f64),
+        // Sixty passes a second: a picture of the camera stands for one second only.
+        time: Some(pass as f64 / 60.0),
         predicted_dt: 1.0 / 60.0,
         focused: true,
         ..Default::default()

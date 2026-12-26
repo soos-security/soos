@@ -138,7 +138,7 @@ clock. The idle line is 79 bytes, the worst case (every time at `u64::MAX`) 135 
   (read every second), the kill switch and logind, and that starts and stops the ring; the status route
   `GET|HEAD /api/intruder-alarm`; the threshold file (read every second, written by the phone route); the `FileLight` that writes the alarm signal file through one sync point
   (`show`, a 10 s `refresh`, `clear`) while the machine says `flashing()`.
-- `soos-gui` (`src/intruder_switch.rs`): the "Intruder alarm" switch, which writes only the state file and never as
+- `soos-gui-onboarding` (`src/intruder_switch.rs`): the "Intruder alarm" switch, which writes only the state file and never as
   root, and shows the effective threshold and its origin (it reads the threshold file, never writes it); `probe_intruder_in` reads the signal file (bounded, owner-checked, never written) for the flashing subtitle.
 - `soos-lights` (`Docs/LIGHTS_CRATE.md`): reads the signal through `read_alarm_signal` and strobes the room
   lights with its own `LIGHTS_STROBE_STEPS` (reduced: `strobe::steps(true)`).

@@ -23,7 +23,12 @@ use eframe::egui;
 use soos_camera_v4l::{
     CameraError, CameraErrorKind, CameraManager, CameraStatus, MockCameraManager,
 };
-use soos_gui::camera_status::{camera_status_banner, render_status_banner, BannerSeverity};
+use soos_gui::camera_status::{camera_status_banner, BannerSeverity};
+use soos_gui::interface::camera::{card, Absence};
+use soos_gui::interface::feed::{self, Feed};
+use soos_gui::interface::grid::Grid;
+use soos_gui::interface::shell::{Page, Shared, Veil};
+use soos_gui::interface::stage::Stage;
 use soos_gui::IpcCameraManager;
 
 #[test]
@@ -97,17 +102,35 @@ fn test_status_banner_unreachable_daemon_mentions_daemon() {
 }
 
 #[test]
-fn test_render_status_banner_draws_in_egui_context() {
+fn test_status_banner_draws_in_egui_context() {
     let ctx = egui::Context::default();
-    let banner = camera_status_banner(&CameraStatus::Error {
+    soos_gui::theme::apply(&ctx);
+    let card = card(&Absence::Status(CameraStatus::Error {
         kind: CameraErrorKind::DeviceNotFound,
         failures: 2,
+    }));
+    let output = ctx.run_ui(Default::default(), |ui| {
+        let grid = Grid::new(ui.max_rect(), 0.0);
+        let glass = Stage::default().paint(ui, None);
+        let places = Page::places(ui);
+        let shared = Shared::own(Veil::FULL);
+        let mut page = Page::new(ui, grid, glass, Veil::FULL, shared, places);
+        let feed = Feed {
+            picture: None,
+            card: &card,
+            details: false,
+            paused: false,
+            busy: false,
+        };
+        let drawn = feed::show(&mut page, grid.live(6).get(0), &feed);
+        assert_eq!(drawn, Err(None), "no picture, and nothing asked");
     });
-    let _ = ctx.run_ui(Default::default(), |ctx| {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            render_status_banner(ui, &banner);
-        });
-    });
+    let says = |text: &str| {
+        output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(shape) if shape.galley.text() == text)
+        })
+    };
+    assert!(says(&card.title) && says(&card.text));
 }
 
 #[test]

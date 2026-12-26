@@ -23,12 +23,15 @@ use soos_inference_ort::{
 };
 use soos_vision::{PadInputModality, VisionPipeline, VisionPipelineConfig};
 
-use super::{AppTab, SoosApp};
+use super::{AppTab, Look, SoosApp};
 use crate::daemon_control::{DaemonMonitor, DaemonState, DaemonStatusProbe, DAEMON_POLL_INTERVAL};
 use crate::feature_control::{FeatureAction, FeatureExecutor, FeatureOutcome, FeatureRunner};
+use crate::interface::live::Layers;
+use crate::interface::shell::Message;
 use crate::motion::{MotionControl, MotionPrefs};
 use crate::onboarding::{FeatureSnapshot, Tour};
 use crate::privileged::{PrivilegedAction, PrivilegedExecutor, PrivilegedOutcome, TaskRunner};
+use crate::profiles_load::ProfilesLoadGate;
 use crate::state::{EnrollmentGuiState, LatestFrameData, ProfilesGuiState};
 use crate::store_mode::GuiStore;
 use crate::theme;
@@ -40,7 +43,7 @@ pub const CAPTURE_USERNAME: &str = "alice";
 pub const CAPTURE_UID: u32 = 1000;
 /// Fixed frame rate shown in the header band.
 pub const CAPTURE_FPS: f32 = 30.0;
-/// Fixed pipeline latency shown in the header band and the telemetry card.
+/// Fixed pipeline latency shown in the Analysis tile of Live.
 pub const CAPTURE_LATENCY_MS: f64 = 12.5;
 /// Enrollment time of the synthetic profile (2026-10-01T00:00:00Z).
 pub const CAPTURE_ENROLLED_AT_UNIX_S: u64 = 1_790_812_800;
@@ -134,6 +137,43 @@ pub fn shown_identities(app: &SoosApp) -> CaptureIdentities {
             .iter()
             .map(|p| p.username.clone())
             .collect(),
+    }
+}
+
+/// What `app` shares with its vision worker, which a capture does not have: a test may run one.
+pub fn worker_channels(
+    app: &SoosApp,
+) -> (Arc<WorkerSharedInput>, Arc<ArcSwapOption<LatestFrameData>>) {
+    (
+        Arc::clone(&app.worker_input),
+        Arc::clone(&app.latest_frame_slot),
+    )
+}
+
+impl SoosApp {
+    /// The same window over `store`, as it is after the start: for the tests of what it says when
+    /// a store is locked or damaged. No capture calls it.
+    #[must_use]
+    pub fn with_store(mut self, store: GuiStore) -> Self {
+        self.store_banner = store.notice();
+        self.store = store;
+        self.profiles_load = ProfilesLoadGate::new();
+        self.load_local_profiles();
+        self
+    }
+
+    /// The same window, whose features are those of `executor`, read again under `paths`: for the
+    /// tests of its switches. No capture calls it.
+    #[must_use]
+    pub fn with_features(
+        mut self,
+        executor: Arc<dyn FeatureExecutor>,
+        paths: crate::feature_control::FeaturePaths,
+    ) -> Self {
+        self.feature_runner = FeatureRunner::new(executor, Arc::new(|| {}));
+        self.reader = crate::settings_state::Reader::new(Some(paths), Arc::new(|| {}));
+        self.refresh_features();
+        self
     }
 }
 
@@ -264,12 +304,13 @@ pub fn capture_app(
         detections: analysis.detections.clone(),
         pad_result: analysis.pad_result.clone(),
         pad_live,
+        pad_threshold: pipeline.config().effective_pad_threshold(modality),
         pose: analysis.pose,
         aligned_crop: analysis.aligned_crop.clone(),
-        pipeline_latency_ms: CAPTURE_LATENCY_MS,
-        det_latency_ms: CAPTURE_LATENCY_MS * 0.45,
-        pad_latency_ms: CAPTURE_LATENCY_MS * 0.25,
-        fps: CAPTURE_FPS,
+        quality_rejection: analysis.quality_rejection,
+        failed: false,
+        pipeline_latency_ms: Some(CAPTURE_LATENCY_MS),
+        fps: Some(CAPTURE_FPS),
         sequence: 1,
     };
     let latest_frame_slot = Arc::new(ArcSwapOption::from_pointee(frame_data));
@@ -319,9 +360,11 @@ pub fn capture_app(
         current_tab: scene.tab(),
         store: GuiStore::Polkit,
         store_banner: None,
+        default_thresholds: false,
         camera: Arc::new(StaticCaptureCamera),
         pipeline,
         match_reference_note: None,
+        score: None,
         latest_frame_slot,
         worker_input: Arc::new(WorkerSharedInput::default()),
         worker_running: Arc::new(AtomicBool::new(false)),
@@ -329,20 +372,23 @@ pub fn capture_app(
         video_texture: None,
         aligned_crop_texture: None,
         last_rendered_seq: u64::MAX,
-        show_bbox: true,
-        show_landmarks: true,
-        show_pad_crop: true,
-        show_pose_stats: true,
-        show_crop_inset: true,
+        look: Look {
+            layers: Layers([true; 4]),
+            ..Look::default()
+        },
         enrollment,
         profiles,
-        camera_notice: None,
+        camera_failure: None,
         daemon_monitor: Some(monitor),
         tasks,
         store_tasks: None,
-        pending_store_username: None,
+        pending_save: None,
         pending_store_replaced: false,
-        daemon_message: None,
+        failure: None,
+        message: Message::default(),
+        dialog: None,
+        prompted: None,
+        changing: None,
         pause_guard: crate::daemon_pause::DaemonPauseGuard::new(),
         last_camera_status: None,
         camera_source: None,
@@ -352,30 +398,33 @@ pub fn capture_app(
         tour: Tour::closed(),
         tour_store: None,
         features: FeatureSnapshot::unknown(),
-        features_loaded: true,
         feature_runner: FeatureRunner::new(Arc::new(NoFeatureExecutor), Arc::new(|| {})),
-        feature_message: None,
-        // Captures never read or write the intruder alarm state: no snapshot, no refresh.
+        waiting_action: None,
+        also_off: None,
+        // Captures never read the settings of the host, nor its preferences.
+        reading: None,
+        reader: crate::settings_state::Reader::new(None, Arc::new(|| {})),
         intruder: None,
-        intruder_threshold: None,
-        intruder_paths: crate::feature_control::FeaturePaths::system(),
-        intruder_error: None,
-        lock_eyes: None,
-        lock_eyes_error: None,
-        lock_eyes_applies: true,
+        preferences: crate::preferences::Preferences::default(),
+        preferences_store: None,
+        opening_asked: false,
+        models_verified: false,
+        focused: true,
         refresh_pending: false,
+        settling: false,
         // Captures are still images: reduced motion draws every widget at rest.
         motion: MotionControl::fixed(MotionPrefs::REDUCED),
         // Reduced motion cancels the reveal in the first pass, before any paint (C15).
         reveal: crate::reveal::RevealDriver::new(),
-        reveal_blocks: Vec::new(),
-        reveal_glint: None,
-        // The capture shows a fixed list: it never submits the first-open load (GitHub #553).
+        // The capture shows a fixed list: it never asks for one (GitHub #553).
         profiles_load: {
-            let mut gate = crate::profiles_load::ProfilesLoadGate::new();
+            let mut gate = ProfilesLoadGate::new();
             gate.note_listed();
             gate
         },
+        // The same day and the same hour on every machine: UTC.
+        clock: || CAPTURE_ENROLLED_AT_UNIX_S,
+        zone: crate::local_time::Zone::default(),
         // The capture never polls the daemon: no remote view notice (GitHub #763).
         remote_view: None,
         // The capture never reads the daemon's proximity status (GitHub #682).

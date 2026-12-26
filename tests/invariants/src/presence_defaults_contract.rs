@@ -221,7 +221,7 @@ fn test_pdc_the_limitation_is_stated_where_the_choice_is_made() {
     let daemon = read("Docs/DAEMON.md");
     assert!(daemon.contains("does not run the locker's own PAM stack"));
     assert!(daemon.contains("a second factor included"));
-    let gui = read("crates/gui/src/onboarding.rs");
+    let gui = read("crates/gui-onboarding/src/onboarding.rs");
     assert!(gui.contains("second factor included"));
     assert!(gui.contains("authentication modules"));
     let adr = read("AI/DECISIONS.md");

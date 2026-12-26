@@ -10,11 +10,23 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
+use crate::common::sources::{sources, INTERFACE_THREAD};
 use eframe::egui;
+use soos_gui::interface::grid::Unit;
+use soos_gui::interface::tour::{show_tour, TourEvent, TourView};
 use soos_gui::onboarding::{
     FeatureSnapshot, RemoteConfigState, RemoteKeys, Tour, UnitState, TOUR_PAGE_COUNT,
 };
-use soos_gui::onboarding_view::{show_tour, TourEvent, TourView};
+use soos_gui::settings_state::Reading;
+
+use crate::common::reading::reading;
+
+/// A context with the fonts of the app.
+fn context() -> egui::Context {
+    let ctx = egui::Context::default();
+    soos_gui::theme::apply(&ctx);
+    ctx
+}
 
 fn screen_input(events: Vec<egui::Event>) -> egui::RawInput {
     egui::RawInput {
@@ -35,7 +47,12 @@ fn render(
 ) -> Vec<TourEvent> {
     let mut events = Vec::new();
     let _ = ctx.run_ui(input, |ui| {
-        events = show_tour(ui.ctx(), tour, view);
+        events.extend(show_tour(
+            ui.ctx(),
+            Unit::new(egui::vec2(1120.0, 780.0)),
+            tour,
+            view,
+        ));
     });
     events
 }
@@ -78,22 +95,21 @@ fn snapshots() -> Vec<FeatureSnapshot> {
 
 #[test]
 fn test_obt_every_page_renders_headless_without_events() {
-    let ctx = egui::Context::default();
+    let ctx = context();
     for snapshot in snapshots() {
-        for (loaded, busy, message) in [
+        for (loaded, busy, failure) in [
             (false, false, None),
-            (
-                true,
-                false,
-                Some(("Presence auto-unlock is now off.", false)),
-            ),
-            (true, true, Some(("Authorization denied.", true))),
+            (true, false, None),
+            (true, true, Some("Authorization denied.")),
         ] {
+            let found = Reading {
+                features: snapshot,
+                ..reading("", "rp_id = \"x\"\n")
+            };
             let view = TourView {
-                snapshot: &snapshot,
-                loaded,
+                reading: loaded.then_some(&found),
                 busy,
-                message,
+                failure,
             };
             let mut tour = Tour::first_run();
             for _ in 0..TOUR_PAGE_COUNT {
@@ -110,13 +126,11 @@ fn test_obt_every_page_renders_headless_without_events() {
 
 #[test]
 fn test_obt_closed_tour_renders_nothing() {
-    let ctx = egui::Context::default();
-    let snapshot = FeatureSnapshot::unknown();
+    let ctx = context();
     let view = TourView {
-        snapshot: &snapshot,
-        loaded: false,
+        reading: None,
         busy: false,
-        message: None,
+        failure: None,
     };
     let events = render(&ctx, &Tour::closed(), &view, screen_input(Vec::new()));
     assert!(events.is_empty());
@@ -134,14 +148,13 @@ fn escape() -> egui::Event {
 
 #[test]
 fn test_obt_escape_closes_only_when_idle() {
-    let snapshot = FeatureSnapshot::unknown();
+    let found = reading("", "");
     for (busy, expect_close) in [(false, true), (true, false)] {
-        let ctx = egui::Context::default();
+        let ctx = context();
         let view = TourView {
-            snapshot: &snapshot,
-            loaded: true,
+            reading: Some(&found),
             busy,
-            message: None,
+            failure: None,
         };
         let tour = Tour::first_run();
         let _ = render(&ctx, &tour, &view, screen_input(Vec::new()));
@@ -156,7 +169,7 @@ fn test_obt_escape_closes_only_when_idle() {
 
 #[test]
 fn test_obt_view_code_performs_no_io() {
-    let src = include_str!("../../src/onboarding_view.rs");
+    let src = include_str!("../../src/interface/tour.rs");
     for forbidden in [
         "Command::new",
         "std::process",
@@ -166,7 +179,7 @@ fn test_obt_view_code_performs_no_io() {
     ] {
         assert!(
             !src.contains(forbidden),
-            "onboarding_view.rs runs on the UI thread and must not contain {forbidden}"
+            "tour.rs runs on the UI thread and must not contain {forbidden}"
         );
     }
 }
@@ -174,7 +187,10 @@ fn test_obt_view_code_performs_no_io() {
 #[test]
 fn test_obt_app_ui_code_still_spawns_no_process() {
     let src = include_str!("../../src/app.rs");
-    assert!(!src.contains("Command::new"));
+    for (path, text) in sources(&INTERFACE_THREAD) {
+        assert!(!text.contains("Command::new"), "{path}");
+        assert!(!text.contains("std::process"), "{path}");
+    }
     assert!(
         src.contains("FeatureRunner"),
         "app.rs must use the background FeatureRunner"

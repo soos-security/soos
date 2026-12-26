@@ -17,6 +17,7 @@
     reason = "Contractual test suite utilizes direct assertions"
 )]
 
+use crate::common::sources::{sources, INTERFACE_THREAD};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -315,11 +316,13 @@ fn test_import_action_debug_never_prints_embedding() {
 #[test]
 fn test_app_ui_code_spawns_no_process() {
     let src = include_str!("../../src/app.rs");
-    assert!(
-        !src.contains("Command::new"),
-        "app.rs runs on the UI thread and must delegate process execution to \
-         daemon_control / privileged background workers"
-    );
+    for (path, text) in sources(&INTERFACE_THREAD) {
+        assert!(
+            !text.contains("Command::new"),
+            "{path} runs on the UI thread and must delegate process execution to \
+             daemon_control / privileged background workers"
+        );
+    }
     assert!(
         src.contains("DaemonMonitor") && src.contains("TaskRunner"),
         "app.rs must use the background DaemonMonitor and TaskRunner"

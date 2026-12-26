@@ -182,10 +182,16 @@ fn test_lef10_pam_and_other_adapters_never_name_the_kind() {
         "crates/pam/src",
         "crates/lock-widget/src",
         "crates/gui/src",
+        "crates/gui-onboarding/src",
         "crates/remote/src",
     ] {
-        for entry in fs::read_dir(workspace_root().join(dir)).expect("src dir") {
-            let path = entry.expect("entry").path();
+        let mut paths = vec![workspace_root().join(dir)];
+        while let Some(path) = paths.pop() {
+            if path.is_dir() {
+                let entries = fs::read_dir(&path).expect("src dir");
+                paths.extend(entries.map(|entry| entry.expect("entry").path()));
+                continue;
+            }
             if path.extension().and_then(|e| e.to_str()) != Some("rs") {
                 continue;
             }

@@ -79,7 +79,18 @@ impl GuiStore {
         matches!(self, Self::Polkit)
     }
 
-    /// Persistent warning banner for the developer mode (`None` otherwise).
+    /// What the window says all the time in developer mode (`None` otherwise).
+    pub fn notice(&self) -> Option<String> {
+        match self {
+            Self::Developer { dir, .. } => Some(format!(
+                "Developer store: profiles are saved in {} and do not unlock this PC.",
+                dir.display()
+            )),
+            Self::System(_) | Self::Polkit => None,
+        }
+    }
+
+    /// Warning for the log in developer mode (`None` otherwise).
     pub fn banner(&self) -> Option<String> {
         match self {
             Self::Developer { dir, .. } => Some(format!(

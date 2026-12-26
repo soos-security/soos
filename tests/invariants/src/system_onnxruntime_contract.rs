@@ -57,12 +57,13 @@ const MSRV: &str = "1.92";
 const WORKSPACE_ORT_LINE: &str = "ort = { version = \"=2.0.0-rc.13\", default-features = false, \
                                   features = [\"std\", \"ndarray\", \"tracing\"] }";
 
-/// The five crates whose build graph contains `ort` (`cargo tree -i ort`).
-const ORT_CRATES: [(&str, &str); 5] = [
+/// The six crates whose build graph contains `ort` (`cargo tree -i ort`).
+const ORT_CRATES: [(&str, &str); 6] = [
     ("crates/inference-ort/Cargo.toml", "soos-inference-ort"),
     ("crates/vision/Cargo.toml", "soos-vision"),
     ("crates/daemon/Cargo.toml", "soos-daemon"),
     ("crates/enrollment-cli/Cargo.toml", "soos-enrollment-cli"),
+    ("crates/gui-onboarding/Cargo.toml", "soos-gui-onboarding"),
     ("crates/gui/Cargo.toml", "soos-gui"),
 ];
 
@@ -259,7 +260,7 @@ fn as_set(items: &[&str]) -> BTreeSet<String> {
 }
 
 /// SORT-S1: the workspace `ort` entry, the `default-features = false` edges and the exact
-/// feature tables of the five ONNX Runtime crates.
+/// feature tables of the six ONNX Runtime crates.
 #[test]
 fn test_sort_s1_workspace_ort_entry_and_feature_tables() {
     let root = read("Cargo.toml");
@@ -274,7 +275,12 @@ fn test_sort_s1_workspace_ort_entry_and_feature_tables() {
             .join(" "),
         "the workspace ort entry carries only the features both builds need"
     );
-    for name in ["soos-inference-ort", "soos-vision", "soos-enrollment-cli"] {
+    for name in [
+        "soos-inference-ort",
+        "soos-vision",
+        "soos-enrollment-cli",
+        "soos-gui-onboarding",
+    ] {
         let line = deps
             .iter()
             .find(|l| l.starts_with(&format!("{name} ")))
@@ -292,7 +298,7 @@ fn test_sort_s1_workspace_ort_entry_and_feature_tables() {
             .collect();
         format!("{feature} = [{}]", items.join(", "))
     };
-    let expected: [(&str, [String; 3]); 5] = [
+    let expected: [(&str, [String; 3]); 6] = [
         (
             "crates/inference-ort/Cargo.toml",
             [
@@ -323,6 +329,14 @@ fn test_sort_s1_workspace_ort_entry_and_feature_tables() {
                 "default = [\"download-binaries\"]".to_string(),
                 forward(&["soos-inference-ort", "soos-vision"], "download-binaries"),
                 forward(&["soos-inference-ort", "soos-vision"], "system-onnxruntime"),
+            ],
+        ),
+        (
+            "crates/gui-onboarding/Cargo.toml",
+            [
+                "default = [\"download-binaries\"]".to_string(),
+                forward(&["soos-enrollment-cli"], "download-binaries"),
+                forward(&["soos-enrollment-cli"], "system-onnxruntime"),
             ],
         ),
         (
@@ -362,6 +376,7 @@ fn test_sort_s1_workspace_ort_entry_and_feature_tables() {
             "soos-inference-ort",
             "soos-vision",
             "soos-enrollment-cli",
+            "soos-gui-onboarding",
             "ort ",
         ] {
             for line in text.lines().filter(|l| l.trim_start().starts_with(dep)) {

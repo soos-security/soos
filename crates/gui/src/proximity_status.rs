@@ -1,11 +1,11 @@
-//! Proximity state rows of the Live Inspection telemetry card (GitHub #682 last code slice, spec
+//! Proximity state rows of the Analysis tile of Live (GitHub #682 last code slice, spec
 //! `AI/architect_spec_proximity_gui_status.md`).
 //!
 //! The daemon writes `/run/soos/proximity-status` (`root:soos 0640`, enums only) while the
 //! proximity gate or the walk-away lock is enabled. This module reads it, bounded and without
 //! following a symlink or blocking on a FIFO, at most every [`PROXIMITY_POLL_INTERVAL`], and turns
-//! it into two rows: the phone (pairing and state) and the gate. The labels are the shared
-//! vocabulary of `soos-proximity`; nothing here shows an address, a key or a signal value.
+//! it into two rows: the phone (pairing and state) and the gate. The words are those of the soos
+//! app (`Docs/UI_DESIGN.md`); nothing here shows an address, a key or a signal value.
 
 #![forbid(unsafe_code)]
 
@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use soos_proximity::{
-    bluetooth_label, decode_status, gate_view, pairing_label, phone_label, GateView, PairingState,
-    RuntimeStatus, MAX_STATUS_LEN,
+    decode_status, gate_view, AdapterHealth, GateMode, GateView, IgnoreReason, PairingState,
+    ProximityState, RefuseReason, RuntimeStatus, MAX_STATUS_LEN,
 };
 
 /// Runtime directory of the daemon (next to `daemon.sock`).
@@ -55,16 +55,23 @@ pub enum RowTone {
     Bad,
 }
 
-/// One row of the telemetry card.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProximityRow {
-    /// Row label.
+/// One row of the Analysis card: a state of the service that concerns the person now. Fixed texts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusRow {
+    /// What it is about.
     pub label: &'static str,
-    /// Row value.
-    pub value: String,
+    /// Its state, short.
+    pub value: &'static str,
+    /// What it means, in the tooltip and for assistive tools; empty when `value` says it all.
+    pub note: &'static str,
     /// Colour class.
     pub tone: RowTone,
 }
+
+/// Note of a state that this account may not read.
+pub const NOTE_NO_ACCESS: &str = "This account cannot read it.";
+/// Note of a state that could not be understood.
+pub const NOTE_INVALID: &str = "What the service wrote could not be understood.";
 
 /// Reads `<dir>/proximity-status`: `O_NOFOLLOW`, `O_NONBLOCK`, regular file only, at most
 /// `MAX_STATUS_LEN + 1` bytes. A missing file and a denied read (`EACCES` on the file or on
@@ -102,64 +109,88 @@ pub fn read_proximity_view(dir: &Path) -> ProximityView {
     decode_status(&bytes).map_or(ProximityView::Invalid, ProximityView::Running)
 }
 
-/// The two rows of `view`: `Proximity Phone:` and `Proximity Gate:`.
+/// The two rows of `view`: the phone, and whether it is needed to unlock.
 #[must_use]
-pub fn proximity_rows(view: ProximityView) -> [ProximityRow; 2] {
-    let row = |label, value: &str, tone| ProximityRow {
+pub fn proximity_rows(view: ProximityView) -> [StatusRow; 2] {
+    let (phone, gate) = match view {
+        ProximityView::Off => (
+            ("Not in use", "", RowTone::Muted),
+            ("No", "", RowTone::Muted),
+        ),
+        ProximityView::Unreadable => {
+            let row = ("Not known", NOTE_NO_ACCESS, RowTone::Muted);
+            (row, row)
+        }
+        ProximityView::Invalid => {
+            let row = ("Not known", NOTE_INVALID, RowTone::Muted);
+            (row, row)
+        }
+        ProximityView::Running(status) => (phone_words(&status), gate_words(&status)),
+    };
+    let row = |label, (value, note, tone)| StatusRow {
         label,
-        value: value.to_string(),
+        value,
+        note,
         tone,
     };
-    match view {
-        ProximityView::Off => [
-            row("Proximity Phone:", "not in use", RowTone::Muted),
-            row("Proximity Gate:", "off", RowTone::Muted),
-        ],
-        ProximityView::Unreadable => [
-            row("Proximity Phone:", "unknown (no access)", RowTone::Muted),
-            row("Proximity Gate:", "unknown (no access)", RowTone::Muted),
-        ],
-        ProximityView::Invalid => [
-            row(
-                "Proximity Phone:",
-                "unknown (invalid status)",
-                RowTone::Muted,
-            ),
-            row(
-                "Proximity Gate:",
-                "unknown (invalid status)",
-                RowTone::Muted,
-            ),
-        ],
-        ProximityView::Running(status) => {
-            let phone = match status.pairing {
-                PairingState::Paired => format!(
-                    "paired, {} (Bluetooth {})",
-                    phone_label(status.state),
-                    bluetooth_label(status.adapter)
-                ),
-                other => pairing_label(other).to_string(),
+    [
+        row("Nearby phone", phone),
+        row("Phone needed to unlock", gate),
+    ]
+}
+
+type Words = (&'static str, &'static str, RowTone);
+
+fn phone_words(status: &RuntimeStatus) -> Words {
+    let (value, note) = match (status.pairing, status.adapter, status.state) {
+        (PairingState::NotPaired, ..) => ("Not paired", ""),
+        (PairingState::Invalid, ..) => {
+            return (
+                "Pairing not valid",
+                "Pair the phone again: Settings, Phone.",
+                RowTone::Bad,
+            )
+        }
+        (_, AdapterHealth::Off, _) => ("Bluetooth is off", "The phone is paired."),
+        (_, AdapterHealth::Missing, _) => ("No Bluetooth adapter", "The phone is paired."),
+        (_, AdapterHealth::Broken, _) => ("Bluetooth error", "The phone is paired."),
+        (_, _, ProximityState::Near) => ("Near", ""),
+        (_, _, ProximityState::Uncertain) => (
+            "Not detected",
+            "The phone is paired. Its signal is weak, or soos has just started.",
+        ),
+        (_, _, ProximityState::Away) => ("Away", "The phone is paired."),
+    };
+    (value, note, RowTone::Muted)
+}
+
+fn gate_words(status: &RuntimeStatus) -> Words {
+    /// The phone is not asked for: what that means.
+    const WITHOUT: &str = "Your face unlocks without the phone.";
+    let needed = if status.gate == GateMode::PresenceOnly {
+        "Needed only to unlock when you arrive. The password always works."
+    } else {
+        "Needed each time your face unlocks this PC. The password always works."
+    };
+    match gate_view(status) {
+        GateView::Off => ("No", "", RowTone::Muted),
+        GateView::Open => ("Yes, phone near", needed, RowTone::Good),
+        GateView::Ignored(reason) => {
+            let value = match reason {
+                IgnoreReason::AdapterOff => "Ignored: Bluetooth is off",
+                IgnoreReason::AdapterMissing => "Ignored: no Bluetooth adapter",
+                IgnoreReason::AdapterBroken => "Ignored: Bluetooth error",
+                IgnoreReason::NotPaired => "Ignored: no phone paired",
             };
-            let phone_tone = if status.pairing == PairingState::Invalid {
-                RowTone::Bad
-            } else {
-                RowTone::Muted
+            (value, WITHOUT, RowTone::Warning)
+        }
+        GateView::Closed(reason) => {
+            let value = match reason {
+                RefuseReason::Away => "Yes, phone away",
+                RefuseReason::Uncertain => "Yes, phone not detected",
+                RefuseReason::PairingInvalid => "Yes, pairing not valid",
             };
-            let gate = gate_view(&status);
-            let gate_tone = match gate {
-                GateView::Off => RowTone::Muted,
-                GateView::Open => RowTone::Good,
-                GateView::Ignored(_) => RowTone::Warning,
-                GateView::Closed(_) => RowTone::Bad,
-            };
-            [
-                ProximityRow {
-                    label: "Proximity Phone:",
-                    value: phone,
-                    tone: phone_tone,
-                },
-                row("Proximity Gate:", gate.short_label(), gate_tone),
-            ]
+            (value, needed, RowTone::Bad)
         }
     }
 }
@@ -167,7 +198,7 @@ pub fn proximity_rows(view: ProximityView) -> [ProximityRow; 2] {
 /// The rows the card shows: none while the feature is off (no status file), so a PC without a
 /// proximity gate or walk-away lock shows no proximity row at all.
 #[must_use]
-pub fn shown_rows(view: ProximityView) -> Option<[ProximityRow; 2]> {
+pub fn shown_rows(view: ProximityView) -> Option<[StatusRow; 2]> {
     (view != ProximityView::Off).then(|| proximity_rows(view))
 }
 
@@ -273,53 +304,59 @@ mod tests {
     #[test]
     fn test_pxy45_rows() {
         let off = proximity_rows(ProximityView::Off);
-        assert_eq!(off[0].value, "not in use");
-        assert_eq!(off[1].value, "off");
+        assert_eq!(off[0].value, "Not in use");
+        assert_eq!(off[1].value, "No");
         let near = proximity_rows(ProximityView::Running(status(
             PairingState::Paired,
             ProximityState::Near,
             AdapterHealth::Working,
         )));
-        assert_eq!(near[0].label, "Proximity Phone:");
-        assert_eq!(near[0].value, "paired, near (Bluetooth working)");
-        assert_eq!(near[1].label, "Proximity Gate:");
-        assert_eq!(near[1].value, "open");
+        assert_eq!(near[0].label, "Nearby phone");
+        assert_eq!(near[0].value, "Near");
+        assert_eq!(near[1].label, "Phone needed to unlock");
+        assert_eq!(near[1].value, "Yes, phone near");
         assert_eq!(near[1].tone, RowTone::Good);
         let ignored = proximity_rows(ProximityView::Running(status(
             PairingState::Paired,
             ProximityState::Uncertain,
             AdapterHealth::Off,
         )));
-        assert_eq!(ignored[1].value, "IGNORED: Bluetooth off");
+        assert_eq!(ignored[0].value, "Bluetooth is off");
+        assert_eq!(ignored[1].value, "Ignored: Bluetooth is off");
+        assert_eq!(ignored[1].note, "Your face unlocks without the phone.");
         assert_eq!(ignored[1].tone, RowTone::Warning);
         let away = proximity_rows(ProximityView::Running(status(
             PairingState::Paired,
             ProximityState::Away,
             AdapterHealth::Working,
         )));
-        assert_eq!(away[0].value, "paired, away (Bluetooth working)");
-        assert_eq!(away[1].value, "closed: phone away");
+        assert_eq!(away[0].value, "Away");
+        assert_eq!(away[1].value, "Yes, phone away");
         assert_eq!(away[1].tone, RowTone::Bad);
         let unpaired = proximity_rows(ProximityView::Running(status(
             PairingState::NotPaired,
             ProximityState::Uncertain,
             AdapterHealth::Unknown,
         )));
-        assert_eq!(unpaired[0].value, "not paired");
-        assert_eq!(unpaired[1].value, "IGNORED: no phone paired");
+        assert_eq!(unpaired[0].value, "Not paired");
+        assert_eq!(unpaired[1].value, "Ignored: no phone paired");
         let invalid = proximity_rows(ProximityView::Running(status(
             PairingState::Invalid,
             ProximityState::Uncertain,
             AdapterHealth::Unknown,
         )));
+        assert_eq!(invalid[0].value, "Pairing not valid");
         assert_eq!(invalid[0].tone, RowTone::Bad);
-        assert_eq!(invalid[1].value, "closed: pairing invalid");
+        assert_eq!(invalid[1].value, "Yes, pairing not valid");
         for view in [ProximityView::Unreadable, ProximityView::Invalid] {
-            assert!(proximity_rows(view)[1].value.starts_with("unknown"));
+            let [phone, gate] = proximity_rows(view);
+            assert_eq!([phone.value, gate.value], ["Not known"; 2]);
+            assert!(!phone.note.is_empty() && !gate.note.is_empty());
         }
         for rows in [off, near, ignored, away, unpaired, invalid] {
             for row in rows {
-                assert!(!row.value.chars().any(|c| c.is_ascii_digit()), "{row:?}");
+                let words = format!("{}{}", row.value, row.note);
+                assert!(!words.chars().any(|c| c.is_ascii_digit()), "{row:?}");
             }
         }
     }

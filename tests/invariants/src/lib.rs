@@ -726,6 +726,10 @@ mod tests {
             "enrollment-cli",
             "admin-cli",
             "gui",
+            // GitHub #920: what the desktop app reads and changes, without drawing.
+            "gui-onboarding",
+            // GitHub #920: the catalogue of the Settings page of the desktop app.
+            "settings",
             "remote",
             "push-protocol",
             "push-sender",
@@ -792,6 +796,8 @@ mod tests {
             "sonar",
             // GitHub #819 PR 2: the user-level audio helper of the sonar (41 -> 42).
             "sonar-helper",
+            // GitHub #920: the pure drawings of the desktop interface.
+            "scene",
         ];
 
         for crate_name in business_crates {
@@ -4532,6 +4538,16 @@ mod brand_reveal_spec_contract;
 #[cfg(test)]
 mod brand_reveal_crate_contract;
 
+/// `soos-scene` crate rules (GitHub #920, ADR 2026-12-25, matrix DUI20 to DUI25): forbid unsafe, `std`
+/// only, no clock, no I/O, only `soos-gui` depends on it, docs page, workspace trees, project facts.
+#[cfg(test)]
+mod scene_crate_contract;
+
+/// Look of the desktop app (GitHub #920, ADR 2026-12-25, matrix DUI26 and DUI27): the colours of
+/// `Docs/UI_DESIGN.md` are those of `theme.rs`, and the approved prototype needs no network.
+#[cfg(test)]
+mod desktop_design_contract;
+
 /// Setup wizard engine `soos-setup-tui` (GitHub #707 first slice, matrix STW12): own crate,
 /// forbid unsafe, light dependencies, no shell or privilege, no dependent, every emitted
 /// `scripts/setup.sh` option parsed by the script, docs page, workspace trees, project facts.
@@ -4545,6 +4561,16 @@ mod setup_tui_crate_contract;
 /// listeners, 12 s hard cap, step 12 block list, README captures under reduced motion.
 #[cfg(all(test, unix))]
 mod remote_brand_reveal_contract;
+
+/// `soos-settings` crate rules (GitHub #920, matrix DUI59): forbid unsafe, two dependencies, no
+/// I/O, clock or logging, only the desktop app and `soos-admin` may use it, docs page, trees.
+#[cfg(test)]
+mod settings_crate_contract;
+
+/// The Settings page and the owners of its values (GitHub #920, matrix DUI51): every default and
+/// range equals the constant of its owner, and three real parsers read the texts of the page.
+#[cfg(test)]
+mod settings_catalogue_contract;
 
 /// `soos-intent` crate rules (GitHub #680, ADR 2026-12-12, matrix DBI14-DBI15): forbid unsafe,
 /// `std` only, no I/O or logging, only the daemon may depend on it, docs page, trees, ADR.

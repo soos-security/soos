@@ -1,0 +1,669 @@
+### accepted: nothing but what must be there
+
+### accepted: every default
+log_level = "info"
+[auth]
+elevation = "deny"
+[dispatcher]
+connection_timeout_ms = 2500
+max_concurrent_connections = 8
+[hwkey]
+lock_on_removal = false
+mode = "off"
+plain_stick = false
+[lost_mode]
+auto_arm_after_hours = 0
+lock_screen_contact = ""
+lock_screen_sign = false
+[peer_limits]
+reserved_root_connections = 2
+[pipeline]
+camera_device = "auto"
+idle_timeout_secs = 10
+sensor_preference = "prefer_ir"
+[pipeline.evidence]
+daily_cap_per_uid = 10
+enabled = false
+retention_days = 7
+[pipeline.face_backoff]
+base_cooldown_secs = 30
+free_vetoes = 3
+max_cooldown_secs = 900
+password_required_vetoes = 7
+[pipeline.rate_limit]
+max_attempts = 40
+window_duration_secs = 60
+[pipeline.thresholds]
+match_threshold = 0.50
+pad_threshold = 0.85
+[presence]
+absence_lock = "off"
+absence_lock_delay_s = 8
+attention = "off"
+attention_dwell_ms = 1000
+attention_max_yaw_deg = 20
+enabled = true
+min_face_ratio = 0.10
+presence_intent = "none"
+scan_interval_ms = 2000
+sonar_enabled = false
+sonar_max_unconfirmed_s = 60
+[preview]
+allowed_uids = []
+enabled = false
+remote_view = false
+[proximity]
+gate = "off"
+tap_unlock = false
+walk_away_delay_s = 30
+walk_away_lock = false
+
+### accepted: auth.elevation = "allow"
+[auth]
+elevation = "allow"
+
+### accepted: auth.elevation = "deny"
+[auth]
+elevation = "deny"
+
+### accepted: auth.elevation = "ALLOW"
+[auth]
+elevation = "ALLOW"
+
+### accepted: presence.attention = "head"
+[hwkey]
+mode = "off"
+[presence]
+attention = "head"
+
+### accepted: presence.attention = "off"
+[presence]
+attention = "off"
+
+### accepted: presence.attention = "HEAD"
+[hwkey]
+mode = "off"
+[presence]
+attention = "HEAD"
+
+### accepted: presence.attention_dwell_ms = 300
+[hwkey]
+mode = "off"
+[presence]
+attention = "head"
+attention_dwell_ms = 300
+
+### accepted: presence.attention_dwell_ms = 3000
+[hwkey]
+mode = "off"
+[presence]
+attention = "head"
+attention_dwell_ms = 3000
+
+### refused: presence.attention_dwell_ms = 200, not offered
+[presence]
+attention_dwell_ms = 200
+
+### refused: presence.attention_dwell_ms = 3100, not offered
+[presence]
+attention_dwell_ms = 3100
+
+### accepted: presence.attention_max_yaw_deg = 5
+[hwkey]
+mode = "off"
+[presence]
+attention = "head"
+attention_max_yaw_deg = 5
+
+### accepted: presence.attention_max_yaw_deg = 45
+[hwkey]
+mode = "off"
+[presence]
+attention = "head"
+attention_max_yaw_deg = 45
+
+### refused: presence.attention_max_yaw_deg = 0, not offered
+[presence]
+attention_max_yaw_deg = 0
+
+### refused: presence.attention_max_yaw_deg = 50, not offered
+[presence]
+attention_max_yaw_deg = 50
+
+### accepted: presence.presence_intent = "double_blink"
+[hwkey]
+mode = "off"
+[presence]
+presence_intent = "double_blink"
+
+### accepted: presence.presence_intent = "none"
+[presence]
+presence_intent = "none"
+
+### refused: presence.presence_intent = "DOUBLE_BLINK"
+[hwkey]
+mode = "off"
+[presence]
+presence_intent = "DOUBLE_BLINK"
+
+### accepted: presence.min_face_ratio = 0.18
+[presence]
+min_face_ratio = 0.18
+
+### accepted: presence.min_face_ratio = 0.10
+[presence]
+min_face_ratio = 0.10
+
+### accepted: presence.min_face_ratio = 0.06
+[presence]
+min_face_ratio = 0.06
+
+### accepted: presence.min_face_ratio = 0.00
+[presence]
+min_face_ratio = 0.00
+
+### warned: presence.scan_interval_ms = 1000
+[presence]
+scan_interval_ms = 1000
+
+### accepted: presence.scan_interval_ms = 1000, with what is offered
+[pipeline.rate_limit]
+max_attempts = 66
+[presence]
+scan_interval_ms = 1000
+
+### accepted: presence.scan_interval_ms = 60000
+[presence]
+scan_interval_ms = 60000
+
+### refused: presence.scan_interval_ms = 0, not offered
+[presence]
+scan_interval_ms = 0
+
+### refused: presence.scan_interval_ms = 61000, not offered
+[presence]
+scan_interval_ms = 61000
+
+### accepted: presence.absence_lock = "on"
+[presence]
+absence_lock = "on"
+
+### accepted: presence.absence_lock = "off"
+[presence]
+absence_lock = "off"
+
+### refused: presence.absence_lock = "ON"
+[presence]
+absence_lock = "ON"
+
+### accepted: presence.absence_lock_delay_s = 3
+[presence]
+absence_lock = "on"
+absence_lock_delay_s = 3
+
+### accepted: presence.absence_lock_delay_s = 120
+[presence]
+absence_lock = "on"
+absence_lock_delay_s = 120
+
+### refused: presence.absence_lock_delay_s = 2, not offered
+[presence]
+absence_lock_delay_s = 2
+
+### refused: presence.absence_lock_delay_s = 121, not offered
+[presence]
+absence_lock_delay_s = 121
+
+### accepted: presence.sonar_enabled = true
+[presence]
+absence_lock = "on"
+sonar_enabled = true
+
+### accepted: presence.sonar_enabled = false
+[presence]
+sonar_enabled = false
+
+### accepted: presence.sonar_max_unconfirmed_s = 10
+[presence]
+absence_lock = "on"
+sonar_enabled = true
+sonar_max_unconfirmed_s = 10
+
+### accepted: presence.sonar_max_unconfirmed_s = 300
+[presence]
+absence_lock = "on"
+sonar_enabled = true
+sonar_max_unconfirmed_s = 300
+
+### refused: presence.sonar_max_unconfirmed_s = 0, not offered
+[presence]
+sonar_max_unconfirmed_s = 0
+
+### refused: presence.sonar_max_unconfirmed_s = 310, not offered
+[presence]
+sonar_max_unconfirmed_s = 310
+
+### accepted: proximity.walk_away_lock = true
+[proximity]
+walk_away_lock = true
+
+### accepted: proximity.walk_away_lock = false
+[proximity]
+walk_away_lock = false
+
+### accepted: proximity.walk_away_delay_s = 10
+[proximity]
+walk_away_delay_s = 10
+walk_away_lock = true
+
+### accepted: proximity.walk_away_delay_s = 600
+[proximity]
+walk_away_delay_s = 600
+walk_away_lock = true
+
+### refused: proximity.walk_away_delay_s = 0, not offered
+[proximity]
+walk_away_delay_s = 0
+
+### refused: proximity.walk_away_delay_s = 610, not offered
+[proximity]
+walk_away_delay_s = 610
+
+### accepted: hwkey.lock_on_removal = true
+[hwkey]
+lock_on_removal = true
+
+### accepted: hwkey.lock_on_removal = false
+[hwkey]
+lock_on_removal = false
+
+### accepted: proximity.gate = "off"
+[proximity]
+gate = "off"
+
+### accepted: proximity.gate = "presence_only"
+[proximity]
+gate = "presence_only"
+
+### accepted: proximity.gate = "face_and_presence"
+[proximity]
+gate = "face_and_presence"
+
+### accepted: proximity.gate = "FACE_AND_PRESENCE"
+[proximity]
+gate = "FACE_AND_PRESENCE"
+
+### accepted: hwkey.mode = "off"
+[hwkey]
+mode = "off"
+
+### accepted: hwkey.mode = "fallback"
+[dispatcher]
+connection_timeout_ms = 5000
+[hwkey]
+mode = "fallback"
+
+### accepted: hwkey.mode = "key_and_face"
+[dispatcher]
+connection_timeout_ms = 5000
+[hwkey]
+mode = "key_and_face"
+
+### accepted: hwkey.mode = "key_only"
+[dispatcher]
+connection_timeout_ms = 5000
+[hwkey]
+mode = "key_only"
+
+### refused: hwkey.mode = "KEY_ONLY"
+[dispatcher]
+connection_timeout_ms = 5000
+[hwkey]
+mode = "KEY_ONLY"
+
+### accepted: hwkey.plain_stick = true
+[dispatcher]
+connection_timeout_ms = 5000
+[hwkey]
+mode = "key_and_face"
+plain_stick = true
+
+### accepted: hwkey.plain_stick = false
+[hwkey]
+plain_stick = false
+
+### accepted: lost_mode.auto_arm_after_hours = 0
+[lost_mode]
+auto_arm_after_hours = 0
+
+### accepted: lost_mode.auto_arm_after_hours = 24
+[lost_mode]
+auto_arm_after_hours = 24
+
+### accepted: lost_mode.auto_arm_after_hours = 72
+[lost_mode]
+auto_arm_after_hours = 72
+
+### accepted: lost_mode.auto_arm_after_hours = 168
+[lost_mode]
+auto_arm_after_hours = 168
+
+### accepted: lost_mode.auto_arm_after_hours = 720
+[lost_mode]
+auto_arm_after_hours = 720
+
+### accepted: lost_mode.lock_screen_sign = true
+[lost_mode]
+lock_screen_sign = true
+
+### accepted: lost_mode.lock_screen_sign = false
+[lost_mode]
+lock_screen_sign = false
+
+### accepted: pipeline.evidence.enabled = true
+[pipeline.evidence]
+enabled = true
+
+### accepted: pipeline.evidence.enabled = false
+[pipeline.evidence]
+enabled = false
+
+### accepted: pipeline.evidence.retention_days = 1
+[pipeline.evidence]
+enabled = true
+retention_days = 1
+
+### accepted: pipeline.evidence.retention_days = 90
+[pipeline.evidence]
+enabled = true
+retention_days = 90
+
+### refused: pipeline.evidence.retention_days = 0, not offered
+[pipeline.evidence]
+retention_days = 0
+
+### accepted: pipeline.evidence.daily_cap_per_uid = 1
+[pipeline.evidence]
+daily_cap_per_uid = 1
+enabled = true
+
+### accepted: pipeline.evidence.daily_cap_per_uid = 50
+[pipeline.evidence]
+daily_cap_per_uid = 50
+enabled = true
+
+### warned: pipeline.rate_limit.max_attempts = 6
+[pipeline.rate_limit]
+max_attempts = 6
+
+### accepted: pipeline.rate_limit.max_attempts = 6, with what is offered
+[pipeline.rate_limit]
+max_attempts = 6
+[presence]
+scan_interval_ms = 60000
+
+### accepted: pipeline.rate_limit.max_attempts = 120
+[pipeline.rate_limit]
+max_attempts = 120
+
+### accepted: pipeline.face_backoff.free_vetoes = 0
+[pipeline.face_backoff]
+free_vetoes = 0
+password_required_vetoes = 10
+
+### accepted: pipeline.face_backoff.free_vetoes = 10
+[pipeline.face_backoff]
+free_vetoes = 10
+password_required_vetoes = 1
+
+### refused: pipeline.face_backoff.free_vetoes = -1, not offered
+[pipeline.face_backoff]
+free_vetoes = -1
+
+### accepted: pipeline.face_backoff.base_cooldown_secs = 10
+[pipeline.face_backoff]
+base_cooldown_secs = 10
+
+### accepted: pipeline.face_backoff.base_cooldown_secs = 900
+[pipeline.face_backoff]
+base_cooldown_secs = 900
+
+### refused: pipeline.face_backoff.base_cooldown_secs = 0, not offered
+[pipeline.face_backoff]
+base_cooldown_secs = 0
+
+### refused: pipeline.face_backoff.base_cooldown_secs = 910, not offered
+[pipeline.face_backoff]
+base_cooldown_secs = 910
+
+### accepted: pipeline.face_backoff.password_required_vetoes = 1
+[pipeline.face_backoff]
+password_required_vetoes = 1
+
+### accepted: pipeline.face_backoff.password_required_vetoes = 20
+[pipeline.face_backoff]
+password_required_vetoes = 20
+
+### refused: pipeline.face_backoff.password_required_vetoes = 0, not offered
+[pipeline.face_backoff]
+password_required_vetoes = 0
+
+### accepted: pipeline.camera_device = "auto"
+[pipeline]
+camera_device = "auto"
+
+### accepted: pipeline.sensor_preference = "prefer_ir"
+[pipeline]
+camera_device = "auto"
+sensor_preference = "prefer_ir"
+
+### accepted: pipeline.sensor_preference = "prefer_rgb"
+[pipeline]
+camera_device = "auto"
+sensor_preference = "prefer_rgb"
+
+### accepted: pipeline.sensor_preference = "any"
+[pipeline]
+camera_device = "auto"
+sensor_preference = "any"
+
+### accepted: pipeline.sensor_preference = " ANY "
+[pipeline]
+camera_device = "auto"
+sensor_preference = " ANY "
+
+### accepted: pipeline.idle_timeout_secs = 5
+[pipeline]
+idle_timeout_secs = 5
+
+### accepted: pipeline.idle_timeout_secs = 120
+[pipeline]
+idle_timeout_secs = 120
+
+### accepted: pipeline.thresholds.match_threshold = 0.40
+[pipeline.thresholds]
+match_threshold = 0.40
+
+### accepted: pipeline.thresholds.match_threshold = 1.00
+[pipeline.thresholds]
+match_threshold = 1.00
+
+### refused: pipeline.thresholds.match_threshold = 0.39, not offered
+[pipeline.thresholds]
+match_threshold = 0.39
+
+### refused: pipeline.thresholds.match_threshold = 1.01, not offered
+[pipeline.thresholds]
+match_threshold = 1.01
+
+### accepted: pipeline.thresholds.pad_threshold = 0.50
+[pipeline.thresholds]
+pad_threshold = 0.50
+
+### accepted: pipeline.thresholds.pad_threshold = 1.00
+[pipeline.thresholds]
+pad_threshold = 1.00
+
+### refused: pipeline.thresholds.pad_threshold = 0.49, not offered
+[pipeline.thresholds]
+pad_threshold = 0.49
+
+### refused: pipeline.thresholds.pad_threshold = 1.01, not offered
+[pipeline.thresholds]
+pad_threshold = 1.01
+
+### accepted: pipeline.inference_intra_threads = 1
+[pipeline]
+inference_intra_threads = 1
+
+### accepted: pipeline.inference_intra_threads = 16
+[pipeline]
+inference_intra_threads = 16
+
+### refused: pipeline.inference_intra_threads = 0, not offered
+[pipeline]
+inference_intra_threads = 0
+
+### refused: pipeline.inference_intra_threads = 17, not offered
+[pipeline]
+inference_intra_threads = 17
+
+### accepted: dispatcher.connection_timeout_ms = 500
+[dispatcher]
+connection_timeout_ms = 500
+
+### accepted: dispatcher.connection_timeout_ms = 10000
+[dispatcher]
+connection_timeout_ms = 10000
+
+### refused: dispatcher.connection_timeout_ms = 0, not offered
+[dispatcher]
+connection_timeout_ms = 0
+
+### refused: dispatcher.connection_timeout_ms = 10500, not offered
+[dispatcher]
+connection_timeout_ms = 10500
+
+### accepted: dispatcher.max_concurrent_connections = 3
+[dispatcher]
+max_concurrent_connections = 3
+
+### accepted: dispatcher.max_concurrent_connections = 32
+[dispatcher]
+max_concurrent_connections = 32
+
+### refused: dispatcher.max_concurrent_connections = 2, not offered
+[dispatcher]
+max_concurrent_connections = 2
+
+### accepted: log_level = "warn"
+log_level = "warn"
+
+### accepted: log_level = "info"
+log_level = "info"
+
+### accepted: log_level = "INFO"
+log_level = "INFO"
+
+### accepted: presence.absence_lock and what goes off with it
+[presence]
+absence_lock = "on"
+sonar_enabled = true
+
+### refused: presence.absence_lock = "off" alone
+[presence]
+absence_lock = "off"
+sonar_enabled = true
+
+### accepted: presence.absence_lock = "off" with what goes off
+[presence]
+absence_lock = "off"
+sonar_enabled = false
+
+### accepted: hwkey.mode and what goes off with it
+[dispatcher]
+connection_timeout_ms = 5000
+[hwkey]
+mode = "key_and_face"
+plain_stick = true
+
+### refused: hwkey.mode = "off" alone
+[dispatcher]
+connection_timeout_ms = 5000
+[hwkey]
+mode = "off"
+plain_stick = true
+
+### accepted: hwkey.mode = "off" with what goes off
+[dispatcher]
+connection_timeout_ms = 5000
+[hwkey]
+mode = "off"
+plain_stick = false
+
+### refused: hwkey.mode = "fallback" alone
+[dispatcher]
+connection_timeout_ms = 5000
+[hwkey]
+mode = "fallback"
+plain_stick = true
+
+### accepted: hwkey.mode = "fallback" with what goes off
+[dispatcher]
+connection_timeout_ms = 5000
+[hwkey]
+mode = "fallback"
+plain_stick = false
+
+### refused: hwkey.mode = "key_only" alone
+[dispatcher]
+connection_timeout_ms = 5000
+[hwkey]
+mode = "key_only"
+plain_stick = true
+
+### accepted: hwkey.mode = "key_only" with what goes off
+[dispatcher]
+connection_timeout_ms = 5000
+[hwkey]
+mode = "key_only"
+plain_stick = false
+
+### accepted: the two rows of one account
+[preview]
+allowed_uids = [1000]
+enabled = true
+remote_view = true
+[proximity]
+tap_unlock = true
+tap_unlock_user = "alice"
+
+### warned: 64 face checks per minute with a look every second
+[pipeline.rate_limit]
+max_attempts = 64
+[presence]
+scan_interval_ms = 1000
+
+### accepted: 65 face checks per minute with a look every second
+[pipeline.rate_limit]
+max_attempts = 65
+[presence]
+scan_interval_ms = 1000
+
+### warned: 4500 ms with a mode of the key
+[dispatcher]
+connection_timeout_ms = 4500
+[hwkey]
+mode = "fallback"
+
+### accepted: 5000 ms with a mode of the key
+[dispatcher]
+connection_timeout_ms = 5000
+[hwkey]
+mode = "fallback"
+
+### refused: the lock by the camera without unlocking on arrival in the service
+[presence]
+absence_lock = "on"
+enabled = false
+

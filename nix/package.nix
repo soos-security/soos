@@ -57,11 +57,11 @@ rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../Cargo.lock;
 
   # soos-gui invokes its privileged helpers through fixed absolute paths
-  # (crates/gui/src/privileged.rs; the vector runs as root, so no PATH lookup).
+  # (crates/gui-onboarding/src/privileged.rs; the vector runs as root, so no PATH lookup).
   # On NixOS the setuid pkexec lives in /run/wrappers/bin and the system tools
   # in the current system profile, never /usr/bin.
   postPatch = ''
-    substituteInPlace crates/gui/src/privileged.rs \
+    substituteInPlace crates/gui-onboarding/src/privileged.rs \
       --replace-fail '"/usr/bin/pkexec"' '"/run/wrappers/bin/pkexec"' \
       --replace-fail '"/usr/bin/systemctl"' '"/run/current-system/sw/bin/systemctl"'
     substituteInPlace crates/admin-cli/src/programs.rs \
@@ -91,7 +91,7 @@ rustPlatform.buildRustPackage {
     # Never consult the ort-sys download cache (same guard as CI).
     ORT_SKIP_DOWNLOAD = "1";
     # soos-gui runs `pkexec <SOOS_BINDIR>/soos-enroll` and `<SOOS_BINDIR>/soos-admin`
-    # (crates/gui/build.rs); point it at this package's bin directory.
+    # (crates/gui-onboarding/build.rs); point it at this package's bin directory.
     SOOS_BINDIR = "${placeholder "out"}/bin";
   };
 

@@ -35,14 +35,15 @@ soos-biometric-store = { workspace = true }
 soos-enrollment-cli = { workspace = true }
 # Pure timeline and geometry of the start-up brand reveal (GitHub #709, ADR 2026-12-07)
 soos-brand-reveal = { workspace = true }
-# Intruder alarm switch (GitHub #743): the armed-state file codec.
-soos-intruder = { workspace = true }
+# Pure drawings of the interface: cascade, glass, pipes, relief, avatar head (GitHub #920)
+soos-scene = { workspace = true }
+# The catalogue of the Settings page (GitHub #920)
+soos-settings = { workspace = true }
+# What the app reads and changes on this PC, without drawing (GitHub #920)
+soos-gui-onboarding = { workspace = true }
 # Remote camera view indicator while the session is unlocked (GitHub #763): the coordinated
 # lock-state poller shared with the lock-screen adapters.
 soos-lockstatus = { workspace = true }
-# The lock-screen eyes switch (GitHub #840): the opt-in setting codec, safe read and atomic
-# write.
-soos-lock-eyes = { workspace = true }
 # Proximity state rows of the Live Inspection card (GitHub #682): the runtime status codec and
 # its display labels (std only).
 soos-proximity = { workspace = true }
@@ -55,7 +56,6 @@ zeroize = { workspace = true }
 arc-swap = { workspace = true }
 # `process` and `resource`: core-dump protection at start-up (GitHub #552, `process_guard`).
 nix = { workspace = true, features = ["time", "process", "resource"] }
-serde_json = { workspace = true }
 getrandom = { workspace = true }
 toml = { workspace = true }
 # One read of the desktop reduced-motion preference from the XDG portal, on a background
@@ -66,6 +66,9 @@ zbus = { workspace = true }
 eframe = { version = "0.35", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 
 [dev-dependencies]
+serde_json = { workspace = true }
+# The setting of the eyes that a reading of the settings holds.
+soos-lock-eyes = { workspace = true }
 tempfile = { workspace = true }
 soos-test-fixtures = { workspace = true }
 soos-frame = { workspace = true }

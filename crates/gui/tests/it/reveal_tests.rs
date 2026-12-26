@@ -1,13 +1,13 @@
-//! Contract of the `soos-gui` start-up brand reveal driver (GitHub #709 PR 2, ADR 2026-12-07,
+//! Contract of the `soos-gui` start-up driver (GitHub #709 PR 2, ADR 2026-12-07,
 //! `Docs/UI_MOTION.md` section 12, architect spec `AI/architect_spec_brand_reveal.md` 2.2–2.4,
-//! matrix BRV2–BRV6).
+//! matrix BRV2–BRV6; the opening "Orgue" after the logo: GitHub #920, `Docs/UI_DESIGN.md`).
 //!
 //! The driver runs on a bare `egui::Context` with synthetic input, in the order of
 //! `SoosApp::ui()` (N8): `RevealDriver::begin_frame` first, then the app (a `Button` in a
 //! `CentralPanel`), then the first-run tour `Modal`, then `RevealDriver::paint`.
 //!
-//! Expected step-13 values come from the V17 prototype (`Docs/prototypes/brand_reveal_prototype.html`,
-//! `flowGuiIn`: `--k = inOut(seg(u, 1.45, 1.8))`, `u = t − 6.4`).
+//! Expected values of the status line come from the prototype of the opening
+//! (`Docs/prototypes/desktop_interface_prototype.html`): `inOut(seg(t, 9.4, 9.9))` of its length.
 
 #![allow(
     clippy::unwrap_used,
@@ -28,14 +28,18 @@ use std::time::Duration;
 
 use eframe::egui::{self, Color32, Event, Key, Modifiers, Pos2, Rect, Vec2};
 use eframe::epaint::{ClippedShape, Shape, TextureId};
+use soos_gui::app::AppTab;
 use soos_gui::brand;
+use soos_gui::daemon_control::DaemonState;
+use soos_gui::interface::grid::Grid;
+use soos_gui::interface::grid::Unit;
+use soos_gui::interface::shell::{self, Page, Shared, Veil};
+use soos_gui::interface::stage::Stage;
+use soos_gui::interface::tour::{show_tour, TourEvent, TourView};
 use soos_gui::motion::{MotionControl, MotionPrefs};
-use soos_gui::onboarding::{FeatureSnapshot, Tour};
-use soos_gui::onboarding_view::{show_tour, TourEvent, TourView};
-use soos_gui::reveal::{
-    wordmark_union_mask, RevealDriver, RevealLayout, RevealPhase, SPLASH_LIGHT,
-};
-use soos_gui::widgets;
+use soos_gui::onboarding::Tour;
+use soos_gui::reveal::{wordmark_union_mask, RevealDriver, RevealPhase, SPLASH_LIGHT};
+use soos_gui::theme;
 
 const DT: f32 = 1.0 / 60.0;
 const WINDOW: Vec2 = Vec2::new(1120.0, 780.0);
@@ -56,7 +60,6 @@ struct Harness {
     minimized: bool,
     with_tour: bool,
     tour: Tour,
-    snapshot: FeatureSnapshot,
     /// Clicks the app button received.
     clicks: usize,
     /// Events the tour window emitted.
@@ -68,8 +71,11 @@ struct Harness {
 
 impl Harness {
     fn new(with_tour: bool) -> Self {
+        let ctx = egui::Context::default();
+        // The fonts of the app, which the tour uses.
+        theme::apply(&ctx);
         Self {
-            ctx: egui::Context::default(),
+            ctx,
             driver: RevealDriver::new(),
             frame: 0,
             window: WINDOW,
@@ -80,7 +86,6 @@ impl Harness {
             } else {
                 Tour::closed()
             },
-            snapshot: FeatureSnapshot::unknown(),
             clicks: 0,
             tour_events: Vec::new(),
             leaked: 0,
@@ -116,7 +121,6 @@ impl Harness {
             driver,
             with_tour,
             tour,
-            snapshot,
             clicks,
             tour_events,
             leaked,
@@ -146,14 +150,14 @@ impl Harness {
             });
             if *with_tour {
                 let view = TourView {
-                    snapshot,
-                    loaded: true,
+                    reading: None,
                     busy: false,
-                    message: None,
+                    failure: None,
                 };
-                tour_events.extend(show_tour(&ctx, tour, &view));
+                let unit = Unit::new(ctx.content_rect().size());
+                tour_events.extend(show_tour(&ctx, unit, tour, &view));
             }
-            driver.paint(&ctx, &RevealLayout::default());
+            driver.paint(&ctx);
         })
     }
 
@@ -655,8 +659,8 @@ fn test_brv6_repaint_while_running_and_never_after_finished() {
     }
     assert_eq!(h.driver.phase(), RevealPhase::Finished, "ends by itself");
     assert!(
-        (560..=580).contains(&frames),
-        "9.5 s at 60 Hz ≈ 570 frames, got {frames}"
+        (590..=610).contains(&frames),
+        "10 s at 60 Hz ≈ 600 frames, got {frames}"
     );
     h.full();
     for _ in 0..3 {
@@ -744,13 +748,13 @@ fn test_brv6_reveal_pauses_while_minimised() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// BRV2 — step 13 on the GUI: the daemon switch, undetermined then real
+// BRV2 — end of the opening on the GUI: the state of the service, undetermined then real
 // ---------------------------------------------------------------------------------------------
 
-/// Knob rectangles (shorter than the track, inside it) painted by one `toggle_switch` call.
-fn knobs(position: Option<bool>, reveal_knob: Option<f32>) -> (Rect, Vec<Rect>) {
+/// Width and colour of the lines painted by one `status_line` call, and its number of dots. The pale
+/// track under the line is not counted.
+fn state_line(state: DaemonState, drawn: f32) -> (Vec<(f32, Color32)>, usize) {
     let ctx = egui::Context::default();
-    let track = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(76.0, 28.0));
     let out = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, WINDOW)),
@@ -758,101 +762,84 @@ fn knobs(position: Option<bool>, reveal_knob: Option<f32>) -> (Rect, Vec<Rect>) 
         },
         |ui| {
             egui::CentralPanel::no_frame().show(ui, |ui| {
-                let _ = widgets::toggle_switch(
-                    ui,
-                    track,
-                    egui::Id::new("reveal_switch"),
-                    position,
-                    true,
-                    reveal_knob,
-                );
+                shell::status_line(ui, &Grid::new(ui.max_rect(), 0.0), state, drawn);
             });
         },
     );
-    let knobs = flat_shapes(&out.shapes)
-        .iter()
-        .filter_map(|s| match s {
-            Shape::Rect(r)
-                if r.rect.height() < track.height() - 1.0
-                    && track.expand(0.5).contains_rect(r.rect)
-                    && r.fill.a() > 0 =>
-            {
-                Some(r.rect)
-            }
-            _ => None,
-        })
-        .collect();
-    (track, knobs)
+    let (mut lines, mut dots) = (Vec::new(), 0);
+    for shape in flat_shapes(&out.shapes) {
+        match shape {
+            Shape::Rect(r) if r.fill.a() == 255 => lines.push((r.rect.width(), r.fill)),
+            Shape::Circle(c) if c.fill.a() > 0 => dots += 1,
+            _ => {}
+        }
+    }
+    (lines, dots)
 }
 
-#[test]
-fn test_brv2_gui_toggle_switch_undetermined_then_real() {
-    let (_, normal_on) = knobs(Some(true), None);
-    assert_eq!(normal_on.len(), 1, "harness control: one knob when on");
-    let (_, normal_off) = knobs(Some(false), None);
-    assert_eq!(normal_off.len(), 1, "harness control: one knob when off");
+const KNOWN: [(DaemonState, Color32); 2] = [
+    (DaemonState::Active, theme::LINE_ACTIVE),
+    (DaemonState::Inactive, theme::LINE_PAUSED),
+];
 
-    let (_, undetermined) = knobs(Some(true), Some(0.0));
-    assert!(
-        undetermined.is_empty(),
-        "reveal_knob 0 draws the switch undetermined: track only, no knob"
-    );
-    let (track, settled) = knobs(Some(true), Some(1.0));
-    assert_eq!(settled.len(), 1);
-    assert!(
-        settled[0].center().distance(normal_on[0].center()) < 0.5,
-        "reveal_knob 1 is the real state"
-    );
-    for k in [0.1, 0.3, 0.5, 0.8, 1.0] {
-        for (on, normal) in [(true, &normal_on), (false, &normal_off)] {
-            let (_, drawn) = knobs(Some(on), Some(k));
-            for knob in &drawn {
-                let right = knob.center().x >= track.center().x;
-                assert_eq!(
-                    right, on,
-                    "k = {k}: the knob is never drawn on the side opposite to the real state"
-                );
-            }
-            if k >= 1.0 {
-                assert_eq!(drawn.len(), 1);
-                assert!(drawn[0].center().distance(normal[0].center()) < 0.5);
-            }
+#[test]
+fn test_brv2_gui_status_line_undetermined_then_real() {
+    for (state, color) in KNOWN {
+        let (whole, _) = state_line(state, 1.0);
+        assert_eq!(whole.len(), 1, "harness control: one line for {state:?}");
+        assert_eq!(whole[0].1, color, "the colour of the real state");
+        let (undetermined, _) = state_line(state, 0.0);
+        assert!(
+            undetermined.is_empty(),
+            "nothing drawn yet: the track only, no colour ({state:?})"
+        );
+        let mut before = 0.0;
+        for k in [0.1, 0.3, 0.5, 0.8, 1.0] {
+            let (drawn, _) = state_line(state, k);
+            assert_eq!(drawn.len(), 1);
+            assert_eq!(
+                drawn[0].1, color,
+                "k = {k}: never drawn in the colour of another state"
+            );
+            assert!(drawn[0].0 > before && drawn[0].0 <= whole[0].0 + 0.01);
+            before = drawn[0].0;
         }
-        let (_, unknown) = knobs(None, Some(k));
-        assert!(unknown.is_empty(), "an unknown state never gains a knob");
+    }
+    for k in [0.0, 0.1, 0.5, 1.0] {
+        let (lines, dots) = state_line(DaemonState::Unknown, k);
+        assert!(lines.is_empty(), "an unknown state never gains a line");
+        assert_eq!(dots > 0, k > 0.0, "it is drawn as unknown (k = {k})");
     }
 }
 
 #[test]
-fn test_brv2_gui_driver_switch_knob_follows_step_13() {
+fn test_brv2_gui_status_line_follows_the_opening() {
     let mut h = Harness::new(false);
     h.idle(MotionPrefs::REDUCED, true);
+    assert_eq!(h.driver.at(), None, "not started yet");
     h.full();
-    assert_eq!(
-        h.driver.switch_knob(),
-        Some(0.0),
-        "undetermined from the start"
-    );
-    h.run_until(7.0);
-    assert_eq!(
-        h.driver.switch_knob(),
-        Some(0.0),
-        "still undetermined at 7.0 s"
-    );
-    h.run_until(7.9);
-    let t = h.driver.frame().t;
-    assert!(t < 8.2, "harness reached {t}");
-    let want = ease(seg(t - 6.4, 1.45, 1.8));
-    let got = h.driver.switch_knob().unwrap();
-    assert!(
-        (got - want).abs() < 2e-3,
-        "knob at {t}: got {got}, want inOut(seg(u, 1.45, 1.8)) = {want}"
-    );
-    h.run_until(8.3);
-    assert_eq!(h.driver.switch_knob(), Some(1.0), "real state from 8.20 s");
-    h.run_until(10.0);
+    let line = |h: &Harness| h.driver.at().map(soos_scene::status_line);
+    assert_eq!(line(&h), Some(0.0), "undetermined from the start");
+    let mut drawn = 0;
+    while let Some(t) = h.driver.at() {
+        let got = soos_scene::status_line(t);
+        let want = ease(seg(t, 9.4, 9.9));
+        assert!(
+            (got - want).abs() < 2e-3,
+            "line at {t}: got {got}, want inOut(seg(t, 9.4, 9.9)) = {want}"
+        );
+        if t < 9.4 {
+            assert_eq!(got, 0.0, "still undetermined at {t}");
+        } else if t >= 9.9 {
+            assert_eq!(got, 1.0, "the real state from 9.9 s");
+        } else {
+            drawn += 1;
+        }
+        h.full();
+    }
+    assert!(drawn > 20, "the line was seen on its way: {drawn} frames");
     assert_eq!(h.driver.phase(), RevealPhase::Finished);
-    assert_eq!(h.driver.switch_knob(), None, "normal drawing once finished");
+    assert_eq!(line(&h), None, "normal drawing once finished");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -892,9 +879,8 @@ fn test_brv3_union_mask_matches_brand_wordmark_iou() {
 
 use eframe::egui::emath::TSTransform;
 use eframe::egui::layers::ShapeIdx;
-use soos_brand_reveal::{block_settle, depth_scale, frame_at};
 use soos_gui::reveal::{
-    block_transform, transform_block, MASK_MAX_SIDE_PX, MASK_MIN_SIDE_PX, REVEAL_HARD_CAP_S,
+    transform_block, Arriving, MASK_MAX_SIDE_PX, MASK_MIN_SIDE_PX, REVEAL_HARD_CAP_S,
     SKIP_HOLD_MAX_S,
 };
 
@@ -907,7 +893,6 @@ struct FrameIn {
     time: Option<f64>,
     predicted_dt: f32,
     max_texture_side: Option<usize>,
-    layout: RevealLayout,
 }
 
 impl FrameIn {
@@ -918,7 +903,6 @@ impl FrameIn {
             time: None,
             predicted_dt: DT,
             max_texture_side: None,
-            layout: RevealLayout::default(),
         }
     }
 
@@ -932,8 +916,8 @@ impl FrameIn {
 }
 
 impl Harness {
-    /// `step` with every raw-input parameter explicit: the input time, the predicted frame time,
-    /// the renderer's texture side limit and the layout given to `paint`.
+    /// `step` with every raw-input parameter explicit: the input time, the predicted frame time and
+    /// the renderer's texture side limit.
     fn step_with(&mut self, p: FrameIn, events: Vec<Event>) -> egui::FullOutput {
         self.frame += 1;
         let mut input = egui::RawInput {
@@ -956,7 +940,6 @@ impl Harness {
             driver,
             with_tour,
             tour,
-            snapshot,
             clicks,
             tour_events,
             leaked,
@@ -986,14 +969,14 @@ impl Harness {
             });
             if *with_tour {
                 let view = TourView {
-                    snapshot,
-                    loaded: true,
+                    reading: None,
                     busy: false,
-                    message: None,
+                    failure: None,
                 };
-                tour_events.extend(show_tour(&ctx, tour, &view));
+                let unit = Unit::new(ctx.content_rect().size());
+                tour_events.extend(show_tour(&ctx, unit, tour, &view));
             }
-            driver.paint(&ctx, &p.layout);
+            driver.paint(&ctx);
         })
     }
 }
@@ -1260,7 +1243,7 @@ fn test_brv6_reveal_ends_on_slow_or_stalled_clocks() {
         Vec::new(),
     );
     let mut frames = 0usize;
-    while h.driver.phase() != RevealPhase::Finished && frames < 600 {
+    while h.driver.phase() != RevealPhase::Finished && frames < 630 {
         h.step_with(stalled, Vec::new());
         frames += 1;
         if frames == 30 {
@@ -1274,7 +1257,7 @@ fn test_brv6_reveal_ends_on_slow_or_stalled_clocks() {
     assert_eq!(
         h.driver.phase(),
         RevealPhase::Finished,
-        "(b) the reveal ends within 600 frames on a stalled clock"
+        "(b) the start-up ends within 630 frames on a stalled clock"
     );
 
     // (c) Minimised: no continuous repaint, no progress and no hard-cap accrual, even over more
@@ -1453,33 +1436,91 @@ fn shape_is_finite(shape: &Shape) -> bool {
     }
 }
 
+/// The start-up the way the window plays it: the stage, one tile at any place, the bar, the overlay.
+struct Whole {
+    ctx: egui::Context,
+    driver: RevealDriver,
+    stage: Stage,
+    window: Vec2,
+    frame: u64,
+}
+
+impl Whole {
+    fn new(window: Vec2) -> Self {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        Self {
+            ctx,
+            driver: RevealDriver::new(),
+            stage: Stage::default(),
+            window,
+            frame: 0,
+        }
+    }
+
+    fn step(&mut self, tile: Rect) -> egui::FullOutput {
+        self.frame += 1;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.window)),
+            time: Some(f64::from(DT) * self.frame as f64),
+            predicted_dt: DT,
+            focused: true,
+            ..Default::default()
+        };
+        let service = shell::Service {
+            state: DaemonState::Active,
+            busy: false,
+            paused_here: false,
+            face: None,
+            lost: None,
+            absence_lock: None,
+        };
+        let Self {
+            ctx, driver, stage, ..
+        } = self;
+        ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            driver.begin_frame(&ctx, MotionPrefs::FULL, false);
+            let opening = driver.at();
+            egui::CentralPanel::no_frame().show(ui, |ui| {
+                let grid = Grid::new(ui.max_rect(), 0.0);
+                let glass = stage.paint(ui, opening);
+                let places = Page::places(ui);
+                let shared = Shared::own(Veil::FULL);
+                let mut page = Page::new(ui, grid, glass, Veil::FULL, shared, places);
+                page.opening = opening;
+                page.tile(tile, |ui, unit| {
+                    ui.painter().text(
+                        tile.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "words",
+                        unit.font(30.0),
+                        Color32::BLACK,
+                    );
+                });
+                shell::bar(ui, &grid, AppTab::LiveInspection, &service, opening);
+            });
+            driver.paint(&ctx);
+        })
+    }
+}
+
 #[test]
-fn test_brv2_overlay_shapes_are_finite_for_any_layout() {
+fn test_brv2_start_up_shapes_are_finite_for_any_layout() {
     let targets = [
-        Some(Rect::from_min_size(
-            Pos2::new(300.0, 200.0),
-            Vec2::new(500.0, 300.0),
-        )),
-        Some(Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::ZERO)),
-        Some(Rect::from_min_max(
-            Pos2::new(f32::NAN, 0.0),
-            Pos2::new(100.0, f32::NAN),
-        )),
-        None,
+        Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::new(500.0, 300.0)),
+        Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::ZERO),
+        Rect::from_min_max(Pos2::new(f32::NAN, 0.0), Pos2::new(100.0, f32::NAN)),
+        Rect::NOTHING,
     ];
     for window in [WINDOW, Vec2::new(1.0, 1.0)] {
-        for glint_target in targets {
-            let case = format!("window {window:?}, glint target {glint_target:?}");
-            let mut h = Harness::new(false);
-            h.window = window;
-            let input = FrameIn {
-                layout: RevealLayout { glint_target },
-                ..FrameIn::full()
-            };
-            h.step_with(FrameIn::pending(), Vec::new());
+        for tile in targets {
+            let case = format!("window {window:?}, tile {tile:?}");
+            let mut start = Whole::new(window);
+            start.step(tile);
             let mut frames = 0;
-            while h.driver.phase() != RevealPhase::Finished && frames < 1000 {
-                let out = h.step_with(input, Vec::new());
+            while start.driver.phase() != RevealPhase::Finished && frames < 1000 {
+                let out = start.step(tile);
                 if frames == 0 {
                     assert!(
                         covers_window_with(&out, window, SPLASH_LIGHT),
@@ -1497,16 +1538,20 @@ fn test_brv2_overlay_shapes_are_finite_for_any_layout() {
                     );
                 }
                 for shape in flat_shapes(&out.shapes) {
+                    // The words of the test itself stand where the bad place is.
+                    if matches!(&shape, Shape::Text(t) if t.galley.text() == "words") {
+                        continue;
+                    }
                     assert!(
                         shape_is_finite(&shape),
-                        "{case}, frame {frames} (t = {}): non-finite shape {shape:?}",
-                        h.driver.frame().t
+                        "{case}, frame {frames} (at {:?}): non-finite shape {shape:?}",
+                        start.driver.at()
                     );
                 }
                 frames += 1;
             }
             assert_eq!(
-                h.driver.phase(),
+                start.driver.phase(),
                 RevealPhase::Finished,
                 "{case}: the reveal ends"
             );
@@ -1608,57 +1653,59 @@ fn three_blocks_after(apply: impl Fn(&egui::Context, egui::LayerId)) -> Vec<Rect
 }
 
 #[test]
-fn test_brv2_step12_block_transform_and_guarded_range() {
+fn test_brv2_tiles_arrive_and_guarded_range() {
     let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1120.0, 780.0));
     let centre = window.center();
     let centred = Rect::from_center_size(centre, Vec2::new(300.0, 200.0));
     let right = Rect::from_center_size(centre + Vec2::new(340.0, 0.0), Vec2::new(200.0, 100.0));
 
-    for t in [0.0, 7.4, 9.5] {
-        for phase in [RevealPhase::Waiting, RevealPhase::Finished] {
-            assert!(
-                block_transform(phase, &frame_at(t), window, centred).is_none(),
-                "{phase:?} at {t}: no step 12 transform"
-            );
-        }
-    }
+    // Before and after, the driver gives no clock: every tile is at its place.
+    let mut h = Harness::new(false);
+    assert!(h.driver.at().is_none(), "Waiting: nothing arrives");
+    h.idle(MotionPrefs::REDUCED, false);
+    assert_eq!(h.driver.phase(), RevealPhase::Finished);
+    assert!(h.driver.at().is_none(), "Finished: nothing arrives");
 
-    let fr = frame_at(7.4);
-    let tr = block_transform(RevealPhase::Running, &fr, window, centred)
-        .expect("Running at 7.4: a transform");
-    close_f(
-        tr.scaling,
-        depth_scale(block_settle(7.4, 0.0)),
-        1e-4,
-        "centred block scale",
-    );
-    let c = tr * centre;
+    // The prototype: x = (t − 8.48 − 0.24 d) / 1.25, k = smooth(1 − (1 − x)^2.1),
+    // scale 1500 / (1500 + 170 (1 − k)) round the middle of the window, then 50 (1 − k) design
+    // pixels further down, with d the distance to the middle over half the width.
+    let expected = |t: f32, d: f32| {
+        let x = seg(t, 8.48 + 0.24 * d, 8.48 + 0.24 * d + 1.25);
+        let y = 1.0 - (1.0 - x).powf(2.1);
+        let left = 1.0 - y * y * (3.0 - 2.0 * y);
+        (1500.0 / (1500.0 + 170.0 * left), 50.0 * left)
+    };
+    let u = soos_gui::interface::grid::Unit::new(window.size()).u;
+    let at = 8.9;
+    for (tile, d, what) in [
+        (centred, 0.0, "tile in the middle"),
+        (right, 340.0 / 560.0, "tile 340 px right of the middle"),
+    ] {
+        let got = Arriving::tile(at, window, tile).expect("a place while it arrives");
+        let (scale, rise) = expected(at, d);
+        close_f(got.place.scaling, scale, 1e-4, what);
+        let c = got.place * centre;
+        close_f(c.x, centre.x, 1e-3, "uniform scale about the window centre");
+        close_f(c.y, centre.y + rise * u, 2e-2, "then the way that is left");
+    }
+    let place = |t: f32, tile: Rect| Arriving::tile(t, window, tile).unwrap();
     assert!(
-        c.distance(centre) < 1e-3,
-        "uniform scale about the window centre: {c:?}"
+        place(at, right).place.scaling < place(at, centred).place.scaling - 1e-4,
+        "the outer tile settles later, so it is deeper than the one in the middle"
     );
-    let tr = block_transform(RevealPhase::Running, &fr, window, right)
-        .expect("Running at 7.4: a transform");
-    // d = 340 / (BLOCK_DISTANCE_SCALE · 1120) = 340 / 680 (prototype 680 / 1120).
-    close_f(
-        tr.scaling,
-        depth_scale(block_settle(7.4, 340.0 / 680.0)),
-        1e-4,
-        "block 340 px right of the centre",
-    );
-    assert!((tr * centre).distance(centre) < 1e-3, "same centre");
+    let end = place(10.0, right);
+    close_f(end.place.scaling, 1.0, 1e-6, "flat at the end");
     assert!(
-        tr.scaling > depth_scale(0.0) && tr.scaling < depth_scale(block_settle(7.4, 0.0)) - 1e-4,
-        "the outer block settles later, so it is deeper than the centred one: {}",
-        tr.scaling
+        end.place.translation.length() < 1e-3,
+        "at its place at the end"
     );
-    close_f(
-        block_transform(RevealPhase::Running, &frame_at(9.5), window, right)
-            .map_or(1.0, |t| t.scaling),
-        1.0,
-        1e-6,
-        "flat at the end",
+    assert_eq!(
+        (end.arrival.glass, end.arrival.text),
+        (1.0, 1.0),
+        "all there"
     );
+    let early = place(8.4, centred);
+    assert_eq!((early.arrival.glass, early.arrival.text), (0.0, 0.0));
 
     let nan = f32::NAN;
     for (what, w, b) in [
@@ -1673,22 +1720,24 @@ fn test_brv2_step12_block_transform_and_guarded_range() {
             centred,
         ),
         (
-            "NaN block",
+            "NaN tile",
             window,
             Rect::from_min_max(Pos2::new(nan, 0.0), Pos2::new(10.0, 10.0)),
         ),
-        ("empty block", window, Rect::NOTHING),
+        ("empty tile", window, Rect::NOTHING),
         (
-            "zero-size block",
+            "zero-size tile",
             window,
             Rect::from_min_size(centre, Vec2::ZERO),
         ),
     ] {
-        assert!(
-            block_transform(RevealPhase::Running, &fr, w, b).is_none(),
-            "{what}: no transform"
-        );
+        assert!(Arriving::tile(at, w, b).is_none(), "{what}: no transform");
     }
+    assert!(
+        Arriving::tile(nan, window, centred)
+            .is_none_or(|a| a.place.is_valid() && a.arrival.glass.is_finite()),
+        "a NaN clock never gives a NaN place"
+    );
 
     // transform_block: guarded range and transform, never a panic.
     let original = three_blocks_after(|_, _| {});
@@ -1705,7 +1754,7 @@ fn test_brv2_step12_block_transform_and_guarded_range() {
             TSTransform::new(Vec2::new(f32::INFINITY, 0.0), 0.95),
         ),
         (
-            "scale below depth_scale(0)",
+            "scale below the one of the start",
             0,
             3,
             TSTransform::new(Vec2::ZERO, 0.5),
@@ -1738,40 +1787,32 @@ fn test_brv2_step12_block_transform_and_guarded_range() {
     }
 }
 
-// T8 — the reveal knob is sanitised (C12) -------------------------------------------------------
+// T8 — the share of the status line is sanitised (C12) ------------------------------------------
 
 #[test]
-fn test_brv2_gui_toggle_switch_reveal_knob_is_sanitised() {
-    let (_, normal_on) = knobs(Some(true), None);
-    let (_, normal_off) = knobs(Some(false), None);
-    assert_eq!(normal_on.len(), 1, "harness control");
-    assert_eq!(normal_off.len(), 1, "harness control");
-    for (on, normal) in [(true, &normal_on), (false, &normal_off)] {
+fn test_brv2_gui_status_line_share_is_sanitised() {
+    for (state, _) in KNOWN {
+        let (normal, _) = state_line(state, 1.0);
+        assert_eq!(normal.len(), 1, "harness control");
         for bad in [f32::NAN, -1.0, f32::NEG_INFINITY] {
-            let (_, drawn) = knobs(Some(on), Some(bad));
+            let (drawn, _) = state_line(state, bad);
             assert!(
                 drawn.is_empty(),
-                "reveal_knob {bad} (state {on}): no knob, got {drawn:?}"
+                "share {bad} ({state:?}): no line, got {drawn:?}"
             );
         }
         for big in [5.0, f32::INFINITY] {
-            let (_, drawn) = knobs(Some(on), Some(big));
-            assert_eq!(drawn.len(), 1, "reveal_knob {big} (state {on}): one knob");
-            assert!(
-                drawn[0].center().distance(normal[0].center()) < 0.5,
-                "reveal_knob {big} (state {on}) is clamped to 1: the normal knob"
+            assert_eq!(
+                state_line(state, big),
+                state_line(state, 1.0),
+                "share {big} ({state:?}) is clamped to 1: the normal line"
             );
         }
-        assert_eq!(
-            knobs(Some(on), Some(f32::INFINITY)).1,
-            knobs(Some(on), Some(1.0)).1,
-            "reveal_knob +inf draws like 1 (state {on})"
-        );
     }
     for k in [f32::NAN, -1.0, 5.0, f32::INFINITY] {
         assert!(
-            knobs(None, Some(k)).1.is_empty(),
-            "an unknown state never gains a knob (reveal_knob {k})"
+            state_line(DaemonState::Unknown, k).0.is_empty(),
+            "an unknown state never gains a line (share {k})"
         );
     }
 }

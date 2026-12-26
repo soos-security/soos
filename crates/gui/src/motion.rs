@@ -533,13 +533,6 @@ pub fn spring_value(ctx: &egui::Context, id: Id, target: f32) -> f32 {
     value
 }
 
-/// The current value of the spring of widget `id`, without stepping it (`None` before its
-/// first use).
-pub fn spring_peek(ctx: &egui::Context, id: Id) -> Option<f32> {
-    ctx.data(|d| d.get_temp::<SpringSlot>(id))
-        .map(|slot| slot.spring.value())
-}
-
 #[derive(Debug, Clone, Copy)]
 struct TweenSlot {
     tween: Tween,
@@ -757,6 +750,8 @@ pub struct MotionControl {
     env_override: Option<bool>,
     reader: Option<PortalReader>,
     resolved: Option<MotionPrefs>,
+    /// What the person chose in the app; the command line and the environment come first.
+    chosen: Option<bool>,
     installed: Option<MotionPrefs>,
 }
 
@@ -768,6 +763,7 @@ impl MotionControl {
             env_override: None,
             reader: None,
             resolved: Some(prefs),
+            chosen: None,
             installed: None,
         }
     }
@@ -788,12 +784,26 @@ impl MotionControl {
             env_override,
             reader: if decided { None } else { Some(spawn_portal()) },
             resolved,
+            chosen: None,
             installed: None,
         }
     }
 
+    /// Follows the choice of the person, or the desktop again with `None`.
+    pub fn choose(&mut self, reduced: Option<bool>) {
+        self.chosen = reduced;
+    }
+
+    /// Whether the command line or the environment decides.
+    pub fn is_forced(&self) -> bool {
+        self.cli_reduce || self.env_override.is_some()
+    }
+
     /// The preference at `now` and whether the portal answer is still pending (never blocks).
     pub fn current(&mut self, now: Instant) -> (MotionPrefs, bool) {
+        if let Some(reduced) = self.chosen.filter(|_| !self.is_forced()) {
+            return (MotionPrefs { reduced }, false);
+        }
         if let Some(prefs) = self.resolved {
             return (prefs, false);
         }

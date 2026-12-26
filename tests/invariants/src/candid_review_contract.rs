@@ -244,6 +244,156 @@ fn test_fil_candid_still_flags_french_comments() {
     );
 }
 
+const FORBID: &str = "#![forbid(unsafe_code)]\n";
+const PLAIN: &str = "pub fn f() {}\n";
+
+/// A repository with a library and one module, both forbidding unsafe code.
+fn guarded_repo(tag: &str) -> ScratchRepo {
+    let module = format!("{FORBID}{PLAIN}");
+    let library = format!("{FORBID}pub mod old;\n");
+    let files = [
+        ("crates/gui/src/lib.rs", library.as_str()),
+        ("crates/gui/src/old.rs", module.as_str()),
+    ];
+    let repo = ScratchRepo::new(tag, &files);
+    repo.git(&["checkout", "-q", "-b", "feat/x"]);
+    repo
+}
+
+/// Dropping the attribute from a file that stays is a violation.
+#[test]
+fn test_fil_candid_flags_a_dropped_forbid_attribute() {
+    let repo = guarded_repo("forbid_dropped");
+    repo.write("crates/gui/src/old.rs", PLAIN);
+    repo.commit("feat: drop it");
+    let (ok, output) = repo.candid_review();
+    assert!(!ok, "a dropped attribute must fail the gate: {output}");
+    assert!(output.contains("crates/gui/src/old.rs"), "{output}");
+}
+
+/// A deleted file takes its attribute with it. The root of its crate still covers every module, so
+/// nothing is lost.
+#[test]
+fn test_fil_candid_accepts_a_deleted_file_of_a_guarded_crate() {
+    let repo = guarded_repo("forbid_deleted");
+    repo.git(&["rm", "-q", "crates/gui/src/old.rs"]);
+    repo.write("crates/gui/src/lib.rs", &format!("{FORBID}{PLAIN}"));
+    repo.commit("feat: delete the module");
+    let (ok, output) = repo.candid_review();
+    assert!(ok, "{output}");
+}
+
+/// Moving the code to a file without the attribute, in a crate whose root lost it too, is a
+/// violation: the deleted file does not hide it. The same holds when no root can be found.
+#[test]
+fn test_fil_candid_flags_a_deleted_file_when_its_crate_is_not_guarded() {
+    let repo = guarded_repo("forbid_moved");
+    repo.git(&["rm", "-q", "crates/gui/src/old.rs"]);
+    repo.write("crates/gui/src/new.rs", PLAIN);
+    repo.write("crates/gui/src/lib.rs", "pub mod new;\n");
+    repo.commit("feat: move the module");
+    let (ok, output) = repo.candid_review();
+    assert!(!ok, "{output}");
+    for file in ["crates/gui/src/lib.rs", "crates/gui/src/old.rs"] {
+        assert!(output.contains(file), "{file}: {output}");
+    }
+
+    let repo = guarded_repo("forbid_rootless");
+    repo.git(&["rm", "-q", "-r", "crates/gui/src"]);
+    repo.write("crates/gui/README.md", "gone\n");
+    repo.commit("feat: remove the crate");
+    let (ok, output) = repo.candid_review();
+    assert!(!ok, "{output}");
+}
+
+/// The root of the crate that lost the file does not speak for a crate that this change adds: the code
+/// may have gone there.
+#[test]
+fn test_fil_candid_flags_a_file_that_leaves_for_an_unguarded_crate() {
+    for (root, passes) in [
+        (PLAIN.to_owned(), false),
+        (format!("{FORBID}{PLAIN}"), true),
+    ] {
+        let repo = guarded_repo(if passes { "forbid_kept" } else { "forbid_left" });
+        repo.git(&["rm", "-q", "crates/gui/src/old.rs"]);
+        repo.write("crates/gui/src/lib.rs", &format!("{FORBID}{PLAIN}"));
+        repo.write("crates/elsewhere/src/lib.rs", &root);
+        repo.commit("feat: move the module to its own crate");
+        let (ok, output) = repo.candid_review();
+        assert_eq!(ok, passes, "{output}");
+    }
+}
+
+/// A program of `src/bin` is a root of its own: the one of the library does not speak for it.
+#[test]
+fn test_fil_candid_flags_a_file_that_leaves_for_an_unguarded_program() {
+    for (tag, path) in [
+        ("forbid_bin", "crates/gui/src/bin/tool.rs"),
+        ("forbid_bin_folder", "crates/gui/src/bin/tool/main.rs"),
+    ] {
+        let repo = guarded_repo(tag);
+        repo.git(&["rm", "-q", "crates/gui/src/old.rs"]);
+        repo.write("crates/gui/src/lib.rs", &format!("{FORBID}{PLAIN}"));
+        repo.write(path, "fn main() {}\n");
+        repo.commit("feat: move the module to a program");
+        let (ok, output) = repo.candid_review();
+        assert!(!ok, "{path}: {output}");
+    }
+}
+
+/// The code may also have gone to a crate that was there before, or to a root that git shows as a
+/// rename: the roots of every crate that gains a file are read.
+#[test]
+fn test_fil_candid_flags_a_file_that_leaves_for_an_old_crate_or_a_renamed_root() {
+    let guarded = format!("{FORBID}{PLAIN}");
+    let library = format!("{FORBID}pub mod old;\n");
+    let long = "pub fn g() -> u32 {\n    1\n}\n".repeat(20);
+    let files = [
+        ("crates/gui/src/lib.rs", library.as_str()),
+        ("crates/gui/src/old.rs", guarded.as_str()),
+        ("crates/driver/src/lib.rs", PLAIN),
+        ("crates/driver/notes.rs", long.as_str()),
+    ];
+    let moves: [(&str, &str, &str); 2] = [
+        ("forbid_old_crate", "crates/driver/src/moved.rs", PLAIN),
+        ("forbid_renamed", "crates/elsewhere/src/lib.rs", &long),
+    ];
+    for (tag, file, text) in moves {
+        let repo = ScratchRepo::new(tag, &files);
+        repo.git(&["checkout", "-q", "-b", "feat/x"]);
+        repo.git(&[
+            "rm",
+            "-q",
+            "crates/gui/src/old.rs",
+            "crates/driver/notes.rs",
+        ]);
+        repo.write("crates/gui/src/lib.rs", &guarded);
+        repo.write(file, text);
+        repo.commit("feat: move the module");
+        let (ok, output) = repo.candid_review();
+        assert!(!ok, "{tag}: {output}");
+        assert!(output.contains("crates/gui/src/old.rs"), "{tag}: {output}");
+    }
+}
+
+/// The crates that hold the code of the desktop app are business crates like the app itself.
+#[test]
+fn test_fil_candid_covers_the_crates_of_the_desktop_app() {
+    let script = include_str!("../../../scripts/candid_review.sh");
+    let list = script
+        .lines()
+        .find_map(|line| line.strip_prefix("BUSINESS_CRATES=("))
+        .unwrap();
+    for name in ["gui", "gui-onboarding", "scene", "settings"] {
+        assert!(
+            list.trim_end_matches(')')
+                .split(' ')
+                .any(|item| item == name),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn test_fil_candid_ignores_upstream_commits_after_branch_point() {
     let base = "pub fn authenticate() -> i32 {\n    lookup().unwrap()\n}\n";

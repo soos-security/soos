@@ -1,12 +1,13 @@
 //! Enrollment target of the guided enrollment (GitHub #547, GUI-01).
 //!
-//! The account typed in the Username field is the only input: its UID is resolved through
+//! The account typed in the field is the only input: its UID is resolved through
 //! the account database when the template is saved, never typed. Root is never an implicit
 //! target (the rule of `soos-enroll`, GitHub #184), and replacing a template already listed
 //! for the resolved UID needs an explicit confirmation.
 
 #![forbid(unsafe_code)]
 
+use nix::errno::Errno;
 use soos_enrollment_cli::args::resolve_default_target_uid;
 
 /// The account a guided enrollment writes its template for.
@@ -18,29 +19,29 @@ pub struct EnrollmentTarget {
     pub username: String,
 }
 
-/// Why the Username field does not name an enrollment target.
+/// Why the account field does not name an enrollment target, in the words of the page.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EnrollmentTargetError {
     /// The field is empty.
-    #[error("type the account name of the person in front of the camera")]
+    #[error("Type the name of the account to enroll")]
     EmptyUsername,
     /// No account has this name.
-    #[error("no account named '{0}' on this computer")]
+    #[error("No account with this name on this PC")]
     UnknownAccount(String),
-    /// The account database could not answer.
-    #[error("the account database could not be read: {0}")]
+    /// The account database could not answer, and why.
+    #[error("The accounts of this PC could not be read.")]
     Lookup(String),
     /// The typed name is not the name the account database gives for its UID (an alias or
     /// a duplicate passwd entry): the daemon would refuse the bound template.
-    #[error("'{typed}' is another name of the account '{primary}'; type '{primary}' instead")]
+    #[error("{typed} is another name of {primary}. Type {primary}.")]
     NotPrimaryName {
-        /// Name typed in the Username field.
+        /// Name typed in the field.
         typed: String,
         /// Name returned for the UID (`getpwuid_r`), the one the daemon compares.
         primary: String,
     },
     /// The resolved UID has no name in the account database.
-    #[error("UID {0} has no account name")]
+    #[error("This user number has no account name.")]
     UnnamedUid(u32),
 }
 
@@ -123,9 +124,15 @@ pub fn replacement_needs_confirmation(
 /// # Errors
 /// A message when the account database cannot answer.
 pub fn system_uid_of(name: &str) -> Result<Option<u32>, String> {
-    nix::unistd::User::from_name(name)
-        .map(|user| user.map(|u| u.uid.as_raw()))
-        .map_err(|e| e.to_string())
+    match nix::unistd::User::from_name(name) {
+        Ok(user) => Ok(user.map(|u| u.uid.as_raw())),
+        // getpwnam_r(3): an account service that does not know the name may answer any of these.
+        Err(Errno::ENOENT | Errno::ESRCH | Errno::EBADF | Errno::EPERM) => Ok(None),
+        Err(e) => {
+            tracing::warn!("the account database could not be read: {e}");
+            Err(e.to_string())
+        }
+    }
 }
 
 /// Production account name by UID (`getpwuid_r`).

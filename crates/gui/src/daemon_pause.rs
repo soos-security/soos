@@ -99,7 +99,7 @@ impl DaemonPauseGuard {
         self.phase == Phase::Resuming
     }
 
-    /// The error of the last failed resume from the question, shown with it.
+    /// The error of the last resume that failed while the question was there, shown with it.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -140,7 +140,10 @@ impl DaemonPauseGuard {
                     self.phase = Phase::Closing { close_sent: false };
                 }
             }
-            PrivilegedOutcome::DaemonResumed(Err(e)) if self.phase == Phase::Resuming => {
+            // Also a resume that was asked for before the question.
+            PrivilegedOutcome::DaemonResumed(Err(e))
+                if matches!(self.phase, Phase::Resuming | Phase::Asking) =>
+            {
                 self.error = Some(e.clone());
                 self.phase = Phase::Asking;
             }

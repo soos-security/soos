@@ -1,0 +1,489 @@
+//! The whole window without a screen: what it does by itself (GitHub #920, matrix DUI37, DUI74,
+//! DUI116).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::float_cmp,
+    clippy::arithmetic_side_effects,
+    reason = "Contractual test suite utilizes direct assertions and exact values"
+)]
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::epaint::{ClippedShape, Shape};
+use eframe::egui::{self, vec2, Pos2, Rect};
+use eframe::App;
+use soos_test_fixtures::readme::create_placeholder_face_frame;
+
+use super::capture::{capture_app, CaptureScene};
+use super::*;
+use crate::motion::{MotionControl, MotionPrefs};
+use crate::privileged::PrivilegedExecutor;
+use crate::remote_view::{RemoteViewSource, REMOTE_VIEW_NOTICE};
+
+struct Window {
+    ctx: egui::Context,
+    app: SoosApp,
+    frame: eframe::Frame,
+    passes: u32,
+    events: Vec<egui::Event>,
+}
+
+impl Window {
+    /// The window on Live, with everything well, before its first frame.
+    fn new() -> Self {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let picture = create_placeholder_face_frame(320, 240);
+        let mut app = capture_app(&cc, CaptureScene::LiveInspection, &picture).unwrap();
+        app.motion = MotionControl::fixed(MotionPrefs::FULL);
+        Self {
+            ctx,
+            app,
+            frame: eframe::Frame::_new_kittest(),
+            passes: 0,
+            events: Vec::new(),
+        }
+    }
+
+    /// Draws one frame and returns every text on it.
+    fn draw(&mut self) -> Vec<String> {
+        self.paint().0.into_iter().map(|(text, ..)| text).collect()
+    }
+
+    /// Clicks on the last text that is `words`.
+    fn click(&mut self, words: &str) {
+        self.paint();
+        let (texts, _) = self.paint();
+        let found = texts.iter().rev().find(|(text, ..)| text == words);
+        let at = found.unwrap_or_else(|| panic!("nothing says {words}")).1;
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let moved = egui::Event::PointerMoved(at.center());
+        for event in [moved, button(true), button(false)] {
+            self.events.push(event);
+            self.paint();
+        }
+    }
+
+    /// Draws one frame and returns every text on it, with its place and its strength, and the dark
+    /// panels at full strength.
+    fn paint(&mut self) -> (Vec<(String, Rect, f32)>, Vec<Rect>) {
+        fn read(shape: &Shape, out: &mut (Vec<(String, Rect, f32)>, Vec<Rect>)) {
+            match shape {
+                Shape::Text(text) => out.0.push((
+                    text.galley.text().to_owned(),
+                    text.visual_bounding_rect(),
+                    text.opacity_factor * f32::from(text.fallback_color.a()) / 255.0,
+                )),
+                Shape::Rect(rect) if rect.fill == theme::DARK => out.1.push(rect.rect),
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| read(shape, out)),
+                _ => {}
+            }
+        }
+        self.passes += 1;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 725.0))),
+            time: Some(f64::from(self.passes) / 60.0),
+            predicted_dt: 1.0 / 60.0,
+            focused: true,
+            events: std::mem::take(&mut self.events),
+            ..Default::default()
+        };
+        let output = self
+            .ctx
+            .run_ui(input, |ui| self.app.ui(ui, &mut self.frame));
+        let mut out = (Vec::new(), Vec::new());
+        for ClippedShape { shape, .. } in &output.shapes {
+            read(shape, &mut out);
+        }
+        out
+    }
+}
+
+struct Viewed;
+
+impl RemoteViewSource for Viewed {
+    fn poll(&mut self) -> (bool, Duration) {
+        (true, Duration::from_secs(60))
+    }
+}
+
+/// The camera is being viewed from elsewhere, as the monitor of the app says it.
+fn viewed(app: &mut SoosApp) {
+    let monitor = RemoteViewMonitor::spawn(Box::new(Viewed), Arc::new(|| {})).unwrap();
+    let limit = Instant::now() + Duration::from_secs(5);
+    while !monitor.is_active() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    app.remote_view = Some(monitor);
+}
+
+fn alarm(app: &mut SoosApp) {
+    app.intruder = Some(IntruderSnapshot {
+        feature_on: true,
+        threshold: 3,
+        armed: Some(true),
+        flashing: true,
+    });
+}
+
+fn no_camera(app: &mut SoosApp) {
+    app.camera_failure = Some(Absence::NotStarted);
+    app.latest_frame_slot.store(None);
+}
+
+/// DUI74: a warning that is known does not wait for the end of the start-up, whether it is known
+/// before the first frame or in the middle.
+#[test]
+fn test_dui74_a_known_warning_ends_the_start_up_at_once() {
+    type Set = fn(&mut SoosApp);
+    let cases: [(&str, Set); 5] = [
+        (REMOTE_VIEW_NOTICE, viewed),
+        (SUBTITLE_FLASHING, alarm),
+        ("Developer store", |app| {
+            app.store_banner = Some("Developer store".to_owned());
+        }),
+        ("The camera view could not start", no_camera),
+        ("The service could not be paused.", |app| {
+            let text = "The service could not be paused.".to_owned();
+            app.failure = Some(Failure::of(text, Some(Ask::Pause)));
+        }),
+    ];
+    for (words, set) in cases {
+        for played in [0, 120] {
+            let mut window = Window::new();
+            for _ in 0..played {
+                let said = window.draw();
+                assert!(!said.iter().any(|text| text == words), "harness control");
+                assert_eq!(window.app.reveal.phase(), RevealPhase::Running);
+            }
+            set(&mut window.app);
+            let said = window.draw();
+            assert!(said.iter().any(|text| text == words), "{words}: {said:?}");
+            assert_eq!(window.app.reveal.phase(), RevealPhase::Finished, "{words}");
+        }
+    }
+}
+
+/// DUI73: what ends the opening at once (DUI74) also takes "Play now" away, and "This app" says which
+/// of the two it is: Settings shows the notices, but nothing about the camera.
+#[test]
+fn test_dui73_the_opening_is_not_offered_when_it_would_end_at_once() {
+    type Set = fn(&mut SoosApp);
+    let notice = Some("A notice is on screen: the opening does not play");
+    let camera = Some("The camera has a problem: the opening does not play");
+    let cases: [(Set, Option<&str>); 6] = [
+        (|_| {}, None),
+        (viewed, notice),
+        (alarm, notice),
+        (
+            |app| app.store_banner = Some("Developer store".to_owned()),
+            notice,
+        ),
+        (
+            |app| app.failure = Some(Failure::of("It did not work.".to_owned(), None)),
+            notice,
+        ),
+        (no_camera, camera),
+    ];
+    for (set, why) in cases {
+        let mut window = Window::new();
+        window.app.reveal.end();
+        set(&mut window.app);
+        for words in ["Settings", "This app"] {
+            window.click(words);
+            for _ in 0..60 {
+                window.draw();
+            }
+        }
+        let said = window.draw();
+        assert_eq!(said.iter().any(|text| text == "Play now"), why.is_none());
+        let reason = said.iter().find(|text| text.ends_with("does not play"));
+        assert_eq!(reason.map(String::as_str), why, "{said:?}");
+        window.app.play_opening(&window.ctx.clone());
+        window.draw();
+        let plays = window.app.reveal.phase() == RevealPhase::Running;
+        assert_eq!(plays, why.is_none(), "what the page says is what happens");
+    }
+}
+
+/// DUI74, as GMO22 for the cards of the camera: every notice is at full strength, its words and its
+/// panel, on the first frame that knows it: at rest, in the middle of a change of page, and on the
+/// frame that ends the start-up.
+#[test]
+fn test_dui74_every_notice_is_at_full_strength_on_its_first_frame() {
+    type Set = fn(&mut SoosApp);
+    let cases: [(&str, Set); 4] = [
+        (REMOTE_VIEW_NOTICE, viewed),
+        (SUBTITLE_FLASHING, alarm),
+        ("Developer store", |app| {
+            app.store_banner = Some("Developer store".to_owned());
+        }),
+        ("The service could not be paused.", |app| {
+            let text = "The service could not be paused.".to_owned();
+            app.failure = Some(Failure::of(text, Some(Ask::Pause)));
+        }),
+    ];
+    let at_full_strength = |window: &mut Window, words: &str, when: &str| {
+        let (texts, panels) = window.paint();
+        let (_, place, strength) = texts
+            .iter()
+            .find(|(text, ..)| text == words)
+            .unwrap_or_else(|| panic!("{when}: {words} is on the page"));
+        assert_eq!(*strength, 1.0, "{when}: {words}");
+        assert!(
+            panels.iter().any(|panel| panel.contains_rect(*place)),
+            "{when}: {words} is on a panel at full strength"
+        );
+    };
+    for (words, set) in cases {
+        let mut window = Window::new();
+        for _ in 0..120 {
+            window.draw();
+        }
+        set(&mut window.app);
+        at_full_strength(&mut window, words, "the end of the start-up");
+        for _ in 0..60 {
+            at_full_strength(&mut window, words, "at rest");
+        }
+
+        let mut window = Window::new();
+        window.app.reveal.end();
+        for _ in 0..60 {
+            window.draw();
+        }
+        window.app.current_tab = AppTab::Settings;
+        for _ in 0..5 {
+            window.draw();
+        }
+        set(&mut window.app);
+        for frame in 0..30 {
+            at_full_strength(&mut window, words, &format!("frame {frame} of the change"));
+        }
+    }
+}
+
+/// ITA34: the notice of the alarm is there exactly while the alarm is armed and flashes. Its signal
+/// may outlive the disarming by a second: the notice does not.
+#[test]
+fn test_ita34_the_alarm_notice_is_there_only_while_armed_and_flashing() {
+    for (armed, flashing, shown) in [
+        (Some(true), true, true),
+        (Some(false), true, false),
+        (None, true, false),
+        (Some(true), false, false),
+    ] {
+        let mut window = Window::new();
+        window.app.intruder = Some(IntruderSnapshot {
+            feature_on: true,
+            threshold: 3,
+            armed,
+            flashing,
+        });
+        let said = window.draw();
+        assert_eq!(
+            said.iter().any(|text| text == SUBTITLE_FLASHING),
+            shown,
+            "armed {armed:?}, flashing {flashing}"
+        );
+    }
+}
+
+/// DUI116: a change that waits for the features to be read is never replaced: "Disarm" is refused in
+/// words, and what was asked first is still what runs next.
+#[test]
+fn test_dui116_disarm_does_not_replace_a_change_that_waits() {
+    let ctx = egui::Context::default();
+    let mut app = Window::new().app;
+    let first = FeatureAction::SetIntruderAlarm(true);
+    let asked = Ask::Turn("companion.intruder", true);
+    app.waiting_action = Some((first, asked.clone()));
+
+    app.carry_out(&ctx, Ask::Disarm);
+    assert_eq!(app.waiting_action, Some((first, asked)));
+    let refused = app.failure.take().unwrap();
+    assert_eq!(
+        refused.text,
+        "Another operation is in progress; try again in a moment."
+    );
+    assert_eq!(refused.ask, Some(Ask::Disarm), "the refusal is about it");
+
+    // Alone, it is what waits or runs.
+    app.waiting_action = None;
+    app.carry_out(&ctx, Ask::Disarm);
+    let waits = app.waiting_action.take().map(|(_, ask)| ask);
+    let next = waits.or(app.changing.take());
+    assert_eq!(next, Some(Ask::Disarm));
+    assert!(app.failure.is_none());
+}
+
+/// What the system answers to every administrator action, and the actions that it was given.
+struct Answers(&'static str, Arc<std::sync::Mutex<Vec<String>>>);
+
+impl PrivilegedExecutor for Answers {
+    fn execute(&self, action: PrivilegedAction) -> PrivilegedOutcome {
+        self.1.lock().unwrap().push(format!("{action:?}"));
+        let cause = Err(self.0.to_owned());
+        match action {
+            PrivilegedAction::ListProfiles => {
+                PrivilegedOutcome::ProfilesListed(Err(self.0.to_owned()))
+            }
+            PrivilegedAction::PauseDaemon => PrivilegedOutcome::DaemonPaused(cause),
+            other => panic!("not asked here: {other:?}"),
+        }
+    }
+}
+
+/// Asks for `ask` while the change of another setting runs, then waits for the answer `says` of the
+/// system. That change is asked by `Ask::Disarm`, and needs no password.
+fn asked_during_a_change(
+    ask: &Ask,
+    says: &'static str,
+) -> (Window, Arc<std::sync::Mutex<Vec<String>>>) {
+    let mut window = Window::new();
+    let given = Arc::default();
+    let answers = Answers(says, Arc::clone(&given));
+    let app = &mut window.app;
+    app.reveal.end();
+    app.store = GuiStore::Polkit;
+    app.tasks = TaskRunner::new(Arc::new(answers), Arc::new(|| {}));
+    app.changing = Some(Ask::Disarm);
+    app.carry_out(&egui::Context::default(), ask.clone());
+    let limit = Instant::now() + Duration::from_secs(5);
+    while app.failure.is_none() && app.dialog.is_none() && Instant::now() < limit {
+        app.handle_task_outcomes();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    (window, given)
+}
+
+/// DUI37: an administrator action and the change of a setting can run together. The failure of the
+/// first names the first: the success of the change does not remove it.
+#[test]
+fn test_dui37_a_failure_is_not_given_to_the_change_that_runs_beside_it() {
+    for ask in [Ask::ListProfiles, Ask::Pause] {
+        let mut app = asked_during_a_change(&ask, "the store is locked").0.app;
+        let failure = app.failure.as_ref().unwrap();
+        assert_eq!(failure.ask.as_ref(), Some(&ask));
+        let changed = app.changing.take();
+        app.note_result(changed, Ok(()), "Alarm disarmed");
+        assert!(app.failure.is_some(), "{ask:?} still failed");
+        app.note_result(Some(ask), Ok(()), "Done");
+        assert!(app.failure.is_none());
+    }
+}
+
+/// DUI37: "Try again" asks again for what was refused, not for the change that runs beside it.
+#[test]
+fn test_dui37_try_again_repeats_what_was_refused() {
+    for ask in [Ask::ListProfiles, Ask::Pause] {
+        for cause in [PASSWORD_NOT_GIVEN, NOT_ALLOWED] {
+            let (mut window, given) = asked_during_a_change(&ask, cause);
+            window.click("Try again");
+            let limit = Instant::now() + Duration::from_secs(5);
+            while given.lock().unwrap().len() < 2 && Instant::now() < limit {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let given = given.lock().unwrap();
+            assert_eq!(given.len(), 2, "{ask:?}: {given:?}");
+            assert_eq!(given.first(), given.last());
+            assert_eq!(window.app.prompted, Some(ask.clone()));
+        }
+    }
+}
+
+/// DUI37: a request that is refused because another one runs does not take the place of that one, and
+/// the notice of the refusal does not go away when that one succeeds.
+#[test]
+fn test_dui37_a_refused_request_is_not_the_one_that_runs() {
+    let mut app = Window::new().app;
+    app.store = GuiStore::Polkit;
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    struct Held(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+    impl PrivilegedExecutor for Held {
+        fn execute(&self, _: PrivilegedAction) -> PrivilegedOutcome {
+            let _ = self.0.lock().unwrap().recv();
+            PrivilegedOutcome::ProfilesListed(Ok(Vec::new()))
+        }
+    }
+    app.tasks = TaskRunner::new(Arc::new(Held(wait.into())), Arc::new(|| {}));
+    let ctx = egui::Context::default();
+    app.carry_out(&ctx, Ask::ListProfiles);
+    app.carry_out(&ctx, Ask::Pause);
+    assert_eq!(app.prompted, Some(Ask::ListProfiles));
+    assert!(app.failure.is_some());
+    go.send(()).unwrap();
+    let limit = Instant::now() + Duration::from_secs(5);
+    while app.tasks.is_busy() && Instant::now() < limit {
+        app.handle_task_outcomes();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!app.tasks.is_busy());
+    assert!(app.failure.is_some(), "the pause was not carried out");
+}
+
+/// DUI37: the failure of an action names that action, whatever was asked since.
+#[test]
+fn test_dui37_a_failure_belongs_to_the_action_that_failed() {
+    let mut app = Window::new().app;
+    app.prompted = Some(Ask::Pause);
+    app.finish_delete(1001, Err("the store is locked".to_owned()));
+    app.note_result(Some(Ask::Pause), Ok(()), "Service paused");
+    assert!(app.failure.is_some(), "another success does not hide it");
+    app.finish_delete(1001, Ok(()));
+    assert!(app.failure.is_none());
+}
+
+/// DUI37: the notice of a failure stays until it is closed or the same action succeeds: the success
+/// of another one does not hide it.
+#[test]
+fn test_dui37_only_its_own_action_removes_the_notice_of_a_failure() {
+    let mut app = Window::new().app;
+    let shown = |app: &SoosApp| app.failure.as_ref().map(|failure| failure.text.clone());
+
+    let delete = Some(Ask::Delete(1001));
+    let pause = Some(Ask::Pause);
+    app.note_result(
+        delete.clone(),
+        Err("the profile could not be deleted".to_owned()),
+        "",
+    );
+    let deleted = shown(&app);
+    assert!(deleted.is_some());
+    app.note_result(pause.clone(), Ok(()), "Service paused");
+    assert_eq!(shown(&app), deleted);
+    app.note_result(delete, Ok(()), "Profile of alice deleted");
+    assert_eq!(shown(&app), None);
+
+    // One that speaks of no action is only closed.
+    app.failure = Some(Failure::of("Not available here.".to_owned(), None));
+    app.note_result(pause, Ok(()), "Service paused");
+    assert!(shown(&app).is_some());
+    app.note_result(None, Ok(()), "Done");
+    assert!(shown(&app).is_some());
+}
+
+/// DUI116: "Enroll now" of the tour opens the form, never what an earlier session left there.
+#[test]
+fn test_dui116_the_tour_opens_a_new_enrollment() {
+    let mut window = Window::new();
+    window.app.motion = MotionControl::fixed(MotionPrefs::REDUCED);
+    window.app.enrollment.phase = EnrollmentPhase::Saved(EnrollmentTarget {
+        uid: 1000,
+        username: "alice".to_owned(),
+    });
+    window.app.tour.restart();
+    window.app.tour.next();
+    window.app.tour.next();
+    window.click("Enroll now");
+    assert!(!window.app.tour.is_open());
+    assert_eq!(window.app.current_tab, AppTab::GuidedEnrollment);
+    assert_eq!(window.app.enrollment.phase, EnrollmentPhase::Ready);
+}

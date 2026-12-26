@@ -13,7 +13,7 @@ goes wrong the normal password prompt takes over.
 [![Platform: Linux](https://img.shields.io/badge/platform-Linux-lightgrey)](Docs/DISTRIBUTION_DEPLOYMENT.md)
 
 <p align="center">
-  <img src="Docs/assets/screenshots/gui-live-inspection.png" alt="soos app live model diagnostic: a drawn placeholder face with its detection box, landmarks, liveness score and telemetry" width="840">
+  <img src="Docs/assets/screenshots/gui-live-inspection.png" alt="soos app, Live page: a drawn placeholder face with its box and landmarks, what the analysis reads, the liveness score and the avatar" width="840">
 </p>
 
 <p align="center"><sub>soos app live diagnostic. The face is a drawn placeholder and every detection, liveness and
@@ -374,12 +374,12 @@ strong as the weakest path you leave enabled; turn off the ones you do not need.
   choose, restores the previous volume afterwards, and asks a passkey check for every ring; turn it off
   with `ring = false` in `remote.toml` or `setup.sh --ring off` (the `soos` app has no switch for it). On the tailnet,
   status and lock need no passkey. Funnel, remote unlock, the camera view, push and offline alerts each have an
-  off switch in the `soos` app (the feature switches of its first-run tour, also reached with its
-  **Features** button; the phone tour of the web app switches nothing and
+  off switch in the `soos` app (its **Settings** page, and its first-run
+  tour; the phone tour of the web app switches nothing and
   only says where each feature is turned off); turning Funnel or the camera view off there also sets
   `camera_view_funnel` to `false`, and turning push off also sets `offline_alerts` to `false`. Turning Funnel
   off there refuses every Funnel request with `403` but leaves the public Funnel listener published until you
-  remove it with the Tailscale command the tour shows. The failed-password alerts have no switch there. These offline alerts are the back-online
+  remove it with the Tailscale command that its row in Settings shows. The failed-password alerts have no switch there. These offline alerts are the back-online
   notifications sent by `soos-remote` (`offline_alerts`, [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md)
   §2j "Offline history"); the Android app has its own PC offline alerts, a background check of the PC
   that stays off until it is turned on, and is turned off, on its pairing screen (§2o "Android app"). In
@@ -543,4 +543,5 @@ soos is free software licensed under the **GNU Affero General Public License v3.
 (SPDX `AGPL-3.0-or-later`); the full text is in [`LICENSE`](LICENSE). The `license` key of
 `[workspace.package]` in the root `Cargo.toml` is the single source of truth: every crate inherits
 it (`license.workspace = true`) and the RPM spec and Arch PKGBUILD declare the same expression.
-Third-party dependencies are restricted to permissive licenses by `deny.toml`.
+Third-party dependencies are restricted to permissive licenses by `deny.toml`. The desktop app embeds
+the Geist typeface under the SIL Open Font License 1.1 (`LICENSES/Geist-OFL.txt`).

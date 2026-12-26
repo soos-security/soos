@@ -21,13 +21,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Production crates that build an ORT face detector or PAD detector (the daemon with every
-/// crate extracted from it, GitHub #671).
-const BINARY_CRATES: [&str; 5] = [
+/// crate extracted from it, GitHub #671), and the catalogue of the Settings page, which repeats
+/// both thresholds as whole hundredths (GitHub #920).
+const BINARY_CRATES: [&str; 7] = [
     "crates/daemon/src",
     "crates/admission/src",
     "crates/presence-core/src",
     "crates/gui/src",
+    "crates/gui-onboarding/src",
     "crates/enrollment-cli/src",
+    "crates/settings/src",
 ];
 
 /// Detector / PAD construction calls whose arguments must carry no numeric literal.
@@ -178,6 +181,7 @@ fn test_gui_never_hardcodes_pad_display_threshold() {
     let root = workspace_root();
     let mut files = Vec::new();
     rust_files(&root.join("crates/gui/src"), &mut files);
+    rust_files(&root.join("crates/gui-onboarding/src"), &mut files);
     let mut violations = Vec::new();
     for file in files {
         let source = fs::read_to_string(&file).expect("read source");

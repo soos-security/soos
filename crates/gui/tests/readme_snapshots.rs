@@ -172,6 +172,7 @@ fn test_rac_capture_scenes_show_only_the_synthetic_identity() {
             "/tmp",
             "/home/",
             "DEVELOPER STORE",
+            "Developer store",
             "@",
             "/var/lib/soos",
             "/run/",
@@ -187,14 +188,13 @@ fn test_rac_capture_scenes_show_only_the_synthetic_identity() {
                 "{scene:?} names {CAPTURE_USERNAME}:\n{all}"
             );
         }
-        // Fixed telemetry, never a measured value (the header band moves the frame
-        // statistics to a tooltip at this width; the telemetry card shows the latency).
+        // Fixed telemetry, never a measured value: the analysis tile shows whole milliseconds.
         if scene == CaptureScene::LiveInspection {
-            assert!(all.contains("12.5 ms"), "{scene:?}:\n{all}");
+            assert!(all.contains("12 ms"), "{scene:?}:\n{all}");
         }
         let measured: Vec<&str> = all
             .lines()
-            .filter(|line| line.contains(" ms") && !line.contains("12.5 ms"))
+            .filter(|line| line.contains(" ms") && *line != "12 ms")
             .collect();
         assert!(
             measured.is_empty(),

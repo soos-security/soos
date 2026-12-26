@@ -33,6 +33,9 @@ members = [
     "crates/lockstatus",
     "crates/lock-widget",
     "crates/brand-reveal",
+    "crates/scene",
+    "crates/gui-onboarding",
+    "crates/settings",
     "crates/intruder",
     "crates/locate",
     "crates/locate-types",
@@ -242,6 +245,14 @@ soos-lockstatus = { path = "crates/lockstatus", version = "0.1.0" }
 # Pure timeline and geometry of the soos-gui start-up brand reveal (GitHub #709, ADR 2026-12-07);
 # std only, only soos-gui depends on it
 soos-brand-reveal = { path = "crates/brand-reveal", version = "0.1.0" }
+# Pure drawings of the soos-gui interface (GitHub #920); std only, only soos-gui depends on it
+soos-scene = { path = "crates/scene", version = "0.1.0" }
+# Catalogue of the Settings page of the desktop app (GitHub #920): rows, words, ranges, needs;
+# only soos-gui and, later, soos-admin-cli depend on it
+soos-settings = { path = "crates/settings", version = "0.1.0" }
+# What the desktop app reads and changes on this PC, without drawing (GitHub #920); only soos-gui
+# depends on it
+soos-gui-onboarding = { path = "crates/gui-onboarding", version = "0.1.0", default-features = false }
 # Intruder alarm state machine, state file and strobe timing (GitHub #743).
 soos-intruder = { path = "crates/intruder", version = "0.1.0" }
 # On-request position of the PC through GeoClue2 (GitHub #679); only soos-remote depends on it
@@ -335,6 +346,10 @@ opt-level = 3
 # Live camera view JPEG encoding in soos-remote (ADR 2026-10-07): debug-build encodes stay
 # well under the per-frame budget of the camera tests.
 [profile.dev.package.jpeg-encoder]
+opt-level = 3
+
+# Drawings of the desktop interface (GitHub #920): some are computed on every frame of an animation.
+[profile.dev.package.soos-scene]
 opt-level = 3
 
 [profile.test]

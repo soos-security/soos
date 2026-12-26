@@ -1,4 +1,4 @@
-//! Physical security key rows of the Live Inspection telemetry card (GitHub #817, last code
+//! Physical security key rows of the Analysis tile of Live (GitHub #817, last code
 //! piece; ADR 2026-12-18 "Physical Security Key Sandbox Drop-ins and Review Follow-ups",
 //! amendment of the GUI row).
 //!
@@ -18,7 +18,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::proximity_status::RowTone;
+use crate::proximity_status::{RowTone, StatusRow, NOTE_INVALID, NOTE_NO_ACCESS};
 
 /// Status file name inside the daemon's runtime directory; equals
 /// `soos_daemon::hwkey::HWKEY_STATUS_FILE`.
@@ -92,17 +92,6 @@ impl HwkeyView {
         removal: RemovalSetting::Off,
         status: RemovalStatusView::Missing,
     };
-}
-
-/// One row of the telemetry card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HwkeyRow {
-    /// Row label.
-    pub label: &'static str,
-    /// Row value (fixed text).
-    pub value: &'static str,
-    /// Colour class.
-    pub tone: RowTone,
 }
 
 /// Maps the `[hwkey]` keys of a `daemon.toml` text to display enums. A missing table or key is
@@ -200,54 +189,92 @@ pub fn read_removal_status(dir: &Path) -> RemovalStatusView {
     decode_removal_status(&bytes)
 }
 
-/// The two rows of `view`: `Key Unlock:` and `Key Removal Lock:`. The removal row shows the
-/// daemon's live state when it publishes one, else the configured setting.
+/// The two rows of `view`: when the key is asked for, and the lock when it is unplugged. The second
+/// row shows the daemon's live state when it publishes one, else the configured setting.
 #[must_use]
-pub fn hwkey_rows(view: HwkeyView) -> [HwkeyRow; 2] {
-    let row = |label, value, tone| HwkeyRow { label, value, tone };
-    let (mode, mode_tone) = match view.mode {
-        KeyUnlockView::Off => ("off", RowTone::Muted),
+pub fn hwkey_rows(view: HwkeyView) -> [StatusRow; 2] {
+    let (mode, mode_note, mode_tone) = match view.mode {
+        KeyUnlockView::Off => ("Off", "", RowTone::Muted),
         KeyUnlockView::KeyOnly => (
-            "key only (face not used to unlock; no presence unlock)",
+            "Key only",
+            "Your face is not used to unlock. Nothing unlocks when you arrive.",
             RowTone::Good,
         ),
-        KeyUnlockView::KeyAndFace => ("key and face (no presence unlock)", RowTone::Good),
+        KeyUnlockView::KeyAndFace => (
+            "Key and face",
+            "Both are needed. Nothing unlocks when you arrive.",
+            RowTone::Good,
+        ),
         KeyUnlockView::Fallback => (
-            "fallback (key when the camera is unavailable)",
+            "Backup",
+            "The key takes over when the camera is not available.",
             RowTone::Good,
         ),
-        KeyUnlockView::Unknown => ("unknown", RowTone::Muted),
+        KeyUnlockView::Unknown => (
+            "Not known",
+            "The settings of the service could not be read.",
+            RowTone::Muted,
+        ),
     };
-    let (removal, removal_tone) = match (view.status, view.removal) {
-        (RemovalStatusView::Present, _) => ("on, armed (key present)", RowTone::Good),
-        (RemovalStatusView::Absent, _) => ("on, armed (key removed: locking)", RowTone::Bad),
+    let (removal, removal_note, removal_tone) = match (view.status, view.removal) {
+        (RemovalStatusView::Present, _) => (
+            "On, key present",
+            "This PC locks when you unplug the key.",
+            RowTone::Good,
+        ),
+        (RemovalStatusView::Absent, _) => (
+            "On, no key",
+            "The key was unplugged: this PC locks.",
+            RowTone::Bad,
+        ),
         (RemovalStatusView::Disarmed, _) => (
-            "on, disarmed (no enrolled key verified yet)",
+            "On, no key used yet",
+            "It starts once a registered key has been used.",
             RowTone::Warning,
         ),
-        (RemovalStatusView::KeyStateUnknown, _) => {
-            ("on, key state unknown (never locks)", RowTone::Warning)
+        (RemovalStatusView::KeyStateUnknown, _) => (
+            "On, key not readable",
+            "Nothing locks while the key cannot be read.",
+            RowTone::Warning,
+        ),
+        (_, RemovalSetting::Off) => ("Off", "", RowTone::Muted),
+        (_, RemovalSetting::Unknown) => (
+            "Not known",
+            "The settings of the service could not be read.",
+            RowTone::Muted,
+        ),
+        (RemovalStatusView::Missing, RemovalSetting::On) => (
+            "Not known",
+            "The service does not report it. It may be stopped.",
+            RowTone::Muted,
+        ),
+        (RemovalStatusView::Denied, RemovalSetting::On) => {
+            ("Not known", NOTE_NO_ACCESS, RowTone::Muted)
         }
-        (_, RemovalSetting::Off) => ("off", RowTone::Muted),
-        (_, RemovalSetting::Unknown) => ("unknown", RowTone::Muted),
-        (RemovalStatusView::Missing, RemovalSetting::On) => {
-            ("unknown (no status: soos-daemon stopped?)", RowTone::Muted)
-        }
-        (RemovalStatusView::Denied, RemovalSetting::On) => ("unknown (no access)", RowTone::Muted),
         (RemovalStatusView::Invalid, RemovalSetting::On) => {
-            ("unknown (invalid status)", RowTone::Muted)
+            ("Not known", NOTE_INVALID, RowTone::Muted)
         }
     };
     [
-        row("Key Unlock:", mode, mode_tone),
-        row("Key Removal Lock:", removal, removal_tone),
+        StatusRow {
+            label: "Security key",
+            value: mode,
+            note: mode_note,
+            tone: mode_tone,
+        },
+        StatusRow {
+            label: "Lock when the key is unplugged",
+            value: removal,
+            note: removal_note,
+            tone: removal_tone,
+        },
     ]
 }
 
 /// The rows the card shows: none while both features are off and the daemon publishes nothing,
 /// so a PC without a security key shows no key row at all.
 #[must_use]
-pub fn shown_hwkey_rows(view: HwkeyView) -> Option<[HwkeyRow; 2]> {
+pub fn shown_hwkey_rows(view: HwkeyView) -> Option<[StatusRow; 2]> {
     let off = view.mode == KeyUnlockView::Off
         && view.removal == RemovalSetting::Off
         && matches!(

@@ -26,9 +26,10 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use soos_camera_v4l::{CameraErrorKind, CameraManager, CameraStatus, Frame, PixelFormat};
-use soos_enrollment_cli::guided_enrollment::DEFAULT_MIN_CONSECUTIVE_LIVE_FRAMES;
+use soos_enrollment_cli::guided_enrollment::{EnrollmentStep, DEFAULT_MIN_CONSECUTIVE_LIVE_FRAMES};
 use soos_gui::args::GuiArgs;
 use soos_gui::daemon_control::active_state_means_running;
+use soos_gui::interface::enrollment::guidance;
 use soos_gui::ipc_camera::frame_from_preview;
 use soos_gui::state::LatestFrameData;
 use soos_gui::worker::{
@@ -119,10 +120,15 @@ fn test_gcv_gui_feedback_reports_one_face_only() {
         guided_enrollment_feedback(&mut session, &two, W, H, PAD_THRESHOLD),
         Some(GuiEnrollmentFeedback::OneFaceOnly)
     );
-    assert!(GuiEnrollmentFeedback::OneFaceOnly
-        .message()
-        .to_ascii_lowercase()
-        .contains("one face"));
+    assert_eq!(
+        guidance(
+            EnrollmentStep::Frontal,
+            Some(&GuiEnrollmentFeedback::OneFaceOnly),
+            true,
+            None
+        ),
+        "Only one person at a time"
+    );
     let one = analysis_with(vec![detection(220.0)]);
     assert!(matches!(
         guided_enrollment_feedback(&mut session, &one, W, H, PAD_THRESHOLD),
@@ -377,12 +383,13 @@ fn test_gcv_latest_frame_buffers_are_zeroizing_and_redacted() {
         detections: Vec::new(),
         pad_result: None,
         pad_live: false,
+        pad_threshold: 0.0,
         pose: None,
         aligned_crop: Some(Zeroizing::new(vec![203u8; 12])),
-        pipeline_latency_ms: 0.0,
-        det_latency_ms: 0.0,
-        pad_latency_ms: 0.0,
-        fps: 0.0,
+        quality_rejection: None,
+        failed: false,
+        pipeline_latency_ms: Some(0.0),
+        fps: Some(0.0),
         sequence: 1,
     };
     let rgb: &Zeroizing<Vec<u8>> = &data.rgb;

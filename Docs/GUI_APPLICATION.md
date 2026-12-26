@@ -28,7 +28,7 @@ waits on I/O it does not own.
 | `systemctl show --property=ActiveState --value soos-daemon.service` | `soos-gui-daemon-monitor` | `daemon_control` |
 | `pkexec` (pause/resume daemon, list/import/delete templates) | `soos-gui-privileged` | `privileged` |
 | Camera-source probing, switching and device release | `soos-gui-camera-source` | `camera_source` |
-| Feature probes and switches of the onboarding tour (`pkexec`, `systemctl --user`, `remote.toml` edit) | `soos-gui-features` | `feature_control` |
+| Feature probes and switches of Settings and of the tour (`pkexec`, `systemctl --user`, `remote.toml` edit) | `soos-gui-features` | `feature_control` |
 | Tour state write (`gui-tour.json`) | `soos-gui-tour-state` | `onboarding` |
 | Remote camera view flag (`LockState` through the `soos-lockstatus` poller) | `soos-gui-remote-view` | `remote_view` |
 
@@ -40,8 +40,8 @@ waits on I/O it does not own.
   `inactive` and `failed` are `Inactive`; `active`, `reloading`, `refreshing`, `activating`
   (start-up, `auto-restart`) and `deactivating`, an unknown value and a `systemctl` that cannot
   be run all count as `Active`, so the GUI never opens the device directly while the daemon is
-  restarting (EBUSY fight; GitHub #314, CAM-NEW-7). The header reads it lock-free. Pause and
-  Resume are driven by the daemon toggle switch of the header (§5.3), which submits the same
+  restarting (EBUSY fight; GitHub #314, CAM-NEW-7). The status line reads it lock-free. Pause and
+  Resume are the buttons of the service menu under the logo (§5.2), which submit
   `PrivilegedAction::PauseDaemon` / `ResumeDaemon`; after either the UI calls
   `request_refresh()` so the new state appears within one monitor tick (50 ms) instead of the
   next interval.
@@ -53,7 +53,7 @@ waits on I/O it does not own.
   `SOOS_ENROLL_PROGRAM` (`/usr/bin/soos-enroll`, where `scripts/install.sh` with its default
   prefix, the Debian, Arch and RPM packages install it). Since GitHub #318 the `soos-enroll`
   directory comes from the build-time `SOOS_BINDIR` (unset or `/usr/bin`: the default above;
-  `scripts/install.sh --build --prefix <P>` exports `<P>/bin`): `crates/gui/build.rs` validates it
+  `scripts/install.sh --build --prefix <P>` exports `<P>/bin`): `crates/gui-onboarding/build.rs` validates it
   (normalized absolute directory of `[A-Za-z0-9._+-]` components, otherwise the build fails) and
   enables `cfg(soos_custom_bindir)`, which selects `concat!(env!("SOOS_BINDIR"), "/soos-enroll")`
   (contract `crates/gui/tests/it/program_path_tests.rs`). Package builders export `/usr/bin`. The template import passes the same
@@ -61,9 +61,9 @@ waits on I/O it does not own.
   `import_privacy_tests` contract, owner-approved 2026-10-02, walkthrough 168). The `PrivilegedOutcome` comes
   back over an `mpsc` channel that `SoosApp::handle_task_outcomes` drains each frame; the worker
   wakes the UI with `request_repaint`. Only one privileged action runs at a time
-  (`TaskRunnerError::Busy`), so the user never faces stacked Polkit dialogs; the daemon switch
-  is disabled and replaced by the pending star with "Waiting for authorization..." meanwhile ("Daemon
-  status unknown" while the daemon state is not yet known).
+  (`TaskRunnerError::Busy`), so the user never faces stacked Polkit dialogs: the menu of the service
+  then has no button and says "Waiting for the administrator password.". A worker that ends without
+  an outcome gives the failure of its own action, so no page waits for ever.
 - **Direct-mode store mutations (GitHub #291)**: with a local store (`GuiStore::System` or
   `GuiStore::Developer`) the UI never calls `BiometricStore::enroll` / `delete` itself: both
   take the store lock and may wait up to `STORE_LOCK_TIMEOUT` (5 s) while `soos-enroll` holds
@@ -72,9 +72,9 @@ waits on I/O it does not own.
   `StoreTaskOutcome` is drained each frame by `SoosApp::handle_store_task_outcomes` and the
   worker wakes the UI with `request_repaint`. One store task runs at a time
   (`StoreTaskSubmitError::Busy`). A lock timeout is shown as `StoreTaskError::Busy`, whose
-  message is `STORE_BUSY_MESSAGE` ("another soos operation is using the template store; try
-  again"); nothing is written or removed. `StoreTask`'s `Debug` output prints only the UID and
-  embedding dimension. A separate runner (rather than new `PrivilegedAction` variants) keeps
+  message is `STORE_BUSY_MESSAGE` ("Another soos operation is using the profiles. Try again.");
+  nothing is written or removed. `StoreTask`'s `Debug` output prints only the UID and embedding
+  dimension. A separate runner (rather than new `PrivilegedAction` variants) keeps
   local saves independent of a pending Polkit dialog (Pause/Resume) and leaves the
   `PrivilegedExecutor` contract unchanged.
 - **Template import (GitHub #156, review findings CAM-08 / STO-12)**: the fused embedding is
@@ -144,10 +144,9 @@ temporary directory is gone):
 | `GuiStore::Polkit` | the system store is not accessible (unprivileged session) | no local store at all; list / import / delete go through `pkexec /usr/bin/soos-enroll` |
 | `GuiStore::Developer` | explicit `--dev-store <DIR>` (absolute path) | `<DIR>/master.key` and `<DIR>/biometrics` (created `0700`); never used by PAM |
 
-The developer mode shows a persistent amber warning banner at the top of the page body, right
-under the header band, on every tab ("DEVELOPER STORE:
-templates are saved in `<DIR>` and are NOT used by PAM") and logs it at startup; it never
-imports into the system store. In Polkit mode the Profiles tab lists the system templates but
+The developer mode shows a notice on every page that cannot be closed ("Developer store: profiles are
+saved in `<DIR>` and do not unlock this PC.") and logs "DEVELOPER STORE: templates are saved in
+`<DIR>` and are NOT used by PAM" at startup; it never imports into the system store. In Polkit mode the Profiles tab lists the system templates but
 the in-process match test needs a readable template (root session or `--dev-store`).
 
 ```bash
@@ -174,26 +173,28 @@ Verification: `crates/gui/tests/it/import_privacy_tests.rs` (matrix rows ISE1–
 
 ### Enrollment target (GitHub #547, GUI-01)
 
-The guided enrollment card has a single target input, **Account to enroll**: the typed name is
-resolved through the account database (`getpwnam_r`) and the line under the field shows the
-result read-only (`Template for <name> (UID <n>)`, or why it cannot be used). There is no typed
-UID. At Save the name is resolved again and the template is written for that UID only
+The Enrollment page has a single target input, **Account on this PC**: the typed name is resolved
+through the account database (`getpwnam_r`) when it changes, and the line under the field shows the
+result read-only (`Profile for <name>, user <n>`, or why it cannot be used). There is no typed
+UID. The field is locked from Start until the profile is saved or the session is cancelled. At Save
+the name is resolved again and the template is written for that UID only
 (`crates/gui/src/enrollment_target.rs`):
 
-- an empty field, an unknown account or an unreadable account database refuses the Save;
+- an empty field, an unknown account or an unreadable account database refuses Start and Save. The
+  answers that `getpwnam_r(3)` documents for a name it does not know (`ENOENT`, `ESRCH`, `EBADF`,
+  `EPERM`) count as an unknown account;
 - a name that is not the primary name of its UID (an alias or a duplicate passwd entry: the name
-  `getpwuid_r` returns differs) refuses the Save and names the primary account
+  `getpwuid_r` returns differs) refuses Start and Save and names the primary account
   (`require_primary_name`): the daemon compares a bound template with that primary name, so a
   template bound to an alias would always be refused;
 - the field starts with the invoking user under the `soos-enroll` rule (`resolve_default_target_uid`:
   the real UID of a normal session, `SUDO_UID` / `PKEXEC_UID` in a root session); in a root session
   without an invoking user it starts empty, so root is never an implicit target (typing `root` is
   an explicit choice);
-- when the resolved UID already has a listed template, the first Save only warns (naming the
-  account) and the button becomes **Replace the Existing Template**; the second click replaces it.
-  Changing the name cancels the confirmation. The check uses the listed profiles: a template
-  created after the last refresh is still replaced (the Polkit import always passes `--yes`), and
-  the write is audited;
+- when the resolved UID already has a listed template, Save first asks "Replace the profile of
+  <name>?"; only **Replace profile** writes it. Cancelling the session cancels the answer. The check
+  uses the listed profiles: a template created after the last refresh is still replaced (the Polkit
+  import always passes `--yes`), and the write is audited;
 - the direct (system or developer store) path binds the template to the resolved account name;
   the Polkit path imports with `--uid <resolved UID>` and `soos-enroll import` binds the name;
 - a direct system-store save sends the same value-free journal record as `soos-enroll`
@@ -204,23 +205,21 @@ Verification: `crates/gui/tests/it/enrollment_target_tests.rs` (row EAB9).
 ### No administrator prompt at start-up (GitHub #553, GUI-08, part A)
 
 soos-gui never submits a privileged action from its constructor. In Polkit mode, listing the
-profiles runs `pkexec soos-enroll list --format json` (an administrator password dialog); it now
-runs the first time the **Profiles** tab is opened (`profiles_load::ProfilesLoadGate`), never at
-launch, because the GUI opens on Live Model Diagnostic. A root session or `--dev-store` still
+profiles runs `pkexec soos-enroll list --format json` (an administrator password dialog); it runs
+only after a click on **Show profiles** or **Refresh** (`profiles_load::ProfilesLoadGate`), never
+at launch and never because the **Profiles** page opens. A root session or `--dev-store` still
 reads its local store in process at start-up (no prompt).
 
-- The automatic load happens once: later frames on the tab, or reopening it, never submit it
-  again, so a dismissed Polkit dialog does not come back on its own. **Refresh** and the empty
-  state's **Load Profiles via System Authorization** button stay available. A load already
-  requested elsewhere (Refresh, the reload after an import or a delete) cancels the automatic one.
-- If the privileged runner is busy at the first open, the load is not retried; the Profiles tab
-  says why and Refresh loads the list.
+- One click asks one question: another click while it is open asks nothing, and a dismissed Polkit
+  dialog does not come back on its own. The next click asks again. After an import or a delete the
+  list on screen follows without a second question.
+- While a privileged action is open or running, both buttons are off.
+- Until a list was received the page says "Profiles are protected", never that nobody is enrolled.
 - Until a list was received, a guided-enrollment Save cannot know whether the account already
-  has a template, so the first Save always warns ("The enrolled profiles are not loaded yet ...")
-  and the button becomes **Replace the Existing Template**; the second click saves
-  (`profiles_load::save_needs_confirmation`). With a list, the #547 rule above is unchanged. No
-  extra Polkit prompt is needed to decide.
-- Until the list is loaded, the live verification combo on Live Model Diagnostic shows no profile.
+  has a template, so it always asks first ("Save the profile of <name>?"), and only **Save profile**
+  in the question writes it (`profiles_load::save_needs_confirmation`). With a list, the #547 rule
+  above is unchanged. No extra Polkit prompt is needed to decide.
+- Until the list is loaded, "Compare with" on Live offers no profile and says why.
 
 ### Dedicated polkit actions (GitHub #758, GUI-08, part B)
 
@@ -256,15 +255,23 @@ Verification: `crates/gui/tests/it/profiles_lazy_load_tests.rs` (rows GLP1–GLP
 
 ## 1c. Guided Enrollment Liveness (GitHub #217 / #218)
 
-The worker feeds every analyzed frame to the guided enrollment session through
-`worker::feed_guided_enrollment`, and the session is created by
+The worker gives the analyzed frames to the guided enrollment session through
+`worker::guide_enrollment`, and the session is created by
 `worker::new_guided_enrollment_session` with `LivenessPolicy::strict()`:
+
+- a frame reaches the session only when the person saw the one before it: the Enrollment page
+  writes the number of the frame it has drawn whole in `WorkerSharedInput::enrollment_seen`, and
+  the worker compares it with the number of the frame it published last. While the window is hidden
+  or another page is open the session waits: no sample, no refusal, nothing lost. A frame that
+  nobody saw still breaks the live streak when it does not hold exactly one live face;
 
 - a sample needs 3 consecutive live frames (PAD live and score >= `pad_threshold`, NaN rejects);
 - a spoof or below-threshold frame discards the current step; the third one aborts the session
-  ("Enrollment aborted: repeated spoof detections. Cancel and restart.");
+  ("Enrollment stopped"). The page says each refusal for 1.5 s ("A live face is required") and the
+  session waits meanwhile, so one photo in front of the camera is one refusal, not three;
 - a frame rejected by the pre-PAD quality gate (`VisionAnalysis::quality_rejection`) shows
-  "Face too small or blurred: move closer and hold still." and is never sampled;
+  "Come closer and hold still" (too small, blurred) or "Move back a little" (too close) and is
+  never sampled;
 - a frame with a face but no PAD verdict, or with no face, breaks the live streak without counting
   as a spoof;
 - a spoof PAD verdict is counted even when the frame yields no pose or no embedding
@@ -272,20 +279,24 @@ The worker feeds every analyzed frame to the guided enrollment session through
 - only a frame with exactly one face is ever sampled (GitHub #304): `VisionPipeline::analyze_frame`
   reports every detection (`VisionAnalysis::face_count`) but runs PAD, alignment and embedding
   only for a single face, `feed_guided_enrollment` breaks the live streak and returns `None` for
-  any other count, and `worker::guided_enrollment_feedback` shows "One face only: make sure
-  nobody else is in view of the camera." (`GuiEnrollmentFeedback::OneFaceOnly`) for a frame
-  with several faces. This is the rule of the CLI enrollment (`process_frame` rejects more than
-  one detection).
+  any other count, and the page shows "Only one person at a time"
+  (`GuiEnrollmentFeedback::OneFaceOnly`) for a frame with several faces. This is the rule of the
+  CLI enrollment (`process_frame` rejects more than one detection).
+
+The worker holds the session lock for one frame only while it feeds the session and copies its
+numbers into `WorkerSharedInput::enrollment_reading` (`EnrollmentReading`, nothing biometric); the
+page reads that copy, so the window never waits for an analysis. What the session said of one frame
+is shown only while that frame is on screen.
 
 ## 1d. Live Verification Reference (GitHub #278 / #298)
 
-Selecting a profile in the live-verification panel calls `worker::select_match_reference` with
+Choosing a profile under "Compare with" on Live calls `worker::select_match_reference` with
 the stored template (or `None` when the store lookup fails or finds nothing):
 
 - only a template of the loaded embedding model (`template_matches_model`: same id, same
   dimension) becomes the match reference;
 - a foreign template (for example a pre-SFace `arcface_w600k_mbf` 512-D one) clears the reference
-  and shows "Re-enrollment required: this template was enrolled with model '<id>' (<n>-D)";
+  and the score tile says "Enroll again" with the name of the person;
 - a failed or empty lookup clears the reference and the note;
 - in every case the score computed against the previous reference is withdrawn in the same
   critical section that installs the new reference. The worker publishes scores through
@@ -296,16 +307,17 @@ the stored template (or `None` when the store lookup fails or finds nothing):
 
 ## 1e. First-Run Tour and Feature Switches (GitHub #379, PR 1 of #363)
 
-On the first launch for a user, `soos-gui` opens a tour window (`egui::Modal`, brand modal frame)
-that explains every soos feature, shows its current state and offers its on/off control. The
-installer turns every feature on (owner decision on #362) except remote unlock and the camera view
-over Funnel, which it asks about (GitHub #480); the tour is where the user learns
-what each one does and can turn it off. The tour can be skipped, and the **Features** button in
-the header band reopens it at any time on its overview page (every feature with its switch, and
-"Replay the tour").
+On the first launch of a new version of the tour, the app opens it over the window
+(`crates/gui/src/interface/tour.rs`): four pages that say what soos is, show what is on with its
+switches, and lead to Enrollment and to the phone. The installer turns every feature on (owner
+decision on #362) except remote unlock and the camera view over Funnel, which it asks about (GitHub
+#480); the tour is where the user learns that and can turn a feature off. It can be skipped, and
+Settings, About, "Guided tour" opens it again. The long explanation of each feature, what turning it
+off changes and its commands are behind "More" and "Show command" on its row in Settings (matrix
+DUI67); the texts themselves stay in `onboarding::Feature`, shared with the phone page.
 
 - **Per-user state**: `$XDG_CONFIG_HOME/soos/gui-tour.json` (else `~/.config/soos/gui-tour.json`),
-  `{"version":1,"seen":true}`, mode 0600 in a 0700 directory, written atomically (temporary file,
+  `{"version":2,"seen":true}`, mode 0600 in a 0700 directory, written atomically (temporary file,
   `fsync`, rename) on the `soos-gui-tour-state` thread when the tour is closed. Reading is bounded
   (`MAX_TOUR_STATE_BYTES` = 4096), non-blocking (`O_NONBLOCK`, a FIFO is refused by `fstat`) and
   never follows a symbolic link (`O_NOFOLLOW`). A missing, malformed or oversized file shows the
@@ -313,10 +325,10 @@ the header band reopens it at any time on its overview page (every feature with 
   automatically. Nothing is written, and the tour is not shown automatically, when the deepest
   existing entry of the path belongs to another user (a root session that kept the user's
   `HOME`). Raising `TOUR_VERSION` shows the tour again after new features.
-- **Pages**: introduction, one page per feature (face unlock, presence auto-unlock, phone
-  companion, remote lock and unlock, Internet access, push alerts, live camera view, Wi-Fi lock,
-  offline alerts), overview. Plain English, no exclamation marks, no emoji (pinned by
-  `onboarding_feature_tests.rs`).
+- **Pages** (`TourPage`): "Welcome to soos"; "What is on", with eight switches that show the same
+  states and make the same changes as their rows in Settings; "Enroll your face"; "Add your phone".
+  Plain English, no exclamation marks, no emoji (matrix DUI100, `onboarding_feature_tests.rs`). A
+  question or a command to copy takes the place of the tour, which comes back afterwards.
 - **State shown** (`FeatureSnapshot`, probed on the `soos-gui-features` thread, never written):
   the flag files `/etc/soos/disabled` and `/etc/soos/presence.disable` (any entry counts, the
   daemon's rule), `[presence] enabled` and `[preview]` of `/etc/soos/daemon.toml` (through the
@@ -327,8 +339,8 @@ the header band reopens it at any time on its overview page (every feature with 
   The daemon run state is not probed again: the app feeds the state of its `DaemonMonitor`
   (`FeatureSnapshot::with_daemon_state`, field `daemon_running`). Face unlock, presence
   auto-unlock and the live camera view, which `soos-daemon` provides, show "Paused" instead of
-  "On" while the daemon is known to be stopped (paused from the header, failed or not started),
-  with a note pointing to the header switch; a feature turned off stays "Off", an unknown run
+  "On" while the daemon is known to be stopped (paused from this app, failed or not started);
+  a feature turned off stays "Off", an unknown run
   state changes nothing, and the switch of a paused feature still turns it off
   (`FeatureState::configured_on`; GitHub #550, GUI-05).
 - **Switches** (`onboarding::toggle_route`):
@@ -353,9 +365,8 @@ the header band reopens it at any time on its overview page (every feature with 
 
   Internet access off sets `allow_funnel = false`, so every Funnel request is refused with
   `403`, but Tailscale keeps the public Funnel listener published and the request head is still
-  read and parsed before that refusal. The GUI never runs `tailscale`: when Internet access is off,
-  the tour shows `onboarding::FUNNEL_LISTENER_OFF_COMMANDS` (`Feature::off_follow_up`) in a
-  copyable block, `tailscale funnel --https=443 off` and the `tailscale serve --bg unix:...`
+  read and parsed before that refusal. The GUI never runs `tailscale`: "More" on the row "Reach this
+  PC from anywhere" says so and gives `onboarding::FUNNEL_LISTENER_OFF_COMMANDS`, `tailscale funnel --https=443 off` and the `tailscale serve --bg unix:...`
   command that restores the tailnet-only handler (security review 2026-11-10, GitHub #480 GUI-03).
 
   The GUI process never writes a root-owned file: root changes run under `pkexec` (Polkit
@@ -404,14 +415,14 @@ the header band reopens it at any time on its overview page (every feature with 
   refuses to run the companion when the user manager's environment differs from its own; the
   GUI reading the effective path from the unit was left to GUI-04 (#549, owner decision of
   2026-12-10, #533 Q3 a).
-- **Motion**: no animation yet. The page content is keyed by `Tour::generation`, the hook the
-  motion system of #358 / #377 will use; reduced-motion preferences are therefore respected.
+- **Motion**: a page fades in when it changes (`Tour::generation`); with reduced motion it is there
+  at once. A failure is never faded.
 
 ### Intruder alarm switch (GitHub #743)
 
-`crates/gui/src/intruder_switch.rs`, spec `AI/architect_spec_intruder_alarm.md` §1b.9, matrix ITA17,
-user-facing description `Docs/REMOTE_COMPANION.md` section 2n. An **Intruder alarm** row with a switch
-is shown above the tab content only while `intruder_alarm = true` in `remote.toml`; the GUI never turns
+`crates/gui-onboarding/src/intruder_switch.rs`, spec `AI/architect_spec_intruder_alarm.md` §1b.9, matrix ITA17,
+user-facing description `Docs/REMOTE_COMPANION.md` section 2n. The row **Arm the alarm** of Settings,
+Protection has a switch that works only while `intruder_alarm = true` in `remote.toml`; the GUI never turns
 that key on or off, and `RemoteKeys`, `FeatureSnapshot`, `REMOTE_KEY_NAMES` and `RemoteSwitch` are
 unchanged.
 
@@ -422,11 +433,10 @@ unchanged.
   shows as off. The snapshot's threshold is the **effective** one (GitHub #839): the phone value of
   `remote-intruder-threshold.json` while that file is valid, else `intruder_alarm_threshold`, else 3,
   through `soos_intruder::read_threshold` and `effective_threshold` (the rule `soos-remote` applies).
-- **Threshold line** (GitHub #839): `probe_intruder_threshold` runs in the same refresh and the row
-  shows `threshold_line` as a second detail line: "Threshold: {n} wrong passwords, set from the phone
-  (remote.toml: {c})."; "Threshold: {n} wrong passwords, from remote.toml."; "Threshold: {n} wrong
-  passwords (default)." (with "1 wrong password" for 1); and, when the threshold file exists but
-  cannot be used, "The threshold saved from the phone could not be read; remote.toml applies ({n})."
+- **Threshold** (GitHub #839): `probe_intruder_threshold` runs in the same refresh. The row "Wrong
+  passwords before it rings" shows the effective number and who said so (`Reading::threshold_note`):
+  "Set from the phone", "From the settings file", "Default", or, when the threshold file exists but
+  cannot be used, "The value saved from the phone could not be read".
   The GUI only reads the threshold file, never writes it or `remote.toml`. It reads `remote.toml`
   live, while `soos-remote` uses the value read at its start: after an edit of
   `intruder_alarm_threshold` without a restart of `soos-remote`, the two can differ until that
@@ -436,38 +446,38 @@ unchanged.
   0600, atomic rename, a group- or world-writable directory refused). It never opens `remote.toml`
   for writing and runs no program. Turning it off while the alarm rings stops the ring within a
   second (the local stop when #706 hides the unlock).
-- **Root**: when `soos` runs as root the row is shown disabled with "Run soos as your own user
-  to arm the intruder alarm."; no write happens and root's own state file is never created.
-- **Texts**: off "Rings at full volume after {n} wrong passwords on the lock screen."; on "Armed.
-  Disarm it here or from your phone."; unreadable "The saved setting could not be read; it is treated
-  as off."; on with the kill switch "Armed, but soos is turned off on this PC (/etc/soos/disabled).";
-  a failed write "Could not save the setting." The `engine_failed` state is not visible to the GUI,
-  which reads only files and never calls the service; the phone card and the audit line show it.
+- **Root**: when `soos` runs as root the row has no switch and says
+  "Open soos as your own user to change this."; no write happens and root's own state file is never created.
+- **Texts**: they are those of the row in the catalogue (`crates/settings/src/sections/protection.rs`):
+  unreadable "The saved setting could not be read; it is treated as off"; on with the kill switch
+  "Armed, but soos is turned off on this PC"; otherwise what the alarm still needs. A failed write says
+  "Could not save the setting." The `engine_failed` state is not visible to the GUI, which reads only
+  files and never calls the service; the phone card and the audit line show it.
 - **Flashing** (GitHub #743 part 2b): while armed and the runtime alarm signal file
   `$XDG_RUNTIME_DIR/soos-intruder-alarm.json` is live (signal v2, `Docs/LOCKSCREEN_WIDGET.md` §12.1),
-  the subtitle is "The alarm went off: the lock screen flashes until you disarm it here or from your
-  phone, or unlock the PC. Disarming never unlocks the PC." (after the root refusal, the unreadable
-  state and the kill switch). `probe_intruder_in` reads the file at each feature refresh (never per
+  a notice says "The alarm went off. The lock screen flashes until you disarm it here or from your
+  phone, or unlock this PC. Disarming never unlocks this PC." on every page (`app::tests`).
+  `probe_intruder_in` reads the file at each feature refresh (never per
   frame) with a bounded read (at most 257 bytes, no symbolic link followed, a regular file owned by
   the GUI user and not group- or other-writable), and only from an absolute `XDG_RUNTIME_DIR` that is a
   real directory owned by the user with mode `0700` or stricter, never as root; any error means not
-  flashing. The subtitle may lag the end of a flash until the next refresh; turning the switch off
+  flashing. The notice may lag the end of a flash until the next refresh; turning the switch off
   ends the flash within one engine tick.
 
 ### Lock-screen eyes switch (GitHub #840)
 
-`crates/gui/src/lock_eyes_switch.rs`, spec `AI/architect_spec_lock_eyes.md` §3.4, matrix LEY5,
-user-facing description `Docs/LOCKSCREEN_WIDGET.md` section 14, crate `Docs/LOCK_EYES_CRATE.md`. A
-**Lock-screen eyes** row with a switch is shown above the tab content, under the intruder alarm row,
-once the first feature refresh has probed the setting. Owner ruling of 2026-12-14: this switch and
+`crates/gui-onboarding/src/lock_eyes_switch.rs`, spec `AI/architect_spec_lock_eyes.md` §3.4, matrix LEY5,
+user-facing description `Docs/LOCKSCREEN_WIDGET.md` section 14, crate `Docs/LOCK_EYES_CRATE.md`. The
+row **Animated eyes** of Settings, Lock screen has the switch, once the first feature refresh has
+probed the setting. Owner ruling of 2026-12-14: this switch and
 the file are the only toggles of the eyes.
 
 - **File**: `lock-eyes.toml` next to `remote.toml` (the same rule as `soos_lock_eyes::setting_path`;
   the two must stay equal). No configuration directory shows the switch off.
 - **Probe**: `probe_lock_eyes` runs with every feature refresh (never per frame) through
   `soos_lock_eyes::read_setting` (bounded, `O_NOFOLLOW | O_NONBLOCK`, owner and mode checks); it
-  never writes. An invalid or insecure file shows the switch off with the detail line "The settings
-  file is invalid; turning the eyes on rewrites it."
+  never writes. An invalid or insecure file (`file_refused`) shows the switch off with "The settings
+  file is not valid. Turning the eyes on writes it again."
 - **Switch**: `FeatureAction::SetLockEyes(bool)` (not privileged, no Polkit, no program run) runs on
   the feature worker thread through `soos_lock_eyes::set_enabled`: the density is read under
   `lock-eyes.toml.lock` (a valid one is kept, else 124), and the file is written atomically with
@@ -477,10 +487,10 @@ the file are the only toggles of the eyes.
   written.
 - **Relevance**: with every refresh `quickshell_on_path` looks for an executable `quickshell` in the
   absolute `PATH` entries (metadata only, at most 64 entries, no program run). Without one the row
-  keeps its switch (the setting applies once quickshell is installed) and adds the dimmed note
-  "quickshell was not found: the eyes only show on a quickshell lock screen."
-- **Texts**: title "Lock-screen eyes"; subtitle "Animated eyes on the quickshell lock screen. Off by
-  default."; a failed write (a held lock, an insecure directory, no configuration directory) "Could
+  keeps its switch (the setting applies once quickshell is installed) and eyes that are on say
+  "quickshell was not found. The eyes show only on a quickshell lock screen."
+- **Texts**: title "Animated eyes"; sentence "They follow the scan. Only on a quickshell lock
+  screen."; a failed write (a held lock, an insecure directory, no configuration directory) "Could
   not save the lock-screen eyes setting." Fixed English strings only, never a path or an OS error.
 
 ## 1f. Remote Camera View Notice (GitHub #763)
@@ -515,46 +525,42 @@ person at an unlocked PC sees it too (a view of an unlocked session needs
 ## 1g. Proximity State Rows (GitHub #682)
 
 While the daemon publishes `/run/soos/proximity-status` (the proximity gate or the walk-away lock
-is enabled; `Docs/PROXIMITY_CRATE.md` "Runtime status"), the Live Inspection telemetry card shows
-two rows under "Inference Time":
+is enabled; `Docs/PROXIMITY_CRATE.md` "Runtime status"), the analysis tile of Live shows two rows,
+each with a note under the pointer:
 
-- **Proximity Phone:** `paired, near (Bluetooth working)` (the phone state is `near`,
-  `not detected` or `away`; Bluetooth `starting`, `working`, `off`, `no adapter` or `errors`),
-  `not paired`, or `INVALID pairing` (red).
-- **Proximity Gate:** `open` (green), `IGNORED: Bluetooth off`, `IGNORED: no Bluetooth adapter`,
-  `IGNORED: Bluetooth errors`, `IGNORED: no phone paired` (amber: face and presence work without
-  the phone), `closed: phone away`, `closed: phone not detected`, `closed: pairing invalid` (red),
-  or `off`.
+- **Nearby phone:** `Near`, `Not detected`, `Away`, `Not paired`, `Bluetooth is off`, `No Bluetooth
+  adapter`, `Bluetooth error`, or `Pairing not valid` (red).
+- **Phone needed to unlock:** `Yes, phone near` (green), `Yes, phone away`, `Yes, phone not detected`,
+  `Yes, pairing not valid` (red), `Ignored: Bluetooth is off`, `Ignored: no Bluetooth adapter`,
+  `Ignored: Bluetooth error`, `Ignored: no phone paired` (amber, "Your face unlocks without the
+  phone."), or `No`.
 
 Without the file (the feature is off, or the daemon is stopped) no proximity row is shown. A user
 outside the socket group cannot open `/run/soos` (`0750 root:soos`) or the file (`root:soos
 0640`): the read fails with `EACCES`, which the GUI treats like a missing file, so that user sees
 no proximity row at all (the feature cannot be told apart from absent there; `soos-admin status`
 says "permission denied"). A file that is not a valid record, a symlink or a FIFO shows
-`unknown (invalid status)`. The module
+`Not known` in both rows. The module
 (`proximity_status`) rereads the file at most every 2 s on the UI thread: one read of at most
 257 bytes from tmpfs, `O_NOFOLLOW | O_NONBLOCK`, regular files only. The labels come from
-`soos-proximity`; no row ever shows the Bluetooth address, the key or a signal value. The README
+`crates/gui/src/proximity_status.rs`; no row ever shows the Bluetooth address, the key or a signal value. The README
 capture never reads the file (`ProximityPoll::disabled`).
 
 ## 1h. Security Key Rows (GitHub #817)
 
 While a security key unlock mode or the lock on removal is set, or the daemon publishes
-`/run/soos/hwkey-status`, the Live Inspection telemetry card shows two rows under the proximity
-rows:
+`/run/soos/hwkey-status`, the analysis tile of Live shows two rows under those of the phone:
 
-- **Key Unlock:** `[hwkey] mode` of `/etc/soos/daemon.toml`: `off`, `key only (face not used to
-  unlock; no presence unlock)`, `key and face (no presence unlock)`, `fallback (key when the camera is unavailable)` (green while a mode is
-  set), or `unknown` (unreadable file, invalid TOML, a value this version does not name).
-- **Key Removal Lock:** the daemon's live state when it publishes one: `on, armed (key present)`
-  (green), `on, armed (key removed: locking)` (red), `on, disarmed (no enrolled key verified
-  yet)` or `on, key state unknown (never locks)` (amber); otherwise the configured
-  `lock_on_removal`: `off`, `unknown`, or, while it is on, `unknown (no status: soos-daemon
-  stopped?)`, `unknown (no access)` or `unknown (invalid status)`.
+- **Security key:** `[hwkey] mode` of `/etc/soos/daemon.toml`: `Off`, `Key only`, `Key and face`,
+  `Backup` (the key takes over when the camera is not available; green while a mode is set), or
+  `Not known` (unreadable file, invalid TOML, a value this version does not name).
+- **Lock when the key is unplugged:** the daemon's live state when it publishes one: `On, key present`
+  (green), `On, no key` (red), `On, no key used yet` or `On, key not readable` (amber); otherwise the
+  configured `lock_on_removal`: `Off`, or `Not known` with the reason in its note.
 
 With both settings off and no status file, no key row is shown. The daemon writes the status file
 `root:soos 0640` (the group of `/run/soos`), so the socket group reads it; a user outside that
-group cannot open `/run/soos` and sees `unknown (no access)` while the lock on removal is on. The
+group cannot open `/run/soos` and sees `Not known` while the lock on removal is on. The
 module (`hwkey_status`)
 depends on neither `soos-hwkey` nor `soos-admin-cli`: it maps the four mode names and the one-line
 record to display enums and validates nothing (soos-daemon refuses a bad setting at start). It
@@ -566,14 +572,12 @@ README capture never reads them (`HwkeyPoll::disabled`). Matrix HWG1–HWG4.
 ## 2. Camera Error States (GitHub #155, review finding CAM-07)
 
 Every `CameraManager` exposes `status() -> CameraStatus` (see `Docs/CAMERA_V4L_CRATE.md`). When no
-analyzed frame is available, the central panel renders `camera_status::camera_status_banner`
-instead of a generic spinner (a centered brand status card, `render_status_banner`), and the
-header band shows the banner title (with a frame: FPS, latency and resolution). When the band is
-too narrow for that text next to the tabs, it is hidden and shown instead as the tooltip of the
-wordmark; the status card always carries the title. Each `CameraErrorKind` has a
+analyzed frame is available, the tile of the picture shows a card (`interface::camera::card`, drawn by
+`interface::feed`): a title, one or two sentences with what to do, "Try again" when it can help, and
+"Details" with the exact words of `camera_status::camera_status_banner`. Each `CameraErrorKind` has a
 distinct title and an actionable hint, plus the consecutive failure count and whether the source
 retries automatically (`error_is_retried`: every kind except `SourceUnauthorized`, where the IPC
-preview worker stops):
+preview worker stops). A problem is drawn whole on the frame it arrives (GMO22). The exact words:
 
 | Kind | Title | Typical cause |
 |---|---|---|
@@ -599,6 +603,14 @@ preview worker stops):
 | Known format, payload length equal to the geometry (any non-empty length for MJPEG) | frame shown, `Ready` | frame shown, `Ready`, error cleared |
 | Unknown format code, `255` with data, zero dimension with data, length mismatch | `SourceProtocol`, reconnect | `SourceProtocol`, reconnect |
 | Greyscale (`format = 1`, how the daemon sends every infrared frame) | Monochrome PAD path (IR gate, IR threshold) | same |
+
+`soos-daemon` ends every connection after 30 s. `IpcCameraManager` then connects again at once and keeps the picture on
+screen: it says a failure only when the new connection fails too. A service that hangs instead of hanging up is a
+failure after 2.5 s, the time given to one answer.
+
+A picture that arrives and has no light in it (at most one pixel in a hundred reaches
+`soos_vision::ir_liveness::IR_MIN_MEAN_LUMA`, the darkest face the infrared rule accepts) and no face, for 0.3 s or more,
+is said to be black, in Live and in Enrollment, as a warning: "Black picture. Check the cover and the light of the camera."
 
 Unknown format codes used to be decoded as RGB24 and an empty preview used to leave the last
 frame frozen on screen as `Ready`. The reply buffer and the published frame copies
@@ -657,8 +669,8 @@ wipe-on-drop reference: row SGF5, `crates/gui/tests/it/match_reference_zeroize_t
 Failure paths without a daemon or camera (oversized, zero-length and truncated preview replies,
 daemon without camera, `EACCES` socket, direct-mode `EACCES` / `EBUSY`) are covered by
 `crates/gui/tests/it/ipc_camera_failure_tests.rs` (matrix CHT5–CHT6, GitHub #198).
-Visual design system: rows GUX1–GUX13, `crates/gui/tests/it/theme_tests.rs` and
-`crates/gui/tests/it/brand_layout_tests.rs`. Frame pacing and stable card ids: rows GFP1–GFP3,
+Interface: rows GUX1–GUX13, `crates/gui/tests/it/theme_tests.rs` and
+`crates/gui/tests/it/brand_layout_tests.rs`, and rows DUI30–DUI119 (§5.5). Frame pacing and stable card ids: rows GFP1–GFP3,
 `crates/gui/tests/it/ipc_preview_cadence_tests.rs`, `crates/gui/tests/it/worker_pacing_tests.rs` and
 `crates/gui/tests/it/card_id_stability_tests.rs`.
 Core-dump protection: rows GND1–GND3, `crates/gui/tests/process_guard_tests.rs`.
@@ -681,182 +693,119 @@ own binaries, a closed allow-list pinned by
 subscriber, and the suite asserts that the first call does) and `readme_snapshots` (the
 `readme-capture` harness, run as `--test readme_snapshots` by `scripts/capture_readme_assets.sh`).
 
-## 5. Visual Design System (brand redesign, walkthrough 183)
+## 5. Interface (GitHub #920)
 
-The GUI follows the soos design direction (mockup `New_Gui_Interface.png`, 1512x982, Live Model
-Diagnostic page). The redesign is presentation only: threading, privileged flows, store tasks,
-fail-closed camera logic and every documented message are unchanged. No crate was added; text
-uses the egui default fonts (nothing is downloaded or bundled) and the brand marks are drawn
-with the egui painter (no image or SVG loader).
+Since ADR "[2026-12-25] New Interface of the soos App" the window has the look of [`UI_DESIGN.md`](UI_DESIGN.md): a
+cascade of light behind clear glass tiles, on one grid. The movements are in [`UI_MOTION.md`](UI_MOTION.md) (section 13
+for this interface, the tokens and the reduced motion rules in its other sections), the drawings in the pure crate
+`soos-scene` ([`SCENE_CRATE.md`](SCENE_CRATE.md)). The rework changes what is drawn and where; the threads, the
+privileged actions, the store tasks, the camera rules and the feature switches of the sections above are the same code.
 
-### 5.1 Palette
-
-| Token (`theme`) | Hex | Name | Use |
-|---|---|---|---|
-| `BLUE` | `#0047BB` | Pantone 2728 C | Header band, card borders, primary buttons, stat and star tiles |
-| `PALE` | `#EDF1FF` | Brilliant White | Page body, cards, active tab, text on blue |
-| `INK` | `#101820` | Pantone Black 6 C | Primary text, video placeholder |
-| `PINK` | `#E59BDC` | Pantone 244 C | Brand accent: star mark, overlay chip dots, guidance arrows, rejected-sample reticle |
-
-Every other tone is a tint of these four (`PALE_2..4`, `LINE`, `INK_MUTED`, `INK_WEAK`,
-`BLUE_HOVER`, `BLUE_PRESSED`) or a semantic state set (`SUCCESS*`, `DANGER*`, `WARN*`) and
-the video overlay colors (`FACE_LIVE`, `FACE_SPOOF`, `EYE`, `NOSE`, `MOUTH`). `theme::apply`
-installs the light brand visuals for both system theme preferences (blue selection, rounded
-widgets, thin floating scroll bars).
-
-### 5.2 Modules
+### 5.1 Modules
 
 | Module | Role |
 |---|---|
-| `theme` | Palette tokens, sizes, `Metrics::for_width` (responsive paddings and the 250–300 pt right column), `split_columns`, `content_rect`, `fit_video`, `apply`, and `paint_faux_bold` (the default font has one weight; passes are snapped to whole physical pixels by `faux_bold_offsets` so headings render with the same weight everywhere) |
-| `brand` | SVG path data of the "SOOS" wordmark and the star mark, a small anti-aliased rasterizer (each mark is rasterized once into a texture, re-rasterized only when its size or color changes), `paint_wordmark`, `paint_star` and `window_icon` (the four-quadrant logo used as the window icon) |
-| `widgets` | Cards (`card_in_rect`, `card_in_rect_with_footer`), card and section titles, inner tables, stat and star tiles, `column_stack` / `column_stack_card_first`, banners with vector icons, `BrandButton` (primary, secondary, danger, danger outline), `progress_bar`, overlay chips, the enrollment checklist (`step_list`) and the toggle switch |
-| `header` | Header band and tabs ("Live Model Diagnostic", "Guided Enrollment", "Biometric Profiles", with painted icons; inactive tabs collapse to their icon on narrow windows), the sliding active-tab shape (`tab_pill`) and the daemon panel |
-| `motion` | Motion helpers (§5.5): closed-form `SpringState`, `cubic_bezier`, `Tween`, entrances and stagger, the pending-star angle, `MotionPrefs` / `resolve_motion_prefs`, the egui glue (`spring_value`, `tween_value`, `entrance`, `fade_in_on_change`, `fade_in_on_stable_change`, `pending_star_rotation`) and `MotionControl`; `motion::portal` reads the desktop reduced-motion preference once |
-| `overlay` | Face overlay of the live video (boxes, PAD crop area, landmarks), drawn from the painted frame only |
+| `interface` | the enum `Ask`: everything a person can ask for with the mouse or the keyboard. A page is a function of the state that draws and returns an `Ask`; it reads no file, starts no thread and submits no task |
+| `interface::grid` | the grid for any window: unit, tabs, tiles of each page, place of the picture (pure) |
+| `interface::stage`, `interface::glass` | the background, its repaint rate and its pause, the start-up; one glass tile |
+| `interface::shell` | bar, tabs, status line, service menu, notices, message, dialog, the veil of a change of page |
+| `interface::controls`, `interface::icons` | buttons, switch, segments, stepper, field, menu, chip, tag: one look, one keyboard mark and one name each; the icons as strokes |
+| `interface::feed`, `interface::camera` | the picture of the camera, shared by Live and Enrollment, or the card that says why there is none |
+| `interface::{live, enrollment, profiles, settings, tour}`, `interface::head`, `interface::dialogs` | the pages, the avatar tile and the questions |
+| `theme` | colours, durations, easings, fonts and the egui style. Older tokens keep their value: the phone page and the lock screens are tested against this file |
+| `brand` | the "SOOS" wordmark and the star, rasterized once per size and colour (`paint_wordmark`, `paint_star`), and `window_icon` |
+| `motion` | springs, tweens, fades and the reduced-motion preference; `motion::portal` reads the one of the desktop once |
+| `overlay` | box, liveness area and landmarks over the picture, from the painted frame only |
+| `reveal` | the start-up: the logo, then the opening of the interface |
 
-Symbols missing from the default fonts (check, cross, warning, info) are painted as shapes.
+`app.rs` wires them: it holds the state, builds the views, draws the open page and carries out the `Ask` it returns.
+Nothing else submits a task or starts an administrator prompt.
 
-### 5.3 Header and Daemon Switch
+### 5.2 Bar and service
 
-A 44-point blue band holds the wordmark, the tabs (the active tab is a pale folder shape joined
-to the body) and, aligned with the right column, the daemon panel. The panel replaces the old
-Pause/Resume buttons with a toggle switch (`header::DaemonSwitch`):
+The bar holds the four tabs, the logo and, under it, the status line of the service: green when it runs, amber when it
+is stopped, dotted and pale when its state was not read. A click on the logo opens the menu of the service, which
+replaces the old switch of the header:
 
-| `DaemonState` | Switch | Click |
+| `DaemonState` | Menu | Button |
 |---|---|---|
-| `Active` | on (green track) | `PrivilegedAction::PauseDaemon` |
-| `Inactive` | off | `PrivilegedAction::ResumeDaemon` |
-| `Unknown` | no knob, inert | nothing |
-| `Active` / `Inactive`, privileged action pending | pending star, "Waiting for authorization..." | nothing |
-| `Unknown`, privileged action pending | pending star, "Daemon status unknown" | nothing |
+| `Active` | "soos is active", and what the face opens: turned on, turned off, with the security key, or not used. Never "ready": lost mode, which only an administrator can read, may still refuse the face | "Pause": `PrivilegedAction::PauseDaemon` |
+| `Inactive` | "soos is paused" after a pause made by this window, "soos is not running" otherwise | "Resume": `PrivilegedAction::ResumeDaemon` |
+| `Unknown` | "The state of soos is not known yet." | none |
+| any, administrator prompt open | "Waiting for the administrator password." | none |
 
-The action goes through `submit_privileged` exactly as the buttons did, followed by
-`request_refresh()`. The result of a daemon action is shown as a success or error banner at
-the top of the body, under the developer-store banner when present.
+The action goes through `submit_privileged` and is followed by `request_refresh()`. A success is said by a short
+message at the bottom of the window; a failure stays as a notice at the top until it is closed or the same action
+succeeds, and "Try again" repeats the action that was refused, also when the change of a setting ran beside it (DUI37).
+While an administrator prompt is open for more than 0.4 s a dialog says so. It has no "Cancel": the app cannot close the
+window of the system.
 
 **Pause lifetime** (GitHub #550, GUI-05). `PauseDaemon` is `pkexec systemctl stop`, which lasts
 until the next boot or a manual start, not until soos-gui exits. `daemon_pause::DaemonPauseGuard`
 (a pure state machine on the UI thread) remembers a pause made by this session, from its
 submission until `DaemonPaused(Err)` or a successful `DaemonResumed`. When the window is asked to
 close while that pause is pending, or holds and the daemon is not seen running again, the close
-is cancelled (`ViewportCommand::CancelClose`) and a "Resume soos-daemon?" modal names what stays
-off (face unlock, presence auto-unlock, failed-password evidence, the phone camera view):
+is cancelled (`ViewportCommand::CancelClose`) and a question names what stays off (face unlock,
+auto-lock, the alerts for wrong passwords, the camera view on the phone):
 
 | Choice | Effect |
 |---|---|
-| Resume and close | submits exactly `PrivilegedAction::ResumeDaemon`; the window closes only after `DaemonResumed(Ok)`; a refused submission or a failed resume shows the modal again with the error |
-| Keep paused and close | closes with no privileged action |
+| Resume and close | submits exactly `PrivilegedAction::ResumeDaemon`; the window closes only after `DaemonResumed(Ok)`; a refused submission or a failed resume shows the question again with the error |
+| Close and stay paused | closes with no privileged action |
 | Cancel, Escape or a click outside | keeps the window open; the next close asks again |
 
 "Running again" needs the `DaemonMonitor` to have reported the daemon not running at least once
 since `DaemonPaused(Ok)` (`DaemonPauseGuard::observe_daemon`, fed every frame): the monitor still
 publishes the pre-pause `Active` until its next probe, which must not release the close. If the
-pause fails, or a resume from the header succeeds, while the modal is shown, nothing is left to
+pause fails, or a resume from the menu succeeds, while the question is shown, nothing is left to
 resume and the requested close goes ahead. A close without a pause by this session, or after the
-daemon was started again (from the header or outside the GUI), is never delayed. The guard does
+daemon was started again (from the menu or outside the GUI), is never delayed. The guard does
 not cover a GUI killed by a signal.
 
-### 5.4 Page Layout
+### 5.3 Pages
 
-The body below the band is `theme::content_rect` (padding `Metrics::pad`, 40 pt at 1512 pt and
-at least 20 pt) and is split by `Metrics::split_columns` into a main area and a right column of
-`(259 * k).clamp(250, 300)` points, separated by `Metrics::gap_main`. These formulas replace the
-former Live sidebar `(x * 0.32).clamp(280, 380)`, Enrollment sidebar `(x * 0.35).clamp(300, 420)`
-and 16-point gap; the CLP4 / GARP3 minimum canvas sizes still hold with the developer banner
-(`brand_layout_tests::test_gux12_*`). `crates/gui/tests/it/layout_tests.rs` is unchanged.
+The size of every tile comes from `interface::grid` and follows the window. The guarantees of the older layout hold
+(CLP4, GARP3, GUX11, GUX12): the picture keeps its least size in the smallest window with a notice, and the decoration
+gets smaller, then leaves, before a function loses its place.
 
-- **Live Model Diagnostic**: the video keeps the frame aspect, centered horizontally at the top
-  of the main area with 16-point corners and rule-of-thirds guides. The five overlay toggles are
-  pill chips floating over the video (compact size when one row does not fit), so they never
-  shrink the canvas. Face and inset captions sit on a translucent ink backing. The right column
-  stacks the "Telemetry & Analysis" card (all telemetry rows and the "Live 1-to-1 Match Test"),
-  a stat tile (match score while a listed profile is selected, otherwise PAD liveness) and, when
-  the height allows, the pink star tile. A selected profile that leaves the list clears the match
-  reference.
-- **Guided Enrollment**: same video panel with the oval reticle (pale idle, blue capturing, pink
-  on a rejected sample, green when complete) and the guidance message in a caption pill. The
-  enrollment card holds the target fields, a brand progress bar (no fill at 0 %, label always
-  readable), the four-step checklist (compact 30-point rows on short columns, hint in the
-  tooltip) and the feedback banner; Start / Cancel / Save stay in a fixed footer.
-- **Biometric Profiles**: one main card with the title, Refresh, a store notice (Info for the
-  system and Polkit stores, Warning for the developer store) and the table (blue header row,
-  40-point rows, red outline Delete). The right column holds the "TEMPLATES" count tile and a
-  star tile filling the rest of the height. "Confirm Deletion" is an `egui::Modal`: the backdrop
-  blocks every click behind it, and Escape or a backdrop click cancels.
+- **Live**: the picture with four layers over it ("Face box", "Landmarks", "Liveness area", "Aligned face"), the
+  analysis of the frame on screen in rows, the score and the avatar. The score is the likeness with the profile chosen
+  in "Compare with", or the liveness when this account cannot read the templates. It belongs to the face in view: it
+  goes with it. One second after the last new picture the score, the values, the box and the pose are gone.
+- **Enrollment**: the picture with one pipe per sample that the session holds, the account to enrol with its live
+  check, the four angles, and the avatar that builds itself with the samples.
+- **Profiles**: nothing is read before "Show profiles". Then the list, the details of one person with "Test live",
+  "Enroll again" and "Delete", and one pipe per face on this PC.
+- **Settings**: eleven sections with a search field ([`SETTINGS_CRATE.md`](SETTINGS_CRATE.md)). Every value that was
+  read is shown, with what it needs. What the app can change has its control; the rest names the command.
 
-In the right column (`column_stack_card_first`), the card first gets the height its content
-needs (measured on the previous frame), the stat tile shrinks toward 140 points, and the tiles
-are dropped entirely before the card would have to scroll. Because a second egui pass in the
-same frame can read the new measurement and show or hide a tile above the card, each card's
-content runs in an explicit id scope (`widgets::card_scope_id`: the parent's stable id and the
-card's `id_salt`, never the parent's auto-id counter), so its widget ids never shift between
-passes (no "Widget rect changed id between passes" warning, no lost hover or scroll state).
+Deleting and replacing a profile ask first, with the name of the person, and "Cancel" has the keyboard.
 
-### 5.5 Motion
+**The camera belongs to Live and Enrollment.** On the two other pages the analysis stops and no picture is asked for.
+After `REST_AFTER` (2 s) the preview thread closes its connection to the service and keeps no picture, so the service
+puts the camera in standby after its own `idle_timeout_secs` (10 s by default). The camera that the app opens itself
+while the service is paused has the same default standby (`direct_camera_config`).
 
-**Start-up brand reveal** (GitHub #709 PR 2, ADR 2026-12-07, walkthrough 294): the owner-chosen V17
-sequence plays once on every launch; the normative text is [`UI_MOTION.md`](UI_MOTION.md) section 12, the
-spec `AI/architect_spec_brand_reveal.md` section 2. The pure timeline and geometry live in the
-`soos-brand-reveal` crate ([`BRAND_REVEAL_CRATE.md`](BRAND_REVEAL_CRATE.md)); `crates/gui/src/reveal.rs`
-(`RevealDriver`, held by `SoosApp`) drives it in egui.
+### 5.4 Start-up and motion
 
-- **Order in `SoosApp::ui()`**: `MotionControl::apply` returns `(MotionPrefs, pending)`;
-  `RevealDriver::begin_frame(ctx, prefs, pending)` runs right after it, before any widget; the whole app
-  (state reads, banners, header, tabs, first-run tour) is then built exactly as without the reveal (security
-  truth first); `RevealDriver::paint(ctx, layout)` runs after `render_tour` and paints the overlay on an
-  `Area` on `Order::Tooltip`.
-- **Motion preference**: while the preference is pending (at most the 200 ms portal deadline) only the static
-  splash colour `SPLASH_LIGHT` (`#0047BB`, the GUI is light-only) covers the window; full motion starts the
-  reveal, reduced motion cancels it before anything moves (no cover, no texture, no repaint). The README
-  capture scenes run with reduced motion, so the committed screenshots are unchanged.
-- **Skip**: a click, a tap or any key press (bare modifiers, releases and hover do not skip) ends the reveal at
-  once. While the reveal is up the driver strips key, text, pointer-button, paste, copy, cut and IME events
-  before any widget runs, and the interactable overlay `Area` holds the pointer, so the skipping press never
-  reaches a button, a field or the first-run tour modal (the tour stays open and unseen). The button of a
-  pointer skip is held back until its release, bounded by `SKIP_HOLD_MAX_S` (1 s), pointer gone or focus lost.
-- **Drawing**: two white masks (wordmark union and star) are rasterized once on the first running frame,
-  sized `[MASK_MIN_SIDE_PX, min(MASK_MAX_SIDE_PX, max_texture_side)]` (8 to 2048 px), tinted with vertex
-  colours and freed on every end path; laser trails, CRT switch-off, the four-blade star window as polar
-  rings, the pink rim and the centre glow are meshes and polylines from fixed buffers.
-- **Step 12**: while the reveal is running (never in `Waiting` or `Finished`), `SoosApp` records the shape
-  ranges of the header blocks (wordmark, tab band, band between the tabs and the daemon panel, daemon panel)
-  and of the opening tab (video panel or the status card shown instead, right column; the whole content
-  area on the other tabs), and scales each with the guarded `transform_range` by
-  `depth_scale(block_settle(t, d))` about the window centre (uniform scale, owner answer Q1).
-- **Step 13**: the GUI opens on Live Model Diagnostic, so step 13 is the header daemon switch, drawn
-  undetermined (track, no knob) until 7.85 s and then easing into its real state
-  (`toggle_switch(.., reveal_knob)`; never "off" for an active daemon, never "on" for an inactive one), and
-  the glint round the main card (the video panel, or the status card shown instead). The Refresh turn and the
-  first-row sweep are computed by the timeline (`RevealFrame::refresh_turn_deg`, `row_sweep`) but not wired:
-  they belong to the Profiles tab, which is never the opening screen.
-- **Budget**: `request_repaint()` every pass while waiting or running; while the window is minimised or
-  occluded the reveal pauses and repaints at most every 100 ms; `REVEAL_HARD_CAP_S` (12 s of visible
-  wall-clock time) ends it on a slow or stalled renderer; once `Finished` (natural end, skip, cap or
-  cancel) there is no overlay, no texture, no recorded range and no repaint request (BRV6). The reveal is
-  never replayed in the same session.
+`crates/gui/src/reveal.rs` (`RevealDriver`, held by `SoosApp`) plays the logo of `soos-brand-reveal` up to the opening of
+the star, then `soos_scene::Opening` ([`UI_MOTION.md`](UI_MOTION.md) section 13.3). The page is drawn from the first
+frame on, under it, exactly as without it, so a state is never late.
 
-Motion follows [`UI_MOTION.md`](UI_MOTION.md) (ADR "[2026-10-13] Motion System for soos-gui and
-soos-remote"; GitHub #438, walkthrough 234). The tokens (durations, exits, stagger, easings, spring,
-`MAX_MOTION_DT`, `AMBIENT_REPAINT_MS`, `PORTAL_READ_DEADLINE_MS`, `RISE_PX`, `SLIDE_PX`,
-`STAR_TURN_DEG`) live in `theme.rs`; `motion.rs` holds the pure maths and the egui glue (one small
-state per animated widget in egui temp storage, stepped at most once per pass with `stable_dt`
-clamped to 0.05 s).
-
-| Element | Motion |
-|---|---|
-| Daemon switch | the thumb moves on the spring (overshoot at most 4 %, retargetable), the track colour cross-fades over `T_SHORT`; while a privileged action is pending the star mark (blue on the pale panel) turns a quarter turn per 1.2 s in place of the old spinner and "Waiting for authorization..." stays visible |
-| Tabs | the pale active-tab shape slides to the newly active tab (`T_MEDIUM`, standard easing) and follows its tab at once on a window resize; icon and label colours cross-fade over `T_FAST` |
-| Right column | on a tab change the card, the stat tile and the star tile fade in and rise 6 pt, 30 ms apart; a stat tile fades its value in when what it shows changes (caption, or em dash / value) after being stable for 2 × `T_SHORT`, never on live numeric updates; a caption flickering with face detection never restarts the fade, so the value is fully opaque at most `T_SHORT` after the first change |
-| Banners | a banner that appears fades in and slides 8 pt (`T_SHORT`); a kind change cross-fades its colours; the daemon result leaves over `T_SHORT_EXIT` when it is cleared; nothing auto-dismisses |
-| Progress bar | the fill eases over `T_MEDIUM` |
-| Camera status card | the new state is drawn at once; an Info state fades in over `T_SHORT` (title colour cross-fading from the previous severity), a Warning or Error is at full opacity in its own colour on the frame it arrives; Info states show the pending star |
-| Star tiles | the star turns 45° on the spring while the daemon is confirmed paused (`DaemonState::Inactive`) |
-| Face overlay | never animated: boxes, landmarks and live/spoof colours come from the frame being painted |
-| Windows and popups | egui's built-in fade with `Style::animation_time` = `T_SHORT` |
+- **Preference**: while the reduced-motion preference is not known yet (200 ms at most) only the plain colour of the
+  start covers the window. Reduced motion never starts it. The preference "Opening animation" turns it off and "Play
+  now" plays it again, unless a notice or a problem of the camera would end it at once: the row then says which.
+- **Skip**: a click, a tap or any key ends it. While it plays, the driver strips key, text, pointer-button, paste, copy,
+  cut and IME events before any control runs, so the press that skips never reaches the page or the first-run tour. The
+  button of a pointer skip is held back until its release, `SKIP_HOLD_MAX_S` (1 s) at most.
+- **Warnings**: a notice that is known ends it at once.
+- **Budget**: `REVEAL_HARD_CAP_S` (12 s of visible time) ends it on a slow machine; while the window is minimised or
+  covered it pauses. Once it is over there is no overlay, no texture of it and no repaint request left (BRV6).
 
 **Reduced motion** (`MotionPrefs`), in this order: `soos --reduce-motion`; `SOOS_REDUCE_MOTION=1`
 (reduce) or `=0` (full motion, overriding the desktop; any other value or more than 8 bytes is ignored);
+the choice "Reduce motion" of the page Settings (`gui-preferences.json`,
+[`GUI_ONBOARDING_CRATE.md`](GUI_ONBOARDING_CRATE.md) section 4);
 the XDG desktop portal (`org.freedesktop.portal.Settings.ReadOne`, fallback `Read`, for
 `org.freedesktop.appearance` `reduced-motion`, then `org.gnome.desktop.interface` `enable-animations`),
 read once at start-up by one background thread with its own current-thread Tokio runtime and one zbus
@@ -864,11 +813,19 @@ session connection, under a 200 ms deadline (no portal, an error, an invalid val
 dead reader = no preference = full motion; no retry); otherwise full motion. The portal is not contacted
 when the switch or the variable decides. Until the answer arrives the GUI counts motion as reduced, and
 a desktop setting changed while the GUI runs applies at the next launch. With reduced motion every
-helper returns its target on the first frame, `Style::animation_time` is 0, the pending star is static
-and nothing requests a motion repaint.
+helper returns its target on the first frame, `Style::animation_time` is 0, the pending star is static, the cascade
+stands still and nothing requests a motion repaint.
 
-**Repaint budget**: motion code calls `request_repaint()` only while something is unsettled and stops on
-the frame it settles; the pending star uses `request_repaint_after(33 ms)` (at most 30 Hz); once every
-animation has settled, motion requests no repaint (GMO6, GMO7). The README capture scenes run with
-reduced motion, and every widget at rest paints exactly what it painted before this change (RAC1).
-The GUI dark variant is out of scope.
+**Repaint budget** ([`UI_MOTION.md`](UI_MOTION.md) section 13.4): the cascade is the one thing that moves at rest, at
+most 20 times per second and only while the window has the focus; the pictures of the camera carry it on Live and
+Enrollment; everything else asks for frames only until it has arrived (GMO6, GMO7).
+
+### 5.5 Fonts, screen readers, tests
+
+The default proportional family is Geist 400 and `soos-medium` Geist 500 (`crates/gui/fonts/`, 95 kB together, built by
+`scripts/build_fonts.py`), with the fonts of egui behind them. Every control and every drawing has its name for assistive tools, but eframe
+is built without `accesskit`, so no screen reader hears them yet.
+
+The pages are tested without a window: `crates/gui/tests/common/page_bench.rs` draws a page, moves the pointer, types,
+and reads the texts and the `Ask`. With `SOOS_PAGE_PICTURES=<folder>` it also writes what was drawn as PNG files. Matrix
+rows DUI30 to DUI119.

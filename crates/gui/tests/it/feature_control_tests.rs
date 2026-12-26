@@ -21,6 +21,7 @@
 )]
 
 use crate::common;
+use crate::common::sources::{sources, APP};
 
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
@@ -41,7 +42,9 @@ use soos_gui::feature_control::{
     PRESENCE_DISABLE_FLAG, REMOTE_UNIT, SOOS_ETC_DIR, USER_SYSTEMCTL_TIMEOUT,
 };
 use soos_gui::onboarding::{RemoteConfigState, RemoteKeys, UnitState};
-use soos_gui::privileged::{PKEXEC_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM};
+use soos_gui::privileged::{
+    refusal, NOT_ALLOWED, PASSWORD_NOT_GIVEN, PKEXEC_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM,
+};
 
 fn workspace_file(relative: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -57,7 +60,7 @@ fn workspace_file(relative: &str) -> String {
 #[test]
 fn test_obt_programs_are_absolute() {
     // GitHub #758 (GPA6): the flag switches no longer run coreutils under pkexec.
-    let privileged = workspace_file("crates/gui/src/privileged.rs");
+    let privileged = workspace_file("crates/gui-onboarding/src/privileged.rs");
     assert!(!privileged.contains("/usr/bin/touch"));
     assert!(!privileged.contains("/usr/bin/rm"));
     let expected_admin = match option_env!("SOOS_BINDIR") {
@@ -65,7 +68,7 @@ fn test_obt_programs_are_absolute() {
         Some(dir) => format!("{dir}/soos-admin"),
     };
     assert_eq!(SOOS_ADMIN_PROGRAM, expected_admin);
-    let privileged = workspace_file("crates/gui/src/privileged.rs");
+    let privileged = workspace_file("crates/gui-onboarding/src/privileged.rs");
     assert!(privileged.contains("pub const SOOS_ADMIN_PROGRAM: &str = \"/usr/bin/soos-admin\";"));
     assert!(privileged.contains(
         "pub const SOOS_ADMIN_PROGRAM: &str = concat!(env!(\"SOOS_BINDIR\"), \"/soos-admin\");"
@@ -113,33 +116,18 @@ fn test_obt_system_flag_commands_are_fixed_pkexec_vectors() {
 /// `pkexec` argument vector names a soos program.
 #[test]
 fn test_gpa6_no_gui_path_runs_coreutils_under_pkexec() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = vec![src];
-    let mut scanned = 0;
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension() == Some(OsStr::new("rs")) {
-                let text = std::fs::read_to_string(&path).unwrap();
-                scanned += 1;
-                for needle in [
-                    "/usr/bin/touch",
-                    "/usr/bin/rm",
-                    "TOUCH_PROGRAM",
-                    "RM_PROGRAM",
-                ] {
-                    assert!(
-                        !text.contains(needle),
-                        "{} still names {needle}",
-                        path.display()
-                    );
-                }
-            }
+    let sources = sources(&APP);
+    assert!(sources.len() > 10, "the GUI sources were scanned");
+    for (path, text) in &sources {
+        for needle in [
+            "/usr/bin/touch",
+            "/usr/bin/rm",
+            "TOUCH_PROGRAM",
+            "RM_PROGRAM",
+        ] {
+            assert!(!text.contains(needle), "{path} still names {needle}");
         }
     }
-    assert!(scanned > 10, "the GUI sources were scanned");
     for flag in [SystemFlag::Global, SystemFlag::Presence] {
         for present in [true, false] {
             let (program, args) = system_flag_command(flag, present);
@@ -246,7 +234,7 @@ fn test_obt_companion_commands_use_the_user_manager() {
 
 #[test]
 fn test_obt_feature_control_runs_no_shell_and_no_relative_program() {
-    let source = workspace_file("crates/gui/src/feature_control.rs");
+    let source = workspace_file("crates/gui-onboarding/src/feature_control.rs");
     for forbidden in [
         "\"sh\"",
         "\"bash\"",
@@ -761,6 +749,43 @@ fn test_obt_executor_reports_denied_authorization() {
     assert!(result.is_err());
 }
 
+/// A program that ends with this code.
+struct Ends(i32);
+
+impl ProgramRunner for Ends {
+    fn run(
+        &self,
+        _: &str,
+        _: &[String],
+        _: Option<Duration>,
+        _: usize,
+    ) -> Result<ProgramOutput, String> {
+        Ok(ProgramOutput {
+            success: self.0 == 0,
+            code: Some(self.0),
+            stdout: Vec::new(),
+        })
+    }
+}
+
+/// DUI37: `pkexec` ends with 126 when the person closed the question, and with 127 when it was not
+/// allowed for any other reason, a PC that cannot ask included. Only the first one says "password".
+#[test]
+fn test_dui37_a_refusal_says_what_is_known_of_it() {
+    let change = |code| {
+        let executor = SystemFeatureExecutor::new(fixture(false).paths, Arc::new(Ends(code)));
+        applied(executor.execute(FeatureAction::SetNetworkLock { installed: true })).unwrap_err()
+    };
+    assert_eq!(change(126), PASSWORD_NOT_GIVEN);
+    assert_eq!(change(127), NOT_ALLOWED);
+    assert!(!NOT_ALLOWED.contains("password"));
+    for other in [1, 2] {
+        assert_eq!(refusal(Some(other)), None);
+        assert!(change(other).starts_with("Failed to"), "{}", change(other));
+    }
+    assert_eq!(refusal(None), None);
+}
+
 #[test]
 fn test_obt_executor_network_lock_runs_the_admin_cli() {
     let fx = fixture(true);
@@ -806,6 +831,40 @@ fn test_obt_executor_refuses_user_level_changes_as_root() {
         std::fs::read_to_string(config).unwrap(),
         "allow_unlock = true\n"
     );
+}
+
+/// DUI62: `soos-remote` refuses `locate_funnel` without `allow_funnel`. The page asks for it first
+/// when it knows it; the file about to be written decides, whatever the page knew.
+#[test]
+fn test_dui62_the_file_is_not_written_while_the_position_over_the_internet_is_on() {
+    let keys = "locate = \"on_request\"\nallow_funnel = true\n";
+    for (more, refused) in [
+        ("locate_funnel = true\n", true),
+        ("locate_funnel = false\n", false),
+        ("", false),
+    ] {
+        let fx = fixture(false);
+        let text = format!("{keys}{more}");
+        std::fs::write(&fx.config, &text).unwrap();
+        let config = fx.config.clone();
+        let runner = Arc::new(RecordingRunner::default());
+        let executor = SystemFeatureExecutor::new(fx.paths, runner.clone());
+        let turn = |switch| applied(executor.execute(FeatureAction::DisableRemote(switch)));
+        let said = turn(RemoteSwitch::Funnel);
+        let after = std::fs::read_to_string(&config).unwrap();
+        if refused {
+            let said = said.unwrap_err();
+            assert!(said.contains("“Find it over the Internet”"), "{said}");
+            assert!(said.contains("locate_funnel = false"), "{said}");
+            assert_eq!(after, text, "nothing was written");
+            assert!(runner.calls.lock().unwrap().is_empty(), "nor restarted");
+        } else {
+            assert_eq!(said, Ok(()));
+            assert!(after.contains("allow_funnel = false"), "{after}");
+        }
+        // It is about that key only.
+        assert_eq!(turn(RemoteSwitch::Push), Ok(()));
+    }
 }
 
 #[test]

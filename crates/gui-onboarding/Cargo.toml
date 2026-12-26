@@ -1,0 +1,37 @@
+[package]
+name = "soos-gui-onboarding"
+description = "What the soos desktop app reads and changes on this PC, without drawing: features, service state, administrator actions, settings and preferences"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["download-binaries"]
+download-binaries = ["soos-enrollment-cli/download-binaries"]
+system-onnxruntime = ["soos-enrollment-cli/system-onnxruntime"]
+
+[dependencies]
+# The bounded reader of `daemon.toml`.
+soos-camera-v4l = { workspace = true }
+# The summary of an enrolled person.
+soos-enrollment-cli = { workspace = true }
+# Intruder alarm switch (GitHub #743): the armed-state file codec.
+soos-intruder = { workspace = true }
+# The lock-screen eyes switch (GitHub #840): the setting codec, safe read and atomic write.
+soos-lock-eyes = { workspace = true }
+# The catalogue of the Settings page (GitHub #920).
+soos-settings = { workspace = true }
+
+tracing = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+nix = { workspace = true, features = ["time"] }
+serde_json = { workspace = true }
+getrandom = { workspace = true }
+toml = { workspace = true }
+
+[lints]
+workspace = true

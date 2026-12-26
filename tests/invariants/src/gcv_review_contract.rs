@@ -144,7 +144,7 @@ fn test_gcv_v4l_devices_are_opened_only_through_the_guard() {
 /// is where every installer puts it.
 #[test]
 fn test_gcv_gui_privileged_programs_use_absolute_paths() {
-    let privileged = read("crates/gui/src/privileged.rs");
+    let privileged = read("crates/gui-onboarding/src/privileged.rs");
     for constant in [
         "pub const PKEXEC_PROGRAM: &str = \"/usr/bin/pkexec\";",
         "pub const SYSTEMCTL_PROGRAM: &str = \"/usr/bin/systemctl\";",
@@ -163,7 +163,7 @@ fn test_gcv_gui_privileged_programs_use_absolute_paths() {
             "privileged.rs still runs a program through PATH: `{relative}`"
         );
     }
-    let monitor = read("crates/gui/src/daemon_control.rs");
+    let monitor = read("crates/gui-onboarding/src/daemon_control.rs");
     assert!(monitor.contains("Command::new(crate::privileged::SYSTEMCTL_PROGRAM)"));
     assert!(!monitor.contains("Command::new(\"systemctl\")"));
 

@@ -1,0 +1,506 @@
+### accepted: nothing but what must be there
+allowed_logins = ["alice@example.com"]
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: every default
+allow_funnel = false
+allow_lock = true
+allow_lock_funnel = true
+allow_unlock = false
+allowed_logins = ["alice@example.com"]
+battery_status = true
+camera_fps = 5
+camera_max_view_s = 120
+camera_quality = 70
+camera_view = false
+camera_view_funnel = false
+camera_view_unlocked = false
+camera_width = 640
+device_bound_actions = []
+intruder_alarm = false
+intruder_alarm_threshold = 3
+locate = "off"
+locate_funnel = false
+offline_alerts = false
+password_alerts = false
+push_notifications = false
+push_previews = "detailed"
+ring = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: allow_funnel = true
+allow_funnel = true
+allowed_logins = ["alice@example.com"]
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: allow_funnel = false
+allow_funnel = false
+allowed_logins = ["alice@example.com"]
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: allow_lock = true
+allow_lock = true
+allowed_logins = ["alice@example.com"]
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: allow_lock = false
+allow_lock = false
+allowed_logins = ["alice@example.com"]
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: allow_lock_funnel = true
+allow_funnel = true
+allow_lock = true
+allow_lock_funnel = true
+allowed_logins = ["alice@example.com"]
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: allow_lock_funnel = false
+allow_lock_funnel = false
+allowed_logins = ["alice@example.com"]
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: allow_unlock = true
+allow_unlock = true
+allowed_logins = ["alice@example.com"]
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: allow_unlock = false
+allow_unlock = false
+allowed_logins = ["alice@example.com"]
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: device_bound_actions = []
+allowed_logins = ["alice@example.com"]
+device_bound_actions = []
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: device_bound_actions = ["unlock"]
+allowed_logins = ["alice@example.com"]
+device_bound_actions = ["unlock"]
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: device_bound_actions = ["camera"]
+allowed_logins = ["alice@example.com"]
+device_bound_actions = ["camera"]
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: device_bound_actions = ["unlock", "camera"]
+allowed_logins = ["alice@example.com"]
+device_bound_actions = ["unlock", "camera"]
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: password_alerts = true
+allowed_logins = ["alice@example.com"]
+password_alerts = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: password_alerts = false
+allowed_logins = ["alice@example.com"]
+password_alerts = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: push_notifications = true
+allowed_logins = ["alice@example.com"]
+password_alerts = true
+push_notifications = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: push_notifications = false
+allowed_logins = ["alice@example.com"]
+push_notifications = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: push_previews = "detailed"
+allowed_logins = ["alice@example.com"]
+password_alerts = true
+push_notifications = true
+push_previews = "detailed"
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: push_previews = "generic"
+allowed_logins = ["alice@example.com"]
+password_alerts = true
+push_notifications = true
+push_previews = "generic"
+rp_id = "pc.tail1234.ts.net"
+
+### refused: push_previews = "GENERIC"
+allowed_logins = ["alice@example.com"]
+password_alerts = true
+push_notifications = true
+push_previews = "GENERIC"
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: offline_alerts = true
+allowed_logins = ["alice@example.com"]
+offline_alerts = true
+password_alerts = true
+push_notifications = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: offline_alerts = false
+allowed_logins = ["alice@example.com"]
+offline_alerts = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_view = true
+allowed_logins = ["alice@example.com"]
+camera_view = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_view = false
+allowed_logins = ["alice@example.com"]
+camera_view = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_view_unlocked = true
+allowed_logins = ["alice@example.com"]
+camera_view = true
+camera_view_unlocked = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_view_unlocked = false
+allowed_logins = ["alice@example.com"]
+camera_view_unlocked = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_view_funnel = true
+allow_funnel = true
+allowed_logins = ["alice@example.com"]
+camera_view = true
+camera_view_funnel = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_view_funnel = false
+allowed_logins = ["alice@example.com"]
+camera_view_funnel = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_max_view_s = 10
+allowed_logins = ["alice@example.com"]
+camera_max_view_s = 10
+camera_view = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_max_view_s = 300
+allowed_logins = ["alice@example.com"]
+camera_max_view_s = 300
+camera_view = true
+rp_id = "pc.tail1234.ts.net"
+
+### refused: camera_max_view_s = 0, not offered
+allowed_logins = ["alice@example.com"]
+camera_max_view_s = 0
+rp_id = "pc.tail1234.ts.net"
+
+### refused: camera_max_view_s = 310, not offered
+allowed_logins = ["alice@example.com"]
+camera_max_view_s = 310
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_fps = 1
+allowed_logins = ["alice@example.com"]
+camera_fps = 1
+camera_view = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_fps = 10
+allowed_logins = ["alice@example.com"]
+camera_fps = 10
+camera_view = true
+rp_id = "pc.tail1234.ts.net"
+
+### refused: camera_fps = 0, not offered
+allowed_logins = ["alice@example.com"]
+camera_fps = 0
+rp_id = "pc.tail1234.ts.net"
+
+### refused: camera_fps = 11, not offered
+allowed_logins = ["alice@example.com"]
+camera_fps = 11
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_width = 320
+allowed_logins = ["alice@example.com"]
+camera_view = true
+camera_width = 320
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_width = 640
+allowed_logins = ["alice@example.com"]
+camera_view = true
+camera_width = 640
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_quality = 50
+allowed_logins = ["alice@example.com"]
+camera_quality = 50
+camera_view = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_quality = 85
+allowed_logins = ["alice@example.com"]
+camera_quality = 85
+camera_view = true
+rp_id = "pc.tail1234.ts.net"
+
+### refused: camera_quality = 49, not offered
+allowed_logins = ["alice@example.com"]
+camera_quality = 49
+rp_id = "pc.tail1234.ts.net"
+
+### refused: camera_quality = 86, not offered
+allowed_logins = ["alice@example.com"]
+camera_quality = 86
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: ring = true
+allowed_logins = ["alice@example.com"]
+ring = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: ring = false
+allowed_logins = ["alice@example.com"]
+ring = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: locate = "on_request"
+allowed_logins = ["alice@example.com"]
+locate = "on_request"
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: locate = "off"
+allowed_logins = ["alice@example.com"]
+locate = "off"
+rp_id = "pc.tail1234.ts.net"
+
+### refused: locate = "ON_REQUEST"
+allowed_logins = ["alice@example.com"]
+locate = "ON_REQUEST"
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: locate_funnel = true
+allow_funnel = true
+allowed_logins = ["alice@example.com"]
+locate = "on_request"
+locate_funnel = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: locate_funnel = false
+allowed_logins = ["alice@example.com"]
+locate_funnel = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: battery_status = true
+allowed_logins = ["alice@example.com"]
+battery_status = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: battery_status = false
+allowed_logins = ["alice@example.com"]
+battery_status = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: allow_funnel and what goes off with it
+allow_funnel = true
+allowed_logins = ["alice@example.com"]
+camera_view = true
+camera_view_funnel = true
+locate = "on_request"
+locate_funnel = true
+rp_id = "pc.tail1234.ts.net"
+
+### refused: allow_funnel = false alone
+allow_funnel = false
+allowed_logins = ["alice@example.com"]
+camera_view = true
+camera_view_funnel = true
+locate = "on_request"
+locate_funnel = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: allow_funnel = false with what goes off
+allow_funnel = false
+allowed_logins = ["alice@example.com"]
+camera_view = true
+camera_view_funnel = false
+locate = "on_request"
+locate_funnel = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: password_alerts and what goes off with it
+allowed_logins = ["alice@example.com"]
+intruder_alarm = true
+offline_alerts = true
+password_alerts = true
+push_notifications = true
+ring = true
+rp_id = "pc.tail1234.ts.net"
+
+### refused: password_alerts = false alone
+allowed_logins = ["alice@example.com"]
+intruder_alarm = true
+offline_alerts = true
+password_alerts = false
+push_notifications = true
+ring = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: password_alerts = false with what goes off
+allowed_logins = ["alice@example.com"]
+intruder_alarm = false
+offline_alerts = false
+password_alerts = false
+push_notifications = false
+ring = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: push_notifications and what goes off with it
+allowed_logins = ["alice@example.com"]
+offline_alerts = true
+password_alerts = true
+push_notifications = true
+rp_id = "pc.tail1234.ts.net"
+
+### refused: push_notifications = false alone
+allowed_logins = ["alice@example.com"]
+offline_alerts = true
+password_alerts = true
+push_notifications = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: push_notifications = false with what goes off
+allowed_logins = ["alice@example.com"]
+offline_alerts = false
+password_alerts = true
+push_notifications = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_view and what goes off with it
+allow_funnel = true
+allowed_logins = ["alice@example.com"]
+camera_view = true
+camera_view_funnel = true
+rp_id = "pc.tail1234.ts.net"
+
+### refused: camera_view = false alone
+allow_funnel = true
+allowed_logins = ["alice@example.com"]
+camera_view = false
+camera_view_funnel = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: camera_view = false with what goes off
+allow_funnel = true
+allowed_logins = ["alice@example.com"]
+camera_view = false
+camera_view_funnel = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: ring and what goes off with it
+allowed_logins = ["alice@example.com"]
+intruder_alarm = true
+password_alerts = true
+ring = true
+rp_id = "pc.tail1234.ts.net"
+
+### refused: ring = false alone
+allowed_logins = ["alice@example.com"]
+intruder_alarm = true
+password_alerts = true
+ring = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: ring = false with what goes off
+allowed_logins = ["alice@example.com"]
+intruder_alarm = false
+password_alerts = true
+ring = false
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: locate and what goes off with it
+allow_funnel = true
+allowed_logins = ["alice@example.com"]
+locate = "on_request"
+locate_funnel = true
+rp_id = "pc.tail1234.ts.net"
+
+### refused: locate = "off" alone
+allow_funnel = true
+allowed_logins = ["alice@example.com"]
+locate = "off"
+locate_funnel = true
+rp_id = "pc.tail1234.ts.net"
+
+### accepted: locate = "off" with what goes off
+allow_funnel = true
+allowed_logins = ["alice@example.com"]
+locate = "off"
+locate_funnel = false
+rp_id = "pc.tail1234.ts.net"
+
+### refused: allow_funnel without rp_id
+allow_funnel = true
+allowed_logins = ["alice@example.com"]
+
+### accepted: allow_lock without rp_id
+allow_lock = true
+allowed_logins = ["alice@example.com"]
+
+### accepted: allow_lock_funnel without rp_id
+allow_lock_funnel = true
+allowed_logins = ["alice@example.com"]
+
+### accepted: allow_unlock without rp_id
+allow_unlock = true
+allowed_logins = ["alice@example.com"]
+
+### accepted: password_alerts without rp_id
+allowed_logins = ["alice@example.com"]
+password_alerts = true
+
+### refused: push_notifications without rp_id
+allowed_logins = ["alice@example.com"]
+password_alerts = true
+push_notifications = true
+
+### refused: offline_alerts without rp_id
+allowed_logins = ["alice@example.com"]
+offline_alerts = true
+password_alerts = true
+push_notifications = true
+
+### refused: camera_view without rp_id
+allowed_logins = ["alice@example.com"]
+camera_view = true
+
+### refused: camera_view_unlocked without rp_id
+allowed_logins = ["alice@example.com"]
+camera_view = true
+camera_view_unlocked = true
+
+### refused: camera_view_funnel without rp_id
+allow_funnel = true
+allowed_logins = ["alice@example.com"]
+camera_view = true
+camera_view_funnel = true
+
+### refused: ring without rp_id
+allowed_logins = ["alice@example.com"]
+ring = true
+
+### refused: locate without rp_id
+allowed_logins = ["alice@example.com"]
+locate = "on_request"
+
+### refused: locate_funnel without rp_id
+allow_funnel = true
+allowed_logins = ["alice@example.com"]
+locate = "on_request"
+locate_funnel = true
+
+### accepted: battery_status without rp_id
+allowed_logins = ["alice@example.com"]
+battery_status = true
+

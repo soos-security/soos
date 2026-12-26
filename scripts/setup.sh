@@ -453,7 +453,7 @@ over Funnel stay off unless their option says on, remote.toml already sets them 
 or you answer yes to their own question in an interactive run (default no); a key
 absent from remote.toml is never turned on for them. Funnel, remote unlock, push,
 offline alerts and the camera view can be turned off later in the soos desktop app
-(Features; command soos), which also turns off the features that need them. The
+(Settings; command soos), which also turns off the features that need them. The
 failed-password alerts have no switch there: turn
 them off with --password-alerts off, or set password_alerts, push_notifications and
 offline_alerts to false in remote.toml. A feature already turned off in a
@@ -1090,7 +1090,7 @@ fi
 PRESENCE_FLAG="${SYSCONFDIR}/soos/presence.disable"
 # The only presence kill switch soos-daemon reads (crates/presence-core/src/lib.rs
 # DEFAULT_KILL_SWITCH_DIR and PRESENCE_DISABLE_FLAG; main.rs takes no path option for it),
-# also the file soos-gui reads and toggles (crates/gui/src/feature_control.rs SOOS_ETC_DIR).
+# also the file soos-gui reads and toggles (crates/gui-onboarding/src/feature_control.rs SOOS_ETC_DIR).
 # The presence step is reported done only when PRESENCE_FLAG is this file; otherwise setup
 # still records the request in PRESENCE_FLAG but reports it "not applied" and prints the
 # command for this file (GitHub #453, same rule as DAEMON_READ_CONFIG).
@@ -6479,7 +6479,7 @@ print_companion_guide_tail() {
         warn "  Camera view: $(daemon_preview_hint)"
     fi
     info "  Optional: 'loginctl enable-linger ${TARGET_USER}' keeps the companion answering while you are logged out (setup never enables it; it also keeps the companion exposed while you are away); without it nothing is monitored or pushed while you are logged out (greeter after a reboot included): such failed passwords appear in the page history at your next login."
-    info "  Funnel, remote unlock, push, offline alerts and the camera view can be turned off later in the soos desktop app (Features); the failed-password alerts have no switch there: run setup again with --password-alerts off. Remove the companion with scripts/install_remote.sh --uninstall."
+    info "  Funnel, remote unlock, push, offline alerts and the camera view can be turned off later in the soos desktop app (Settings); the failed-password alerts have no switch there: run setup again with --password-alerts off. Remove the companion with scripts/install_remote.sh --uninstall."
     if [[ "${FEATURE_VALUE[allow_funnel]}" == true ]]; then
         info "  Turning Funnel off in the soos desktop app makes Funnel requests answer 403 but keeps the public listener published: remove it with the Tailscale command of Docs/REMOTE_COMPANION.md section 2b (the soos desktop app shows it), then restore the tailnet handler with tailscale serve --bg unix:${REMOTE_SOCKET} if tailscale serve status no longer lists it."
     fi

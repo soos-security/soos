@@ -1,11 +1,10 @@
-//! Card widget ids stay stable across egui passes.
+//! The ids of the controls stay stable whatever is drawn before them.
 //!
-//! The right column measures its card on one pass and may show or hide a stat tile above it on
-//! the next (egui runs a second pass in the same frame when a widget requests it). The ids of
-//! the widgets inside a card used to come from the parent `Ui` counter, so they shifted with
-//! whatever was laid out before the card: debug builds logged "Widget rect changed id between
-//! passes" and egui lost per-widget state (hover, scroll, focus) for that frame. A card's
-//! content ids must depend only on its `id_salt`.
+//! A notice, a layer over the picture or a second pass of egui in the same frame changes how many
+//! widgets come before a tile. When the ids of the widgets inside a tile came from a counter, they
+//! shifted with it: debug builds logged "Widget rect changed id between passes" and egui lost what
+//! it keeps for each widget (hover, scroll, keyboard) for that frame. The id of a control depends on
+//! its page, its name and its row only.
 
 #![allow(
     clippy::unwrap_used,
@@ -13,42 +12,72 @@
     reason = "Contractual integration tests use assertions"
 )]
 
-use eframe::egui::{self, Id, Pos2, Rect};
-use soos_gui::widgets::{card_in_rect, card_in_rect_with_footer};
+use eframe::egui::{pos2, vec2, Id, Rect, Ui};
+use soos_gui::interface::controls::{self, Kind};
+use soos_gui::interface::grid::Unit;
+use soos_gui::interface::shell;
+use soos_gui::motion::MotionPrefs;
 
-/// Lays out `extra_before` throwaway widgets, then a card, and returns the id of the first
-/// widget inside the card.
-fn inner_id(extra_before: usize, with_footer: bool) -> Id {
-    let ctx = egui::Context::default();
-    let mut id = Id::NULL;
-    let _ = ctx.run_ui(Default::default(), |ui| {
-        egui::CentralPanel::default().show(ui, |ui| {
-            for i in 0..extra_before {
-                ui.label(format!("before {i}"));
-            }
-            let rect = Rect::from_min_max(Pos2::new(10.0, 200.0), Pos2::new(310.0, 600.0));
-            if with_footer {
-                let _ = card_in_rect_with_footer(ui, rect, "id_test_card", 40.0, |ui| {
-                    id = ui.button("inside").id;
-                });
-            } else {
-                card_in_rect(ui, rect, "id_test_card", |ui| {
-                    id = ui.button("inside").id;
-                });
-            }
-        });
+use crate::common::page_bench::{Bench, DESIGN};
+
+/// Draws `extra_before` throwaway widgets, then what `add` draws on a tile.
+fn on_a_tile<R>(extra_before: usize, mut add: impl FnMut(&mut Ui, Unit, Rect) -> R) -> (Bench, R) {
+    let mut bench = Bench::new(DESIGN, MotionPrefs::REDUCED);
+    let tile = Rect::from_min_size(pos2(10.0, 200.0), vec2(300.0, 400.0));
+    let answer = bench.show(|page| {
+        for i in 0..extra_before {
+            page.over(|ui, _| ui.label(format!("before {i}")));
+        }
+        page.tile(tile, |ui, unit| add(ui, unit, tile))
     });
-    id
+    (bench, answer)
 }
 
 #[test]
-fn test_card_content_ids_ignore_preceding_widgets() {
-    assert_ne!(inner_id(0, false), Id::NULL);
-    assert_eq!(inner_id(0, false), inner_id(2, false));
+fn test_control_ids_ignore_preceding_widgets() {
+    let ids = |extra_before| {
+        on_a_tile(extra_before, |ui, unit, tile| {
+            let row = |line: f32| {
+                Rect::from_min_size(tile.min + vec2(0.0, 40.0 * line), vec2(200.0, 30.0))
+            };
+            let mut name = String::new();
+            let icon = &soos_gui::interface::icons::CLOSE;
+            let ink = soos_gui::theme::INK;
+            [
+                controls::button(ui, unit, row(0.0), Kind::Plain, "inside", true, 0).id,
+                controls::switch(ui, unit, row(1.0), Some(true), true, "inside").id,
+                controls::chip(ui, unit, row(2.0), "inside", true).id,
+                controls::icon_button(ui, unit, row(3.0), icon, ink, "inside").id,
+                controls::field(ui, unit, row(4.0), &mut name, "", true, "inside").id,
+            ]
+        })
+        .1
+    };
+    let alone = ids(0);
+    for (index, id) in alone.iter().enumerate() {
+        assert_ne!(*id, Id::NULL);
+        assert!(!alone.iter().skip(index + 1).any(|other| other == id));
+    }
+    assert_eq!(alone, ids(2));
+    assert_eq!(alone, ids(7));
 }
 
 #[test]
-fn test_footer_card_content_ids_ignore_preceding_widgets() {
-    assert_ne!(inner_id(0, true), Id::NULL);
-    assert_eq!(inner_id(0, true), inner_id(3, true));
+fn test_dialog_button_ids_ignore_preceding_widgets() {
+    // The first button of a dialog takes the keyboard when the dialog opens: that tells its id.
+    let first = |extra_before| {
+        let (bench, ()) = on_a_tile(extra_before, |ui, unit, _| {
+            let ctx = ui.ctx().clone();
+            let _ = shell::dialog(&ctx, unit, "Delete?", shell::DIALOG_W, |ui, opens| {
+                let buttons = [
+                    (Kind::Plain, "Cancel", true),
+                    (Kind::Danger, "Delete", true),
+                ];
+                shell::dialog_buttons(ui, unit, &buttons, opens.then_some(0));
+            });
+        });
+        bench.ctx.memory(|m| m.focused())
+    };
+    assert!(first(0).is_some());
+    assert_eq!(first(0), first(3));
 }

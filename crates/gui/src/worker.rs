@@ -10,8 +10,8 @@
     reason = "FPS calculation, frame rate timing, and latency measurements"
 )]
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
@@ -19,7 +19,10 @@ use eframe::egui;
 use soos_biometric_store::BiometricTemplate;
 use soos_camera_v4l::CameraManager;
 use soos_enrollment_cli::guided_enrollment::LivenessPolicy;
-use soos_enrollment_cli::guided_enrollment::{EnrollmentStepFeedback, GuidedEnrollmentSession};
+use soos_enrollment_cli::guided_enrollment::{
+    EnrollmentStep, EnrollmentStepFeedback, GuidedEnrollmentSession,
+};
+use soos_inference_ort::FaceDetection;
 use soos_vision::matcher::cosine_similarity;
 use soos_vision::{PadInputModality, VisionAnalysis, VisionPipeline};
 use zeroize::Zeroizing;
@@ -29,15 +32,54 @@ use crate::state::LatestFrameData;
 /// Shared commands and inputs passed from GUI thread to worker thread.
 #[derive(Default)]
 pub struct WorkerSharedInput {
-    /// Active guided enrollment session.
+    /// Active guided enrollment session, set by [`Self::set_enrollment_session`].
     pub enrollment_session: Mutex<Option<GuidedEnrollmentSession>>,
-    /// Last feedback produced by the enrollment session.
-    pub enrollment_feedback: Mutex<Option<GuiEnrollmentFeedback>>,
+    /// What the Enrollment page shows of the session: a copy made with each frame, so the window
+    /// never waits for the worker.
+    pub enrollment_reading: ArcSwapOption<EnrollmentReading>,
+    /// Number of the frame that the Enrollment page shows, 0 while it shows none. A frame reaches
+    /// the session only when the one before it is this one: nothing is sampled that nobody sees.
+    pub enrollment_seen: AtomicU64,
     /// Active reference embedding for live 1-to-1 verification testing: a copy of the enrolled
     /// template embedding, wiped when it is replaced, cleared or dropped (GitHub #298).
     pub match_reference: Mutex<Option<Zeroizing<Vec<f32>>>>,
-    /// Latest live match score against reference embedding.
+    /// Live match score of the last analysed frame against the reference embedding; `None` when
+    /// that frame gave no embedding, so a score never outlives its face (GitHub #920).
     pub live_match_score: Mutex<Option<f32>>,
+    /// No page shows the camera (GitHub #920): the worker neither asks for pictures nor keeps the
+    /// camera awake.
+    pub camera_idle: AtomicBool,
+}
+
+impl WorkerSharedInput {
+    /// Starts a session, or ends the current one. Nothing is left of the one before: neither its
+    /// samples nor what it said last (the worker copies that while it holds the same lock).
+    pub fn set_enrollment_session(&self, session: Option<GuidedEnrollmentSession>) {
+        let mut current = self
+            .enrollment_session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *current = session;
+        self.enrollment_reading.store(None);
+    }
+
+    /// The last picture and its match score, both of the same analysis: the worker publishes them
+    /// while it holds the lock of the session.
+    pub fn take(
+        &self,
+        slot: &ArcSwapOption<LatestFrameData>,
+    ) -> (Option<Arc<LatestFrameData>>, Option<f32>) {
+        let _published = self
+            .enrollment_session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let frame = slot.load_full();
+        let score = *self
+            .live_match_score
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (frame, score)
+    }
 }
 
 /// Replaces the live-verification match reference after a profile selection (GitHub #298).
@@ -112,9 +154,17 @@ pub fn update_live_match_score(shared: &WorkerSharedInput, live: &[f32]) {
     }
 }
 
+/// Withdraws the live match score of a frame that has no face to compare.
+fn clear_live_match_score(shared: &WorkerSharedInput) {
+    *shared
+        .live_match_score
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
 /// Feedback shown by the GUI guided enrollment (GitHub #304): the session's own feedback, or
-/// the GUI-level refusal of a frame holding more than one face.
-#[derive(Debug, Clone, PartialEq)]
+/// the GUI-level refusal of a frame holding more than one face. The page has the words.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuiEnrollmentFeedback {
     /// Feedback of the guided enrollment session.
     Step(EnrollmentStepFeedback),
@@ -122,15 +172,68 @@ pub enum GuiEnrollmentFeedback {
     OneFaceOnly,
 }
 
-impl GuiEnrollmentFeedback {
-    /// User-facing guidance of [`GuiEnrollmentFeedback::OneFaceOnly`]; the session feedback
-    /// texts are rendered by the application.
-    pub const fn message(&self) -> &'static str {
-        match self {
-            Self::OneFaceOnly => "One face only: make sure nobody else is in view of the camera.",
-            Self::Step(_) => "",
+/// The numbers of the session after one frame. Nothing here is biometric.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnrollmentReading {
+    /// Number of that frame ([`LatestFrameData::sequence`]).
+    pub sequence: u64,
+    /// The angle being captured.
+    pub step: EnrollmentStep,
+    /// Samples that the session holds, of [`GUI_GUIDED_SAMPLES`].
+    pub taken: u8,
+    /// Refused pictures since the session started.
+    pub refusals: usize,
+    /// Repeated refusals have ended the session: it holds nothing any more.
+    pub stopped: bool,
+    /// What the session says of that frame; `None` when the frame was not given to it, or says
+    /// nothing new.
+    pub feedback: Option<GuiEnrollmentFeedback>,
+}
+
+impl EnrollmentReading {
+    fn new(
+        session: &GuidedEnrollmentSession,
+        sequence: u64,
+        feedback: Option<GuiEnrollmentFeedback>,
+    ) -> Self {
+        let share = session.progress_percent() / 100.0;
+        Self {
+            sequence,
+            step: session.current_step(),
+            taken: (share * f32::from(GUI_GUIDED_SAMPLES)).round() as u8,
+            refusals: session.spoof_events(),
+            stopped: session.is_aborted(),
+            feedback,
         }
     }
+}
+
+/// Follows one analysed frame with the session. `seen`: the person saw the frame before it.
+///
+/// A frame that comes while nobody sees the page is not given to the session: it brings no sample
+/// and no refusal, and nothing is lost. It still ends the live run when it does not hold one live
+/// face, so a sample always follows an uninterrupted live run.
+pub fn guide_enrollment(
+    session: &mut GuidedEnrollmentSession,
+    analysis: &VisionAnalysis,
+    frame_width: u32,
+    frame_height: u32,
+    pad_threshold: f32,
+    seen: bool,
+) -> Option<GuiEnrollmentFeedback> {
+    if seen {
+        return guided_enrollment_feedback(
+            session,
+            analysis,
+            frame_width,
+            frame_height,
+            pad_threshold,
+        );
+    }
+    if analysis.face_count() != 1 || live_verdict(analysis, pad_threshold) != Some(true) {
+        session.interrupt_liveness_streak();
+    }
+    None
 }
 
 /// Feeds one analyzed frame to the session and returns the GUI feedback to display.
@@ -155,6 +258,8 @@ pub fn guided_enrollment_feedback(
 
 /// Samples per step of a GUI guided enrollment session.
 pub const GUI_GUIDED_SAMPLES_PER_STEP: usize = 4;
+/// Samples of a whole session, for its four steps.
+pub const GUI_GUIDED_SAMPLES: u8 = 4 * GUI_GUIDED_SAMPLES_PER_STEP as u8;
 
 /// Creates the GUI guided enrollment session with the strict session-level liveness
 /// policy (GitHub #217): k consecutive live frames per sample, abort on repeated spoofs.
@@ -196,10 +301,7 @@ pub fn feed_guided_enrollment(
         session.interrupt_liveness_streak();
         return Some(EnrollmentStepFeedback::FaceQualityTooLow);
     }
-    let is_live = analysis
-        .pad_result
-        .as_ref()
-        .map(|pad| pad.is_live && pad.score.is_finite() && pad.score >= pad_threshold);
+    let is_live = live_verdict(analysis, pad_threshold);
     let (Some(pose), Some(emb)) = (&analysis.pose, &analysis.embedding) else {
         // A spoof verdict counts even when no sample can be taken (GitHub #285), so
         // repeated attacks still abort the session.
@@ -214,23 +316,32 @@ pub fn feed_guided_enrollment(
         return Some(EnrollmentStepFeedback::PromptHoldStill);
     };
 
-    let is_centered = analysis
-        .detections
-        .first()
-        .map(|d| {
-            let center_x = (d.box_.x1 + d.box_.x2) * 0.5;
-            let center_y = (d.box_.y1 + d.box_.y2) * 0.5;
-            let w = frame_width as f32;
-            let h = frame_height as f32;
-            (center_x - w * 0.5).abs() < w * 0.25 && (center_y - h * 0.5).abs() < h * 0.25
-        })
-        .unwrap_or(false);
-
+    let is_centered = is_centered(&analysis.detections, frame_width, frame_height);
     Some(session.process_sample(pose, emb.as_slice(), is_live, is_centered))
+}
+
+/// Whether the liveness check accepts the face (fail-closed on NaN); `None` without a verdict.
+fn live_verdict(analysis: &VisionAnalysis, pad_threshold: f32) -> Option<bool> {
+    let pad = analysis.pad_result.as_ref()?;
+    Some(pad.is_live && pad.score.is_finite() && pad.score >= pad_threshold)
+}
+
+/// Whether the middle of the first face is in the middle half of the frame, both ways.
+pub fn is_centered(faces: &[FaceDetection], frame_width: u32, frame_height: u32) -> bool {
+    faces.first().is_some_and(|d| {
+        let center_x = (d.box_.x1 + d.box_.x2) * 0.5;
+        let center_y = (d.box_.y1 + d.box_.y2) * 0.5;
+        let w = frame_width as f32;
+        let h = frame_height as f32;
+        (center_x - w * 0.5).abs() < w * 0.25 && (center_y - h * 0.5).abs() < h * 0.25
+    })
 }
 
 /// Wait between two worker iterations that found no new camera frame.
 pub const WORKER_IDLE_POLL: Duration = Duration::from_millis(5);
+
+/// Wait between two looks at [`WorkerSharedInput::camera_idle`] while no page shows the camera.
+const CAMERA_IDLE_POLL: Duration = Duration::from_millis(20);
 
 /// Delay before the next worker iteration: none right after a frame was analyzed, so the next
 /// frame is picked up as soon as it is published, and [`WORKER_IDLE_POLL`] otherwise. A fixed
@@ -260,11 +371,25 @@ pub fn spawn_vision_worker(
             let mut last_seq = u64::MAX;
             let mut last_fps_time = Instant::now();
             let mut frames_in_second = 0u32;
-            let mut current_fps = 0.0f32;
+            let mut current_fps = None;
             // Whether a frame from the camera is currently published to the UI.
             let mut published = false;
+            // Number of the frame published last. The camera counts from 0 again each time it
+            // opens; the UI needs numbers that never come back.
+            let mut number = 0u64;
+            // The next frame does not follow the last one that was analysed.
+            let mut gap = false;
 
             while running.load(Ordering::Acquire) {
+                if shared_input.camera_idle.load(Ordering::Acquire) {
+                    // The rate counted before the pause says nothing about the frames after it.
+                    current_fps = None;
+                    frames_in_second = 0;
+                    last_fps_time = Instant::now();
+                    gap = true;
+                    std::thread::sleep(CAMERA_IDLE_POLL);
+                    continue;
+                }
                 camera.notify_activity();
                 let mut analyzed_frame = false;
 
@@ -277,7 +402,7 @@ pub fn spawn_vision_worker(
                         let now = Instant::now();
                         let elapsed_fps = now.duration_since(last_fps_time).as_secs_f32();
                         if elapsed_fps >= 1.0 {
-                            current_fps = (frames_in_second as f32) / elapsed_fps;
+                            current_fps = Some((frames_in_second as f32) / elapsed_fps);
                             frames_in_second = 0;
                             last_fps_time = now;
                         }
@@ -295,32 +420,12 @@ pub fn spawn_vision_worker(
                                     .as_ref()
                                     .is_some_and(|p| pipeline.config().pad_passes(p, modality));
 
-                                // Handle active guided enrollment if enabled
-                                if let Ok(mut session_guard) =
-                                    shared_input.enrollment_session.lock()
-                                {
-                                    if let Some(session) = session_guard.as_mut() {
-                                        if let Some(fb) = guided_enrollment_feedback(
-                                            session,
-                                            &analysis,
-                                            frame.width,
-                                            frame.height,
-                                            pipeline.config().effective_pad_threshold(modality),
-                                        ) {
-                                            if let Ok(mut fb_guard) =
-                                                shared_input.enrollment_feedback.lock()
-                                            {
-                                                *fb_guard = Some(fb);
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Handle live 1-to-1 verification matching if reference is set
-                                if let Some(emb) = &analysis.embedding {
-                                    update_live_match_score(&shared_input, emb.as_slice());
-                                }
-
+                                let pad_threshold =
+                                    pipeline.config().effective_pad_threshold(modality);
+                                let seen = number > 0
+                                    && shared_input.enrollment_seen.load(Ordering::Acquire)
+                                        == number;
+                                number += 1;
                                 let frame_data = LatestFrameData {
                                     // Zeroizing copies (GitHub #314, CAM-NEW-6).
                                     rgb: analysis.rgb.clone(),
@@ -329,16 +434,47 @@ pub fn spawn_vision_worker(
                                     detections: analysis.detections.clone(),
                                     pad_result: analysis.pad_result.clone(),
                                     pad_live: is_live,
+                                    pad_threshold,
                                     pose: analysis.pose,
                                     aligned_crop: analysis.aligned_crop.clone(),
-                                    pipeline_latency_ms: total_latency,
-                                    det_latency_ms: total_latency * 0.45,
-                                    pad_latency_ms: total_latency * 0.25,
+                                    quality_rejection: analysis.quality_rejection,
+                                    failed: false,
+                                    pipeline_latency_ms: Some(total_latency),
                                     fps: current_fps,
-                                    sequence: frame.sequence,
+                                    sequence: number,
                                 };
 
-                                latest_frame_slot.store(Some(Arc::new(frame_data)));
+                                // Held for a few microseconds: the picture is ready before, and
+                                // the one it replaces is wiped after.
+                                let mut session = shared_input
+                                    .enrollment_session
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner);
+                                let reading = session.as_mut().map(|session| {
+                                    if gap {
+                                        session.interrupt_liveness_streak();
+                                    }
+                                    let feedback = guide_enrollment(
+                                        session,
+                                        &analysis,
+                                        frame.width,
+                                        frame.height,
+                                        pad_threshold,
+                                        seen,
+                                    );
+                                    Arc::new(EnrollmentReading::new(session, number, feedback))
+                                });
+                                match &analysis.embedding {
+                                    Some(emb) => {
+                                        update_live_match_score(&shared_input, emb.as_slice());
+                                    }
+                                    None => clear_live_match_score(&shared_input),
+                                }
+                                let replaced = latest_frame_slot.swap(Some(Arc::new(frame_data)));
+                                shared_input.enrollment_reading.store(reading);
+                                drop(session);
+                                drop(replaced);
+                                gap = false;
                                 published = true;
                                 egui_ctx.request_repaint();
                             }
@@ -348,12 +484,15 @@ pub fn spawn_vision_worker(
                                     frame.sequence,
                                     err
                                 );
+                                clear_live_match_score(&shared_input);
+                                gap = true;
                                 if let Ok(rgb_buf) = soos_vision::convert_to_rgb(
                                     &frame.data,
                                     frame.width,
                                     frame.height,
                                     frame.format,
                                 ) {
+                                    number += 1;
                                     let fallback_frame = LatestFrameData {
                                         rgb: Zeroizing::new(rgb_buf),
                                         width: frame.width,
@@ -361,13 +500,14 @@ pub fn spawn_vision_worker(
                                         detections: Vec::new(),
                                         pad_result: None,
                                         pad_live: false,
+                                        pad_threshold: f32::NAN,
                                         pose: None,
                                         aligned_crop: None,
-                                        pipeline_latency_ms: 0.0,
-                                        det_latency_ms: 0.0,
-                                        pad_latency_ms: 0.0,
+                                        quality_rejection: None,
+                                        failed: true,
+                                        pipeline_latency_ms: None,
                                         fps: current_fps,
-                                        sequence: frame.sequence,
+                                        sequence: number,
                                     };
                                     latest_frame_slot.store(Some(Arc::new(fallback_frame)));
                                     published = true;
@@ -381,6 +521,7 @@ pub fn spawn_vision_worker(
                     // shows the camera status instead (GitHub #154 / #155).
                     latest_frame_slot.store(None);
                     published = false;
+                    gap = true;
                     egui_ctx.request_repaint();
                 }
 

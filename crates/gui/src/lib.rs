@@ -15,22 +15,16 @@ pub mod brand;
 pub mod camera_mode;
 pub mod camera_source;
 pub mod camera_status;
-pub mod daemon_control;
 pub mod daemon_pause;
 pub mod enrollment_target;
 pub mod entry_point;
-pub mod feature_control;
-pub mod header;
 pub mod hwkey_status;
-pub mod intruder_switch;
+pub mod interface;
 pub mod ipc_camera;
-pub mod lock_eyes_switch;
+pub mod local_time;
 pub mod logging;
 pub mod motion;
-pub mod onboarding;
-pub mod onboarding_view;
 pub mod overlay;
-pub mod privileged;
 pub mod process_guard;
 pub mod profiles_load;
 pub mod proximity_status;
@@ -41,10 +35,15 @@ pub mod state;
 pub mod store_mode;
 pub mod store_tasks;
 pub mod theme;
-pub mod widgets;
+pub mod thresholds;
 pub mod worker;
 
 pub use app::SoosApp;
 pub use args::GuiArgs;
 pub use camera_mode::{CameraBlockReason, CameraMode};
 pub use ipc_camera::{IpcCameraManager, IpcPreviewError};
+// What the app reads and changes on this PC, in its own crate (GitHub #920).
+pub use soos_gui_onboarding::{
+    daemon_control, feature_control, intruder_switch, lock_eyes_switch, onboarding, preferences,
+    privileged, settings_state,
+};

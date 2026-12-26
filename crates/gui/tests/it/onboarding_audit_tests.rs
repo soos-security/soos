@@ -11,6 +11,7 @@
 )]
 
 use crate::common;
+use crate::common::sources::{sources, INTERFACE_THREAD};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,6 +22,7 @@ use soos_gui::feature_control::{
     SystemProgramRunner,
 };
 use soos_gui::onboarding::owned_by_euid;
+use soos_gui::privileged::{PrivilegedAction, PrivilegedExecutor, PrivilegedOutcome, TaskRunner};
 
 fn euid() -> u32 {
     nix::unistd::geteuid().as_raw()
@@ -42,7 +44,7 @@ fn test_obt_state_file_is_written_only_in_the_users_own_tree() {
 
 #[test]
 fn test_obt_mark_seen_checks_ownership_before_creating_anything() {
-    let src = include_str!("../../src/onboarding.rs");
+    let src = include_str!("../../../gui-onboarding/src/onboarding.rs");
     let mark = src.find("pub fn mark_seen").expect("mark_seen exists");
     let body = &src[mark..];
     let check = body
@@ -93,6 +95,62 @@ fn test_obt_dead_worker_reports_a_failed_change() {
     assert!(!runner.privileged_in_flight());
 }
 
+impl PrivilegedExecutor for PanickingExecutor {
+    fn execute(&self, _action: PrivilegedAction) -> PrivilegedOutcome {
+        panic!("executor failure");
+    }
+}
+
+/// A page that waits for an administrator action always gets an answer: its own failure.
+#[test]
+fn test_obt_dead_privileged_worker_reports_a_failure() {
+    for (action, own) in [
+        (
+            PrivilegedAction::ImportTemplate {
+                uid: 7,
+                embedding: zeroize::Zeroizing::new(vec![0.1]),
+            },
+            (|outcome| {
+                matches!(
+                    outcome,
+                    PrivilegedOutcome::TemplateImported {
+                        uid: 7,
+                        result: Err(_)
+                    }
+                )
+            }) as fn(&PrivilegedOutcome) -> bool,
+        ),
+        (PrivilegedAction::DeleteTemplate { uid: 7 }, |outcome| {
+            matches!(
+                outcome,
+                PrivilegedOutcome::TemplateDeleted {
+                    uid: 7,
+                    result: Err(_)
+                }
+            )
+        }),
+        (PrivilegedAction::PauseDaemon, |outcome| {
+            matches!(outcome, PrivilegedOutcome::DaemonPaused(Err(_)))
+        }),
+        (PrivilegedAction::ResumeDaemon, |outcome| {
+            matches!(outcome, PrivilegedOutcome::DaemonResumed(Err(_)))
+        }),
+        (PrivilegedAction::ListProfiles, |outcome| {
+            matches!(outcome, PrivilegedOutcome::ProfilesListed(Err(_)))
+        }),
+    ] {
+        let mut runner = TaskRunner::new(Arc::new(PanickingExecutor), Arc::new(|| {}));
+        runner.submit(action).unwrap();
+        let mut outcomes = Vec::new();
+        assert!(wait_until(SETTLE_TIMEOUT, || {
+            outcomes.extend(runner.poll());
+            !runner.is_busy()
+        }));
+        assert_eq!(outcomes.len(), 1);
+        assert!(own(&outcomes[0]), "{outcomes:?}");
+    }
+}
+
 #[test]
 fn test_obt_every_task_submission_goes_through_submit_task() {
     let app = include_str!("../../src/app.rs");
@@ -101,6 +159,11 @@ fn test_obt_every_task_submission_goes_through_submit_task() {
         1,
         "TaskRunner::submit must be called only from submit_task"
     );
+    let calls: usize = sources(&INTERFACE_THREAD)
+        .iter()
+        .map(|(_, text)| text.matches("tasks.submit(").count())
+        .sum();
+    assert_eq!(calls, 1, "nor from a page");
     let wrapper = app.find("fn submit_task(").expect("submit_task exists");
     let call = app.find("self.tasks.submit(").unwrap();
     let next_fn = app[wrapper + 1..]

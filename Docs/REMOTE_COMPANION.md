@@ -1766,8 +1766,8 @@ A short tour explains every feature of the phone page, what it exposes and where
 - **Steps.** An introduction, then one step per feature: Phone companion, Battery level, Remote
   lock and unlock, Find my PC, Internet access, Failed-password history, Push alerts, Live camera
   view, Offline alerts. The six features the PC tour also covers keep its exact titles, explanations
-  and "Off:" lines (`crates/gui/src/onboarding.rs`). Each step says where to turn the feature
-  off: **Features** in the soos desktop app where it has a switch, otherwise the exact `remote.toml` key,
+  and "Off:" lines (`crates/gui-onboarding/src/onboarding.rs`). Each step says where to turn the feature
+  off: **Settings** in the soos desktop app where it has a switch, otherwise the exact `remote.toml` key,
   always with the keys that depend on it (for example `push_notifications = false` together
   with `offline_alerts = false`, `allow_funnel = false` together with `camera_view_funnel =
   false`), because `soos-remote` refuses a file that leaves a dependent

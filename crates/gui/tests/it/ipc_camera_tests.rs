@@ -17,14 +17,16 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
-use crate::common::stamps;
+use crate::common::{stamps, wait_until, SETTLE_TIMEOUT};
 
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use soos_camera_v4l::CameraManager;
+use soos_camera_v4l::{CameraManager, CameraStatus};
 use soos_gui::{IpcCameraManager, IpcPreviewError};
 use soos_protocol::codec::{decode, encode, encode_preview};
 use soos_protocol::types::{
@@ -233,4 +235,179 @@ fn test_ipc_preview_error_display_is_english_and_specific() {
         .to_string()
         .contains("not authorized"));
     assert!(IpcPreviewError::RateLimited.to_string().contains("rate"));
+}
+
+/// DUI111: a page without the camera asks the service for nothing, so its camera goes to sleep and no
+/// picture of a face is kept. The first question after that brings it back.
+#[test]
+fn test_dui111_no_page_with_a_picture_means_no_request_to_the_service() {
+    let sock_path = temp_socket("rest");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let requests = Arc::new(AtomicU64::new(0));
+    let serving = Arc::new(AtomicBool::new(true));
+    let (counted, go_on) = (Arc::clone(&requests), Arc::clone(&serving));
+    let server = std::thread::spawn(move || {
+        while go_on.load(Ordering::SeqCst) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            while read_request(&mut stream).is_some() {
+                let number = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                if stream.write_all(&frame(number)).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let manager = IpcCameraManager::spawn(&sock_path);
+    let seen = |manager: &IpcCameraManager| {
+        manager.notify_activity();
+        manager.is_ready() && manager.latest_frame().is_some()
+    };
+    assert!(wait_until(SETTLE_TIMEOUT, || seen(&manager)));
+
+    // Nobody looks any more.
+    assert!(wait_until(SETTLE_TIMEOUT, || !manager.is_ready()));
+    std::thread::sleep(Duration::from_millis(100));
+    let asked = requests.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(requests.load(Ordering::SeqCst), asked);
+    assert!(manager.latest_frame().is_none());
+    assert_eq!(
+        manager.status(),
+        CameraStatus::Starting,
+        "it is not a failure"
+    );
+    assert_eq!(manager.last_error(), None);
+
+    assert!(wait_until(SETTLE_TIMEOUT, || seen(&manager)));
+    assert!(requests.load(Ordering::SeqCst) > asked);
+
+    drop(manager);
+    serving.store(false, Ordering::SeqCst);
+    server.join().unwrap();
+    let _ = std::fs::remove_file(&sock_path);
+}
+
+/// DUI117: the service ends every connection after 30 s. The next one takes over at once: the
+/// picture stays, no failure is said, and nothing covers the page. A service that does not answer
+/// again is a failure as soon as the new connection fails.
+#[test]
+fn test_dui117_the_end_of_a_connection_is_not_a_failure_of_the_camera() {
+    let sock_path = temp_socket("renew");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let connections = Arc::new(AtomicU64::new(0));
+    let serving = Arc::new(AtomicBool::new(true));
+    let (counted, go_on) = (Arc::clone(&connections), Arc::clone(&serving));
+    let server = std::thread::spawn(move || {
+        while go_on.load(Ordering::SeqCst) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            };
+            counted.fetch_add(1, Ordering::SeqCst);
+            stream.set_nonblocking(false).unwrap();
+            // Three pictures, then the connection is over.
+            for number in 1..=3 {
+                if read_request(&mut stream).is_none() || stream.write_all(&frame(number)).is_err()
+                {
+                    break;
+                }
+            }
+        }
+    });
+
+    let manager = IpcCameraManager::spawn(&sock_path);
+    assert!(wait_until(SETTLE_TIMEOUT, || {
+        manager.notify_activity();
+        manager.is_ready()
+    }));
+    let start = connections.load(Ordering::SeqCst);
+    let renewed = Instant::now();
+    while connections.load(Ordering::SeqCst) < start + 6 {
+        manager.notify_activity();
+        assert!(manager.is_ready());
+        assert!(manager.latest_frame().is_some());
+        assert_eq!(manager.last_error(), None);
+        assert_eq!(manager.status(), CameraStatus::Ready);
+        assert!(renewed.elapsed() < SETTLE_TIMEOUT, "it is never renewed");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    serving.store(false, Ordering::SeqCst);
+    server.join().unwrap();
+    assert!(wait_until(SETTLE_TIMEOUT, || {
+        manager.notify_activity();
+        manager.last_error() == Some(IpcPreviewError::Io) && !manager.is_ready()
+    }));
+    drop(manager);
+    let _ = std::fs::remove_file(&sock_path);
+}
+
+/// Serves three pictures on the first connection, then gives every stream to `then`.
+fn after_three_pictures(
+    tag: &str,
+    then: fn(UnixStream) -> Option<UnixStream>,
+) -> (PathBuf, Arc<AtomicU64>) {
+    let sock_path = temp_socket(tag);
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let connections = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&connections);
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                for number in 1..=3 {
+                    let _ = read_request(&mut stream);
+                    let _ = stream.write_all(&frame(number));
+                }
+            }
+            kept.extend(then(stream));
+        }
+    });
+    (sock_path, connections)
+}
+
+/// DUI117: a service that takes the connection and hangs up without an answer is a failure at once.
+/// The picture does not stay, and the app does not connect again without a pause.
+#[test]
+fn test_dui117_a_service_that_only_hangs_up_is_a_failure() {
+    let (sock_path, connections) = after_three_pictures("hang-up", |_| None);
+    let manager = IpcCameraManager::spawn(&sock_path);
+    assert!(wait_until(Duration::from_secs(1), || {
+        manager.notify_activity();
+        manager.last_error() == Some(IpcPreviewError::Io) && !manager.is_ready()
+    }));
+    let before = connections.load(Ordering::SeqCst);
+    let start = Instant::now();
+    for _ in 0..50 {
+        manager.notify_activity();
+        assert!(!manager.is_ready());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // One try every 100 ms, and one that was already on its way.
+    let most = u64::try_from(start.elapsed().as_millis() / 100).unwrap() + 2;
+    assert!(connections.load(Ordering::SeqCst) - before <= most);
+    drop(manager);
+    let _ = std::fs::remove_file(&sock_path);
+}
+
+/// DUI117: a service that answers no more, without hanging up, is a failure after the time given to
+/// one answer (2.5 s), not after the time of two.
+#[test]
+fn test_dui117_a_service_that_hangs_is_a_failure_after_one_answer() {
+    let (sock_path, _) = after_three_pictures("silent", Some);
+    let manager = IpcCameraManager::spawn(&sock_path);
+    assert!(wait_until(Duration::from_secs(4), || {
+        manager.notify_activity();
+        manager.last_error() == Some(IpcPreviewError::Io) && !manager.is_ready()
+    }));
+    drop(manager);
+    let _ = std::fs::remove_file(&sock_path);
 }

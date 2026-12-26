@@ -88,6 +88,7 @@ fn test_retired_models_file_is_read_by_no_runtime_crate_or_script() {
         "crates/presence-core/src",
         "crates/enrollment-cli/src",
         "crates/gui/src",
+        "crates/gui-onboarding/src",
         "crates/admin-cli/src",
         "crates/inference-ort/src",
         "crates/vision/src",
