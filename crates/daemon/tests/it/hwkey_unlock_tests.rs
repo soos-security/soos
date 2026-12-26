@@ -45,6 +45,7 @@ use soos_daemon::lock_state::LockStateBoard;
 use soos_daemon::lost_mode::LostMode;
 use soos_daemon::pipeline::current_monotonic_nanos;
 use soos_daemon::presence::account::PasswordLock;
+use soos_daemon::unlock_grants::UnlockGrants;
 use soos_hwkey::FaceOutcome;
 use soos_hwkey::{
     CredentialId, CredentialRecord, KeyId, KeyMode, KeyPolicy, Label, PublicKey, UserName,
@@ -59,7 +60,8 @@ use soos_protocol::key_relay::{
     decode_daemon_reply, sec1_point, split_sec1_point, DaemonReply, KeyPinHash, KeyPinParam,
 };
 use soos_protocol::types::{
-    LockWidgetState, ReasonClass, Request, RequestKind, Response, Verdict, CURRENT_VERSION,
+    LockWidgetState, ReasonClass, Request, RequestKind, Response, UnlockMethod, Verdict,
+    CURRENT_VERSION,
 };
 
 const PIN: &str = "4682";
@@ -144,6 +146,8 @@ struct Harness {
     backoff: Arc<FaceBackoffStore>,
     store: CredentialStoreFile,
     stick: StickFixture,
+    /// The last yes for each account (GitHub #921).
+    grants: UnlockGrants,
     _dir: tempfile::TempDir,
 }
 
@@ -262,6 +266,8 @@ struct Options {
     connection_timeout_ms: u64,
     /// The store's stick lock timeout (the adapter default for every earlier test).
     stick_lock_timeout: Option<Duration>,
+    /// The boot clock of the dispatcher (the system's for every earlier test).
+    boot_clock: fn() -> Result<u64, soos_daemon::DaemonError>,
 }
 
 impl Options {
@@ -276,6 +282,7 @@ impl Options {
             stick_enrolled: false,
             connection_timeout_ms: 5_000,
             stick_lock_timeout: None,
+            boot_clock: soos_daemon::pipeline::current_boot_nanos,
         }
     }
 }
@@ -309,6 +316,7 @@ async fn harness_with(opts: Options) -> Harness {
     let key = SharedKey(Arc::new(Mutex::new(mock)));
     let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let board = LockStateBoard::new();
+    let grants = UnlockGrants::default();
     let latch_dir = dir.path().join("latch");
     std::fs::create_dir_all(&latch_dir).unwrap();
     let dead_man_now = Arc::new(AtomicU64::new(1_000));
@@ -346,7 +354,9 @@ async fn harness_with(opts: Options) -> Harness {
     })
     .with_lock_state_board(board.clone())
     .with_dead_man_rule(Arc::clone(&dead_man))
-    .with_face_backoff_store(Arc::clone(&backoff));
+    .with_face_backoff_store(Arc::clone(&backoff))
+    .with_boot_clock_fn(opts.boot_clock)
+    .with_unlock_grants(grants.clone());
     if let Some(mode) = opts.mode {
         let unlock = KeyUnlock::new(
             KeyPolicy::new(mode, opts.plain_stick, false).unwrap(),
@@ -382,6 +392,7 @@ async fn harness_with(opts: Options) -> Harness {
         backoff,
         store,
         stick,
+        grants,
         _dir: dir,
     }
 }
@@ -897,7 +908,13 @@ fn spawn_run(
             face: FaceOutcome::NotMatched,
         };
         let result = unlock
-            .run(&mut daemon_end, start, two_users, Duration::from_secs(5))
+            .run(
+                &mut daemon_end,
+                start,
+                two_users,
+                Duration::from_secs(5),
+                &mut None,
+            )
             .await
             .ok()?;
         let response = Response {
@@ -1286,4 +1303,67 @@ async fn test_hwp6_retries_are_read_again_before_the_pin_reaches_the_key() {
         KEY_MIN_PIN_RETRIES - 1,
         "no retry spent"
     );
+}
+
+/// How soos last opened the session of the peer, once the daemon had time to note it.
+async fn last_method(h: &Harness) -> Option<UnlockMethod> {
+    let read = || {
+        let now = soos_daemon::pipeline::current_boot_nanos().unwrap();
+        h.grants.view(peer_uid(), now).map(|grant| grant.method)
+    };
+    for _ in 0..40 {
+        if read().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    read()
+}
+
+/// ACT6 (GitHub #921): the exact word of every mode with a key. The answer on the wire says
+/// `FaceMatch` in all of them; the word comes from the factor that decided.
+#[tokio::test]
+async fn test_act6_the_word_is_the_factor_that_decided() {
+    for mode in [KeyMode::KeyOnly, KeyMode::KeyAndFace] {
+        let h = harness(Some(mode), "alice", true).await;
+        let ex = exchange(&h.sock, Client::Pin(PIN), 0x11).await;
+        assert_eq!(verdict(&ex).0, Verdict::Allow);
+        assert_eq!(last_method(&h).await, Some(UnlockMethod::SecurityKey));
+    }
+
+    // The stick, and no FIDO2 key.
+    let h = harness_with(stick_options()).await;
+    let ex = exchange(&h.sock, Client::Silent, 0x12).await;
+    assert_eq!(verdict(&ex).0, Verdict::Allow);
+    assert_eq!(last_method(&h).await, Some(UnlockMethod::UsbStick));
+
+    // The key is only a fallback: the face alone, then the key when the camera is gone.
+    let h = harness(Some(KeyMode::Fallback), "alice", true).await;
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0x13).await;
+    assert!(!ex.challenged && verdict(&ex).0 == Verdict::Allow);
+    assert_eq!(last_method(&h).await, Some(UnlockMethod::Face));
+    let h = harness(Some(KeyMode::Fallback), "alice", true).await;
+    h.parts.camera.never_ready.store(true, Ordering::SeqCst);
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0x14).await;
+    assert!(ex.challenged && verdict(&ex).0 == Verdict::Allow);
+    assert_eq!(last_method(&h).await, Some(UnlockMethod::SecurityKey));
+}
+
+/// ACT6: a matched face that the key then refuses is no yes, and a clock that fails notes
+/// nothing without changing the verdict.
+#[tokio::test]
+async fn test_act6_a_refused_key_or_a_failed_clock_notes_nothing() {
+    let h = harness(Some(KeyMode::KeyAndFace), "alice", true).await;
+    let ex = exchange(&h.sock, Client::Pin("0000"), 0x21).await;
+    assert!(ex.challenged && verdict(&ex).0 != Verdict::Allow);
+    assert_eq!(last_method(&h).await, None);
+
+    let h = harness_with(Options {
+        boot_clock: common::failing_clock,
+        ..Options::new(Some(KeyMode::KeyOnly))
+    })
+    .await;
+    let ex = exchange(&h.sock, Client::Pin(PIN), 0x22).await;
+    assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+    assert_eq!(last_method(&h).await, None);
 }

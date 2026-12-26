@@ -66,9 +66,10 @@ pub use sonar::{
 };
 pub use types::{
     lost_mode_contact_char_is_allowed, lost_mode_contact_is_valid, Event, EventKind,
-    LockStateFaceResponse, LockStateResponse, LockWidgetState, LostModeSignResponse, ReasonClass,
-    Request, RequestKind, Response, ResponseFreshnessError, StatusResponse,
-    TapUnlockNoticeResponse, Verdict, CURRENT_VERSION, LOCK_STATE_FACE_RESPONSE_MAX_PAYLOAD,
+    LastUnlockResponse, LockStateFaceResponse, LockStateResponse, LockWidgetState,
+    LostModeSignResponse, ReasonClass, Request, RequestKind, Response, ResponseFreshnessError,
+    StatusResponse, TapUnlockNoticeResponse, UnlockGrant, UnlockMethod, Verdict, CURRENT_VERSION,
+    LAST_UNLOCK_MARKER, LAST_UNLOCK_RESPONSE_MAX_PAYLOAD, LOCK_STATE_FACE_RESPONSE_MAX_PAYLOAD,
     LOCK_STATE_RESPONSE_MAX_PAYLOAD, LOST_MODE_SIGN_MARKER, LOST_MODE_SIGN_RESPONSE_MAX_PAYLOAD,
     MAX_LOST_MODE_CONTACT_BYTES, MAX_LOST_MODE_CONTACT_CHARS, MAX_MESSAGE_SIZE,
     MAX_RESPONSE_FUTURE_SKEW_NS, MAX_SERVICE_LEN, REQUEST_ID_LEN,

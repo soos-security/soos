@@ -66,11 +66,12 @@ use crate::subordinate_ids::{
     SubordinateIdRanges, SubordinateIdSource, DEFAULT_SUBUID_PATH, SUBUID_EXAMINE_TIMEOUT_MS,
     SUBUID_RECHECK_INTERVAL_MS,
 };
+use crate::unlock_grants::UnlockGrants;
 use soos_camera_v4l::{Frame, PixelFormat};
 use soos_evidence_store::{
     CapHeadroom, EvidenceFrame, EvidencePixelFormat, EvidenceStore, FrameMetadata,
 };
-use soos_hwkey::KeyMode;
+use soos_hwkey::{FaceOutcome, KeyMode};
 use soos_policy::{
     verdict_waits_for_floor, BackoffDecision, ConsensusDecision, FaceBackoffConfig, FrameClass,
     RateLimitConfig, RateLimiter,
@@ -79,9 +80,10 @@ use soos_protocol::codec::{encode, encode_preview, CodecError};
 use soos_protocol::message::{decode_client_message, ClientMessage, FrameFormat};
 use soos_protocol::sonar::{decode_sonar_report, SonarReport, MESSAGE_TAG_SONAR_REPORT};
 use soos_protocol::types::{
-    Event, EventKind, LockStateFaceResponse, LockStateResponse, LostModeSignResponse,
-    PreviewResponse, ReasonClass, Request, RequestId, RequestKind, Response, StatusResponse,
-    TapUnlockNoticeResponse, Verdict, CURRENT_VERSION, LOST_MODE_SIGN_MARKER, MAX_MESSAGE_SIZE,
+    Event, EventKind, LastUnlockResponse, LockStateFaceResponse, LockStateResponse,
+    LostModeSignResponse, PreviewResponse, ReasonClass, Request, RequestId, RequestKind, Response,
+    StatusResponse, TapUnlockNoticeResponse, UnlockMethod, Verdict, CURRENT_VERSION,
+    LAST_UNLOCK_MARKER, LOST_MODE_SIGN_MARKER, MAX_MESSAGE_SIZE,
 };
 use soos_proximity::{GateDecision, GatePath, RemoteGate};
 
@@ -158,6 +160,9 @@ struct ProcessedOutput {
     key_relay: Option<KeyRelayStart>,
     /// The deferred face success of `key_and_face` (see [`ResponseOutput`]).
     face_success: Option<ScanGuard>,
+    /// The account whose session an `Allow` opens (GitHub #921): an `Auth` request of a service
+    /// that is not `sudo` or the like.
+    session_uid: Option<u32>,
 }
 
 /// Per-connection state of the request loop.
@@ -357,6 +362,8 @@ pub struct ConnectionDispatcher {
     lost_mode: Option<LostMode>,
     /// The lock-screen sign of lost mode (GitHub #908; off by default).
     lost_mode_sign: LostModeSign,
+    /// The last yes for each account (GitHub #921), information only.
+    unlock_grants: UnlockGrants,
     /// Proximity gate (GitHub #683, `[proximity] gate`): `None` (the default) never gates.
     proximity: Option<ProximityGate>,
     /// Opt-in dead-man rule of lost mode (PPHY-02 / GitHub #570, batch 9 / #486). `None`
@@ -443,6 +450,7 @@ impl ConnectionDispatcher {
             password_lock_fn: system_password_lock,
             lost_mode: None,
             lost_mode_sign: LostModeSign::default(),
+            unlock_grants: UnlockGrants::default(),
             proximity: None,
             dead_man: None,
             auth: AuthConfig::default(),
@@ -505,6 +513,7 @@ impl ConnectionDispatcher {
             password_lock_fn: system_password_lock,
             lost_mode: None,
             lost_mode_sign: LostModeSign::default(),
+            unlock_grants: UnlockGrants::default(),
             proximity: None,
             dead_man: None,
             auth: AuthConfig::default(),
@@ -548,6 +557,14 @@ impl ConnectionDispatcher {
     #[must_use]
     pub fn with_lost_mode_sign(mut self, sign: LostModeSign) -> Self {
         self.lost_mode_sign = sign;
+        self
+    }
+
+    /// Shares the table of the last yes for each account (GitHub #921) with the presence worker
+    /// and the tap driver.
+    #[must_use]
+    pub fn with_unlock_grants(mut self, grants: UnlockGrants) -> Self {
+        self.unlock_grants = grants;
         self
     }
 
@@ -1069,6 +1086,8 @@ impl ConnectionDispatcher {
             // connection ends without an answer (`PAM_IGNORE` in the PAM module).
             let mut output = output;
             let face_success = output.face_success.take();
+            // The factor behind an `Allow` (GitHub #921): the relay names its own.
+            let mut opened_by = output.key_relay.is_none().then_some(UnlockMethod::Face);
             if let (Some(start), Some(unlock)) =
                 (output.key_relay.take(), self.hwkey_unlock.as_ref())
             {
@@ -1078,6 +1097,7 @@ impl ConnectionDispatcher {
                         start,
                         self.account_name_fn,
                         self.config.connection_timeout,
+                        &mut opened_by,
                     )
                     .await
                 {
@@ -1111,7 +1131,20 @@ impl ConnectionDispatcher {
             // Runs outside the request processing timeout. Writes the pre-encoded response frame
             // atomically using a dedicated write timeout to prevent slow client stalls.
             if let Some(ref encoded_resp) = output.encoded_response {
+                // GitHub #921: noted after the answer, so that it can never delay one, with a
+                // time read before it. A failed write or clock notes nothing.
+                let yes = match (output.session_uid, opened_by) {
+                    (Some(uid), Some(method))
+                        if face_outcome(encoded_resp) == Some(FaceOutcome::Matched) =>
+                    {
+                        (self.boot_clock_fn)().ok().map(|at| (uid, method, at))
+                    }
+                    _ => None,
+                };
                 self.write_response(&mut stream, encoded_resp).await?;
+                if let Some((uid, method, boot_ns)) = yes {
+                    self.unlock_grants.record(uid, method, boot_ns);
+                }
             }
 
             if let Some(err) = output.completion_error {
@@ -1214,6 +1247,7 @@ impl ConnectionDispatcher {
                 one_shot: false,
                 key_relay: None,
                 face_success: None,
+                session_uid: None,
             });
         }
 
@@ -1265,6 +1299,9 @@ impl ConnectionDispatcher {
             ClientMessage::Request(req) => {
                 let one_shot = req.kind == RequestKind::Auth;
                 let auth = one_shot.then_some((req.request_id, req.uid_hint));
+                let session_uid = (one_shot
+                    && !soos_protocol::service::is_elevation_service(&req.service))
+                .then_some(req.uid_hint);
                 let mut res = self
                     .handle_request(peer.uid, peer.pid, req, request_started, preview_state)
                     .await?;
@@ -1304,6 +1341,7 @@ impl ConnectionDispatcher {
                     // goes on to the key.
                     face_success: key_relay.is_some().then_some(face_success).flatten(),
                     key_relay,
+                    session_uid,
                 })
             }
             ClientMessage::Event(event) => {
@@ -1314,6 +1352,7 @@ impl ConnectionDispatcher {
                     one_shot: false,
                     key_relay: None,
                     face_success: None,
+                    session_uid: None,
                 })
             }
         }
@@ -1752,6 +1791,13 @@ impl ConnectionDispatcher {
         // validation and the SO_PEERCRED check, under the lock-screen quota.
         if req.kind == RequestKind::LostModeSign {
             return self.handle_lost_mode_sign(peer_uid, req.request_id).await;
+        }
+
+        // Step 6d0b: The last yes for the account (GitHub #921): read-only, same place and quota.
+        if req.kind == RequestKind::LastUnlock {
+            return self
+                .handle_last_unlock(peer_uid, req.uid_hint, req.request_id)
+                .await;
         }
 
         // Step 6d': Lost mode (security review 2026-11-10, PPHY-02 / GitHub #570): arms the
@@ -2704,6 +2750,49 @@ impl ConnectionDispatcher {
         };
         Ok(ResponseOutput {
             encoded_response: Zeroizing::new(encode(&response)?),
+            completion_error: None,
+            face_success: None,
+        })
+    }
+
+    /// Answers one `RequestKind::LastUnlock` request (GitHub #921): the lock-screen quota
+    /// (`ProtocolError`/`RateLimited` beyond it), then the recent yes of `uid_hint`, which step 6
+    /// proved to be the peer's own account (root: any). Read-only, and the same whatever the
+    /// other settings and states of the daemon. Logged at `debug` only.
+    async fn handle_last_unlock(
+        &self,
+        peer_uid: u32,
+        uid_hint: u32,
+        request_id: RequestId,
+    ) -> Result<ResponseOutput, DaemonError> {
+        let within_quota = match self.now_nanos() {
+            Ok(now_ns) => self
+                .lock_state_limiter
+                .lock()
+                .await
+                .check_and_record(peer_uid, now_ns)
+                .is_ok(),
+            Err(_) => false,
+        };
+        let encoded_response = if within_quota {
+            let now = (self.boot_clock_fn)().ok();
+            Zeroizing::new(encode(&LastUnlockResponse {
+                version: CURRENT_VERSION,
+                request_id,
+                marker: LAST_UNLOCK_MARKER,
+                grant: now.and_then(|now| self.unlock_grants.view(uid_hint, now)),
+            })?)
+        } else {
+            debug!(peer_uid, "Last unlock request refused (quota or clock)");
+            self.build_response(
+                peer_uid,
+                request_id,
+                Verdict::ProtocolError,
+                ReasonClass::RateLimited,
+            )?
+        };
+        Ok(ResponseOutput {
+            encoded_response,
             completion_error: None,
             face_success: None,
         })

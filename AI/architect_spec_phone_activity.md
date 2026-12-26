@@ -1,7 +1,8 @@
 # Architect Spec: P2 "Activity" of the phone page (GitHub #921, umbrella #904)
 
 Date: 2026-12-26. Base: `feat/remote-interface-rework` at `ce5d4854` (draft PR #923).
-Revision 3: two reviews (section 13), then the review of step S1 (section 14).
+Revision 4: two reviews (section 13), the review of step S1 (section 14), then step S2 as built
+(section 15).
 
 Amends ADR 2026-10-05 "Remote Companion" item (4) (reading of the lock) and ADR 2026-12-12
 (web session on the tailnet). One new ADR: "History of Locks and Unlocks in Memory".
@@ -9,7 +10,8 @@ Amends ADR 2026-10-05 "Remote Companion" item (4) (reading of the lock) and ADR 
 Paths are relative to the repository. Nothing was built or run when this spec was written.
 
 **Status.** S1 (crate `soos-activity`) is built on its own branch from `main`, before the merge of
-#923, because nothing uses it yet. S2 to S6 are not started. The owner accepted decision 5 on
+#923, because nothing uses it yet. S2 (the question to the daemon) is built on top of it, on
+`feat/last-unlock-method`. S3 to S6 are not started. The owner accepted decision 5 on
 2026-12-26. For the other decisions the recommendation applies until the owner says otherwise.
 
 ## 1. Goal and scope
@@ -350,9 +352,9 @@ pub const GRANT_MAX_ACCOUNTS: usize = 16;
 #[derive(Clone, Default)]
 pub struct UnlockGrants { /* Arc<Mutex<BTreeMap<u32, UnlockGrant>>> */ }
 impl UnlockGrants {
-    pub fn record(&self, uid: u32, grant: UnlockGrant);
+    pub fn record(&self, uid: u32, method: UnlockMethod, boot_ns: u64);
     /// None when absent, expired or on a poisoned lock. Drops what expired.
-    pub fn view(&self, uid: u32, now_boot_ms: u64) -> Option<UnlockGrant>;
+    pub fn view(&self, uid: u32, now_boot_ns: u64) -> Option<UnlockGrant>;
 }
 ```
 
@@ -360,9 +362,9 @@ impl UnlockGrants {
 
 - **One record site in `handle_connection`** for face, key and stick: boot clock read before
   `write_response`, record after it returned `Ok`. A failed clock records nothing.
-  - `ProcessedOutput` gains `grant_uid: Option<u32>`: set for an `Auth` request with a service that is
+  - `ProcessedOutput` gains `session_uid: Option<u32>`: set for an `Auth` request with a service that is
     not elevation. The method follows the order of 4.1.
-- `KeyUnlock::run` returns `(Verdict, ReasonClass, Option<UnlockMethod>)`.
+- `KeyUnlock::run` takes `opened_by: &mut Option<UnlockMethod>` and writes the factor there, on `Allow` only.
 - One record line in the presence worker and one in the tap driver. In the driver it comes after the
   existing `board.record(` line, under the name `grants`, so PTN12 to PTN14 stay true.
 - **Handler `handle_last_unlock`**: after `SO_PEERCRED`, before `.authorize_auth(`, next to
@@ -398,8 +400,8 @@ the record.
 
 ### 5.5 Size of the daemon
 
-`crates/daemon/src` has 19,730 lines and the BL7 limit is 20,000. With the table in `soos-admission`, the
-estimate is 110 to 130 lines, so about 19,860. **Rule:** if the finished step passes 19,950 lines, an
+`crates/daemon/src` had 19,730 lines and the BL7 limit is 20,000. With the table in `soos-admission`, this
+step adds 132 lines: 19,862. **Rule:** if the finished step passes 19,950 lines, an
 extraction PR comes first. Tests go to `crates/daemon/tests/it`, never into `src/`.
 
 ## 6. `soos-remote`
@@ -590,12 +592,12 @@ ACT5 to ACT18, ACT24 and ACT25 are the security and privacy invariants. No `ACT`
 | ACT3 | More than 20 s awake without a reading, a sleep with the PC open before and after, no session, or another session id empties everything; 20 s or less without a reading does not | `::test_act3_a_broken_watch_starts_again_empty` |
 | ACT4 | At most 64 events; an ended period leaves after 24 h; the newest never leaves (property test on random readings) | `::test_act4_bounds_and_retention` |
 | ACT5 | A method only inside the window. Refused: a yes before the first locked reading (`doas` just before a lock), older than 10 s, from before a longer sleep, ignored by the locker, after missed readings, used twice. A yes published after the reading still joins. No word names a password | `::test_act5_a_method_is_joined_only_in_its_window` |
-| ACT6 | The daemon records only after the answer was written; a closed peer records nothing; exact word for a face, and for a key and a stick in `key_only`, `fallback` and `key_and_face` where the mode allows them | `crates/daemon/tests/it/last_unlock_tests.rs::test_act6_only_a_delivered_yes_is_recorded` |
-| ACT7 | `sudo`, `su`, `runuser`, `polkit-1`, their aliases, a refusal and a permit record nothing | `::test_act7_elevation_and_permits_are_never_unlocks` |
+| ACT6 | The daemon records only after the answer was written; a closed peer records nothing; exact word for a face, and for a key and a stick in `key_only`, `fallback` and `key_and_face` where the mode allows them | `crates/daemon/tests/it/last_unlock_tests.rs::test_act6_a_delivered_face_is_noted`, `::test_act6_an_undelivered_yes_is_not_noted`; `hwkey_unlock_tests.rs::test_act6_the_word_is_the_factor_that_decided`, `::test_act6_a_refused_key_or_a_failed_clock_notes_nothing` |
+| ACT7 | `sudo`, `su`, `runuser`, `polkit-1`, their aliases, a refusal and a permit record nothing | `last_unlock_tests.rs::test_act7_only_the_yes_for_a_session_is_noted` |
 | ACT8 | Kind 10 has index 10; both answer forms fit in 48 bytes; no answer is accepted as another kind | `crates/protocol/tests/last_unlock_tests.rs::test_act8_wire_shape_and_exclusivity` |
-| ACT9 | An account reads only its own slot; the slot is not served after 30 s; the shared quota applies; 16 accounts at most | `last_unlock_tests.rs::test_act9_own_account_ttl_and_quota`, table tests in `crates/admission/tests` |
-| ACT10 | The answer has the same form with lost mode on and off, and the handler names no lost-mode item | `last_unlock_tests.rs::test_act10_lost_mode_changes_nothing` |
-| ACT11 | Presence records after `Ok` only; the tap after `Ok` or a timeout; both with the time before the call | `::test_act11_arrival_and_tap_record_after_the_call` |
+| ACT9 | An account reads only its own slot; the slot is not served after 30 s; the shared quota applies; 16 accounts at most | `last_unlock_tests.rs::test_act9_own_account_while_it_is_recent`, `::test_act9_the_lock_screen_quota_is_shared`, table tests in `crates/admission/tests/unlock_grants_tests.rs` |
+| ACT10 | The answer has the same form with lost mode on and off, and the handler names no lost-mode item | `last_unlock_tests.rs::test_act10_the_answer_says_nothing_of_lost_mode_or_of_the_key_mode` |
+| ACT11 | Presence records after `Ok` only; the tap after `Ok` or a timeout; both with the time before the call | `last_unlock_tests.rs::test_act11_an_arrival_is_noted_after_the_unlock_call`, `tap_unlock_notice_tests.rs::test_act11_a_tap_is_noted_after_the_unlock_call` |
 | ACT12 | Without a session: `403 login_required` on the tailnet and over Funnel; without `rp_id`: `403 passkeys_not_configured`; cross-site refused | `crates/remote/tests/it/unlock_history_tests.rs::test_act12_only_a_web_session_reads_it` |
 | ACT13 | Exact keys and words of the JSON; no id, account, phone, score, service or reason | `::test_act13_exact_answer` |
 | ACT14 | No `since`, `watching_since` or method in the status, the event stream or `auth/state`, switch on or off | `::test_act14_nothing_leaks_into_open_routes` |
@@ -633,7 +635,7 @@ the boot clock of the dispatcher, paused Tokio time.
 | Step | Contract | Change |
 |---|---|---|
 | S1 | `test_business_crates_forbid_unsafe_code`, `scripts/candid_review.sh` | the new crate |
-| S2 | PCZ4, `wire_exclusivity_tests.rs` | index row `RequestKind::LastUnlock`, 10; the new answer in every pair |
+| S2 | `wire_exclusivity_tests.rs` | the new kind in the random requests. The new answer has its own exclusivity tests (ACT8) |
 | S3 | RMC-S4 (`remote_companion_contract.rs`) and `REMOTE_FAMILY_SRC_DIRS` | `soos-activity`; 11 becomes 12 |
 | S3 | RBS-S6 (`remote_battery_contract.rs`) | `soos-activity` in the exact dependency set |
 | S3 | SPL2 `REMOTE_SOOS_DEPS` (`crate_split_contract.rs`) | 15 becomes 16. The crate is new, not extracted, so `EXTRACTED` is untouched (precedent `soos-intruder`) |
@@ -651,8 +653,8 @@ The S5 lines were read on the branch of #922. They are checked again once it is 
 
 ### Change of shape
 
-- `hwkey_unlock_tests.rs`, one line of the helper near line 900: `Some(result)` becomes
-  `Some((result.0, result.1))`, because `run` also returns the factor. Every assertion stays.
+- `hwkey_unlock_tests.rs`, one line of the helper near line 900: the call of `run` passes `&mut None`,
+  because `run` also names the factor. Every assertion stays.
 
 ### Must stay untouched
 
@@ -723,6 +725,28 @@ merged first may force an extraction before S2.
 | Several limits were worded too strongly | Corrected in 2.4, 3.2 and section 9 |
 | "Three missed readings do not empty the history" was not true in use: with 5 s between two readings, three misses already last 20 s, and a little more with the time each one takes | No number of misses is promised, only the limit of 20 s |
 | A phone unlock published late could replace a newer one that still waits | Kept: it needs two unlocks from the phone within seconds, and the event then says "Unlocked" |
+
+## 15. Security audit of step S2
+
+Who could gain something from this step, and what stops them.
+
+| Risk | Answer | Test |
+|---|---|---|
+| The question opens something | Its answer is never a verdict. It is read at one place, the answer itself. The PAM module and the policy crate do not know it | ACT8, ACT18 |
+| The question falls into the face check: the daemon treats any kind that is not routed as an `Auth` (seen when the tests were written) | Routed before the session policy and the pipeline, pinned by a contract | ACT10 |
+| The note delays or changes an unlock | One clock read before the answer, one short mutex after it. A failed clock or a poisoned lock notes nothing and changes no verdict | ACT6 |
+| Another account reads when somebody opened the PC | The `SO_PEERCRED` rule of `Auth`: own account only, root any | ACT9 |
+| A program of the account asks all the time | The quota of the lock screen, shared; `debug` log only | ACT9 |
+| A phone learns lost mode or the key mode from the answer | The same bytes in every state. What a **missing** method suggests stays a limit (2.4) | ACT10 |
+| `sudo` is called an unlock | Elevation services and their aliases are never noted | ACT7 |
+| The word says face when the key decided | The relay names its own factor, on `Allow` only | ACT6 |
+| A tap that times out hides a face given meanwhile, or a reader erases a yes that was just noted (review) | An older yes never replaces a newer one; a yes dated after the clock of the reader is kept | ACT9 |
+| Memory grows, or keeps a past | One slot per account, 16 accounts, not served after 30 s | ACT9 |
+| The time of an opening reaches the disk | No log and no `Debug` on the table. A hibernation image and the lines that the journal already has stay limits (2.4) | ACT17 |
+
+**Accepted.** The `service` word comes from the client. A program of the account can ask for a face check
+under any name, and so have its **own** slot say "face" at that time, if the owner is in front of the
+camera. It learns and opens nothing by it, and the history needs a real change of the lock as well.
 
 ## Decisions for the owner
 

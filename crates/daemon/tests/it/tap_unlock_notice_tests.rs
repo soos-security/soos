@@ -22,7 +22,7 @@
 )]
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,12 +40,13 @@ use soos_daemon::proximity::{
     BluezError, LockFailure, ProximityGate, SeatLock, TapNoticeBoard, TapSessions, TapStep,
     TapTransport, TapUnlockDriver, TAP_NOTICE_MAX_REQUESTS_PER_SEC,
 };
+use soos_daemon::unlock_grants::UnlockGrants;
 use soos_daemon::DaemonError;
 use soos_protocol::codec::decode;
 use soos_protocol::message::encode_request;
 use soos_protocol::types::{
-    ReasonClass, Request, RequestKind, Response, TapUnlockNoticeResponse, Verdict, CURRENT_VERSION,
-    REQUEST_ID_LEN, TAP_UNLOCK_NOTICE_RESPONSE_MAX_PAYLOAD,
+    ReasonClass, Request, RequestKind, Response, TapUnlockNoticeResponse, UnlockMethod, Verdict,
+    CURRENT_VERSION, REQUEST_ID_LEN, TAP_UNLOCK_NOTICE_RESPONSE_MAX_PAYLOAD,
 };
 use soos_proximity::{
     AdapterHealth, ChallengeSignature, DeviceId, DevicePublicKey, GateMode, IdentityAddress,
@@ -392,6 +393,10 @@ struct Seat {
     unlocked: Arc<Mutex<Vec<String>>>,
     board: Option<TapNoticeBoard>,
     seen_at_unlock: Arc<Mutex<Vec<TapNoticeRecord>>>,
+    /// The last yes for each account, whether it held one at the call, and when that was.
+    grants: Arc<Mutex<Option<UnlockGrants>>>,
+    noted_at_unlock: Arc<AtomicBool>,
+    called_at_ns: Arc<AtomicU64>,
 }
 
 impl Seat {
@@ -403,6 +408,9 @@ impl Seat {
             unlocked: Arc::new(Mutex::new(Vec::new())),
             board,
             seen_at_unlock: Arc::new(Mutex::new(Vec::new())),
+            grants: Arc::default(),
+            noted_at_unlock: Arc::default(),
+            called_at_ns: Arc::default(),
         }
     }
 
@@ -424,6 +432,14 @@ impl TapSessions for Seat {
     }
 
     async fn unlock(&self, id: &SessionId) -> Result<(), LockFailure> {
+        if let Some(grants) = self.grants.lock().unwrap().as_ref() {
+            let now = soos_daemon::pipeline::current_boot_nanos().unwrap();
+            self.called_at_ns.store(now, Ordering::SeqCst);
+            let noted = grants.view(self.uid, now).is_some();
+            self.noted_at_unlock.store(noted, Ordering::SeqCst);
+            // Long enough that a time read after the call differs in milliseconds.
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         if let Some(board) = self.board.as_ref() {
             self.seen_at_unlock
                 .lock()
@@ -667,4 +683,36 @@ async fn test_ptn7_dispatcher_serves_what_the_driver_recorded() {
             phone: PHONE,
         })
     );
+}
+
+/// ACT11 (GitHub #921): a tap that opened the PC, or that may have, is noted for the unlocked
+/// account only once `UnlockSession` returned, with a time read before the call. A call that did
+/// not reach logind notes nothing.
+#[tokio::test]
+async fn test_act11_a_tap_is_noted_after_the_unlock_call() {
+    for (result, noted) in [
+        (Ok(()), true),
+        (Err(LockFailure::Timeout), true),
+        (Err(LockFailure::Unavailable), false),
+    ] {
+        let mut r = rig();
+        let grants = UnlockGrants::default();
+        r.driver = r.driver.with_unlock_grants(grants.clone());
+        *r.seat.unlock_result.lock().unwrap() = result;
+        *r.seat.grants.lock().unwrap() = Some(grants.clone());
+        tap(&mut r, 0).await;
+        r.driver.step(T0 + 1_500, 1_500).await;
+        assert_eq!(r.seat.unlocked.lock().unwrap().len(), 1);
+
+        let now = soos_daemon::pipeline::current_boot_nanos().unwrap();
+        let called_at_ms = r.seat.called_at_ns.load(Ordering::SeqCst) / 1_000_000;
+        assert!(!r.seat.noted_at_unlock.load(Ordering::SeqCst), "too early");
+        let grant = grants.view(OWNER_UID, now);
+        assert_eq!(grant.is_some(), noted, "{result:?}");
+        if let Some(grant) = grant {
+            assert_eq!(grant.method, UnlockMethod::Tap);
+            assert!(grant.boot_ms <= called_at_ms, "read before the call");
+        }
+        assert_eq!(grants.view(OWNER_UID + 1, now), None);
+    }
 }

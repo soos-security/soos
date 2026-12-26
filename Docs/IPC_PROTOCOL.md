@@ -69,6 +69,7 @@ Requests and events share the socket and the framing. Since GitHub #204, every c
 | `RequestKind::TapUnlockNotice` | 7 |
 | `RequestKind::RemoteUnlockGate` | 8 |
 | `RequestKind::LostModeSign` | 9 |
+| `RequestKind::LastUnlock` | 10 |
 | `EventKind::PasswordFailed` | 0 |
 | `EventKind::PasswordSucceeded` | 1 |
 | `Verdict::Allow` | 0 |
@@ -680,3 +681,32 @@ change cannot decode index 9 and closes the connection: the lock screen shows no
 module never sends this kind. Evidence: `crates/protocol/tests/lost_mode_sign_tests.rs`,
 `crates/daemon/tests/it/lost_mode_sign_tests.rs`,
 `crates/lockstatus/tests/lockstatus_lost_mode_tests.rs` (matrix LMS1–LMS7).
+
+## 21. Last Way of Opening (`RequestKind::LastUnlock`, GitHub #921)
+
+ADR 2026-12-26 "Last Way of Opening, Kept in the Memory of the Daemon". `soos-remote` will ask how
+soos last opened the session of its account (step S3 of `AI/architect_spec_phone_activity.md`; no
+client sends the request yet). One `Request` with `kind = LastUnlock` (wire index 10), its own UID in
+`uid_hint` and `service = "soos-remote"`. The daemon applies wire validation and the `SO_PEERCRED`
+rule of `Auth`, then the per-peer-UID lock-screen quota (`LOCK_STATE_MAX_REQUESTS_PER_SEC`, shared
+with §14 and §20; beyond it, or when the clock of the quota fails, `ProtocolError`/`RateLimited`), and
+answers one `LastUnlockResponse`:
+
+| Field | Meaning |
+|---|---|
+| `version`, `request_id` | as every answer |
+| `marker` | `LAST_UNLOCK_MARKER` = `0x4C55`. Its varint starts above `0x7F` where a `Response` carries its verdict, so neither decodes as the other. `LostModeSignResponse` has its own marker at the same place |
+| `grant` | absent, or `method` (`UnlockMethod`: `Face` 0, `Arrival` 1, `Tap` 2, `SecurityKey` 3, `UsbStick` 4) and `boot_ms` (`CLOCK_BOOTTIME` in milliseconds, read before the yes was given) |
+
+The payload is at most `LAST_UNLOCK_RESPONSE_MAX_PAYLOAD` (48) bytes. The answer has no `grant` when
+soos opened nothing for the account in the last 30 seconds, or when the boot clock fails. No method
+names a password, because soos never knows one for certain. The answer is **information, never an
+authorization**: it proves that a check passed, not that the session opened. It is never
+`Verdict::Allow` and does not say why there is no method. A client accepts it only when
+`is_current()` and `matches_request()` hold.
+
+**Compatibility**: `CURRENT_VERSION` stays 1. A daemon older than this change cannot decode index 10,
+closes the connection and writes a warning to its journal, so a client must not ask it at each unlock
+(section 5.3 of the spec). The PAM module never sends this kind. Evidence:
+`crates/protocol/tests/last_unlock_tests.rs`, `crates/daemon/tests/it/last_unlock_tests.rs` (matrix
+ACT6–ACT11).

@@ -114,6 +114,12 @@ pub enum RequestKind {
     /// and the owner-defined contact line is sent only then. A daemon older than this change
     /// fails to decode it and closes the connection: the lock screen shows nothing.
     LostModeSign = 9,
+    /// How did soos last open the session of `uid_hint` (GitHub #921, ADR 2026-12-26 "Last Way of
+    /// Opening, Kept in the Memory of the Daemon")? Read-only, same `SO_PEERCRED` rule as `Auth`,
+    /// answered with a [`LastUnlockResponse`]. The answer is information for the owner's phone,
+    /// never an authorization. A daemon older than this change fails to decode it and closes the
+    /// connection: the method stays unknown.
+    LastUnlock = 10,
 }
 
 /// Telemetry event notified by the PAM module to the daemon (best-effort).
@@ -570,6 +576,67 @@ impl TapUnlockNoticeResponse {
     #[must_use]
     pub fn is_current(&self) -> bool {
         self.version == CURRENT_VERSION
+    }
+
+    /// Whether the response answers the request `request_id`.
+    #[must_use]
+    pub fn matches_request(&self, request_id: &RequestId) -> bool {
+        self.request_id == *request_id
+    }
+}
+
+/// Fixed marker of a [`LastUnlockResponse`]: its varint encoding starts with a byte above `0x7F`,
+/// where every [`Response`] carries its one-byte verdict, so neither ever decodes as the other
+/// (strict codec). It differs from [`LOST_MODE_SIGN_MARKER`], which sits at the same place.
+pub const LAST_UNLOCK_MARKER: u16 = 0x4C55;
+
+/// Largest encoded [`LastUnlockResponse`] payload: `version` (1) + `request_id` (32) + `marker`
+/// (3) + the presence of a grant (1) + its method (1) and time varint (10).
+pub const LAST_UNLOCK_RESPONSE_MAX_PAYLOAD: usize = 1 + 32 + 3 + 1 + 1 + 10;
+
+/// What made soos say yes. No value names a password: soos never knows one for certain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum UnlockMethod {
+    /// The face, asked by the lock screen.
+    Face = 0,
+    /// The face of the person who came back, without a request.
+    Arrival = 1,
+    /// A tap of the paired phone.
+    Tap = 2,
+    /// A security key.
+    SecurityKey = 3,
+    /// A paired plain USB stick.
+    UsbStick = 4,
+}
+
+/// One yes of soos. It proves that a check passed, not that the session opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnlockGrant {
+    /// What said yes.
+    pub method: UnlockMethod,
+    /// `CLOCK_BOOTTIME` in milliseconds, read before the yes was given.
+    pub boot_ms: u64,
+}
+
+/// Answer to [`RequestKind::LastUnlock`] (GitHub #921).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastUnlockResponse {
+    /// Protocol version.
+    pub version: u8,
+    /// Echo of the `request_id` of the request.
+    pub request_id: RequestId,
+    /// [`LAST_UNLOCK_MARKER`].
+    pub marker: u16,
+    /// The last yes for the account, while it is recent; `None` otherwise.
+    pub grant: Option<UnlockGrant>,
+}
+
+impl LastUnlockResponse {
+    /// Whether the response carries [`CURRENT_VERSION`] and [`LAST_UNLOCK_MARKER`].
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.version == CURRENT_VERSION && self.marker == LAST_UNLOCK_MARKER
     }
 
     /// Whether the response answers the request `request_id`.

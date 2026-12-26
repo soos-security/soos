@@ -28,6 +28,7 @@ depends on `soos-policy`, `soos-protocol`, `libc`, `tracing` and `thiserror` onl
 | `preview_peer` | `classify_preview_peer_cgroup` and `REMOTE_COMPANION_UNIT` | `crates/daemon/src/preview_peer.rs` |
 | `log_throttle` | `LogThrottle` of rejection log lines | `crates/daemon/src/log_throttle.rs` |
 | `peercred` | the `PeerCredentials` value type (uid, gid, pid) | the struct of `crates/daemon/src/peercred.rs` |
+| `unlock_grants` | `UnlockGrants`: the last yes of soos for each account, in memory, with `GRANT_TTL_MS` (30 s) and `GRANT_MAX_ACCOUNTS` (16). No log, no clock, no `Debug`; nothing is decided from it | new (GitHub #921, ADR 2026-12-26 "Last Way of Opening, Kept in the Memory of the Daemon") |
 | `lib` | `AdmissionConfigError` | new (spec section 4) |
 
 The constants stay in the modules that define them (the daemon's `lib.rs` held none), each defined once in the daemon
@@ -59,6 +60,7 @@ too.
 | `tests/session_followups_tests.rs` | 6 |
 | `tests/subordinate_ids_tests.rs` | 6 |
 | `tests/admission_config_error_tests.rs` (new, pins the configuration messages) | 2 |
+| `tests/unlock_grants_tests.rs` (GitHub #921) | 2 |
 
 The three integration files moved from `crates/daemon/tests/` with their test bodies unchanged (only `use` lines
 changed). The admission suites that drive the dispatcher (`peer_limits_tests`, `admission_limits_tests`,

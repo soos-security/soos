@@ -54,6 +54,7 @@ pub mod shutdown;
 pub mod socket;
 pub mod sonar_report;
 pub use soos_admission::subordinate_ids;
+pub use soos_admission::unlock_grants;
 
 pub use config::{DaemonConfig, DispatcherConfig, PipelineConfig, SocketConfig};
 pub use error::DaemonError;

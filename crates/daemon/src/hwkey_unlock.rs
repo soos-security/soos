@@ -55,7 +55,9 @@ use soos_protocol::key_relay::{
     decode_key_pin_hash, decode_key_pin_param, sec1_point, split_sec1_point, KeyPinChallenge,
     KeyPinToken, KEY_RELAY_PIN_PROTOCOL,
 };
-use soos_protocol::types::{ReasonClass, RequestId, Response, Verdict, CURRENT_VERSION};
+use soos_protocol::types::{
+    ReasonClass, RequestId, Response, UnlockMethod, Verdict, CURRENT_VERSION,
+};
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tokio::time::timeout;
@@ -384,6 +386,7 @@ impl KeyUnlock {
 
     /// Runs the relay on `stream` for `start` and returns the final verdict. `step_timeout`
     /// bounds every step but the PIN entry (each write, the `pinUvAuthParam` read, the touch).
+    /// `opened_by` receives the factor that decided, on `Allow` only (GitHub #921).
     ///
     /// # Errors
     /// [`RelayAborted`] when the connection failed; nothing more is sent.
@@ -393,6 +396,7 @@ impl KeyUnlock {
         start: KeyRelayStart,
         account_name: AccountNameFn,
         step_timeout: Duration,
+        opened_by: &mut Option<UnlockMethod>,
     ) -> Result<(Verdict, ReasonClass), RelayAborted> {
         let Some(_in_flight) = self.enter(start.uid) else {
             warn!("Security key unlock already in progress for this account; refusing (fallback to the next PAM module)");
@@ -408,6 +412,7 @@ impl KeyUnlock {
         // 0. A plain stick (with the face only): a mounted stick of the account decides.
         if self.policy.plain_stick() && start.face == FaceOutcome::Matched {
             if let Some(verdict) = self.stick_step(&user, start.face, step_timeout).await {
+                *opened_by = (verdict.0 == Verdict::Allow).then_some(UnlockMethod::UsbStick);
                 return Ok(verdict);
             }
         }
@@ -650,6 +655,7 @@ impl KeyUnlock {
         match decide(&self.policy, &user, committed.factor(), start.face) {
             KeyVerdict::Allow => {
                 info!(mode = self.mode().as_str(), "Security key unlock verified");
+                *opened_by = Some(UnlockMethod::SecurityKey);
                 Ok((Verdict::Allow, ReasonClass::FaceMatch))
             }
             KeyVerdict::Refuse(reason) => Ok(refusal(reason)),
