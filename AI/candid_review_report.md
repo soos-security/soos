@@ -2,18 +2,26 @@
 
 - **Date**: 2026-12-26
 - **Target Branch**: `fix/denial-timing-test-flake`
-- **Base (merge-base)**: `aa86b661` (`main` merged in the branch by `1ebffd10`, then `a87d843b`; the earlier reviews were against `b9847b5e`)
-- **Reviewed-Diff-Fingerprint**: `ee58e25ac204f7886e3b1e30f90f044cbde84006bce55e52a2e83e9d9f50dea3`
-- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/494_denial_timing_test_flake.md`, `Cargo.toml`, `Docs/SECURITY_AND_QUALITY_GUIDELINES.md`, `tests/invariants/src/build_perf_contract.rs`, `tests/invariants/src/lib.rs`
+- **Base (merge-base)**: `957f7d4b` (`main` merged in the branch by `1ebffd10`, `a87d843b`, then `4cea31a6`; the earlier reviews were against `b9847b5e`)
+- **Reviewed-Diff-Fingerprint**: `1ebd4c3847acf88aff3a68aa12c635c710b647baaee41281a3ca7ea292f74af0`
+- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/495_denial_timing_test_flake.md`, `Cargo.toml`, `Docs/SECURITY_AND_QUALITY_GUIDELINES.md`, `tests/invariants/src/build_perf_contract.rs`, `tests/invariants/src/lib.rs`
 
 ## 1. Executive Summary
 
-**Confirmation after the second merge of `main` (`aa86b661`, #1010).** The verdict stands.
+**Confirmation after the third merge of `main` (`957f7d4b`, #1013) and the renumbering commit `5b180720`.** The verdict stands. The whole new patch was read again.
+
+- `main` now has its own walkthrough 494, so the one of this change is 495. The patch approved as `ee58e25a…` changes only in that number (file name, title, BP9 row, guidelines row), in one word group of the walkthrough ("is answered" became "can be answered", as suggested), and in blob ids.
+- No reference to the old number is left. The remaining mentions of walkthrough 494 are those of #1013.
+- The only conflict resolved by hand is this report. Every other file is the automatic merge result.
+- #1013 makes the preview clients of `soos-gui` and `soos-remote` treat every `Response` as a refusal, and adds tests in these crates and in `soos-protocol`. It changes no `Auth` path, camera, frame, consensus or dispatcher code, no manifest and no build profile. Its new tests use no mock camera. It does not interact with this change.
+- On the merged tree this review ran the already-built `soos-invariants` binary, which no source file of that crate is newer than: 1750 passed, 0 failed. `cargo fmt --all -- --check` is clean. The full workspace suite was not run again.
+
+**Confirmation after the second merge of `main` (`aa86b661`, #1010).** The verdict stood.
 
 - The new patch differs from the one approved as `4d241997…` by two lines, both for `AI/VERIFICATION_MATRIX.md`: the index blob ids and the hunk line number, moved by one row (SIT6) that #1010 adds above.
 - Again, the only conflict resolved by hand is this report. Every other file is the automatic merge result.
 - #1010 changes the issue reference that `save.sh`, `scripts/pr_loop.sh` and `scripts/sync_issue.py` write, `AGENTS.md`, two skills, their documentation and `sync_issue_contract.rs`. It touches no crate, manifest, build profile or `cargo` command, so it does not interact with this change.
-- On the merged tree this review ran the already-built `soos-invariants` binary: 1750 passed, 0 failed (#1010 adds two tests). The full workspace suite was not run again.
+- On that merged tree this review ran the already-built `soos-invariants` binary: 1750 passed, 0 failed (#1010 adds two tests). The full workspace suite was not run again.
 
 **Confirmation after the first merge of `main` (`aadbf9dd`, #1006).** The verdict stood.
 
@@ -22,7 +30,7 @@
 - #1006 changes `scripts/install.sh` (rollback of directory modes), its documentation and the fixtures of three `soos-invariants` modules. It touches no crate, manifest, build profile or `cargo build` command, so it does not interact with this change.
 - On that merged tree this review ran the already-built `soos-invariants` binary: 1748 passed, 0 failed. The full workspace suite was not run again after the merge.
 
-**Second review.** The first review approved fingerprint `d005e7f1…` with one MINOR finding and three SUGGESTIONs. The corrections rewrite parts of walkthrough 494, update two "rows BP1-BP9" comments and reformat one line of BP9. `Cargo.toml`, the guidelines and the verification matrix are unchanged since then. The whole new patch was read again.
+**Second review.** The first review approved fingerprint `d005e7f1…` with one MINOR finding and three SUGGESTIONs. The corrections rewrite parts of the walkthrough (then numbered 494), update two "rows BP1-BP9" comments and reformat one line of BP9. `Cargo.toml`, the guidelines and the verification matrix are unchanged since then. The whole new patch was read again.
 
 The diff compiles `soos-frame` and `soos-camera-v4l` with `opt-level = 3` in dev and test builds, pins this with a new contract (BP9), and documents it. No production source, existing test or tolerance changes.
 
@@ -32,7 +40,7 @@ The diff compiles `soos-frame` and `soos-camera-v4l` with `opt-level = 3` in dev
 
 A small timing residual does exist in the daemon, before and after this change: the last inference is awaited without a bound. The mocks are too fast to show it in either build. The walkthrough now states this correctly, with its rate per request.
 
-No CRITICAL, MAJOR or MINOR finding; two SUGGESTIONs.
+No CRITICAL, MAJOR or MINOR finding; one SUGGESTION.
 
 ## 2. Test Changes (mechanical listing)
 
@@ -109,7 +117,8 @@ All added text is English. PASS.
 Findings of the first review: 1 (residual understated), 2 (figures) and 3 (stale row range) are resolved; 4 (`umask 022`) was applied.
 
 1. **[SUGGESTION]** Follow-up — the residual of the unbounded last inference predates this change and is not fixed here, but the walkthrough names no issue for it. A denial after the floor suggests that the capture was not a spoof. Open an issue to measure it with the real models or to bound it.
-2. **[SUGGESTION]** `AI/walkthroughs/494_denial_timing_test_flake.md`, "Is there a real leak?" — "a non-match whose last inference is slower than its estimate is answered after the floor" is slightly too strong. It is late only when the inference outlasts the remaining budget, which can be longer than the estimate. "can be answered" would be exact.
+
+The second review also suggested "can be answered after the floor" in the walkthrough; this is done.
 
 ## 5. Final Verdict
 
