@@ -52,7 +52,7 @@ Clearance: CLEARED.
 - `soos-protocol`: `FACE_SERVICES`, `MAX_EXTRA_FACE_SERVICES`, `is_face_service`, `is_valid_extra_face_service`; `doas` and
   `please` join `ELEVATION_SERVICES`.
 - `soos-daemon`: `[auth] extra_face_services`, `AuthConfig::accepts_face`, and one condition at step 6f. The crate has
-  19,469 lines in `src/` (limit 20,000).
+  19,473 lines in `src/` (limit 20,000).
 - `tests/docker/systemd_unit_acceptance_test.sh` part 7: the packaged `doas`, the real module, the real daemon.
 
 ## 7. Candid Review
@@ -67,6 +67,6 @@ The results of the full gate are in the pull request.
 
 ## 9. Known Limitations / Follow-ups
 
-- Part 7 has not run on the development PC, which has no Docker. The first CI run decides EFS11.
+- Part 7 runs in CI only: the development PC has no Docker. It passed in CI run 52021993485, 2026-12-26 (EFS11).
 - No lock screen was tried on real hardware for this change; the names come from upstream sources.
 - The daemon knows a program only by its PAM service name (spec section 8).
