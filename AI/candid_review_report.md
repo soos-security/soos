@@ -1,65 +1,66 @@
 # Candid Review Report
 
 - **Date**: 2026-12-26
-- **Target Branch**: `chore/audit-2026-12-24-report`
-- **Base (merge-base)**: `309fc5b8`
-- **Reviewed-Diff-Fingerprint**: `26290983b0b948f14a013a84df6cc001e1bd163f266675a14f761c8b2af5d0ec`
-- **Audited Files**: `AI/audits/2026-12-24/README.md`, the 12 files of `AI/audits/2026-12-24/proofs/`, `AI/walkthroughs/481_audit_2026_12_24_report.md`
+- **Target Branch**: `feat/activity-history`
+- **Base (merge-base)**: `58ce053b`
+- **Reviewed-Diff-Fingerprint**: `89865d7aa6892f5219748309c6962deb14c2adc84d9e128170dd0f502be4bae7`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_phone_activity.md`, `AI/walkthroughs/489_activity_history_crate.md`, `Cargo.lock`, `Cargo.toml`, `Docs/ACTIVITY_CRATE.md`, `Docs/README.md`, `crates/activity/Cargo.toml`, `crates/activity/src/lib.rs`, `crates/activity/tests/history_tests.rs`, `scripts/candid_review.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/phone_activity_contract.rs`
 
 ## 1. Executive Summary
 
-Second review. Documentation-only change: an audit report, 12 proof files outside every crate, and a walkthrough. The first review (fingerprint `29d0a615…`) requested changes: 3 major, 5 minor, 2 suggestions. All ten are fixed, and comparing the two frozen patches shows no other change. No finding remains.
+Third review of the branch. The first asked for changes: a PC locked and asleep all night could be shown as open all night. The second approved the correction (a sleep with the PC open before and after it starts a new watch) and left findings about documents. The last commit answers them and touches three documents only: no code or test changed since the second review.
 
-The publication of unfixed findings is an owner decision and was not treated as a defect.
+The new wording was compared with the code, the spec, the ADR, the crate page, the matrix and the walkthrough. They agree. No CRITICAL, MAJOR or MINOR finding remains; one reminder for the pull request is left.
 
-Not done: no proof was compiled or run to completion, no test suite was run, and `shellcheck` (a CI step for every tracked `.sh`) is not installed here. `bash -n`, `scripts/secret_scan.sh --staged` and layer 1 (`scripts/candid_review.sh`) pass. Claims about third-party software (OpenSSH, sudo, polkit, BlueZ, PipeWire, authselect) were not checked. The code was compared with 32 of the 278 confirmed findings in the first review; the others were checked for path existence and consistency only.
+What was run, during the second review and on a copy of `crates/activity` outside the worktree: the eight crate tests, a model test and 34 deliberate defects. The source and test files of that copy are still byte for byte those of the branch, so nothing was run again. The two repository contracts, the workspace gate, clippy, `cargo deny` and Layer 1 were **not** run in any of these reviews; the contracts were read only.
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
+## 2. Test Changes (mechanical listing)
 
-- Test files touched: none. The `.rs` files under `proofs/` belong to no crate and are not compiled.
-- Removed or changed assertions: none.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerances): none.
+- Test files in the patch: `crates/activity/tests/history_tests.rs` (new), `tests/invariants/src/phone_activity_contract.rs` (new), `tests/invariants/src/lib.rs` (one list entry and one module added).
+- Against `origin/main`, no assertion is removed or changed. No `ignore`, `should_panic` or tolerance is added, and no inline test module.
+- Between the first two commits of this branch, the assertions "open before and after a sleep is one period" were replaced, because that rule was the defect. The retention test now sleeps while locked and still checks both sides of 24 h.
+- Removed lines of the patch: two sentences and the `BUSINESS_CRATES` line of `scripts/candid_review.sh`, each replaced by the same text with the new crate.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Counted the tables: 37 medium, 160 low, 81 informational (278), 35 plausible (3/31/1), 11 rejected, 324 in total; no duplicate ID, no ID in two sections: PASS.
-- Every repository path with a line number in the report exists at that length (prose abbreviations such as `main.rs:901` excluded): PASS.
-- Read the code for F-001, F-002, F-004, F-005, F-006, F-011, F-014, F-021, F-022, F-023, F-042, F-044, F-056, F-058, F-062, F-072, F-074, F-077, F-091, F-124, F-126, F-134, F-152, F-182, F-194, F-226, F-227, F-229, T-degraded-X-07, alarm-ring-intruder-X-01, gui-render-X-01 and gui-render-X-09. Location and title match the code: PASS.
-- Every finding ID used in the report is defined in it, and no auditor-local number is left: PASS.
-- The "How to run" column names a target path, package and arguments for each proof; package names match the manifests: PASS.
+- Model test: an independent model of the rules, with the new sleep rule, on 20,000 random sequences of readings, sleeps, breaks, two sessions, own yeses, answers and questions. Events, dates, methods, "watching since", one question per unlock and one unlock per yes all agreed. PASS.
+- Sleep rule: open to open starts a new watch; the three other pairs keep it; a clock difference of exactly 1 s is not a sleep. A yes or a question from before the sleep is forgotten with the watch. PASS.
+- Locked before and after a sleep, with an unlock and a new lock between: still not seen, and written as a limit. PASS.
+- Reading right after waking: now in the design summary, in 6.2 and in ACT15, with the two kinds of PC that still lose their history at a sleep. PASS.
+- Yes from before a sleep: the same limit of 10 s in 3.2 and 3.3 of the spec, as in the code. PASS.
+- More than 32 openings: matches the 64 events of the code. The text of the page has its place and condition in 2.3, and ACT21 covers it. PASS.
+- `EventView` in the spec has the same derives as the code. PASS.
 
 ### PAM Concurrency & Deadlines
 
-- No file of `crates/pam` changes: PASS.
+- `crates/pam` and the daemon are not touched, and nothing depends on the new crate. PASS.
 
 ### Panic Safety & Fail-Closed
 
-- No production code changes: PASS.
+- No index, `unwrap` or `expect` in `src/lib.rs`; times are added and subtracted with saturation. Nothing consumes the crate, so no verdict can depend on it. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- Compared the assertions of the F-001, F-002, F-004 and F-005 proofs with the claims made from them: they assert what is claimed: PASS.
+- 34 deliberate defects: 32 caught. The two that survived change no result (the age filter of the own yes; an own yes kept over a reset, unless the boot clock goes back). The five gaps of the first review and six defects of the sleep rule are caught. PASS.
+- The statement of the walkthrough that the sleep test was written first and failed was not checked. With the rule removed, the tests do fail.
 
 ### Memory, Bounds & Secrets
 
-- Searched for account names, home paths, the host name, tailnet names, network and hardware addresses: none, except the fixture address `A4:C1:38:00:11:22` already used by the repository's tests and the documentation address `203.0.113.7`: PASS.
-- Searched for facts about the audit machine: the two found in the first review are gone: PASS.
-- Read every proof for harmful behaviour. They use mocks, temporary directories, throw-away keys or a private mount namespace, and none is a ready-to-use attack: PASS.
-- Ran `audit_pgp_tag.sh` on a non-empty directory and on a relative path: both refused with exit 2, and the directory was left intact: PASS.
+- 64 events and one session id. `History`, `View`, `EventView`, `Event` and `Watch` have no `Debug`, and ACT17 names all five. No personal data or private link in the patch. PASS.
 
 ### Supply Chain & Automation
 
-- No workflow, dependency or project script changes. CI lints the new `.sh` files (`bash -n`, `shellcheck --severity=error`); the second was not run here: PASS with that limit.
+- No new external dependency. `scripts/candid_review.sh` only gains the crate in its list, so its unsafe check covers it. PASS.
 
 ### English-Only Policy
 
-- All added text is English: PASS.
+- No non-English text found. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-None open. Before merging, post the final bodies of issues #925 to #928 and update #997: `AI/audits/2026-12-24/README.md:5` says every confirmed finding is described in an issue, which is true only then.
+1. **[SUGGESTION]** The build timings that `AGENTS.md` asks for a new crate are not in the patch; they must be in the pull request.
 
 ## 5. Final Verdict
 
