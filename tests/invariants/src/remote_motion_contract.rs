@@ -1846,8 +1846,9 @@ fn test_rmo_s11_no_list_arrives_in_steps() {
 /// base tree; motion lives in `style.css` and `scene.js` only; neither script creates an id.
 ///
 /// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the policy header is still
-/// byte for byte the one of the base tree. The ids, the labels and the twelve files are the new
-/// exact lists; `scene.js` takes the place of `reveal.js` in each check.
+/// byte for byte the one of the base tree. The ids, the labels and the thirteen files are the
+/// new exact lists; `scene.js` takes the place of `reveal.js` in each check, and the font is one more
+/// file since 2026-12-26.
 #[test]
 fn test_rmo_s12_csp_assets_ids_and_labels_unchanged() {
     let http = read(HTTP_RS);
@@ -1871,12 +1872,12 @@ fn test_rmo_s12_csp_assets_ids_and_labels_unchanged() {
     files.sort();
     let mut expected: Vec<String> = ASSET_FILES.iter().map(|s| (*s).to_string()).collect();
     expected.sort();
-    assert_eq!(files, expected, "the twelve assets, no other file");
+    assert_eq!(files, expected, "the thirteen assets, no other file");
     let assets = read(ASSETS_RS);
     assert_eq!(
         assets.matches("include_bytes!(\"../assets/").count(),
         ASSET_FILES.len(),
-        "twelve embedded assets"
+        "thirteen embedded assets"
     );
 
     let html = read(INDEX);

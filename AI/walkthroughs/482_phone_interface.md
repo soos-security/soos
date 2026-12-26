@@ -102,7 +102,7 @@ migrated test says in its own comment what it checked before. No rule on behavio
 | RMC-S49 to RMC-S53 | `reveal.js` first; no `href` in a drawing; two live cards; two stars; one browser colour | `scene.js` first; only the signs of the same page; the exact list of the live lines; the star in the icons only; one colour per theme |
 | RMO-S2 to RMO-S4, RMO-S6 to RMO-S12 | tokens, nine keyframes, six shadows, five `:has()`, entries of the cards, stars that wait, lists in steps | exact number of declarations, five tokens of the phone, one keyframes block, seven shadows, one `:has()`, a movement always applies what was asked, a line that waits (5 s limit kept), no list in steps |
 | RBR-S1 to RBR-S9, RBR-S11 | the V17 reveal of `reveal.js` | the curtain of `scene.js`: skip, cap, reduced motion, removal and bans keep their checks; the drawings have their own exact list |
-| RXB-S7, RXB-S8 | five `:has()` fallbacks; twelve files | classes in place of four of them; the same number of files |
+| RXB-S7, RXB-S8 | five `:has()` fallbacks; twelve files | classes in place of four of them; `scene.js` in place of `reveal.js`, and the font: thirteen files |
 | RXB (`PASSKEY_UNSUPPORTED_TEXT`), section 15 item 7 | "lock and status still work on the tailnet" | only what is always true |
 | RLC-S6, full screen | "Start camera view"; "Portrait" was the turned picture | "Start the view"; "Portrait" is the picture as taken, "Landscape" the turned one |
 | RBS-S4 | one line "Battery 80 %, charging" | a figure and one word, hidden and empty until the PC gives a level |

@@ -17,8 +17,8 @@
 //! - RMC-S51 the header band carries the SOOS wordmark;
 //! - RMC-S52 `icon.svg` is the owner's star mark, the touch icon an opaque 180 x 180 RGB PNG;
 //! - RMC-S53 manifest and meta colors come from the palette;
-//! - RMC-S54 system fonts only and the fixed twelve-file asset set (amended by ADR 2026-10-09 Android
-//!   and by ADR 2026-12-07, which adds `reveal.js`, the start-up brand reveal);
+//! - RMC-S54 system fonts, one font of our own before them, and the fixed thirteen-file asset set
+//!   (amended by ADR 2026-10-09 Android, ADR 2026-12-07 and ADR 2026-12-25);
 //! - RMC-S55 the design is documented and the ADR exists.
 
 #![allow(
@@ -2583,6 +2583,11 @@ fn test_rmc_s54_system_fonts_and_fixed_asset_set() {
     );
     for r in rules.iter().filter(|r| r.selectors != [":root"]) {
         for (p, v) in &r.decls {
+            assert!(
+                p != "--font" || r.selectors == [".geist"],
+                "`--font` is set again by `{}`",
+                r.selectors.join(", ")
+            );
             if p == "font-family" {
                 assert!(
                     v == "var(--font)" || v == "var(--font-mono)",

@@ -47,7 +47,7 @@
   --f-row: calc(15.5 * var(--u));
   --f-body: calc(15 * var(--u));
   --f-small: calc(14 * var(--u));
-  --f-tab: min(calc(12.5 * var(--u)), 16px);
+  --f-tab: min(calc(12.5 * var(--u)), 15px);
   --f-mark: 12px;
   --r-body: 20px;
   --r-card: 20px;
