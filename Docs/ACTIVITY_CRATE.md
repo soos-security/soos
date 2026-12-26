@@ -7,8 +7,8 @@ companion (GitHub #921, ADR 2026-12-26 "History of Locks and Unlocks in Memory",
 `AI/architect_spec_phone_activity.md` section 3). It answers three questions: since when is this PC open or locked,
 when was it opened in the last 24 hours, and how, **when soos knows it**.
 
-**Status: nothing uses it yet.** The question to the daemon, the reading by `soos-remote`, the route and the page are
-the next steps of the spec (S2 to S5).
+**Status:** `soos-remote` holds one history when `unlock_history = true` (step S3, `Docs/REMOTE_COMPANION.md` section
+2s). The page and the row in the desktop app are the next steps of the spec (S4, S5).
 
 ## 2. Rules
 
@@ -57,7 +57,7 @@ PC locked for a week.
 - Two changes between two readings are not seen: 5 s awake, up to 20 s when readings fail. On a locked PC, the same is
   true around a sleep.
 - After a sleep with the PC open before and after it, the history of the day is gone. The page says since when it
-  watches. A reading right after waking (step S3) will keep the history of a PC still locked then, not of one that does
+  watches. A reading right after waking keeps the history of a PC still locked then, not of one that does
   not lock for a sleep, or that locks after that reading.
 - A locker that never sets `LockedHint` gives no event.
 - A yes at most 10 s old can name a later unlock, made with a password for example: when it opened nothing, or when the

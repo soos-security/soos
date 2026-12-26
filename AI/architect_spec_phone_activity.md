@@ -1,8 +1,8 @@
 # Architect Spec: P2 "Activity" of the phone page (GitHub #921, umbrella #904)
 
 Date: 2026-12-26. Base: `feat/remote-interface-rework` at `ce5d4854` (draft PR #923).
-Revision 4: two reviews (section 13), the review of step S1 (section 14), then step S2 as built
-(section 15).
+Revision 5: two reviews (section 13), the review of step S1 (section 14), step S2 as built
+(section 15), then step S3 as built (section 16).
 
 Amends ADR 2026-10-05 "Remote Companion" item (4) (reading of the lock) and ADR 2026-12-12
 (web session on the tailnet). One new ADR: "History of Locks and Unlocks in Memory".
@@ -11,7 +11,8 @@ Paths are relative to the repository. Nothing was built or run when this spec wa
 
 **Status.** S1 (crate `soos-activity`) is built on its own branch from `main`, before the merge of
 #923, because nothing uses it yet. S2 (the question to the daemon) is built on top of it, on
-`feat/last-unlock-method`. S3 to S6 are not started. The owner accepted decision 5 on
+`feat/last-unlock-method`. S3 (`soos-remote`) is built on top of S2, on `feat/unlock-history`, not on #923: it has
+no code of the page. S4 to S6 are not started. The owner accepted decision 5 on
 2026-12-26. For the other decisions the recommendation applies until the owner says otherwise.
 
 ## 1. Goal and scope
@@ -432,12 +433,14 @@ extraction PR comes first. Tests go to `crates/daemon/tests/it`, never into `src
   word for word.
 - Cost per reading: one `ListSessions` and one `GetAll` per own session, about 2 to 4 bus calls, 17,280
   readings a day. No camera, no disk, no network. Memory: under 5 KiB.
-- Nothing runs while the PC sleeps. S3 also reads once right after waking (logind `PrepareForSleep`), so that a PC
-  still locked then keeps its history. Without that reading, a face at the first second would empty it.
-- **To measure before the merge** (no figure exists): the limit of the ticket, "no measurable processor
-  use over 10 minutes" with no page open. Measure `CPUUsageNSec` of `soos-remote` and of `systemd-logind`
-  over 10 minutes, switch off then on. "Not measurable" means a difference under 0.6 s in all, 0.1 % of
-  one core. All figures go in the PR.
+- Nothing runs while the PC sleeps. It also reads once right after waking, so that a PC still locked then
+  keeps its history. Without that reading, a face at the first second would empty it. The pause between two
+  readings is a kernel timer on `CLOCK_BOOTTIME`, which goes on during a sleep: after a sleep longer than
+  the pause it fires at once. (Revision 5: this replaces the logind signal `PrepareForSleep`. No signal
+  match, no bus connection that stays open, no text to parse.)
+- **Measured on 2026-12-26** (walkthrough 494): 64 ms over 10 minutes with no page open, for the service and
+  `systemd-logind` together, switch on compared with switch off. The ticket asks for "no measurable processor use
+  over 10 minutes"; here that means under 600 ms, 0.1 % of one core.
 
 ### 6.3 Route `GET /api/activity`
 
@@ -746,6 +749,28 @@ Who could gain something from this step, and what stops them.
 **Accepted.** The `service` word comes from the client. A program of the account can ask for a face check
 under any name, and so have its **own** slot say "face" at that time, if the owner is in front of the
 camera. It learns and opens nothing by it, and the history needs a real change of the lock as well.
+
+## 16. Security audit of step S3
+
+Who could gain something from this step, and what stops them.
+
+| Risk | Answer | Test |
+|---|---|---|
+| Somebody on the tailnet, or a program of another account, reads when the owner was at the PC | A web session is needed on both paths, so a passkey with user verification. The handler checks it again. Without `rp_id` nobody reads it, and the task does not even run | ACT12 |
+| Another web site reads it through the browser of the owner | The fetch-metadata rule of the reads, before any work | ACT12 |
+| The history slips into an answer that is open on the tailnet | Its own route. Status, event stream and `auth/state` do not name it | ACT14 |
+| It records without a decision of the owner | Off by default. Off means no task, no bus call and no question to the daemon | ACT15, ACT19 |
+| The page asks by itself, so a forgotten phone stays signed in | The session is checked with `Touch::Keep` on both paths | ACT25 |
+| The time of an unlock reaches the journal | No log line in the client, the runtime and the handler; no `Debug` on what holds times; no audit line. An old daemon is probed at times that no unlock decides | ACT17, ACT24 |
+| It reaches the disk | No file. The body of the answer is wiped after it is written, as for every answer | ACT17 |
+| The history, or a wrong word of the daemon, opens something | It is read at one place, the answer. `unlock_flow` only writes to it, after `UnlockSession` was sent | ACT18 |
+| A slow bus or daemon delays an unlock from the phone | `unlock_flow` takes one short lock that is never held over an await | ACT16 |
+| A program poses as the daemon | Peer uid 0 before any byte is sent; answer bound to a random request id; closed list of words | ACT24 |
+| Many requests load logind | One reading at a time. A request waits 2,500 ms at most, then `503`. Only a signed-in phone gets there, under the connection limits that exist | ACT12, ACT13 |
+| Memory grows | 64 events, 24 h, one session, a session id of 64 bytes at most | ACT4 |
+
+**Accepted.** A program of the same account can read the memory of `soos-remote`, change `LockedHint`, or turn
+the key on in `remote.toml`. It can already watch the lock by itself, so it gains nothing.
 
 ## Decisions for the owner
 

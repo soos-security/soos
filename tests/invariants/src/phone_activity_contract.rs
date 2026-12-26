@@ -223,3 +223,114 @@ fn test_act18_the_daemon_decides_nothing_from_the_table() {
         }
     }
 }
+
+const RUNTIME: &str = "crates/remote/src/unlock_history.rs";
+const CLIENT: &str = "crates/remote/src/unlock_grant.rs";
+const HANDLERS: &str = "crates/remote/src/server/activity_handlers.rs";
+const SERVER: &str = "crates/remote/src/server.rs";
+
+/// ACT17, companion part: the client, the runtime and the route write no file, say nothing in a log
+/// and start no process. What holds times has no `Debug`.
+#[test]
+fn test_act17_memory_only_and_silent() {
+    for rel in [RUNTIME, CLIENT, HANDLERS] {
+        let code = code(rel);
+        for banned in [
+            "tracing",
+            "debug!",
+            "info!",
+            "warn!",
+            "error!",
+            "print!",
+            "println!",
+            "dbg!",
+            "audit",
+            "std::fs",
+            "tokio::fs",
+            "File",
+            "std::env",
+            "Command",
+            "Debug for",
+        ] {
+            assert!(!code.contains(banned), "`{banned}` in {rel}");
+        }
+    }
+    let runtime = code(RUNTIME);
+    assert!(!runtime.contains("Debug"), "nothing here can be printed");
+    // The only lines that name the history in the server around an unlock write no log either.
+    let server = code(SERVER);
+    let (_, noted) = server.split_once("fn note_own_unlock<").unwrap();
+    let (noted, _) = noted.split_once("\n}\n").unwrap();
+    for banned in ["debug!", "info!", "warn!", "audit::"] {
+        assert!(!noted.contains(banned), "{banned}");
+    }
+}
+
+/// ACT18, companion part: the history decides nothing. Its types are named by its runtime only, it is
+/// read by its route only, and the unlock flow only writes to it, once `UnlockSession` was sent.
+#[test]
+fn test_act18_information_only() {
+    let (mut types, mut reads, mut writes) = (Vec::new(), Vec::new(), Vec::new());
+    for (rel, text) in crate::remote_companion_contract::remote_family_rust_files() {
+        if rel.starts_with(CRATE_DIR) {
+            continue;
+        }
+        let code: String = strip(&text).split_whitespace().collect();
+        for (found, needle) in [
+            (&mut types, "soos_activity::"),
+            (&mut reads, "history.view("),
+            (&mut writes, "history.note_own("),
+        ] {
+            for _ in code.matches(needle) {
+                found.push(rel.clone());
+            }
+        }
+    }
+    assert_eq!(types, [RUNTIME]);
+    assert_eq!(reads, [HANDLERS]);
+    assert_eq!(
+        writes,
+        [SERVER, RUNTIME],
+        "one caller, and the runtime that passes it on"
+    );
+
+    let server = code(SERVER);
+    let (_, flow) = server.split_once("async fn unlock_flow<").unwrap();
+    let (flow, _) = flow.split_once("\n}\n").unwrap();
+    let sent = flow
+        .find("sent.store(true")
+        .expect("the point of no return");
+    let first = flow.find("note_own_unlock(").expect("the note");
+    assert!(sent < first, "nothing is noted before the call");
+    let before: String = flow[..sent].split_whitespace().collect();
+    assert_eq!(
+        before.matches("history").count(),
+        0,
+        "no decision of the unlock names the history"
+    );
+}
+
+/// ACT15: the service wires the history behind its switch only, with the pause that sees a sleep.
+#[test]
+fn test_act15_the_service_wires_it_behind_the_switch() {
+    let main: String = code("crates/remote/src/main.rs")
+        .split_whitespace()
+        .collect();
+    assert_eq!(main.matches("with_unlock_history(").count(), 1);
+    let (before, wired) = main.split_once("with_unlock_history(").unwrap();
+    assert!(
+        before.ends_with("ifunlock_history{state=state."),
+        "{}",
+        &before[before.len() - 60..]
+    );
+    let (wired, _) = wired.split_once("});").unwrap();
+    assert!(wired.contains("DaemonUnlockGrantClient::new("));
+    assert!(wired.contains("boot_pause("));
+    let runtime = code(RUNTIME);
+    assert_eq!(
+        runtime.matches("ClockId::").count(),
+        1,
+        "one timer, on the clock that goes on during a sleep"
+    );
+    assert!(runtime.contains("ClockId::CLOCK_BOOTTIME"));
+}

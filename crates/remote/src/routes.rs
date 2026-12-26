@@ -105,6 +105,9 @@ pub enum Route {
     /// `GET|HEAD /api/offline` (ADR 2026-10-13 "Offline History and Back-Online Push
     /// Notifications in `soos-remote`").
     Offline,
+    /// `GET|HEAD /api/activity` (GitHub #921): the lock and unlock history; a web session on both
+    /// paths, never Funnel-public.
+    Activity,
     /// `GET|HEAD /api/passkeys` (GitHub #478): the stored passkeys (number, registration
     /// time, backup class, fingerprint); authenticated, never Funnel-public.
     Passkeys,
@@ -180,6 +183,8 @@ pub const CAMERA_STREAM_PREFIX: &str = "/api/camera/stream/";
 pub const BATTERY_PATH: &str = "/api/battery";
 /// Path of `GET|HEAD /api/offline` (ADR 2026-10-13).
 pub const OFFLINE_PATH: &str = "/api/offline";
+/// Path of `GET|HEAD /api/activity` (GitHub #921).
+pub const ACTIVITY_PATH: &str = "/api/activity";
 /// Path of `GET|HEAD /api/passkeys` (GitHub #478).
 pub const PASSKEYS_PATH: &str = "/api/passkeys";
 /// Path of the Digital Asset Links statement (ADR 2026-10-13).
@@ -279,6 +284,7 @@ pub fn route(method: Method, path: &str) -> Route {
         crate::INTRUDER_PATH => Some(Route::IntruderAlarm),
         BATTERY_PATH => Some(Route::Battery),
         OFFLINE_PATH => Some(Route::Offline),
+        ACTIVITY_PATH => Some(Route::Activity),
         PASSKEYS_PATH => Some(Route::Passkeys),
         _ => None,
     };
@@ -535,12 +541,13 @@ pub fn is_funnel_public(route: Route) -> bool {
     )
 }
 
-/// Pure: the state-changing routes that need a web session on the tailnet path whenever
+/// Pure: the routes that need a web session on the tailnet path whenever
 /// `rp_id` is configured (GitHub #751, second half of remedy (a) of review RIDN-01, GitHub #601;
 /// owner decisions #601 Q1 a / Q2 a, extended to ring stop and intruder arm): `Lock`,
 /// `AlertsAck`, `PushSubscribe`, `PushUnsubscribe`, `PushTest`, `CameraStop`, `RingStop`,
-/// `IntruderArm`, and the two locate routes, which need a web session **and** a fresh passkey
-/// assertion (GitHub #679). Reads stay open; the routes that verify a fresh passkey assertion per action
+/// `IntruderArm`, the two locate routes, which need a web session **and** a fresh passkey
+/// assertion (GitHub #679), and one read, `Activity`, which says when the owner was at the PC
+/// (GitHub #921). The other reads stay open; the routes that verify a fresh passkey assertion per action
 /// (unlock, lost mode, camera start, ring start, intruder disarm) and the enrollment routes
 /// (enrollment code) keep their own proof.
 #[must_use]
@@ -557,6 +564,7 @@ pub fn requires_tailnet_session(route: Route) -> bool {
             | Route::IntruderArm
             | Route::LocateOptions
             | Route::Locate
+            | Route::Activity
     )
 }
 
@@ -564,7 +572,7 @@ pub fn requires_tailnet_session(route: Route) -> bool {
 /// authenticated by an identity header that `tailscale serve` adds to every request of a
 /// tailnet node, an ambient credential, so a read of `/api/status`, `/api/events`,
 /// `/api/auth/state`, `/api/alerts`, `/api/push`, `/api/camera`, `/api/camera/stream/<token>`,
-/// `/api/ring`, `/api/battery`, `/api/offline` or `/api/passkeys` needs at most one `Sec-Fetch-Site`, equal to `same-origin`
+/// `/api/ring`, `/api/battery`, `/api/offline`, `/api/activity` or `/api/passkeys` needs at most one `Sec-Fetch-Site`, equal to `same-origin`
 /// (the page) or `none` (a typed or bookmarked address); browsers that send no fetch metadata
 /// and native clients are unaffected. The event stream also needs at most one
 /// `Sec-Fetch-Dest`, equal to `empty` (`EventSource`), so a navigation or a download never holds
@@ -587,6 +595,7 @@ pub fn check_read_fetch_metadata(head: &RequestHead, route: Route) -> Result<(),
             | Route::IntruderAlarm
             | Route::Battery
             | Route::Offline
+            | Route::Activity
             | Route::Passkeys
     );
     if !read {

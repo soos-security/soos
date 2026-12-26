@@ -3072,6 +3072,60 @@ fn dropped_names(line: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// ACT19 (GitHub #921): a rewritten `remote.toml` keeps the choice of the owner for
+/// `unlock_history`, `true` or `false`, stays managed on the next run, and setup never adds the
+/// key nor turns it on. Anything but a boolean is dropped and named. The template of the
+/// installer names the key, commented and off.
+#[test]
+fn test_act19_setup_keeps_the_choice() {
+    for (name, value, kept) in [
+        (
+            "act19on",
+            Some("true   # mine"),
+            Some("unlock_history = true\n"),
+        ),
+        ("act19off", Some("false"), Some("unlock_history = false\n")),
+        ("act19bad", Some("\"true\""), None),
+        ("act19none", None, None),
+    ] {
+        let h = Harness::new(name);
+        let line = value.map_or_else(String::new, |v| format!("unlock_history = {v}\n"));
+        h.user_file(&format!(
+            "allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\n{line}"
+        ));
+        let out = h.run_companion(&[]);
+        let t = text(&out);
+        assert_eq!(code(&out), 0, "{t}");
+        assert_eq!(
+            fs::read_to_string(h.remote_toml()).unwrap(),
+            managed_carried(SRD_DEFAULT, kept.unwrap_or_default()),
+            "{name}"
+        );
+        let plan = config_plan_line(&t);
+        assert_eq!(
+            plan.contains("carried over: unlock_history"),
+            kept.is_some(),
+            "{plan}"
+        );
+        assert_eq!(
+            dropped_names(&plan),
+            if value.is_some() && kept.is_none() {
+                vec!["unlock_history".to_string()]
+            } else {
+                Vec::new()
+            }
+        );
+        let before = h.snapshot();
+        let out = h.run(&["--yes"]);
+        assert_eq!(code(&out), 0, "{}", text(&out));
+        assert_eq!(before, h.snapshot(), "{name}: still managed");
+    }
+    assert!(!read_repo("scripts/setup.sh").contains("unlock_history = true"));
+    let template = read_repo("scripts/install_remote.sh");
+    assert!(template.contains("\n# unlock_history = false\n"));
+    assert!(!template.contains("unlock_history = true"));
+}
+
 /// SRD10 (GitHub #597 RCFG-02, owner decision Q3 a): `vapid_subject` and `poll_interval_ms` of
 /// a rewritten file are carried over after strict validation, after the other carried keys;
 /// the render equals `tests/fixtures/setup/remote_carried_push.toml` (which `soos-remote`

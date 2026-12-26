@@ -157,8 +157,9 @@ declare -rA FEATURE_QUESTION=(
 readonly CARRIED_KEYS=(allowed_hosts push_previews battery_status lock_screen_programs credentials_path intruder_alarm intruder_alarm_threshold)
 # Owner settings without a security effect, the push contact and the polling interval (GitHub
 # #597 RCFG-02, owner decision Q3): carried the same way, after CARRIED_KEYS; setup never adds
-# them. ALL_CARRIED_KEYS is the render order.
-readonly CARRIED_SETTING_KEYS=(vapid_subject poll_interval_ms)
+# them. unlock_history (GitHub #921) is the choice of the owner to keep a history of locks and
+# unlocks in memory: kept as it is, never turned on by setup. ALL_CARRIED_KEYS is the render order.
+readonly CARRIED_SETTING_KEYS=(vapid_subject poll_interval_ms unlock_history)
 readonly ALL_CARRIED_KEYS=("${CARRIED_KEYS[@]}" "${CARRIED_SETTING_KEYS[@]}")
 # soos-remote bounds of the carried values (crates/remote/src/lib.rs MAX_LOCK_SCREEN_PROGRAMS,
 # MAX_CREDENTIALS_PATH_LEN, MAX_VAPID_SUBJECT_LEN, MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS;
@@ -2349,7 +2350,7 @@ carried_value() {
             [[ "${value}" =~ ${re_previews} ]] || return 1
             printf '"%s"' "${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
             ;;
-        battery_status|intruder_alarm)
+        battery_status|intruder_alarm|unlock_history)
             [[ "${value}" =~ ${re_bool} ]] || return 1
             printf '%s' "${BASH_REMATCH[1]}"
             ;;
@@ -2507,7 +2508,7 @@ parse_user_remote_config() {
                     fail_safe_line "${line}" ""
                 fi
                 ;;
-            allowed_hosts|push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms)
+            allowed_hosts|push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms|unlock_history)
                 # Carried over only from one line of the strict grammar (GitHub #480 RCFG-02).
                 if [[ -z "${carried_seen[${key}]:-}" ]] && carried="$(carried_value "${key}" "${value}")"; then
                     FILE_CARRIED[${key}]="${carried}"
@@ -2689,7 +2690,7 @@ classify_remote_config() {
                     managed=false
                 fi
                 ;;
-            push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms)
+            push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms|unlock_history)
                 # The carried keys in their rendered spelling only (GitHub #480 RCFG-02).
                 carried=""
                 carried="$(carried_value "${key}" "${value}")" || carried=""

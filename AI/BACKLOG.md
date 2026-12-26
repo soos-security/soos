@@ -2214,7 +2214,7 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 
 - [x] **#921.P2.S1** — crate `soos-activity`: pure in-memory history, no consumer (walkthrough 489)
 - [x] **#921.P2.S2** — request for the last way of opening, one slot per account in `soos-daemon` (walkthrough 492)
-- [ ] **#921.P2.S3** — reading, `unlock_history` switch and `GET /api/activity` in `soos-remote`
+- [x] **#921.P2.S3** — reading, `unlock_history` switch and `GET /api/activity` in `soos-remote` (walkthrough 494)
 - [ ] **#921.P2.S4** — the page: comments shortened first, then the thread and "since"
 - [ ] **#921.P2.S5** — row in the settings of the desktop app
 - [ ] **#921.P2.S6** — check on real hardware

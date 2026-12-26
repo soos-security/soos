@@ -157,7 +157,8 @@ sign-in screen; the passkey login (`POST /api/auth/login/options` and `/verify`)
 are served on the tailnet too, with the caller's own limiter key and challenge pool, and the
 session cookie is the Funnel one (8 h absolute lifetime). The read routes (status, events,
 alerts, notification devices, camera state, battery, offline history, passkeys, auth state)
-stay open on the tailnet without signing in, and the routes that verify a fresh passkey per
+stay open on the tailnet without signing in, except the history of locks and unlocks
+(`GET /api/activity`, section 2s), which says when you were at the PC, and the routes that verify a fresh passkey per
 action (unlock, lost mode, camera start, ring start, intruder disarm) or an enrollment code
 (registration) are unchanged. Without `rp_id` no passkey and so no session can exist: those
 routes keep their one-tap tailnet behaviour (the self-origin refusal still applies).
@@ -194,7 +195,7 @@ Consequences:
   `Origin` equal to `https://<rp_id>` (required, not optional).
 - Every API read (`GET`/`HEAD` of `/api/status`, `/api/events`, `/api/auth/state`, `/api/alerts`,
   `/api/push`, `/api/camera`, `/api/camera/stream/<token>`, `/api/battery`, `/api/offline`,
-  `/api/passkeys`) needs
+  `/api/activity`, `/api/passkeys`) needs
   at most one `Sec-Fetch-Site`, equal to `same-origin` or `none`, on both paths; anything else
   (`same-site`, `cross-site`, an unknown or repeated value) is `403 forbidden`. `/api/events` also
   needs at most one `Sec-Fetch-Dest`, equal to `empty`, so a navigation or a download never holds
@@ -2486,6 +2487,46 @@ Android app is a Trusted Web Activity shell (section 2o) with no key of its own:
 the app (Part 2 of #354) is not implemented and needs a new owner decision. A tailnet-only
 unlock switch (`allow_funnel_unlock`) was not adopted.
 
+## 2s. History of locks and unlocks (`unlock_history`, off by default)
+
+Opt-in (GitHub #921, ADR 2026-12-26 "`soos-remote` Reads the Lock Every Five Seconds When the Owner Asks for a
+History"). It tells a signed-in phone since when the PC is open or locked, when it was opened in the last 24 hours
+and, when soos knows it, how. The page that shows it comes in a later step; the route answers already.
+
+```toml
+unlock_history = true   # above any [table]
+```
+
+Then `systemctl --user restart soos-remote`. To turn it off, set `false` and restart: the history is gone. It needs
+`rp_id`: without it the service starts, warns once and keeps nothing, because nobody could sign in to read it.
+
+- **In memory only.** Nothing is written to a file or to the journal. It starts empty with the service and says since
+  when it watches.
+- **What it reads.** The lock of your session (`LockedHint` of logind) every 5 s, with or without an open page, and
+  once right after the PC wakes. With `false` there is no reading, no timer and no question to the daemon.
+- **How the PC was opened.** An unlock from the phone page is known here. For a face, an arrival, a tap, a security key
+  or a USB stick, the service asks the daemon once per unlock (`Docs/IPC_PROTOCOL.md` section 21). A password is never
+  named: soos does not know it for certain. A daemon older than the question writes a line for each one, so it is
+  only tried once at the start and every 10 minutes.
+- **Who can read it.** Only a phone with a web session, on the tailnet too. Reading it does not extend the session.
+- **It decides nothing.** Any program of your account can change `LockedHint`: the history is information, never proof.
+
+**What can be missing.** Two changes within 5 s (20 s when readings fail). Everything before a restart of the service,
+a logout, or a sleep with the PC open before and after it. More than 32 openings in 24 hours: the oldest leave. A
+desktop whose locker never sets `LockedHint` (section 3) shows no event. A login of the same account on a text
+console empties the history, and so does its end.
+
+**What can be wrong.** A yes of soos that opened nothing can name an unlock made with a password within the next 10 s.
+
+**What "in memory only" does not cover.** The journal already has dated lines for an arrival, an accepted tap and an
+unlock from the phone; that does not change. When your account already uses all its connections to the daemon, the
+question is refused and the daemon writes its usual "Connection limit reached" line. A hibernation image contains the
+memory of the service: use an encrypted swap, or no hibernation. While lost mode is on, new unlocks have no method, so a
+signed-in phone can suspect it. An allowed tailnet login can still watch `/api/status` live and keep its own list.
+
+**Before going back to an older version,** remove the line: an older `soos-remote` refuses a key it does not know (exit
+78).
+
 ## 3. Requirements on the desktop
 
 - **`LockedHint` must be set by the desktop.** GNOME, Plasma and niri set it natively;
@@ -2747,6 +2788,7 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `locate` | no | `"off"` | `"off"` or `"on_request"` (GitHub #679, section 2p): one position of the PC through GeoClue2 on each owner request, after a fresh passkey assertion; requires `rp_id` (exit 78 otherwise); any other string, or another type, is refused (exit 78, the value is never echoed); with `"off"` both locate routes answer `404` and no location-service connection is opened; `scripts/setup.sh` never writes it |
 | `locate_funnel` | no | `false` | TOML boolean (GitHub #679, section 2p); `false`: both locate routes answer Funnel callers `403 locate_tailnet_only` (the `camera_view_funnel` rule); `true` needs `locate = "on_request"` and `allow_funnel = true` (exit 78 otherwise); any other type → refused; `scripts/setup.sh` never writes it |
 | `device_bound_actions` | no | absent (policy off) | list of `"unlock"` and/or `"camera"`, each at most once (GitHub #354, section 2r): those actions accept only a device-bound credential (`BE = 0`) and answer a synced passkey `403 device_bound_required`; an unknown, repeated or differently cased entry, or another type → refused (exit 78, the value is never echoed) |
+| `unlock_history` | no | `false` | TOML boolean (GitHub #921, section 2s); `true` keeps the locks and unlocks of the last 24 hours in memory and serves them to a signed-in phone; without `rp_id` it has no effect and is warned about once; any other type → refused; `scripts/setup.sh` keeps an existing `true` or `false` and never adds the key |
 | `offline_alerts` | no | `false` | TOML boolean; `true` records offline intervals and sends a back-online notification (section 2j "Offline history"); requires `push_notifications = true` (exit 78 otherwise) |
 | `battery_status` | no | `true` | TOML boolean; false disables every sysfs read (no battery line, `GET /api/battery` answers `disabled`, section 2g); any other type → refused |
 | `[android]` | no | absent (the built-in app) | optional table at the end of the file: `package` (Android application id, at most 128 bytes) and `sha256_cert_fingerprints` (1 or 2 upper-case `AA:BB:..` SHA-256 digests); overrides the built-in app of `/.well-known/assetlinks.json` for a self-built APK; needs neither `rp_id` nor `allow_funnel` (section 2o) |
@@ -2802,6 +2844,7 @@ nothing is written.
 | `GET /api/passkeys` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{"passkeys":[{number, created_unix_s, backup, fingerprint}]}` in store order (`number` is the `N` of `soos-remote passkeys remove N`, `backup` is `synced`, `sync_capable` or `device_bound`, `fingerprint` the 8-hex digest prefix of `passkeys list`); `{"passkeys":[]}` without a store, `503 store_unavailable` for an unreadable one; never a credential id, key, handle, counter or transport (GitHub #478) |
 | `GET /api/battery` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{state, percent, charge, external_power}` (section 2g); `{"state":"disabled",…}` while `battery_status` is `false`; a reading at most 5 s old, or one bounded read |
 | `GET /api/offline` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{state, reason, network_monitor, intervals}` (section 2j "Offline history"); `state` is `disabled`, `active` or `unavailable` (`reason` `store_failed`), `network_monitor` is `unknown`, `active` or `unavailable`, `intervals` newest first as `{reason, start_unix_ms, end_unix_ms, duration_ms}` |
+| `GET /api/activity` | a web session on **both** paths (`403 login_required` otherwise), never extended by this route: `200 application/json` `{state, since_unix_ms, watching_since_unix_ms, events}` (section 2s); `state` is `disabled`, `locked`, `unlocked` or `no_session`; `events` newest first, at most 64, as `{kind, unix_ms, method}` with `kind` `locked` or `unlocked` and `method` `face`, `arrival`, `tap`, `security_key`, `usb_stick`, `phone`, `phone_internet` or `null`; each request reads the lock again; `403 passkeys_not_configured` without `rp_id`; `503 unavailable` when the reading fails or takes more than 2.5 s |
 | `GET /.well-known/assetlinks.json` | public (also anonymous over Funnel), on every install: `200 application/json` with one Digital Asset Links statement (`delegate_permission/common.handle_all_urls`, the package and its certificate digests: the built-in app, or the `[android]` override), `HEAD` the same head, `405` for other methods (section 2o) |
 | `GET /sw.js` | the service worker (public asset, `text/javascript`); it shows notifications and, on `pushsubscriptionchange` only, re-sends the renewed subscription once to `POST /api/push/subscribe`; on push, its only request is one `POST /api/push/receipt` for a message shown as current, and its only storage the highest sequence number seen (IndexedDB, GitHub #568) |
 | `GET /api/push` | tailnet, or Funnel with a session: `{state, reason, public_key, subscriptions, devices, last_delivery, sender}`, plus `receipt` `{unix_ms, current}` once a phone confirmed a message since the start (GitHub #568); `{"state":"disabled",…}` while `push_notifications` is off |

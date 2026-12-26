@@ -682,9 +682,9 @@ module never sends this kind. Evidence: `crates/protocol/tests/lost_mode_sign_te
 
 ## 21. Last Way of Opening (`RequestKind::LastUnlock`, GitHub #921)
 
-ADR 2026-12-26 "Last Way of Opening, Kept in the Memory of the Daemon". `soos-remote` will ask how
-soos last opened the session of its account (step S3 of `AI/architect_spec_phone_activity.md`; no
-client sends the request yet). One `Request` with `kind = LastUnlock` (wire index 10), its own UID in
+ADR 2026-12-26 "Last Way of Opening, Kept in the Memory of the Daemon". `soos-remote` asks how
+soos last opened the session of its account, once per unlock and only with `unlock_history = true`
+(`Docs/REMOTE_COMPANION.md` section 2s). One `Request` with `kind = LastUnlock` (wire index 10), its own UID in
 `uid_hint` and `service = "soos-remote"`. The daemon applies wire validation and the `SO_PEERCRED`
 rule of `Auth`, then the per-peer-UID lock-screen quota (`LOCK_STATE_MAX_REQUESTS_PER_SEC`, shared
 with §14 and §20; beyond it, or when the clock of the quota fails, `ProtocolError`/`RateLimited`), and

@@ -82,6 +82,8 @@ use soos_remote::server::{serve, ServerState};
 use soos_remote::sessions_revoke::request_revoke_all;
 use soos_remote::socket::{bind_listener, prepare_socket_dir, SocketError};
 use soos_remote::tap_notice::DaemonTapNoticeClient;
+use soos_remote::unlock_grant::DaemonUnlockGrantClient;
+use soos_remote::unlock_history::{boot_pause, HistoryWiring, HISTORY_PAUSE};
 use soos_remote::unlock_permit::DaemonUnlockPermitClient;
 use soos_remote::{
     CAMERA_DAEMON_SOCKET_PATH, EXIT_CONFIG, EXIT_RUNTIME, KILL_SWITCH_PATH, MAX_PASSKEYS,
@@ -229,7 +231,7 @@ fn main() -> ExitCode {
     // The optional `[android]` override (ADR 2026-12-11), never logged: `load_config` has already
     // validated it; this second bounded read returns it, and a file that changed in between
     // refuses the start.
-    let (android, gates, locate, locate_funnel, device_bound) =
+    let (android, gates, locate, locate_funnel, device_bound, unlock_history) =
         match load_config_with_android(&config_path, runtime_dir.as_deref()) {
             Ok(loaded) if loaded.remote == config => (
                 loaded.android,
@@ -237,6 +239,7 @@ fn main() -> ExitCode {
                 loaded.locate,
                 loaded.locate_funnel,
                 loaded.device_bound,
+                loaded.unlock_history,
             ),
             Ok(_) => {
                 error!("configuration changed during start-up");
@@ -286,6 +289,7 @@ fn main() -> ExitCode {
                     locate,
                     locate_funnel,
                     device_bound,
+                    unlock_history,
                 },
                 credentials_path,
                 uid,
@@ -665,13 +669,15 @@ fn push_wiring(
 }
 
 /// The settings of `remote.toml` kept outside [`RemoteConfig`]: the `[android]` override, the
-/// gates, `locate` and `locate_funnel` (GitHub #679), `device_bound_actions` (GitHub #354).
+/// gates, `locate` and `locate_funnel` (GitHub #679), `device_bound_actions` (GitHub #354),
+/// `unlock_history` (GitHub #921).
 struct ServiceOptions {
     android: Option<AndroidAppConfig>,
     gates: RemoteGates,
     locate: LocateMode,
     locate_funnel: bool,
     device_bound: DeviceBoundPolicy,
+    unlock_history: bool,
 }
 
 /// The service: current-thread runtime, then [`run`].
@@ -685,6 +691,9 @@ fn run_service(
 ) -> ExitCode {
     if config.allow_unlock && config.auth.rp_id.is_none() {
         warn!("allow_unlock is set but rp_id is not: every remote unlock is refused");
+    }
+    if options.unlock_history && config.auth.rp_id.is_none() {
+        warn!("unlock_history is set but rp_id is not: no history is kept");
     }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -725,6 +734,7 @@ async fn run(
         locate,
         locate_funnel,
         device_bound,
+        unlock_history,
     } = options;
     let Some(parent) = config.socket_path.parent() else {
         error!("socket path has no parent directory");
@@ -815,6 +825,17 @@ async fn run(
             PathBuf::from(CAMERA_DAEMON_SOCKET_PATH),
             uid,
         )));
+    // GitHub #921: opt-in. Without it nothing reads logind, and the daemon is never asked.
+    if unlock_history {
+        state = state.with_unlock_history(HistoryWiring {
+            grants: Arc::new(DaemonUnlockGrantClient::new(
+                PathBuf::from(CAMERA_DAEMON_SOCKET_PATH),
+                uid,
+            )),
+            clock: Arc::new(SystemOfflineClock::new(Arc::new(now_unix_ms))),
+            pause: Arc::new(|| Box::pin(boot_pause(HISTORY_PAUSE))),
+        });
+    }
     if let Some(app) = android {
         state = state.with_android_app(app);
     }

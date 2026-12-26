@@ -256,6 +256,10 @@ allowed_logins = []
 # Requires push_notifications = true (the service refuses to start otherwise).
 # offline_alerts = false
 
+# Optional: when the PC was locked and unlocked, and how, for a signed-in phone (section 2s). Kept in
+# memory only, 24 hours at most. Needs rp_id. Remove the line before going back to an older version.
+# unlock_history = false
+
 # Optional: ring the PC from the phone at the chosen volume (section 2m). Needs rp_id and a fresh passkey check per ring.
 # ring = false
 
