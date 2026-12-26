@@ -385,12 +385,15 @@ fn test_dui117_a_service_that_only_hangs_up_is_a_failure() {
         manager.last_error() == Some(IpcPreviewError::Io) && !manager.is_ready()
     }));
     let before = connections.load(Ordering::SeqCst);
+    let start = Instant::now();
     for _ in 0..50 {
         manager.notify_activity();
         assert!(!manager.is_ready());
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(connections.load(Ordering::SeqCst) < before + 12);
+    // One try every 100 ms, and one that was already on its way.
+    let most = u64::try_from(start.elapsed().as_millis() / 100).unwrap() + 2;
+    assert!(connections.load(Ordering::SeqCst) - before <= most);
     drop(manager);
     let _ = std::fs::remove_file(&sock_path);
 }

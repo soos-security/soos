@@ -41,7 +41,8 @@ pub struct Bench {
     size: Vec2,
     /// Pixels per point.
     pub scale: f32,
-    time: f64,
+    /// Seconds since the first frame.
+    pub time: f64,
     /// The window has the focus.
     pub focused: bool,
     /// What the person does before the next frame.

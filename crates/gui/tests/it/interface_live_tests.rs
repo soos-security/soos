@@ -609,6 +609,28 @@ fn test_dui118_a_black_picture_is_said_to_be_black() {
     assert!(!page.bench.says(BLACK));
 }
 
+/// DUI118: a camera that gives one black picture after the other is said to, and a black picture after
+/// a pause of ten seconds proves nothing yet.
+#[test]
+fn test_dui118_black_pictures_in_a_row_are_said_to_be_black() {
+    let pictures: Vec<LatestFrameData> = (0..30)
+        .map(|sequence| LatestFrameData {
+            sequence,
+            ..lit(3, 1000)
+        })
+        .collect();
+    let mut page = Live::new(Some(&pictures[0]), NOBODY);
+    for picture in &pictures[..29] {
+        page.frame = Some(picture);
+        page.draw();
+    }
+    assert!(page.bench.says(BLACK));
+    page.bench.time += 10.0;
+    page.frame = Some(&pictures[29]);
+    page.draw();
+    assert!(!page.bench.says(BLACK));
+}
+
 /// DUI118: an infrared light may light every other picture only. That camera works, and is never said
 /// to be black.
 #[test]

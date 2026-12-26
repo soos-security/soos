@@ -111,9 +111,13 @@ impl Fresh {
         };
         let since = match self.at {
             Some((sequence, since)) if sequence == shown.sequence => since,
-            _ => {
+            last => {
+                // What was seen before a pause says nothing of now.
+                let before = self
+                    .dark
+                    .filter(|_| last.is_some_and(|(_, at)| now - at < FRESH_S));
                 let dark = shown.detections.is_empty() && shown.is_black();
-                self.dark = dark.then(|| self.dark.unwrap_or(now));
+                self.dark = dark.then(|| before.unwrap_or(now));
                 now
             }
         };
