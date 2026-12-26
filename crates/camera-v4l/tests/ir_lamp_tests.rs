@@ -158,6 +158,7 @@ fn test_ilp4_a_darker_room_is_published_after_three_frames() {
 fn test_ilp4_a_slow_fade_never_starves_the_stream() {
     let ramp: Vec<u8> = (0..=200).rev().collect();
     let kept = published(&ramp);
+    assert!(kept.len() >= 50, "{kept:?}");
     assert!(
         kept.windows(2).all(|pair| pair[0] - pair[1] <= 4),
         "{kept:?}"

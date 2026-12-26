@@ -665,8 +665,9 @@ section) soos writes nothing to the camera.
   it is always published, so a slow fade never starves the stream.
 - A withheld frame is never judged, so it cannot veto a request either. The published frames pass
   the same IR gate, PAD, thresholds and consensus, and this is not liveness evidence.
-- At about 15 frames per second, `presence_intent = "double_blink"` has little margin: one lost lit
-  frame exceeds its 100 ms limit and rejects the burst (fail closed).
+- At about 15 frames per second, `presence_intent = "double_blink"` has little margin: one lit
+  frame lost, or skipped because judging the one before took longer than 67 ms, exceeds its 100 ms
+  limit and rejects the burst (fail closed).
 - The requests run on the capture thread: a module that stops answering delays the shutdown by the
   `uvcvideo` control timeout.
 - `SIGKILL` or a power cut may leave the control on. soos then takes that value for the original one
@@ -675,7 +676,7 @@ section) soos writes nothing to the camera.
 - Not covered: the direct camera mode of the desktop app while `soos-daemon` is stopped, and 16-bit
   greyscale modules.
 
-Example, from the first module validated (`3277:0018`, Microsoft control: unit 4, selector 6, one
+Example, from the first module measured (`3277:0018`, Microsoft control: unit 4, selector 6, one
 entry for interface 3, mode 1 = off, 2 = alternating):
 
 ```bash

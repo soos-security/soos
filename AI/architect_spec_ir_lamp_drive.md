@@ -46,7 +46,7 @@ rejection and consumes no sequence.
 | C7 | No log line carries a payload, a control value, a luma or a frame. |
 | C8 | Another seat user can change the control during a stream: frames go dark and face unlock fails closed (known, #537). The control is written again at the next stream. |
 | C9 | Requests per stream: at most 6 (`GET_INFO`, `GET_LEN`, `GET_CUR`, `SET_CUR`, `GET_CUR`, one restore). They run on the capture thread, so a module that stops answering delays the stream or the shutdown by the `uvcvideo` control timeout, beyond the 500 ms of Criterion C9, like the image controls of #537. |
-| C10 | Publication is halved (about 15 frames per second at 30). `presence_intent = "double_blink"` accepts at most 100 ms between two judged frames; one lost lit frame makes 133 ms and rejects the burst (fail closed). The limit is not raised; the owner check covers it. |
+| C10 | Publication is halved (about 15 frames per second at 30). `presence_intent = "double_blink"` accepts at most 100 ms between two judged frames; one lit frame lost, or skipped because judging the one before took longer than 67 ms, makes 133 ms and rejects the burst (fail closed). The limit is not raised; the owner check covers it. |
 
 No Windows Hello, ESS or FAR equivalence is claimed, and this adds no liveness evidence.
 
