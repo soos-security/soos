@@ -1,6 +1,9 @@
 //! GNOME Shell lock-screen extension contract (GitHub #405, PR 4 of #352; ADR 2026-10-17
 //! "GNOME Shell Lock-Screen Extension"; spec `AI/architect_spec_lockscreen_gnome.md`; matrix
-//! LKG1–LKG8; the remote camera view line of GitHub #763: LKG12–LKG13; the card position: LKG16).
+//! LKG1–LKG8; the remote camera view line of GitHub #763: LKG12–LKG13; what hangs at the top: LKG16).
+//! The card of 2026-10-17 became three designs on 2026-12-26 (GitHub #924, owner decision, spec
+//! `AI/architect_spec_gnome_lock_designs.md` section 7); their own contracts are LKD1–LKD10 in
+//! `lockscreen_gnome_designs_contract.rs`.
 //!
 //! CI has no gnome-shell, so the extension under `packaging/gnome-shell/soos-lockscreen@soos/` is
 //! checked statically:
@@ -17,7 +20,7 @@
 //! - `disable()` carries the review comment and removes every process, source, signal and actor;
 //!   every callback is wrapped in `try`/`catch`;
 //! - the `/etc/soos/lockwidget.disable` kill switch and `enable-animations` reduced motion;
-//! - brand palette, motion tokens and star spikes mirror their sources; documentation and ADR;
+//! - brand palette, motion tokens and the wordmark mirror their sources; documentation and ADR;
 //! - a change set touching the extension leaves PAM, the daemon, the protocol and the bridge alone.
 
 #![allow(
@@ -38,7 +41,7 @@ use std::process::Command;
 
 const EXT_DIR: &str = "packaging/gnome-shell/soos-lockscreen@soos";
 
-fn workspace_root() -> PathBuf {
+pub(crate) fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -46,17 +49,17 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn read(rel: &str) -> String {
+pub(crate) fn read(rel: &str) -> String {
     fs::read_to_string(workspace_root().join(rel)).unwrap_or_else(|e| panic!("read {rel}: {e}"))
 }
 
-fn ext(file: &str) -> String {
+pub(crate) fn ext(file: &str) -> String {
     read(&format!("{EXT_DIR}/{file}"))
 }
 
 /// `extension.js` without `//` line comments and `/* */` block comments (string literals in the
 /// extension never contain `//` or `/*`, which `test_lkg2_esm_shape_and_imports` pins).
-fn js_code() -> String {
+pub(crate) fn js_code() -> String {
     let src = ext("extension.js");
     let mut out = String::with_capacity(src.len());
     let mut rest = src.as_str();
@@ -77,12 +80,12 @@ fn js_code() -> String {
 }
 
 /// Whitespace-free form of a text (for JSON shape checks without a JSON parser).
-fn compact(text: &str) -> String {
+pub(crate) fn compact(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 /// Body of a 4-space-indented class method `name(...) {` up to its closing `    }` line.
-fn method_body(src: &str, name: &str) -> String {
+pub(crate) fn method_body(src: &str, name: &str) -> String {
     let header = format!("\n    {name}(");
     let start = src
         .find(&header)
@@ -239,7 +242,7 @@ fn test_lkg3_no_unlock_path_and_no_input_signal() {
     for required in ["reactive: false", "can_focus: false", "track_hover: false"] {
         assert!(
             code.contains(required),
-            "the card is created with {required}"
+            "every actor is created with {required}"
         );
     }
     assert!(code.contains("Main.layoutManager.screenShieldGroup"));
@@ -384,7 +387,7 @@ fn test_lkg6_disable_cleans_up_and_callbacks_are_guarded() {
     );
     for call in [
         "this._stopBridge()",
-        "this._destroyCard()",
+        "this._destroyDesign()",
         "this._removeSources()",
         ".disconnect(",
     ] {
@@ -394,7 +397,7 @@ fn test_lkg6_disable_cleans_up_and_callbacks_are_guarded() {
     for call in [".cancel()", "force_exit()"] {
         assert!(stop.contains(call), "_stopBridge() calls {call}");
     }
-    assert!(method_body(&src, "_destroyCard").contains(".destroy()"));
+    assert!(method_body(&src, "_destroyDesign").contains(".destroy()"));
     assert!(method_body(&src, "_removeSources").contains("GLib.Source.remove("));
     // Every arrow callback has a block body that starts with `try {`.
     let code = js_code();
@@ -520,11 +523,18 @@ fn theme_hex(theme: &str, name: &str) -> String {
 }
 
 #[test]
-fn test_lkg8_palette_tokens_and_star_mirror_their_sources() {
+fn test_lkg8_palette_tokens_and_wordmark_mirror_their_sources() {
     let theme = read("crates/gui/src/theme.rs");
     let css = ext("stylesheet.css").to_ascii_lowercase();
     let mut palette = BTreeSet::new();
-    for name in ["BLUE", "PALE", "PALE_4", "PINK", "WARN_BORDER"] {
+    for name in [
+        "BLUE",
+        "PALE",
+        "PINK",
+        "WARN_BORDER",
+        "SUCCESS",
+        "DANGER_TEXT",
+    ] {
         let hex = theme_hex(&theme, name);
         assert!(css.contains(&hex), "stylesheet.css uses {name} {hex}");
         palette.insert(hex);
@@ -535,20 +545,44 @@ fn test_lkg8_palette_tokens_and_star_mirror_their_sources() {
             assert!(palette.contains(&hex), "colour {hex} is not a brand colour");
         }
     }
-    for rule in [
-        ".soos-lock-ring.soos-idle",
-        ".soos-lock-ring.soos-scanning",
-        ".soos-lock-ring.soos-not-recognized",
-        ".soos-lock-ring.soos-awaiting-intent",
-        ".soos-lock-star",
-        ".soos-lock-label",
-        ".soos-lock-card",
-    ] {
-        assert!(css.contains(rule), "stylesheet.css rule {rule}");
+    // The only other colours are veils of PALE, PINK and DANGER_TEXT.
+    for (i, _) in css.match_indices("rgba(") {
+        let colour = &css[i..i + css[i..].find(')').unwrap()];
+        assert!(
+            [
+                "rgba(237, 241, 255,",
+                "rgba(229, 155, 220,",
+                "rgba(138, 20, 38,"
+            ]
+            .iter()
+            .any(|c| colour.starts_with(c)),
+            "{colour}) is not a veil of a brand colour"
+        );
     }
     assert!(compact(&css).contains("transition-duration:180ms"));
-    let doc = read("Docs/UI_MOTION.md");
+    // Every style that the extension names has its rule.
     let code = js_code();
+    let mut styles = BTreeSet::new();
+    for (i, _) in code.match_indices("'soos-") {
+        let names = code[i + 1..].split('\'').next().unwrap();
+        // The other strings that begin so are the messages of the journal.
+        if !names.starts_with("soos-lockscreen:") {
+            styles.extend(names.split(' ').map(str::to_owned));
+        }
+    }
+    assert!(styles.len() > 15, "{styles:?}");
+    for style in styles {
+        assert!(css.contains(&format!(".{style} ")), "no rule .{style}");
+    }
+    let hex_literal = code.match_indices("'#").any(|(i, _)| {
+        let digits = code[i + 2..].chars().take(6);
+        digits.filter(char::is_ascii_hexdigit).count() == 6
+    });
+    assert!(
+        !hex_literal && !code.contains("rgb(") && !code.contains("rgba("),
+        "colours live in the stylesheet"
+    );
+    let doc = read("Docs/UI_MOTION.md");
     for (css_name, rust, value, ours) in [
         ("--t-short", "T_SHORT", "180", "T_SHORT_MS"),
         ("--t-medium", "T_MEDIUM", "260", "T_MEDIUM_MS"),
@@ -565,12 +599,26 @@ fn test_lkg8_palette_tokens_and_star_mirror_their_sources() {
     assert!(code.contains("const PENDING_LOOP_MAX_MS = 4800;"));
     assert!(read("crates/lockstatus/src/motion.rs")
         .contains("pub const PENDING_LOOP_MAX_MS: u64 = 4800;"));
+    // The wordmark is the one of the app: the same commands with the same numbers, in order.
     let brand = read("crates/gui/src/brand.rs");
-    assert!(brand.contains("C(254.0, 140.28, 367.72, 254.0, 508.0, 254.0)"));
-    assert!(brand.contains("C(140.28, 254.0, 254.0, 367.72, 254.0, 508.0)"));
-    assert!(code.contains("cr.curveTo(254, 140.28, 367.72, 254, 508, 254);"));
-    assert!(code.contains("cr.curveTo(140.28, 254, 254, 367.72, 254, 508);"));
-    assert!(code.contains("const STAR_VIEWBOX = 508;"));
+    let from = brand.find("pub const WORDMARK: [&[Cmd]; 6] = [").unwrap();
+    let source = &brand[from..from + brand[from..].find("\n];").unwrap()];
+    let from = code.find("const WORDMARK = [").expect("WORDMARK");
+    let ours = &code[from..from + code[from..].find("\n];").unwrap()];
+    let numbers = |text: &str| -> Vec<f64> {
+        text.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+            .filter_map(|n| n.parse().ok())
+            .collect()
+    };
+    let letters = |text: &str| -> String {
+        text.chars()
+            .filter(|c| "MLHVCZ".contains(*c))
+            .collect::<String>()
+    };
+    let body = |text: &str| text[text.find("= [").unwrap() + 3..].to_string();
+    assert!(numbers(&body(source)).len() > 150, "the paths were found");
+    assert_eq!(numbers(&body(ours)), numbers(&body(source)));
+    assert_eq!(letters(&body(ours)), letters(&body(source)));
 }
 
 #[test]
@@ -606,8 +654,7 @@ fn test_lkg8_documentation_and_adr_are_present() {
 
 /// LKG12 (GitHub #763, third slice, ADR 2026-12-12 "On-Screen Remote View Indicator" item (10)):
 /// the extension reads the fourth `remote_view` key strictly (a boolean, the exact four-key set,
-/// no fallback for a missing key), draws a motionless "Remote camera view" line outside the card
-/// that shakes, clears it on every bridge failure, and the documents and records describe it.
+/// no fallback for a missing key), draws a motionless "Remote camera view" notice, clears it on every bridge failure, and the documents and records describe it.
 #[test]
 fn test_lkg12_remote_view_line_is_strict_motionless_and_documented() {
     let src = ext("extension.js");
@@ -627,22 +674,25 @@ fn test_lkg12_remote_view_line_is_strict_motionless_and_documented() {
         "IDLE_VIEW clears the line"
     );
     let apply = method_body(&src, "_applyView");
-    assert!(apply.contains("this._remoteLabel.visible = view.remoteView === true;"));
+    // Shown exactly while the flag is true: as the word of the banner, else on its own line.
+    assert!(apply.contains("const remote = view.remoteView === true;"));
+    assert!(apply.contains("this._remoteLabel.visible = remote && !inside;"));
     let failed = method_body(&src, "_bridgeFailed");
     assert!(failed.contains("this._applyView(IDLE_VIEW)"));
-    // The line is a sibling of the card in a column: the shake moves the card only.
-    let build = method_body(&src, "_buildCard");
+    // The line belongs to the frame of the extension, not to a design, and nothing moves it.
+    let build = method_body(&src, "_buildFrame");
     assert!(build.contains("style_class: 'soos-lock-remote'"));
-    assert!(build.contains("column.add_child(card);"));
     assert!(build.contains("column.add_child(remoteLabel);"));
-    assert!(!build.contains("card.add_child(remoteLabel)"));
-    assert!(method_body(&src, "_shakeLeg").contains("this._card.ease("));
     assert!(!code.contains("this._remoteLabel.ease(") && !code.contains("column.ease("));
-    assert!(method_body(&src, "_destroyCard").contains("this._remoteLabel = null;"));
+    assert!(method_body(&src, "_destroyDesign").contains("this._remoteLabel = null;"));
     let css = compact(&ext("stylesheet.css").to_ascii_lowercase());
     let rule = &css[css.find(".soos-lock-remote{").expect("remote rule")..];
     let rule = &rule[..rule.find('}').unwrap()];
     assert!(rule.contains("color:#f5b547"), "{rule}");
+    assert!(
+        rule.contains("margin-top:48px"),
+        "below the top panel: {rule}"
+    );
     assert!(
         !rule.contains("transition"),
         "the line has no motion: {rule}"
@@ -739,11 +789,11 @@ console.log(JSON.stringify(cases.map(parseLine)));
 }
 
 /// LKG16: `Clutter.BinLayout` centres a child that does not expand and ignores its `y_align`, so
-/// the only child of the frame must expand vertically to reach the top edge; otherwise the card
-/// is drawn in the middle of the screen, where GNOME puts the clock and the password prompt.
+/// the only child of the frame must expand vertically to reach the top edge; otherwise it is
+/// drawn in the middle of the screen, where GNOME puts the clock and the password prompt.
 #[test]
-fn test_lkg16_card_is_anchored_to_the_top_of_the_monitor() {
-    let build = method_body(&js_code(), "_buildCard");
+fn test_lkg16_what_hangs_is_anchored_to_the_top_of_the_monitor() {
+    let build = method_body(&js_code(), "_buildFrame");
     let actor = |name: &str| -> String {
         let start = build
             .find(&format!("const {name} = new St.Widget({{"))
@@ -759,13 +809,6 @@ fn test_lkg16_card_is_anchored_to_the_top_of_the_monitor() {
     assert!(
         column.contains("y_expand: true,"),
         "a BinLayout child without y_expand is centred, whatever its y_align"
-    );
-    let css = compact(&ext("stylesheet.css"));
-    let card = &css[css.find(".soos-lock-card{").expect("card rule")..];
-    let card = &card[..card.find('}').unwrap()];
-    assert!(
-        card.contains("margin-top:48px"),
-        "below the top panel: {card}"
     );
     assert!(read("AI/VERIFICATION_MATRIX.md").contains("| LKG16 |"));
 }

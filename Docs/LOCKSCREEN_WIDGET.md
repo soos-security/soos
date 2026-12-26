@@ -10,7 +10,8 @@ decision of 2026-10-13: swaylock-plugin and hyprlock first, then GNOME, then KDE
 
 Decisions: ADR 2026-10-13 "Read-Only Lock-Screen State Channel" (the daemon side, PR 1, GitHub
 #380) and ADR 2026-10-15 "Lock-Screen Adapters for swaylock-plugin and hyprlock" in
-`AI/DECISIONS.md`, ADR 2026-10-17 "GNOME Shell Lock-Screen Extension" for §11, and ADR
+`AI/DECISIONS.md`, ADR 2026-10-17 "GNOME Shell Lock-Screen Extension" and ADR 2026-12-26
+"Three Lock-Screen Designs on GNOME" for §11, and ADR
 2026-10-18 "Installer Opt-In of the Lock-Screen Adapters and the Shipped Widget Build" for §3, and
 ADR 2026-12-18 "KDE Plasma 6 Lock-Screen Adapter as a Wallpaper Plugin" for §15. Wire contract: `Docs/IPC_PROTOCOL.md` §14. Motion: `Docs/UI_MOTION.md`.
 
@@ -25,7 +26,7 @@ adapter that reads it:
 |---|---|---|
 | swaylock-plugin (`--command`, wlr-layer-shell background) | `soos-lock-widget` | full: star, ring, words |
 | hyprlock (`label` with `cmd[update:N]`) | `soos-lockstatus --once` and `packaging/lockscreen/hyprlock-soos.conf` | coarse: a glyph and words per poll |
-| GNOME Shell 45 or later (lock screen and unlock dialog) | system extension `soos-lockscreen@soos` (`packaging/gnome-shell/`), through `soos-lockstatus --watch --remote-view` (§11) | full: star, ring, words |
+| GNOME Shell 45 or later (lock screen and unlock dialog) | system extension `soos-lockscreen@soos` (`packaging/gnome-shell/`), through `soos-lockstatus --watch --remote-view` (§11) | full: three designs to choose from, words |
 | quickshell (a QML locker, opt-in companion) | the lock-screen eyes `packaging/quickshell/SoosLockEyes/`, through `soos-lockstatus --watch --remote-view --alarm --eyes` (§14) | full: LED-dot eyes reacting to the soos states |
 | KDE Plasma 6 | lock screen wallpaper `org.soos.lockscreen` (`packaging/kde/`), picked in System Settings, through `soos-lockstatus --once --format text` (§15) | full: star, ring, words (blurred while the password prompt is shown) |
 | plain swaylock, i3lock, xscreensaver | none (no extension point); use swaylock-plugin | — |
@@ -74,7 +75,7 @@ default), and the adapters drop it within one more poll interval. There is no op
 | hyprlock `--once --format label` | the scan label, two spaces, `◉  Remote camera view` |
 | hyprlock `--once --format glyph` / `text` | the scan glyph or words, two spaces, `◉` or "Remote camera view" (alone while idle in `text`) |
 | `soos-lockstatus --watch --remote-view` | every JSON line gains `"remote_view":true` (or `false`); a change of the flag alone writes a line (§6) |
-| GNOME Shell extension | a second, motionless line "Remote camera view" in amber below the card (it runs `--watch --remote-view` and requires the fourth key, §11) |
+| GNOME Shell extension | a second, motionless line "Remote camera view" in amber below the design, or in the banner itself when no scan runs, with every design and with `off` (it runs `--watch --remote-view` and requires the fourth key, §11) |
 | KDE Plasma lock screen wallpaper | a motionless amber line "Remote camera view" below the words (it reads the `--once --format text` suffix, §15) |
 | `soos`, session unlocked | an amber notice "Remote camera view: soos-remote is showing this PC's camera on another device right now." at the top of the window, within about 1 s |
 | any status bar, session unlocked | `soos-lockstatus --once --format text` polled every second or slower (the daemon answers the flag to any UID with a local seat session, locked or not), for example a waybar `custom` module with `"exec": "soos-lockstatus --once --format text"` and `"interval": 1`: it prints "Remote camera view" while a view runs and nothing while idle |
@@ -115,7 +116,7 @@ keeps it). The installer enables nothing. `scripts/setup.sh` then opts you in, o
   Settings and the equivalent
   `kwriteconfig6 --file kscreenlockerrc --group Greeter --key WallpaperPlugin org.soos.lockscreen`
   (§15); it never runs it and never edits `kscreenlockerrc`;
-- `--lock-widget off` creates `/etc/soos/lockwidget.disable` (no GNOME card for any user; setup
+- `--lock-widget off` creates `/etc/soos/lockwidget.disable` (no GNOME design for any user; setup
   enables no adapter and prints no locker line, only an off notice saying that the swaylock-plugin
   widget and the hyprlock label do not read the file), `--lock-widget on` removes it, and without
   the option the current state is kept (`Docs/PACKAGING_AND_PROVISIONING.md` §3.0). The extension
@@ -348,7 +349,7 @@ scan about every 4.24 s), the turn continues from scan to scan.
 | Never "Scanning" on swaylock-plugin | presence needs `LockedHint` (wrapper of `Docs/DISTRIBUTION_DEPLOYMENT.md` §5.5); PAM face runs only on Enter | add the wrapper and `swayidle` hooks |
 | Widget missing, swaylock-plugin colour shown | no wlr-layer-shell in swaylock-plugin's nested server, `libwayland-client.so` missing (workspace build only), or an output over the pixel budget or out of shared memory | read the widget's stderr (swaylock-plugin forwards it): one line names the setup error or the skipped output, never the state |
 | Always idle although the daemon runs and scans | the daemon's logind session check (at most 250 ms, `LOCK_STATE_SESSION_CHECK_TIMEOUT_MS`) answers after the client's 250 ms budget: every poll times out and backs off (the daemon would answer Idle on such a timeout anyway) | check `systemd-logind` health; `soos-lockstatus --watch` shows `"available":false` |
-| GNOME: no card on the lock screen | extension not enabled for this user, shell version not in `metadata.json`, kill switch present, or no root-owned `soos-lockstatus` in `/usr/bin` or `/usr/local/bin` (the card then stays Idle) | §11: `gnome-extensions info soos-lockscreen@soos`; `journalctl --user -b \| grep soos-lockscreen` |
+| GNOME: nothing on the lock screen | `design = "off"` in `~/.config/soos/lock-screen.toml`, extension not enabled for this user, shell version not in `metadata.json`, kill switch present, or no root-owned `soos-lockstatus` in `/usr/bin` or `/usr/local/bin` (the design then stays Idle) | §11: `gnome-extensions info soos-lockscreen@soos`; `journalctl --user -b \| grep soos-lockscreen` |
 | KDE: the lock screen shows only the blue background | `soos-lockstatus` not in `/usr/bin` (or `/usr/local/bin` for a package under `/usr/local/share`), `plasma5support` missing, `/etc/soos` missing, kill switch present | §15: `soos-lockstatus --once --format text`; `journalctl --user -b \| grep -i kscreenlocker_greet` (QML load errors, never a state) |
 | hyprlock label empty | `soos-lockstatus` not on hyprlock's `PATH`; idle with `--format text`; a flag of another mode next to `--once` (for example `--interval-ms` or `--remote-view`): a usage error with `--once` prints nothing | use an absolute path; use `--format label`; compare the command with the Options by mode table (§6): with `--once` only `--format`, `--reduce-motion` and `--socket` (running the command without `--once` cannot show the error: the missing mode is reported first) |
 
@@ -376,22 +377,63 @@ decision of 2026-10-12: a **system** extension; extensions.gnome.org is out of s
 
 **What it does.** While the session is locked (lock screen and unlock dialog), the extension
 runs `soos-lockstatus --watch --remote-view` with `Gio.Subprocess` (fixed argument list, no shell), reads its
-JSON lines (at most 256 bytes per line; a longer one stops the bridge) and shows one card at the
-top centre of the primary monitor, below the top bar: brand blue, a ring, the pink star and the words
-"Scanning", "Not recognized" or "Blink twice to unlock", the four states of §2: the intent prompt of
-GitHub #680 has its own words and the star turns like Scanning (owner decision of 2026-12-19: a
-dedicated prompt, never drawn as Scanning). `"available":false` looks like
-Idle. While a `soos-remote` live camera view runs (§2.1), a second line "Remote camera view" in
-amber on brand blue shows below the card; it never moves (the card shakes alone) and it cannot be
-hidden. A line is accepted only with exactly the four keys `state`, `available`, `sequence` and a
+JSON lines (at most 256 bytes per line; a longer one stops the bridge) and shows the state in one of
+three designs (GitHub #924, ADR 2026-12-26 "Three Lock-Screen Designs on GNOME"). The words are
+"Scanning", "Not recognized" and "Blink twice to unlock", the four states of §2: the intent prompt of
+GitHub #680 has its own words and its own movement (owner decision of 2026-12-19: a dedicated
+prompt, never drawn as Scanning). `"available":false` looks like Idle.
+
+| Design | At rest | Scanning | Blink twice to unlock | Not recognized | After the unlock |
+|---|---|---|---|---|---|
+| `curtain` | twelve blue bands over every monitor, behind the clock and the prompt, with a little pink light at the bottom | the word under the prompt; the light rises in a wave from the centre | the light of every band goes down twice | the light goes out, dark red in the four centre bands | the bands rise one after the other from the centre |
+| `banner` (without a choice) | an island with the logo at the top edge of the primary monitor | the word takes the place of the logo; a segment goes back and forth on the line | two segments close twice | the line is amber | the line is green and the island slides up |
+| `eyes` | the eyes of §14, at the top edge of the primary monitor | the eyes look around, the word below | the eyes show the double blink, the word below | the eyes react, the word below | the band slides up |
+| `off` | nothing | nothing | nothing | nothing | nothing |
+
+The island never changes its size: only what is inside it changes.
+
+**Choosing.** One line in `~/.config/soos/lock-screen.toml` (`$XDG_CONFIG_HOME/soos/lock-screen.toml`
+when that variable is set), read at every lock, so it applies from the next lock:
+
+```toml
+design = "curtain"
+```
+
+The words are `curtain`, `banner`, `eyes` and `off`. Without the file the design is `banner`. The same
+holds for a file that is not valid (one `design` line, blank lines and `#` lines only, at most
+512 bytes, UTF-8), is a link, belongs to somebody else or can be written by the group or by others.
+The setting only concerns GNOME.
+
+**The remote camera view.** The notice of a remote camera view always stays: no design and no
+setting hides it, `off` included. While a `soos-remote` live camera view runs (§2.1), the words
+"Remote camera view" show in amber on brand blue. The banner says them itself when no scan runs;
+otherwise they have their own line at the top centre, below the design. They never slide or fade: when a scan starts or ends they change place at once. A line is
+accepted only with exactly the four keys `state`, `available`, `sequence` and a
 boolean `remote_view`: any other line (a missing or extra key, a non-boolean flag, invalid JSON) is
-ignored, and when the bridge ends the card shows Idle without the line until a valid line arrives.
+ignored, and when the bridge ends the design shows Idle without the notice until a valid line arrives.
 `soos-lockstatus` and the extension ship together: an older `soos-lockstatus` without
-`--remote-view` exits at once, so the card stays Idle (and the bridge is restarted with the back-off
-below) instead of guessing the flag. The card is not reactive and the extension connects no input signal: it cannot take
-input, unlock, start a scan or wake the camera. When the session unlocks it stops the bridge
-and removes the card; when the bridge ends it shows Idle and restarts it after 1 s, 2 s, 4 s,
-then every 8 s while the session stays locked.
+`--remote-view` exits at once, so the design stays Idle (and the bridge is restarted with the back-off
+below) instead of guessing the flag.
+
+**What it cannot do.** Nothing it draws is reactive and the extension connects no input signal: it
+cannot take input, unlock, start a scan or wake the camera. The curtain is placed between the
+background of the shell's own dialog and its content, so the clock, the prompt and the notifications
+stay in front of it; on a shell where that place is not found, the banner shows instead. When the
+session unlocks the extension stops the bridge at once; the design then plays its exit over the
+desktop, which already has the input, for at most 1.2 s, and is removed. A new lock ends an exit
+that still runs. When the bridge ends the design shows Idle and the bridge is restarted after 1 s,
+2 s, 4 s, then every 8 s while the session stays locked.
+
+**The eyes on GNOME** run the core of §14 unchanged, from the root-owned
+`/usr/share/soos/quickshell/SoosLockEyes/core` (or `/usr/local/share/…`), at its default density and
+without the options of §14 (`lock-eyes.toml`, the face signal, the alarm). When the core is missing,
+not trusted, broken or too slow on this PC, the banner takes its place for that lock. The same holds
+for a curtain that cannot be built or drawn. If the banner itself fails, the notice of the remote
+view stays.
+
+**Limits.** When a monitor is plugged in or removed while the session is locked, the design is built
+again for the new arrangement at the next change of state, not at once. While there is no monitor at
+all it waits as it is.
 
 **Requirements.** GNOME 45 or later (the ESM extension format; `shell-version` lists 45 to 51).
 `soos-lockstatus` must be a root-owned file, not writable by group or others, in `/usr/bin` or
@@ -416,22 +458,31 @@ gnome-extensions info soos-lockscreen@soos   # State: ACTIVE (ENABLED on GNOME 4
 Uninstall: `gnome-extensions disable soos-lockscreen@soos`, then remove
 `/usr/share/gnome-shell/extensions/soos-lockscreen@soos`.
 
-**Kill switch.** `sudo touch /etc/soos/lockwidget.disable` turns the card off for every user
-without uninstalling anything; it is read at every lock, so it applies from the next lock.
-Remove the file to turn the card back on. Disabling the extension, removing it, the kill switch
+**Kill switch.** `sudo touch /etc/soos/lockwidget.disable` turns the extension off for every user
+(the notice of the remote camera view too) without uninstalling anything; it is read at every lock, so it applies from the next lock.
+Remove the file to turn it back on. Disabling the extension, removing it, the kill switch
 or an error inside the extension each leave the stock GNOME unlock dialog and password unlock
 exactly as they are (presence unlock does not depend on the extension either).
 
 **Reduced motion.** The extension follows `org.gnome.desktop.interface enable-animations`
 (Settings → Accessibility → Reduce Animation, or
 `gsettings set org.gnome.desktop.interface enable-animations false`), read through the shell:
-the ring colour changes at once, the star does not turn and the card does not shake.
+the words and the colours change at once, the banner and the curtain do not move while a scan
+runs, the eyes only look around slowly and blink (§14), and the design disappears at the unlock
+without an exit.
 `SOOS_REDUCE_MOTION` and `--reduce-motion` (§8) do not apply to GNOME.
 
-**Motion** (tokens of `Docs/UI_MOTION.md`, as in §8): ring colour cross-fade 180 ms; while
-scanning the star turns one quarter per 1200 ms, at most 4.8 s after the scan started, and
-always comes to rest on a half turn; a new Not recognized shakes the card once by at most 8 px
-over 260 ms; the card fades in over 180 ms when the screen locks.
+**Motion** (tokens of `Docs/UI_MOTION.md`): lines change in 180 ms, a word of the banner leaves
+and the next one comes in 180 ms each, the light of the
+curtain in 260 ms; while a scan runs there is one movement per 1200 ms, for at most 4.8 s after the
+scan started, then nothing is redrawn until the state changes. The banner and the curtain draw
+nothing at rest. The eyes are paced by their core (about 20 frames per second), which slows down and
+sleeps by itself (§14).
+
+**Checking a change.** `scripts/gnome_lockscreen_check.sh [directory]` plays every design and every
+state in a real GNOME Shell inside a sandbox (no network, no system bus, its own home), checks what
+is on the stage and writes pictures. `MONITORS=2` adds a second monitor. It never touches your
+session, and does nothing on a PC without `gnome-shell` or `bwrap`.
 
 **Troubleshooting.**
 
@@ -440,9 +491,9 @@ over 260 ms; the card fades in over 180 ms when the screen locks.
 | `gnome-extensions enable` prints that the extension does not exist | the shell reads system extensions at start: log out and back in after copying |
 | State `OUT OF DATE` | the running GNOME version is not in `shell-version`; nothing is shown and the stock lock screen is unchanged |
 | State `ERROR` | `journalctl --user -b -g soos-lockscreen` (or `journalctl -b /usr/bin/gnome-shell`); the stock lock screen is unchanged |
-| Card always idle | `soos-lockstatus` missing from `/usr/bin` and `/usr/local/bin`, not root-owned, or writable by group or others (one warning per lock in the journal); `soos-lockstatus --watch --remote-view` fails with a usage error (a `soos-lockstatus` older than the extension: update both); otherwise as in §9 |
-| No card at all | kill switch `/etc/soos/lockwidget.disable` present; extension disabled for this user |
-| Card in the middle of the screen, under the clock | an installed extension older than 2026-12-24: update soos, then log out and back in (the running shell keeps the old copy) |
+| Design always idle | `soos-lockstatus` missing from `/usr/bin` and `/usr/local/bin`, not root-owned, or writable by group or others (one warning per lock in the journal); `soos-lockstatus --watch --remote-view` fails with a usage error (a `soos-lockstatus` older than the extension: update both); otherwise as in §9 |
+| Nothing at all | `design = "off"`; kill switch `/etc/soos/lockwidget.disable` present; extension disabled for this user |
+| A small card with a star, or a card in the middle of the screen | an installed extension older than 2026-12-26: update soos, then log out and back in (the running shell keeps the old copy) |
 
 ## 12. Intruder alarm vignette (quickshell)
 
@@ -1055,7 +1106,7 @@ band drops to 10 fps, and five more remove it, with no further frame or repaint)
 
 ### 14.6 Limits
 
-- quickshell only. GNOME Shell may reuse the core later; `soos-lock-widget` (swaylock-plugin) only
+- quickshell, and GNOME Shell as one of its three designs (§11); `soos-lock-widget` (swaylock-plugin) only
   through a Rust port checked against golden frames; hyprlock is not supported (no sub-second
   animation path, §13.3).
 - One monitor: the main one, with the password field.

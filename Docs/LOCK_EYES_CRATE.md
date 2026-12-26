@@ -79,6 +79,26 @@ file that grew after `fstat` is `TooLarge` too.
 
 Nothing in the crate logs, and no error carries a path or OS text.
 
+## 6. The design of the GNOME lock screen (`design`)
+
+The module `design` owns a second per-user setting, `lock-screen.toml` in the same directory
+(GitHub #924, ADR 2026-12-26 "Three Lock-Screen Designs on GNOME", spec
+`AI/architect_spec_gnome_lock_designs.md` section 2, matrix LKD1 and LKD2, user-facing description
+`Docs/LOCKSCREEN_WIDGET.md` section 11). It is here because the rules are the same: the reader of §4
+and the writer of §5, shared through `write_locked`.
+
+| Item | Role |
+|---|---|
+| `Design::{Curtain, Banner, Eyes, Off}`, `ALL`, `word`, `from_word` | the choice; `Banner` is the default |
+| `parse_design`, `encode_design` | the codec: blank lines, `#` lines and exactly one line `design = "<word>"` |
+| `design_path(xdg_config_home, home)` | the rule of `setting_path` |
+| `read_design(path, uid)` | `Ok(None)` without a file, an `OffReason` when it is not used |
+| `set_design(path, uid, design, random)` | the only writer |
+
+The grammar is one line of TOML instead of all of TOML because the GNOME extension reads the file
+with its own few lines of JavaScript. `tests/it/design_cases.txt` is the shared list of cases: the
+crate and the extension (LKD1) must answer all of it alike.
+
 ## 6. Tests
 
 `crates/lock-eyes/tests/it` (one target): `setting_tests` (LEY1, LEY16 pins), `read_tests` (LEY2),

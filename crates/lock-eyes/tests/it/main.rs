@@ -17,6 +17,7 @@
 )]
 
 mod common;
+mod design_tests;
 mod read_tests;
 mod setting_tests;
 mod watcher_tests;
