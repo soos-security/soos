@@ -318,7 +318,7 @@ soos/
 │   ├── tflite-onnx/              # soos-tflite-onnx pure bounded in-memory TFLite to ONNX converter of the MediaPipe eye-state bundle (std only, no dependency, ADR 2026-12-19)
 │   ├── sonar/                    # soos-sonar pure DSP of the experimental opt-in ultrasonic sonar presence sensing (std only, no I/O; only soos-sonar-helper depends on it; its verdicts never unlock; ADR 2026-12-19, GitHub #819)
 │   ├── sonar-helper/             # soos-sonar-helper user-level audio helper of the sonar (user unit, off by default): internal-speaker rule, fixed-path pw-cat streams pinned to the built-in device, self-test and calibration, wiped buffers, no audio on disk or in logs (ADR 2026-12-19, GitHub #819 PR 2)
-│   ├── vision/                   # preprocessing, alignment, cosine similarity
+│   ├── vision/                   # preprocessing, alignment, cosine similarity, preview frames of the daemon
 │   ├── inference-ort/            # isolated ONNX Runtime CPU bindings
 │   ├── biometric-store/          # encrypted embeddings at rest
 │   ├── evidence-store/           # intrusion evidence storage

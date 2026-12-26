@@ -18,7 +18,7 @@ ADR entry in `AI/DECISIONS.md`. Re-check every value below with the listed `grep
 | `crates/protocol` | `soos-protocol` | lib | `#![forbid(unsafe_code)]` |
 | `crates/policy` | `soos-policy` | lib, zero I/O, clockless | `#![forbid(unsafe_code)]` |
 | `crates/frame` | `soos-frame` | lib, pure `Frame`/`PixelFormat`/`SensorType` (re-exported by `soos-camera-v4l`; GitHub #367) | `#![forbid(unsafe_code)]` |
-| `crates/vision` | `soos-vision` | lib (depends on `soos-frame`, never on `soos-camera-v4l`) | `#![forbid(unsafe_code)]` |
+| `crates/vision` | `soos-vision` | lib (depends on `soos-frame` and `soos-protocol`, never on `soos-camera-v4l`) | `#![forbid(unsafe_code)]` |
 | `crates/tflite-onnx` | `soos-tflite-onnx` | lib, `std` only (no dependency, no I/O, no logging): bounded in-memory TFLite to ONNX converter of the MediaPipe Face Landmarker bundle, the eye-state model of the presence intent gesture (ADR 2026-12-19, GitHub #680) | `#![forbid(unsafe_code)]` |
 | `crates/intent` | `soos-intent` | lib, `std` only (no dependency, no I/O, no clock, no logging): deliberate eye-gesture state machine of the opt-in presence intent signal and the `presence_intent` value parser; only `soos-daemon` may depend on it (ADR 2026-12-12, GitHub #680) | `#![forbid(unsafe_code)]` |
 | `crates/sonar` | `soos-sonar` | lib, `std` only (no dependency, no audio, file or network I/O, no clock, no logging): DSP of the experimental opt-in ultrasonic sonar presence sensing (chirp, matched-filter echo profile, empty-room calibration with an SNR gate, presence verdict, approach / leave trend); only `soos-sonar-helper` depends on it; its verdicts never unlock (ADR 2026-12-19, GitHub #819) | `#![forbid(unsafe_code)]` |
