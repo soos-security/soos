@@ -1,6 +1,6 @@
 //! IR emitter control (GitHub #378, PR 1 of #353).
 //!
-//! [`IrEmitter`] is what the capture side will drive (split item 4 of #353): switch the
+//! [`IrEmitter`] is what the capture side drives (GitHub #1002): switch the
 //! near-infrared emitter on or off and read its state back. [`UvcXuEmitter`] implements it on a
 //! UVC extension-unit control described by `[camera.ir_emitter]`; it reads the original value
 //! when it is opened and writes it back on [`UvcXuEmitter::restore`] and on drop, so the device

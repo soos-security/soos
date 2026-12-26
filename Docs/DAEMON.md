@@ -435,7 +435,7 @@ example a misplaced `[camera] idle_timeout_secs` (the key belongs to `[pipeline]
 
 | Key | Type | Default | Validation / notes |
 |---|---|---|---|
-| `mode` | string | `"off"` | `"off"` or `"auto"` only. An absent section means `"off"`. `"auto"` is validated and reported as a startup warning but **not acted upon**: this `soos-daemon` never drives the emitter (strict IR mode, split item 4 of #353, will check the VID:PID against the resolved node before the first write). |
+| `mode` | string | `"off"` | `"off"` or `"auto"` only. An absent section means `"off"`. With `"auto"`, soos-daemon lights the lamp while it streams from the camera whose USB id is `device`, puts the original value back afterwards, and says so in one startup warning (GitHub #1002, `Docs/CAMERA_V4L_CRATE.md` "Driving the lamp"). Another camera is never written to and streams without the lamp. |
 | `device` | string | — | USB `"vvvv:pppp"` (4 + 4 hex digits). Required with `"auto"`. |
 | `unit`, `selector` | integer | — | `1..=255`. Required with `"auto"`. |
 | `on`, `off` | array of integers | — | 1 to 64 bytes (`XU_MAX_PAYLOAD_BYTES`), each `0..=255`, same length, different contents. Required with `"auto"`. |

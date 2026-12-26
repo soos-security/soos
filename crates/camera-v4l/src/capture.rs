@@ -25,6 +25,7 @@ use crate::config::CameraConfig;
 use crate::deep_grey::DeepGreyFormat;
 use crate::error::CameraError;
 use crate::frame::{Frame, PixelFormat};
+use crate::ir_lamp::{mean_luma, UnlitFilter};
 use crate::sensor::SensorType;
 use arc_swap::ArcSwapOption;
 use std::io;
@@ -783,6 +784,8 @@ pub(crate) struct StreamSettings<'a> {
     /// Deep-greyscale wire format normalised to 8-bit greyscale (GitHub #195), `None` when the
     /// negotiated format is streamed natively.
     pub(crate) deep_grey: Option<DeepGreyFormat>,
+    /// The infrared lamp is driven: unlit frames are not published (GitHub #1002).
+    pub(crate) lamp_lit: bool,
 }
 
 fn dequeue_error(path: &Path, err: io::Error) -> CameraError {
@@ -824,6 +827,7 @@ pub(crate) fn run_capture_loop<S: CaptureSource + ?Sized>(
     // the idle_fps throttle.
     let mut force_publish = false;
     let mut last_forced: Option<Instant> = None;
+    let mut unlit_filter = settings.lamp_lit.then(UnlitFilter::default);
 
     // Records one poll timeout: Shutdown when requested, Starved once the stall budget is spent.
     let on_timeout = |stalls: &mut u32| -> Option<Result<StreamExit, CameraError>> {
@@ -901,6 +905,11 @@ pub(crate) fn run_capture_loop<S: CaptureSource + ?Sized>(
         }
         last_driver_sequence = Some(meta.sequence);
 
+        // GitHub #1002: every buffer is compared, the ones that are not published included.
+        let unlit = unlit_filter
+            .as_mut()
+            .is_some_and(|filter| filter.is_unlit(mean_luma(buf)));
+
         // Discard initial frames for auto-exposure convergence.
         if warmup_discarded < config.warmup_frames {
             warmup_discarded = warmup_discarded.saturating_add(1);
@@ -916,6 +925,10 @@ pub(crate) fn run_capture_loop<S: CaptureSource + ?Sized>(
         // Idle auto-standby: release the device handle to extinguish the privacy LED.
         if !config.idle_timeout.is_zero() && idle_elapsed > config.idle_timeout {
             return Ok(StreamExit::Suspend);
+        }
+
+        if unlit {
+            continue;
         }
 
         // idle_fps publication throttle (same rule as the mock), checked before any copy. A
@@ -1178,6 +1191,7 @@ mod tests {
                 sensor_type: SensorType::Rgb,
                 poll_timeout: MAX_DQBUF_POLL_TIMEOUT,
                 deep_grey: None,
+                lamp_lit: false,
             };
             let targets = StreamTargets {
                 latest_frame: &self.latest,
@@ -1214,6 +1228,7 @@ mod tests {
                 sensor_type: SensorType::Rgb,
                 poll_timeout: MAX_DQBUF_POLL_TIMEOUT,
                 deep_grey: None,
+                lamp_lit: false,
             };
             let targets = StreamTargets {
                 latest_frame: &self.latest,
@@ -1604,6 +1619,7 @@ mod tests {
             sensor_type: SensorType::Infrared,
             poll_timeout: MAX_DQBUF_POLL_TIMEOUT,
             deep_grey: Some(DeepGreyFormat::Y16),
+            lamp_lit: false,
         };
         let targets = StreamTargets {
             latest_frame: &h.latest,

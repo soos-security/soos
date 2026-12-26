@@ -2,21 +2,25 @@
 
 use crate::capture::{
     apply_frame_rate, buffer_timestamp_ns, dqbuf_poll_timeout, run_capture_loop,
-    validate_deep_grey_format, validate_negotiated_format, BufferMeta, CaptureSource, StreamExit,
-    StreamSettings, StreamTargets,
+    validate_deep_grey_format, validate_negotiated_format, BufferMeta, CaptureSource,
+    NegotiatedFormat, StreamExit, StreamSettings, StreamTargets,
 };
 use crate::config::CameraConfig;
 use crate::deep_grey::{delivered_formats, select_wire_format, DeepGreyFormat};
 use crate::error::CameraError;
 use crate::frame::{Frame, PixelFormat};
 use crate::image_controls::{changed_controls, control_name, ImageControlSnapshot};
+use crate::ir_emitter::UvcXuEmitter;
+use crate::ir_emitter_config::{usb_device_id_of_node, UsbDeviceId};
+use crate::ir_lamp::{self, LampError};
 use crate::manager::{CameraHealth, CameraManager};
 use crate::resolver::{CameraEnumerator, SystemCameraEnumerator, DEFAULT_BY_ID_DIR};
 use crate::sensor::{
     classify_sensor_with_hints, device_frame_sizes, has_ir_token, virtual_node_rejection,
-    SensorHints, SensorType,
+    SensorHints, SensorType, SYSFS_VIDEO4LINUX_DIR,
 };
 use crate::status::{CameraStatus, CameraStatusCell};
+use crate::uvc_xu::{UvcXuDevice, XuControl, XuError};
 use crate::v4l_guard::{
     enum_formats_guarded, guard_v4l_call, guarded_v4l_drop, mmap_stream_guarded,
     query_caps_guarded, reject_nul_device_path, set_format_guarded, DropGuarded,
@@ -33,6 +37,9 @@ use v4l::capability::Flags;
 use v4l::format::fourcc::FourCC;
 use v4l::io::traits::CaptureStream;
 use v4l::video::Capture;
+
+/// Driver whose nodes expose UVC extension units.
+const UVC_DRIVER: &str = "uvcvideo";
 
 /// Source of the device path the capture supervisor should (re)open.
 ///
@@ -104,6 +111,8 @@ trait CaptureDevice {
     type Stream<'a>: CaptureSource
     where
         Self: 'a;
+    /// Extension-unit control of this node (GitHub #1002).
+    type LampControl: XuControl;
 
     /// `VIDIOC_QUERYCAP`.
     fn capabilities(&self) -> std::io::Result<NodeCapabilities>;
@@ -134,6 +143,11 @@ trait CaptureDevice {
         let _ = (id, value);
         Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
     }
+    /// USB id of this node and a control on the same node; `path` is the path it was opened with.
+    fn open_lamp_control(
+        &self,
+        path: &Path,
+    ) -> Result<(Option<UsbDeviceId>, Self::LampControl), XuError>;
 }
 
 /// Production [`CaptureBackend`]: V4L2 through the `v4l` crate and its panic guard.
@@ -154,6 +168,24 @@ impl CaptureBackend for V4lBackend {
 
 impl CaptureDevice for v4l::Device {
     type Stream<'a> = V4lCaptureSource<'a>;
+    type LampControl = UvcXuDevice;
+
+    fn open_lamp_control(
+        &self,
+        path: &Path,
+    ) -> Result<(Option<UsbDeviceId>, UvcXuDevice), XuError> {
+        let node = std::fs::canonicalize(path).map_err(|_| XuError::NotFound)?;
+        let control = UvcXuDevice::open(&node)?;
+        // The path may have moved since the camera was opened: same device number, or nothing.
+        if !control.is_same_node_as(self.handle().fd()) {
+            return Err(XuError::NotFound);
+        }
+        let usb_id = node
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| usb_device_id_of_node(Path::new(SYSFS_VIDEO4LINUX_DIR), name));
+        Ok((usb_id, control))
+    }
 
     // `v4l` 0.14 panics on non-UTF-8 capability strings and on unknown format enums: the
     // guarded calls turn that into an error the supervisor backs off from, instead of a
@@ -1114,6 +1146,16 @@ fn open_and_stream<B: CaptureBackend>(
     // `Starved` after MAX_STREAM_STALL.
     let poll_timeout = dqbuf_poll_timeout(granted.unwrap_or(config.fps));
 
+    // Dropped after the stream, before the device closes: the original value is then back.
+    let lamp = light_lamp(
+        device,
+        config,
+        plan.sensor_type,
+        &caps.driver,
+        &layout,
+        deep_grey,
+    );
+
     // Guarded in production (`V4lBackend::start_stream` uses `mmap_stream_guarded`); the poll
     // timeout is applied to the new stream before its first DQBUF, as before.
     let mut source = device.start_stream(4, poll_timeout).map_err(|e| {
@@ -1149,6 +1191,7 @@ fn open_and_stream<B: CaptureBackend>(
         sensor_type: plan.sensor_type,
         poll_timeout,
         deep_grey,
+        lamp_lit: lamp.is_some(),
     };
     let targets = StreamTargets {
         latest_frame: &shared.latest_frame,
@@ -1174,6 +1217,48 @@ fn open_and_stream<B: CaptureBackend>(
     // borrows `device`, so it is torn down here, before the device handle closes.
     let teardown = guarded_v4l_drop(source);
     settle_stream_teardown(&config.device_path, session, teardown)
+}
+
+/// Lights the configured lamp of an infrared camera for the stream about to start (GitHub
+/// #1002). A failure is one warning and a stream without the lamp, never a camera error: the
+/// infrared gate of `soos-vision` still refuses a dark face.
+fn light_lamp<D: CaptureDevice>(
+    device: &D,
+    config: &CameraConfig,
+    sensor_type: SensorType,
+    driver: &str,
+    layout: &NegotiatedFormat,
+    deep_grey: Option<DeepGreyFormat>,
+) -> Option<UvcXuEmitter<D::LampControl>> {
+    let descriptor = config.ir_emitter.as_ref()?;
+    // shortcut: 8-bit greyscale only, because `UnlitFilter` reads one byte per pixel; teach
+    // `mean_luma` the 16-bit formats when a camera that needs it appears.
+    if sensor_type != SensorType::Infrared
+        || driver != UVC_DRIVER
+        || layout.format != PixelFormat::Grey
+        || deep_grey.is_some()
+    {
+        warn!(
+            "Camera '{}' is not an 8-bit infrared UVC camera; [camera.ir_emitter] is not used",
+            config.device_path.display()
+        );
+        return None;
+    }
+    let lit = device
+        .open_lamp_control(&config.device_path)
+        .map_err(|e| LampError::Control(e.into()))
+        .and_then(|(usb_id, control)| ir_lamp::light(control, usb_id, descriptor));
+    match lit {
+        Ok(lamp) => Some(lamp),
+        Err(err) => {
+            warn!(
+                "Camera '{}' streams without its infrared lamp: {}",
+                config.device_path.display(),
+                err
+            );
+            None
+        }
+    }
 }
 
 /// Reads the pinned image controls of the opened node and, when a baseline exists, restores

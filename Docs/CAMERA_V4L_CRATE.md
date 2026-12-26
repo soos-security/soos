@@ -120,6 +120,8 @@ Configures:
   `Duration::ZERO` disables both auto-standby and the idle throttle
 - `warmup_frames`: Discarded startup frames (default: 20). This is the library default: `soos-daemon` does not use this default: it runs with `DAEMON_DEFAULT_WARMUP_FRAMES` (0, `crates/daemon/src/config.rs`) whether or not `/etc/soos/daemon.toml` exists, unless `[pipeline] warmup_frames` is set (GitHub #205, `Docs/DAEMON.md` §1.4)
 - `min_backoff` & `max_backoff`: Error backoff limits (default: 100ms to 5s)
+- `ir_emitter`: Infrared lamp control driven while the matching camera streams (default: None),
+  set from `[camera.ir_emitter]` with `mode = "auto"` (GitHub #1002, see "Driving the lamp")
 - `allow_virtual_device`: Opt-in to open a virtual or output-capable node (default: false);
   set from `[pipeline] allow_virtual_camera` (GitHub #307, see "Virtual and Output-Capable Nodes")
 
@@ -587,30 +589,29 @@ a later host hook, no double wrapping) and `v4l_teardown_guard_tests::*`.
 
 ---
 
-## IR Sensors and Emitter Requirements (GitHub #169, #378)
+## IR Sensors and Emitter Requirements (GitHub #169, #378, #1002)
 
-`soos-daemon` still does **not** drive the IR emitter: it only reads frames from the V4L2 node.
 On an IR sensor the capture is usable only if the near-infrared (typically 850 or 940 nm) emitter
-is lit while frames are captured. Since GitHub #378 (PR 1 of the active-IR epic #353) the crate
-contains the building blocks to control and characterize the emitter; the daemon starts using
-them with strict IR mode (split item 4).
+is lit while frames are captured. With `[camera.ir_emitter] mode = "auto"`, `soos-daemon` and
+`soos-enroll` light it while they stream (see "Driving the lamp" below). By default (`"off"`, or no
+section) soos writes nothing to the camera.
 
 - **Emitter must be active during capture.** Many UVC IR cameras only enable their emitter through
-  a vendor UVC extension-unit control that the stock `uvcvideo` driver does not set. Until soos
-  drives it, configure it outside `soos` (for example with the community tool
-  `linux-enable-ir-emitter`, MIT, whose probing idea `soos-admin camera ir-emitter` reimplements
-  in Rust without copying code) and verify with `soos-gui` or a V4L2 viewer that the face is
-  visibly lit in the IR stream.
+  a UVC extension-unit control that the stock `uvcvideo` driver does not set. Find it with
+  `soos-admin camera ir-emitter probe`, save it with `configure`, then check in the desktop app
+  that the face is visibly lit in the dark. (`soos-admin camera ir-emitter` reimplements in Rust
+  the probing idea of the community tool `linux-enable-ir-emitter`, MIT, without copying code.)
 - **Unlit crops are rejected, never accepted.** Without IR illumination the PAD crop is dark or
   flat; the IR gate of `soos-vision` rejects it (`IrLivenessGateFailed`: `Underexposed`,
   `LowContrast` or `LowTexture`) and the daemon treats it as a spoof capture, so the request ends
   in `Deny` / `PadFailed` and PAM falls back to the password. A missing emitter therefore degrades
   availability, not security.
 - **Strobing emitters.** Emitters that light only alternate frames can produce unlit captures in
-  which a face is still detected; such a capture vetoes the whole request (fail-closed). Prefer a
-  steady emitter mode, or select the RGB sensor (`sensor_preference = "rgb"` in the daemon
-  `[pipeline]` section) until the device is characterized. The strobe classifier below is the
-  first step to turn this into a liveness signal.
+  which a face is still detected; such a capture vetoes the whole request (fail-closed). When soos
+  drives the lamp it does not publish the unlit frames. When something else lights a strobing
+  lamp, they are published and judged: configure the control in soos instead, or select the RGB
+  sensor (`sensor_preference = "rgb"` in the daemon `[pipeline]` section). The strobe classifier
+  below is the first step to turn this into a liveness signal.
 - **Liveness on IR is uncalibrated.** MiniFASNetV2 is RGB-trained; on Grey frames the pipeline
   applies a stricter, conservative threshold (`DEFAULT_IR_PAD_THRESHOLD = 0.95`) whose value is not
   derived from measurements. Calibration on captured IR frames, or running PAD on the RGB sibling
@@ -643,6 +644,46 @@ them with strict IR mode (split item 4).
   `Absent`), `synthetic_ir_frame`, `MockCameraManager::new_ir` (Grey frames stamped `Infrared`
   whose luma follows the mock emitter) and `MockCameraManager::step_frame` (one frame now, even
   while frozen).
+
+### Driving the lamp (`ir_lamp`, GitHub #1002)
+
+- `CameraConfig::ir_emitter` holds the control to drive (`IrEmitterSettings::active_descriptor`,
+  `Some` only with `mode = "auto"`). Just before each stream the supervisor opens the control and
+  calls `ir_lamp::light`: `on` is written and read back. The guard it returns writes the original
+  value back once the stream is torn down: standby, shutdown, stream error or panic.
+- Nothing is written unless the node is `Infrared`, driven by `uvcvideo`, streaming 8-bit `Grey`,
+  has the configured USB id, and the control was opened on the device number of the stream.
+- A failure is one `warn` line and a stream without the lamp, never a `CameraError`. A dark face is
+  then refused by the IR gate, as without the setting.
+- Modules of the Microsoft face authentication control light **one frame in two**. While the lamp
+  is driven, `UnlitFilter` compares the mean luma of every buffer with the three before it; one
+  that is `UNLIT_LUMA_GAP` (3 levels) or more below the brightest is not published, nor is the
+  first buffer of a stream. A 30 fps module then publishes about 15 frames per second. Where the
+  lamp changes the mean by less than 3 levels (daylight, a distant face), every frame is
+  published.
+- At most 3 frames are withheld in a row, and a frame 3 levels brighter than the one just before
+  it is always published, so a slow fade never starves the stream.
+- A withheld frame is never judged, so it cannot veto a request either. The published frames pass
+  the same IR gate, PAD, thresholds and consensus, and this is not liveness evidence.
+- At about 15 frames per second, `presence_intent = "double_blink"` has little margin: one lit
+  frame lost, or skipped because judging the one before took longer than 67 ms, exceeds its 100 ms
+  limit and rejects the burst (fail closed).
+- The requests run on the capture thread: a module that stops answering delays the shutdown by the
+  `uvcvideo` control timeout.
+- `SIGKILL` or a power cut may leave the control on. soos then takes that value for the original one
+  until the camera is replugged or the host restarts; the lamp lights only while a program streams
+  from the camera.
+- Not covered: the direct camera mode of the desktop app while `soos-daemon` is stopped, and 16-bit
+  greyscale modules.
+
+Example, from the first module measured (`3277:0018`, Microsoft control: unit 4, selector 6, one
+entry for interface 3, mode 1 = off, 2 = alternating):
+
+```bash
+sudo soos-admin camera ir-emitter configure /dev/video2 --unit 4 --selector 6 \
+  --on 010302000000000000 --off 010301000000000000 --mode auto --test-on-device
+sudo systemctl restart soos-daemon
+```
 
 ### Strobe classification (`strobe`)
 
@@ -708,5 +749,6 @@ and uncalibrated (hardware row IRA25).
 | **CAG4** | Stream creation / teardown panics become recoverable errors (GitHub #289) | `v4l_teardown_guard_tests::*` | ✅ Verified |
 | **GCV4–GCV6** | Virtual / output-capable / M2M nodes never auto-selected, reported rejected with a reason, explicit device refused unless `allow_virtual_camera` (GitHub #307) | `gcv_review_tests::test_gcv_loopback_grey_node_is_not_enumerated_and_uvc_is_chosen`, `supervisor_tests::test_gcv_explicit_loopback_node_is_refused_without_opt_in` (and siblings) | ✅ Verified |
 | **GCV14** | NUL byte in a device path is an error, never a `v4l` panic (GitHub #314) | `gcv_review_tests::test_gcv_nul_byte_device_path_never_panics`, `gcv_review_tests::test_gcv_nul_byte_camera_device_is_refused_at_config_load` | ✅ Verified |
+| **ILP1–ILP8** | Infrared lamp lit while the matching camera streams, original value restored, unlit frames not published (GitHub #1002) | `ir_lamp_tests::*`, `supervisor_tests::test_ilp6_lamp_is_on_for_the_stream_and_only_lit_frames_are_published` (and siblings) | ✅ Verified |
 | **IRA1–IRA24** | UVC XU emitter control, `[camera.ir_emitter]`, strobe classification, mocks, `soos-admin camera ir-emitter` (GitHub #378) | `ir_emitter_config_tests::*`, `uvc_xu_tests::*`, `ir_emitter_tests::*`, `strobe_classification_tests::*`, `ir_mock_camera_tests::*` | ✅ Verified |
 | **CCB1–CCB15** | Hermetic supervisor state machine through the capture-backend seam: backoff, busy, sensor stamps, `Starved`, `ENODEV` re-resolution, idle suspend, teardown panic, shutdown; bounded frame-size and format enumeration (GitHub #198) | `supervisor_tests::*`, `v4l_guard::test_ccb_endless_enumeration_is_truncated_at_the_bound` (and siblings) | ✅ Verified |

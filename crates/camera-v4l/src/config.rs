@@ -1,6 +1,7 @@
 //! Camera manager configuration and builder.
 
 use crate::frame::PixelFormat;
+use crate::ir_emitter_config::XuEmitterDescriptor;
 use crate::sensor::SensorPreference;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -42,6 +43,10 @@ pub struct CameraConfig {
     /// ADR 2026-10-02 "Virtual V4L2 Nodes Are Never Biometric Cameras"). Set from
     /// `[pipeline] allow_virtual_camera` of `/etc/soos/daemon.toml`.
     pub allow_virtual_device: bool,
+    /// Lamp control driven while the matching infrared camera streams (GitHub #1002). `None` by
+    /// default: nothing is written to the camera. Set from `[camera.ir_emitter]` of
+    /// `/etc/soos/daemon.toml` with `mode = "auto"`.
+    pub ir_emitter: Option<XuEmitterDescriptor>,
 }
 
 impl Default for CameraConfig {
@@ -60,6 +65,7 @@ impl Default for CameraConfig {
             min_backoff: Duration::from_millis(100),
             max_backoff: Duration::from_secs(5),
             allow_virtual_device: false,
+            ir_emitter: None,
         }
     }
 }

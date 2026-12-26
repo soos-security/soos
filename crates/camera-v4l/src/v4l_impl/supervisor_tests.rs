@@ -23,7 +23,9 @@ use crate::config::CameraConfigBuilder;
 use crate::image_controls::{
     ImageControlSnapshot, ImageControlValue, V4L2_CID_EXPOSURE_AUTO, V4L2_CID_GAIN,
 };
+use crate::ir_emitter_config::{UsbDeviceId, XuEmitterDescriptor};
 use crate::status::CameraErrorKind;
+use crate::uvc_xu::{XuControl, XuError, XuQuery};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::sync::{Mutex, MutexGuard};
@@ -46,6 +48,9 @@ enum StreamScript {
     Frames { fill: u8 },
     /// `count` valid frames, then the node disappears (`ENODEV` on DQBUF, later opens `ENOENT`).
     VanishAfter { fill: u8, count: u32 },
+    /// Frames filled with `lit` one time in two and with `unlit` otherwise while the lamp control
+    /// is on, always `unlit` while it is off (GitHub #1002).
+    Lamp { unlit: u8, lit: u8 },
     /// No frame ever: every DQBUF / poll waits its full timeout and times out.
     Stall,
 }
@@ -78,6 +83,11 @@ struct FakeNode {
     controls: BTreeMap<u32, i32>,
     /// `VIDIOC_S_CTRL` succeeds but the value does not change (a control that cannot be restored).
     sticky_controls: bool,
+    /// Value of the lamp control and the USB id of the node (GitHub #1002); `None`: the control
+    /// cannot be opened.
+    lamp: Option<(UsbDeviceId, Vec<u8>)>,
+    /// The lamp control refuses every write.
+    lamp_refuses: bool,
 }
 
 impl FakeNode {
@@ -98,6 +108,8 @@ impl FakeNode {
             bus_info: "usb-0000:00:14.0-1".into(),
             controls: BTreeMap::new(),
             sticky_controls: false,
+            lamp: None,
+            lamp_refuses: false,
         }
     }
 
@@ -156,6 +168,10 @@ struct FakeLog {
     resolves: usize,
     /// `VIDIOC_S_CTRL` writes `(path, id, value, streams started before the write)`.
     control_writes: Vec<(PathBuf, u32, i32, usize)>,
+    /// Lamp control opened (GitHub #1002).
+    lamp_opens: usize,
+    /// Lamp control writes `(value, streams started, streams torn down)` at the write.
+    lamp_writes: Vec<(Vec<u8>, usize, usize)>,
 }
 
 #[derive(Debug, Default)]
@@ -245,8 +261,69 @@ impl Drop for FakeDevice {
     }
 }
 
+/// Lamp control of a [`FakeNode`] (GitHub #1002).
+struct FakeLampControl {
+    world: Arc<Mutex<FakeWorld>>,
+    path: PathBuf,
+}
+
+impl XuControl for FakeLampControl {
+    fn query(
+        &mut self,
+        unit: u8,
+        selector: u8,
+        query: XuQuery,
+        data: &mut [u8],
+    ) -> Result<(), XuError> {
+        if (unit, selector) != (4, 6) {
+            return Err(XuError::NotFound);
+        }
+        let mut world = lock(&self.world);
+        let counts = (world.log.streams_started, world.log.teardowns);
+        let node = world.nodes.get_mut(&self.path).ok_or(XuError::Gone)?;
+        let refuses = node.lamp_refuses;
+        let value = &mut node.lamp.as_mut().ok_or(XuError::NotFound)?.1;
+        match query {
+            XuQuery::GetInfo => data.fill(0x03),
+            XuQuery::GetLen => data.copy_from_slice(&3u16.to_le_bytes()),
+            XuQuery::SetCur if refuses => return Err(XuError::Io(libc::EIO)),
+            XuQuery::SetCur => {
+                value.copy_from_slice(data);
+                world
+                    .log
+                    .lamp_writes
+                    .push((data.to_vec(), counts.0, counts.1));
+            }
+            _ => data.copy_from_slice(value),
+        }
+        Ok(())
+    }
+}
+
 impl CaptureDevice for FakeDevice {
     type Stream<'a> = FakeStream<'a>;
+    type LampControl = FakeLampControl;
+
+    fn open_lamp_control(
+        &self,
+        path: &Path,
+    ) -> Result<(Option<UsbDeviceId>, FakeLampControl), XuError> {
+        if path != self.path {
+            return Err(XuError::NotFound);
+        }
+        let usb_id = self
+            .node(|node| node.lamp.as_ref().map(|(id, _)| *id))
+            .flatten()
+            .ok_or(XuError::NotFound)?;
+        lock(&self.world).log.lamp_opens += 1;
+        Ok((
+            Some(usb_id),
+            FakeLampControl {
+                world: Arc::clone(&self.world),
+                path: self.path.clone(),
+            },
+        ))
+    }
 
     fn capabilities(&self) -> io::Result<NodeCapabilities> {
         self.node(|node| NodeCapabilities {
@@ -380,6 +457,18 @@ impl CaptureSource for FakeStream<'_> {
                 return Err(self.vanish())
             }
             StreamScript::Frames { fill } | StreamScript::VanishAfter { fill, .. } => fill,
+            StreamScript::Lamp { unlit, lit } => {
+                let on = self.device.node(|node| {
+                    node.lamp
+                        .as_ref()
+                        .is_some_and(|(_, value)| *value == LAMP_ON)
+                });
+                if on == Some(true) && self.delivered % 2 == 1 {
+                    lit
+                } else {
+                    unlit
+                }
+            }
         };
         self.delivered = self.delivered.saturating_add(1);
         self.buffer = vec![fill; self.frame_len];
@@ -1404,4 +1493,200 @@ fn test_crr6_controls_that_cannot_be_restored_refuse_to_stream() {
     assert!(camera.latest_frame().is_none());
     assert_eq!(backend.log(|log| log.streams_started), 1);
     camera.stop();
+}
+
+const LAMP_OFF: [u8; 3] = [1, 3, 1];
+const LAMP_ON: [u8; 3] = [1, 3, 2];
+const LAMP_CAMERA: UsbDeviceId = UsbDeviceId {
+    vendor: 0x3277,
+    product: 0x0018,
+};
+const UNLIT: u8 = 0;
+const LIT: u8 = 47;
+
+/// An infrared node in the dark whose lamp lights one frame in two.
+fn lamp_node() -> FakeNode {
+    FakeNode {
+        lamp: Some((LAMP_CAMERA, LAMP_OFF.to_vec())),
+        ..FakeNode::ir_grey(UNLIT).with_streams(&[StreamScript::Lamp {
+            unlit: UNLIT,
+            lit: LIT,
+        }])
+    }
+}
+
+fn lamp_config(path: &Path, idle_timeout: Duration) -> CameraConfig {
+    CameraConfig {
+        ir_emitter: Some(
+            XuEmitterDescriptor::new(LAMP_CAMERA, 4, 6, LAMP_ON.to_vec(), LAMP_OFF.to_vec())
+                .unwrap(),
+        ),
+        ..config(path, idle_timeout, Duration::from_millis(20))
+    }
+}
+
+/// Fill bytes of the distinct frames published until `count` were seen.
+fn fills(camera: &V4lCameraManager, count: usize) -> Vec<u8> {
+    let mut seen = BTreeMap::new();
+    assert!(wait_until(|| {
+        camera.notify_activity();
+        if let Some(frame) = camera.latest_frame() {
+            seen.insert(frame.sequence, frame.data[0]);
+        }
+        seen.len() >= count
+    }));
+    seen.into_values().collect()
+}
+
+/// ILP6 (GitHub #1002): the lamp is lit before the stream starts, only lit frames are published,
+/// and the original value is back after the stream is torn down.
+#[test]
+fn test_ilp6_lamp_is_on_for_the_stream_and_only_lit_frames_are_published() {
+    let path = fake_path("video2");
+    let backend = FakeBackend::with_node(&path, lamp_node());
+    let camera = spawn(&backend, lamp_config(&path, Duration::ZERO), None);
+    assert_eq!(fills(&camera, 6), [LIT; 6]);
+    assert_eq!(
+        backend.log(|log| log.lamp_writes.clone()),
+        [(LAMP_ON.to_vec(), 0, 0)],
+        "one write, before the stream"
+    );
+    drop(camera);
+    assert_eq!(
+        backend.log(|log| log.lamp_writes.clone()),
+        [(LAMP_ON.to_vec(), 0, 0), (LAMP_OFF.to_vec(), 1, 1)],
+        "the original value is back after the teardown"
+    );
+}
+
+/// ILP6: standby puts the original value back and a resume lights the lamp again.
+#[test]
+fn test_ilp6_standby_turns_the_lamp_off_and_resume_turns_it_on() {
+    let path = fake_path("video2");
+    let backend = FakeBackend::with_node(&path, lamp_node());
+    let camera = spawn(
+        &backend,
+        lamp_config(&path, Duration::from_millis(300)),
+        None,
+    );
+    wait_for_frame(&camera);
+    assert!(wait_until(|| camera.status() == CameraStatus::Suspended));
+    assert!(wait_until(|| backend.log(|log| log.lamp_writes.len()) == 2));
+    assert_eq!(wait_for_frame(&camera).data[0], LIT);
+    let values: Vec<Vec<u8>> =
+        backend.log(|log| log.lamp_writes.iter().map(|w| w.0.clone()).collect());
+    assert_eq!(
+        values[..3],
+        [LAMP_ON, LAMP_OFF, LAMP_ON].map(|v| v.to_vec())
+    );
+}
+
+/// ILP6: a teardown that panics still puts the original value back.
+#[test]
+fn test_ilp6_original_value_is_back_after_a_failed_teardown() {
+    let path = fake_path("video2");
+    let node = FakeNode {
+        teardown_panics: 1,
+        ..lamp_node()
+    };
+    let backend = FakeBackend::with_node(&path, node);
+    let camera = spawn(&backend, lamp_config(&path, Duration::ZERO), None);
+    wait_for_frame(&camera);
+    drop(camera);
+    let last = backend.log(|log| log.lamp_writes.last().cloned());
+    assert_eq!(last.unwrap().0, LAMP_OFF);
+}
+
+/// ILP7: nothing is written without a configured control, on a colour node, on a node of another
+/// driver, on another USB id, or when frames are not 8-bit greyscale; the camera streams anyway.
+#[test]
+fn test_ilp7_no_write_outside_the_configured_infrared_camera() {
+    let path = fake_path("video2");
+    let lamp = lamp_node().lamp;
+    let steady = [StreamScript::Frames { fill: 9 }];
+    let other_id = UsbDeviceId {
+        vendor: 0x3277,
+        product: 0x0019,
+    };
+    let unconfigured = config(&path, Duration::ZERO, Duration::from_millis(20));
+    let configured = lamp_config(&path, Duration::ZERO);
+    let cases = [
+        ("not configured", lamp_node(), unconfigured),
+        (
+            "colour node",
+            FakeNode {
+                lamp: lamp.clone(),
+                ..FakeNode::rgb(9)
+            },
+            configured.clone(),
+        ),
+        (
+            "colour node asked for greyscale",
+            FakeNode {
+                lamp: lamp.clone(),
+                fourccs: vec![FourCC::new(b"YUYV"), FourCC::new(b"GREY")],
+                stride: 4,
+                frame_len: 8,
+                ..FakeNode::rgb(9)
+            },
+            CameraConfig {
+                format: PixelFormat::Grey,
+                auto_format: false,
+                ..configured.clone()
+            },
+        ),
+        (
+            "another driver",
+            FakeNode {
+                driver: "ipu6".into(),
+                ..lamp_node()
+            },
+            configured.clone(),
+        ),
+        (
+            "another camera",
+            FakeNode {
+                lamp: Some((other_id, LAMP_OFF.to_vec())),
+                ..lamp_node()
+            },
+            configured.clone(),
+        ),
+        (
+            "16-bit greyscale",
+            FakeNode {
+                lamp,
+                ..FakeNode::ir_y16(9).with_streams(&steady)
+            },
+            configured,
+        ),
+    ];
+    for (name, node, config) in cases {
+        let backend = FakeBackend::with_node(&path, node);
+        let camera = spawn(&backend, config, None);
+        wait_for_frame(&camera);
+        drop(camera);
+        assert!(backend.log(|log| log.lamp_writes.is_empty()), "{name}");
+    }
+}
+
+/// ILP8: a lamp that cannot be opened or written never stops the camera, and an unlit stream is
+/// then published as it is (the infrared gate judges it).
+#[test]
+fn test_ilp8_a_lamp_failure_keeps_the_camera_streaming() {
+    let path = fake_path("video2");
+    let missing = FakeNode {
+        lamp: None,
+        ..lamp_node()
+    };
+    let refusing = FakeNode {
+        lamp_refuses: true,
+        ..lamp_node()
+    };
+    for node in [missing, refusing] {
+        let backend = FakeBackend::with_node(&path, node);
+        let camera = spawn(&backend, lamp_config(&path, Duration::ZERO), None);
+        assert_eq!(fills(&camera, 3), [UNLIT; 3]);
+        assert_eq!(camera.health(), CameraHealth::Streaming);
+        assert_eq!(backend.opens_of(&path), 1, "no reopen");
+    }
 }

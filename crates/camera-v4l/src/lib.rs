@@ -13,6 +13,7 @@ pub mod frame;
 pub mod image_controls;
 pub mod ir_emitter;
 pub mod ir_emitter_config;
+pub mod ir_lamp;
 #[cfg(feature = "mock-camera")]
 pub mod ir_mock;
 pub mod manager;
