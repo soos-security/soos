@@ -195,7 +195,7 @@ fn test_act3_a_broken_watch_starts_again_empty() {
         pc
     };
 
-    // Three missed readings are not a break; the limit itself neither.
+    // Missed readings are not a break up to the limit, the limit itself included.
     let mut pc = watched();
     pc.after(WATCH_GAP_MAX_MS, OPEN);
     assert_eq!(pc.view().events.len(), 2);
@@ -409,7 +409,7 @@ fn test_act5_a_method_is_joined_only_in_its_window() {
     pc.answer(Method::Face, first_locked + 1);
     assert_eq!(pc.method(), Some(Method::Face));
 
-    // The age limit, on both sides; it does not grow after three missed readings.
+    // The age limit, on both sides; it does not grow after missed readings.
     let mut pc = locked_pc(3);
     let seen = pc.after(WATCH_GAP_MAX_MS, OPEN);
     pc.answer(Method::Arrival, seen - GRANT_AGE_MAX_MS - 1);
