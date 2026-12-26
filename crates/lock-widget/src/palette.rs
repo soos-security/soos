@@ -1,7 +1,7 @@
 //! Brand colours mirrored by name and value from `crates/gui/src/theme.rs` (ADR 2026-10-06
 //! "soos Brand Direction", item 1) and the widget's colour roles. Flat colours only.
 
-use soos_lockstatus::view::Presented;
+use soos_lock_eyes::design::Design;
 
 /// One opaque sRGB colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,28 +11,34 @@ pub struct Rgb(pub u8, pub u8, pub u8);
 pub const BLUE: Rgb = Rgb(0x00, 0x47, 0xBB);
 /// `theme::PALE`.
 pub const PALE: Rgb = Rgb(0xED, 0xF1, 0xFF);
-/// `theme::PALE_4`.
-pub const PALE_4: Rgb = Rgb(0xC9, 0xD6, 0xFA);
+/// `theme::INK`.
+pub const INK: Rgb = Rgb(0x10, 0x18, 0x20);
 /// `theme::PINK`.
 pub const PINK: Rgb = Rgb(0xE5, 0x9B, 0xDC);
 /// `theme::WARN_BORDER`.
 pub const WARN_BORDER: Rgb = Rgb(0xF5, 0xB5, 0x47);
+/// `theme::DANGER_TEXT`.
+pub const DANGER_TEXT: Rgb = Rgb(0x8A, 0x14, 0x26);
 
-/// Surface background.
+/// Surface background without a design, and the bands of the curtain.
 pub const BACKGROUND: Rgb = BLUE;
-/// Ring while idle.
-pub const RING_IDLE: Rgb = PALE_4;
-/// Ring while scanning.
-pub const RING_SCANNING: Rgb = PALE;
-/// Ring after a failed scan.
-pub const RING_NOT_RECOGNIZED: Rgb = WARN_BORDER;
-/// The star mark.
-pub const STAR: Rgb = PINK;
+/// Surface background behind the banner: its blue island must be visible.
+pub const BANNER_BACKGROUND: Rgb = INK;
 /// Label text.
 pub const LABEL: Rgb = PALE;
-/// The remote camera view line (GitHub #763): the warning colour, never used by the idle or
-/// scanning widget.
+/// The remote camera view line (GitHub #763): the warning colour, never used by an
+/// idle or scanning design.
 pub const REMOTE_VIEW: Rgb = WARN_BORDER;
+
+/// What lies behind `design`.
+#[must_use]
+pub fn ground(design: Design) -> Rgb {
+    if design == Design::Banner {
+        BANNER_BACKGROUND
+    } else {
+        BACKGROUND
+    }
+}
 
 /// Linear mix `a·(1 − t) + b·t` per channel, rounded; `t` clamped to `[0, 1]`, non-finite = 0.
 #[must_use]
@@ -57,15 +63,4 @@ pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
 )]
 pub(crate) fn to_u8(value: f32) -> u8 {
     value.clamp(0.0, 255.0) as u8
-}
-
-/// Ring colour of a presented state.
-#[must_use]
-pub fn ring_color(presented: Presented) -> Rgb {
-    match presented {
-        Presented::Idle => RING_IDLE,
-        // GitHub #680: the intent prompt is a running scan.
-        Presented::Scanning | Presented::AwaitingIntent => RING_SCANNING,
-        Presented::NotRecognized => RING_NOT_RECOGNIZED,
-    }
 }

@@ -18,6 +18,8 @@ path = "src/main.rs"
 
 [dependencies]
 soos-lockstatus = { workspace = true }
+# The user's design of the lock screen (GitHub #1008).
+soos-lock-eyes = { workspace = true }
 smithay-client-toolkit = { workspace = true }
 clap = { workspace = true }
 

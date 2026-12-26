@@ -62,7 +62,7 @@ fn test_b1_unique_nonce_per_write() {
 fn test_b1_file_on_disk_is_encrypted() {
     let tmp = TempDir::new().expect("tempdir");
     let key = MasterKey::generate().expect("key");
-    let store = BiometricStore::new(tmp.path(), key).expect("store init");
+    let store = BiometricStore::new(tmp.path().join("biometrics"), key).expect("store init");
 
     let floats = vec![0.12345_f32, 0.67890_f32, -0.45678_f32];
     let template = BiometricTemplate::new(

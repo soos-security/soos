@@ -1153,7 +1153,9 @@ soos Brand Direction Applied to the `soos-remote` Web App" in `AI/DECISIONS.md`)
   `startViewTransition` is skipped.
   Engines without `linear()`, `@starting-style` or View Transitions (section 2i) get a
   `cubic-bezier` spring fallback or today's instant change; no polyfill.
-- **Icons.** `icon.svg` (also the favicon) is the owner's star mark. `apple-touch-icon.png`
+- **Icons.** `icon.svg` (also the favicon) is the owner's star mark: the blue square with the two
+  pale star spikes on top, no shape edge to edge with another (ADR 2026-12-26 "The SOOS Logo Is One
+  Welded Shape"; the PNG files below did not change with that drawing). `apple-touch-icon.png`
   (180 x 180, opaque RGB, deterministic bytes) is generated from it on a developer machine:
 
   ```bash

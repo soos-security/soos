@@ -28,7 +28,7 @@ use soos_camera_v4l::{
 };
 use soos_gui::camera_status::{camera_status_banner, BannerSeverity};
 use soos_gui::{IpcCameraManager, IpcPreviewError};
-use soos_protocol::codec::{decode, encode, encode_preview};
+use soos_protocol::codec::{decode, decode_preview, encode, encode_preview};
 use soos_protocol::types::{
     PreviewResponse, ReasonClass, Request, Response, Verdict, CURRENT_VERSION,
     MAX_PREVIEW_MESSAGE_SIZE,
@@ -117,6 +117,41 @@ fn test_probe_preview_rejects_oversized_declared_length() {
     assert_eq!(
         IpcPreviewError::Protocol.kind(),
         CameraErrorKind::SourceProtocol
+    );
+    server.join().unwrap();
+}
+
+/// Matrix CHT5: a refusal bound to another request is a protocol error, never a frame, even
+/// when its bytes also decode as a well-formed `PreviewResponse`.
+#[test]
+fn test_probe_preview_never_reads_a_foreign_refusal_as_a_frame() {
+    let mut resp = Response {
+        version: CURRENT_VERSION,
+        request_id: [0x11; 32],
+        verdict: Verdict::ProtocolError,
+        reason_class: ReasonClass::UidMismatch,
+        issued_monotonic_ns: 1_000_000_000,
+        expires_monotonic_ns: 3_000_000_000,
+    };
+    // As a preview: version, sequence, width, height, format, timestamp, length, pixels.
+    let pixels = u8::try_from(encode(&resp).unwrap().len() - 4 - 7).unwrap();
+    resp.request_id[..6].copy_from_slice(&[1, pixels, 1, 1, 0, pixels]);
+    let reply = encode(&resp).unwrap();
+    let as_frame: PreviewResponse = decode_preview(&reply).expect("the reply must be ambiguous");
+    assert_eq!(as_frame.data.len(), usize::from(pixels));
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock = socket_in(&dir);
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_request(&mut stream).expect("probe request");
+        stream.write_all(&reply).unwrap();
+        stream.flush().unwrap();
+    });
+    assert_eq!(
+        IpcCameraManager::probe_preview(&sock),
+        Err(IpcPreviewError::Protocol)
     );
     server.join().unwrap();
 }

@@ -1,6 +1,6 @@
 .pragma library
 /*
- * Reader of `soos-lockstatus --once --format text` for the KDE Plasma lock screen wallpaper
+ * Reader of `soos-lockstatus --once --format text` and `--design` for the KDE Plasma lock screen wallpaper
  * (GitHub 352 item 5; Docs/LOCKSCREEN_WIDGET.md sections 5 and 15).
  *
  * The bridge prints one of a closed set of strings: nothing (idle, and every transport error),
@@ -17,10 +17,17 @@ var REMOTE_VIEW_SEPARATOR = "  ";
 /* Root-owned locations only, picked by where the package itself is installed. */
 var SYSTEM_COMMAND = "/usr/bin/soos-lockstatus --once --format text";
 var LOCAL_COMMAND = "/usr/local/bin/soos-lockstatus --once --format text";
+/* The design of the lock screen (GitHub 1008), read once per lock. */
+var SYSTEM_DESIGN_COMMAND = "/usr/bin/soos-lockstatus --design";
+var LOCAL_DESIGN_COMMAND = "/usr/local/bin/soos-lockstatus --design";
 var LOCAL_PACKAGE_PREFIX = "file:///usr/local/share/";
 
 /* The only states ever shown. */
 var STATE_NAMES = ["idle", "scanning", "not_recognized", "awaiting_intent"];
+
+/* The only designs, and the one of every doubt. */
+var DESIGN_NAMES = ["curtain", "banner", "eyes", "off"];
+var DEFAULT_DESIGN = "banner";
 
 function idleView() {
     return {state: "idle", remoteView: false};
@@ -32,6 +39,10 @@ function commandFor(packageUrl) {
     if (url.indexOf(LOCAL_PACKAGE_PREFIX) === 0)
         return LOCAL_COMMAND;
     return SYSTEM_COMMAND;
+}
+
+function designCommandFor(packageUrl) {
+    return commandFor(packageUrl) === LOCAL_COMMAND ? LOCAL_DESIGN_COMMAND : SYSTEM_DESIGN_COMMAND;
 }
 
 function scanState(words) {
@@ -69,14 +80,24 @@ function parse(stdout) {
 }
 
 /*
- * The view of one finished run of the Plasma5Support "executable" engine. Only "exit code",
- * "exit status" and "stdout" are read; "stderr" never is.
+ * What one finished run of the Plasma5Support "executable" engine printed, null when it failed.
+ * Only "exit code", "exit status" and "stdout" are read; "stderr" never is.
  */
-function fromExecutable(data) {
+function printed(data) {
     if (data === null || typeof data !== "object")
-        return idleView();
+        return null;
     /* Numbers or enum values: QProcess::NormalExit is 0. Missing keys read NaN. */
     if (Number(data["exit code"]) !== 0 || Number(data["exit status"]) !== 0)
-        return idleView();
-    return parse(data["stdout"]);
+        return null;
+    return data["stdout"];
+}
+
+function fromExecutable(data) {
+    return parse(printed(data));
+}
+
+/* An older soos-lockstatus has no --design: it fails, and the banner shows. */
+function designFrom(data) {
+    var word = printed(data);
+    return DESIGN_NAMES.indexOf(word) >= 0 ? word : DEFAULT_DESIGN;
 }

@@ -62,7 +62,7 @@ fn exists(rel: &str) -> bool {
 
 /// QML or JS text without `//` line comments and `/* */` block comments (a `//` inside a
 /// string literal, such as a `file:///` URL, is kept).
-fn code_only(text: &str) -> String {
+pub(crate) fn code_only(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let bytes: Vec<char> = text.chars().collect();
     let mut i = 0;

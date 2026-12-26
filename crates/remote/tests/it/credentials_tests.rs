@@ -256,7 +256,7 @@ fn bounded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
 /// a FIFO (never blocks), an empty or oversize file are refused.
 #[test]
 fn test_rmc_credential_store_file_rules() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let path = store_path(dir.path());
     let uid = own_uid();
     let all = keys();
@@ -359,7 +359,7 @@ fn temp_files(dir: &Path) -> Vec<String> {
 /// directory is refused; a changed file stamp makes `load` re-read.
 #[test]
 fn test_rmc_credential_store_atomic_update() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let path = store_path(dir.path());
     let uid = own_uid();
     let all = keys();
@@ -456,8 +456,8 @@ fn test_rmc_credential_store_atomic_update() {
 /// bytes and mode, and the store file is not written.
 #[test]
 fn test_rmc_credential_store_lock_file_is_never_followed() {
-    let dir = tempfile::tempdir().unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
+    let elsewhere = tempdir_0755();
     let path = store_path(dir.path());
     let uid = own_uid();
     let target = elsewhere.path().join("victim");

@@ -383,9 +383,9 @@ fn test_atw5_config_values_never_reach_debug_or_errors() {
 
 #[test]
 fn test_ana_load_config_with_android_reads_the_file() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let path = dir.path().join("remote.toml");
-    std::fs::write(&path, with_android(&valid_table())).unwrap();
+    write_file_mode(&path, with_android(&valid_table()).as_bytes(), 0o644);
     let loaded = load_config_with_android(&path, None).unwrap();
     assert_eq!(loaded.android.unwrap().package(), PACKAGE);
     assert_eq!(
@@ -529,7 +529,7 @@ fn test_ana_route_asset_links() {
 /// [`Harness::start_with`] with an optional `[android]` override.
 async fn start(options: Options, android: Option<AndroidAppConfig>) -> Harness {
     let frozen = FrozenClock::hold();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let path = dir.path().join("remote.sock");
     let store_path = dir.path().join(CREDENTIALS_FILE_NAME);
     let owner = Authenticator::owner();
@@ -787,7 +787,7 @@ fn test_atw5_check_assertion_refuses_the_app_origin_for_every_purpose() {
     use soos_remote::identity::{ClientHint, PathClass};
     use zeroize::Zeroizing;
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let store_path = dir.path().join(CREDENTIALS_FILE_NAME);
     let owner = Authenticator::owner();
     write_store(&store_path, &[StoredPasskey::of(&owner)]);

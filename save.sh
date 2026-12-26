@@ -445,33 +445,28 @@ if [[ "$PUSH_PR" == "true" ]]; then
     # Mirror the committed AI/BACKLOG.md checkboxes to the GitHub issue (never writes the
     # backlog, so the tree stays clean after the push). A gh/network failure is reported and
     # does not abort: the branch is already pushed and the sync can be re-run by hand.
-    CLOSES_KEYWORD=""
+    ISSUE_REFERENCE=""
     if [[ -f "./scripts/sync_issue.py" ]]; then
         info "Mirroring committed AI/BACKLOG.md checkboxes to the GitHub issue..."
         if ! python3 ./scripts/sync_issue.py --auto --branch "$CURRENT_BRANCH"; then
             warn "GitHub issue sync FAILED (see above); nothing local was changed."
             warn "Re-run: python3 scripts/sync_issue.py --auto --branch $CURRENT_BRANCH"
         fi
-        GITHUB_ISSUE_ID=$(python3 -c "
-import os
-from scripts.sync_issue import BRANCH_TO_ISSUE, BACKLOG_TO_GITHUB, get_current_branch
-b = os.environ.get('CURRENT_BRANCH') or get_current_branch() or ''
-bi = BRANCH_TO_ISSUE.get(b)
-if bi and bi in BACKLOG_TO_GITHUB:
-    print(BACKLOG_TO_GITHUB[bi])
-" 2>/dev/null || true)
-        if [[ -n "$GITHUB_ISSUE_ID" ]]; then
-            CLOSES_KEYWORD="
-
-Closes #$GITHUB_ISSUE_ID"
-            info "Associated with GitHub Issue #$GITHUB_ISSUE_ID (will auto-close on merge)."
+        # "Closes" only when the whole issue is delivered: GitHub closes it on merge.
+        if ! ISSUE_REFERENCE=$(python3 ./scripts/sync_issue.py --print-issue-reference --branch "$CURRENT_BRANCH"); then
+            warn "Could not read the issue reference; add it to the pull request by hand."
+            ISSUE_REFERENCE=""
+        fi
+        if [[ -n "$ISSUE_REFERENCE" ]]; then
+            info "Pull request reference: $ISSUE_REFERENCE"
         fi
     fi
 
     FIRST_LINE=$(echo "$COMMIT_MSG" | head -n 1)
     PR_BODY="## Summary
 $COMMIT_MSG
-$CLOSES_KEYWORD
+
+$ISSUE_REFERENCE
 
 ## Automated Quality & Security Checks
 - [x] cargo fmt (official formatting)

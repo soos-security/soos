@@ -1,6 +1,11 @@
 //! Surface geometry and memory bounds.
 
-use soos_lockstatus::motion::SLIDE_PX;
+use soos_lock_eyes::design::Design;
+use soos_lockstatus::format::REMOTE_VIEW_TEXT;
+
+use crate::font::{text_width, GLYPH_H};
+use crate::scene::drawn;
+use crate::shapes::{ISLAND_HEIGHT, ISLAND_WIDTH};
 
 /// Layer surfaces created at most (one per output).
 pub const MAX_OUTPUTS: usize = 8;
@@ -19,27 +24,30 @@ pub const BUFFERS_PER_SURFACE: usize = MAX_BUFFERS_PER_SURFACE;
 /// Alignment of a buffer slot in a shared-memory pool (smithay-client-toolkit's
 /// `SlotPool::new_slot` rounds every slot up to 64 bytes).
 pub const SHM_SLOT_ALIGN: usize = 64;
-/// Vertical position of the widget centre (below swaylock's centred indicator).
-pub const WIDGET_CENTER_Y_FRACTION: f32 = 0.78;
 
-/// Ring radius as a fraction of the shorter surface side.
-const RADIUS_FRACTION: f32 = 0.045;
-/// Smallest ring radius in pixels.
-const MIN_RADIUS_PX: f32 = 20.0;
-/// Largest ring radius in pixels.
-const MAX_RADIUS_PX: f32 = 72.0;
-/// Radius divisor giving the stroke width and the label scale.
-const STROKE_DIVISOR: f32 = 12.0;
-/// Thinnest ring stroke in pixels.
-const MIN_STROKE_PX: f32 = 2.0;
 /// Smallest integer label scale.
 const MIN_LABEL_SCALE: u32 = 2;
 /// Largest integer label scale.
-const MAX_LABEL_SCALE: u32 = 6;
-/// Star half-size as a fraction of the ring radius.
-const STAR_HALF_FRACTION: f32 = 0.55;
-/// Margin around everything the widget draws.
-const BOX_MARGIN_PX: f32 = 2.0;
+const MAX_LABEL_SCALE: u32 = 9;
+
+/// Width of the screen every size is drawn for.
+const DRAWN_WIDTH: f32 = 2560.0;
+/// Centre of the words of the curtain, as a share of the height.
+const CURTAIN_WORD_Y: f32 = 0.69;
+/// Centre of the words and of the logo of the banner, in units of the drawing.
+const BANNER_WORD_Y: f32 = 46.0;
+/// Centre of the logo of the banner, in units of the drawing.
+const LOGO_Y: f32 = 47.0;
+/// Width of a stroke of the logo, in units of the drawing.
+const LOGO_STROKE: f32 = 10.0;
+/// Left edge, top, length and thickness of the line of the banner, in units of the drawing.
+const LINE: [f32; 4] = [200.0, 75.0, 353.0, 6.0];
+/// Top of the remote camera view line when nothing hangs above it.
+const NOTICE_TOP_PX: u32 = 48;
+/// Space between the island and the remote camera view line.
+const NOTICE_GAP_PX: u32 = 10;
+/// Border of the remote camera view line.
+pub const NOTICE_BORDER_PX: u32 = 2;
 
 /// Integer pixel rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -158,83 +166,145 @@ pub struct Layout {
     pub width: u32,
     /// Surface height.
     pub height: u32,
-    /// Ring centre x.
+    /// What is drawn: the curtain, the banner or nothing (never the eyes, see
+    /// [`crate::scene::drawn`]).
+    pub design: Design,
+    /// Pixels per unit of the drawing, in `[0.5, 2]`.
+    pub k: f32,
+    /// Centre of everything drawn.
     pub cx: f32,
-    /// Ring centre y.
-    pub cy: f32,
-    /// Ring radius (centre of the stroke).
-    pub radius: f32,
-    /// Ring stroke width.
-    pub stroke: f32,
-    /// Half size of the star.
-    pub star_half: f32,
-    /// Integer label scale.
-    pub label_scale: u32,
-    /// Top of the label.
-    pub label_top: f32,
-    /// Top of the remote camera view line (GitHub #763), one and a half label lines below the
-    /// label top.
-    pub remote_top: f32,
-    /// Everything the widget may draw, at every shake offset, clipped to the surface.
+    /// Integer scale of the words of the state.
+    pub word_scale: u32,
+    /// Top of the words of the state.
+    pub word_top: f32,
+    /// The island of the banner.
+    pub island: Rect,
+    /// The logo of the banner; its height is four strokes, so every straight edge is sharp.
+    pub logo: Rect,
+    /// The line of the banner.
+    pub line: Rect,
+    /// The remote camera view line (GitHub #763), border included.
+    pub notice: Rect,
+    /// Everything the widget may repaint: the whole surface for the curtain, else the smallest box
+    /// around the island and the remote camera view line.
     pub widget: Rect,
 }
 
+/// Pixels per unit of the drawing.
+fn unit(width: u32) -> f32 {
+    (px_f32(width) / DRAWN_WIDTH).clamp(0.5, 2.0)
+}
+
+/// Integer scale of the bitmap font for capitals about 0.72 `size` high.
+fn font_scale(size: f32) -> u32 {
+    to_px((size * 0.72 / px_f32(GLYPH_H)).round()).clamp(MIN_LABEL_SCALE, MAX_LABEL_SCALE)
+}
+
+fn island_height(width: u32) -> u32 {
+    to_px((ISLAND_HEIGHT * unit(width)).round())
+}
+
+fn notice_height(width: u32) -> u32 {
+    let scale = font_scale(20.0 * unit(width));
+    GLYPH_H
+        .saturating_mul(scale)
+        .saturating_add(scale.saturating_mul(4))
+        .saturating_add(2 * NOTICE_BORDER_PX)
+}
+
+/// First row below everything any design hangs at the top edge.
+#[must_use]
+pub fn below_the_top(width: u32) -> u32 {
+    island_height(width)
+        .saturating_add(NOTICE_GAP_PX)
+        .max(NOTICE_TOP_PX)
+        .saturating_add(notice_height(width))
+}
+
 impl Layout {
-    /// Geometry for a `width` × `height` surface; `None` when either is zero.
+    /// Geometry of `design` on a `width` × `height` surface; `None` when either is zero.
     #[must_use]
-    pub fn for_surface(width: u32, height: u32) -> Option<Self> {
+    pub fn for_surface(width: u32, height: u32, design: Design) -> Option<Self> {
         if width == 0 || height == 0 {
             return None;
         }
-        let (w, h) = (px_f32(width), px_f32(height));
-        let radius = (w.min(h) * RADIUS_FRACTION)
-            .round()
-            .clamp(MIN_RADIUS_PX, MAX_RADIUS_PX);
-        let stroke = (radius / STROKE_DIVISOR).round().max(MIN_STROKE_PX);
-        let label_scale = to_px(radius / STROKE_DIVISOR).clamp(MIN_LABEL_SCALE, MAX_LABEL_SCALE);
-        let cx = w / 2.0;
-        let cy = h * WIDGET_CENTER_Y_FRACTION;
-        let label_top = cy + radius * 1.5;
-        let line_h = px_f32(crate::font::GLYPH_H.saturating_mul(label_scale));
-        let remote_top = label_top + line_h * 1.5;
-        // The widest label: `Not recognized`, `Remote camera view` (GitHub #763) or the intent
-        // prompt `Blink twice to unlock` (GitHub #680).
-        let label_half = px_f32(
-            [
-                soos_lockstatus::format::NOT_RECOGNIZED_TEXT,
-                soos_lockstatus::format::REMOTE_VIEW_TEXT,
-                soos_lockstatus::format::AWAITING_INTENT_TEXT,
-            ]
-            .iter()
-            .map(|text| crate::font::text_width(text, label_scale))
-            .max()
-            .unwrap_or(0),
-        ) / 2.0;
-        let reach_x = (radius + stroke / 2.0).max(label_half) + SLIDE_PX + BOX_MARGIN_PX;
-        let top = cy - radius - stroke / 2.0 - BOX_MARGIN_PX;
-        let bottom = remote_top + line_h + BOX_MARGIN_PX;
-        let x0 = to_px((cx - reach_x).floor()).min(width);
-        let x1 = to_px((cx + reach_x).ceil()).min(width);
-        let y0 = to_px(top.floor()).min(height);
-        let y1 = to_px(bottom.ceil()).min(height);
-        let widget = Rect {
-            x: x0,
-            y: y0,
-            w: x1.saturating_sub(x0),
-            h: y1.saturating_sub(y0),
+        let design = drawn(design);
+        let all = Rect {
+            x: 0,
+            y: 0,
+            w: width,
+            h: height,
+        };
+        let k = unit(width);
+        let cx = px_f32(width) / 2.0;
+        // Centred on the surface and never wider; the right half is the mirror of the left one.
+        let centred = |w: u32, y: u32, h: u32| {
+            let x = width.saturating_sub(w) / 2;
+            let y = y.min(height);
+            Rect { x, y, w, h }.intersect(&all)
+        };
+        let scaled = |value: f32| to_px((value * k).round());
+        let island = centred(scaled(ISLAND_WIDTH), 0, island_height(width));
+        let stroke = scaled(LOGO_STROKE).max(1);
+        let logo = centred(
+            stroke.saturating_mul(32),
+            scaled(LOGO_Y).saturating_sub(stroke.saturating_mul(2)),
+            stroke.saturating_mul(4),
+        );
+        let line = Rect {
+            x: island.x.saturating_add(scaled(LINE[0])),
+            y: scaled(LINE[1]),
+            w: scaled(LINE[2]),
+            h: scaled(LINE[3]).max(2),
+        }
+        .intersect(&all);
+        let (word_scale, word_y) = if design == Design::Curtain {
+            (font_scale(45.0 * k), px_f32(height) * CURTAIN_WORD_Y)
+        } else {
+            (font_scale(35.0 * k), BANNER_WORD_Y * k)
+        };
+        let word_top = (word_y - px_f32(GLYPH_H.saturating_mul(word_scale)) / 2.0).max(0.0);
+        let notice_scale = Self::notice_scale(width);
+        let notice = centred(
+            text_width(REMOTE_VIEW_TEXT, notice_scale)
+                .saturating_add(notice_scale.saturating_mul(8))
+                .saturating_add(2 * NOTICE_BORDER_PX),
+            if design == Design::Banner {
+                island.h.saturating_add(NOTICE_GAP_PX)
+            } else {
+                NOTICE_TOP_PX
+            },
+            notice_height(width),
+        );
+        let widget = match design {
+            Design::Curtain => all,
+            Design::Banner => Rect {
+                x: island.x.min(notice.x),
+                y: 0,
+                w: island.w.max(notice.w),
+                h: notice.bottom().max(island.h).min(height),
+            },
+            _ => notice,
         };
         Some(Self {
             width,
             height,
+            design,
+            k,
             cx,
-            cy,
-            radius,
-            stroke,
-            star_half: STAR_HALF_FRACTION * radius,
-            label_scale,
-            label_top,
-            remote_top,
+            word_scale,
+            word_top,
+            island,
+            logo,
+            line,
+            notice,
             widget,
         })
+    }
+
+    /// Integer scale of the words of the remote camera view line.
+    #[must_use]
+    pub fn notice_scale(width: u32) -> u32 {
+        font_scale(20.0 * unit(width))
     }
 }
