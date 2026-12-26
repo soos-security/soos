@@ -15,7 +15,8 @@
 //!
 //! The key step is the PIN blind relay ([`KeyUnlock::run`], one ceremony per account at a time,
 //! the key I/O serialized but never held while the PAM module is asked anything): the daemon
-//! finds the plugged key holding one of the user's credentials, refuses a key with fewer than
+//! finds the plugged key that proves it holds one of the user's credentials (a silent assertion
+//! verified against the store, GitHub #928), refuses a key with fewer than
 //! [`KEY_MIN_PIN_RETRIES`] PIN retries left (review MAJOR-2), sends its key-agreement point to `pam_soos.so`,
 //! forwards the encrypted PIN hash to the key and the encrypted PIN token back, and runs the
 //! assertion with the `pinUvAuthParam` the PAM module computed over the daemon's single-use
@@ -42,8 +43,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use soos_hwkey::{
-    decide, verify_unlock, ChallengeBook, FaceOutcome, KeyFactor, KeyId, KeyMode, KeyPolicy,
-    PadError, Purpose, RefuseReason, UserName, Verdict as KeyVerdict,
+    decide, verify_unlock, ChallengeBook, CredentialStore, FaceOutcome, KeyFactor, KeyId, KeyMode,
+    KeyPolicy, PadError, Purpose, RefuseReason, UserName, Verdict as KeyVerdict,
 };
 use soos_hwkey_adapter::{
     supports_relay, unlock_with_stick, AssertionRequest, AuthenticatorError, CredentialStoreFile,
@@ -82,13 +83,15 @@ pub type RelayKey = Box<dyn PinRelay + Send>;
 
 /// Finds the plugged key that holds one of the user's credentials.
 pub trait KeyOpener: Send + Sync + 'static {
-    /// The key answering a silent assertion for `allow_list`.
+    /// The key that proved, with a silent assertion verified against `store`, that it holds an
+    /// active credential of `user`.
     ///
     /// # Errors
     /// [`AuthenticatorError::NoCredentials`] when no plugged key holds one, or the error met.
     fn open_holding(
         &self,
-        allow_list: &[&[u8]],
+        store: &CredentialStore,
+        user: &UserName,
         deadline: Instant,
     ) -> Result<RelayKey, AuthenticatorError>;
 }
@@ -110,11 +113,12 @@ impl SystemKeyOpener {
 impl KeyOpener for SystemKeyOpener {
     fn open_holding(
         &self,
-        allow_list: &[&[u8]],
+        store: &CredentialStore,
+        user: &UserName,
         deadline: Instant,
     ) -> Result<RelayKey, AuthenticatorError> {
         let key =
-            HidrawRelayOpener::new(self.class_dir.clone()).open_holding(allow_list, deadline)?;
+            HidrawRelayOpener::new(self.class_dir.clone()).open_holding(store, user, deadline)?;
         Ok(Box::new(key))
     }
 }
@@ -263,7 +267,8 @@ fn key_error(error: AuthenticatorError) -> (Verdict, ReasonClass) {
         AuthenticatorError::PinInvalid
         | AuthenticatorError::PinBlocked
         | AuthenticatorError::PinAuthInvalid
-        | AuthenticatorError::NoCredentials => (Verdict::Deny, ReasonClass::PolicyRefused),
+        | AuthenticatorError::NoCredentials
+        | AuthenticatorError::Unproven => (Verdict::Deny, ReasonClass::PolicyRefused),
         _ => (Verdict::Unavailable, ReasonClass::InternalError),
     }
 }
@@ -417,8 +422,8 @@ impl KeyUnlock {
             }
         }
 
-        // 1. The plugged key holding one of the user's credentials, its PIN retries (never
-        // relayed below the floor) and its point.
+        // 1. The plugged key that proved one of the user's credentials, then its PIN retries
+        // (never relayed below the floor) and its point.
         let Some(device) = self.device_lock(step_timeout).await else {
             return Ok((Verdict::Unavailable, ReasonClass::RateLimited));
         };
@@ -430,11 +435,10 @@ impl KeyUnlock {
                 .checked_add(Duration::from_millis(KEY_OPEN_TIMEOUT_MS))
                 .ok_or(AuthenticatorError::Protocol)?;
             let loaded = store.load().map_err(|_| AuthenticatorError::Protocol)?;
-            let allow = loaded.allow_list(&open_user);
-            if allow.is_empty() {
+            if loaded.allow_list(&open_user).is_empty() {
                 return Err(OpenError::Key(AuthenticatorError::NoCredentials));
             }
-            let mut key = opener.open_holding(&allow, deadline)?;
+            let mut key = opener.open_holding(&loaded, &open_user, deadline)?;
             let info = key.relay_info(deadline)?;
             if !supports_relay(&info) {
                 return Err(OpenError::Key(AuthenticatorError::Protocol));

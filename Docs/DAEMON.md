@@ -1297,8 +1297,10 @@ success record wait for the key's `Allow`; `fallback` only on `Unavailable` /
 `CameraUnavailable`. Every other answer is sent unchanged. A key `Allow` restarts the dead-man
 countdown in every mode. The key step (`KeyUnlock::run`, one ceremony at a time per account; the
 key I/O phases are serialized, each bounded, and never held while the PAM module is asked for
-the PIN) finds the plugged key holding one of the account's credentials with a silent assertion (at
-most 4 devices, each opened by identity), reads its PIN retries (never relayed below 3; read again
+the PIN) finds the plugged key that proves it holds one of the account's credentials: a silent
+assertion over a fresh challenge, verified against the public key of the store (at most 4 devices,
+each opened by identity; one that does not verify is passed over before anything about the PIN is
+exchanged, GitHub #928, and alone gives `Deny` / `PolicyRefused` without a prompt). It then reads the key's PIN retries (never relayed below 3; read again
 under the key lock right before the PIN hash reaches the key, review MINOR-1 of #817 PR 3), relays the PIN protocol 2 messages of
 `Docs/IPC_PROTOCOL.md` §15, issues a single-use unlock challenge, runs the assertion (touch and PIN
 required), verifies it, commits its counter, and only then calls `soos_hwkey::decide`. A key `Allow`

@@ -212,7 +212,7 @@ fn test_hwk30_adr_docs_and_matrix() {
     let matrix = read("AI/VERIFICATION_MATRIX.md");
     for row in [
         "HWK23", "HWK24", "HWK25", "HWK26", "HWK27", "HWK28", "HWK29", "HWK30", "HWK31", "HWK32",
-        "HWK33", "HWK34", "HWK35", "HWK36",
+        "HWK33", "HWK34", "HWK35", "HWK36", "HWK46", "HWK47", "HWK48", "HWK49",
     ] {
         assert!(matrix.contains(&format!("| {row} ")), "matrix row {row}");
     }
@@ -252,4 +252,37 @@ fn test_hwk30_key_path_gates_and_retry_floor() {
         .find("let challenge = KeyPinChallenge {")
         .expect("challenge");
     assert!(retries < challenge, "retries read before the PIN is asked");
+}
+
+/// HWK49 (GitHub #928): the production opener, which needs a real hidraw node to run, picks the
+/// key with the tested selection loop; that loop accepts only a verified presence challenge;
+/// and the daemon asks the key nothing about the PIN before it was picked.
+#[test]
+fn test_hwk49_the_key_is_verified_before_any_pin_exchange() {
+    let relay = read("crates/hwkey-adapter/src/relay.rs");
+    let opener = fn_body(&relay, "impl RelayOpener for HidrawRelayOpener {");
+    assert_eq!(opener.matches("first_holding(").count(), 1);
+    assert!(!opener.contains("get_assertion("));
+    assert!(fn_body(&relay, "pub fn first_holding<").contains("holds_credential(&mut key,"));
+    let probe = fn_body(&relay, "pub fn holds_credential(");
+    assert!(probe.contains("Purpose::Presence"));
+    assert!(probe.contains("verify_presence(store, &challenge, &answer.response())"));
+
+    let unlock = read("crates/daemon/src/hwkey_unlock.rs");
+    let run = &unlock[unlock.find("    pub async fn run(").expect("run")..];
+    let open = run.find("opener.open_holding(").expect("key selection");
+    for call in [
+        "key.relay_info(",
+        "key.read_pin_retries(",
+        "key.key_agreement(",
+        "key.relay_pin_token(",
+    ] {
+        assert!(
+            open < run.find(call).expect(call),
+            "`{call}` before the proof"
+        );
+    }
+    let docs = read("Docs/HWKEY_ADAPTER_CRATE.md");
+    assert!(docs.contains("inline"), "the remaining limit is documented");
+    assert!(read("AI/DECISIONS.md").contains("Verified Key Before the PIN Relay"));
 }

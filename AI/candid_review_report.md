@@ -1,93 +1,91 @@
 # Candid Review Report
 
 - **Date**: 2026-12-26
-- **Target Branch**: `feat/unlock-history`
-- **Base (merge-base)**: `5a0da3db`
-- **Reviewed-Diff-Fingerprint**: `661d0b5cf812ffe7d09913718738dece2f2502d51759b6e4484d5b8b671a6eaf`
-- **Audited Files**: `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_phone_activity.md`, `AI/walkthroughs/497_unlock_history.md`, `Cargo.lock`, `Docs/ACTIVITY_CRATE.md`, `Docs/IPC_PROTOCOL.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/REMOTE_COMPANION.md`, `crates/remote/Cargo.toml`, `crates/remote/src/config.rs`, `crates/remote/src/daemon_request.rs`, `crates/remote/src/lib.rs`, `crates/remote/src/main.rs`, `crates/remote/src/routes.rs`, `crates/remote/src/server.rs`, `crates/remote/src/server/activity_handlers.rs`, `crates/remote/src/unlock_grant.rs`, `crates/remote/src/unlock_history.rs`, `crates/remote/tests/common/harness.rs`, `crates/remote/tests/it/main.rs`, `crates/remote/tests/it/owner_reachability_tests.rs`, `crates/remote/tests/it/routes_tests.rs`, `crates/remote/tests/it/self_origin_tests.rs`, `crates/remote/tests/it/tailnet_session_tests.rs`, `crates/remote/tests/it/unlock_history_tests.rs`, `scripts/install_remote.sh`, `scripts/setup.sh`, `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/lost_mode_persistence_contract.rs`, `tests/invariants/src/phone_activity_contract.rs`, `tests/invariants/src/remote_battery_contract.rs`, `tests/invariants/src/remote_companion_contract.rs`, `tests/invariants/src/setup_deps_contract.rs`
-- **Read for how this step uses them (already on `main`)**: `crates/activity/src/lib.rs`, `crates/admission/src/unlock_grants.rs`, the `LastUnlock` handler of `crates/daemon/src/dispatcher.rs`, `crates/remote/tests/it/lost_mode_other_routes_tests.rs`, ADR 2026-12-23 on lost mode
+- **Target Branch**: `fix/pin-relay-verified-key`
+- **Base (merge-base)**: `00d3c555`
+- **Reviewed-Diff-Fingerprint**: `c30e102f71b98504a773fd8319d61e6a62228cfe688161d04bd258fb5fb5c315`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_hwkey_pin_relay.md`, `AI/walkthroughs/502_pin_relay_verified_key.md`, `Docs/DAEMON.md`, `Docs/HWKEY_ADAPTER_CRATE.md`, `Docs/IPC_PROTOCOL.md`, `crates/daemon/src/hwkey_unlock.rs`, `crates/daemon/tests/it/hwkey_unlock_tests.rs`, `crates/daemon/tests/it/remote_unlock_permit_tests.rs`, `crates/hwkey-adapter/src/authenticator.rs`, `crates/hwkey-adapter/src/lib.rs`, `crates/hwkey-adapter/src/relay.rs`, `crates/hwkey-adapter/tests/it/relay_tests.rs`, `crates/hwkey/src/assertion.rs`, `crates/hwkey/src/challenge.rs`, `tests/invariants/src/hwkey_relay_contract.rs`
+- **Read for how the change lands**: `crates/hwkey/src/record.rs`, `crates/hwkey-adapter/src/{removal_monitor,ctap2,transport,hid_authenticator,hidraw,random,mock}.rs`, `crates/hwkey-adapter/tests/it/fake_key.rs`, the relay call of `crates/daemon/src/dispatcher.rs`, GitHub #928
 
 ## 1. Executive Summary
 
-Step S3 of GitHub #921 P2, read at `959df055`: the readings, the `unlock_history` switch, the client of the daemon's question and `GET|HEAD /api/activity`.
+Second pass. The change closes the reported hole: the device that receives the PIN hash is chosen by a silent assertion over a fresh random challenge, verified against the enrolled public key, and the same open descriptor is used afterwards.
 
-The code has no open defect. The route needs a web session on both paths and never extends it, the switch stops everything, the unlock flow only writes to the history after `UnlockSession` was sent, and no new code writes a log or a file.
+The first pass (fingerprint `4f08f341…`) left four MINOR findings and one SUGGESTION. All five are corrected, and the corrections introduce no defect. Two SUGGESTIONS are open, both about text or evidence; none concerns production code.
 
-The first pass, at `959df055`, asked for changes: one MINOR in a document and five suggestions. All six are corrected in `8d92bb51`. A second pass read that commit line by line: six files, documents and comments, plus three file names added to the contract LMV16. No line of production code differs. Nothing is open.
+**This review was made by reading only.** The reviewer did not compile the workspace, did not run any test, clippy or `cargo deny`, and used no hardware. The gate script `scripts/candid_subagent.sh` was run on this report; its deterministic checks (Layer 1) passed. The change was not committed yet: Layer 1 takes its file list from commits and does not see the untracked walkthrough, so it should run again after the commit.
 
-**This review was made by reading only.** The reviewer compiled nothing and ran no test, no clippy, no `cargo deny` and not Layer 1 (`scripts/candid_review.sh`). Only `candid_subagent.sh --prepare` and `--fingerprint` were run. Not checked: that the tests were written first, and the processor and memory figures of the walkthrough.
+Acceptance criteria of #928:
 
-**Given by the author, not checked here:** a lost-mode word planted in `unlock_history.rs` made LMV16 fail, and it passed again with the file restored. A full test run was in progress during the second pass; its result was not known to the reviewer.
+| Criterion | Result |
+|---|---|
+| Echoed id with an invalid signature is not selected | Met (HWK46, HWK47). "Fails before the fix" is the author's statement, not checked |
+| No PIN material exchanged with an unverified device | Met in code; HWK47 records the raw commands of the lying device |
+| Lying device first: the genuine key is selected and unlocks | Met (HWK47, HWK48) |
+| The probe costs no PIN retry | Met: HWK25 reads the count right after the probe, and HWK47 shows that the probe is one `getAssertion` |
+| ADR and crate page describe the check and the inline limit | Met |
 
-**Merge.** The tree of `4ae7201a` equals the tree of `origin/main` (`5a0da3db`), the tree of the merge `959df055` equals its first parent, and the merge-base is `5a0da3db`. The diff against `main` holds this step only: 38 files with this report, 37 without it.
+Corrections of the first pass:
+
+| First finding | Correction | Checked |
+|---|---|---|
+| Retry assertions that proved nothing | HWK47 now asserts the exact commands of the genuine key (`02 04 06 06`); the HWK48 assertion and both matrix claims are gone | Right. These assertions were new in this branch, so nothing contractual was removed |
+| ADR verdict wrong for some device orders | `first_holding` keeps `Unproven` once met, with a test; ADR, matrix, crate page and walkthrough follow | Right. A device that verifies later is still selected, because success returns first |
+| Limit described only as inline | Four places now name any device that can forward the probe | Right |
+| YubiKey not named in the ADR | Items (3) and (6) name it, and say that a key which does not count silent assertions is refused | Right |
+| Stale comments, no ADR status | Both comments and the status line corrected | Right |
 
 ## 2. Test Changes (mechanical listing)
 
-- New: `unlock_history_tests.rs` (19 tests); contracts `test_act17_memory_only_and_silent`, `test_act18_information_only`, `test_act15_the_service_wires_it_behind_the_switch`, `test_act19_setup_keeps_the_choice`.
-- Removed or changed assertions: none. The two matches of the search are the text of the S2 ADR and a doc comment of `routes.rs`.
-- New `ignore`, `should_panic` or tolerance: none. Inline test modules: none.
-- Lists that only grow, each by the new item: the files of LMV16 (4 to 7), `REMOTE_FAMILY_SRC_DIRS` (11 to 12), `REMOTE_SOOS_DEPS` (15 to 16), RMC-S4, RBS-S6, `READ_PATHS` (10 to 11), the route tables of `routes_tests.rs` and `self_origin_tests.rs`. RTSR1 also gains the two locate routes that it did not name: stronger than before.
+The search for removed or changed assertions matches only prose and doc comments. No new `ignore`, `should_panic` or tolerance, no inline test module.
+
+- `test_hwk25_silent_probe_selects_the_key_holding_a_credential`: passes a store and a user instead of an id list. Same three assertions; the accepted case is stricter (signature checked).
+- `TestOpener`, `NoKey`: new signature only.
+- `MultiOpener` (used by `test_hwk34_*`): runs the production loop `first_holding`; the assertions of HWK34 are unchanged.
+- `test_hwk30_adr_docs_and_matrix`: four matrix rows added, stricter.
+- New: three `test_hwk46_*`, two `test_hwk47_*`, two `test_hwk48_*`, one `test_hwk49_*`.
+
+No assertion that exists on `main` was weakened.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-
-- **No session.** Tailnet without a cookie, with a forged one, Funnel, `HEAD`, cross-site, another method. All refused before logind is read. The answer without a session is the same with the switch on or off, so a visitor does not learn whether the history is kept. The handler checks the session again. PASS.
-- **Session extended.** `Touch::Keep` on both paths. PASS.
-- **Answers.** `Cache-Control: no-store` like every answer, fixed error bodies, `503` after 2.5 s in all, never an old answer. Each request costs one logind read, as `/api/status` does, one at a time. PASS.
-- **Unlock flow.** Before the call it reads a clock; after it, one short `std` mutex. It never takes the Tokio mutex of the readings. A failed clock gives 0 and no note. A refused call notes nothing; a timeout and the deadline do. No verdict reads the history. PASS.
-- **Task.** Started only with the switch and `rp_id`. It is supervised and ends with the server like the other tasks. A poisoned mutex gives no note or `503`. A failed timer gives an ordinary pause of the same length, so no error can spin. Both descriptors close at the end of the pause and on cancel. PASS.
-- **Daemon.** One short connection, 750 ms at most. An older daemon gets one probe at the start and one every 10 minutes from the task only. A cut request does not ask again. PASS.
-- **Setup.** Kept as `true` or `false`, never added, never turned on, a bad value is dropped and named. PASS.
-
-### Lost mode
-
-- **A signed-in phone.** The daemon refuses faces, taps, keys, arrivals and the remote unlock, so openings after the arming have no method. The holder of a session can suspect lost mode. It is no proof: a password gives the same line. The other way round, an opening with a method practically excludes lost mode at that moment. The lock made by the arming is an event like any other, without a reason.
-- **What is new compared with `main`.** A **session alone** now gives this sign, for up to 24 hours back. On `main` a phone needed a fresh passkey check: `POST /api/unlock` answers `403 unlock_disabled` while `unlock_enabled` is `true`, which points to lost mode or the kill switch. This concerns an unattended phone inside the 15 minutes, or a copied cookie.
-- **A visitor without a session**: nothing new. An allowed tailnet login already sees the lock change live in `/api/status`.
-- **A program of the account**: nothing new. It can already ask the daemon for the remote unlock permit, whose refusal names lost mode, or for the last way of opening.
-- **A thief who holds the locked PC**: nothing. A thief who holds the phone: the case of the signed-in phone, no more.
-- **Rules.** LMV14 to LMV16 and ADR 2026-12-23 hold: no new code reads the latch or the permit, the permit is still asked at one place, and the daemon answers the same bytes in every state. PASS.
-- **Documents.** `Docs/REMOTE_COMPANION.md` section 2s and spec 2.4 state the limit truthfully. Since `8d92bb51` section 16 states it too, with the opposite sign and the fact that a session is enough.
+- Other ways to the key: `HidrawRelayOpener::open_holding` is the only production selection; info, retries, key agreement and the token request run on the key it returned. `soos-admin key enroll` still gives the PIN to a device it cannot verify, which is inherent to enrolment and out of scope. PASS
+- Challenge: 32 CSPRNG bytes per probe, a private book, consumed once, bound to the user and to `Presence`, so the answer cannot be used for an unlock. PASS
+- Answer without a credential id (one-entry list): accepted by the decoder, then refused by the signature check. PASS
+- Device swapped during the PIN entry: the verified descriptor is kept; nothing is opened again. PASS
+- Genuine key refused by the counter: the store is read before the key signs, so a concurrent commit of the removal monitor stays below the new counter. PASS for keys that count silent assertions or always report zero; the other case is documented.
+- `Unproven` kept over later errors: a lying device followed by a genuine key that times out now reads as `Deny` / `PolicyRefused` instead of `Unavailable` / `Timeout`. Both are `PAM_IGNORE`, and the hostile device is the more useful thing to log. The ADR says so. PASS
+- Several keys or users: only active credentials of the requesting user are named; another honest key answers `NoCredentials` and is passed over. PASS
 
 ### PAM Concurrency & Deadlines
-
-- `crates/pam` and the daemon are not touched. PASS.
+- `crates/pam` is untouched. The selection keeps the 3 s bound; the 5 s challenge lifetime cannot expire first. A silent hostile device can use the whole bound and the login falls back to the password (documented). PASS
 
 ### Panic Safety & Fail-Closed
-
-- No `unwrap`, `expect`, index or unchecked arithmetic in the new production code. PASS.
+- No `unwrap`, `expect` or indexing in the new production code. `Unproven` maps to `Deny` / `PolicyRefused`; every other error stays a refusal. No path to `Allow` was added: `verify_unlock` and `commit_unlock` are unchanged. PASS
 
 ### Test Integrity & Anti-Weakening
-
-- The tests can fail: a refreshed session, a probe from a request, a second question after a cut, a note before the call, a reading with the switch off and an ordinary sleep in place of the kernel timer each break a named test. Rows ACT12 to ACT19, ACT24 and ACT25 name real tests and say what they test. Row RTSR1 does too since `8d92bb51`.
-- Not proved by a test: a real sleep and waking. The walkthrough leaves it to step S6. Accepted.
+- By reading: dropping the verification fails HWK46 and HWK47; a fixed challenge fails the recorded-answer test; skipping the counter rule fails `test_hwk46_the_stored_record_decides`; returning the last error fails the new case of `test_hwk47_lying_devices_alone_select_nothing`; an extra PIN command to the genuine key fails the request list of HWK47. PASS
+- Static contract HWK49: SUGGESTION 2.
 
 ### Memory, Bounds & Secrets
-
-- No log, audit line, file, push, status, stream or `auth/state` field names an opening. No `Debug` on the runtime, the history or its view. The request line at `debug` names the route only, as for every route. 64 events, 24 hours, one session id. PASS.
+- At most four devices, taken lazily; a refused one is dropped before the next is opened. Nothing sensitive is logged. PASS
 
 ### Supply Chain & Automation
-
-- One new edge, to the workspace crate `soos-activity`. No external dependency, unit or workflow change. PASS.
+- No manifest, workflow or script changed. PASS
 
 ### English-Only Policy
-
-- No non-English text, personal path, address or private link in the added lines. One physical line per ADR. Walkthrough 497 is unique and no reference of this step still says 494. Sizes counted: `remote` 18,256 / 75,388 lines, `daemon` 19,862. PASS.
+- PASS
 
 ## 4. Detailed Findings & Action Items
 
-BLOCKER, CRITICAL and MAJOR: none. **Open: none.** The findings of the first pass, all fixed in `8d92bb51` (line numbers of `959df055`):
+1. **[SUGGESTION]** `Docs/DAEMON.md:1303` — a device that does not verify "alone gives `Deny` / `PolicyRefused`". Since `Unproven` is kept, this also holds when other devices were tried and none qualified. Correction: "and when no key qualifies gives …".
+2. **[SUGGESTION]** `tests/invariants/src/hwkey_relay_contract.rs`, end of `test_hwk49_the_key_is_verified_before_any_pin_exchange` — matrix row HWK49 says that the ADR records the remaining limit, but the test looks only for the title of the ADR. Correction: look for the limit in the ADR entry too, or shorten the matrix row.
 
-1. **[MINOR, fixed]** `AI/VERIFICATION_MATRIX.md:3281` (RTSR1): the row says that `requires_tailnet_session` is true "exactly" for eight state-changing routes and "false for every read". This change makes it true for `Activity`, a read, and changes the test that the row names. The acceptance contract now contradicts its own evidence: somebody who follows the row would remove the protection of the history. Correction: add the two locate routes and the one read, `Activity` (GitHub #921, ACT12), and write "false for every other read".
-2. **[SUGGESTION, fixed]** `AI/architect_spec_phone_activity.md:753` (section 16): the audit of the step that makes the sign visible to a phone has no line on lost mode. Correction: one row that refers to 2.4 and says that a session alone is enough, without a fresh passkey check, and that an opening with a method practically excludes lost mode at that time. The owner needs both for decision D.
-3. **[SUGGESTION, fixed]** `tests/invariants/src/lost_mode_persistence_contract.rs:238` (LMV16): the list of files that must not read lost mode does not hold `activity_handlers.rs`, `unlock_history.rs` and `unlock_grant.rs`. The code is right today; adding them keeps it so.
-4. **[SUGGESTION, fixed]** `crates/remote/src/server.rs:14` and `:1787`: both comments still say that the tailnet session is read on the "state-changing" routes only. Correction: "and the history".
-5. **[SUGGESTION, fixed]** `Docs/REMOTE_COMPANION.md:3030`: "refreshed by each request" is no longer true for `GET /api/activity`.
-6. **[SUGGESTION, fixed]** `Docs/IPC_PROTOCOL.md:688`: "once per unlock" leaves out the probe at the start and every 10 minutes while the daemon does not answer.
-
-**Accepted remainder.** A question or a probe uses one of the two connections of the account for some milliseconds. If the camera view holds the other at that moment, an unlock from the phone can be answered `503` and must be repeated. The poll of the tap notice already has this effect.
+Firmware statement of the walkthrough, read in the first pass in the public sources of pico-fido v8.0, OpenSK, Solo 1 and the Nitrokey fido-authenticator: each signs a silent assertion for an allowed credential and advances its counter. The last three were read on their current main branch, not on a release.
 
 ## 5. Final Verdict
 
 **VERDICT: APPROVED**
+
+No CRITICAL, MAJOR or MINOR finding. Not checked: compilation of the workspace, test results, the red-first claim, real keys (YubiKey included), and the scan order of two devices.

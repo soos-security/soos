@@ -58,7 +58,8 @@ pub use hidraw::{DeviceIdentity, FidoDevice};
 pub use mock::{MockAuthenticator, Touch, MOCK_PIN_RETRIES};
 pub use pin_protocol::Pin;
 pub use relay::{
-    holds_credential, supports_relay, HidrawRelayOpener, PinRelay, RelayOpener, MAX_UNLOCK_DEVICES,
+    first_holding, holds_credential, supports_relay, HidrawRelayOpener, PinRelay, RelayOpener,
+    MAX_UNLOCK_DEVICES,
 };
 pub use removal_monitor::{
     ArmChange, DeviceOpener, HidrawOpener, RemovalMonitor, RemovalStatus, StepReport,
