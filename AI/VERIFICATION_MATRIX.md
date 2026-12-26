@@ -3662,6 +3662,26 @@ Services") and the shipped default is now `Deny`. #516 and #518 are deferred (do
 
 ---
 
+## Component: `face-service-allow-list` (GitHub #927, audit 2026-12-24 finding F-001; spec `AI/architect_spec_face_service_allow_list.md`; ADR 2026-12-26)
+
+Amends FSS11: the default refusal is an allow list of logins and lock screens. The tests of FSS11 are unchanged and still pass.
+
+| ID | Criterion | Evidence | Status |
+|---|---|---|---|
+| EFS1 | With the default policy, `doas`, `please`, `chsh`, `chfn`, an arbitrary name, the empty name and near misses of a listed name are refused `Unavailable`/`PolicyRefused` although the face would match | `crates/daemon/tests/it/face_service_scope_tests.rs::test_efs1_default_refuses_every_unlisted_service`; `crates/protocol/src/service.rs` unit tests `is_face_service_false_for_everything_else`, `prop_only_listed_names_are_face_services` | ✅ Verified |
+| EFS2 | With the default policy, every listed login and lock screen and the `soos-admin` diagnostic still match | `crates/daemon/tests/it/face_service_scope_tests.rs::test_efs2_default_still_serves_logins_and_lock_screens` | ✅ Verified |
+| EFS3 | `elevation = "allow"` accepts every service, as before | `crates/daemon/tests/it/face_service_scope_tests.rs::test_efs3_explicit_allow_serves_unlisted_services_as_before`, `test_dipc04_explicit_allow_lets_every_elevation_service_through` | ✅ Verified |
+| EFS4 | `extra_face_services`, read by the real loader, adds exactly the names it holds and opens nothing else | `crates/daemon/tests/it/face_service_scope_tests.rs::test_efs4_extra_face_services_add_only_the_listed_names` | ✅ Verified |
+| EFS5 | A refusal costs no attempt: more refusals than the attempt budget leave the lock screen its face | `crates/daemon/tests/it/face_service_scope_tests.rs::test_efs5_a_refused_service_costs_no_attempt` | ✅ Verified |
+| EFS6 | A refused service never reaches the security key and wakes no camera, in the three key modes | `crates/daemon/tests/it/hwkey_unlock_tests.rs::test_efs6_a_refused_service_never_reaches_the_key` | ✅ Verified |
+| EFS7 | Under `"allow"`, a yes for `doas` or `please` is not noted as an unlock of the session | `crates/daemon/tests/it/last_unlock_tests.rs::test_efs7_doas_and_please_are_not_noted_as_an_unlock` | ✅ Verified |
+| EFS8 | The refused name is escaped in the log and the line names the key to edit | `crates/daemon/tests/it/face_service_scope_tests.rs::test_efs8_refused_service_name_is_escaped_in_the_log` | ✅ Verified |
+| EFS9 | `extra_face_services` is empty by default, bounded to 16 names, and a privilege tool, an alias, a malformed name or a wrong type is a hard config error that never repeats the value | `crates/daemon/tests/it/auth_elevation_config_tests.rs::test_efs9_extra_face_services_default_to_none`, `test_efs9_extra_face_services_are_read`, `test_efs9_privilege_tools_and_malformed_names_are_a_hard_error`, `test_efs9_extra_face_services_are_bounded`, `test_efs9_wrong_type_is_refused`; `crates/protocol/src/service.rs` unit tests `extra_face_service_accepts_a_plain_service_name_up_to_the_bound`, `extra_face_service_refuses_privilege_tools_and_malformed_names`, `prop_accepted_extra_name_is_bounded_and_grants_no_privilege` | ✅ Verified |
+| EFS10 | The list and the known privilege tools never overlap, the dispatcher refuses by allow list, and `Docs/DAEMON.md` names the same services as the code | `crates/protocol/src/service.rs` unit tests `face_services_and_elevation_services_are_disjoint`, `face_services_are_valid_unique_and_sorted`; `soos-invariants::face_service_scope_contract::test_efs10_the_default_refusal_is_an_allow_list`, `test_efs10_daemon_docs_list_every_face_service` | ✅ Verified |
+| EFS11 | The packaged `doas`, with the real `pam_soos.so` and the real daemon under systemd, is refused the face by default; with `elevation = "allow"` the same request passes the policy step | Docker harness `tests/docker/systemd_unit_acceptance_test.sh` part 7 (CI job `systemd-unit`); wiring: `soos-invariants::face_service_scope_contract::test_efs11_harness_drives_the_real_doas` | ⬜ Pending (first CI run; Docker is not installed on the development PC) |
+
+---
+
 ## Component: `escalating-face-backoff-and-pad-oracles` (Security review 2026-11-10, remediation batch 8 — GitHub #485, part of tracking issue #477)
 
 | # | Criterion | Test Method | Status |

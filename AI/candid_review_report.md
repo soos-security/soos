@@ -1,92 +1,72 @@
 # Candid Review Report
 
 - **Date**: 2026-12-26
-- **Target Branch**: `feat/unlock-history`
-- **Base (merge-base)**: `5a0da3db`
-- **Reviewed-Diff-Fingerprint**: `661d0b5cf812ffe7d09913718738dece2f2502d51759b6e4484d5b8b671a6eaf`
-- **Audited Files**: `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_phone_activity.md`, `AI/walkthroughs/497_unlock_history.md`, `Cargo.lock`, `Docs/ACTIVITY_CRATE.md`, `Docs/IPC_PROTOCOL.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/REMOTE_COMPANION.md`, `crates/remote/Cargo.toml`, `crates/remote/src/config.rs`, `crates/remote/src/daemon_request.rs`, `crates/remote/src/lib.rs`, `crates/remote/src/main.rs`, `crates/remote/src/routes.rs`, `crates/remote/src/server.rs`, `crates/remote/src/server/activity_handlers.rs`, `crates/remote/src/unlock_grant.rs`, `crates/remote/src/unlock_history.rs`, `crates/remote/tests/common/harness.rs`, `crates/remote/tests/it/main.rs`, `crates/remote/tests/it/owner_reachability_tests.rs`, `crates/remote/tests/it/routes_tests.rs`, `crates/remote/tests/it/self_origin_tests.rs`, `crates/remote/tests/it/tailnet_session_tests.rs`, `crates/remote/tests/it/unlock_history_tests.rs`, `scripts/install_remote.sh`, `scripts/setup.sh`, `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/lost_mode_persistence_contract.rs`, `tests/invariants/src/phone_activity_contract.rs`, `tests/invariants/src/remote_battery_contract.rs`, `tests/invariants/src/remote_companion_contract.rs`, `tests/invariants/src/setup_deps_contract.rs`
-- **Read for how this step uses them (already on `main`)**: `crates/activity/src/lib.rs`, `crates/admission/src/unlock_grants.rs`, the `LastUnlock` handler of `crates/daemon/src/dispatcher.rs`, `crates/remote/tests/it/lost_mode_other_routes_tests.rs`, ADR 2026-12-23 on lost mode
+- **Target Branch**: `fix/elevation-allow-list`
+- **Base (merge-base)**: `00d3c555`
+- **Reviewed-Diff-Fingerprint**: `250fb646ba5972c03e1e587b7739b1931790a476e9ce97d745d06cafce43c45d`
+- **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_face_service_allow_list.md`, `AI/walkthroughs/503_face_service_allow_list.md`, `Docs/CI_CD_AND_SECURITY.md`, `Docs/DAEMON.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/DIY_SECURITY_KEY.md`, `Docs/NIXOS.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/PAM_MODULE.md`, `README.md`, `crates/daemon/src/config.rs`, `crates/daemon/src/dispatcher.rs`, `crates/daemon/tests/it/auth_elevation_config_tests.rs`, `crates/daemon/tests/it/face_service_scope_tests.rs`, `crates/daemon/tests/it/hwkey_unlock_tests.rs`, `crates/daemon/tests/it/last_unlock_tests.rs`, `crates/daemon/tests/it/proximity_gate_tests.rs`, `crates/protocol/src/service.rs`, `tests/docker/Dockerfile.systemd`, `tests/docker/systemd_unit_acceptance_test.sh`, `tests/invariants/src/face_service_scope_contract.rs`
 
 ## 1. Executive Summary
 
-Step S3 of GitHub #921 P2, read at `959df055`: the readings, the `unlock_history` switch, the client of the daemon's question and `GET|HEAD /api/activity`.
+Under the default `[auth] elevation = "deny"`, dispatcher step 6f now accepts a face `Auth` only for an exact name of `FACE_SERVICES` or of `[auth] extra_face_services`. Every other name is refused before the key gates, the attempt reservation and the camera.
 
-The code has no open defect. The route needs a web session on both paths and never extends it, the switch stops everything, the unlock flow only writes to the history after `UnlockSession` was sent, and no new code writes a log or a file.
+No CRITICAL or MAJOR defect was found. Three MINOR findings and three suggestions are open, all in documents or in the scope of the new key. Correcting any of them changes the fingerprint and needs a new review.
 
-The first pass, at `959df055`, asked for changes: one MINOR in a document and five suggestions. All six are corrected in `8d92bb51`. A second pass read that commit line by line: six files, documents and comments, plus three file names added to the contract LMV16. No line of production code differs. Nothing is open.
-
-**This review was made by reading only.** The reviewer compiled nothing and ran no test, no clippy, no `cargo deny` and not Layer 1 (`scripts/candid_review.sh`). Only `candid_subagent.sh --prepare` and `--fingerprint` were run. Not checked: that the tests were written first, and the processor and memory figures of the walkthrough.
-
-**Given by the author, not checked here:** a lost-mode word planted in `unlock_history.rs` made LMV16 fail, and it passed again with the file restored. A full test run was in progress during the second pass; its result was not known to the reviewer.
-
-**Merge.** The tree of `4ae7201a` equals the tree of `origin/main` (`5a0da3db`), the tree of the merge `959df055` equals its first parent, and the merge-base is `5a0da3db`. The diff against `main` holds this step only: 38 files with this report, 37 without it.
+**This review was made by reading only.** Nothing was compiled and no test, clippy, `cargo deny` or Docker harness was run: a full test run by the author was in progress and its result was not known to the reviewer. Part 7 of the systemd harness has never run anywhere; it was traced by hand.
 
 ## 2. Test Changes (mechanical listing)
 
-- New: `unlock_history_tests.rs` (19 tests); contracts `test_act17_memory_only_and_silent`, `test_act18_information_only`, `test_act15_the_service_wires_it_behind_the_switch`, `test_act19_setup_keeps_the_choice`.
-- Removed or changed assertions: none. The two matches of the search are the text of the S2 ADR and a doc comment of `routes.rs`.
-- New `ignore`, `should_panic` or tolerance: none. Inline test modules: none.
-- Lists that only grow, each by the new item: the files of LMV16 (4 to 7), `REMOTE_FAMILY_SRC_DIRS` (11 to 12), `REMOTE_SOOS_DEPS` (15 to 16), RMC-S4, RBS-S6, `READ_PATHS` (10 to 11), the route tables of `routes_tests.rs` and `self_origin_tests.rs`. RTSR1 also gains the two locate routes that it did not name: stronger than before.
+- Removed or changed assertions: none. New `ignore`, `should_panic` or tolerance: none. New inline test modules: none.
+- Existing fixtures changed: the `AuthConfig { elevation }` literals of four test files get `..AuthConfig::default()` for the new field; `hwkey_unlock_tests.rs` gets an `elevation` option whose default is the former value. No assertion moves.
+- New: EFS1 to EFS9 in the daemon tests, unit and property tests in `service.rs`, EFS10 and EFS11 contracts.
+- Existing daemon tests that send an `Auth` under the default policy use listed names (`swaylock`, `gdm-password`, `login`, `soos-admin`). The names `gdm` and `admin` in `pipeline_integration_tests.rs` belong to an event and to a status request, which step 6f does not see.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-
-- **No session.** Tailnet without a cookie, with a forged one, Funnel, `HEAD`, cross-site, another method. All refused before logind is read. The answer without a session is the same with the switch on or off, so a visitor does not learn whether the history is kept. The handler checks the session again. PASS.
-- **Session extended.** `Touch::Keep` on both paths. PASS.
-- **Answers.** `Cache-Control: no-store` like every answer, fixed error bodies, `503` after 2.5 s in all, never an old answer. Each request costs one logind read, as `/api/status` does, one at a time. PASS.
-- **Unlock flow.** Before the call it reads a clock; after it, one short `std` mutex. It never takes the Tokio mutex of the readings. A failed clock gives 0 and no note. A refused call notes nothing; a timeout and the deadline do. No verdict reads the history. PASS.
-- **Task.** Started only with the switch and `rp_id`. It is supervised and ends with the server like the other tasks. A poisoned mutex gives no note or `503`. A failed timer gives an ordinary pause of the same length, so no error can spin. Both descriptors close at the end of the pause and on cancel. PASS.
-- **Daemon.** One short connection, 750 ms at most. An older daemon gets one probe at the start and one every 10 minutes from the task only. A cut request does not ask again. PASS.
-- **Setup.** Kept as `true` or `false`, never added, never turned on, a bad value is dropped and named. PASS.
-
-### Lost mode
-
-- **A signed-in phone.** The daemon refuses faces, taps, keys, arrivals and the remote unlock, so openings after the arming have no method. The holder of a session can suspect lost mode. It is no proof: a password gives the same line. The other way round, an opening with a method practically excludes lost mode at that moment. The lock made by the arming is an event like any other, without a reason.
-- **What is new compared with `main`.** A **session alone** now gives this sign, for up to 24 hours back. On `main` a phone needed a fresh passkey check: `POST /api/unlock` answers `403 unlock_disabled` while `unlock_enabled` is `true`, which points to lost mode or the kill switch. This concerns an unattended phone inside the 15 minutes, or a copied cookie.
-- **A visitor without a session**: nothing new. An allowed tailnet login already sees the lock change live in `/api/status`.
-- **A program of the account**: nothing new. It can already ask the daemon for the remote unlock permit, whose refusal names lost mode, or for the last way of opening.
-- **A thief who holds the locked PC**: nothing. A thief who holds the phone: the case of the signed-in phone, no more.
-- **Rules.** LMV14 to LMV16 and ADR 2026-12-23 hold: no new code reads the latch or the permit, the permit is still asked at one place, and the daemon answers the same bytes in every state. PASS.
-- **Documents.** `Docs/REMOTE_COMPANION.md` section 2s and spec 2.4 state the limit truthfully. Since `8d92bb51` section 16 states it too, with the opposite sign and the fact that a session is enough.
+- `doas`, `please`, `chsh`, `chfn`, `other`, the module fallback `pam_soos`, an empty name and near misses: refused. `sudo`, `su`, `runuser`, `polkit-1` and aliases: on no list, refused. PASS.
+- An alias or a privilege tool written in the extra key: `is_valid_extra_face_service` resolves aliases, the whole file is refused. PASS, with SUGGESTION 1 on the scope.
+- Other consumers of the lists: `is_elevation_service` also decides the unlock history (`dispatcher.rs:1303`); the change is stated and tested (EFS7). `canonical_service` (disable flags) is unchanged. The lock and login lists of `soos-password-alerts` are all contained in `FACE_SERVICES`. PASS.
+- `main.rs` passes `config.auth` to the dispatcher; both constructors default to `Deny`. PASS.
+- Supported logins and lockers: the names of the project's documents are on the list. `cosmic-greeter`, `waylock`, the `hyprlock` fallback to `su` and the `kde` default were checked in upstream sources. PASS.
 
 ### PAM Concurrency & Deadlines
-
-- `crates/pam` and the daemon are not touched. PASS.
+- `crates/pam` is untouched. The check is a bounded scan of short strings (23 names plus at most 16). PASS.
 
 ### Panic Safety & Fail-Closed
-
-- No `unwrap`, `expect`, index or unchecked arithmetic in the new production code. PASS.
+- No `unwrap`, indexing or arithmetic in the new production code. A bad key is a hard load error. An unknown name is a refusal, answered `Unavailable`/`PolicyRefused`. PASS.
+- Security key: the refusal returns before 7a and 7b; its answer is not empty and `wants_key` gives `None` for it in the three modes. PASS.
 
 ### Test Integrity & Anti-Weakening
-
-- The tests can fail: a refreshed session, a probe from a request, a second question after a cut, a note before the call, a reading with the switch off and an ordinary sleep in place of the kernel timer each break a named test. Rows ACT12 to ACT19, ACT24 and ACT25 name real tests and say what they test. Row RTSR1 does too since `8d92bb51`.
-- Not proved by a test: a real sleep and waking. The walkthrough leaves it to step S6. Accepted.
+- EFS1 would fail against a longer deny list (arbitrary name), EFS2 against a removed entry, EFS4 against a prefix or case-insensitive match, EFS5 against a check placed after the reservation, EFS6 against a check placed after 7a, EFS8 against `%`. PASS.
+- `prop_only_listed_names_are_face_services` compares the function with its own body: it can only fail if a rule is added. Harmless, because the unit tests carry the contract.
 
 ### Memory, Bounds & Secrets
-
-- No log, audit line, file, push, status, stream or `auth/state` field names an opening. No `Debug` on the runtime, the history or its view. The request line at `debug` names the route only, as for every route. 64 events, 24 hours, one session id. PASS.
+- Names bounded to 64 bytes and 16 entries. The refused name is printed with `Debug` and the line stays under the rejection throttle. The config error never repeats the value. PASS.
 
 ### Supply Chain & Automation
-
-- One new edge, to the workspace crate `soos-activity`. No external dependency, unit or workflow change. PASS.
+- One Ubuntu package (`opendoas`, universe) in a test image; no crate, no workflow change. PASS.
+- Part 7, traced line by line:
+  - `set -e` is off inside `$(doas_attempt_journal)`, but each failure there ends in the readiness probe, whose explicit `fail` leaves the subshell with 1 and stops the script at `log=`. PASS.
+  - `reset-failed` on an active unit clears the start-limit counter, so the two restarts cannot meet `StartLimitBurst=5`. PASS.
+  - The noble package ships `/etc/pam.d/doas` and a 4755 `/usr/bin/doas`; the Debian patch replaces `system-auth` with `@include common-auth`. PASS.
+  - Without a terminal, `doas` has no tty check before `pam_authenticate`; the password prompt then fails (`RPP_REQUIRE_TTY`) after `pam_soos.so` has answered. No hang, and `timeout 30` bounds it. PASS.
+  - `/etc/doas.conf` is created 0600 owned by root, as the parser requires. PASS.
+  - Control run: a root peer, session policy off (accepted with the mock camera only), an account with a usable password and no template: the flow reaches step 8d, which logs at `info`, the default level. PASS.
 
 ### English-Only Policy
-
-- No non-English text, personal path, address or private link in the added lines. One physical line per ADR. Walkthrough 497 is unique and no reference of this step still says 494. Sizes counted: `remote` 18,256 / 75,388 lines, `daemon` 19,862. PASS.
+- PASS.
 
 ## 4. Detailed Findings & Action Items
 
-BLOCKER, CRITICAL and MAJOR: none. **Open: none.** The findings of the first pass, all fixed in `8d92bb51` (line numbers of `959df055`):
+- **[MINOR]** `Docs/DAEMON.md:515` — the authorization table still describes the old rule: "with `"deny"`, a canonical-or-aliased privilege-granting service is refused the same way". It contradicts line 344 of the same page. Describe the allow list.
+- **[MINOR]** `Docs/DAEMON.md:350` — "Put that name in `extra_face_services`" is wrong for one known case: `hyprlock` without `/etc/pam.d/hyprlock` falls back to `su` (spec section 4). The log then shows `service="su"`, and adding `su` stops the daemon with a config error. Say to create the missing PAM file instead.
+- **[MINOR]** `tests/physical/screensaver_test.md:214` — the manual procedure still says that only `sudo`, `su`, `runuser` and `polkit-1` are refused.
+- **[SUGGESTION]** `crates/protocol/src/service.rs:92` — the extra key accepts `chsh`, `chfn`, `passwd` and `sshd`, although the ADR names `chsh` and `chfn` as part of the problem. This follows the six names of the owner decision; the documentation warns about it. Consider refusing them too.
+- **[SUGGESTION]** `crates/gui/src/onboarding.rs:92` — "It is off for sudo, su and polkit" is still true but no longer complete.
+- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md` EFS1 to EFS10 — marked Verified while the full gate was still running. Confirm its result before the push. EFS11 is correctly Pending.
 
-1. **[MINOR, fixed]** `AI/VERIFICATION_MATRIX.md:3281` (RTSR1): the row says that `requires_tailnet_session` is true "exactly" for eight state-changing routes and "false for every read". This change makes it true for `Activity`, a read, and changes the test that the row names. The acceptance contract now contradicts its own evidence: somebody who follows the row would remove the protection of the history. Correction: add the two locate routes and the one read, `Activity` (GitHub #921, ACT12), and write "false for every other read".
-2. **[SUGGESTION, fixed]** `AI/architect_spec_phone_activity.md:753` (section 16): the audit of the step that makes the sign visible to a phone has no line on lost mode. Correction: one row that refers to 2.4 and says that a session alone is enough, without a fresh passkey check, and that an opening with a method practically excludes lost mode at that time. The owner needs both for decision D.
-3. **[SUGGESTION, fixed]** `tests/invariants/src/lost_mode_persistence_contract.rs:238` (LMV16): the list of files that must not read lost mode does not hold `activity_handlers.rs`, `unlock_history.rs` and `unlock_grant.rs`. The code is right today; adding them keeps it so.
-4. **[SUGGESTION, fixed]** `crates/remote/src/server.rs:14` and `:1787`: both comments still say that the tailnet session is read on the "state-changing" routes only. Correction: "and the history".
-5. **[SUGGESTION, fixed]** `Docs/REMOTE_COMPANION.md:3030`: "refreshed by each request" is no longer true for `GET /api/activity`.
-6. **[SUGGESTION, fixed]** `Docs/IPC_PROTOCOL.md:688`: "once per unlock" leaves out the probe at the start and every 10 minutes while the daemon does not answer.
-
-**Accepted remainder.** A question or a probe uses one of the two connections of the account for some milliseconds. If the camera view holds the other at that moment, an unlock from the phone can be answered `503` and must be repeated. The poll of the tap notice already has this effect.
+Not verified: the result of any test; part 7 in a real container; the service names `lxdm` and `cinnamon-screensaver` (the spec states this limit) and the other names not listed in section 3; any lock screen on real hardware; the walkthrough's account of the red phase.
 
 ## 5. Final Verdict
 

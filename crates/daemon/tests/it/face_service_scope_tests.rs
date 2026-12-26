@@ -83,6 +83,20 @@ async fn fixture_with_dead_man(
     password_lock_fn: PasswordLockFn,
     dead_man: Option<Arc<DeadManRule>>,
 ) -> Fixture {
+    let auth = AuthConfig {
+        elevation,
+        ..AuthConfig::default()
+    };
+    fixture_with_auth(auth, lost_mode, password_lock_fn, dead_man).await
+}
+
+/// [`fixture_with_dead_man`] with a whole `[auth]` table (GitHub #927).
+async fn fixture_with_auth(
+    auth: AuthConfig,
+    lost_mode: Option<LostMode>,
+    password_lock_fn: PasswordLockFn,
+    dead_man: Option<Arc<DeadManRule>>,
+) -> Fixture {
     let temp = tempdir().unwrap();
     let sock_path = temp.path().join("daemon.sock");
     let bio_store = Arc::new(
@@ -190,7 +204,7 @@ async fn fixture_with_dead_man(
     )
     .with_expected_embedding_model(EMBEDDING_MODEL_ID)
     .with_password_lock_fn(password_lock_fn)
-    .with_auth_config(AuthConfig { elevation });
+    .with_auth_config(auth);
     if let Some(lost_mode) = lost_mode {
         dispatcher = dispatcher.with_lost_mode(lost_mode);
     }
@@ -360,6 +374,160 @@ async fn test_dipc04_deny_does_not_affect_non_elevation_services() {
     let resp = send(&fx, auth_request(fx.uid, "swaylock")).await;
     assert_eq!(resp.verdict, Verdict::Allow);
     assert_eq!(resp.reason_class, ReasonClass::FaceMatch);
+}
+
+// ---------------------------------------------------------------------------
+// GitHub #927 (audit F-001): under the default, face only for known services.
+// ---------------------------------------------------------------------------
+
+/// Names no version of soos ever listed as privilege-granting before #927, plus near misses of
+/// a listed lock screen.
+const UNLISTED_SERVICES: [&str; 12] = [
+    "doas",
+    "please",
+    "chsh",
+    "chfn",
+    "site-setuid-helper",
+    "pam_soos",
+    "sshd",
+    "",
+    "Swaylock",
+    "swaylock ",
+    "swaylock-evil",
+    "my-swaylock",
+];
+
+fn auth_from_toml(toml: &str) -> AuthConfig {
+    soos_daemon::config::DaemonConfig::from_toml_str(toml)
+        .unwrap()
+        .auth
+}
+
+async fn assert_refused(fx: &Fixture, service: &str) {
+    let resp = send(fx, auth_request(fx.uid, service)).await;
+    assert_eq!(
+        (resp.verdict, resp.reason_class),
+        (Verdict::Unavailable, ReasonClass::PolicyRefused),
+        "service {service:?}"
+    );
+}
+
+async fn assert_matched(fx: &Fixture, service: &str) {
+    let resp = send(fx, auth_request(fx.uid, service)).await;
+    assert_eq!(
+        (resp.verdict, resp.reason_class),
+        (Verdict::Allow, ReasonClass::FaceMatch),
+        "service {service:?}"
+    );
+}
+
+/// The finding itself: `doas`, `please` and any name the daemon does not know are refused like
+/// `sudo`, although the face would match.
+#[tokio::test]
+async fn test_efs1_default_refuses_every_unlisted_service() {
+    let fx = fixture(ElevationPolicy::default(), None, always_not_locked).await;
+    for service in UNLISTED_SERVICES {
+        assert_refused(&fx, service).await;
+    }
+    // The rig does match a face: the refusals above are the policy's.
+    assert_matched(&fx, "swaylock").await;
+}
+
+/// Every supported login and lock screen, and the `soos-admin test-pam` diagnostic, still reach
+/// the face. The names are written out: an entry removed from the list by mistake fails here.
+#[tokio::test]
+async fn test_efs2_default_still_serves_logins_and_lock_screens() {
+    let fx = fixture(ElevationPolicy::default(), None, always_not_locked).await;
+    // Three rigs: the fixture's limiter allows 10 attempts per window.
+    let fx2 = fixture(ElevationPolicy::default(), None, always_not_locked).await;
+    let fx3 = fixture(ElevationPolicy::default(), None, always_not_locked).await;
+    for service in [
+        "login",
+        "gdm-password",
+        "sddm",
+        "lightdm",
+        "plasmalogin",
+        "greetd",
+        "ly",
+        "lxdm",
+    ] {
+        assert_matched(&fx, service).await;
+    }
+    for service in [
+        "cosmic-greeter",
+        "hyprlock",
+        "swaylock",
+        "swaylock-plugin",
+        "gtklock",
+        "waylock",
+        "i3lock",
+        "physlock",
+    ] {
+        assert_matched(&fx2, service).await;
+    }
+    for service in [
+        "vlock",
+        "kde",
+        "xscreensaver",
+        "xfce4-screensaver",
+        "mate-screensaver",
+        "cinnamon-screensaver",
+        "soos-admin",
+    ] {
+        assert_matched(&fx3, service).await;
+    }
+}
+
+/// `elevation = "allow"` accepts every service, as before #927.
+#[tokio::test]
+async fn test_efs3_explicit_allow_serves_unlisted_services_as_before() {
+    let fx = fixture(ElevationPolicy::Allow, None, always_not_locked).await;
+    for service in ["doas", "please", "chsh", "site-setuid-helper", "pam_soos"] {
+        assert_matched(&fx, service).await;
+    }
+}
+
+/// `extra_face_services` adds exactly the names it lists, through the real loader, and opens
+/// nothing else.
+#[tokio::test]
+async fn test_efs4_extra_face_services_add_only_the_listed_names() {
+    let auth = auth_from_toml("[auth]\nextra_face_services = [\"mylock\", \"other.lock\"]\n");
+    let fx = fixture_with_auth(auth, None, always_not_locked, None).await;
+    assert_matched(&fx, "mylock").await;
+    assert_matched(&fx, "other.lock").await;
+    assert_matched(&fx, "swaylock").await;
+    for service in [
+        "sudo", "sudo-i", "doas", "polkit-1", "mylock2", "MyLock", "mylock ",
+    ] {
+        assert_refused(&fx, service).await;
+    }
+}
+
+/// A refusal costs no attempt and wakes no camera, so an unlisted tool cannot use up the
+/// attempts of the lock screen.
+#[tokio::test]
+async fn test_efs5_a_refused_service_costs_no_attempt() {
+    let fx = fixture(ElevationPolicy::default(), None, always_not_locked).await;
+    for _ in 0..12 {
+        assert_refused(&fx, "doas").await;
+    }
+    assert_matched(&fx, "swaylock").await;
+}
+
+/// The refused name is chosen by the peer: it must not be able to write its own journal line.
+#[tokio::test]
+async fn test_efs8_refused_service_name_is_escaped_in_the_log() {
+    let fx = fixture(ElevationPolicy::default(), None, always_not_locked).await;
+    let (logs, _guard) = crate::common::capture_logs();
+    assert_refused(&fx, "x\nFORGED \u{1b}[31mline").await;
+    let text = logs.contents();
+    let line = text
+        .lines()
+        .find(|l| l.contains("extra_face_services"))
+        .unwrap_or_else(|| panic!("the refusal must name the key: {text}"));
+    assert!(line.contains(r"x\nFORGED"), "{line}");
+    assert!(!text.contains('\u{1b}'), "{text}");
+    assert!(!text.lines().any(|l| l.starts_with("FORGED")), "{text}");
 }
 
 // ---------------------------------------------------------------------------
