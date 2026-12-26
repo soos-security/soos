@@ -363,6 +363,11 @@ mod remote_push_contract;
 #[cfg(all(test, unix))]
 mod remote_brand_contract;
 
+/// The SOOS logo is one welded shape everywhere (owner decision of 2026-12-26; spec
+/// AI/architect_spec_logo_single_shape.md; rows LOG1–LOG3).
+#[cfg(test)]
+mod brand_logo_contract;
+
 /// Live PC battery level in the `soos-remote` web app: read-only bounded sysfs reader, single
 /// `/sys` source, page line fed only by `event: battery`, documentation, no new dependency,
 /// bounded runtime shutdown (GitHub #346, ADR 2026-10-07; spec
@@ -464,6 +469,16 @@ mod lockscreen_adapters_contract;
 /// rows LKG1-LKG8).
 #[cfg(all(test, unix))]
 mod lockscreen_gnome_contract;
+
+#[cfg(test)]
+/// The three GNOME lock-screen designs and their setting (GitHub #924; ADR 2026-12-26 "Three
+/// Lock-Screen Designs on GNOME"; spec AI/architect_spec_gnome_lock_designs.md; rows LKD1-LKD10).
+mod lockscreen_gnome_designs_contract;
+
+#[cfg(test)]
+/// The lock-screen designs outside GNOME (GitHub #1008; ADR 2026-12-26 "The Three Lock-Screen
+/// Designs on Every Supported Locker"; rows LDE2-LDE8, LDE10-LDE12).
+mod lock_designs_contract;
 
 /// KDE Plasma 6 lock-screen adapter (a `Plasma/Wallpaper` package): metadata and file set,
 /// crash-guard root file, no unlock path or input, one Plasma5Support executable source with a
@@ -4587,7 +4602,7 @@ mod lights_contract;
 
 /// Fast build and test loop, tooling part: thin-LTO release profile with the security flags
 /// pinned, the `release-fast` and line-tables-only profiles, the nextest serial group, the docs
-/// and the ADR (GitHub #669; spec AI/architect_spec_build_perf.md; rows BP1-BP8).
+/// and the ADR (GitHub #669; spec AI/architect_spec_build_perf.md; rows BP1-BP9).
 #[cfg(all(test, unix))]
 mod build_perf_contract;
 

@@ -1,57 +1,79 @@
 /*
- * soos lock-screen card (GitHub 405, PR 4 of the lock-screen epic).
+ * soos lock-screen designs (GitHub 405, 763 and 924).
  * Colours mirror crates/gui/src/theme.rs by value (ADR 2026-10-06 "soos Brand Direction"):
- * BLUE 0047BB, PALE EDF1FF, PALE_4 C9D6FA, PINK E59BDC, WARN_BORDER F5B547.
- * The remote camera view line (GitHub 763) is amber WARN_BORDER on BLUE and never moves.
- * The ring cross-fade uses T_SHORT (180 ms) of Docs/UI_MOTION.md; reduced motion sets it to 0.
+ * BLUE 0047BB, PALE EDF1FF, PINK E59BDC, WARN_BORDER F5B547, SUCCESS 29B53B, DANGER_TEXT 8A1426;
+ * the veils are PALE, PINK and DANGER_TEXT with an opacity.
+ * The notice of the remote camera view (GitHub 763) is amber on BLUE and never moves.
  */
 
-.soos-lock-card {
-  margin-top: 48px;
-  padding: 8px;
-  border-radius: 20px;
-  border: 2px solid #C9D6FA;
-  background-color: #0047BB;
+.soos-word {
+  color: #EDF1FF;
+  font-weight: 500;
+  text-align: center;
 }
 
-.soos-lock-ring {
-  width: 40px;
-  height: 40px;
-  border-radius: 20px;
-  border: 3px solid #C9D6FA;
+.soos-word-warn {
+  color: #F5B547;
+}
+
+.soos-island {
+  color: #0047BB;
+}
+
+.soos-wordmark {
+  color: #EDF1FF;
+}
+
+.soos-line {
+  border-radius: 6px;
+  background-color: #EDF1FF;
   transition-duration: 180ms;
 }
 
-.soos-lock-ring.soos-idle {
-  border-color: #C9D6FA;
+.soos-line-track {
+  background-color: rgba(237, 241, 255, 0.28);
 }
 
-.soos-lock-ring.soos-scanning {
-  border-color: #EDF1FF;
+.soos-line-warn {
+  background-color: #F5B547;
 }
 
-.soos-lock-ring.soos-awaiting-intent {
-  border-color: #EDF1FF;
+.soos-line-good {
+  background-color: #29B53B;
 }
 
-.soos-lock-ring.soos-not-recognized {
-  border-color: #F5B547;
+.soos-band {
+  background-color: #0047BB;
 }
 
-.soos-lock-star {
-  width: 22px;
-  height: 22px;
-  color: #E59BDC;
+.soos-band-tint {
+  background-color: rgba(237, 241, 255, 0.05);
 }
 
-.soos-lock-label {
-  color: #EDF1FF;
-  font-size: 15px;
-  font-weight: bold;
-  margin-right: 10px;
+.soos-band-edge {
+  background-color: rgba(237, 241, 255, 0.16);
+}
+
+.soos-light-pink {
+  background-gradient-direction: vertical;
+  background-gradient-start: rgba(229, 155, 220, 0);
+  background-gradient-end: #E59BDC;
+}
+
+.soos-light-pale {
+  background-gradient-direction: vertical;
+  background-gradient-start: #E59BDC;
+  background-gradient-end: #EDF1FF;
+}
+
+.soos-refusal {
+  background-gradient-direction: vertical;
+  background-gradient-start: rgba(138, 20, 38, 0);
+  background-gradient-end: #8A1426;
 }
 
 .soos-lock-remote {
+  margin-top: 48px;
   padding: 6px 14px;
   border-radius: 14px;
   border: 2px solid #F5B547;
@@ -61,6 +83,11 @@
   font-weight: bold;
 }
 
-.soos-reduced-motion .soos-lock-ring {
+/* Below the banner or the eyes, instead of below the top bar. */
+.soos-lock-remote-below {
+  margin-top: 10px;
+}
+
+.soos-reduced-motion .soos-line {
   transition-duration: 0ms;
 }

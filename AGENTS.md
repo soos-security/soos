@@ -138,7 +138,7 @@ soos/
 │   ├── push-sender/        # soos-push-sender sandboxed outbound Web Push system service (DynamicUser, per-user socket)
 │   ├── lockstatus/         # soos-lockstatus user-level lock-screen scan-state bridge (hyprlock, --watch)
 │   ├── lock-widget/        # soos-lock-widget swaylock-plugin layer-shell scan widget
-│   ├── lock-eyes/          # soos-lock-eyes opt-in setting of the lock-screen eyes companion: codec, owner-checked read, atomic write (GitHub #840)
+│   ├── lock-eyes/          # soos-lock-eyes opt-in setting of the lock-screen eyes companion: codec, owner-checked read, atomic write (GitHub #840), and the design of the GNOME lock screen (GitHub #924)
 │   ├── hwkey/              # soos-hwkey pure physical security key logic: credential store rules, challenges, FIDO2 ES256 assertion verification, plain-stick pad, mode decision, lock on removal (no I/O; GitHub #817)
 │   ├── hwkey-adapter/      # soos-hwkey-adapter authenticator seam and mock, CTAPHID hidraw transport, CTAP2, PIN protocol, enrolment, PIN relay, FIDO hidraw discovery, removal monitor, 0600 credential store file (pure Rust, no libfido2; GitHub #817)
 │   ├── ctap-pin/           # soos-ctap-pin pure platform side of the CTAP2 PIN/UV auth protocols (ECDH, HKDF, AES-256-CBC, HMAC), shared by the admin CLI and the PIN blind relay of pam_soos.so (no I/O, no randomness; GitHub #817)
@@ -178,6 +178,8 @@ Compile time and peak memory are set by the largest crates: rustc compiles one c
   - `chore/<name>`: Tooling, CI, dependencies, docs (e.g. `chore/commit-convention`)
   - No other prefix is allowed (commit types such as `refactor` or `docs` are not branch prefixes). The merged historical branches `refactor/remove-ort-landmark-detector`, `refactor/vision-pipeline-3-model`, `refactor/model-ids-nextgen`, `refactor/mock-backends-nextgen` and `docs/nextgen-model-documentation` stay registered in `scripts/sync_issue.py` as frozen `LEGACY_BRANCHES`; `--check` rejects any new one.
   - The name after the prefix is lowercase kebab-case (`[a-z0-9][a-z0-9._-]*`, at most 100 characters in total). `scripts/check_branch_name.sh` enforces the rule in `save.sh`, `scripts/pr_loop.sh` and the `PR Title (Conventional Commits)` CI job, on the head branch of every pull request (GitHub #715). A pull request from `main`, including a fork's `main`, fails. The only exemption is `dependabot/` branches opened by `dependabot[bot]` from this repository.
+- **Maintainers' agents only**: the loop below applies only to an agent that works for a person with write access to `soos-security/soos`, at that person's request. Any other agent never opens a pull request, comments or merges on its own: it follows `CONTRIBUTING.md` ("Rules for external contributors", "Use of AI") and stops at the local commit, so that its user reads, builds and tests the change, then opens the pull request personally.
+- **Issue Reference**: `Closes #N` or `Fixes #N` only when the change resolves the whole issue; otherwise `Refs #N`.
 - **Autonomous Loop to Merge (MANDATORY)**:
   1. **Phase 0 — Topic Branch**: `git checkout -b <type>/<name>`. Pre-commit hook prevents direct commits to `main`.
   2. **Phases 1 to 4 — TDD Cycle**: Architect → Tester → Auditor → Developer.

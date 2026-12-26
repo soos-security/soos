@@ -14,7 +14,7 @@ pub struct Args {
     /// Poll interval in milliseconds (clamped to 250..=2000).
     #[arg(long, default_value_t = soos_lockstatus::DEFAULT_POLL_INTERVAL_MS)]
     pub interval_ms: u64,
-    /// Reduce motion (no rotation, no shake, instant colour changes).
+    /// Reduce motion (the still picture of every state).
     #[arg(long)]
     pub reduce_motion: bool,
 }

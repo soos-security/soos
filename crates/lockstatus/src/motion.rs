@@ -6,20 +6,19 @@
 
 use std::ffi::OsStr;
 
-/// `--t-short`: ring colour cross-fade.
+/// `--t-short`: the words of the banner leave, then the new ones come.
 pub const T_SHORT_MS: u64 = 180;
-/// `--t-medium`: the single Not recognized shake.
+/// `--t-medium`: the light and the red of the curtain settle after a change of state.
 pub const T_MEDIUM_MS: u64 = 260;
-/// `--t-pending`: one quarter turn of the pending star.
+/// `--t-pending`: one beat of a design while a scan runs.
 pub const T_PENDING_MS: u64 = 1200;
 /// `AMBIENT_REPAINT_MS`: ambient loop cap (at most 30 Hz).
 pub const AMBIENT_REPAINT_MS: u64 = 33;
-/// `--slide`: shake amplitude in pixels.
+/// `--slide`: how far a short movement goes, in pixels.
 pub const SLIDE_PX: f32 = 8.0;
 /// `--ease-standard`: `cubic-bezier(0.2, 0, 0, 1)`.
 pub const EASE_STANDARD: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
-/// Longest continuous pending loop of one scan: four quarter turns (a multiple of the star's
-/// 180° symmetry), below the 5 s limit of WCAG 2.2.2 (`Docs/UI_MOTION.md` §5).
+/// Longest continuous pending loop of one scan: four beats, below the 5 s limit of WCAG 2.2.2 (`Docs/UI_MOTION.md` §5).
 pub const PENDING_LOOP_MAX_MS: u64 = 4800;
 /// Environment override defined for the soos frontends by `Docs/UI_MOTION.md` §8: `1` reduces
 /// motion, `0` forces full motion.

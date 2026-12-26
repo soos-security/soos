@@ -39,11 +39,10 @@ fn main() -> ExitCode {
     // No panic message may reach stderr (hyprlock and the desktop adapters read our streams).
     std::panic::set_hook(Box::new(|_| {}));
     let raw: Vec<OsString> = std::env::args_os().collect();
-    // `--once` and `--alarm-frame` are run by hyprlock: their usage errors stay quiet.
-    let quiet = raw
-        .iter()
-        .skip(1)
-        .any(|arg| arg == "--once" || arg == "--alarm-frame" || arg == "--lost-mode");
+    // These modes are run by a lock screen: their usage errors stay quiet.
+    let quiet = raw.iter().skip(1).any(|arg| {
+        arg == "--once" || arg == "--alarm-frame" || arg == "--lost-mode" || arg == "--design"
+    });
     let args = match Args::try_parse_checked(&raw) {
         Ok(args) => args,
         Err(err) => return usage_error(&err, quiet),
@@ -53,6 +52,9 @@ fn main() -> ExitCode {
     }
     if args.lost_mode {
         return run_lost_mode(&args);
+    }
+    if args.design {
+        return run_design();
     }
     if let Some(frame) = args.alarm_svg {
         return run_alarm_svg(frame, args.frame_size);
@@ -96,6 +98,24 @@ fn run_lost_mode(args: &Args) -> ExitCode {
         // A closed stdout is not worth reporting: the locker went away.
         let _ignored = writeln!(stdout, "{text}").and_then(|()| stdout.flush());
     }
+    ExitCode::SUCCESS
+}
+
+/// `--design` (GitHub #1008): the word of the user's setting, without a newline. No daemon.
+fn run_design() -> ExitCode {
+    let design = std::panic::catch_unwind(|| {
+        soos_lock_eyes::design::chosen_design(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+            soos_lockstatus::current_uid(),
+        )
+    })
+    .unwrap_or_default();
+    let mut stdout = std::io::stdout().lock();
+    // A closed stdout is not worth reporting: the locker went away.
+    let _ignored = stdout
+        .write_all(design.word().as_bytes())
+        .and_then(|()| stdout.flush());
     ExitCode::SUCCESS
 }
 
