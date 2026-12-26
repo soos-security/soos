@@ -154,16 +154,20 @@ The owner started the app on a screen of 2560 x 1600 at one pixel per point.
 
 - **The tabs did not follow the window.** The scale stopped at 0.62, on the wrong idea that the design frame was always
   shown at two pixels per point. On that screen the interface was drawn at 62 % of the design and each pair of tabs took
-  a third of its side of the bar. The scale now goes up to 1, the size of the design; beyond it, the columns and the tabs
-  keep their share of the width. Windows as narrow as the design frame or narrower do not change, so the pictures of the
-  README are the same.
+  a third of its side of the bar. The scale now goes up to 1, the size of the design. In a window that is wider in
+  proportion than the design frame the columns and the tabs keep their share of the width. Up to 1587 points wide, a
+  window that is not low (900 x 600, 1120 x 780, 1366 x 768) does not change, nor do the pictures of the README.
 - **The start-up did not play.** This was right: the command had `--dev-store`, whose notice stays on screen, and a
   notice ends the start-up at once (DUI74). But "Play now" in Settings was offered and did nothing. While a notice is on
-  screen the row now says "A notice is on screen: the opening does not play".
+  screen or the camera has a problem, the row now says which of the two it is instead of the button.
+
+- **Found by the review.** At some scales, for example in a window of 2048 x 1152, a rounding error cut the link "More"
+  to "M...". A line now has a tenth of a point more than the room measured for it (`test_dui69_more_is_never_cut`).
 
 Contracts: the largest scale of GUX3 and DUI32 goes from 0.62 to 1 by this decision; DUI30 is checked at both scales;
-DUI31 gains the rule of the widths; DUI69, DUI98 and DUI106 gain screens of 2560 x 1536, 3440 x 1400 and 3840 x 2160.
-In DUI98 the free sides of a glyph, 2 points for letters at half the size of the design, now grow with the letters.
+DUI31 gains the rule of the widths; DUI69 and DUI106 gain windows of 2560 x 1536, 3440 x 1400 and 3840 x 2160, DUI98 the
+last two. In DUI98 the free sides of a glyph, 2 points for letters at half the size of the design, now grow with the
+letters.
 
 Time of a frame of Live in a window of 2560 x 1536, program optimized, no screen: 0.70 ms before, 0.71 ms now.
 

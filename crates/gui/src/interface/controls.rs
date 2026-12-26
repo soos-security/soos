@@ -157,7 +157,8 @@ pub fn badge(ui: &Ui, unit: Unit, at: Pos2, text: &str) {
 /// Paints one line that never leaves `rect`: it ends with an ellipsis when it is too long.
 pub fn line(ui: &Ui, rect: Rect, align: Align, text: &str, font: FontId, color: Color32) {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(1.0));
+    // A room measured for these very words may come back smaller by a rounding error.
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(1.0) + 0.1);
     let galley = ui.painter().layout_job(job);
     let x = match align {
         Align::Min => rect.min.x,

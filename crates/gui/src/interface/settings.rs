@@ -75,8 +75,8 @@ pub struct View<'a> {
     pub motion_forced: bool,
     /// Nothing moves, by choice or by the system: the start-up has nothing to play.
     pub motion_reduced: bool,
-    /// A notice is on screen: it would end the start-up at once.
-    pub warned: bool,
+    /// What would end the start-up at once.
+    pub warned: Option<&'static str>,
     /// The models were checked when the app started.
     pub models_verified: bool,
 }

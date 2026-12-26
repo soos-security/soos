@@ -39,7 +39,7 @@ struct Settings {
     preferences: Preferences,
     forced: bool,
     reduced: bool,
-    warned: bool,
+    warned: Option<&'static str>,
     state: State,
 }
 
@@ -54,7 +54,7 @@ impl Settings {
             preferences: Preferences::default(),
             forced: false,
             reduced: false,
-            warned: false,
+            warned: None,
             state: State::default(),
         };
         settings.draw();
@@ -320,7 +320,7 @@ fn test_dui65_the_rows_of_this_app() {
     assert!(settings.bench.says("Set by the command line"));
 
     // A warning ends the opening at once: the page does not offer what would not play.
-    settings.warned = true;
+    settings.warned = Some("A notice is on screen");
     settings.draw();
     assert!(!settings.bench.says("Play now"));
     assert!(settings
@@ -328,7 +328,7 @@ fn test_dui65_the_rows_of_this_app() {
         .says("A notice is on screen: the opening does not play"));
 
     // Where nothing moves there is nothing to play, and the row says so.
-    settings.warned = false;
+    settings.warned = None;
     settings.reduced = true;
     settings.draw();
     assert!(!settings.bench.says("Play now"));
@@ -503,6 +503,21 @@ fn test_dui69_every_size() {
         settings
             .bench
             .picture(&format!("dui69-{}x{}", size[0], size[1]));
+    }
+}
+
+/// DUI69: a word that was given exactly its own room is whole at every scale, whatever the rounding.
+#[test]
+fn test_dui69_more_is_never_cut() {
+    let mut widths: Vec<f32> = (0..=52).map(|step| 900.0 + 32.0 * step as f32).collect();
+    widths.push(2048.0);
+    for width in widths {
+        for height in [1040.0, 1152.0, 1240.0] {
+            let settings = Settings::new([width, height], MotionPrefs::REDUCED);
+            assert!(settings.bench.says("More"), "harness control");
+            let cut = settings.bench.cut();
+            assert!(!cut.iter().any(|text| text == "More"), "{width}x{height}");
+        }
     }
 }
 

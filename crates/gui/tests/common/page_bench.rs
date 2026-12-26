@@ -177,6 +177,14 @@ impl Bench {
             .collect()
     }
 
+    /// Every text of the last frame that ends with an ellipsis for want of room.
+    pub fn cut(&self) -> Vec<String> {
+        let cut = self.texts().into_iter();
+        cut.filter(|(text, _)| text.galley.elided)
+            .map(|(text, _)| text.galley.text().to_owned())
+            .collect()
+    }
+
     /// Every text of the last frame, with the part of its place that can be seen.
     pub fn seen(&self) -> Vec<(String, Rect)> {
         let clips = self.texts().into_iter().map(|(_, clip)| clip);

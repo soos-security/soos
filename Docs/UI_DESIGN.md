@@ -89,9 +89,10 @@ Values in design pixels (`interface/grid.rs`; matrix `DUI30` to `DUI32`).
 | Profiles | list; on the right details 739, faces on this PC 511.9 |
 | Settings | list of the sections 715, page |
 
-In a window wider than the design frame, margins and gaps keep their size; the right column, the list of the settings
-and each pair of tabs keep their share of the width (715 of 2416.2), so that a pair always ends where the column under
-it ends. In a narrow window the notch makes the tabs shorter. The heights of the right column follow the window, but never go under what their lines need: the avatar
+In a window that is wider in proportion than 2559 x 1240, or larger than the design, margins and gaps keep their size;
+the right column and the list of the settings keep their share of the width (715 of 2416.2). Each pair of tabs is as
+wide as the column under it, or a little shorter in a window as narrow as 900 points, where the notch leaves less room.
+The heights of the right column follow the window, but never go under what their lines need: the avatar
 gets shorter first, then leaves under 250 design pixels. Notices take their own row above the tiles, which get shorter;
 nothing is covered. The picture of the camera is always whole, never cut and never stretched.
 

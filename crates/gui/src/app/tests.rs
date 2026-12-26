@@ -172,14 +172,31 @@ fn test_dui74_a_known_warning_ends_the_start_up_at_once() {
     }
 }
 
-/// DUI73: while a notice is on screen the opening would end at once, so "This app" does not offer to
-/// play it, and says why.
+/// DUI73: what ends the opening at once (DUI74) also takes "Play now" away, and "This app" says which
+/// of the two it is: Settings shows the notices, but nothing about the camera.
 #[test]
-fn test_dui73_the_opening_is_not_offered_while_a_notice_is_on_screen() {
-    for warned in [false, true] {
+fn test_dui73_the_opening_is_not_offered_when_it_would_end_at_once() {
+    type Set = fn(&mut SoosApp);
+    let notice = Some("A notice is on screen: the opening does not play");
+    let camera = Some("The camera has a problem: the opening does not play");
+    let cases: [(Set, Option<&str>); 6] = [
+        (|_| {}, None),
+        (viewed, notice),
+        (alarm, notice),
+        (
+            |app| app.store_banner = Some("Developer store".to_owned()),
+            notice,
+        ),
+        (
+            |app| app.failure = Some(Failure::of("It did not work.".to_owned(), None)),
+            notice,
+        ),
+        (no_camera, camera),
+    ];
+    for (set, why) in cases {
         let mut window = Window::new();
-        window.app.store_banner = warned.then(|| "Developer store".to_owned());
         window.app.reveal.end();
+        set(&mut window.app);
         for words in ["Settings", "This app"] {
             window.click(words);
             for _ in 0..60 {
@@ -187,10 +204,13 @@ fn test_dui73_the_opening_is_not_offered_while_a_notice_is_on_screen() {
             }
         }
         let said = window.draw();
-        let says = |words: &str| said.iter().any(|text| text == words);
-        assert_eq!(says("Play now"), !warned, "{said:?}");
-        let why = "A notice is on screen: the opening does not play";
-        assert_eq!(says(why), warned, "{said:?}");
+        assert_eq!(said.iter().any(|text| text == "Play now"), why.is_none());
+        let reason = said.iter().find(|text| text.ends_with("does not play"));
+        assert_eq!(reason.map(String::as_str), why, "{said:?}");
+        window.app.play_opening(&window.ctx.clone());
+        window.draw();
+        let plays = window.app.reveal.phase() == RevealPhase::Running;
+        assert_eq!(plays, why.is_none(), "what the page says is what happens");
     }
 }
 

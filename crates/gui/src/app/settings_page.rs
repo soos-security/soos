@@ -39,7 +39,7 @@ impl SoosApp {
             preferences: self.preferences,
             motion_forced: self.motion.is_forced(),
             motion_reduced: crate::motion::prefs(page.ui.ctx()).reduced,
-            warned: self.warns(&self.render_notices()),
+            warned: self.warning(&self.render_notices()),
             models_verified: self.models_verified,
         };
         settings::show(page, &view, &mut self.look.settings)
