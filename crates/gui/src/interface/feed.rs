@@ -85,9 +85,17 @@ pub fn caption(ui: &Ui, unit: Unit, place: Rect, text: &str, up: f32) {
 /// Seconds after which a frame says nothing of the present any more.
 const FRESH_S: f64 = 1.0;
 
+/// Seconds without a lit picture after which the camera is said to give a black one: an infrared
+/// light may light every other picture only.
+const DARK_S: f64 = 0.3;
+
 /// The frame on screen, and when it came.
 #[derive(Default)]
-pub struct Fresh(Option<(u64, f64)>);
+pub struct Fresh {
+    at: Option<(u64, f64)>,
+    /// Since when no picture had light or a face in it.
+    dark: Option<f64>,
+}
 
 impl Fresh {
     /// `frame`, unless nothing new came for a second: what it says is not a reading any more.
@@ -97,16 +105,31 @@ impl Fresh {
         frame: Option<&'f LatestFrameData>,
     ) -> Option<&'f LatestFrameData> {
         let now = ctx.input(|i| i.time);
-        self.0 = frame.map(|frame| match self.0 {
-            Some((sequence, since)) if sequence == frame.sequence => (sequence, since),
-            _ => (frame.sequence, now),
-        });
-        let left = self.0?.1 + FRESH_S - now;
+        let Some(shown) = frame else {
+            *self = Self::default();
+            return None;
+        };
+        let since = match self.at {
+            Some((sequence, since)) if sequence == shown.sequence => since,
+            _ => {
+                let dark = shown.detections.is_empty() && shown.is_black();
+                self.dark = dark.then(|| self.dark.unwrap_or(now));
+                now
+            }
+        };
+        self.at = Some((shown.sequence, since));
+        let left = since + FRESH_S - now;
         if left <= 0.0 {
             return None;
         }
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
         frame
+    }
+
+    /// Whether the camera gives a black picture, and not one dark picture between two lit ones.
+    pub fn black(&self, ctx: &Context) -> bool {
+        let now = ctx.input(|i| i.time);
+        self.dark.is_some_and(|since| now - since >= DARK_S)
     }
 }
 

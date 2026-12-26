@@ -408,7 +408,7 @@ fn test_dui34_letters_are_readable_on_both_ends_of_the_glass() {
 
 /// DUI119: the interface is written in the Geist of its design, two weights, and a number that
 /// changes does not move: every digit has the same width. A letter that Geist does not have comes
-/// from the built-in font, never as an empty box.
+/// from the built-in font, which has Greek and Cyrillic.
 #[test]
 fn test_dui119_the_interface_is_written_in_geist() {
     use eframe::egui::{FontFamily, FontId};

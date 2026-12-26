@@ -296,7 +296,8 @@ pub fn show(
         _ => verdict(fresh, &view.with),
     };
     let said = score.follow(page.ui.ctx(), fresh, said);
-    let picture = picture_tile(page, tiles.get(0), view, fresh);
+    let black = score.shown.black(page.ui.ctx());
+    let picture = picture_tile(page, tiles.get(0), view, fresh, black);
     let warns = rows(fresh)
         .iter()
         .filter_map(|(_, (_, tone))| *tone)
@@ -328,6 +329,7 @@ fn picture_tile(
     tile: Rect,
     view: &View<'_>,
     fresh: Option<&LatestFrameData>,
+    black: bool,
 ) -> Option<Ask> {
     let place = match feed::show(page, tile, &view.feed) {
         Ok(place) => place,
@@ -341,7 +343,7 @@ fn picture_tile(
     });
     let sentence = fresh.and_then(|frame| match frame.detections.len() {
         _ if frame.failed => None,
-        0 if frame.is_black() => Some(feed::BLACK),
+        0 if black => Some(feed::BLACK),
         0 => Some("No face in view"),
         1 => None,
         _ => Some("Several faces in view. Only one person at a time."),

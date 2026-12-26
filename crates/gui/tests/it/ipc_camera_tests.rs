@@ -348,3 +348,63 @@ fn test_dui117_the_end_of_a_connection_is_not_a_failure_of_the_camera() {
     drop(manager);
     let _ = std::fs::remove_file(&sock_path);
 }
+
+/// Serves three pictures on the first connection, then gives every stream to `then`.
+fn after_three_pictures(
+    tag: &str,
+    then: fn(UnixStream) -> Option<UnixStream>,
+) -> (PathBuf, Arc<AtomicU64>) {
+    let sock_path = temp_socket(tag);
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let connections = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&connections);
+    std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                for number in 1..=3 {
+                    let _ = read_request(&mut stream);
+                    let _ = stream.write_all(&frame(number));
+                }
+            }
+            kept.extend(then(stream));
+        }
+    });
+    (sock_path, connections)
+}
+
+/// DUI117: a service that takes the connection and hangs up without an answer is a failure at once.
+/// The picture does not stay, and the app does not connect again without a pause.
+#[test]
+fn test_dui117_a_service_that_only_hangs_up_is_a_failure() {
+    let (sock_path, connections) = after_three_pictures("hang-up", |_| None);
+    let manager = IpcCameraManager::spawn(&sock_path);
+    assert!(wait_until(Duration::from_secs(1), || {
+        manager.notify_activity();
+        manager.last_error() == Some(IpcPreviewError::Io) && !manager.is_ready()
+    }));
+    let before = connections.load(Ordering::SeqCst);
+    for _ in 0..50 {
+        manager.notify_activity();
+        assert!(!manager.is_ready());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(connections.load(Ordering::SeqCst) < before + 12);
+    drop(manager);
+    let _ = std::fs::remove_file(&sock_path);
+}
+
+/// DUI117: a service that answers no more, without hanging up, is a failure after the time given to
+/// one answer (2.5 s), not after the time of two.
+#[test]
+fn test_dui117_a_service_that_hangs_is_a_failure_after_one_answer() {
+    let (sock_path, _) = after_three_pictures("silent", Some);
+    let manager = IpcCameraManager::spawn(&sock_path);
+    assert!(wait_until(Duration::from_secs(4), || {
+        manager.notify_activity();
+        manager.last_error() == Some(IpcPreviewError::Io) && !manager.is_ready()
+    }));
+    drop(manager);
+    let _ = std::fs::remove_file(&sock_path);
+}

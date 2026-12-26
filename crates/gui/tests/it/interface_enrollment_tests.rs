@@ -619,11 +619,18 @@ fn test_dui83_a_picture_that_could_not_be_analysed_gives_no_advice() {
 /// DUI118: nobody is asked to centre their face in front of a camera that sees nothing.
 #[test]
 fn test_dui118_a_black_picture_asks_for_light_and_not_for_a_face() {
+    const BLACK: &str = "Black picture. Check the cover and the light of the camera.";
     let black = LatestFrameData {
         rgb: Zeroizing::new(vec![0; 320 * 240 * 3]),
         detections: Vec::new(),
         pad_result: None,
+        sequence: NOW + 1,
         ..frame()
+    };
+    let wait = |page: &mut Enroll, frames| {
+        for _ in 0..frames {
+            page.draw();
+        }
     };
     for (phase, reading) in [
         (EnrollmentPhase::Ready, None),
@@ -632,10 +639,52 @@ fn test_dui118_a_black_picture_asks_for_light_and_not_for_a_face() {
             Some(said(0, Feedback::PromptHoldStill)),
         ),
     ] {
-        let page = Enroll::new(phase, reading).with(|page| page.frame = Some(black.clone()));
-        page.must_say(&["Black picture. Check the cover and the light of the camera."]);
+        let mut page = Enroll::new(phase.clone(), reading.clone())
+            .with(|page| page.frame = Some(black.clone()));
+        wait(&mut page, 25);
+        page.must_say(&[BLACK]);
         assert!(!page.says("Center your face in the frame"));
         assert!(!page.says("Hold still"));
+        page.bench.veil = Veil::coming(0.05);
+        page.draw();
+        assert!((page.bench.strength(BLACK) - 1.0).abs() < 1e-6, "a warning");
+        wait(&mut page, 60);
+        assert!(!page.says(BLACK), "a camera that stopped");
+
+        // A face that was found says more than the light.
+        let mut page = Enroll::new(phase, reading).with(|page| {
+            page.frame = Some(LatestFrameData {
+                rgb: Zeroizing::new(vec![0; 320 * 240 * 3]),
+                sequence: NOW + 1,
+                ..frame()
+            });
+        });
+        wait(&mut page, 25);
+        assert!(!page.says(BLACK));
+    }
+}
+
+/// DUI118, DUI84: a refusal stays readable when the person covers the camera right after it.
+#[test]
+fn test_dui118_a_black_picture_does_not_hide_a_refusal() {
+    let mut page = Enroll::new(
+        EnrollmentPhase::Running,
+        Some(said(6, Feedback::PromptHoldStill)),
+    );
+    page.hear(EnrollmentReading {
+        refusals: 1,
+        ..said(4, Feedback::PromptTurnLeft)
+    });
+    page.frame = Some(LatestFrameData {
+        rgb: Zeroizing::new(vec![0; 320 * 240 * 3]),
+        detections: Vec::new(),
+        pad_result: None,
+        sequence: NOW + 1,
+        ..frame()
+    });
+    for _ in 0..30 {
+        page.draw();
+        page.must_say(&["A live face is required"]);
     }
 }
 

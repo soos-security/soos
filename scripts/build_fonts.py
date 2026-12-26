@@ -7,7 +7,9 @@ Usage: PYTHONPATH=<folder with fontTools and brotli> scripts/build_fonts.py <sou
 https://github.com/vercel/geist-font, tag v1.10.0. A file that is not the official one is refused.
 The letters are not redrawn: signs the interface never writes are left out, and digits all have the
 same width, so a number that changes does not move. The same source gives the same bytes
-(fontTools 4.69.1, brotli 1.2.1). Developer tool: nothing in a build or an installation runs it.
+(fontTools 4.69.1, brotli 1.2.1). The two TTF files go to `crates/gui/fonts/`; `Geist.woff2` goes to
+`crates/remote/assets/` under the name `geist-<first 8 digits of its SHA-256>.woff2`.
+Developer tool: nothing in a build or an installation runs it.
 """
 
 import hashlib

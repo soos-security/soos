@@ -287,16 +287,8 @@ fn picture_tile(
 
     // What is not about the picture is said without one too.
     let foot = place.unwrap_or_else(|| tile.shrink(page.unit.px(15.4)));
+    let black = organ.shown.black(&ctx);
     match (state, &view.enrollment.phase, view.frame()) {
-        (State::Ready | State::Running, _, Some(frame))
-            if fresh.is_some() && frame.detections.is_empty() && frame.is_black() =>
-        {
-            page.warning(|ui, unit| sentence(ui, unit, foot, feed::BLACK));
-        }
-        (State::Ready, _, Some(_)) => page.over(|ui, unit| {
-            marks(ui, foot);
-            sentence(ui, unit, foot, CENTER);
-        }),
         (State::Running, ..) if refused => page.warning(|ui, unit| {
             let line = "Photos and screens are refused";
             guidance_box(ui, unit, foot, "A live face is required", line);
@@ -308,6 +300,13 @@ fn picture_tile(
         (State::Running, _, Some(frame)) if frame.failed => page.warning(|ui, unit| {
             let line = "This picture could not be analysed.";
             guidance_box(ui, unit, foot, "No reading", line);
+        }),
+        (State::Ready | State::Running, ..) if fresh.is_some() && black => {
+            page.warning(|ui, unit| sentence(ui, unit, foot, feed::BLACK));
+        }
+        (State::Ready, _, Some(_)) => page.over(|ui, unit| {
+            marks(ui, foot);
+            sentence(ui, unit, foot, CENTER);
         }),
         (State::Running, _, Some(frame)) => page.over(|ui, unit| {
             let (step, feedback) =

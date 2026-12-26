@@ -605,12 +605,12 @@ preview worker stops). A problem is drawn whole on the frame it arrives (GMO22).
 | Greyscale (`format = 1`, how the daemon sends every infrared frame) | Monochrome PAD path (IR gate, IR threshold) | same |
 
 `soos-daemon` ends every connection after 30 s. `IpcCameraManager` then connects again at once and keeps the picture on
-screen: it says a failure only when the new connection fails too, or when the service hangs (200 ms or more without an
-answer) instead of hanging up.
+screen: it says a failure only when the new connection fails too. A service that hangs instead of hanging up is a
+failure after 2.5 s, the time given to one answer.
 
 A picture that arrives and has no light in it (at most one pixel in a hundred reaches
-`soos_vision::ir_liveness::IR_MIN_MEAN_LUMA`, the darkest face the infrared rule accepts) and no face is said to be
-black, in Live and in Enrollment, as a warning: "Black picture. Check the cover and the light of the camera."
+`soos_vision::ir_liveness::IR_MIN_MEAN_LUMA`, the darkest face the infrared rule accepts) and no face, for 0.3 s or more,
+is said to be black, in Live and in Enrollment, as a warning: "Black picture. Check the cover and the light of the camera."
 
 Unknown format codes used to be decoded as RGB24 and an empty preview used to leave the last
 frame frozen on screen as `Ready`. The reply buffer and the published frame copies
@@ -670,7 +670,7 @@ Failure paths without a daemon or camera (oversized, zero-length and truncated p
 daemon without camera, `EACCES` socket, direct-mode `EACCES` / `EBUSY`) are covered by
 `crates/gui/tests/it/ipc_camera_failure_tests.rs` (matrix CHT5–CHT6, GitHub #198).
 Interface: rows GUX1–GUX13, `crates/gui/tests/it/theme_tests.rs` and
-`crates/gui/tests/it/brand_layout_tests.rs`, and rows DUI30–DUI116 (§5.5). Frame pacing and stable card ids: rows GFP1–GFP3,
+`crates/gui/tests/it/brand_layout_tests.rs`, and rows DUI30–DUI119 (§5.5). Frame pacing and stable card ids: rows GFP1–GFP3,
 `crates/gui/tests/it/ipc_preview_cadence_tests.rs`, `crates/gui/tests/it/worker_pacing_tests.rs` and
 `crates/gui/tests/it/card_id_stability_tests.rs`.
 Core-dump protection: rows GND1–GND3, `crates/gui/tests/process_guard_tests.rs`.
@@ -828,4 +828,4 @@ is built without `accesskit`, so no screen reader hears them yet.
 
 The pages are tested without a window: `crates/gui/tests/common/page_bench.rs` draws a page, moves the pointer, types,
 and reads the texts and the `Ask`. With `SOOS_PAGE_PICTURES=<folder>` it also writes what was drawn as PNG files. Matrix
-rows DUI30 to DUI116.
+rows DUI30 to DUI119.

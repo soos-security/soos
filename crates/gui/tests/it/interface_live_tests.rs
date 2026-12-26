@@ -553,35 +553,48 @@ fn test_dui45_the_score_belongs_to_the_face_in_view() {
     }
 }
 
+const BLACK: &str = "Black picture. Check the cover and the light of the camera.";
+
+/// A picture of nobody, `share` pixels in a thousand at `luma` and the others almost black.
+fn lit(luma: u8, share: usize) -> LatestFrameData {
+    let pixels = 320 * 180;
+    let mut rgb = [luma; 3].repeat(share.saturating_mul(pixels) / 1000);
+    rgb.resize(pixels * 3, 3);
+    LatestFrameData {
+        rgb: Zeroizing::new(rgb),
+        ..frame(0)
+    }
+}
+
 /// DUI118: a picture with no light in it is said to be black. "No face in view" would send the person
 /// in front of a camera that sees nothing.
 #[test]
 fn test_dui118_a_black_picture_is_said_to_be_black() {
-    const BLACK: &str = "Black picture. Check the cover and the light of the camera.";
     const NO_FACE: &str = "No face in view";
-    let lit = |luma: u8, share: usize| {
-        let pixels = 320 * 180;
-        let mut rgb = [luma; 3].repeat(pixels * share / 100);
-        rgb.resize(pixels * 3, 3);
-        LatestFrameData {
-            rgb: Zeroizing::new(rgb),
-            ..frame(0)
-        }
-    };
-    // Black with the noise of a sensor, then a dim room, then one lamp in the dark.
+    // Black, the noise of a sensor and its hot pixels; then one lamp in the dark, and a dim room.
     for (picture, black) in [
-        (lit(0, 100), true),
-        (lit(12, 100), true),
-        (lit(40, 100), false),
-        (lit(200, 5), false),
+        (lit(0, 1000), true),
+        (lit(12, 1000), true),
+        (lit(255, 5), true),
+        (lit(255, 20), false),
+        (lit(40, 1000), false),
     ] {
         let mut page = Live::new(Some(&picture), NOBODY);
+        assert!(!page.bench.says(BLACK), "one picture proves nothing");
+        for _ in 0..25 {
+            page.draw();
+        }
         assert_eq!(page.bench.says(BLACK), black);
         assert_eq!(page.bench.says(NO_FACE), !black);
         if black {
             page.bench.veil = Veil::coming(0.05);
             page.draw();
             assert!((page.bench.strength(BLACK) - 1.0).abs() < 1e-6, "a warning");
+            // A camera that stopped says nothing of the light any more.
+            for _ in 0..60 {
+                page.draw();
+            }
+            assert!(!page.bench.says(BLACK));
         }
     }
     // A face that was found says more than the light.
@@ -589,7 +602,31 @@ fn test_dui118_a_black_picture_is_said_to_be_black() {
         rgb: Zeroizing::new(vec![0; 320 * 180 * 3]),
         ..frame(1)
     };
-    assert!(!Live::new(Some(&found), NOBODY).bench.says(BLACK));
+    let mut page = Live::new(Some(&found), NOBODY);
+    for _ in 0..25 {
+        page.draw();
+    }
+    assert!(!page.bench.says(BLACK));
+}
+
+/// DUI118: an infrared light may light every other picture only. That camera works, and is never said
+/// to be black.
+#[test]
+fn test_dui118_a_light_that_blinks_is_not_a_black_picture() {
+    let pictures: Vec<LatestFrameData> = (0..60)
+        .map(|sequence| LatestFrameData {
+            sequence,
+            ..lit(if sequence % 2 == 0 { 0 } else { 90 }, 1000)
+        })
+        .collect();
+    let mut page = Live::new(Some(&pictures[0]), NOBODY);
+    for picture in &pictures {
+        page.frame = Some(picture);
+        for _ in 0..2 {
+            page.draw();
+            assert!(!page.bench.says(BLACK));
+        }
+    }
 }
 
 /// What is said over the picture, and why there is none, with the way out.

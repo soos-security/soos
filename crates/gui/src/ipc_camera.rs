@@ -495,6 +495,8 @@ fn run_ipc_camera_worker(socket_path: PathBuf, state: &WorkerState) {
             thread::sleep(UNAVAILABLE_BACKOFF);
             continue;
         }
+        // shortcut: no deadline for a hung service whose queue is full (the pages stop reading the
+        // picture after 1 s), needed when a page shows more than that.
         let mut stream = match UnixStream::connect(&socket_path) {
             Ok(s) => s,
             Err(_) => {

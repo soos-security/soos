@@ -3,7 +3,7 @@
 Branch `feat/gui-interface-rework`. ADR 2026-12-25 "New Interface of the soos App". Spec
 `AI/architect_spec_desktop_interface.md`, plan evaluation `AI/plan_evaluator_report.md`. Look `Docs/UI_DESIGN.md`,
 motion `Docs/UI_MOTION.md` section 13, drawings `Docs/SCENE_CRATE.md`, settings `Docs/SETTINGS_CRATE.md`, app
-`Docs/GUI_APPLICATION.md` section 5. Matrix DUI1–DUI116.
+`Docs/GUI_APPLICATION.md` section 5. Matrix DUI1–DUI119.
 
 ## 1. What changes for a person
 
@@ -178,7 +178,8 @@ The owner saw the start-up and the tabs, and agreed to the typeface. Three chang
 - **A black picture.** Live showed a black rectangle while the light of the camera was on, and said "No face in view".
   The app draws what it receives: `soos-daemon` had chosen the infrared camera, and nothing on the way to the screen
   changes a grey picture. That the infrared light does not work is likely and not measured yet. The app now says that
-  the picture is black, in Live and in Enrollment, at full strength on the first frame (DUI118).
+  the picture is black, in Live and in Enrollment, as a warning, after 0.3 s without light: some infrared lights light
+  every other picture only (DUI118).
 - **A flash every 30 seconds.** `soos-daemon` ends every connection after 30 s. The app took this for a failure: it
   withdrew the picture and showed the card of a lost camera for a tenth of a second. It now connects again at once and
   says a failure only if that fails too (DUI117). A service that hangs is still a failure after 2.5 s.
