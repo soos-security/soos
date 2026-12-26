@@ -406,7 +406,7 @@ def issue_reference(branch, content):
     """Returns the pull request reference of the branch's GitHub issue, or None.
 
     GitHub closes the issue on merge for "Closes", so it is used only when the backlog section
-    lists sub-issues and every checkbox in it, whatever its notation, is checked.
+    lists sub-issues and every bullet checkbox ("- [ ]", "* [ ]" or "+ [ ]") in it is checked.
     """
     backlog_issue = BRANCH_TO_ISSUE.get(branch)
     github_issue = BACKLOG_TO_GITHUB.get(backlog_issue)

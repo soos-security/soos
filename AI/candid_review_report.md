@@ -2,33 +2,36 @@
 
 - **Date**: 2026-12-26
 - **Target Branch**: `chore/maintainer-autonomy-refs`
-- **Base (merge-base)**: `03e0d7c8`
-- **Reviewed-Diff-Fingerprint**: `0d797e598cbbd626c3ff6208035e5af9a6da46e486eeb0fa5db9f7053d53cb00`
+- **Base (merge-base)**: `03e0d7c8` (merge of `origin/main` at `aadbf9dd` staged, not committed)
+- **Reviewed-Diff-Fingerprint**: `f2e1a4266f20dac3a5866a6a50465456dcf808b0eada0ec6cd6dba4a5911ca59`
 - **Audited Files**: `.agents/skills/dev-workflow/SKILL.md`, `.agents/skills/traceability-agent/SKILL.md`, `AGENTS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/491_maintainer_agents_and_issue_reference.md`, `Docs/DEVELOPMENT_WORKFLOW.md`, `save.sh`, `scripts/pr_loop.sh`, `scripts/sync_issue.py`, `tests/invariants/src/sync_issue_contract.rs`
+- **In the patch but identical to `origin/main`**: `AI/DECISIONS.md`, `AI/architect_spec_setup_single_screen.md`, `AI/walkthroughs/483_setup_slats_and_padlock.md`, `AI/walkthroughs/493_install_rollback_dir_modes.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `scripts/install.sh`, `scripts/setup_logo.awk` (deleted), `scripts/setup_slats.awk`, `setup.sh`, `tests/invariants/src/lockscreen_installer_contract.rs`, `tests/invariants/src/setup_contract.rs`, `tests/invariants/src/setup_screen_contract.rs`, `tests/invariants/src/setup_user_phase_contract.rs`
 
 ## 1. Executive Summary
 
-Second review. The change limits the autonomous merge loop to maintainers' agents and replaces an unconditional `Closes #N` in two release scripts with a reference computed by `scripts/sync_issue.py`. The first review (fingerprint `0e03de29…`) had 3 minor findings and 2 suggestions. The defects reported in findings 1 to 4 are fixed. Finding 5 was left alone on purpose, which is acceptable. No critical or major finding. One new minor finding: the text promises "any notation", and a few notations are still missed. One suggestion on the test.
+Third review. The change limits the autonomous merge loop to maintainers' agents and replaces an unconditional `Closes #N` in two release scripts with a reference computed by `scripts/sync_issue.py`. Both findings of the second review (fingerprint `0d797e59…`) are fixed. The merge of `origin/main` adds nothing unrelated and drops nothing. No open finding.
 
-Not done by the reviewer: the full `soos-invariants` suite, clippy and `cargo fmt --check` (the author reports 1744 passed and both checks clean; not verified here), `cargo deny`, and `shellcheck` (not installed). Only the `sync_issue` test filter was run: 15 passed. `save.sh` and `scripts/pr_loop.sh` were never run for real.
+**Scope.** While the merge is not committed, the frozen patch also contains pull requests #998 and #1006, which are already on `main`. Those files were compared with `origin/main` and are identical; their content was not reviewed again here. The change relative to `origin/main` (10 files) was read in full.
+
+**This fingerprint expires when the merge is committed.** The merge-base then becomes `aadbf9dd` and the patch shrinks to the 10 files. Its expected SHA-256 is `c8f5c99abde2d12e8a288f05bc0e83e5a06fce5b6efd95ea253d216a34281e37`. The report must be bound again to the committed state before the push.
+
+Not done by the reviewer: the full `soos-invariants` suite, clippy, `cargo fmt --check` and `cargo deny` on the merged tree; `shellcheck` (not installed). Only the `sync_issue` test filter was run: 15 passed. `save.sh` and `scripts/pr_loop.sh` were never run for real.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- Test files touched: `tests/invariants/src/sync_issue_contract.rs`, additions only (one helper, two tests).
-- Removed or changed assertions relative to the base: none.
-- New escape hatches: none.
-- Inline test modules: none.
+- This change: `tests/invariants/src/sync_issue_contract.rs`, 82 lines added, none removed (one helper, two tests).
+- From `main`, unchanged by this branch: `lockscreen_installer_contract.rs`, `setup_contract.rs`, `setup_screen_contract.rs`, `setup_user_phase_contract.rs`. All 12 removed check lines in the patch come from `setup_screen_contract.rs`, which equals `origin/main`.
+- New escape hatches in this change: none. Inline test modules: none.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Real backlog, all 55 registered branches: 52 `Closes`, 3 without a GitHub issue, 0 `Refs`. The stricter rule changes no existing result: PASS.
-- One checked sub-issue plus an open `**#22.2 (PR 2)**` box, `[~]`, `*` bullet, item without a box, nested box, tab indent, CRLF line, or box under a `####` heading: all give `Refs`: PASS (first finding 1 fixed).
-- Open box in a numbered list, in a block quote, with two spaces after the bullet, or an unboxed `- **#22.2 (PR 2)**`: gives `Closes`: FINDING 1.
-- `AGENTS.md`, `CONTRIBUTING.md`, the pull request template, `Docs/COMMIT_CONVENTION.md`, `Docs/DEVELOPMENT_WORKFLOW.md` section 7 and the `dev-workflow` skill now agree on who may run the loop and on the keywords: PASS (first finding 3 fixed).
-- The walkthrough now calls the closing keyword one of the reasons for closing #999, which matches the closing comment: PASS (first finding 4 fixed).
-- First finding 5 (older text in `Docs/DEVELOPMENT_WORKFLOW.md`, phase 5 box, and `Docs/CI_CD_AND_SECURITY.md` section 3): it predates this change, and `AGENTS.md` and section 7 state the limit. Leaving it is acceptable: PASS.
+- Merge: of the files `main` changed since `03e0d7c8`, only `AI/VERIFICATION_MATRIX.md` and this report differ from `origin/main`. The matrix differs by the added SIT6 row alone; no line of `main` is missing: PASS.
+- Merge: of the files this branch had changed, only the matrix, `scripts/sync_issue.py` and `sync_issue_contract.rs` differ from the branch commit. The last two differ by the docstring and the keyword list: PASS.
+- No conflict marker, unmerged entry, file mode change or unexpected file: PASS.
+- Real backlog after the merge, 55 registered branches: 52 `Closes`, 3 without a GitHub issue, 0 `Refs`: PASS.
+- Docstring and matrix row SIT6 now name the supported form, a `-`, `*` or `+` bullet checkbox. An open box in each of the three gives `Refs`; a numbered-list box still gives `Closes`, which the text no longer denies: PASS (second-review finding 1 fixed).
 
 ### PAM Concurrency & Deadlines
 
@@ -40,27 +43,25 @@ Not done by the reviewer: the full `soos-invariants` suite, clippy and `cargo fm
 
 ### Test Integrity & Anti-Weakening
 
-- Five wrong versions of the rule (sub-issues only, boxes only, boxes plus non-empty list, `-` bullets only, blank boxes only), checked against a copy of the fixtures: each breaks an assertion: PASS.
-- Removing `$ISSUE_REFERENCE` from `PR_BODY`, or adding a hard-coded `Fixes #`, breaks the script test's conditions in both scripts: PASS (first finding 2 fixed).
-- Adding a hard-coded `Closed #` does not: SUGGESTION 2.
+- The keyword list now holds all nine GitHub closing keywords, and both scripts pass it: PASS (second-review suggestion 2 fixed).
+- The rule and its fixtures are unchanged since the second review, where five wrong versions of the rule each broke an assertion: PASS.
 
 ### Memory, Bounds & Secrets
 
-- The new mode reads one local file and makes no network call. The new pattern has no nested repetition: PASS.
+- The new mode reads one local file and makes no network call: PASS.
 
 ### Supply Chain & Automation
 
-- `save.sh` and `scripts/pr_loop.sh` have the same blob ids as in the first review. Its fragment runs therefore still apply: with a fake `gh` under `set -euo pipefail`, `sync_issue.py` printing, printing nothing, failing or missing never stopped the script or put stray text in the body: PASS.
-- `bash -n` on both scripts: PASS. No workflow, dependency or permission change: PASS.
+- `save.sh` and `scripts/pr_loop.sh` have the same blob ids as in the first review, whose fragment runs with a fake `gh` still apply (reference printed, empty, failing script, missing script). `bash -n` on both: PASS.
+- No workflow, dependency or permission change: PASS.
 
 ### English-Only Policy
 
-- All added text is English: PASS.
+- All text added by this change is English: PASS.
 
 ## 4. Detailed Findings & Action Items
 
-1. **[MINOR]** `scripts/sync_issue.py:418` — the pattern `^\s*[-*+] \[(.)\]` misses open boxes in a numbered list (`1. [ ]`), in a block quote or with two spaces after the bullet, and an unboxed `- **#22.2 (PR 2)**` item is missed too. `Closes` is printed in those cases, while the docstring says "whatever its notation" and matrix row SIT6 says "in any notation". No registrable `### Issue #N` section uses these forms today, so no current branch is affected. Correction: name the supported form (a `-`, `*` or `+` list checkbox) in both texts, or widen the pattern.
-2. **[SUGGESTION]** `tests/invariants/src/sync_issue_contract.rs:386` — the keyword list omits `closed`, `fixed` and `resolved`, which GitHub also treats as closing keywords. Add them.
+None.
 
 ## 5. Final Verdict
 

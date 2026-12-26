@@ -559,6 +559,13 @@ fn write_exec(path: &Path, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod stub");
 }
 
+/// Creates `dir` with mode 0755 whatever the umask: setup.sh refuses a group-writable
+/// configuration directory.
+fn create_config_dir(dir: &Path) {
+    fs::create_dir_all(dir).expect("config dir");
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).expect("config dir mode");
+}
+
 fn mode_of(path: &Path) -> u32 {
     fs::symlink_metadata(path)
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
@@ -1413,7 +1420,7 @@ fn test_set_u12_template_replaced_user_file_untouched() {
     };
     let h = Harness::new("userfile");
     let dir = h.home.join(".config/soos");
-    fs::create_dir_all(&dir).unwrap();
+    create_config_dir(&dir);
     let mine = "allowed_logins = [\"me@example.com\"]\nrp_id = \"pc.tail1234.ts.net\"\nallow_funnel = false\n";
     fs::write(h.remote_toml(), mine).unwrap();
     fs::set_permissions(h.remote_toml(), fs::Permissions::from_mode(0o600)).unwrap();
@@ -1452,7 +1459,7 @@ fn test_set_u12_template_replaced_user_file_untouched() {
     // the same vector, units enabled, no Tailscale change command.
     let h = Harness::new("userfile2");
     let dir = h.home.join(".config/soos");
-    fs::create_dir_all(&dir).unwrap();
+    create_config_dir(&dir);
     fs::write(h.remote_toml(), mine).unwrap();
     fs::set_permissions(h.remote_toml(), fs::Permissions::from_mode(0o600)).unwrap();
     let out = h.run(&["--yes"]);
@@ -1479,7 +1486,7 @@ fn test_set_u12_template_replaced_user_file_untouched() {
     // The former M2 assertions, on a user file without a usable identity: kept untouched.
     let h = Harness::new("userfile3");
     let dir = h.home.join(".config/soos");
-    fs::create_dir_all(&dir).unwrap();
+    create_config_dir(&dir);
     let mine = "allowed_logins = [\"a@example.com\", \"b@example.com\"]\nallow_funnel = false\n";
     fs::write(h.remote_toml(), mine).unwrap();
     fs::set_permissions(h.remote_toml(), fs::Permissions::from_mode(0o600)).unwrap();
@@ -1665,7 +1672,7 @@ fn test_set_u22_rollback_stops_a_unit_started_by_the_run() {
     // An unreadable remote.toml is refused cleanly before any change.
     let h = Harness::new("unread");
     let dir = h.home.join(".config/soos");
-    fs::create_dir_all(&dir).unwrap();
+    create_config_dir(&dir);
     fs::write(h.remote_toml(), "x = 1\n").unwrap();
     fs::set_permissions(h.remote_toml(), fs::Permissions::from_mode(0o000)).unwrap();
     let readable = fs::read(h.remote_toml()).is_ok();
@@ -1725,7 +1732,8 @@ fn test_set_u16_daemon_side_never_written_outside_etc() {
 fn test_set_u23_backup_path_must_be_a_regular_file() {
     let h = Harness::new("bakdir");
     let dir = h.home.join(".config/soos");
-    fs::create_dir_all(dir.join("remote.toml.soos-setup.bak")).unwrap();
+    create_config_dir(&dir);
+    fs::create_dir(dir.join("remote.toml.soos-setup.bak")).unwrap();
     let before = h.snapshot();
     let out = h.run_companion(&[]);
     assert_eq!(code(&out), 2, "{}", text(&out));
@@ -2880,7 +2888,7 @@ fn test_cpp4_manager_environment_mismatch_skips_the_companion() {
     // Without companion options: a user file without identity is kept, the companion is
     // skipped with the reason and install_remote.sh never runs.
     let mut h = Harness::new("cppkept");
-    fs::create_dir_all(h.remote_toml().parent().unwrap()).unwrap();
+    create_config_dir(h.remote_toml().parent().unwrap());
     fs::write(
         h.remote_toml(),
         "allowed_logins = []\nallow_unlock = true\n",
@@ -3312,6 +3320,7 @@ fn test_set52_companion_only_refusals_without_cargo_or_with_unreadable_daemon_to
     srp_point_read_paths_at_fake_root(&h);
     fs::create_dir_all(h.daemon_toml().parent().unwrap()).unwrap();
     fs::write(h.daemon_toml(), "[preview]\nenabled = true\n").unwrap();
+    fs::set_permissions(h.daemon_toml(), fs::Permissions::from_mode(0o644)).unwrap();
     // The snapshot reads every file: it is taken while the file is readable, then the file is
     // made unreadable for the run and readable again for the second snapshot.
     let before = h.snapshot();

@@ -383,7 +383,9 @@ fn test_release_scripts_take_the_issue_reference_from_sync_issue() {
             "{rel} must write the reference in the pull request body"
         );
         let lower = text.to_lowercase();
-        for keyword in ["close", "closes", "fix", "fixes", "resolve", "resolves"] {
+        for keyword in [
+            "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+        ] {
             assert!(
                 !lower.contains(&format!("{keyword} #")),
                 "{rel} must never write a closing keyword itself: a partial change would close the issue"
