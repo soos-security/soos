@@ -258,6 +258,10 @@ A template records the account name it was enrolled for: `BiometricTemplate::acc
 
 ---
 
+### 3.7.1 Colour Enrolment Mark (ADR 2026-12-26)
+
+`BiometricTemplate::colour_camera: bool`, set with `with_colour_camera(bool)`, records that the template was enrolled from colour pictures by a soos that refuses any other. It is a CBOR field of the authenticated plaintext, written only when true, so a template without it keeps its exact former bytes and reads back as `false`. It is information for the owner and never an input of an authentication decision. `BiometricStore::uids_without_colour_camera()` lists the UIDs without it, sorted, without keeping any embedding.
+
 ### 3.8 Per-User Presence Opt-In Marker (GitHub #516, DPRS-02)
 
 Presence auto-unlock is a per-user choice kept next to the template as an empty file

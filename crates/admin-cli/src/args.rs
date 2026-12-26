@@ -594,8 +594,10 @@ pub struct CameraListArgs {
     #[arg(long)]
     pub json: bool,
 
-    /// Sensor preference to resolve with (`sensor_preference` of `/etc/soos/daemon.toml`).
-    #[arg(long, value_parser = parse_sensor_preference_arg, default_value = "prefer_ir")]
+    /// Sensor preference (`sensor_preference` of `/etc/soos/daemon.toml`). soos uses colour
+    /// cameras only: this is ignored unless a developer build allows infrared.
+    #[arg(long, value_parser = parse_sensor_preference_arg, default_value = "prefer_ir",
+          hide_default_value = true)]
     pub sensor_preference: SensorPreference,
 
     /// Explicit device (`camera_device` of `/etc/soos/daemon.toml`); overrides auto-detection.

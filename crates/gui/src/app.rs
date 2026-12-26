@@ -2192,7 +2192,9 @@ impl SoosApp {
             timestamp,
             fused_embedding.clone(),
         )
-        .and_then(|template| template.with_account(target.username.clone()));
+        .and_then(|template| template.with_account(target.username.clone()))
+        // The pipeline refused every picture without colour, unless a developer allowed them.
+        .map(|template| template.with_colour_camera(!self.pipeline.config().allow_monochrome));
         let template = match res {
             Ok(template) => template,
             Err(e) => {

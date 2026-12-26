@@ -629,6 +629,7 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
             "camera_device",
             "sensor_preference",
             "allow_virtual_camera",
+            "allow_infrared",
             "idle_timeout_secs",
             "warmup_frames",
             "use_mock_camera",
@@ -1159,6 +1160,7 @@ struct PipelineConfigFile {
     camera_device: Option<PathBuf>,
     sensor_preference: Option<String>,
     allow_virtual_camera: Option<bool>,
+    allow_infrared: Option<bool>,
     idle_timeout_secs: Option<u64>,
     warmup_frames: Option<usize>,
     use_mock_camera: Option<bool>,
@@ -1501,17 +1503,35 @@ impl DaemonConfig {
             if let Some(warmup_frames) = pipe.warmup_frames {
                 config.pipeline.camera.warmup_frames = warmup_frames;
             }
-            if let Some(raw) = pipe.sensor_preference.as_deref() {
-                match soos_camera_v4l::parse_sensor_preference(raw) {
-                    Some(preference) => config.pipeline.camera.sensor_preference = preference,
-                    // Kept non-fatal (documented behaviour) but reported (GitHub #315): the
-                    // warning names the key, never the value.
-                    None => config.warnings.push(
-                        "[pipeline] sensor_preference is not recognized and is ignored; its \
-                         default (prefer_ir) applies"
-                            .to_string(),
-                    ),
-                }
+            let configured = pipe
+                .sensor_preference
+                .as_deref()
+                .and_then(soos_camera_v4l::parse_sensor_preference);
+            if pipe.sensor_preference.is_some() && configured.is_none() {
+                // Kept non-fatal (documented behaviour) but reported (GitHub #315): the
+                // warning names the key, never the value.
+                config.warnings.push(
+                    "[pipeline] sensor_preference is not recognized and is ignored; its default \
+                     (colour cameras only) applies"
+                        .to_string(),
+                );
+            }
+            // Colour cameras only (ADR 2026-12-26): infrared needs a developer build and the
+            // opt-in; the camera choice and the picture check always change together.
+            let allow_infrared = pipe.allow_infrared.unwrap_or(false);
+            let preference = soos_camera_v4l::applied_sensor_preference(configured, allow_infrared);
+            config.pipeline.camera.sensor_preference = preference;
+            config.pipeline.vision.allow_monochrome = preference.allows_infrared();
+            if preference.allows_infrared() {
+                config.warnings.push(
+                    "[pipeline] allow_infrared = true: soos-daemon may use an infrared camera, \
+                     whose protection against photos is not proven; for development only"
+                        .to_string(),
+                );
+            } else if let Some(ignored) =
+                soos_camera_v4l::ignored_infrared_settings(configured, allow_infrared)
+            {
+                config.warnings.push(ignored.to_string());
             }
             if let Some(allow) = pipe.allow_virtual_camera {
                 // GitHub #318: opt-in to open a virtual or output-capable V4L2 node

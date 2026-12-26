@@ -354,8 +354,8 @@ strong as the weakest path you leave enabled; turn off the ones you do not need.
   working).
 - **Anti-spoofing has limits.** Liveness uses one MiniFASNetV2 model at a single crop scale (2.7×). The second
   upstream model that the published accuracy assumes is attested but disabled until it is calibrated
-  ([#212](https://github.com/soos-security/soos/issues/212)). On infrared frames the threshold is stricter but
-  not calibrated yet. soos has had no independent security audit and no certification. A good photo, screen
+  ([#212](https://github.com/soos-security/soos/issues/212)). Infrared cameras are not used: the models are
+  trained on colour pictures and nothing proves yet that they stop a photo seen in infrared. soos has had no independent security audit and no certification. A good photo, screen
   or mask may still pass.
 - **Phone companion.** When it sets up the companion, the one-command setup (`scripts/setup.sh`) writes
   `remote.toml` (in `~/.config/soos/`, or `$XDG_CONFIG_HOME/soos/`) with Internet access through Tailscale
@@ -410,8 +410,8 @@ accuracy claim for any of them.
 |---|---|---|---|
 | Platform | Linux (Debian 12, Ubuntu 24.04, Fedora 40 / RHEL 9, Arch Linux) | Linux | Windows |
 | Who opens the camera | Only the root daemon; the PAM module asks it over a Unix socket | The PAM module starts a Python comparison process for each attempt ([`main.cc`](https://github.com/boltgolt/howdy/blob/master/howdy/src/pam/main.cc)) | The Windows Biometric Framework; with Enhanced Sign-in Security, the face algorithm runs isolated in virtualization-based security with a protected camera path ([ESS](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/windows-hello-enhanced-sign-in-security)) |
-| Camera | Infrared sensor preferred, regular RGB webcams supported | Designed for built-in IR emitters and camera ([README](https://github.com/boltgolt/howdy)) | Near-infrared camera ([face authentication](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/windows-hello-face-authentication)) |
-| Anti-spoofing approach | MiniFASNetV2 liveness model on every attempt, plus an exposure gate on IR frames | Upstream states that a well-printed photo may be enough ([README](https://github.com/boltgolt/howdy)) | Infrared imaging, which Microsoft says helps prevent the most accessible attacks such as photos and screens ([face authentication](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/windows-hello-face-authentication)) |
+| Camera | Regular colour webcam; infrared cameras are not used for now | Designed for built-in IR emitters and camera ([README](https://github.com/boltgolt/howdy)) | Near-infrared camera ([face authentication](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/windows-hello-face-authentication)) |
+| Anti-spoofing approach | MiniFASNetV2 liveness model on every attempt; its accuracy has not been measured on real cameras | Upstream states that a well-printed photo may be enough ([README](https://github.com/boltgolt/howdy)) | Infrared imaging, which Microsoft says helps prevent the most accessible attacks such as photos and screens ([face authentication](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/windows-hello-face-authentication)) |
 | Fallback | Password prompt always continues (`PAM_IGNORE`) | Upstream warns not to use it as the only authentication method ([README](https://github.com/boltgolt/howdy)) | PIN or biometric gesture ([authentication](https://learn.microsoft.com/en-us/windows/security/identity-protection/hello-for-business/how-it-works-authentication)) |
 | Phone companion | Optional `soos-remote` over Tailscale | None documented upstream | None documented for face sign-in |
 | Implementation | Rust | Python, with a C++ PAM module | Built into Windows |
@@ -424,9 +424,10 @@ accuracy claim for any of them.
 <details>
 <summary><b>Does it work with a regular RGB webcam?</b></summary>
 
-Yes. soos prefers an infrared sensor when the camera has one and uses the RGB sensor otherwise
-(`sensor_preference` in `/etc/soos/daemon.toml`). An IR sensor only works when its emitter is lit; soos does not
-switch the emitter on by itself yet ([`Docs/CAMERA_V4L_CRATE.md`](Docs/CAMERA_V4L_CRATE.md)).
+Yes, and it needs one: soos uses colour cameras only. When a computer has both a colour and an infrared camera,
+soos uses the colour one. With an infrared camera alone, face unlock is unavailable and your password works as
+usual. `sudo soos-admin camera list` shows how each camera is recognized
+([`Docs/CAMERA_V4L_CRATE.md`](Docs/CAMERA_V4L_CRATE.md)).
 </details>
 
 <details>

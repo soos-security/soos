@@ -64,7 +64,7 @@ fn test_cvf_camera_list_reads_daemon_config_settings() {
     assert!(note.contains("/dev/video4 (daemon.toml)"), "{note}");
     assert!(note.contains("prefer_rgb (daemon.toml)"), "{note}");
 
-    // No [pipeline] section: the daemon keeps auto-detection and prefer_ir.
+    // No [pipeline] section: the daemon keeps auto-detection and colour only.
     let empty = write_config(dir.path(), "log_level = \"debug\"\n");
     assert_eq!(
         read_daemon_camera_settings(&empty).unwrap(),
@@ -73,7 +73,7 @@ fn test_cvf_camera_list_reads_daemon_config_settings() {
     let resolved = resolve_list_settings(None, None, &empty);
     assert_eq!(resolved.explicit_device, None);
     assert_eq!(resolved.device_origin, SettingOrigin::Default);
-    assert_eq!(resolved.sensor_preference, SensorPreference::PreferIr);
+    assert_eq!(resolved.sensor_preference, SensorPreference::RgbOnly);
     assert_eq!(resolved.preference_origin, SettingOrigin::Default);
 }
 
@@ -93,13 +93,13 @@ fn test_cvf_daemon_config_sentinel_device_and_unknown_preference() {
         assert!(resolved.note().contains("auto"), "{}", resolved.note());
     }
 
-    // soos-daemon ignores an unrecognized sensor_preference and keeps prefer_ir: say so.
+    // soos-daemon ignores an unrecognized sensor_preference and keeps colour only: say so.
     let path = write_config(dir.path(), "[pipeline]\nsensor_preference = \"thermal\"\n");
     let settings = read_daemon_camera_settings(&path).unwrap();
     assert_eq!(settings.sensor_preference, None);
     assert!(settings.sensor_preference_unrecognized);
     let resolved = resolve_list_settings(None, None, &path);
-    assert_eq!(resolved.sensor_preference, SensorPreference::PreferIr);
+    assert_eq!(resolved.sensor_preference, SensorPreference::RgbOnly);
     assert_eq!(resolved.preference_origin, SettingOrigin::Default);
     let note = resolved.note();
     assert!(note.contains("not recognized"), "{note}");
@@ -197,12 +197,12 @@ fn test_cvf_missing_or_invalid_daemon_config_falls_back_with_note() {
     );
     let resolved = resolve_list_settings(None, None, &missing);
     assert_eq!(resolved.explicit_device, None);
-    assert_eq!(resolved.sensor_preference, SensorPreference::PreferIr);
+    assert_eq!(resolved.sensor_preference, SensorPreference::RgbOnly);
     assert_eq!(resolved.preference_origin, SettingOrigin::Default);
     let note = resolved.note();
     assert!(note.contains("not found"), "{note}");
     assert!(note.contains("soos-daemon defaults"), "{note}");
-    assert!(note.contains("prefer_ir (default)"), "{note}");
+    assert!(note.contains("colour_only (default)"), "{note}");
 
     // A directory is not a configuration file.
     assert_eq!(
@@ -249,7 +249,7 @@ fn test_cvf_missing_or_invalid_daemon_config_falls_back_with_note() {
             "{result:?}"
         );
         let resolved = resolve_list_settings(None, None, &locked);
-        assert_eq!(resolved.sensor_preference, SensorPreference::PreferIr);
+        assert_eq!(resolved.sensor_preference, SensorPreference::RgbOnly);
         assert!(
             resolved.note().contains("cannot be read"),
             "{}",

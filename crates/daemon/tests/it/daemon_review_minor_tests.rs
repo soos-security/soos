@@ -277,7 +277,19 @@ fn test_drm_known_sensor_preference_has_no_warning() {
         let config =
             DaemonConfig::from_toml_str(&format!("[pipeline]\nsensor_preference = \"{value}\"\n"))
                 .unwrap();
-        assert!(config.warnings.is_empty(), "{value}: {:?}", config.warnings);
+        // Infrared is ignored with its own warning since ADR 2026-12-26 (matrix CCO4).
+        let expected = usize::from(value != "RGB");
+        assert_eq!(
+            config.warnings.len(),
+            expected,
+            "{value}: {:?}",
+            config.warnings
+        );
+        assert!(
+            !config.warnings.iter().any(|w| w.contains("not recognized")),
+            "{value}: {:?}",
+            config.warnings
+        );
     }
     assert!(DaemonConfig::runtime_default().warnings.is_empty());
 }

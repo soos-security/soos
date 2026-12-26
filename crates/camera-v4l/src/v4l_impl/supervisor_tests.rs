@@ -162,6 +162,8 @@ struct FakeLog {
 struct FakeWorld {
     nodes: HashMap<PathBuf, FakeNode>,
     log: FakeLog,
+    /// Answer of `shared_names` (matrix CCO8).
+    shared_names: SharedNames,
 }
 
 /// Locks the world; a poisoned lock (a panicking teardown never holds it) is still readable.
@@ -183,6 +185,19 @@ impl FakeBackend {
 
     fn insert(&self, path: &Path, node: FakeNode) {
         lock(&self.world).nodes.insert(path.to_path_buf(), node);
+    }
+
+    /// Every by-id name is shared by several capture nodes from now on.
+    fn share_by_id_names(&self) {
+        lock(&self.world).shared_names.by_id = true;
+    }
+
+    /// Every node is the colour half of a module whose infrared half has the same names.
+    fn share_all_names(&self) {
+        lock(&self.world).shared_names = SharedNames {
+            by_id: true,
+            card: true,
+        };
     }
 
     fn log<T>(&self, read: impl FnOnce(&FakeLog) -> T) -> T {
@@ -220,6 +235,10 @@ impl CaptureBackend for FakeBackend {
             world: Arc::clone(&self.world),
             path: path.to_path_buf(),
         })
+    }
+
+    fn shared_names(&self, _path: &Path) -> SharedNames {
+        lock(&self.world).shared_names
     }
 }
 
@@ -422,6 +441,14 @@ fn config(path: &Path, idle_timeout: Duration, min_backoff: Duration) -> CameraC
         .build()
 }
 
+/// [`config`] of a developer setup that may stream an infrared node (`infrared-lab` builds).
+fn infrared_config(path: &Path, idle_timeout: Duration, min_backoff: Duration) -> CameraConfig {
+    CameraConfig {
+        sensor_preference: SensorPreference::PreferIr,
+        ..config(path, idle_timeout, min_backoff)
+    }
+}
+
 fn spawn(
     backend: &FakeBackend,
     config: CameraConfig,
@@ -553,6 +580,7 @@ fn test_ccb_busy_device_is_retried_on_the_same_path() {
 /// type of the opened node: RGB (YUYV), IR (GREY by card name) and IR deep greyscale (`Y16 `
 /// normalised to 8-bit Grey).
 #[test]
+#[cfg_attr(not(feature = "infrared-lab"), ignore = "streams an infrared node")]
 fn test_ccb_frames_flow_stamped_with_the_sensor_type() {
     let cases = [
         (
@@ -582,7 +610,7 @@ fn test_ccb_frames_flow_stamped_with_the_sensor_type() {
         let backend = FakeBackend::with_node(&path, node);
         let camera = spawn(
             &backend,
-            config(&path, Duration::ZERO, Duration::from_millis(30)),
+            infrared_config(&path, Duration::ZERO, Duration::from_millis(30)),
             None,
         );
 
@@ -1160,6 +1188,7 @@ fn controls(pairs: &[(u32, i32)]) -> BTreeMap<u32, i32> {
 /// opened node is refused (`SensorMismatch`, kind `UnsupportedDevice`), the camera stays not
 /// ready, and the device change is counted.
 #[test]
+#[cfg_attr(not(feature = "infrared-lab"), ignore = "streams an infrared node")]
 fn test_crr2_reresolution_to_another_sensor_type_never_streams() {
     let ir_path = fake_path("by-id-ir");
     let rgb_path = fake_path("video0");
@@ -1174,7 +1203,7 @@ fn test_crr2_reresolution_to_another_sensor_type_never_streams() {
     let resolver = backend.resolver(rgb_path.clone());
     let camera = spawn(
         &backend,
-        config(&ir_path, Duration::ZERO, Duration::from_millis(20)),
+        infrared_config(&ir_path, Duration::ZERO, Duration::from_millis(20)),
         Some(resolver),
     );
     wait_for_frame(&camera);
@@ -1199,6 +1228,7 @@ fn test_crr2_reresolution_to_another_sensor_type_never_streams() {
 /// CRR3: the resolver is asked with no pin before any node was accepted, then with the sensor
 /// type of the accepted node; the first adoption is not an identity change.
 #[test]
+#[cfg_attr(not(feature = "infrared-lab"), ignore = "streams an infrared node")]
 fn test_crr3_resolver_is_asked_with_the_pinned_sensor_type() {
     let missing = fake_path("sentinel");
     let ir_path = fake_path("by-id-ir");
@@ -1219,7 +1249,7 @@ fn test_crr3_resolver_is_asked_with_the_pinned_sensor_type() {
     };
     let camera = spawn(
         &backend,
-        config(&missing, Duration::ZERO, Duration::from_millis(20)),
+        infrared_config(&missing, Duration::ZERO, Duration::from_millis(20)),
         Some(Arc::new(resolver)),
     );
     wait_for_frame(&camera);
@@ -1404,4 +1434,184 @@ fn test_crr6_controls_that_cannot_be_restored_refuse_to_stream() {
     assert!(camera.latest_frame().is_none());
     assert_eq!(backend.log(|log| log.streams_started), 1);
     camera.stop();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Colour cameras only (matrix CCO6-CCO8, ADR 2026-12-26)
+// ---------------------------------------------------------------------------------------------
+
+/// Waits for the refusal, then checks that nothing was streamed and no format was even set.
+fn assert_refused_as_not_colour(backend: &FakeBackend, camera: &V4lCameraManager, label: &str) {
+    assert!(
+        wait_until(|| is_error_of_kind(camera.status(), CameraErrorKind::NotColour)),
+        "{label}: status {:?}",
+        camera.status()
+    );
+    assert!(!camera.is_ready(), "{label}");
+    assert!(camera.latest_frame().is_none(), "{label}");
+    assert_eq!(backend.log(|log| log.streams_started), 0, "{label}");
+    assert_eq!(backend.log(|log| log.format_requests.len()), 0, "{label}");
+}
+
+/// CCO6: a node that is not classified as a colour camera never streams, even as the explicit
+/// device: greyscale infrared, deep greyscale, an infrared name on a colour format, and a node
+/// without any known format.
+#[test]
+fn test_cco6_a_node_that_is_not_colour_never_streams() {
+    let colour_format_ir = FakeNode {
+        card: "Integrated IR Camera".into(),
+        ..FakeNode::rgb(0x60)
+    };
+    let no_format = FakeNode {
+        fourccs: Vec::new(),
+        ..FakeNode::rgb(0x61)
+    };
+    for (label, node) in [
+        ("grey", FakeNode::ir_grey(0x62)),
+        ("y16", FakeNode::ir_y16(0x63)),
+        ("infrared name", colour_format_ir),
+        ("unknown", no_format),
+    ] {
+        let path = fake_path("video2");
+        let backend = FakeBackend::with_node(&path, node);
+        let camera = spawn(
+            &backend,
+            config(&path, Duration::ZERO, Duration::from_millis(20)),
+            None,
+        );
+        assert_refused_as_not_colour(&backend, &camera, label);
+        camera.stop();
+    }
+}
+
+/// CCO6: the refusal is retried and the resolver is asked again, so a colour camera plugged in
+/// later is used; the first adoption is not an identity change.
+#[test]
+fn test_cco6_a_colour_camera_that_appears_later_is_used() {
+    let ir_path = fake_path("video2");
+    let colour_path = fake_path("video0");
+    let backend = FakeBackend::with_node(&ir_path, FakeNode::ir_grey(0x64));
+    let camera = spawn(
+        &backend,
+        config(&ir_path, Duration::ZERO, Duration::from_millis(20)),
+        Some(backend.resolver(colour_path.clone())),
+    );
+    assert!(wait_until(|| backend.opens_of(&colour_path) >= 1));
+    backend.insert(&colour_path, FakeNode::rgb(0x65));
+    let frame = wait_for_frame(&camera);
+    assert_eq!(frame.sensor_type, SensorType::Rgb);
+    assert_eq!(camera.current_device_path(), colour_path);
+    assert_eq!(camera.identity_changes(), 0);
+    camera.stop();
+}
+
+/// CCO7: a colour camera lost at runtime is never replaced by an infrared one.
+#[test]
+fn test_cco7_losing_the_colour_camera_never_switches_to_infrared() {
+    let colour_path = fake_path("video0");
+    let ir_path = fake_path("video2");
+    let backend = FakeBackend::with_node(
+        &colour_path,
+        FakeNode::rgb(0x66).with_streams(&[StreamScript::VanishAfter {
+            fill: 0x66,
+            count: 3,
+        }]),
+    );
+    backend.insert(&ir_path, FakeNode::ir_grey(0x67));
+    let camera = spawn(
+        &backend,
+        config(&colour_path, Duration::ZERO, Duration::from_millis(20)),
+        Some(backend.resolver(ir_path.clone())),
+    );
+    wait_for_frame(&camera);
+    assert!(wait_until(|| backend.opens_of(&ir_path) >= 2));
+    assert!(!camera.is_ready());
+    assert!(camera.latest_frame().is_none());
+    assert_eq!(backend.log(|log| log.streams_started), 1);
+    camera.stop();
+}
+
+/// CCO8: on a colour + infrared module whose shared by-id name holds an `IR` token, the colour
+/// half is accepted like the resolver accepts it; the infrared half stays refused.
+#[test]
+fn test_cco8_shared_by_id_name_does_not_refuse_the_colour_half() {
+    let colour_path = fake_path("by-id/usb-Vendor_RGB_IR_Camera-video-index0");
+    let backend = FakeBackend::with_node(&colour_path, FakeNode::rgb(0x68));
+    backend.share_by_id_names();
+    let camera = spawn(
+        &backend,
+        config(&colour_path, Duration::ZERO, Duration::from_millis(20)),
+        None,
+    );
+    assert_eq!(wait_for_frame(&camera).sensor_type, SensorType::Rgb);
+    camera.stop();
+
+    let ir_path = fake_path("by-id/usb-Vendor_RGB_IR_Camera-video-index2");
+    let backend = FakeBackend::with_node(&ir_path, FakeNode::ir_grey(0x69));
+    backend.share_by_id_names();
+    let camera = spawn(
+        &backend,
+        config(&ir_path, Duration::ZERO, Duration::from_millis(20)),
+        None,
+    );
+    assert_refused_as_not_colour(&backend, &camera, "infrared half");
+    camera.stop();
+}
+
+/// CCO8: same when the card name of both halves says `IR` too.
+#[test]
+fn test_cco8_shared_card_name_does_not_refuse_the_colour_half() {
+    let named = |node: FakeNode| FakeNode {
+        card: "HD IR Camera: HD IR Camera".to_string(),
+        ..node
+    };
+    let path = fake_path("by-id/usb-Acme_HD_IR_Camera-video-index0");
+    let backend = FakeBackend::with_node(&path, named(FakeNode::rgb(0x6b)));
+    backend.share_all_names();
+    let camera = spawn(
+        &backend,
+        config(&path, Duration::ZERO, Duration::from_millis(20)),
+        None,
+    );
+    assert_eq!(wait_for_frame(&camera).sensor_type, SensorType::Rgb);
+    camera.stop();
+
+    let backend = FakeBackend::with_node(&path, named(FakeNode::ir_grey(0x6c)));
+    backend.share_all_names();
+    let camera = spawn(
+        &backend,
+        config(&path, Duration::ZERO, Duration::from_millis(20)),
+        None,
+    );
+    assert_refused_as_not_colour(&backend, &camera, "greyscale half");
+    camera.stop();
+}
+
+/// CCO8: an `IR` token that no other capture node shares still refuses the camera.
+#[test]
+fn test_cco8_unshared_infrared_name_is_refused() {
+    let path = fake_path("by-id/usb-Vendor_IR_Camera-video-index0");
+    let backend = FakeBackend::with_node(&path, FakeNode::rgb(0x6a));
+    let camera = spawn(
+        &backend,
+        config(&path, Duration::ZERO, Duration::from_millis(20)),
+        None,
+    );
+    assert_refused_as_not_colour(&backend, &camera, "unshared name");
+    camera.stop();
+}
+
+/// CCO6: the refusal says what to expect, in the words shown everywhere else.
+#[test]
+fn test_cco6_refusal_message_is_clear() {
+    let text = CameraError::NotColour {
+        path: PathBuf::from("/dev/video2"),
+        found: SensorType::Infrared,
+    }
+    .to_string();
+    assert!(text.contains("/dev/video2"), "{text}");
+    assert!(
+        text.contains("infrared cameras are not used for face unlock"),
+        "{text}"
+    );
 }

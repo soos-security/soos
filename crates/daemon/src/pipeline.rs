@@ -356,6 +356,24 @@ pub fn resolve_pipeline_camera(
     })
 }
 
+/// Why the colour-only rule leaves the daemon without a camera on this machine (ADR 2026-12-26
+/// "Colour Cameras Only Until Infrared Is Proven"), `None` for the mock camera and whenever a
+/// camera may be used or none is present. Enumerates the capture nodes once.
+#[must_use]
+pub fn pipeline_camera_refusal(
+    config: &crate::config::PipelineConfig,
+    enumerator: &dyn soos_camera_v4l::CameraEnumerator,
+) -> Option<soos_camera_v4l::CameraRefusal> {
+    if config.use_mock_camera {
+        return None;
+    }
+    soos_camera_v4l::camera_refusal(
+        config.camera.explicit_device(),
+        config.camera.sensor_preference,
+        enumerator,
+    )
+}
+
 /// Runs the shared resolver in auto mode and returns the selected path, if a node was found.
 fn auto_detect_with(
     preference: soos_camera_v4l::SensorPreference,

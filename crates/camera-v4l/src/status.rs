@@ -21,6 +21,8 @@ pub enum CameraErrorKind {
     PermissionDenied,
     /// The device cannot stream video in any supported format.
     UnsupportedDevice,
+    /// The device is not a colour camera (infrared, or of unknown type); it is never used.
+    NotColour,
     /// The device stopped delivering frames.
     Starved,
     /// Any other device I/O failure.
@@ -39,11 +41,12 @@ pub enum CameraErrorKind {
 
 impl CameraErrorKind {
     /// Every variant, for exhaustive presentation tests.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::DeviceNotFound,
         Self::DeviceBusy,
         Self::PermissionDenied,
         Self::UnsupportedDevice,
+        Self::NotColour,
         Self::Starved,
         Self::Io,
         Self::SourceUnreachable,
@@ -71,6 +74,7 @@ impl fmt::Display for CameraErrorKind {
             Self::DeviceBusy => "camera device busy",
             Self::PermissionDenied => "camera permission denied",
             Self::UnsupportedDevice => "camera device unsupported",
+            Self::NotColour => "not a colour camera",
             Self::Starved => "camera stopped delivering frames",
             Self::Io => "camera I/O error",
             Self::SourceUnreachable => "frame source unreachable",
@@ -99,6 +103,7 @@ impl CameraError {
             | Self::SetFormat { .. }
             | Self::NoSupportedFormats
             | Self::NoCompatibleFormat { .. } => CameraErrorKind::UnsupportedDevice,
+            Self::NotColour { .. } => CameraErrorKind::NotColour,
             Self::StreamCreate { .. }
             | Self::StreamTeardown { .. }
             | Self::BufferDequeue { .. }

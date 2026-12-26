@@ -84,6 +84,13 @@ pub enum VisionError {
     #[error("Face keypoints are inconsistent with the face box: {reason}")]
     InconsistentFaceGeometry { reason: &'static str },
 
+    /// The frame holds a face but no colour: an infrared camera, or a colour camera in so little
+    /// light that its picture is grey (ADR 2026-12-26 "Colour Cameras Only Until Infrared Is
+    /// Proven"). No liveness or recognition model runs. An unusable capture, never a pass or a
+    /// veto.
+    #[error("The picture has no colour (infrared camera, or too little light)")]
+    NoColour,
+
     /// Face detection is missing required 5-point facial landmarks.
     #[error("Face detection is missing required 5-point landmarks")]
     MissingLandmarks,

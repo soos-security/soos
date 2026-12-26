@@ -144,6 +144,21 @@ pub fn format_account_warnings(statuses: &[TemplateAccountStatus]) -> Vec<String
         .collect()
 }
 
+/// Operator lines for the templates that do not record a colour enrolment (`soos-enroll list`,
+/// ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven"): they stay valid, but one made
+/// with an infrared camera will often not match a colour picture.
+#[must_use]
+pub fn format_colour_camera_notes(uids: &[u32]) -> Vec<String> {
+    uids.iter()
+        .map(|uid| {
+            format!(
+                "[INFO] UID {uid}: this face was enrolled before soos used colour cameras only. If \
+                 it is not recognized, enrol it again: sudo soos-enroll enroll --uid {uid}"
+            )
+        })
+        .collect()
+}
+
 /// Maximum wait, in milliseconds, for the camera to publish a frame newer than the previous
 /// enrollment candidate (GitHub #228). A camera that stalls longer fails the enrollment
 /// with [`soos_camera_v4l::CameraError::Starved`] instead of re-evaluating a stale frame.
@@ -165,7 +180,7 @@ pub const REQUIRED_MODEL_IDS: [&str; 3] =
 /// `[pipeline] camera_device` from the daemon configuration at `config_path`. Sentinels
 /// (`""`, `"auto"`, `"default"`, `/dev/v4l/by-id/default-camera`) are ignored. Without an explicit
 /// device the shared resolver [`soos_camera_v4l::resolve_camera_device`] auto-detects the capture
-/// node matching `[pipeline] sensor_preference` (default `PreferIr`) and returns its stable
+/// node (a colour camera only, whatever `[pipeline] sensor_preference` says) and returns its stable
 /// `/dev/v4l/by-id/` alias (Criterion C4). The notes about the configuration are dropped here;
 /// use [`resolve_camera_device_from_config_reported`] to obtain them.
 pub fn resolve_camera_device_from_config(
@@ -201,6 +216,11 @@ pub struct CameraDeviceChoice {
     /// `[pipeline] allow_virtual_camera` of the same read (GitHub #318): `true` only when the
     /// file says `true`; absent, mistyped or unusable configuration keeps it `false`.
     pub allow_virtual_camera: bool,
+    /// The sensor preference this build applies for the same read (colour only in every
+    /// installed build).
+    pub sensor_preference: soos_camera_v4l::SensorPreference,
+    /// Why no camera can be used under the colour-only rule, when that is the case.
+    pub refusal: Option<soos_camera_v4l::CameraRefusal>,
 }
 
 /// Resolves the camera device like [`resolve_camera_device_from_config_with`] and also returns
@@ -234,6 +254,7 @@ fn resolve_camera_device_from_settings(
         settings,
         notes,
         allow_virtual_camera,
+        sensor_preference,
     } = read;
 
     let explicit = cli_device
@@ -243,7 +264,6 @@ fn resolve_camera_device_from_settings(
                 .camera_device
                 .filter(|p| !soos_camera_v4l::is_auto_camera_device(p))
         });
-    let sensor_preference = settings.sensor_preference.unwrap_or_default();
 
     CameraDeviceChoice {
         path: soos_camera_v4l::resolve_camera_device(
@@ -254,6 +274,12 @@ fn resolve_camera_device_from_settings(
         .path,
         notes,
         allow_virtual_camera,
+        sensor_preference,
+        refusal: soos_camera_v4l::camera_refusal(
+            explicit.as_deref(),
+            sensor_preference,
+            enumerator,
+        ),
     }
 }
 
@@ -286,6 +312,10 @@ struct CameraSettingsRead {
     notes: Vec<String>,
     /// `[pipeline] allow_virtual_camera` (`false` unless the usable file says `true`).
     allow_virtual_camera: bool,
+    /// The sensor preference this build applies ([`DaemonCameraConfig::sensor_preference`]).
+    ///
+    /// [`DaemonCameraConfig::sensor_preference`]: soos_camera_v4l::daemon_config::DaemonCameraConfig::sensor_preference
+    sensor_preference: soos_camera_v4l::SensorPreference,
 }
 
 /// Reads the camera settings through the shared reader and turns its outcome into notes.
@@ -315,6 +345,7 @@ fn camera_settings_from(
                 .map(|warning| format!("camera settings: {shown}: {warning}"))
                 .collect();
             CameraSettingsRead {
+                sensor_preference: config.sensor_preference(),
                 settings: config.settings,
                 notes,
                 allow_virtual_camera: config.allow_virtual_camera,
@@ -1030,6 +1061,7 @@ impl EnrollmentService {
         let mut last_sequence: Option<u64> = None;
         let mut pad_rejections = 0usize;
         let mut last_pad_error: Option<VisionError> = None;
+        let mut no_colour_error: Option<VisionError> = None;
 
         for idx in 0..frames_to_capture {
             let frame = self.acquire_frame_after(last_sequence)?;
@@ -1087,6 +1119,16 @@ impl EnrollmentService {
                     });
                     outputs.push(None);
                 }
+                // ADR 2026-12-26: a picture without colour is an invalid candidate, not an
+                // attack; reported when no candidate could be used.
+                Err(e @ VisionError::NoColour) => {
+                    no_colour_error = Some(e);
+                    candidates.push(CandidateEvaluation {
+                        frame_idx: idx,
+                        detections: vec![],
+                    });
+                    outputs.push(None);
+                }
                 Err(
                     e @ (VisionError::PadFailed { .. } | VisionError::IrLivenessGateFailed { .. }),
                 ) => {
@@ -1108,7 +1150,11 @@ impl EnrollmentService {
             Ok(best) => best,
             // Every candidate failed and at least one was a presentation attack: report the
             // PAD rejection rather than a generic quality failure (fail closed, nothing stored).
-            Err(e) => return Err(last_pad_error.map_or(e, EnrollmentCliError::from)),
+            Err(e) => {
+                return Err(last_pad_error
+                    .or(no_colour_error)
+                    .map_or(e, EnrollmentCliError::from))
+            }
         };
         let best_output = outputs
             .get(best.frame_idx)
@@ -1165,7 +1211,9 @@ impl EnrollmentService {
             args.model_version.clone(),
             timestamp,
             Zeroizing::new(best_output.embedding.as_slice().to_vec()),
-        )?;
+        )?
+        // The pipeline refused every picture without colour, unless a developer allowed them.
+        .with_colour_camera(!pipeline.config().allow_monochrome);
         if let Some(name) = account.as_deref() {
             template = template.with_account(name)?;
         }
@@ -1390,6 +1438,27 @@ impl EnrollmentService {
                     },
                 })
             }
+            // A face in a picture without colour (ADR 2026-12-26): no model ran.
+            Err(VisionError::NoColour) => {
+                let total_ms = start_total.elapsed().as_secs_f64() * 1000.0;
+                Ok(DiagnosticVerificationReport {
+                    uid,
+                    verdict: Verdict::Deny,
+                    match_score: 0.0,
+                    match_threshold: threshold,
+                    threshold_source: self.threshold_source.clone(),
+                    face_count: 1,
+                    pad_result: "NO_COLOUR".to_string(),
+                    pad_score: None,
+                    pad_threshold: None,
+                    latency: LatencyBreakdown {
+                        capture_ms,
+                        pipeline_ms,
+                        matching_ms: 0.0,
+                        total_ms,
+                    },
+                })
+            }
             // The pre-PAD quality gate (GitHub #218) rejected the face before PAD ran: a
             // diagnostic Deny naming the gate, never a generic error (GitHub #285).
             Err(VisionError::FaceTooSmall {
@@ -1567,6 +1636,13 @@ impl EnrollmentService {
         Ok(statuses)
     }
 
+    /// The enrolled UIDs whose template does not record a colour enrolment (see
+    /// [`format_colour_camera_notes`]).
+    pub fn list_without_colour_camera(&self) -> Result<Vec<u32>, EnrollmentCliError> {
+        check_privileges(self.require_root)?;
+        Ok(self.store.uids_without_colour_camera()?)
+    }
+
     /// Re-encrypts every legacy (v1) template and, when `evidence` is given, every legacy
     /// evidence snapshot with the AAD-bound v2 envelope (GitHub #287, owner decision
     /// 2026-10-01). With `--dry-run` nothing is written and the counts report what would be
@@ -1621,7 +1697,7 @@ impl EnrollmentService {
         self.refuse_unconfirmed_overwrite(args, allow_overwrite)?;
         let invoker = parse_pkexec_uid(std::env::var("PKEXEC_UID").ok().as_deref())?;
         let bytes = read_import_file(&args.file, invoker)?;
-        self.store_imported(args, &bytes, allow_overwrite)
+        self.store_imported(args, &bytes, allow_overwrite, false)
     }
 
     /// Imports a template read from `reader`, replacing an existing one only when
@@ -1642,7 +1718,8 @@ impl EnrollmentService {
     ) -> Result<EnrollmentOutcome, EnrollmentCliError> {
         self.refuse_unconfirmed_overwrite(args, allow_overwrite)?;
         let bytes = read_import_input(reader)?;
-        self.store_imported(args, &bytes, allow_overwrite)
+        // The soos app sends its enrolments this way, and it refuses pictures without colour.
+        self.store_imported(args, &bytes, allow_overwrite, true)
     }
 
     /// Checks privileges and refuses to replace an enrolled template without `--yes`.
@@ -1679,22 +1756,26 @@ impl EnrollmentService {
     ) -> Result<EnrollmentOutcome, EnrollmentCliError> {
         check_privileges(self.require_root)?;
         let bytes = read_import_input(reader)?;
-        self.store_imported(args, &bytes, true)
+        self.store_imported(args, &bytes, true, true)
     }
 
     /// Parses and stores an imported template. Without `allow_overwrite` the write goes
     /// through [`BiometricStore::enroll_if_absent`] (GitHub #291): the duplicate check and
     /// the write run under one store lock, so a template enrolled after the early
     /// [`Self::refuse_unconfirmed_overwrite`] check is never replaced and the import fails
-    /// with [`EnrollmentCliError::AlreadyEnrolled`] instead.
+    /// with [`EnrollmentCliError::AlreadyEnrolled`] instead. The colour mark is the one recorded in
+    /// a CBOR template; a JSON array carries none, so `json_from_app` says it.
     fn store_imported(
         &self,
         args: &ImportArgs,
         bytes: &[u8],
         allow_overwrite: bool,
+        json_from_app: bool,
     ) -> Result<EnrollmentOutcome, EnrollmentCliError> {
         let uid = resolve_target_uid(args.uid, args.username.as_deref())?;
-        let (embedding, model_id, model_version) = parse_import_payload(bytes, args)?;
+        let mut colour_camera = json_from_app;
+        let (embedding, model_id, model_version) =
+            parse_import_payload(bytes, args, &mut colour_camera)?;
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1703,7 +1784,8 @@ impl EnrollmentService {
 
         let account = self.account_for(uid)?;
         let mut template =
-            BiometricTemplate::new(uid, model_id.clone(), model_version.clone(), now, embedding)?;
+            BiometricTemplate::new(uid, model_id.clone(), model_version.clone(), now, embedding)?
+                .with_colour_camera(colour_camera);
         if let Some(name) = account.as_deref() {
             template = template.with_account(name)?;
         }
@@ -2048,10 +2130,12 @@ impl<'de> serde::de::Visitor<'de> for BoundedEmbeddingVisitor {
 /// Decodes an `import` payload: a JSON array of finite floats, or a CBOR template.
 ///
 /// Returns the zeroizing embedding with its model identifier and version (from `args` for
-/// JSON, from the template for CBOR). Values are never echoed in errors.
+/// JSON, from the template for CBOR), and sets `colour_camera` to the mark a CBOR template
+/// records; a JSON array has none and leaves it unchanged. Values are never echoed in errors.
 fn parse_import_payload(
     bytes: &[u8],
     args: &ImportArgs,
+    colour_camera: &mut bool,
 ) -> Result<(Zeroizing<Vec<f32>>, String, String), EnrollmentCliError> {
     let (embedding, count, model_id, model_version) =
         if let Some((parsed, count)) = decode_json_embedding(bytes) {
@@ -2062,6 +2146,7 @@ fn parse_import_payload(
                 args.model_version.clone(),
             )
         } else if let Ok(template) = BiometricTemplate::from_cbor(bytes) {
+            *colour_camera = template.colour_camera;
             (
                 template.embedding.clone(),
                 template.embedding.len(),
@@ -2450,10 +2535,17 @@ pub fn build_full_service_with_notes(
     );
     report_notes(&choice.notes);
     let device_path = validate_camera_device_path(&choice.path)?;
+    // Colour cameras only (ADR 2026-12-26): said at once, before any key, model or camera.
+    if let Some(refusal) = choice.refusal.filter(|_| !cli.mock) {
+        return Err(EnrollmentCliError::NoColourCamera(refusal));
+    }
     // Fail closed before the key, the store, the models and the camera: thresholds that
     // soos-daemon would refuse are never replaced by the defaults (GitHub #525).
     let applied = enrollment_thresholds_from_read(config_path, &config_text)?;
-    let pipeline_config = enrollment_pipeline_config(&applied.thresholds);
+    let pipeline_config = VisionPipelineConfig {
+        allow_monochrome: choice.sensor_preference.allows_infrared(),
+        ..enrollment_pipeline_config(&applied.thresholds)
+    };
 
     let raw_models_dir = cli
         .models_dir
@@ -2494,7 +2586,10 @@ pub fn build_full_service_with_notes(
         ));
         (camera, pipeline)
     } else {
-        let camera_config = enrollment_camera_config(device_path, choice.allow_virtual_camera);
+        let camera_config = soos_camera_v4l::CameraConfig {
+            sensor_preference: choice.sensor_preference,
+            ..enrollment_camera_config(device_path, choice.allow_virtual_camera)
+        };
         let camera: Arc<dyn CameraManager> = Arc::new(V4lCameraManager::spawn(camera_config)?);
         (camera, build_real_pipeline(models_dir, pipeline_config)?)
     };

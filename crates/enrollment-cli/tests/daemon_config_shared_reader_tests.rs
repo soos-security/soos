@@ -56,7 +56,6 @@ impl CameraEnumerator for FakeEnumerator {
     }
 }
 
-const IR_ALIAS: &str = "/dev/v4l/by-id/usb-CCC_Cam_IR-video-index0";
 const RGB_ALIAS: &str = "/dev/v4l/by-id/usb-BBB_Cam_RGB-video-index0";
 
 fn write_config(dir: &Path, body: &str) -> PathBuf {
@@ -89,7 +88,7 @@ fn test_dgp_enroll_valid_config_has_no_notes() {
 
     // No configuration path at all: the daemon defaults, nothing to report.
     let choice = resolve_camera_device_from_config_reported(None, None, &FakeEnumerator);
-    assert_eq!(choice.path, PathBuf::from(IR_ALIAS));
+    assert_eq!(choice.path, PathBuf::from(RGB_ALIAS));
     assert!(choice.notes.is_empty());
 }
 
@@ -139,7 +138,7 @@ fn test_dgp_enroll_unusable_config_falls_back_with_note() {
 
     let missing = tmp.path().join("absent.toml");
     let choice = resolve_with_deadline(&missing);
-    assert_eq!(choice.path, PathBuf::from(IR_ALIAS));
+    assert_eq!(choice.path, PathBuf::from(RGB_ALIAS));
     assert_eq!(choice.notes.len(), 1, "{:?}", choice.notes);
     assert!(choice.notes[0].contains("not found"), "{:?}", choice.notes);
     assert!(
@@ -153,7 +152,7 @@ fn test_dgp_enroll_unusable_config_falls_back_with_note() {
     body.push_str(&"#".repeat(MAX_DAEMON_CONFIG_BYTES as usize));
     let big = write_config(tmp.path(), &body);
     let choice = resolve_with_deadline(&big);
-    assert_eq!(choice.path, PathBuf::from(IR_ALIAS));
+    assert_eq!(choice.path, PathBuf::from(RGB_ALIAS));
     assert!(
         choice.notes[0].contains("larger than"),
         "{:?}",
@@ -164,7 +163,7 @@ fn test_dgp_enroll_unusable_config_falls_back_with_note() {
     let dangling = tmp.path().join("dangling.toml");
     std::os::unix::fs::symlink(tmp.path().join("nowhere.toml"), &dangling).unwrap();
     let choice = resolve_with_deadline(&dangling);
-    assert_eq!(choice.path, PathBuf::from(IR_ALIAS));
+    assert_eq!(choice.path, PathBuf::from(RGB_ALIAS));
     assert!(choice.notes[0].contains("not found"), "{:?}", choice.notes);
 }
 
@@ -191,7 +190,7 @@ fn test_dgp_enroll_follows_symlinked_config_like_the_daemon() {
     let fifo_link = tmp.path().join("fifo-link.toml");
     std::os::unix::fs::symlink(&fifo, &fifo_link).unwrap();
     let choice = resolve_with_deadline(&fifo_link);
-    assert_eq!(choice.path, PathBuf::from(IR_ALIAS));
+    assert_eq!(choice.path, PathBuf::from(RGB_ALIAS));
     assert!(
         choice.notes[0].contains("is not a regular file"),
         "{:?}",
@@ -232,7 +231,7 @@ fn test_dgp_enroll_fifo_config_returns_promptly() {
         .unwrap();
     assert!(status.success());
     let choice = resolve_with_deadline(&fifo);
-    assert_eq!(choice.path, PathBuf::from(IR_ALIAS));
+    assert_eq!(choice.path, PathBuf::from(RGB_ALIAS));
     assert_eq!(choice.notes.len(), 1, "{:?}", choice.notes);
     assert!(
         choice.notes[0].contains("is not a regular file"),

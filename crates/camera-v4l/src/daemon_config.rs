@@ -28,7 +28,7 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use crate::resolver::parse_sensor_preference;
-use crate::sensor::SensorPreference;
+use crate::sensor::{applied_sensor_preference, ignored_infrared_settings, SensorPreference};
 
 /// Path of the daemon configuration read by default (`DEFAULT_CONFIG_PATH` of `soos-daemon`).
 pub const DEFAULT_DAEMON_CONFIG_PATH: &str = "/etc/soos/daemon.toml";
@@ -57,6 +57,9 @@ pub enum DaemonConfigKey {
     SensorPreference,
     /// `[pipeline] allow_virtual_camera` (a boolean, `false` by default; GitHub #307).
     AllowVirtualCamera,
+    /// `[pipeline] allow_infrared` (a boolean, `false` by default; applied by an
+    /// `infrared-lab` build only).
+    AllowInfrared,
 }
 
 impl DaemonConfigKey {
@@ -67,6 +70,7 @@ impl DaemonConfigKey {
             Self::CameraDevice => "camera_device",
             Self::SensorPreference => "sensor_preference",
             Self::AllowVirtualCamera => "allow_virtual_camera",
+            Self::AllowInfrared => "allow_infrared",
         }
     }
 
@@ -74,8 +78,8 @@ impl DaemonConfigKey {
     const fn default_label(self) -> &'static str {
         match self {
             Self::CameraDevice => "auto-detection",
-            Self::SensorPreference => "prefer_ir",
-            Self::AllowVirtualCamera => "false",
+            Self::SensorPreference => "colour cameras only",
+            Self::AllowVirtualCamera | Self::AllowInfrared => "false",
         }
     }
 }
@@ -120,9 +124,19 @@ pub struct DaemonCameraConfig {
     /// mistyped (fail closed; GitHub #307, ADR 2026-10-02 "Virtual V4L2 Nodes Are Never
     /// Biometric Cameras"). Feeds `CameraConfig::allow_virtual_device`.
     pub allow_virtual_camera: bool,
+    /// `[pipeline] allow_infrared` as written, `false` when absent or mistyped. Only an
+    /// `infrared-lab` build applies it: read [`DaemonCameraConfig::sensor_preference`].
+    pub allow_infrared: bool,
 }
 
 impl DaemonCameraConfig {
+    /// The sensor preference this build applies for these settings (colour only in every
+    /// installed build).
+    #[must_use]
+    pub fn sensor_preference(&self) -> SensorPreference {
+        applied_sensor_preference(self.settings.sensor_preference, self.allow_infrared)
+    }
+
     /// One warning per ignored key, naming the key and never its value.
     #[must_use]
     pub fn warnings(&self) -> Vec<String> {
@@ -145,6 +159,10 @@ impl DaemonCameraConfig {
                 key.default_label()
             ));
         }
+        out.extend(
+            ignored_infrared_settings(self.settings.sensor_preference, self.allow_infrared)
+                .map(str::to_string),
+        );
         out
     }
 }
@@ -204,6 +222,11 @@ pub fn parse_daemon_camera_config(text: &str) -> Result<DaemonCameraConfig, Daem
         Some(_) => config
             .mistyped_keys
             .push(DaemonConfigKey::AllowVirtualCamera),
+    }
+    match pipeline.get(DaemonConfigKey::AllowInfrared.name()) {
+        None => {}
+        Some(toml::Value::Boolean(allow)) => config.allow_infrared = *allow,
+        Some(_) => config.mistyped_keys.push(DaemonConfigKey::AllowInfrared),
     }
     Ok(config)
 }

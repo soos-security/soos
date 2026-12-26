@@ -155,8 +155,16 @@ invariant `vision_threshold_contract::test_no_match_threshold_literal_outside_th
 #### 2.4.1 Format-Aware PAD Policy for IR / Grey Frames (`ir_liveness.rs`, GitHub #169)
 
 MiniFASNetV2 is trained on colour captures. `convert_to_rgb` replicates a `Grey` byte into three
-identical channels, which is out-of-distribution for the model, and `CameraConfig` prefers the IR
-sensor by default (`SensorPreference::PreferIr`). The pipeline therefore derives a
+identical channels, which is out-of-distribution for the model.
+
+**Refused by default (ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven").** With
+`VisionPipelineConfig::allow_monochrome = false`, the default and the value of every installed
+build, a `Monochrome` frame that holds a face returns `VisionError::NoColour`
+(`FaceQualityRejection::NoColour` in `analyze_frame`) after the detection, the quality gates and the
+landmark check, and before any liveness or recognition model. It is an unusable capture, never a
+pass and never a veto. The rest of this section applies only when a developer build allows infrared.
+
+The pipeline derives a
 `PadInputModality` with `PadInputModality::for_frame` from `frame.format` **and**
 `frame.sensor_type`: any frame from an `Infrared` sensor is `Monochrome` whatever its pixel format
 (an IR node streaming YUYV or MJPEG never takes the colour path); otherwise `Grey` ⇒ `Monochrome`

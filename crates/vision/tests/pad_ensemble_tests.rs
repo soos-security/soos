@@ -95,6 +95,10 @@ fn frame_rgb(frame: &Frame) -> Vec<u8> {
 }
 
 fn pipeline(primary: Arc<dyn PadDetector>) -> VisionPipeline {
+    pipeline_with(primary, VisionPipelineConfig::default())
+}
+
+fn pipeline_with(primary: Arc<dyn PadDetector>, config: VisionPipelineConfig) -> VisionPipeline {
     let detection = FaceDetection::with_landmarks(
         face_box(),
         0.95,
@@ -104,7 +108,7 @@ fn pipeline(primary: Arc<dyn PadDetector>) -> VisionPipeline {
         Arc::new(MockFaceDetector::new_with_detections(vec![detection])),
         primary,
         Arc::new(MockEmbeddingExtractor::new(512)),
-        VisionPipelineConfig::default(),
+        config,
     )
 }
 
@@ -280,8 +284,13 @@ fn test_pipeline_member_inference_error_fails_closed() {
 
 #[test]
 fn test_pipeline_monochrome_ensemble_uses_ir_threshold() {
-    // Mean 0.90: above the colour threshold 0.85, below the IR threshold 0.95.
-    let p = pipeline(RecordingPad::new(PadResult::live(0.92)))
+    // Mean 0.90: above the colour threshold 0.85, below the IR threshold 0.95. The infrared
+    // policy needs the opt-in (ADR 2026-12-26).
+    let config = VisionPipelineConfig {
+        allow_monochrome: true,
+        ..VisionPipelineConfig::default()
+    };
+    let p = pipeline_with(RecordingPad::new(PadResult::live(0.92)), config)
         .with_additional_pad_model(4.0, RecordingPad::new(PadResult::live(0.88)))
         .expect("valid member");
     match p.process_frame(&textured_frame(PixelFormat::Grey)) {

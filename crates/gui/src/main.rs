@@ -103,7 +103,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // The preview shows exactly what the daemon decides (GitHub #251, #215): every
         // detector and PAD threshold comes from the shared `VisionPipelineConfig`.
-        let vision_config = VisionPipelineConfig::default();
+        let vision_config = VisionPipelineConfig {
+            // `false` in every installed build (ADR 2026-12-26).
+            allow_monochrome: soos_camera_v4l::daemon_config::read_daemon_camera_config(
+                std::path::Path::new("/etc/soos/daemon.toml"),
+            )
+            .is_ok_and(|config| config.sensor_preference().allows_infrared()),
+            ..VisionPipelineConfig::default()
+        };
         let detector = Arc::new(OrtScrfdDetector::new(
             det_session,
             vision_config.min_face_confidence,

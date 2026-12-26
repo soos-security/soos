@@ -82,8 +82,8 @@ fi
 case "${RC}" in
     0) ;;
     1)
-        echo "[WARN]  No camera would be selected; check the camera connection and"
-        echo "        [pipeline] camera_device / sensor_preference in ${CONFIG_PATH}"
+        echo "[WARN]  No camera would be selected; soos needs a colour camera. Check the connection"
+        echo "        and [pipeline] camera_device in ${CONFIG_PATH}"
         ;;
     124|137)
         echo "[WARN]  Camera report timed out after ${TIMEOUT_S} s (a V4L2 node did not answer)"

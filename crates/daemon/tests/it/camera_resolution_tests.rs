@@ -77,8 +77,8 @@ fn test_daemon_default_sentinel_handled_like_auto() {
         let camera = resolve_pipeline_camera(&config.pipeline, &FakeEnumerator::default());
         assert_eq!(
             camera.device_path,
-            PathBuf::from("/dev/v4l/by-id/usb-Cam_IR-video-index0"),
-            "config {body:?} must auto-select the IR node like soos-enroll and soos-gui"
+            PathBuf::from("/dev/v4l/by-id/usb-Cam_RGB-video-index0"),
+            "config {body:?} must auto-select the colour node like soos-enroll and soos-gui"
         );
     }
 }

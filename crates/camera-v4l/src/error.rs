@@ -141,6 +141,20 @@ pub enum CameraError {
         found: crate::sensor::SensorType,
     },
 
+    /// The opened node is not a colour camera and this build or configuration uses colour cameras
+    /// only (ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven"): refused before any
+    /// format or stream, explicit `camera_device` included.
+    #[error(
+        "Refusing camera '{path}' (recognized as {found:?}): soos uses colour cameras only, \
+         infrared cameras are not used for face unlock"
+    )]
+    NotColour {
+        /// Target device path.
+        path: PathBuf,
+        /// Sensor type of the opened node.
+        found: crate::sensor::SensorType,
+    },
+
     /// Image controls changed behind the daemon could not be restored to the values pinned at
     /// the first accepted open (security review 2026-11-10 G301-01, GitHub #537): no stream.
     #[error("Refusing camera '{path}': image controls changed outside soos-daemon could not be restored")]
