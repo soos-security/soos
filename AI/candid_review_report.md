@@ -1,36 +1,37 @@
 # Candid Review Report
 
-- **Date**: 2026-12-25
+- **Date**: 2026-12-26
 - **Target Branch**: `feat/remote-interface-rework`
 - **Base (merge-base)**: `309fc5b8`
-- **Reviewed-Diff-Fingerprint**: `9dacb7681dfd7e0c8b1ebd396c8b801ebd28e43a88572875219beebf4307fd59`
-- **Audited Files**: `crates/remote/assets/{index.html,app.js,scene.js,style.css,sw.js}`, `crates/remote/src/{assets.rs,routes.rs,server.rs}`, `crates/remote/tests/it/**` (changed files), `tests/invariants/src/**` (the changed files), `tests/fixtures/**` and `tests/browser/**` (changed files), `AI/architect_spec_phone_interface.md`, `AI/DECISIONS.md` (new entry), `AI/VERIFICATION_MATRIX.md` (changed rows), `AI/walkthroughs/482_phone_interface.md`, `Docs/REMOTE_COMPANION.md` (sections 2e and 2o), `Docs/UI_MOTION.md` (section 14), `Docs/prototypes/phone_app_prototype.html` (scanned, not read line by line). Compared with `origin/main` and with GitHub issue 921.
+- **Reviewed-Diff-Fingerprint**: `4565997aae197ae062629711b1ba3d0c86399d856f5b80648145340c1be70b38`
+- **Audited Files**: this round, the 7 files of `d04a4fb1`, all of them among those of the round before; the seventh round, in depth, the 23 files of `9b740f31`: `crates/companion-http/{src/http.rs,tests/http_tests.rs}`, `crates/remote/assets/{app.js,style.css,geist-6db7e691.woff2}`, `crates/remote/src/{assets.rs,routes.rs}`, `crates/remote/tests/it/scene_asset_tests.rs`, `scripts/build_fonts.py`, `LICENSES/Geist-OFL.txt`, `tests/browser/specs/cards.spec.mjs`, `tests/fixtures/{mod.rs,tests/readme_fixture_tests.rs}`, `tests/invariants/src/{remote_brand_contract,remote_cross_browser_contract,remote_motion_contract}.rs`, `Docs/REMOTE_COMPANION.md`, `AI/{ARCHITECTURE,BACKLOG,DECISIONS,VERIFICATION_MATRIX,architect_spec_phone_interface}.md`, `AI/walkthroughs/482_phone_interface.md`. Earlier rounds: the rest of the branch (`crates/remote/assets/{index.html,app.js,scene.js,style.css,sw.js}`, `crates/remote/src`, `crates/remote/tests/it`, `tests/invariants/src`, `tests/fixtures`, `tests/browser`, the documents; `Docs/prototypes/phone_app_prototype.html` scanned, not read line by line).
 
 ---
 
 ## 1. Executive Summary
 
-Sixth review of the branch, at `e737d0f6`, one small commit after the approval of `c254266c`. This report covers the whole diff: the first review read all of it at `e3e10268`, each later one read its correction in full. The change was played in a private headless Firefox against a mock of the routes, and the log of the browser bench was read.
+Eighth review of the branch, at `d04a4fb1`. Rounds one to six covered the diff up to `ce5d4854`. The seventh read `9b740f31`, which serves the font Geist to the phone page, in depth. This one read `d04a4fb1`, the answer to its findings: seven files, of which one value of the style sheet, one more check, and texts. The older code was not read again.
 
-The three MINOR findings of the fifth review are gone, from the code and when played, and the change broke nothing that was found. No CRITICAL, MAJOR or MINOR finding is left: the policy header is unchanged, text goes through `textContent`, no protected request was seen to leave before the button of its sheet, and a visitor without a session learns nothing new. Six NIT remain, two of them older than the branch. Hence APPROVED.
-
-The browser bench has now run on the new page, on the commit before this one (`2a511877`): 57 of 58 tests pass in each of the three engines, and the one that failed expected a sentence of the page of before.
+The font is the only answer that a browser may keep, the policy header did not change, nothing else lost `no-store`, a visitor without a session learns nothing new, and the page works the same when the file is refused or late. Findings 1 to 7 of the seventh review are gone. No CRITICAL, MAJOR or MINOR finding is left; two NIT remain besides those of older code. Hence APPROVED.
 
 ## 2. Test Changes
 
-- Contract migrations: no weakened rule, no `#[ignore]`, no skipped or focused test, no wider tolerance. This commit pins the single question of `followCamera`, the sentence of a busy camera and the return of "Unlock".
-- `tests/browser/specs/degradation.spec.mjs:150`: one exact sentence replaced by another exact sentence, the one that the three engines reported. The two checks that follow it (button visible, its words) are unchanged; they were not reached in that run. `tests/browser` is in the list that the owner approved (section 12 of the issue).
-- `PTR-S3`, `RMC-S55`, `PTR-S10`, `PSQ8` and `PPF3` are named in the "Added" row of section 12, which still waits for the approval of the owner.
-- Matrix against the log of the CI run 51835957033: RPW1 to RPW4 are right (sign-in 3, cards 7, tour 4 and movements 3 tests, all passed in the three engines). BRV9, BRV10 and BRV11 are right: each of the 25 tests that they name passed in the three engines. RPW5 is right: 8 of its 9 tests passed, and it waits for the next run.
-- Run at this fingerprint: `soos-invariants` with the filters `remote_ android_twa intruder_alarm ui_motion`: 389 passed, 0 failed; `soos-remote` with `phone_interface scene_asset test_rmc_funnel_login auth_state`: 9 passed, 0 failed. The full gate runs separately.
+- `ASSET_FILES` (RMC-S54, RMO-S12), `ASSET_NAMES` (RAC8) and the count of RXB-S8: 12 to 13 files, still exact lists. Section 12 of the specification names this change.
+- `@font-face` and `url(` (RMC-S49, RXB-S8): from "never" to one rule, compared word for word and taken out once. A second `@font-face`, a second `url(`, another `font-display` or the font named in `:root` still fail (each was tried).
+- `css_rules` of two contracts and RXB-S7 take the same rule out before they read the others. Every other rule is read as before.
+- RMC-S54 gains: one font, its size, its hash, no name of it in `index.html`, one line in `app.js`, the licence file.
+- New: `test_the_font_is_the_only_answer_that_is_kept`, `test_the_font_is_served_and_is_the_only_file_that_is_kept`, and one browser test. No `#[ignore]`, no skipped test, no wider tolerance.
+- Nothing was found that the old tests refused and the new ones accept, beyond the one font.
+- `d04a4fb1` only adds to RMC-S54: `--font` may be set in `:root` and `.geist` and nowhere else. The other test lines that it changes are comments and messages.
+- Mutations, in a separate copy of the code at `9b740f31`: ten of eleven were caught (cache on every status, on the style sheet or on the icon; an extra header line; `font-display: block`; the font in `:root`; two rules; a second address; a font loaded by `scene.js`; one more byte in the file). The eleventh, another `--font` in some other rule, was played again at `d04a4fb1` and now fails.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-`followCamera` never asks twice about the same answer, so one question at most is on its way: 3 questions in 13 s when an answer takes 5 s, one each second when it is quick. The follow goes on after every interruption that was played: Live left while the question is on its way and opened after or before its answer, the PC lost meanwhile with the question answered late or dropped, a question that never ends followed by a loss. A stop just before or just after an answer never shows a busy camera (camera freed at once or after 1.5 s, answers of 0, 0.3 and 0.7 s).
-
-"Unlock" comes back 5 s after an unlock that got no answer. A second one is then asked and sent as usual; the end of the first request does not offer the button again while the second waits for its confirmation, except in finding 2.
+- **Cache.** `replacen` changes the first `no-store` of the head, before the extra headers are added. Status text and content type are fixed texts that cannot hold that word, so only the cache line can change. `HEAD` goes through the same function. Refusals (`503`, `404`, `405`, `421`) are JSON with `no-store`. The event stream and the camera stream have their own heads, which do not pass there. PASS.
+- **Page without the font.** Played in a private headless Firefox against a mock of the routes, at 390 and 320 px and with large text, with the font served, refused with `503` and three seconds late: same state, no script error, nothing wider than the screen. The font is asked for after `app.js`, so after the question on the session. PASS. The words of the bar, which touched each other at 320 px with large text, now fit in their buttons at 320 and 390 px at every size that was tried (15 px at most).
+- **iPhone.** The rule that follows the text size of the system sets `font` on `html`; the body takes its family from `--font`, which `.geist` replaces. By reading, both work together. Not seen on an iPhone.
 
 ### PAM Concurrency & Deadlines
 
@@ -38,52 +39,54 @@ Not touched by the diff.
 
 ### Panic Safety & Fail-Closed
 
-No new `unwrap`, `expect` or indexing in `crates/remote/src`. Every finding below is a line that is late or a button that waits; none lets anything through.
+No new `unwrap`, `expect` or indexing in production code. A font that never comes leaves the font of the phone.
 
 ### Test Integrity & Anti-Weakening
 
-Nothing was loosened. The bench is advisory: its job is green although a test failed, so its log has to be read again after the next run, as the walkthrough says.
+See section 2. At `d04a4fb1`, this review ran the `remote_` contracts of `soos-invariants`: 313 passed, 0 failed; the author reports 1,767 passed for the whole crate and a clean clippy. The full gate was run on the commit before, `9b740f31`: `fmt` and `clippy` pass; 8,366 tests pass and one fails, `test_camera_device_path_uses_stable_by_id` (`crates/enrollment-cli/tests/model_id_tests.rs:73`). It asks the real cameras of the machine and got `/dev/video2`, which has no link in `/dev/v4l/by-id` there. The branch changes neither `enrollment-cli` nor `camera-v4l`. It was not run on `main` for comparison.
 
 ### Memory, Bounds & Secrets
 
-No unbounded rate of requests is left in what this branch adds: the tries have growing pauses, a missed reader is asked once per news of the PC, the camera one question at a time.
+- A visitor of the Funnel without a session gets the font as he gets `app.js`: same file for everybody, no cookie, same limits of connections (two at once for one visitor). The slot is given back once the 20 kB are written.
+- `private` keeps the file out of shared caches. The one thing kept on the phone is a public font.
 
 ### Supply Chain & Automation
 
-No dependency, workflow or unit change.
+- `scripts/build_fonts.py` with fontTools 4.69.1 and brotli 1.2.1 gives the same 19,744 bytes, again at `d04a4fb1`, SHA-256 `6db7e6911c3f...`. It refuses a source file with another hash. No build or installation runs it.
+- In the file: 340 characters, every character written in the four files of the page is there; weights 400 to 600; all digits of one width at 400, 500 and 600; copyright and licence records kept.
+- `LICENSES/Geist-OFL.txt` is the file that came with the sources, byte for byte. No reserved font name.
+- The author reports that the sources were downloaded at the tag v1.10.0 and that their git blob hashes are those of the repository at that tag. This review did not check it on GitHub. The file calls itself version 1.800.
 
 ### English-Only Policy
 
-Respected in every file that was read.
+Respected.
 
 ## 4. Detailed Findings & Action Items
 
 ### NIT
 
-1. **[NIT]** `crates/remote/assets/app.js:3294` (`followCamera`) — The price of one question at a time: if that one answer never comes while the PC goes on answering the rest, "A camera view is already open on the PC." stays although the camera is free (seen 17 s after it was freed). It ends with the request, with a loss of the PC, or when the page is hidden and shown. Rare, and better than what it replaces.
-2. **[NIT]** `crates/remote/assets/app.js:1864` (`unlockFailed`) — When a first unlock hangs and a second one is sent, a late refusal of the first one writes over the second: "The PC is busy, try again", with the button on again, while the second is on its way; the line then stays under "Unlocked" (seen). Nothing leaves without a new passkey. The page of before had the same path.
-3. **[NIT]** `crates/remote/assets/app.js:944` with `:2378` — If the PC did end the session but its answer was lost, the sign-in screen still says "this phone may still be signed in. Open the page again to sign out." after the page was opened again and the PC said that nobody is signed in. Kept from the fifth review.
-4. **[NIT]** `crates/remote/assets/app.js:2363` (`requestLogout`) — A sign-out that gets neither an answer nor an error shows nothing at all. Kept from the fifth review; the page of before did the same.
-5. **[NIT]** `AI/VERIFICATION_MATRIX.md:2354` to `:2358` and the rows BRV9 to BRV11 — "CI run of 2026-12-25" names neither the run nor its commit, which is the one before this code. The number of the run would let a reader find the log.
-6. **[NIT]** The first load weighs 259,933 bytes for a budget of 260,000. The budget counts comments, and each correction had to cut some to fit; none that was needed is gone. More room, or a count without comments, is a decision for the owner.
+1. **[NIT]** The first load weighs 259,889 bytes for a budget of 260,000. Ten comments of the style sheet were removed or cut to make room; one told where the palette comes from (`crates/gui/src/theme.rs`). More room, or a count without comments, is a decision for the owner.
+2. **[NIT]** `scripts/build_fonts.py:10` — The new line sends two files to `crates/gui/fonts/`, a folder that comes with the desktop branch (#920) and does not exist here. Both branches add this script: when the first one is merged, the other must take the same text, or git reports a conflict on the whole file.
 
-### Findings of the fifth review
+### Findings of the seventh review
 
-| Fifth review | Now |
+| Seventh review | Now |
 |---|---|
-| 1 "Unlock" off when the answer never comes | gone: back after 5 s with "The PC did not confirm the unlock." |
-| 2 "another device" for the page's own unused pass | gone: the sentence is true in every case, in the page and in the spec |
-| 3 camera asked each second without an answer | gone: one question at a time |
-| 4 sign-out line that outlives its truth | finding 3 |
-| 5 sign-out without an answer | finding 4 |
-| 6 and 7 weight and comments | finding 6 |
+| 1 PHI13 "Verified" before the browser test ran | gone: the row says that this test is to be read in the next run |
+| 2 four rows of the matrix with twelve files or `no-store` everywhere | gone |
+| 3 sentences of the specification on the font | gone: they say what the code and the tests do |
+| 4 old words in comments, messages and the walkthrough | gone |
+| 5 name of the built file | gone: written in the header of the script |
+| 6 words of the bar that touch at 320 px | gone, measured |
+| 7 `--font` in some other rule | gone, refused by RMC-S54 |
+| 8 weight of the first load | finding 1 |
 
 ### Findings of the earlier reviews
 
-Still gone. Those of the fourth review and the ways out of a session were replayed at this fingerprint; the others were replayed at `c254266c`, and the code that they concern did not change since. Finding 9 of the first review waits for the owner ("Added" row).
+The NIT 1 to 4 of the sixth review concern code that did not change (`followCamera`, `unlockFailed`, the line after a lost sign-out, a sign-out without an answer): they stay, not replayed here. NIT 5 (runs named by their date only) stays. NIT 6 is finding 1. The "Added" row of section 12 is written as approved by the owner on 2026-12-26; this review cannot check that.
 
 ## 5. Final Verdict
 
 **VERDICT: APPROVED**
 
-No CRITICAL, MAJOR or MINOR finding. Not covered: a real iPhone or Android phone, a real passkey, a real screen reader, the real service, a run of the browser bench on this very commit, the full workspace gate, and the prototype file line by line.
+No CRITICAL, MAJOR or MINOR finding. Not covered: the full gate on `d04a4fb1`, a real iPhone or Android phone, Chromium and WebKit, a run of the browser bench on this commit, the real service behind a real Funnel, and the origin of the font sources on GitHub.
