@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use soos_protocol::codec::{encode, encode_preview};
+use soos_protocol::codec::{decode_preview, encode, encode_preview};
 use soos_protocol::message::{decode_client_message, ClientMessage, FrameFormat};
 use soos_protocol::types::{
     PreviewResponse, ReasonClass, Request, RequestKind, Response, Verdict, CURRENT_VERSION,
@@ -571,6 +571,34 @@ async fn test_rlc_client_maps_daemon_replies() {
     };
     assert_eq!(got.format, 255);
     assert!(got.data.is_empty());
+}
+
+/// A `Response` whose nonce is not the request's, chosen so that the same payload is also a
+/// well-formed `PreviewResponse`: a one-row grey frame made of the rest of the message.
+fn foreign_refusal_that_reads_as_a_frame() -> Vec<u8> {
+    let mut resp = Response {
+        version: CURRENT_VERSION,
+        request_id: [0x11; 32],
+        verdict: Verdict::ProtocolError,
+        reason_class: ReasonClass::UidMismatch,
+        issued_monotonic_ns: 1_000_000_000,
+        expires_monotonic_ns: 3_000_000_000,
+    };
+    // As a preview: version, sequence, width, height, format, timestamp, length, pixels.
+    let pixels = u8::try_from(encode(&resp).unwrap().len() - 4 - 7).unwrap();
+    resp.request_id[..6].copy_from_slice(&[1, pixels, 1, 1, 0, pixels]);
+    let bytes = encode(&resp).unwrap();
+    let as_frame: PreviewResponse = decode_preview(&bytes).expect("the reply must be ambiguous");
+    assert_eq!(as_frame.data.len(), usize::from(pixels));
+    bytes
+}
+
+/// RLC12: a refusal bound to another request is a protocol error even when its bytes also
+/// decode as a `PreviewResponse`, as about one random nonce in 290 does.
+#[tokio::test]
+async fn test_rlc_client_never_reads_a_foreign_refusal_as_a_frame() {
+    let reply = Reply::Raw(foreign_refusal_that_reads_as_a_frame());
+    assert_eq!(expect_err(one_shot(reply).await), PreviewError::Protocol);
 }
 
 // ---------------------------------------------------------------------------
