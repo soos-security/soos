@@ -2,25 +2,22 @@
 
 - **Date**: 2026-12-26
 - **Target Branch**: `chore/maintainer-autonomy-refs`
-- **Base (merge-base)**: `03e0d7c8` (merge of `origin/main` at `aadbf9dd` staged, not committed)
-- **Reviewed-Diff-Fingerprint**: `f2e1a4266f20dac3a5866a6a50465456dcf808b0eada0ec6cd6dba4a5911ca59`
+- **Base (merge-base)**: `aadbf9dd`
+- **Reviewed-Diff-Fingerprint**: `c8f5c99abde2d12e8a288f05bc0e83e5a06fce5b6efd95ea253d216a34281e37`
 - **Audited Files**: `.agents/skills/dev-workflow/SKILL.md`, `.agents/skills/traceability-agent/SKILL.md`, `AGENTS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/491_maintainer_agents_and_issue_reference.md`, `Docs/DEVELOPMENT_WORKFLOW.md`, `save.sh`, `scripts/pr_loop.sh`, `scripts/sync_issue.py`, `tests/invariants/src/sync_issue_contract.rs`
-- **In the patch but identical to `origin/main`**: `AI/DECISIONS.md`, `AI/architect_spec_setup_single_screen.md`, `AI/walkthroughs/483_setup_slats_and_padlock.md`, `AI/walkthroughs/493_install_rollback_dir_modes.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `scripts/install.sh`, `scripts/setup_logo.awk` (deleted), `scripts/setup_slats.awk`, `setup.sh`, `tests/invariants/src/lockscreen_installer_contract.rs`, `tests/invariants/src/setup_contract.rs`, `tests/invariants/src/setup_screen_contract.rs`, `tests/invariants/src/setup_user_phase_contract.rs`
 
 ## 1. Executive Summary
 
-Third review. The change limits the autonomous merge loop to maintainers' agents and replaces an unconditional `Closes #N` in two release scripts with a reference computed by `scripts/sync_issue.py`. Both findings of the second review (fingerprint `0d797e59…`) are fixed. The merge of `origin/main` adds nothing unrelated and drops nothing. No open finding.
+Fourth review, on the committed merge `29a994f9`. The change limits the autonomous merge loop to maintainers' agents and replaces an unconditional `Closes #N` in two release scripts with a reference computed by `scripts/sync_issue.py`. Both findings of the second review (fingerprint `0d797e59…`) are fixed. The merge of `origin/main` adds nothing unrelated and drops nothing. No open finding.
 
-**Scope.** While the merge is not committed, the frozen patch also contains pull requests #998 and #1006, which are already on `main`. Those files were compared with `origin/main` and are identical; their content was not reviewed again here. The change relative to `origin/main` (10 files) was read in full.
+The third review (fingerprint `f2e1a426…`) was made while the merge was staged. It read these 10 files in full against `origin/main` and predicted the fingerprint of the committed state. `--prepare` now prints exactly that value, so the patch is byte-identical to the one that was read and no new difference had to be reviewed.
 
-**This fingerprint expires when the merge is committed.** The merge-base then becomes `aadbf9dd` and the patch shrinks to the 10 files. Its expected SHA-256 is `c8f5c99abde2d12e8a288f05bc0e83e5a06fce5b6efd95ea253d216a34281e37`. The report must be bound again to the committed state before the push.
-
-Not done by the reviewer: the full `soos-invariants` suite, clippy, `cargo fmt --check` and `cargo deny` on the merged tree; `shellcheck` (not installed). Only the `sync_issue` test filter was run: 15 passed. `save.sh` and `scripts/pr_loop.sh` were never run for real.
+Not done by the reviewer: the full `soos-invariants` suite, clippy, `cargo fmt --check` and `cargo deny` on the merged tree; `shellcheck` (not installed). Only the `sync_issue` test filter was run, on the same content before the merge was committed: 15 passed. The content that came from `main` (#998, #1006) was compared with `origin/main`, not reviewed again. `save.sh` and `scripts/pr_loop.sh` were never run for real.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
 - This change: `tests/invariants/src/sync_issue_contract.rs`, 82 lines added, none removed (one helper, two tests).
-- From `main`, unchanged by this branch: `lockscreen_installer_contract.rs`, `setup_contract.rs`, `setup_screen_contract.rs`, `setup_user_phase_contract.rs`. All 12 removed check lines in the patch come from `setup_screen_contract.rs`, which equals `origin/main`.
+- Removed or changed assertions: none.
 - New escape hatches in this change: none. Inline test modules: none.
 
 ## 3. Deep Reasoning Audit
