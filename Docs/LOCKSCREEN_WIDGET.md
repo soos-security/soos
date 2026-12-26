@@ -1677,4 +1677,5 @@ Loader {
 - A curtain on swaylock-plugin repaints the whole output while something moves: 9 to 11 % of one core
   at 2560x1600 during the 4.8 s of a scan (4 % for the banner), nothing at rest (measured in a headless sway, software
   rendering).
-- Real Plasma 6, quickshell, swaylock-plugin and hyprlock sessions: matrix LDE13 (pending).
+- Real Plasma 6, quickshell, swaylock-plugin and hyprlock sessions: matrix LDE13 (pending, GitHub #1017,
+  #1021, #1020 and #1022).
