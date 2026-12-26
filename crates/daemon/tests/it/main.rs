@@ -40,6 +40,7 @@ mod daemon_followups_tests;
 mod daemon_review_minor_tests;
 mod dead_man_presence_tests;
 mod dead_man_rule_tests;
+mod denial_release_cutoff_tests;
 mod denial_timing_oracle_tests;
 mod dispatcher_tests;
 mod event_camera_order_tests;

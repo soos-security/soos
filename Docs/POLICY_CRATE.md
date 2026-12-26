@@ -184,6 +184,9 @@ no arithmetic — the function only selects between its two inputs — so it can
 is the only caller: the floor is the request deadline, so the hold can never push a response
 past the client's own timeout.
 
+The floor is only a lower bound, so the caller must also decide in time: the daemon's consensus loop
+stops waiting for an inference in flight at the same deadline (`Docs/DAEMON.md` §4, item 4).
+
 ---
 
 ## 5. Multi-Frame PAD Consensus (`PadAggregator`)

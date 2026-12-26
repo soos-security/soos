@@ -353,6 +353,11 @@ const fn aborted(verdict: Verdict, reason: ReasonClass) -> ConsensusRun {
 /// [`InferenceGate::try_acquire_background`] (a busy slot is polled again after
 /// `FRAME_POLL_INTERVAL_MS`, never waited for).
 ///
+/// Deadline (VPAD-01, GitHub #631): an `Interactive` run never waits past `deadline` for an
+/// inference in flight. That capture is not recorded (no pass, no veto) and the run is finalized
+/// with the captures already evaluated; the job keeps the inference slot until it ends. A
+/// `Background` run answers nobody and waits for its inference.
+///
 /// Suspend (GitHub #532): `CLOCK_MONOTONIC` and the `Instant` bound of `deadline` stop during
 /// a system suspend, so a run frozen part-way would keep its budget after resume and could
 /// record its final pass on a pre-suspend image. Both clocks are read when the run starts; at
@@ -569,23 +574,32 @@ async fn consensus_loop(
                         let job_frame = Arc::clone(&frame);
                         let measure_scene = ctx.priority == InferencePriority::Background;
                         let min_face_ratio = ctx.min_face_ratio;
-                        let (result, scene_usable) = match ctx
-                            .inference
-                            .run(permit, move || {
-                                let result = vision
-                                    .process_frame_with_min_face_ratio(&job_frame, min_face_ratio);
-                                // Only a zero-face capture of the background (presence) path
-                                // needs the lighting check; it never runs for PAM.
-                                let scene_usable = measure_scene
-                                    && matches!(
-                                        &result,
-                                        Err(soos_vision::VisionError::NoFaceDetected)
-                                    )
-                                    && soos_vision::frame_scene_usable(&job_frame);
-                                (result, scene_usable)
-                            })
-                            .await
-                        {
+                        let job = ctx.inference.run(permit, move || {
+                            let result = vision
+                                .process_frame_with_min_face_ratio(&job_frame, min_face_ratio);
+                            // Only a zero-face capture of the background (presence) path
+                            // needs the lighting check; it never runs for PAM.
+                            let scene_usable = measure_scene
+                                && matches!(&result, Err(soos_vision::VisionError::NoFaceDetected))
+                                && soos_vision::frame_scene_usable(&job_frame);
+                            (result, scene_usable)
+                        });
+                        let outcome = match ctx.priority {
+                            // VPAD-01 (GitHub #631): a denial is released at the deadline, so
+                            // never wait past it for an inference slower than its estimate: a
+                            // late answer would tell a non-match from a spoof veto. The job
+                            // ends on its own with its slot; its result is dropped.
+                            InferencePriority::Interactive => {
+                                let budget = deadline.remaining(start_ns);
+                                let Ok(outcome) = tokio::time::timeout(budget, job).await else {
+                                    debug!("Inference overran the deadline; finalizing without it");
+                                    break;
+                                };
+                                outcome
+                            }
+                            InferencePriority::Background => job.await,
+                        };
+                        let (result, scene_usable) = match outcome {
                             Ok(result) => result,
                             Err(err) => {
                                 warn!(error = %err, "Vision inference job failed; failing closed");

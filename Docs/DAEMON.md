@@ -552,6 +552,11 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
    decays toward `DEFAULT_INFERENCE_ESTIMATE_MS` (`InferenceEstimator::decay_toward_default`,
    GitHub #315), so a slow warm-up pass cannot disable face authentication for 1000 ms PAM
    stacks until a restart; that request itself still fails closed (`Unavailable` / `Timeout`).
+   The estimate can be wrong, so a PAM request also stops waiting for an inference in flight at its
+   deadline (`consensus::run_face_consensus`, ADR 2026-12-26 "A Face Denial Never Waits for a Late
+   Inference"): the capture is not recorded, the denial leaves on time like a spoof veto (VPAD-01),
+   and the inference ends in the background, keeping its slot until then. A presence scan answers
+   nobody and still waits.
 5. The socket is bound (§1.2). When started by systemd (`Type=notify`, `NOTIFY_SOCKET` set) the
    daemon then sends `READY=1` through `soos_daemon::sd_notify`; only then does systemd start
    units ordered after it (`display-manager.service`). A sent notification is logged once as
