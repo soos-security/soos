@@ -27,7 +27,7 @@ use soos_lock_widget::raster::Canvas;
 use soos_lock_widget::render::{paint_full, paint_full_over, paint_widget, paint_widget_over};
 use soos_lock_widget::scene::{FrameSpec, Line, LIGHT_REST};
 use soos_lock_widget::vignette::{
-    paint_vignette, VignetteCache, VignetteState, MAX_VIGNETTE_CACHE_BYTES,
+    paint_vignette, vignette_work, VignetteCache, VignetteState, MAX_VIGNETTE_CACHE_BYTES,
 };
 use soos_lockstatus::alarm::{vignette_alpha, vignette_band_px, StrobeCursor, VIGNETTE_RGB};
 use soos_lockstatus::format::{NOT_RECOGNIZED_TEXT, REMOTE_VIEW_TEXT};
@@ -445,15 +445,6 @@ fn test_ita46_vignette_is_painted_under_the_widget() {
     }
 }
 
-/// The vignette the widget uses with `design`.
-fn vignette_of(design: Design, w: u32, h: u32) -> VignetteCache {
-    if design == Design::Curtain {
-        VignetteCache::veil(w, h).unwrap()
-    } else {
-        VignetteCache::over(w, h, ground(design)).unwrap()
-    }
-}
-
 /// Equal but for two rounding steps.
 fn close(a: Rgb, b: Rgb) -> bool {
     a.0.abs_diff(b.0) <= 2 && a.1.abs_diff(b.1) <= 2 && a.2.abs_diff(b.2) <= 2
@@ -463,7 +454,7 @@ fn vignette_under(design: Design, w: u32, h: u32) {
     let layout = Layout::for_surface(w, h, design).unwrap();
     let under = ground(design);
     let frame = wide_frame();
-    let cache = vignette_of(design, w, h);
+    let cache = VignetteCache::for_design(design, w, h).unwrap();
     let box_ = layout.widget;
 
     // The same frame on a background-only canvas.
@@ -717,4 +708,28 @@ fn test_ita47_vignette_cache_budget_covers_the_worst_layout() {
         let rhs = 1296 * u64::from(m) * u64::from(m) + 14_400 * u64::from(m) + 30_000;
         assert!(lhs <= rhs, "side {m}: {lhs} > {rhs}");
     }
+}
+
+/// The bands are painted when this buffer holds another state, and reported to the compositor
+/// whenever the output shows another one: with two buffers in turn the red never stays.
+#[test]
+fn test_ita46_every_change_of_the_bands_reaches_the_output() {
+    let (mut painted, mut shown) = ([None, None], None);
+    for (frame, wanted) in [false, true, true, false, false, true, false, false, true]
+        .into_iter()
+        .enumerate()
+    {
+        // The compositor holds the other buffer for two frames at a time.
+        let buffer = frame / 2 % 2;
+        let (paint, report) = vignette_work(painted[buffer], shown, wanted);
+        assert_eq!(paint, painted[buffer] != Some(wanted), "frame {frame}");
+        assert!(
+            report || shown == Some(wanted),
+            "frame {frame}: stale bands"
+        );
+        painted[buffer] = Some(wanted);
+        shown = Some(wanted);
+    }
+    assert_eq!(vignette_work(Some(true), Some(true), true), (false, false));
+    assert_eq!(vignette_work(Some(false), Some(true), false), (false, true));
 }

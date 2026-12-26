@@ -1,6 +1,6 @@
 //! Intruder alarm vignette of the widget (GitHub #743 part 4, spec §4.3.3): the pure strobe
 //! state fed by the alarm read timer, and the precomputed red edge vignette painted over the
-//! background by row copies only.
+//! background, row by row.
 //!
 //! The colour rule is the one of `Docs/LOCKSCREEN_WIDGET.md` §12: for a band pixel at depths
 //! `(dx, dy)` from the nearest vertical and horizontal edges, `a_x = vignette_alpha(dx, band)`,
@@ -9,10 +9,11 @@
 //! surface size, so [`paint_vignette`] does no float work per pixel and allocates nothing. Under the
 //! curtain, which has no single colour behind it, the red is laid over the pixels already there.
 
+use soos_lock_eyes::design::Design;
 use soos_lockstatus::alarm::{vignette_alpha, vignette_band_px, StrobeCursor, VIGNETTE_RGB};
 
 use crate::layout::{buffer_len, Rect};
-use crate::palette::{mix, Rgb, BACKGROUND};
+use crate::palette::{ground, mix, Rgb, BACKGROUND};
 use crate::raster::Canvas;
 
 /// Upper bound of the vignette caches of every surface together (spec §4.3.4); a surface whose
@@ -156,6 +157,17 @@ impl VignetteCache {
         })
     }
 
+    /// The cache `design` needs: a veil for the curtain, else the red mixed with the one colour
+    /// behind the design.
+    #[must_use]
+    pub fn for_design(design: Design, width: u32, height: u32) -> Option<Self> {
+        if design == Design::Curtain {
+            Self::veil(width, height)
+        } else {
+            Self::over(width, height, ground(design))
+        }
+    }
+
     /// A vignette laid over the pixels already there (the curtain has no single colour behind it).
     /// Over black each stored colour is pure red whose value is also its opacity.
     #[must_use]
@@ -219,6 +231,15 @@ enum Source<'a> {
     Forward(&'a [[u8; 4]]),
     /// Pixel `x` takes `table[w - 1 - x]` (right corner, right band).
     Reverse(&'a [[u8; 4]]),
+}
+
+/// What one frame owes the bands when they should be `wanted`: whether the buffer in hand holds
+/// another state (`painted`) and must be painted, and whether the compositor must be told, which
+/// also depends on what the output shows (`shown`, maybe from the other buffer).
+#[must_use]
+pub fn vignette_work(painted: Option<bool>, shown: Option<bool>, wanted: bool) -> (bool, bool) {
+    let paint = painted != Some(wanted);
+    (paint, paint || shown != Some(wanted))
 }
 
 const _: () = assert!(VIGNETTE_RGB.0 == 255 && VIGNETTE_RGB.1 == 0 && VIGNETTE_RGB.2 == 0);
@@ -314,7 +335,7 @@ fn band_row(cache: &VignetteCache, dy: u32) -> Option<(&[[u8; 4]], [u8; 4])> {
 }
 
 /// Writes the vignette (`on`) or the plain background (`!on`) into the band pixels inside
-/// `clip`. Row copies and fills only (`copy_from_slice`), no float maths per pixel; nothing
+/// `clip`. No float maths per pixel; nothing
 /// outside `clip` or the bands is written. A cache of another size writes nothing.
 pub fn paint_vignette(canvas: &mut Canvas<'_>, cache: &VignetteCache, on: bool, clip: Rect) {
     let (w, h, b) = (cache.width, cache.height, cache.band);

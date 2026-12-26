@@ -188,7 +188,7 @@ per output pixel; an output whose cache would pass it shows no vignette). The wi
 most 30 times per second and only while something moves; once the state is stable it draws
 nothing. It re-reads the alarm signal file every 500 ms; while the alarm is live it repaints the
 vignette bands at each strobe edge (about 7.9 times per second, 2 with reduced motion), at a cost
-of about 2 % of one core with the banner and 7 % with the curtain, which is repainted at every edge
+of about 2 % of one core with the banner and 7 to 9 % with the curtain, which is repainted at every edge
 (2560x1600, headless sway, software rendering; host measurement E-W2 pending).
 
 ## 5. hyprlock

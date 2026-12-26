@@ -44,6 +44,12 @@ Item {
         }
     }
 
+    /* A scan that ends does not finish its wave: idle and scanning have the same rest. */
+    onShownChanged: {
+        for (let i = 0; i < bands.count; i++)
+            bands.itemAt(i).calm();
+    }
+
     /* The bands rise one after the other from the centre, like the pipes of an organ. */
     function leave() {
         leaving = true;
@@ -65,7 +71,12 @@ Item {
                 : curtain.shown === "not_recognized" ? curtain.lightShut
                 : curtain.shown === "awaiting_intent" ? curtain.lightBlink
                 : curtain.lightRest[place]
-            property real level: rest
+            /* Not a binding: that would show the end of every change before its animation. */
+            property real level: 0
+            Component.onCompleted: {
+                settle.stop();
+                level = rest;
+            }
 
             function wave() {
                 settle.stop();
@@ -83,7 +94,9 @@ Item {
                 rising.restart();
             }
 
-            onRestChanged: {
+            onRestChanged: calm()
+
+            function calm() {
                 waving.stop();
                 dips.stop();
                 /* A binding of the animation would still hold the level before this change. */

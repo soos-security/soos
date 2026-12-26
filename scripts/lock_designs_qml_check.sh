@@ -124,6 +124,18 @@ Window {
         return words(host).indexOf(text) >= 0;
     }
 
+    /* The level of the outer band of the curtain. */
+    function light(item) {
+        if (item.level !== undefined)
+            return item.level;
+        for (let i = 0; i < item.children.length; i++) {
+            const found = light(item.children[i]);
+            if (found >= 0)
+                return found;
+        }
+        return -1;
+    }
+
     /* The island and the logo are the only Canvas items of the banner. */
     function paintings(item) {
         if (!item || !item.visible || item.opacity < 1)
@@ -194,8 +206,24 @@ Window {
         [100, () => good.item.shown = "scanning"],
         [900, () => {
             need(words(good.item).join() === "Scanning" && paintings(good.item) === 1, "the word is back");
-            good.item.shown = "idle";
+            good.item.shown = "not_recognized";
             good.item.design = "curtain";
+        }],
+        /* The light starts every change from where it is. */
+        [600, () => {
+            need(Math.abs(light(good.item) - 0.05) < 0.001, "the light is out: " + light(good.item));
+            good.item.shown = "scanning";
+            need(light(good.item) < 0.06, "the light jumps to its rest");
+        }],
+        [100, () => {
+            need(light(good.item) < 0.2, "the wave starts from the light on the screen");
+            good.item.shown = "idle";
+        }],
+        [600, () => {
+            need(Math.abs(light(good.item) - 0.34) < 0.001, "the light is at rest: " + light(good.item));
+            good.item.shown = "awaiting_intent";
+            need(light(good.item) < 0.35, "the light jumps to the prompt");
+            good.item.shown = "idle";
         }],
         [300, () => {
             need(good.item.leave() === 900, "exit of the curtain");

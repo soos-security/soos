@@ -402,6 +402,19 @@ fn test_lde5_the_words_are_closed_and_reduced_motion_is_still() {
     assert!(!banner.contains("Behavioron"));
     let eyes = compact(&code("Eyes.qml"));
     assert!(eyes.contains("reduced:reduced"), "the core knows");
+
+    // Every change starts from what is on the screen, and the last one wins.
+    assert!(
+        curtain.contains("propertyreallevel:0"),
+        "level is no binding"
+    );
+    assert!(
+        !curtain.contains("from:"),
+        "no animation of the light has a start of its own"
+    );
+    assert!(
+        banner.contains("if(word===asked&&inside===askedWarn)return;asked=word;askedWarn=inside;")
+    );
 }
 
 /// LDE6: one step from a broken design to the banner, one from a broken banner to nothing.

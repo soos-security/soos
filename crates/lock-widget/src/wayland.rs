@@ -58,12 +58,12 @@ use crate::layout::{
     buffer_len, needs_extra_buffer, slot_len, Layout, Rect, MAX_OUTPUTS, MAX_TOTAL_PIXELS,
 };
 use crate::lost_sign::{paint_lost_sign, sign_rects, widget_lines};
-use crate::palette::ground;
 use crate::raster::Canvas;
 use crate::render::{paint_full_over, paint_widget_over};
 use crate::scene::Scene;
 use crate::vignette::{
-    paint_vignette, vignette_cache_bytes, VignetteCache, VignetteState, MAX_VIGNETTE_CACHE_BYTES,
+    paint_vignette, vignette_cache_bytes, vignette_work, VignetteCache, VignetteState,
+    MAX_VIGNETTE_CACHE_BYTES,
 };
 use soos_lockstatus::lost_mode::{query_lost_mode_sign, LOST_MODE_SIGN_POLL_MS};
 
@@ -558,18 +558,19 @@ impl Widget {
                     h: layout.height,
                 });
             } else {
-                // Painted into this buffer when it holds another state; reported whenever the
-                // output shows another state, which may come from the other buffer.
-                let stale = *vignette_painted != Some(wanted);
-                let other = stale || surface.vignette_shown != Some(wanted);
-                if let Some(cache) = cache.filter(|_| other) {
+                let (paint, report) =
+                    vignette_work(*vignette_painted, surface.vignette_shown, wanted);
+                if let Some(cache) = cache.filter(|_| report) {
                     let all = Rect {
                         x: 0,
                         y: 0,
                         w: layout.width,
                         h: layout.height,
                     };
-                    paint_vignette(&mut canvas, cache, wanted, all);
+                    // The curtain is repainted as a whole below, with its vignette.
+                    if paint && layout.widget != all {
+                        paint_vignette(&mut canvas, cache, wanted, all);
+                    }
                     for band in cache.band_rects() {
                         damage(band);
                     }
@@ -623,11 +624,7 @@ impl Widget {
             let fits = vignette_cache_bytes(layout.width, layout.height)
                 .is_some_and(|bytes| others.saturating_add(bytes) <= MAX_VIGNETTE_CACHE_BYTES);
             surface.vignette = if fits {
-                if layout.design == Design::Curtain {
-                    VignetteCache::veil(layout.width, layout.height)
-                } else {
-                    VignetteCache::over(layout.width, layout.height, ground(layout.design))
-                }
+                VignetteCache::for_design(layout.design, layout.width, layout.height)
             } else {
                 None
             };
