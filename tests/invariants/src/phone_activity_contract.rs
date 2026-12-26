@@ -80,6 +80,8 @@ fn test_act17_history_crate_is_pure() {
     for item in [
         "pub struct History {",
         "pub struct View {",
+        "pub struct EventView {",
+        "struct Event {",
         "struct Watch {",
     ] {
         let (before, _) = code.split_once(item).expect(item);
@@ -89,8 +91,9 @@ fn test_act17_history_crate_is_pure() {
     assert!(!code.contains("Debug for"));
 }
 
-/// ACT18: only `soos-remote` may hold the history. The daemon, the PAM module and the policy crate
-/// can never read it, so it can never take part in a decision.
+/// ACT18: only `soos-remote` may hold the history, so no decision of the daemon, the PAM module or
+/// the policy crate can use it. That `soos-remote` itself decides nothing from it is pinned when it
+/// starts to hold one (spec step S3).
 #[test]
 fn test_act18_only_the_companion_may_hold_the_history() {
     let crates = workspace_root().join("crates");

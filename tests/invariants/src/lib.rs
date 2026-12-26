@@ -4554,7 +4554,7 @@ mod remote_brand_reveal_contract;
 mod intent_crate_contract;
 
 /// Lock and unlock history of the phone page (GitHub #921, ADR 2026-12-26, matrix ACT17-ACT18):
-/// in memory only, silent, and read by nothing that decides.
+/// in memory only, silent, and out of reach of the daemon, the PAM module and the policy crate.
 #[cfg(test)]
 mod phone_activity_contract;
 

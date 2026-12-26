@@ -11,8 +11,8 @@
 
 use proptest::prelude::*;
 use soos_activity::{
-    Grant, History, Method, Sample, Seen, State, View, GRANT_AGE_MAX_MS, MAX_EVENTS,
-    READ_INTERVAL_MS, RETENTION_MS, WATCH_GAP_MAX_MS,
+    Grant, History, Method, Sample, Seen, State, View, CONFIRM_MS, GRANT_AGE_MAX_MS, MAX_EVENTS,
+    READ_INTERVAL_MS, RETENTION_MS, SLEEP_MIN_MS, WATCH_GAP_MAX_MS,
 };
 
 /// Wall time at boot.
@@ -79,6 +79,18 @@ impl Pc {
 
 const LOCKED: Seen<'static> = Seen::Locked(S);
 const OPEN: Seen<'static> = Seen::Unlocked(S);
+
+/// The limits that the page and the documents state.
+#[test]
+fn test_act4_limits() {
+    assert_eq!(MAX_EVENTS, 64);
+    assert_eq!(RETENTION_MS, 24 * 3_600_000);
+    assert_eq!(READ_INTERVAL_MS, 5_000);
+    assert_eq!(WATCH_GAP_MAX_MS, 20_000);
+    assert_eq!(CONFIRM_MS, 5_000);
+    assert_eq!(GRANT_AGE_MAX_MS, 10_000);
+    assert_eq!(SLEEP_MIN_MS, 1_000);
+}
 
 fn assert_empty(view: &View, state: State, watching_since: Option<u64>) {
     assert_eq!(view.state, state);
@@ -160,14 +172,14 @@ fn test_act2_dates_clock_change_and_sleep() {
     let zero = pc.history.view(pc.boot, 0);
     assert!(zero.events.iter().all(|e| e.unix_ms == 0));
 
-    // A sleep breaks nothing: same state, same period.
-    let since = pc.view().since_unix_ms;
-    pc.sleep(8 * 3_600_000, OPEN);
-    assert_eq!(pc.view().since_unix_ms, since);
     // Another state after a sleep: a lock is dated before the sleep, an unlock after it.
     let before_sleep = pc.boot;
     pc.sleep(3_600_000, LOCKED);
     assert_eq!(pc.view().since_unix_ms, Some(WALL + before_sleep));
+    // Locked before and after a sleep: one period.
+    pc.sleep(8 * 3_600_000, LOCKED);
+    assert_eq!(pc.view().since_unix_ms, Some(WALL + before_sleep));
+    assert_eq!(pc.view().events.len(), 5);
     let after_sleep = pc.sleep(3_600_000, OPEN);
     assert_eq!(pc.view().since_unix_ms, Some(WALL + after_sleep));
 }
@@ -203,6 +215,19 @@ fn test_act3_a_broken_watch_starts_again_empty() {
     pc.mono += 1;
     let again = pc.read(OPEN);
     assert_empty(&pc.view(), State::Unlocked, Some(WALL + again));
+
+    // Open before and after a sleep: the PC may have locked itself for the sleep and been opened
+    // before this reading, so nothing says that it stayed open.
+    let mut pc = watched();
+    pc.mono += 2_000;
+    let again = pc.sleep(8 * 3_600_000, OPEN);
+    assert_empty(&pc.view(), State::Unlocked, Some(WALL + again));
+    // The two clocks are not read at the same instant: a small difference is not a sleep.
+    let mut pc = watched();
+    pc.sleep(SLEEP_MIN_MS, OPEN);
+    assert_eq!(pc.view().events.len(), 2);
+    pc.sleep(SLEEP_MIN_MS + 1, OPEN);
+    assert!(pc.view().events.is_empty());
 
     // Nobody signed in.
     let mut pc = watched();
@@ -244,16 +269,18 @@ fn test_act4_bounds_and_retention() {
     let mut pc = Pc::new();
     pc.read(OPEN);
     pc.after(1_000, LOCKED);
-    let unlocked = pc.after(1_000, OPEN);
-    pc.sleep(RETENTION_MS, OPEN);
-    assert_eq!(pc.view().events.len(), 2, "ended exactly 24 h ago");
-    pc.after(1, OPEN);
-    assert_eq!(pc.view().events.len(), 1);
-    assert_eq!(pc.view().since_unix_ms, Some(WALL + unlocked));
-    pc.sleep(30 * RETENTION_MS, OPEN);
-    assert_eq!(pc.view().since_unix_ms, Some(WALL + unlocked));
-    // A period of several days stays 24 h after it ended.
+    let last_open = pc.after(1_000, OPEN);
     pc.after(1_000, LOCKED);
+    assert_eq!(pc.view().events.len(), 3);
+    pc.sleep(RETENTION_MS - 1_000, LOCKED);
+    assert_eq!(pc.view().events.len(), 3, "ended exactly 24 h ago");
+    pc.after(1, LOCKED);
+    assert_eq!(pc.view().events.len(), 1);
+    assert_eq!(pc.view().since_unix_ms, Some(WALL + last_open));
+    pc.sleep(30 * RETENTION_MS, LOCKED);
+    assert_eq!(pc.view().since_unix_ms, Some(WALL + last_open));
+    // A period of several days stays 24 h after it ended.
+    pc.after(1_000, OPEN);
     assert_eq!(pc.view().events.len(), 2);
 }
 
@@ -367,6 +394,16 @@ fn test_act5_a_method_is_joined_only_in_its_window() {
     let mut pc = locked_pc(0);
     let first_locked = pc.boot;
     pc.after(1_000, OPEN);
+    pc.answer(Method::Face, first_locked);
+    assert_eq!(pc.method(), None);
+    pc.answer(Method::Face, first_locked + 1);
+    assert_eq!(pc.method(), Some(Method::Face));
+
+    // The same when the watch started on a locked PC: a yes given before nobody saw the lock.
+    let mut pc = Pc::new();
+    let first_locked = pc.read(LOCKED);
+    pc.after(1_000, OPEN);
+    pc.answer(Method::Face, first_locked - 1);
     pc.answer(Method::Face, first_locked);
     assert_eq!(pc.method(), None);
     pc.answer(Method::Face, first_locked + 1);

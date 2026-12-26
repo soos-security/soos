@@ -2,9 +2,10 @@
 //! "History of Locks and Unlocks in Memory", spec `AI/architect_spec_phone_activity.md` section 3).
 //!
 //! `soos-remote` reads the lock of the session every [`READ_INTERVAL_MS`] and gives each good
-//! reading to [`History::observe`]. Only a **change** between two readings makes an event, so the
-//! history never claims what nobody saw. A yes of soos ([`Grant`]) never makes an event: it only
-//! names an unlock that was seen, inside a short window.
+//! reading to [`History::observe`]. Only a **change** between two readings makes an event. Two
+//! changes between two readings are not seen; a sleep of an open PC, which often hides a lock and an
+//! unlock, starts a new watch instead. A yes of soos ([`Grant`]) never makes an event: it only names
+//! an unlock that was seen, inside a short window.
 //!
 //! This crate has no dependency, no I/O, no clock (the caller passes boot, monotonic and wall
 //! milliseconds) and no log. The history is **information, never proof**: any program of the
@@ -22,6 +23,8 @@ pub const RETENTION_MS: u64 = 86_400_000;
 pub const READ_INTERVAL_MS: u64 = 5_000;
 /// Longest awake time between two good readings; beyond it the watch was broken.
 pub const WATCH_GAP_MAX_MS: u64 = 20_000;
+/// Difference between the two clocks that says the PC slept. They are not read at the same instant.
+pub const SLEEP_MIN_MS: u64 = 1_000;
 /// Longest delay between a yes and the change of `LockedHint` (`UNLOCK_CONFIRM_TIMEOUT_MS` of
 /// `soos-presence-core`).
 pub const CONFIRM_MS: u64 = 5_000;
@@ -102,8 +105,8 @@ pub enum State {
     NoSession,
 }
 
-/// One event of a [`View`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One event of a [`View`]. No `Debug`, like [`History`].
+#[derive(Clone, Copy)]
 pub struct EventView {
     /// `true` for a lock, `false` for an unlock.
     pub locked: bool,
@@ -178,7 +181,13 @@ impl History {
             }
         };
         let watch = match &mut self.watch {
-            Some(watch) if watch.session == session && follows(watch.last, at) => watch,
+            Some(watch)
+                if watch.session == session
+                    && follows(watch.last, at)
+                    && (watch.locked || locked || !slept(watch.last, at)) =>
+            {
+                watch
+            }
             _ => {
                 *self = Self {
                     watch: Some(Watch {
@@ -277,7 +286,8 @@ impl History {
         }
     }
 
-    /// The history in wall time, from both clocks read now. Times are kept on the boot clock, so
+    /// The history in wall time, from both clocks read now. It is true just after a good reading;
+    /// when the readings fail, the caller must not show an old one. Times are kept on the boot clock, so
     /// a change of the wall clock moves them all together.
     pub fn view(&self, boot_ms: u64, unix_ms: u64) -> View {
         let wall = |at: u64| unix_ms.saturating_sub(age(boot_ms, at));
@@ -307,10 +317,16 @@ const fn age(now_ms: u64, then_ms: u64) -> u64 {
     now_ms.saturating_sub(then_ms)
 }
 
-/// Whether nothing was missed between two good readings: both clocks go forward, and at most
-/// [`WATCH_GAP_MAX_MS`] passed awake (a sleep is not a gap).
+/// Whether two good readings belong to one watch: both clocks go forward, and at most
+/// [`WATCH_GAP_MAX_MS`] passed awake.
 const fn follows(last: Sample, at: Sample) -> bool {
     at.boot_ms >= last.boot_ms
         && at.mono_ms >= last.mono_ms
         && age(at.mono_ms, last.mono_ms) <= WATCH_GAP_MAX_MS
+}
+
+/// Whether the PC slept between two readings. Many PCs lock for a sleep: "open" before and after it
+/// does not say that the PC stayed open.
+const fn slept(last: Sample, at: Sample) -> bool {
+    age(at.boot_ms, last.boot_ms) > age(at.mono_ms, last.mono_ms).saturating_add(SLEEP_MIN_MS)
 }
