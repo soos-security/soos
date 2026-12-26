@@ -1,11 +1,10 @@
 //! soos brand marks drawn without any image or SVG loader.
 //!
-//! The "SOOS" wordmark (`text_logo.svg`, view box 514 x 64) and the four-quadrant star mark
-//! (`Icon_logo.svg`, view box 508 x 508) are kept here as their original absolute path
-//! commands. Because egui only fills convex polygons, the paths are flattened and scan-converted
-//! by a small anti-aliased rasterizer into an alpha mask, uploaded once as a texture and cached
-//! per size, color and pixel density (never per frame). The window icon is computed
-//! analytically from the same geometry.
+//! The "SOOS" wordmark (one welded shape, view box 512 x 64) and the star mark (view box
+//! 508 x 508) are kept here as absolute path commands. Because egui only fills convex polygons,
+//! the paths are flattened and scan-converted by a small anti-aliased rasterizer into an alpha
+//! mask, uploaded once as a texture and cached per size, color and pixel density (never per
+//! frame). The window icon is computed analytically from the same geometry.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -45,122 +44,92 @@ use Cmd::{C, H, L, M, V, Z};
 /// Metadata for soos-gui").
 pub const APP_ID: &str = "io.github.soos_security.soos";
 
-/// View box of `text_logo.svg`.
-pub const WORDMARK_VIEWBOX: Vec2 = Vec2::new(514.0, 64.0);
-/// View box of `Icon_logo.svg`.
+/// View box of the wordmark.
+pub const WORDMARK_VIEWBOX: Vec2 = Vec2::new(512.0, 64.0);
+/// View box of the star mark.
 pub const STAR_VIEWBOX: Vec2 = Vec2::new(508.0, 508.0);
 
-/// The six `<path>` elements of `text_logo.svg` (each one filled with the nonzero rule).
-pub const WORDMARK: [&[Cmd]; 6] = [
-    &[
-        M(128.5, 32.0),
-        H(112.438),
-        V(16.0),
-        H(58.3913),
-        C(54.7967, 16.0001, 53.9151, 20.9841, 57.2932, 22.2078),
-        L(128.5, 48.0),
-        V(56.0),
-        C(128.5, 60.4183, 124.904, 64.0, 120.469, 64.0),
-        H(0.0),
-        V(32.0),
-        H(16.0625),
-        V(48.0),
-        H(70.1087),
-        C(73.7034, 48.0, 74.585, 43.0159, 71.2068, 41.7922),
-        L(0.0, 16.0),
-        V(8.0),
-        C(0.0, 3.58172, 3.59571, 0.0, 8.03125, 0.0),
-        H(128.5),
-        V(32.0),
-        Z,
-    ],
-    &[
-        M(514.0, 32.0),
-        H(497.938),
-        V(16.0),
-        H(443.891),
-        C(440.297, 16.0001, 439.415, 20.9841, 442.793, 22.2078),
-        L(514.0, 48.0),
-        V(56.0),
-        C(514.0, 60.4183, 510.404, 64.0, 505.969, 64.0),
-        H(385.5),
-        V(32.0),
-        H(401.562),
-        V(48.0),
-        H(455.609),
-        C(459.203, 48.0, 460.085, 43.0159, 456.707, 41.7922),
-        L(385.5, 16.0),
-        V(8.0),
-        C(385.5, 3.58172, 389.096, 0.0, 393.531, 0.0),
-        H(514.0),
-        V(32.0),
-        Z,
-    ],
-    &[
-        M(257.0, 48.0),
-        C(257.0, 56.8366, 249.809, 64.0, 240.938, 64.0),
-        H(144.562),
-        C(135.691, 64.0, 128.5, 56.8366, 128.5, 48.0),
-        H(257.0),
-        Z,
-        M(240.938, 0.0),
-        C(249.809, 0.0, 257.0, 7.16344, 257.0, 16.0),
-        V(32.0),
-        H(240.938),
-        V(24.0),
-        C(240.938, 19.5817, 237.342, 16.0, 232.906, 16.0),
-        H(152.594),
-        C(148.158, 16.0, 144.562, 19.5817, 144.562, 24.0),
-        V(32.0),
-        H(128.5),
-        V(16.0),
-        C(128.5, 7.16344, 135.691, 0.0, 144.562, 0.0),
-        H(240.938),
-        Z,
-    ],
-    &[
-        M(240.938, 48.0),
-        H(257.0),
-        C(257.0, 39.1634, 249.809, 32.0, 240.938, 32.0),
-        V(48.0),
-        Z,
-    ],
-    &[
-        M(257.0, 32.0),
-        H(273.062),
-        V(40.0),
-        C(273.062, 44.4183, 276.658, 48.0, 281.094, 48.0),
-        H(361.406),
-        C(365.842, 48.0, 369.438, 44.4183, 369.438, 40.0),
-        V(32.0),
-        H(385.5),
-        V(48.0),
-        C(385.5, 56.8366, 378.309, 64.0, 369.438, 64.0),
-        H(273.062),
-        C(264.191, 64.0, 257.0, 56.8366, 257.0, 48.0),
-        V(32.0),
-        Z,
-        M(369.438, 0.0),
-        C(378.309, 0.0, 385.5, 7.16344, 385.5, 16.0),
-        H(363.013),
-        V(16.1594),
-        C(362.494, 16.0545, 361.956, 16.0, 361.406, 16.0),
-        H(257.0),
-        C(257.0, 7.16344, 264.191, 0.0, 273.062, 0.0),
-        H(369.438),
-        Z,
-    ],
-    &[
-        M(273.062, 16.0),
-        H(257.0),
-        C(257.0, 24.8366, 264.191, 32.0, 273.062, 32.0),
-        V(16.0),
-        Z,
-    ],
-];
+/// The wordmark as one shape (nonzero rule), stroke width 16. It is one welded outline because
+/// shapes laid edge to edge show a thin line at every joint in a renderer that blends each one on
+/// its own (`AI/architect_spec_logo_single_shape.md`).
+pub const WORDMARK: [&[Cmd]; 1] = [&[
+    // The outline, clockwise from the top left corner.
+    M(8.0, 0.0),
+    H(128.0),
+    V(16.0),
+    C(128.0, 7.163, 135.163, 0.0, 144.0, 0.0),
+    H(240.0),
+    C(248.837, 0.0, 256.0, 7.163, 256.0, 16.0),
+    C(256.0, 7.163, 263.163, 0.0, 272.0, 0.0),
+    H(368.0),
+    C(376.837, 0.0, 384.0, 7.163, 384.0, 16.0),
+    H(272.0),
+    V(40.0),
+    C(272.0, 44.418, 275.582, 48.0, 280.0, 48.0),
+    H(360.0),
+    C(364.418, 48.0, 368.0, 44.418, 368.0, 40.0),
+    V(32.0),
+    H(400.0),
+    V(48.0),
+    H(453.836),
+    C(457.417, 48.0, 458.295, 43.016, 454.93, 41.792),
+    L(384.0, 16.0),
+    V(8.0),
+    C(384.0, 3.582, 387.582, 0.0, 392.0, 0.0),
+    H(512.0),
+    V(32.0),
+    H(496.0),
+    V(16.0),
+    H(442.164),
+    C(438.583, 16.0, 437.705, 20.984, 441.07, 22.208),
+    L(512.0, 48.0),
+    V(56.0),
+    C(512.0, 60.418, 508.418, 64.0, 504.0, 64.0),
+    H(384.0),
+    V(48.0),
+    C(384.0, 56.837, 376.837, 64.0, 368.0, 64.0),
+    H(272.0),
+    C(263.163, 64.0, 256.0, 56.837, 256.0, 48.0),
+    C(256.0, 56.837, 248.837, 64.0, 240.0, 64.0),
+    H(144.0),
+    C(135.163, 64.0, 128.0, 56.837, 128.0, 48.0),
+    H(240.0),
+    V(24.0),
+    C(240.0, 19.582, 236.418, 16.0, 232.0, 16.0),
+    H(152.0),
+    C(147.582, 16.0, 144.0, 19.582, 144.0, 24.0),
+    V(32.0),
+    H(112.0),
+    V(16.0),
+    H(58.164),
+    C(54.583, 16.0, 53.705, 20.984, 57.07, 22.208),
+    L(128.0, 48.0),
+    V(56.0),
+    C(128.0, 60.418, 124.418, 64.0, 120.0, 64.0),
+    H(0.0),
+    V(32.0),
+    H(16.0),
+    V(48.0),
+    H(69.836),
+    C(73.417, 48.0, 74.295, 43.016, 70.93, 41.792),
+    L(0.0, 16.0),
+    V(8.0),
+    C(0.0, 3.582, 3.582, 0.0, 8.0, 0.0),
+    Z,
+    // A star spike between the two O, counter-clockwise: the nonzero rule cuts it out.
+    M(256.0, 32.0),
+    H(240.0),
+    C(248.837, 32.0, 256.0, 39.163, 256.0, 48.0),
+    Z,
+    // A star spike between the two O, counter-clockwise: the nonzero rule cuts it out.
+    M(256.0, 32.0),
+    H(272.0),
+    C(263.163, 32.0, 256.0, 24.837, 256.0, 16.0),
+    Z,
+]];
 
-/// The two concave spikes of the star mark: the parts of `Icon_logo.svg` left uncovered by the
-/// blue squares and quarter discs (top-right and bottom-left quadrants).
+/// The two concave spikes of the star mark: the pale parts of the blue square of
+/// the icon (top-right and bottom-left quadrants).
 pub const STAR_SPIKES: [&[Cmd]; 2] = [
     &[
         M(254.0, 0.0),
@@ -482,7 +451,7 @@ pub fn paint_star_rotated(ui: &egui::Ui, rect: Rect, color: Color32, angle: f32)
     paint_mark(ui, Mark::Star, rect, color, angle);
 }
 
-/// Whether the normalized point `(u, v)` (v pointing down) is blue in `Icon_logo.svg`.
+/// Whether the normalized point `(u, v)` (v pointing down) is blue in the icon.
 fn icon_is_blue(u: f32, v: f32) -> bool {
     let left = u < 0.5;
     let top = v < 0.5;

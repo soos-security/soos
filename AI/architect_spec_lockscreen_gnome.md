@@ -219,3 +219,9 @@ shell (owner hardware row LKG9).
 2. Actor position: top centre below the panel.
 3. Binary candidates `/usr/bin` then `/usr/local/bin`, root-owned only.
 4. `EASE_OUT_CUBIC` as the stock approximation of `EASE_STANDARD` (no custom timeline).
+
+---
+
+**Amendment of 2026-12-26 (GitHub #924).** The card, its star and its ring are replaced by three
+designs and a setting: `AI/architect_spec_gnome_lock_designs.md`. The bridge, the parser, the kill
+switch, the back-off and every security invariant of this document are unchanged.

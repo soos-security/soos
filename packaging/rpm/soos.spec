@@ -72,6 +72,7 @@ for f in metadata.json extension.js stylesheet.css; do
 done
 install -d -m 0755 %{buildroot}%{_datadir}/soos/lockscreen
 install -m 0644 packaging/lockscreen/hyprlock-soos.conf %{buildroot}%{_datadir}/soos/lockscreen/hyprlock-soos.conf
+install -m 0644 packaging/lockscreen/soos-banner.png %{buildroot}%{_datadir}/soos/lockscreen/soos-banner.png
 # KDE Plasma 6 lock screen wallpaper (GitHub #352 item 5, Docs/LOCKSCREEN_WIDGET.md section 15).
 install -d -m 0755 %{buildroot}%{_datadir}/plasma/wallpapers/org.soos.lockscreen/contents/ui
 for f in metadata.json contents/ui/main.qml contents/ui/SoosCard.qml contents/ui/SoosFeed.qml contents/ui/once.js; do
@@ -86,6 +87,12 @@ for f in LockEyesFeed.qml LockEyesEyes.qml; do
 done
 for f in packaging/quickshell/SoosLockEyes/core/*.mjs; do
     install -m 0644 ${f} %{buildroot}%{_datadir}/soos/quickshell/SoosLockEyes/core/$(basename ${f})
+done
+# The lock-screen designs of KDE Plasma and quickshell (GitHub #1008, same page, section 17).
+install -d -m 0755 %{buildroot}%{_datadir}/soos/quickshell/SoosLockDesigns
+for f in SoosDesigns.qml Curtain.qml Banner.qml Eyes.qml DesignsFeed.qml designs.js; do
+    install -m 0644 packaging/quickshell/SoosLockDesigns/${f} \
+        %{buildroot}%{_datadir}/soos/quickshell/SoosLockDesigns/${f}
 done
 # Dedicated polkit actions for the pkexec dialogs of the soos binaries (GitHub #758).
 install -d -m 0755 %{buildroot}%{_datadir}/polkit-1/actions
@@ -361,8 +368,10 @@ fi
 %dir %{_datadir}/soos
 %dir %{_datadir}/soos/lockscreen
 %{_datadir}/soos/lockscreen/hyprlock-soos.conf
+%{_datadir}/soos/lockscreen/soos-banner.png
 %{_datadir}/plasma/wallpapers/org.soos.lockscreen
 %dir %{_datadir}/soos/quickshell
+%{_datadir}/soos/quickshell/SoosLockDesigns
 %{_datadir}/soos/quickshell/SoosLockEyes
 %{_datadir}/polkit-1/actions/org.soos.policy
 %{_datadir}/applications/io.github.soos_security.soos.desktop

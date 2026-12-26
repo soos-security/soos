@@ -295,7 +295,7 @@ fn test_ita2_remembered_target_stays_trusted_without_its_symlink() {
 /// `journal`.
 async fn start(journal: &ScriptedJournal, configured: Vec<String>) -> Harness {
     let frozen = FrozenClock::hold();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let path = dir.path().join("remote.sock");
     let store_path = dir.path().join(CREDENTIALS_FILE_NAME);
     let alerts = AlertsConfig {

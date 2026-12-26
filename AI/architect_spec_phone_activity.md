@@ -262,7 +262,7 @@ impl History {
 | Sleep (the clocks differ by more than 1 s), open before and after | Empties the history. Many PCs lock for a sleep, and one opened just after waking would look open all night |
 | Sleep, another state after | "Locked" is dated before the sleep, "unlocked" after it. A yes from before a sleep of more than 10 s is too old to name it |
 | Restart of `soos-remote` | Empty, new `watching_since` |
-| One to three missed readings | Nothing changes. The age limit of a yes does not grow |
+| Missed readings, 20 s or less since the last good one | Nothing changes. The age limit of a yes does not grow |
 | More than 20 s awake without a good reading, or the monotonic clock going back | The next good reading empties the history |
 | Nobody signed in | Empties the history. State `NoSession`, both times null |
 | Another session id selected (new login, text console of the same account) | Empties the history. `select_session` keeps its rule |
@@ -589,9 +589,9 @@ ACT5 to ACT18, ACT24 and ACT25 are the security and privacy invariants. No `ACT`
 |---|---|---|
 | ACT1 | First reading makes no event; events alternate; `since` equals the time of `events[0]` and is null when empty | `crates/activity/tests/history_tests.rs::test_act1_since_only_after_a_seen_change` |
 | ACT2 | Dates: a lock at the last open reading; an unlock at the yes, never before the last locked reading; never backwards; a clock change moves all; a sleep of a locked PC breaks nothing | `::test_act2_dates_clock_change_and_sleep` |
-| ACT3 | More than 20 s awake without a reading, a sleep with the PC open before and after, no session, or another session id empties everything; three misses do not | `::test_act3_a_broken_watch_starts_again_empty` |
+| ACT3 | More than 20 s awake without a reading, a sleep with the PC open before and after, no session, or another session id empties everything; 20 s or less without a reading does not | `::test_act3_a_broken_watch_starts_again_empty` |
 | ACT4 | At most 64 events; an ended period leaves after 24 h; the newest never leaves (property test on random readings) | `::test_act4_bounds_and_retention` |
-| ACT5 | A method only inside the window. Refused: a yes before the first locked reading (`doas` just before a lock), older than 10 s, from before a longer sleep, ignored by the locker, after three missed readings, used twice. A yes published after the reading still joins. No word names a password | `::test_act5_a_method_is_joined_only_in_its_window` |
+| ACT5 | A method only inside the window. Refused: a yes before the first locked reading (`doas` just before a lock), older than 10 s, from before a longer sleep, ignored by the locker, after missed readings, used twice. A yes published after the reading still joins. No word names a password | `::test_act5_a_method_is_joined_only_in_its_window` |
 | ACT6 | The daemon records only after the answer was written; a closed peer records nothing; exact word for a face, and for a key and a stick in `key_only`, `fallback` and `key_and_face` where the mode allows them | `crates/daemon/tests/it/last_unlock_tests.rs::test_act6_a_delivered_face_is_noted`, `::test_act6_an_undelivered_yes_is_not_noted`; `hwkey_unlock_tests.rs::test_act6_the_word_is_the_factor_that_decided`, `::test_act6_a_refused_key_or_a_failed_clock_notes_nothing` |
 | ACT7 | `sudo`, `su`, `runuser`, `polkit-1`, their aliases, a refusal and a permit record nothing | `last_unlock_tests.rs::test_act7_only_the_yes_for_a_session_is_noted` |
 | ACT8 | Kind 10 has index 10; both answer forms fit in 48 bytes; no answer is accepted as another kind | `crates/protocol/tests/last_unlock_tests.rs::test_act8_wire_shape_and_exclusivity` |
@@ -723,6 +723,7 @@ merged first may force an extraction before S2.
 |---|---|
 | Open before and after a sleep was "still one period": a PC that locks for the sleep and is opened just after waking looked open all night | A new watch starts (3.3). S3 reads right after waking, which keeps the history of a PC still locked then. Two kinds of PC still lose it at a sleep: one that does not lock for it, and one whose locker sets `LockedHint` only after that reading |
 | Several limits were worded too strongly | Corrected in 2.4, 3.2 and section 9 |
+| "Three missed readings do not empty the history" was not true in use: with 5 s between two readings, three misses already last 20 s, and a little more with the time each one takes | No number of misses is promised, only the limit of 20 s |
 | A phone unlock published late could replace a newer one that still waits | Kept: it needs two unlocks from the phone within seconds, and the event then says "Unlocked" |
 
 ## 15. Security audit of step S2

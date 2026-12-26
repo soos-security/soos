@@ -1,4 +1,4 @@
-# Walkthrough 492 — last way of opening, in the memory of `soos-daemon` (GitHub #921, P2 step S2)
+# Walkthrough 496 — last way of opening, in the memory of `soos-daemon` (GitHub #921, P2 step S2)
 
 Branch `feat/last-unlock-method`, on top of `feat/activity-history`. ADR 2026-12-26 "Last Way of Opening, Kept in the
 Memory of the Daemon". Spec `AI/architect_spec_phone_activity.md` sections 4, 5 and 15. Matrix ACT6–ACT11, and the
