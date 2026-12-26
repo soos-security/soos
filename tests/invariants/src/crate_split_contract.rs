@@ -1,7 +1,7 @@
 //! Split of `soos-remote` and `soos-daemon` (GitHub #671, split part; spec
 //! AI/architect_spec_split_remote_daemon.md; ADRs 2026-12-10 "Split of `soos-remote` Into Domain
 //! Crates" and "Split of `soos-daemon`: Admission Crate and Test-Binary Consolidation"; rows
-//! SPL1-SPL4, SPL7, SPL11-SPL22).
+//! SPL1-SPL4, SPL7, SPL11-SPL25).
 //!
 //! The extraction PRs add their own checks here (SPL1-SPL17). This first part keeps the owner's
 //! decisions and the amended crate-granularity rule from drifting out of the documents every
@@ -2833,6 +2833,116 @@ fn test_spl24_companion_audit_owns_the_audit_lines() {
             assert!(
                 !dependency_keys(&manifest, table).contains(&"soos-companion-audit".to_string()),
                 "{rel} [{table}] must not depend on soos-companion-audit (only soos-remote does)"
+            );
+        }
+    }
+}
+
+/// The preview frame preparation moved from `soos-daemon` to `soos-vision` (ADR 2026-12-26
+/// "Preview Frame Preparation Moves From `soos-daemon` to `soos-vision`"). It is not in
+/// `EXTRACTED`: no crate is created, the host already owned the conversion the module calls.
+const PREVIEW_IMAGE: &str = "crates/vision/src/preview_image.rs";
+
+#[test]
+fn test_spl25_vision_owns_the_preview_frame_preparation() {
+    // The module moved whole; the daemon keeps its paths through re-exports.
+    assert!(exists(PREVIEW_IMAGE), "{PREVIEW_IMAGE} must exist");
+    assert!(
+        !exists("crates/daemon/src/preview_image.rs"),
+        "crates/daemon/src/preview_image.rs moved to soos-vision"
+    );
+    let daemon_lib = strip_comments(&read("crates/daemon/src/lib.rs"));
+    assert!(
+        daemon_lib.contains("pub use soos_vision::preview_image;")
+            && !daemon_lib.contains("mod preview_image;"),
+        "crates/daemon/src/lib.rs re-exports the module at its former path"
+    );
+    assert!(
+        read("crates/daemon/src/preview.rs").contains("pub use crate::preview_image::{"),
+        "soos_daemon::preview keeps re-exporting the preparation"
+    );
+
+    // Single source: no file of the daemon family defines an item of the module again.
+    let module = strip_comments(production_part(&read(PREVIEW_IMAGE)));
+    for definition in [
+        "pub struct PreviewImage {",
+        "pub fn preview_image_for_frame(",
+        "pub fn remote_preview_image_for_frame(",
+        "pub const fn wire_format_code(",
+        "fn infrared_luma(",
+        "fn downscale_within(",
+        "pub const MAX_PREVIEW_WIDTH: u32 = 640;",
+        "pub const REMOTE_PREVIEW_MAX_WIDTH: u32 = 640;",
+        "pub const REMOTE_PREVIEW_MAX_HEIGHT: u32 = 480;",
+        "pub const PREVIEW_FORMAT_EMPTY: u8 = soos_protocol::types::PREVIEW_FORMAT_EMPTY;",
+        "pub const PREVIEW_HEADER_RESERVE: usize = 1024;",
+        "pub const MAX_PREVIEW_PIXEL_BYTES: usize = MAX_PREVIEW_MESSAGE_SIZE - PREVIEW_HEADER_RESERVE;",
+    ] {
+        assert_eq!(
+            module.matches(definition).count(),
+            1,
+            "{PREVIEW_IMAGE} defines `{definition}` once"
+        );
+        let head = definition.trim_start_matches("pub ");
+        let head = head.strip_prefix("const ").filter(|h| h.starts_with("fn ")).unwrap_or(head);
+        let head = head.split([':', '{']).next().unwrap().trim_end();
+        for (rel, content) in daemon_family_rust_files() {
+            assert!(
+                !strip_comments(&content).contains(head),
+                "{rel} must not define `{head}` again (single source: {PREVIEW_IMAGE})"
+            );
+        }
+    }
+
+    // Pixels are biometric data: the module still erases them, and has no way to log, store or
+    // send them.
+    assert!(
+        module.contains("impl Drop for PreviewImage {") && module.contains("self.data.zeroize();"),
+        "a PreviewImage still erases its pixels on drop"
+    );
+    for forbidden in [
+        "tracing",
+        "log::",
+        "print!(",
+        "println!(",
+        "dbg!(",
+        "std::{",
+        "std::io",
+        "std::fs",
+        "std::net",
+        "std::os",
+        "std::process",
+        "std::env",
+        "std::time",
+        "tokio",
+        "spawn",
+    ] {
+        assert!(
+            !module.contains(forbidden),
+            "{PREVIEW_IMAGE} must not use {forbidden}"
+        );
+    }
+
+    // The authentication modules of the crate know neither the wire protocol nor the preview.
+    let manifest = read("crates/vision/Cargo.toml");
+    assert!(
+        dependency_keys(&manifest, "dependencies").contains(&"soos-protocol".to_string()),
+        "crates/vision takes the preview bounds from soos-protocol"
+    );
+    for (rel, content) in crate::remote_companion_contract::rust_files("crates/vision/src") {
+        if rel == PREVIEW_IMAGE {
+            continue;
+        }
+        let code = strip_comments(&content);
+        let code = if rel == "crates/vision/src/lib.rs" {
+            code.replace("pub mod preview_image;", "")
+        } else {
+            code
+        };
+        for forbidden in ["soos_protocol", "preview_image", "PreviewImage"] {
+            assert!(
+                !code.contains(forbidden),
+                "{rel} must not use {forbidden} (only {PREVIEW_IMAGE} does)"
             );
         }
     }

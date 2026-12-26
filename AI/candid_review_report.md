@@ -1,92 +1,71 @@
 # Candid Review Report
 
 - **Date**: 2026-12-26
-- **Target Branch**: `feat/unlock-history`
-- **Base (merge-base)**: `5a0da3db`
-- **Reviewed-Diff-Fingerprint**: `661d0b5cf812ffe7d09913718738dece2f2502d51759b6e4484d5b8b671a6eaf`
-- **Audited Files**: `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_phone_activity.md`, `AI/walkthroughs/497_unlock_history.md`, `Cargo.lock`, `Docs/ACTIVITY_CRATE.md`, `Docs/IPC_PROTOCOL.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/REMOTE_COMPANION.md`, `crates/remote/Cargo.toml`, `crates/remote/src/config.rs`, `crates/remote/src/daemon_request.rs`, `crates/remote/src/lib.rs`, `crates/remote/src/main.rs`, `crates/remote/src/routes.rs`, `crates/remote/src/server.rs`, `crates/remote/src/server/activity_handlers.rs`, `crates/remote/src/unlock_grant.rs`, `crates/remote/src/unlock_history.rs`, `crates/remote/tests/common/harness.rs`, `crates/remote/tests/it/main.rs`, `crates/remote/tests/it/owner_reachability_tests.rs`, `crates/remote/tests/it/routes_tests.rs`, `crates/remote/tests/it/self_origin_tests.rs`, `crates/remote/tests/it/tailnet_session_tests.rs`, `crates/remote/tests/it/unlock_history_tests.rs`, `scripts/install_remote.sh`, `scripts/setup.sh`, `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/lost_mode_persistence_contract.rs`, `tests/invariants/src/phone_activity_contract.rs`, `tests/invariants/src/remote_battery_contract.rs`, `tests/invariants/src/remote_companion_contract.rs`, `tests/invariants/src/setup_deps_contract.rs`
-- **Read for how this step uses them (already on `main`)**: `crates/activity/src/lib.rs`, `crates/admission/src/unlock_grants.rs`, the `LastUnlock` handler of `crates/daemon/src/dispatcher.rs`, `crates/remote/tests/it/lost_mode_other_routes_tests.rs`, ADR 2026-12-23 on lost mode
+- **Target Branch**: `chore/preview-image-to-vision`
+- **Base (merge-base)**: `00d3c555`
+- **Reviewed-Diff-Fingerprint**: `1ad20d2a32d15e82392e51c84fb9d37ec20d1fdbee0141a84e036fbc10d47830`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `.github/CODEOWNERS`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/500_preview_image_to_vision.md`, `Cargo.lock`, `Docs/IPC_PROTOCOL.md`, `Docs/MACOS_PORT.md`, `Docs/VISION_CRATE.md`, `crates/daemon/src/lib.rs`, `crates/daemon/src/preview_image.rs` (moved), `crates/vision/Cargo.toml`, `crates/vision/src/lib.rs`, `crates/vision/src/preview_image.rs`, `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/remote_security_hardening_contract.rs`
 
 ## 1. Executive Summary
 
-Step S3 of GitHub #921 P2, read at `959df055`: the readings, the `unlock_history` switch, the client of the daemon's question and `GET|HEAD /api/activity`.
+The change (GitHub #671, head `ed3655dd`) moves `preview_image.rs` from `soos-daemon` to `soos-vision` and claims no behaviour change. The review tried to prove that claim wrong and could not: without comments, and with the two import paths renamed, the old and the new file are identical apart from white space.
 
-The code has no open defect. The route needs a web session on both paths and never extends it, the switch stops everything, the unlock flow only writes to the history after `UnlockSession` was sent, and no new code writes a log or a file.
+The first pass, at `b3c18fbc`, found no blocker, three MINOR findings and four suggestions. The three MINOR findings and suggestions 4 to 6 are applied. Suggestion 7 (a dated sentence of `AI/architect_spec_phone_activity.md`) is left as history, which is acceptable. The second pass read the corrections and judged the whole diff again. One optional suggestion is left.
 
-The first pass, at `959df055`, asked for changes: one MINOR in a document and five suggestions. All six are corrected in `8d92bb51`. A second pass read that commit line by line: six files, documents and comments, plus three file names added to the contract LMV16. No line of production code differs. Nothing is open.
+**Run by the reviewer at `ed3655dd`:** `cargo fmt --all -- --check` (clean) and 65 tests of `soos-invariants` selected by name, SPL25 and RSH16 included (all pass).
 
-**This review was made by reading only.** The reviewer compiled nothing and ran no test, no clippy, no `cargo deny` and not Layer 1 (`scripts/candid_review.sh`). Only `candid_subagent.sh --prepare` and `--fingerprint` were run. Not checked: that the tests were written first, and the processor and memory figures of the walkthrough.
+**Read in the logs of the author, run at `aed92140`:** clippy clean; 8,433 tests passed, 7 ignored, 1 failed. `aed92140` differs from the reviewed head only by the result lines of the walkthrough. The failure is `test_camera_device_path_uses_stable_by_id`: it reads the real cameras of the PC, this diff does not touch it or the code it calls, and GitHub #1027 already describes it.
 
-**Given by the author, not checked here:** a lost-mode word planted in `unlock_history.rs` made LMV16 fail, and it passed again with the file restored. A full test run was in progress during the second pass; its result was not known to the reviewer.
-
-**Merge.** The tree of `4ae7201a` equals the tree of `origin/main` (`5a0da3db`), the tree of the merge `959df055` equals its first parent, and the merge-base is `5a0da3db`. The diff against `main` holds this step only: 38 files with this report, 37 without it.
+**Not checked:** `cargo deny` (not installed on this PC), the Docker PAM matrix, macOS and i686 builds (CI runs them); the build timings of the walkthrough; the planted defects, which were read against the test and not replayed; the go-ahead of the owner quoted by the ADR, of which the repository holds no other trace; a real camera preview.
 
 ## 2. Test Changes (mechanical listing)
 
-- New: `unlock_history_tests.rs` (19 tests); contracts `test_act17_memory_only_and_silent`, `test_act18_information_only`, `test_act15_the_service_wires_it_behind_the_switch`, `test_act19_setup_keeps_the_choice`.
-- Removed or changed assertions: none. The two matches of the search are the text of the S2 ADR and a doc comment of `routes.rs`.
+- Test files touched: `crate_split_contract.rs` and `remote_security_hardening_contract.rs`.
+- Removed or changed assertions: none.
 - New `ignore`, `should_panic` or tolerance: none. Inline test modules: none.
-- Lists that only grow, each by the new item: the files of LMV16 (4 to 7), `REMOTE_FAMILY_SRC_DIRS` (11 to 12), `REMOTE_SOOS_DEPS` (15 to 16), RMC-S4, RBS-S6, `READ_PATHS` (10 to 11), the route tables of `routes_tests.rs` and `self_origin_tests.rs`. RTSR1 also gains the two locate routes that it did not name: stronger than before.
+- New: `test_spl25_vision_owns_the_preview_frame_preparation`.
+- `remote_security_hardening_contract.rs`: one path constant follows the moved file (RSH16). Its checks on the dispatcher and on the module are unchanged.
+- The three preview suites of `soos-daemon` are unchanged. The 41 results of the log under their module names are all `ok`.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- **No session.** Tailnet without a cookie, with a forged one, Funnel, `HEAD`, cross-site, another method. All refused before logind is read. The answer without a session is the same with the switch on or off, so a visitor does not learn whether the history is kept. The handler checks the session again. PASS.
-- **Session extended.** `Touch::Keep` on both paths. PASS.
-- **Answers.** `Cache-Control: no-store` like every answer, fixed error bodies, `503` after 2.5 s in all, never an old answer. Each request costs one logind read, as `/api/status` does, one at a time. PASS.
-- **Unlock flow.** Before the call it reads a clock; after it, one short `std` mutex. It never takes the Tokio mutex of the readings. A failed clock gives 0 and no note. A refused call notes nothing; a timeout and the deadline do. No verdict reads the history. PASS.
-- **Task.** Started only with the switch and `rp_id`. It is supervised and ends with the server like the other tasks. A poisoned mutex gives no note or `503`. A failed timer gives an ordinary pause of the same length, so no error can spin. Both descriptors close at the end of the pause and on cancel. PASS.
-- **Daemon.** One short connection, 750 ms at most. An older daemon gets one probe at the start and one every 10 minutes from the task only. A cut request does not ask again. PASS.
-- **Setup.** Kept as `true` or `false`, never added, never turned on, a bad value is dropped and named. PASS.
-
-### Lost mode
-
-- **A signed-in phone.** The daemon refuses faces, taps, keys, arrivals and the remote unlock, so openings after the arming have no method. The holder of a session can suspect lost mode. It is no proof: a password gives the same line. The other way round, an opening with a method practically excludes lost mode at that moment. The lock made by the arming is an event like any other, without a reason.
-- **What is new compared with `main`.** A **session alone** now gives this sign, for up to 24 hours back. On `main` a phone needed a fresh passkey check: `POST /api/unlock` answers `403 unlock_disabled` while `unlock_enabled` is `true`, which points to lost mode or the kill switch. This concerns an unattended phone inside the 15 minutes, or a copied cookie.
-- **A visitor without a session**: nothing new. An allowed tailnet login already sees the lock change live in `/api/status`.
-- **A program of the account**: nothing new. It can already ask the daemon for the remote unlock permit, whose refusal names lost mode, or for the last way of opening.
-- **A thief who holds the locked PC**: nothing. A thief who holds the phone: the case of the signed-in phone, no more.
-- **Rules.** LMV14 to LMV16 and ADR 2026-12-23 hold: no new code reads the latch or the permit, the permit is still asked at one place, and the daemon answers the same bytes in every state. PASS.
-- **Documents.** `Docs/REMOTE_COMPANION.md` section 2s and spec 2.4 state the limit truthfully. Since `8d92bb51` section 16 states it too, with the opposite sign and the fact that a session is enough.
+- **A difference hidden in the move.** Normalised comparison of both files: identical code. `soos_camera_v4l::{Frame, PixelFormat, SensorType}` are re-exports of the `soos_frame` types. PASS.
+- **A broken public path.** `soos_daemon::preview_image` and `soos_daemon::preview` still resolve; the dispatcher is untouched. PASS.
+- **Build variants.** Forwarding of `download-binaries` and `system-onnxruntime` is unchanged and `soos-protocol` has no feature. The release profile is unchanged. In dev and test builds the module now gets the existing `opt-level = 3` of `soos-vision`: speed only, overflow checks stay on. PASS.
+- **Portability.** `soos-protocol` is already in the portable set; MAC2 and MAC4 pass. No dependency cycle. PASS.
+- **Placement.** SPL3 forbids `soos-vision` to an extracted crate, so a new crate was not possible as the module stands. The departure from the split spec is now recorded in item (5) of the ADR. PASS.
+- **Numbers.** Recounted: daemon 19,862 to 19,437 lines in `src/` and 67,266 to 66,841 in total; vision 3,972 to 4,399 and 12,413 to 12,840; the module has 425. The documents agree. PASS.
 
 ### PAM Concurrency & Deadlines
 
-- `crates/pam` and the daemon are not touched. PASS.
+- `crates/pam` is not touched. The conversion is still called only in `handle_preview_request`, after the limiter guard and off the `Auth` path (RSH16). PASS.
 
 ### Panic Safety & Fail-Closed
 
-- No `unwrap`, `expect`, index or unchecked arithmetic in the new production code. PASS.
+- The moved code has no `unwrap`, `expect` or unchecked index; a frame that cannot be converted still gives the explicit empty image. Who may receive a preview is still decided in the daemon. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- The tests can fail: a refreshed session, a probe from a request, a second question after a cut, a note before the call, a reading with the switch off and an ordinary sleep in place of the kernel timer each break a named test. Rows ACT12 to ACT19, ACT24 and ACT25 name real tests and say what they test. Row RTSR1 does too since `8d92bb51`.
-- Not proved by a test: a real sleep and waking. The walkthrough leaves it to step S6. Accepted.
+- **A scan that no longer reads the file.** The module leaves the directory scans of the daemon family. `#![forbid(unsafe_code)]` replaces the unsafe scan, and the forbidden list of SPL25 covers logs, files, sockets, processes and clocks. The other family scans look for D-Bus, lock, proximity and key code, which `soos-vision` has no dependency for. The ADR says so. PASS.
+- **SPL25 cannot fail.** It fails on the old layout, on a second definition in the daemon family (a non-`const` `wire_format_code` included, since the correction), on `std::io` and grouped `std::{` imports (since the correction), on a missing wipe, and on the preview or the wire protocol used by another module of `soos-vision`. PASS.
 
 ### Memory, Bounds & Secrets
 
-- No log, audit line, file, push, status, stream or `auth/state` field names an opening. No `Debug` on the runtime, the history or its view. The request line at `debug` names the route only, as for every route. 64 events, 24 hours, one session id. PASS.
+- `Drop for PreviewImage`, the `Zeroizing` buffers and every bound are unchanged. No log, file or socket. `PreviewImage` derives `Debug`, as before the move; the walkthrough says it, and nothing prints one. PASS.
 
 ### Supply Chain & Automation
 
-- One new edge, to the workspace crate `soos-activity`. No external dependency, unit or workflow change. PASS.
+- `Cargo.lock` gains one line, the workspace edge from `soos-vision` to `soos-protocol`; no third-party crate. `.github/CODEOWNERS` names the file at its new place with the same three owners, as the last matching pattern. PASS.
 
 ### English-Only Policy
 
-- No non-English text, personal path, address or private link in the added lines. One physical line per ADR. Walkthrough 497 is unique and no reference of this step still says 494. Sizes counted: `remote` 18,256 / 75,388 lines, `daemon` 19,862. PASS.
+- All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-BLOCKER, CRITICAL and MAJOR: none. **Open: none.** The findings of the first pass, all fixed in `8d92bb51` (line numbers of `959df055`):
-
-1. **[MINOR, fixed]** `AI/VERIFICATION_MATRIX.md:3281` (RTSR1): the row says that `requires_tailnet_session` is true "exactly" for eight state-changing routes and "false for every read". This change makes it true for `Activity`, a read, and changes the test that the row names. The acceptance contract now contradicts its own evidence: somebody who follows the row would remove the protection of the history. Correction: add the two locate routes and the one read, `Activity` (GitHub #921, ACT12), and write "false for every other read".
-2. **[SUGGESTION, fixed]** `AI/architect_spec_phone_activity.md:753` (section 16): the audit of the step that makes the sign visible to a phone has no line on lost mode. Correction: one row that refers to 2.4 and says that a session alone is enough, without a fresh passkey check, and that an opening with a method practically excludes lost mode at that time. The owner needs both for decision D.
-3. **[SUGGESTION, fixed]** `tests/invariants/src/lost_mode_persistence_contract.rs:238` (LMV16): the list of files that must not read lost mode does not hold `activity_handlers.rs`, `unlock_history.rs` and `unlock_grant.rs`. The code is right today; adding them keeps it so.
-4. **[SUGGESTION, fixed]** `crates/remote/src/server.rs:14` and `:1787`: both comments still say that the tailnet session is read on the "state-changing" routes only. Correction: "and the history".
-5. **[SUGGESTION, fixed]** `Docs/REMOTE_COMPANION.md:3030`: "refreshed by each request" is no longer true for `GET /api/activity`.
-6. **[SUGGESTION, fixed]** `Docs/IPC_PROTOCOL.md:688`: "once per unlock" leaves out the probe at the start and every 10 minutes while the daemon does not answer.
-
-**Accepted remainder.** A question or a probe uses one of the two connections of the account for some milliseconds. If the camera view holds the other at that moment, an unlock from the phone can be answered `503` and must be repeated. The poll of the tap notice already has this effect.
+- **[SUGGESTION]** `tests/invariants/src/crate_split_contract.rs:2887` — the chain `strip_prefix(…).filter(…).unwrap_or(head)` is on one line although it is longer than the chain width of rustfmt, and `cargo fmt --check` accepts it. The likely cause is the string over 100 columns in the list of the same loop, which makes rustfmt leave the whole loop alone. No effect on the test. If this file is edited again, move the list to a `const` so that the loop is formatted. Not worth a new diff now.
 
 ## 5. Final Verdict
 

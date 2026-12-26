@@ -46,7 +46,8 @@ const DAEMON_LIMITS: &str = "crates/admission/src/limits.rs";
 const DAEMON_CONFIG: &str = "crates/daemon/src/config.rs";
 const DAEMON_DISPATCHER: &str = "crates/daemon/src/dispatcher.rs";
 const DAEMON_SESSION_POLICY: &str = "crates/admission/src/session_policy.rs";
-const DAEMON_PREVIEW_IMAGE: &str = "crates/daemon/src/preview_image.rs";
+// Moved to `soos-vision` (GitHub #671, SPL25; path migration only).
+const DAEMON_PREVIEW_IMAGE: &str = "crates/vision/src/preview_image.rs";
 const SENDER_LIB: &str = "crates/push-sender/src/lib.rs";
 const SENDER_MAIN: &str = "crates/push-sender/src/main.rs";
 const SENDER_SRC: &str = "crates/push-sender/src";
