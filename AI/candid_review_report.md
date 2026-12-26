@@ -2,17 +2,21 @@
 
 - **Date**: 2026-12-26
 - **Target Branch**: `fix/elevation-allow-list`
-- **Base (merge-base)**: `00d3c555`
-- **Reviewed-Diff-Fingerprint**: `250fb646ba5972c03e1e587b7739b1931790a476e9ce97d745d06cafce43c45d`
-- **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_face_service_allow_list.md`, `AI/walkthroughs/503_face_service_allow_list.md`, `Docs/CI_CD_AND_SECURITY.md`, `Docs/DAEMON.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/DIY_SECURITY_KEY.md`, `Docs/NIXOS.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/PAM_MODULE.md`, `README.md`, `crates/daemon/src/config.rs`, `crates/daemon/src/dispatcher.rs`, `crates/daemon/tests/it/auth_elevation_config_tests.rs`, `crates/daemon/tests/it/face_service_scope_tests.rs`, `crates/daemon/tests/it/hwkey_unlock_tests.rs`, `crates/daemon/tests/it/last_unlock_tests.rs`, `crates/daemon/tests/it/proximity_gate_tests.rs`, `crates/protocol/src/service.rs`, `tests/docker/Dockerfile.systemd`, `tests/docker/systemd_unit_acceptance_test.sh`, `tests/invariants/src/face_service_scope_contract.rs`
+- **Base (merge-base)**: `9b06446c`
+- **Reviewed-Diff-Fingerprint**: `57bb63e741fc13514103fb0987c7a4f883378bf019cfd2d17c6e4c58d8dc5d13`
+- **Audited Files**: `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_face_service_allow_list.md`, `AI/walkthroughs/501_face_service_allow_list.md`, `Docs/CI_CD_AND_SECURITY.md`, `Docs/DAEMON.md`, `Docs/DISTRIBUTION_DEPLOYMENT.md`, `Docs/DIY_SECURITY_KEY.md`, `Docs/NIXOS.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/PAM_MODULE.md`, `README.md`, `crates/daemon/src/config.rs`, `crates/daemon/src/dispatcher.rs`, `crates/daemon/tests/it/auth_elevation_config_tests.rs`, `crates/daemon/tests/it/face_service_scope_tests.rs`, `crates/daemon/tests/it/hwkey_unlock_tests.rs`, `crates/daemon/tests/it/last_unlock_tests.rs`, `crates/daemon/tests/it/proximity_gate_tests.rs`, `crates/protocol/src/service.rs`, `tests/docker/Dockerfile.systemd`, `tests/docker/systemd_unit_acceptance_test.sh`, `tests/invariants/src/face_service_scope_contract.rs`, `tests/physical/screensaver_test.md`
 
 ## 1. Executive Summary
 
 Under the default `[auth] elevation = "deny"`, dispatcher step 6f now accepts a face `Auth` only for an exact name of `FACE_SERVICES` or of `[auth] extra_face_services`. Every other name is refused before the key gates, the attempt reservation and the camera.
 
-No CRITICAL or MAJOR defect was found. Three MINOR findings and three suggestions are open, all in documents or in the scope of the new key. Correcting any of them changes the fingerprint and needs a new review.
+No CRITICAL or MAJOR defect was found, and no MINOR finding is open.
 
-**This review was made by reading only.** Nothing was compiled and no test, clippy, `cargo deny` or Docker harness was run: a full test run by the author was in progress and its result was not known to the reviewer. Part 7 of the systemd harness has never run anywhere; it was traced by hand.
+**Second pass**, at `4f4f2d36`. The first pass read the staged change on `00d3c555` (fingerprint `250fb646...`) and left three MINOR findings. The two frozen patches were compared line by line. The differences are: the three corrections, the walkthrough number (503 to 501) and its section 7, two line counts, the rustfmt layout of one assertion, and the new neighbour in `AI/DECISIONS.md`. No line of production code, no test logic and no line of the Docker harness differs.
+
+**Merge**: `4f4f2d36` joins `b6c88d82` and `9b06446c` (GitHub #1031). Compared with an automatic merge, only `AI/DECISIONS.md` (both entries kept, no marker left), the spec, the walkthrough and this report differ. `AI/DECISIONS.md` equals the one of `main` plus one line. #1031 moves the preview frame preparation to `soos-vision` and does not touch the files of the policy. `crates/daemon/src` has 19,469 lines, as the walkthrough says.
+
+**This review was made by reading only.** Nothing was compiled and no test, clippy, `cargo deny` or Docker harness was run: a full test run was in progress during both passes and its result is unknown to the reviewer. Part 7 of the systemd harness has never run anywhere; it was traced by hand.
 
 ## 2. Test Changes (mechanical listing)
 
@@ -59,12 +63,17 @@ No CRITICAL or MAJOR defect was found. Three MINOR findings and three suggestion
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `Docs/DAEMON.md:515` — the authorization table still describes the old rule: "with `"deny"`, a canonical-or-aliased privilege-granting service is refused the same way". It contradicts line 344 of the same page. Describe the allow list.
-- **[MINOR]** `Docs/DAEMON.md:350` — "Put that name in `extra_face_services`" is wrong for one known case: `hyprlock` without `/etc/pam.d/hyprlock` falls back to `su` (spec section 4). The log then shows `service="su"`, and adding `su` stops the daemon with a config error. Say to create the missing PAM file instead.
-- **[MINOR]** `tests/physical/screensaver_test.md:214` — the manual procedure still says that only `sudo`, `su`, `runuser` and `polkit-1` are refused.
-- **[SUGGESTION]** `crates/protocol/src/service.rs:92` — the extra key accepts `chsh`, `chfn`, `passwd` and `sshd`, although the ADR names `chsh` and `chfn` as part of the problem. This follows the six names of the owner decision; the documentation warns about it. Consider refusing them too.
-- **[SUGGESTION]** `crates/gui/src/onboarding.rs:92` — "It is off for sudo, su and polkit" is still true but no longer complete.
-- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md` EFS1 to EFS10 — marked Verified while the full gate was still running. Confirm its result before the push. EFS11 is correctly Pending.
+Corrected since the first pass, checked in the new diff:
+
+- `Docs/DAEMON.md:515` — the authorization table describes the allow list and the extra key.
+- `Docs/DAEMON.md:350` — the page says to create `/etc/pam.d/hyprlock` when the refused name is `su`.
+- `tests/physical/screensaver_test.md:214` — the procedure describes the allow list.
+
+Not blocking:
+
+- **[SUGGESTION]** `crates/protocol/src/service.rs:92` — the extra key accepts `chsh`, `chfn`, `passwd` and `sshd`, although the ADR names `chsh` and `chfn` as part of the problem. This follows the six names of the owner decision; the documentation warns about it. Kept by the author for that reason.
+- **[SUGGESTION]** `crates/gui/src/onboarding.rs:92` — "It is off for sudo, su and polkit" is still true but no longer complete. Left to the rework of that interface.
+- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md` EFS1 to EFS10 — marked Verified while a full test run was still in progress. Confirm its result before the push. EFS11 is correctly Pending.
 
 Not verified: the result of any test; part 7 in a real container; the service names `lxdm` and `cinnamon-screensaver` (the spec states this limit) and the other names not listed in section 3; any lock screen on real hardware; the walkthrough's account of the red phase.
 
