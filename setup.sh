@@ -18,7 +18,7 @@ ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 readonly ROOT_DIR
 readonly ENGINE="${ROOT_DIR}/scripts/setup.sh"
 readonly EXPOSURE="${ROOT_DIR}/scripts/setup_exposure.sh"
-readonly LOGO_PROGRAM="${ROOT_DIR}/scripts/setup_logo.awk"
+readonly SLATS="${ROOT_DIR}/scripts/setup_slats.awk"
 
 readonly MIN_ROWS=20
 readonly MIN_COLS=60
@@ -43,6 +43,18 @@ readonly STARTS=(0 3 12 75 92 96)
 readonly BUILD_STEP=2 LOCK_STEP=4 PHONE_STEP=5
 STATES=(todo todo todo todo todo todo)
 
+# The characters made of quarters of a cell: upper left 1, upper right 2, lower left 4, lower right 8.
+readonly QUARTERS=(" " ▘ ▝ ▀ ▖ ▌ ▞ ▛ ▗ ▚ ▐ ▜ ▄ ▙ ▟ █)
+
+# The scenes of the padlock. A drawing is five signs: its shackle (c closed, q pressed, o open), its
+# eyes (d at the user, u at the page, for which it stretches, l, r, s shut, b none: its back), its arms
+# (= not seen, u up, w one up), its body (t tall, l low, as when it sits), and its height in half
+# rows, below zero when it is still partly in the ground.
+readonly COMES_OUT=(cd=t-5:6 cd=t-4:5 cl=t-2:7 cr=t-2:7 cd=t-2:5 qd=t-3:2 cdut2:2 cdut1:1 qd=l0:2 cd=t0:4
+    cdwt0:2 cd=t0:2 cdwt0:2 cd=t0:2 cdwt0:3 cd=t0:10)
+readonly JOY=(qd=l0:2 osut1:1 osut2:2 osut1:1 qd=l0:2 osut1:1 osut2:2 osut1:1 qd=l0:2 cdut0:4 cd=t0:6)
+readonly ASLEEP=(cs=l0:9 qs=l0:9)
+
 PREFIX="/usr"
 SYSCONFDIR="/etc"
 LOCALSTATEDIR="/var"
@@ -55,6 +67,19 @@ PROBLEM=""
 REASON=""
 READY=false
 AT_RISK=false
+OPENING=false                 # the next page is shown by the slats, as they rise
+MOOD=walk                     # of the padlock: walk, hide, worry, or empty (not there)
+LOCK_X=0                      # its cell on the page, and the one it goes to
+LOCK_GOAL=0
+LOCK_PLAY=()                  # the scene that it plays: drawings, each with its number of steps
+LOCK_HOLD=0                   # steps already spent on the first of them
+LOCK_HOP=0                    # where it is in a hop
+LOCK_NEW=true                 # it has not come out yet
+LOCK_IDEA=0
+LOCK_IDLE=0                   # steps since something happened: it falls asleep
+LOCK_TICK=0
+LOCK_SEEN=""                  # the step that ran when it was last drawn
+LOCK_DRAWN=""                 # what is on the screen: nothing is written when it is the same
 TAILNET_ONLY=false
 SCREEN_OPEN=false
 PAINTER=""
@@ -64,11 +89,15 @@ PHONE_ON=false
 PAGE_ROWS="${TEXT_ROWS}"
 RESERVE=0                     # rows kept free below the page for its choices
 RESIZED=false                 # set by the signal of a new window size
-MARK_ROWS=0                   # rows of the logo that LOGO holds
 FILL_PAGE=""                  # builds a page whose text depends on the window
 HOLD=false
 FRAME=""
 LOG=""
+NAP=""
+declare -A INKS=()
+PAGE_LINES=()                 # the rows of the page that the opening shows
+ART=()                        # what SLATS drew for the window DRAWN_FOR
+DRAWN_FOR=""
 
 usage() {
     cat <<'EOF'
@@ -107,9 +136,9 @@ flush() {
 }
 
 # The layout for the window as it is now: the largest logo that leaves room for the page, the page
-# as wide as the logo and its star, and a third of the free rows above the page.
+# as wide as the logo, and a third of the free rows above the page. SCALE: size of a pixel.
 measure() {
-    local size rows=0 free
+    local size free
     RESIZED=false
     size="$(stty size 2>/dev/null)" || size=""
     ROWS="${size%% *}"
@@ -117,35 +146,23 @@ measure() {
     # A terminal that does not know its size answers 0 0.
     [[ "${ROWS}" =~ ^[1-9][0-9]{0,3}$ ]] || ROWS=24
     [[ "${COLS}" =~ ^[1-9][0-9]{0,3}$ ]] || COLS=80
-    if ((DEPTH > 0)); then
-        for rows in 8 6 4 0; do
-            ((COLS < 18 * rows + 8 || ROWS < 6 * rows || ROWS < PAGE_ROWS + rows + 2)) || break
-        done
-    fi
-    ((rows == 0)) || load_logo "${rows}" || rows=0
     WIDTH=$((COLS - 4 < 76 ? COLS - 4 : 76))
     HEAD=1
-    if ((rows > 0)); then
-        WIDTH=$((18 * rows + 4))
-        HEAD=$((rows + 2))
-    fi
+    for SCALE in 2 1; do
+        if ((DEPTH > 0 && COLS >= 76 * SCALE + 4 && ROWS >= 20 * SCALE && ROWS >= PAGE_ROWS + 6 * SCALE)); then
+            WIDTH=$((76 * SCALE))
+            HEAD=$((6 * SCALE))
+            break
+        fi
+    done
     LEFT=$(((COLS - WIDTH) / 2))
+    ((HEAD == 1)) || load_art || HEAD=1
     PAD="$(printf '%*s' "${LEFT}" '')"
     free=$(((ROWS - HEAD - PAGE_ROWS) / 3))
     TOP=$((HEAD + 2 + (free < 0 ? 0 : free < 4 ? free : 4)))
 }
 
 fits() { ((ROWS >= MIN_ROWS && COLS >= MIN_COLS)); }
-
-# LOGO: the wordmark in 16 pieces for each of its $1 rows, then the three positions of the star.
-load_logo() {
-    ((MARK_ROWS != $1)) || return 0
-    MARK_ROWS=0
-    mapfile -t LOGO < <(LC_ALL=C awk -v rows="$1" -v slant="${SLANT}" -v band="${BLUE}" \
-        -v pale="${PALE}" -v pink="${PINK}" -f "${LOGO_PROGRAM}" 2>/dev/null)
-    ((${#LOGO[@]} == 16 * $1 + 3 * ($1 + 2))) || return 1
-    MARK_ROWS="$1"
-}
 
 # $1: a variable for a colour of the desktop app (crates/gui/src/theme.rs); $2: the nearest of the
 # 256 colours; then red, green, blue.
@@ -161,7 +178,7 @@ tone() {
 # in the terminal's own colours.
 choose_style() {
     local charset="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}"
-    DEPTH=0 SLANT=0
+    DEPTH=0
     KEYS='Up/Down' BULLET='-' TICK='*' CROSS='x' DOT='.' FULL='#' EMPTY='-' POINT='>'
     SPIN=('|' '/' '-' "\\\\")
     if [[ "${charset,,}" =~ utf-?8 && "${TERM}" != linux ]]; then
@@ -174,11 +191,6 @@ choose_style() {
         elif [[ "${TERM}" == *256color* ]]; then
             DEPTH=8
         fi
-        # SLANT: GNOME Terminal and its family (VTE, checked with 0.76) draw the slanted characters
-        # themselves. Another terminal needs a font that has them.
-        if [[ "${TERM}" == xterm* && "${VTE_VERSION:-}" =~ ^[1-9][0-9]{3,4}$ ]] && ((VTE_VERSION >= 7600)); then
-            SLANT=1
-        fi
     fi
     light_page
 }
@@ -189,21 +201,22 @@ light_page() {
     [[ -z "${NO_COLOR:-}" ]] || ACCENT='' GOOD='' BAD=''
     BAND="${PLAIN}" PICK="${ACCENT}${BOLD}" REST=''
     ((DEPTH > 0)) || return 0
-    local ink muted track soft good bad
+    local ink muted soft good bad doze
     tone BLUE 25 0 71 187
     tone PALE 255 237 241 255
     tone PINK 176 229 155 220
     tone ink 234 16 24 32
     tone muted 241 90 98 112
-    tone track 189 220 228 252
+    tone TRACK 189 220 228 252
     tone soft 189 201 214 250
     tone good 22 20 108 42
     tone bad 88 138 20 38
+    tone doze 69 96 136 230
+    INKS=([" "]="${PALE}" [P]="${PINK}" [B]="${BLUE}" [W]="5;231" [S]="${doze}")
     PLAIN="\e[0;38;${ink};48;${PALE}m"
     DIM="\e[38;${muted}m" ACCENT="\e[38;${BLUE}m" GOOD="\e[38;${good}m" BAD="\e[38;${bad}m"
     BAND="\e[0;38;${PALE};48;${BLUE}m" SOFT="\e[38;${soft}m"
-    PICK="${BAND}${BOLD}" REST="\e[48;${track}m"
-    CORNER="\e[0;38;${BLUE};48;${PALE}m"
+    PICK="${BAND}${BOLD}" REST="\e[48;${TRACK}m"
 }
 
 # The pairing code is drawn for a dark page: all blue.
@@ -219,52 +232,266 @@ at() { out "\e[$1;$2H"; }
 
 line() {
     ((ROW <= ROWS - RESERVE)) || return 0
-    at "${ROW}" 1
-    out "${PAD}$1${PLAIN}\e[K"
+    if [[ "${OPENING}" == true ]]; then
+        PAGE_LINES[ROW]="$1"
+    else
+        at "${ROW}" 1
+        out "${PAD}$1${PLAIN}\e[K"
+    fi
     ROW=$((ROW + 1))
 }
 
-# Pieces $1 to $1 + $2 of the wordmark, each one sixteenth of its width.
-logo() {
-    local i cells
-    for ((i = 0; i < MARK_ROWS; i++)); do
-        printf -v cells '%s' "${LOGO[@]:i * 16 + $1:$2}"
-        at $((i + 2)) $((LEFT + 1 + $1 * MARK_ROWS))
-        out "${BAND}${cells}"
+# Runs SLATS for the window as it is, with more settings as arguments. It takes the place of the
+# subshell that calls it, so that a signal reaches it.
+slats() {
+    LC_ALL=C exec awk -v rows="${ROWS}" -v cols="${COLS}" -v head="${HEAD}" -v left="${LEFT}" -v scale="${SCALE}" \
+        -v depth="${DEPTH}" "$@" -f "${SLATS}" 2>/dev/null
+}
+
+# ART: the band, its corners, then the colours of the progress line. Without awk the band is a line
+# of text.
+load_art() {
+    [[ "${DRAWN_FOR}" != "${ROWS} ${COLS} ${HEAD} ${LEFT}" ]] || return 0
+    DRAWN_FOR=""
+    mapfile -t ART < <(slats)
+    ((${#ART[@]} == 34)) || return 1
+    DRAWN_FOR="${ROWS} ${COLS} ${HEAD} ${LEFT}"
+}
+
+# The opening of the soos lock screen, on the page that PAGE_LINES holds. A key or a new window size ends
+# it early: 1 is returned, and the page is still to be drawn.
+open_slats() {
+    local row rc=0
+    for ((row = 1; row <= ROWS; row++)); do
+        printf '%b\n' "${PLAIN}${PAD}${PAGE_LINES[row]:-}${PLAIN}\e[K"
+    done | slats -v open=1 &
+    PAINTER=$!
+    while kill -0 "${PAINTER}" 2>/dev/null; do
+        if [[ "${RESIZED}" == true ]] || read -t 0; then
+            stop_painter
+            return 1
+        fi
+        read -r -t 0.03 -u "${NAP}" _ || true
+    done
+    wait "${PAINTER}" || rc=1
+    PAINTER=""
+    return "${rc}"
+}
+
+# Draws quarters of cells at row $1 and column $2: rows of letters, two colours in a cell. Four times
+# `z` is that character.
+quarters() {
+    local row="$1" col="$2" y x i bits back ink cells
+    local -a art=("${@:3}") four
+    for ((y = 0; y < ${#art[@]}; y += 2)); do
+        cells=""
+        for ((x = 0; x < ${#art[y]}; x += 2)); do
+            four=("${art[y]:x:1}" "${art[y]:x+1:1}" "${art[y + 1]:x:1}" "${art[y + 1]:x+1:1}")
+            back="${four[0]}" ink="${four[0]}" bits=0
+            if [[ "${back}" == z ]]; then
+                cells+="\e[38;${INKS[S]};48;${INKS[" "]}mz"
+                continue
+            fi
+            for i in 1 2 3; do
+                [[ "${four[i]}" != "${back}" ]] || continue
+                ink="${four[i]}"
+                bits=$((bits + (1 << i)))
+            done
+            cells+="\e[38;${INKS["${ink}"]};48;${INKS["${back}"]}m${QUARTERS[bits]}"
+        done
+        at $((row + y / 2)) "${col}"
+        out "${cells}"
     done
 }
 
-star() {
-    local i
-    for ((i = 0; i < HEAD; i++)); do
-        at $((i + 1)) $((LEFT + 16 * MARK_ROWS + 3))
-        out "${LOGO[16 * MARK_ROWS + $1 * HEAD + i]}"
+# Draws the padlock with its foot on row $1: drawing $2 (see COMES_OUT). It is 5 cells wide and 3 high, in
+# 8 x 4 cells that leave room for a jump and wipe where it was. A cell holds two colours only, so it
+# moves by whole cells, and looks aside only at an even height.
+draw_lock() {
+    local row="$1" shape="$2" none="                " eyes nose="BBBBPPBBBB" left=" " right=" " i y
+    local -a lock art=()
+    [[ "${LOCK_DRAWN}" != "$* ${LOCK_X}" ]] || return 0
+    LOCK_DRAWN="$* ${LOCK_X}"
+    case "${shape:1:1}" in
+        d|u) eyes="BWWBBWWB" ;;
+        l) eyes="BWWBWWBB" nose="BBBPPBBBBB" ;;
+        r) eyes="BBWWBWWB" nose="BBBBBPPBBB" ;;
+        s) eyes="BSSBBSSB" ;;
+        b) eyes="BBBPPBBB" ;; # the keyhole
+    esac
+    case "${shape:2:1}" in
+        u) left=B right=B ;;
+        w) right=B ;;
+    esac
+    lock=("  PPPPPP  ")
+    case "${shape:0:1}" in
+        c) lock+=("${left} PP  PP ${right}") ;;
+        o) lock+=("${left} PP     ${right}") ;;
+    esac
+    lock+=("${left}BBBBBBBB${right}" "B${eyes}B")
+    if [[ "${shape:3:1}" == t ]]; then lock+=("${nose}" " BBBBBBBB "); else lock+=("BBBBBBBBBB"); fi
+    # It stretches to look up.
+    [[ "${shape:1:1}" != u ]] || lock=("${lock[0]}" " BBBBBBBB " " ${eyes} " "${nose}" "BBBBBBBBBB" " BBBBBBBB ")
+    for ((i = 0; i < 8; i++)); do
+        y=$((i - 8 + ${#lock[@]} + ${shape:4}))
+        if ((y >= 0 && y < ${#lock[@]})); then art+=("  ${lock[y]}    "); else art+=("${none}"); fi
     done
+    if [[ "${shape}" == ?s?l* ]]; then
+        # Its breath, higher with the shackle.
+        [[ "${shape}" == c* ]] && i=2 || i=4
+        art[i]="${art[i]:0:14}zz" art[i + 1]="${art[i + 1]:0:14}zz"
+    fi
+    quarters $((row - 3)) $((LEFT + 3 + LOCK_X)) "${art[@]}"
+    out "${PLAIN}"
+}
+
+# Starts the scene $@.
+act() { LOCK_PLAY=("$@") LOCK_HOLD=0; }
+
+# It has nothing to do: no scene, and it is where it wanted to go.
+resting() { ((${#LOCK_PLAY[@]} == 0 && LOCK_X == LOCK_GOAL)); }
+
+# It wants to go to cell $1: it looks there first.
+go() {
+    local last=$((WIDTH - 9))
+    LOCK_GOAL=$(($1 < 0 ? 0 : $1 > last ? last : $1))
+    if ((LOCK_GOAL > LOCK_X)); then act cr=t0:3; elif ((LOCK_GOAL < LOCK_X)); then act cl=t0:3; fi
+}
+
+# One step of the padlock, its foot on row $1: its scene, then its way, by hops of $2 steps.
+live() {
+    local shape="cd=t0" side=r last=$((WIDTH - 9))
+    LOCK_TICK=$((LOCK_TICK + 1))
+    LOCK_IDLE=$((LOCK_IDLE + 1))
+    # The window may be smaller than at the last step.
+    ((LOCK_GOAL <= last)) || LOCK_GOAL="${last}"
+    ((LOCK_X <= last)) || LOCK_X="${last}"
+    if [[ "${MOOD}" == hide ]]; then
+        act
+        shape="cb=t0"
+    elif ((${#LOCK_PLAY[@]} > 0)); then
+        LOCK_HOP=0
+        shape="${LOCK_PLAY[0]%:*}"
+        LOCK_HOLD=$((LOCK_HOLD + 1))
+        ((LOCK_HOLD < ${LOCK_PLAY[0]#*:})) || act "${LOCK_PLAY[@]:1}"
+    elif ((LOCK_X != LOCK_GOAL)); then
+        ((LOCK_X < LOCK_GOAL)) || side=l
+        case $((LOCK_HOP % $2)) in
+            0) shape="q${side}=t0" ;;
+            1|2)
+                shape="c${side}=t2"
+                LOCK_X=$((LOCK_X + (LOCK_X < LOCK_GOAL ? 1 : -1)))
+                ;;
+            *) shape="c${side}=t0" ;;
+        esac
+        LOCK_HOP=$((LOCK_HOP + 1))
+    fi
+    # It blinks when it stands: it sleeps sitting.
+    ((LOCK_TICK % 40 >= 2)) || [[ "${shape}" != ?[dlru]?t0 ]] || shape="${shape:0:1}s${shape:2}"
+    draw_lock "$1" "${shape}"
+}
+
+# The padlock at a question: it lives right below the page, or $1 rows lower, when the window has the
+# room. It comes out, looks at the page and at the user, takes a few steps, says hello, and falls
+# asleep when nobody answers.
+stroll() {
+    local row=$((ROW + ${1:-0})) free steps
+    [[ -n "${MOOD}" ]] && ((DEPTH > 0)) && fits || return 0
+    free=$((ROWS - row + 1))
+    ((free >= 4)) || return 0
+    ((free <= 5)) || free=5
+    if [[ "${LOCK_NEW}" == true ]]; then
+        LOCK_NEW=false
+        act "${COMES_OUT[@]}"
+    elif resting; then
+        LOCK_IDEA=$((LOCK_IDEA + 1))
+        if [[ "${MOOD}" == worry ]]; then
+            act cu=t0:12 qd=l0:12 cd=l0:1 qd=l0:1 cd=l0:1 qd=l0:1 cd=l0:1 qd=l0:8
+        elif ((LOCK_IDLE > 300)); then
+            act "${ASLEEP[@]}"
+        elif ((LOCK_IDLE > 260)); then
+            act cd=l0:8 cs=l0:5 qs=l0:7 cd=t0:2 cr=t0:3 cl=t0:3 cd=l0:8 # it nods off, and wakes up
+        elif ((LOCK_IDEA % 2 == 0)); then
+            # A walk, away from an edge that is near.
+            steps=$((3 + RANDOM % 9))
+            ((LOCK_X + steps <= WIDTH - 9 && (LOCK_X < steps || RANDOM % 2 == 0))) || steps=$((-steps))
+            go $((LOCK_X + steps))
+        else
+            case $((RANDOM % 5)) in
+                0) act cu=t0:9 cd=t0:12 ;;                                   # the page, then the user
+                1) act cd=t0:6 cdwt0:2 cd=t0:2 cdwt0:2 cd=t0:12 ;;           # hello
+                2) act cd=t0:8 qd=t0:1 cd=t2:2 qd=t0:1 cd=t2:2 cd=t0:12 ;;   # two hops
+                3) act cl=t0:7 cr=t0:7 cd=t0:10 ;;
+                4) act cd=l0:12 qd=l0:2 cd=l0:2 qd=l0:2 cd=l0:12 ;;          # it sits down
+            esac
+        fi
+    fi
+    live $((row + free - 1)) 4
+}
+
+# The padlock while something runs. It stands on the progress line, whose light ends at cell $1. $2:
+# `count` when the line fills: it runs after the end of the line, then sits down and waits for it.
+# Else the light only passes: it runs after it for a while, and goes back once it is at the end.
+escort() {
+    local head="$1" row last=$((WIDTH - 9))
+    if [[ "${LOCK_SEEN}" != "${CURRENT}" ]]; then
+        # The line went to another step.
+        for ((row = LOCK_ROW - 3; row <= LOCK_ROW; row++)); do
+            at "${row}" 1
+            out "${PLAIN}\e[K"
+        done
+        LOCK_DRAWN=""
+        [[ -z "${LOCK_SEEN}" ]] || act "${JOY[@]}"
+        LOCK_SEEN="${CURRENT}"
+        LOCK_IDLE=0
+    fi
+    if resting; then
+        if [[ "$2" == count ]]; then
+            head=$((head - 3 < last ? head - 3 : last))
+            ((head >= 0)) || head=0
+            if ((head - LOCK_X >= 4 || LOCK_X > head || (head > LOCK_X && head == last))); then
+                go "${head}"
+                LOCK_IDLE=0
+            fi
+        elif ((head >= LOCK_X + 3 && head < LOCK_X + 5)); then
+            go $((LOCK_X < last ? LOCK_X + 14 : 0))
+            LOCK_IDLE=0
+        fi
+    fi
+    if resting; then
+        # Short scenes: the line does not wait.
+        if ((LOCK_IDLE > 300)); then
+            act "${ASLEEP[@]}"
+        elif [[ "$2" == count ]]; then
+            LOCK_IDEA=$((LOCK_IDEA + 1))
+            case $((LOCK_IDEA % 4)) in
+                0) act cu=t0:9 ;;
+                1) act cd=l0:8 ;;
+                2) act cr=l0:9 ;;
+                3) act qd=l0:1 cd=l0:1 qd=l0:1 cd=l0:1 ;;
+            esac
+        elif ((head >= LOCK_X)); then
+            act cr=t0:1
+        else
+            act cl=t0:1
+        fi
+    fi
+    live "${LOCK_ROW}" 3
 }
 
 # Clears the window and draws the band. CAN ends a sequence that a killed painter may have left
 # unfinished.
 band() {
-    local i
     out "\030${PLAIN}\e[2J"
+    LOCK_DRAWN=""
     ROW="${TOP}"
     if ((HEAD == 1)); then
         at 1 1
         out "${BAND}${PAD}${BOLD}soos\e[K${PLAIN}"
         return 0
     fi
-    for ((i = 1; i <= HEAD; i++)); do
-        at "${i}" 1
-        out "${BAND}\e[K"
-    done
-    if [[ "${PLAIN}" != "${BAND}" ]]; then
-        at $((HEAD + 1)) 1
-        out "${CORNER}▛"
-        at $((HEAD + 1)) "${COLS}"
-        out "▜"
-    fi
-    ((${1:-0} == 1)) || logo 0 16
-    ((${1:-0} == 1)) || star 0
+    out "${ART[0]}"
+    [[ "${PLAIN}" == "${BAND}" ]] || out "${ART[1]}"
     out "${PLAIN}"
 }
 
@@ -278,20 +505,28 @@ gap() { SCENE+=("" "" ""); }
 
 # Draws the page. Its last lines are left out when they would push its choices out of the window.
 show() {
-    local i
     measure
     [[ -z "${FILL_PAGE}" ]] || "${FILL_PAGE}"
-    HOLD=true
-    band "$@"
-    if fits; then
-        for ((i = 0; i < ${#SCENE[@]}; i += 3)); do
-            paragraph "${SCENE[i]}" "${SCENE[i + 1]}" "${SCENE[i + 2]}"
-        done
-    else
-        too_small
+    if [[ "${OPENING}" == true ]] && ((HEAD > 1)); then
+        PAGE_LINES=()
+        ROW="${TOP}"
+        paragraphs
+        OPENING=false
+        ! open_slats || return 0
     fi
+    OPENING=false
+    HOLD=true
+    band
+    if fits; then paragraphs; else too_small; fi
     at "${ROW}" 1
     flush
+}
+
+paragraphs() {
+    local i
+    for ((i = 0; i < ${#SCENE[@]}; i += 3)); do
+        paragraph "${SCENE[i]}" "${SCENE[i + 1]}" "${SCENE[i + 2]}"
+    done
 }
 
 too_small() {
@@ -329,10 +564,14 @@ plain_text() {
 # The title of the window, put back at the end.
 title() { ((DEPTH == 0)) || out "\e]2;$1\a"; }
 
+# Keys come one by one and are not shown.
+quiet_keys() { stty "${SAVED_TTY}" -echo -icanon min 1 time 0; }
+
 open_screen() {
     SAVED_TTY="$(stty -g)"
     SCREEN_OPEN=true
-    stty -echo
+    exec {NAP}<> <(:)
+    quiet_keys
     # No line wrap: a long line is cut, and never moves the page.
     out '\e[?1049h\e[?25l\e[?7l'
     ((DEPTH == 0)) || out '\e[22;2t'
@@ -362,6 +601,8 @@ close_screen() {
     fi
     if [[ "${SCREEN_OPEN}" == true ]]; then
         stty "${SAVED_TTY}" 2>/dev/null || true
+        # It also moves the cursor: only where a page can have set a region.
+        ((DEPTH == 0)) || out '\030\e[r' 2>/dev/null || true
         out '\030\e[0m\e[?7h\e[?25h\e[?1049l' 2>/dev/null || true
         ((DEPTH == 0)) || out '\e[23;2t' 2>/dev/null || true
         case "${rc}" in
@@ -384,24 +625,26 @@ quit() {
 }
 
 # Reads one key into KEY: enter, up, down, a character, resize (a new window size), or none
-# (nothing within $1 seconds). Without $1 it waits. bash does not end `read` for a new size, so
-# the wait is made of short ones.
+# (nothing within $1 pauses of 0.05 s). Without $1 it waits. bash can swallow a key that comes just
+# when a timed `read` ends, so a key is read only once it is there, and the pause waits on NAP,
+# where nothing ever comes. bash does not end `read` for a new size either.
 read_key() {
-    local key="" rest="" rc=0 left=$((${1:-0} * 5))
+    local key="" rest="" rc=0 left="${1:-0}"
     KEY=none
-    while true; do
+    until read -t 0; do
         if [[ "${RESIZED}" == true ]]; then
             KEY=resize
             return 0
         fi
-        rc=0
-        IFS= read -rsn1 -t 0.2 key || rc=$?
-        ((rc > 128)) || break
-        [[ -z "${1:-}" ]] || ((--left > 0)) || return 0
+        [[ -z "${1:-}" ]] || ((left-- > 0)) || return 0
+        read -r -t 0.05 -u "${NAP}" rest || true
     done
+    # -d '': else Ctrl-Space, which bash drops, would make it wait for another key.
+    IFS= read -rsn1 -d '' key || rc=$?
     ((rc == 0)) || exit 129 # the terminal is gone
     case "${key}" in
-        '') KEY=enter ;;
+        $'\n'|$'\r') KEY=enter ;;
+        '') ;;
         $'\e')
             IFS= read -rsn2 -t 0.1 rest || true
             case "${rest}" in
@@ -416,7 +659,7 @@ read_key() {
 # Keys typed before a question never answer it.
 drop_keys() {
     local _
-    while IFS= read -rsn1 -t 0.01 _; do :; done
+    while read -t 0 && IFS= read -rsn1 -d '' _; do :; done
 }
 
 # Draws the page and its options, and waits; the answer is the index in CHOICE. `q` quits.
@@ -425,7 +668,7 @@ choose() {
     local at=0 i top="" keys text
     keys="${ACCENT}${KEYS}${DIM}  Choose    ${ACCENT}Enter${DIM}  Confirm    ${ACCENT}q${DIM}  Quit"
     ((${#options[@]} > 1)) || keys="${ACCENT}Enter${DIM}  $1    ${ACCENT}q${DIM}  Quit"
-    KEY=resize
+    KEY=resize LOCK_IDLE=0
     while true; do
         case "${KEY}" in
             resize)
@@ -443,6 +686,11 @@ choose() {
                 down) at=$(((at + 1) % ${#options[@]})) ;;
                 enter) CHOICE="${at}"; return 0 ;;
             esac
+            if [[ "${KEY}" != resize ]]; then
+                # It starts, and reads the choice.
+                LOCK_GOAL="${LOCK_X}" LOCK_IDLE=0
+                act qd=t0:1 cu=t2:1 cu=t0:14 cd=t0:6
+            fi
             HOLD=true
             ROW="${top}"
             for i in "${!options[@]}"; do
@@ -457,7 +705,12 @@ choose() {
             line "${keys}"
             flush
         fi
-        read_key
+        # Nothing but the padlock moves at a question.
+        until read_key 2; [[ "${KEY}" != none ]]; do
+            HOLD=true
+            stroll
+            flush
+        done
     done
 }
 
@@ -478,7 +731,7 @@ widen() {
     local head="${HEAD}" cols="${COLS}" rows="${ROWS}" i from
     measure
     HEAD="${head}"
-    # At once: the link may be written at the same time.
+    # At once, and short: the link may be written at the same time. So the band only gets its blue.
     HOLD=true
     out '\e7'
     for ((i = 1; i <= ROWS; i++)); do
@@ -514,27 +767,47 @@ track() {
     fi
 }
 
-# The bar fills by eighths of a cell, and glides to its value.
+# The line under the step that runs. The build has a count, so its line fills, with light at its head;
+# another step has none, so a light passes along its line.
 draw_bar() {
-    local goal="${STARTS[CURRENT]}" cells=$((WIDTH - 6)) full bar="" rest="" percent
-    local -a parts=('' ▏ ▎ ▍ ▌ ▋ ▊ ▉)
-    goal=$((goal * 10))
+    local cells=$((WIDTH - 3)) head tail=0 i bar blank before lit after kind=light percent="${STARTS[CURRENT]}"
     if ((CURRENT == BUILD_STEP && BUILD_TOTAL > 0)); then
-        goal=$((goal + (STARTS[BUILD_STEP + 1] * 10 - goal) * BUILD_DONE / BUILD_TOTAL))
-    fi
-    SHOWN=$((SHOWN + (goal - SHOWN + 5) / 6))
-    percent=$((SHOWN / 10))
-    if ((DEPTH > 0)); then
-        full=$((cells * SHOWN * 8 / 1000))
-        printf -v bar '%*s' $((full / 8)) ''
-        bar="${bar// /█}${parts[full % 8]}"
-        printf -v rest '%*s' $((cells - (full + 7) / 8)) ''
-        line "${REST}${ACCENT}${bar}${rest}${PLAIN}  ${BOLD}${percent}%"
+        SHOWN=$((SHOWN + (1000 * BUILD_DONE / BUILD_TOTAL - SHOWN + 5) / 6))
+        head=$((cells * SHOWN / 1000)) kind=count
+        percent=$((percent + (STARTS[BUILD_STEP + 1] - percent) * BUILD_DONE / BUILD_TOTAL))
     else
-        printf -v bar '%*s' $((cells * SHOWN / 1000)) ''
-        printf -v rest '%*s' $((cells - ${#bar})) ''
-        line "${ACCENT}${bar// /${FULL}}${PLAIN}${DIM}${rest// /${EMPTY}}${PLAIN} ${percent}%"
+        head=$((TICKS * 2 % (cells + 16)))
+        tail=$((head > 16 ? head - 16 : 0))
     fi
+    # Cut as spaces: bash counts bytes when the locale of the terminal is not installed.
+    printf -v blank '%*s' "${cells}" ''
+    before="${blank:0:tail}"
+    i=$((head < cells ? head : cells))
+    if ((DEPTH > 0)); then
+        # One colour for each of the 16 cells at the head only: this runs ten times a second.
+        i=$((head > 16 ? head - 16 : 0))
+        bar="\e[38;${TRACK}m"
+        if [[ "${kind}" == count ]]; then
+            before="${blank:0:i}"
+            bar="\e[38;${ART[17]:-${BLUE}}m"
+        fi
+        bar+="${before// /${FULL}}"
+        for ((; i < head && i < cells; i++)); do
+            if [[ "${kind}" == count ]]; then
+                bar+="\e[38;${ART[1 + head - i]:-${BLUE}}m${FULL}"
+            else
+                bar+="\e[38;${ART[17 + head - i]:-${BLUE}}m${FULL}"
+            fi
+        done
+        after="${blank:i}"
+        bar+="\e[38;${TRACK}m${after// /${FULL}}"
+    else
+        lit="${blank:tail:i - tail}" after="${blank:i}"
+        bar="${before// /${EMPTY}}${lit// /${FULL}}${after// /${EMPTY}}"
+    fi
+    ((DEPTH == 0)) || { LOCK_ROW=$((ROW + 3)) ROW=$((ROW + 4)); }
+    line "   ${bar}"
+    ((DEPTH == 0)) || escort "${head}" "${kind}"
     if ((percent != TITLED)); then
         TITLED="${percent}"
         title "${percent}% - soos setup"
@@ -542,19 +815,21 @@ draw_bar() {
 }
 
 draw_progress() {
-    local i note mark
+    local i note mark clock
     fits || return 0
     ROW="${TOP}"
-    line "${BOLD}Setting up soos"
+    printf -v clock '%*s' $((WIDTH - 15)) "$((SECONDS / 60)) min $((SECONDS % 60)) s"
+    line "${BOLD}Setting up soos${PLAIN}${DIM}${clock}"
     line ""
     for i in "${!STEPS[@]}"; do
         if ((i == CURRENT)); then
             note=""
             if ((i == BUILD_STEP && BUILD_TOTAL > 0)); then
-                note="  ${DIM}${BUILD_DONE} of ${BUILD_TOTAL}"
+                printf -v note '%*s' $((WIDTH - 3 - ${#STEPS[i]})) "${BUILD_DONE} of ${BUILD_TOTAL}"
             fi
             mark="${SPIN[TICKS % ${#SPIN[@]}]}"
-            line "${ACCENT}${mark}${PLAIN}  ${BOLD}${STEPS[i]}${PLAIN}${note}"
+            line "${ACCENT}${mark}${PLAIN}  ${BOLD}${STEPS[i]}${PLAIN}${DIM}${note}"
+            draw_bar
         elif [[ "${STATES[i]}" == "done" ]] || ((i < CURRENT && CURRENT <= LOCK_STEP)); then
             line "${GOOD}${TICK}${PLAIN}  ${STEPS[i]}"
         elif [[ "${STATES[i]}" == skipped ]]; then
@@ -564,14 +839,7 @@ draw_progress() {
         fi
     done
     line ""
-    draw_bar
-    line ""
-    line "${NOTES[CURRENT]}"
-    line "${DIM}$((SECONDS / 60)) min $((SECONDS % 60)) s"
-    # Work turns the star, a quarter every 1.2 s, as in the app.
-    ((HEAD > 1 && TICKS % 8 < 2)) || return 0
-    if ((TICKS % 8 == 0)); then star 1; else star $((TICKS / 8 % 2 * 2)); fi
-    out "${PLAIN}"
+    line "${DIM}${NOTES[CURRENT]}"
 }
 
 # Background process: draws while the engine runs and reads what it adds to the log on file
@@ -583,11 +851,12 @@ paint() {
     trap 'RESIZED=true' WINCH
     SECONDS=0
     TICKS=0
+    LOCK_SEEN=""
     TITLED=-1
-    SHOWN=$((STARTS[CURRENT] * 10))
+    SHOWN=0
     RESIZED=true
     while kill -0 "$$" 2>/dev/null; do
-        sleep 0.15
+        read -r -t 0.1 -u "${NAP}" _ || true # no process, unlike sleep
         # At the end of the file, read fails and keeps what it got.
         IFS= read -r -N 65536 -u 7 chunk || true
         rest+="${chunk//$'\r'/$'\n'}"
@@ -618,6 +887,7 @@ work() {
         CURRENT="${step}"
         fixed=1
     fi
+    MOOD=walk
     MARK="$(stat -c %s -- "${LOG}")"
     trap ':' INT # the command stops and rolls back by itself
     exec 7< "${LOG}"
@@ -629,13 +899,14 @@ work() {
     "$@" >> "${LOG}" 2>&1 || rc=$?
     stop_painter
     trap 'quit 130' INT
-    stty "${SAVED_TTY}" -echo
+    quiet_keys
     title "soos setup"
     # A long step may have ended behind another window.
     ((SECONDS - began < 30)) || out '\a'
     if [[ -z "${fixed}" ]]; then
         local row
-        while IFS= read -r row; do track "${row}"; done < <(this_run)
+        # Every line that `track` knows has a bracket; the log of a build is long.
+        while IFS= read -r row; do track "${row}"; done < <(this_run | grep -aF '[')
     fi
     return "${rc}"
 }
@@ -659,6 +930,7 @@ login_at_risk() {
     local row
     READY=false
     AT_RISK=true
+    MOOD=""
     REASON=""
     while IFS= read -r row; do
         [[ "${row}" != '[FAIL] pam: '* ]] || REASON="$(plain_text "${row#'[FAIL] pam: '}")"
@@ -687,7 +959,7 @@ find_reason() {
             '[ERROR] Preflight failed with '*) ;; # a count; the reason is the line before
             '[FAIL] '*|'[ERROR] '*|'[SKIP] '"$1"*) REASON="${row#*] }" ;;
         esac
-    done < <(this_run)
+    done < <(this_run | grep -aE '^\[(FAIL|ERROR|SKIP)\] ')
     REASON="${REASON#"$1: "}"
     REASON="$(plain_text "${REASON:0:400}")"
 }
@@ -724,6 +996,7 @@ attempt() {
     while true; do
         PROBLEM=""
         REASON=""
+        MOOD=walk
         rc=0
         { have_ticket || get_password; } && keep_ticket && "$@" || rc=$?
         ((rc != 0)) || return 0
@@ -740,11 +1013,12 @@ attempt() {
                 options+=("Update this PC, then try again")
             fi
             options+=("Show details" "Quit")
+            MOOD=worry LOCK_GOAL="${LOCK_X}"
             choose "${options[@]}"
             pick="${options[CHOICE]}"
             case "${pick}" in
                 "Try again") break ;;
-                "Skip") return 1 ;;
+                "Skip") MOOD=walk; return 1 ;;
                 "Update"*)
                     work 1 as_root pacman -Syu --noconfirm || true
                     break
@@ -769,8 +1043,17 @@ have_ticket() {
     fi
 }
 
+# The place where another program asks for the password. All that it writes, like the lecture of `sudo`
+# to a new user, scrolls between the band and the padlock, below the rows of three tries.
+password_place() {
+    stroll 5
+    if fits && ((DEPTH > 0 && ROWS - ROW >= 8)); then out "\e[${TOP};$((ROW + 4))r"; else out '\e[r'; fi
+    at "${ROW}" 1
+}
+
 password_page() {
     show
+    password_place
     fits || return 0
     out "${PAD}Password: ${REST}$(printf '%*s' $((WIDTH - 10)) '')${PLAIN}\e[$((LEFT + 11))G"
 }
@@ -779,7 +1062,9 @@ get_password() {
     page "Your password"
     say "soos needs administrator rights to install itself. Type the password of this account, then Enter. It is not shown."
     gap
+    MOOD=hide
     show
+    password_place
     local rc=0 prompt="${PAD}Password: "
     # sudo writes "Sorry, try again." at the left edge, then this prompt again: the prompt moves
     # the line above it under the text, and draws its field. sudo-rs gets the plain one.
@@ -799,8 +1084,8 @@ get_password() {
         doas true || rc=$?
     fi
     stop_painter
-    stty "${SAVED_TTY}" -echo
-    out '\e[?25l\e[?7l'
+    quiet_keys
+    out '\e[r\e[?25l\e[?7l'
     if ((rc != 0)); then
         PROBLEM="That did not work"
         REASON="Check the password, and that this account may administer this PC."
@@ -1022,7 +1307,7 @@ pairing_code() {
     end=$((SECONDS + PAIR_WAIT_S))
     while ((SECONDS < end)); do
         (("$(passkeys)" == 0)) || return 0
-        read_key 2
+        read_key 40
         case "${KEY}" in
             resize) return "${RESIZED_CODE}" ;;
             s|S) return "${SKIPPED}" ;;
@@ -1137,14 +1422,7 @@ item "${ACCENT}${BULLET}" "Keep an eye on it from your phone"
 gap
 hint "The first time takes several minutes. Your password always keeps working."
 gap
-measure
-if ((HEAD > 1)); then
-    show 1 # the band without its logo, which then writes itself
-    for ((column = 0; column < 16; column++)); do
-        logo "${column}" 1
-        sleep 0.025
-    done
-fi
+OPENING=true
 choose "Start"
 
 attempt required install_soos
@@ -1155,6 +1433,7 @@ fi
 ! phone || PHONE_ON=true
 
 if [[ "${READY}" == true ]]; then
+    act "${JOY[@]}"
     page "soos is ready" "${GOOD}${TICK}"
     item "${GOOD}${TICK}" "Installed and running"
     item "${GOOD}${TICK}" "Lock screen prepared"
