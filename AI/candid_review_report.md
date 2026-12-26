@@ -2,11 +2,13 @@
 
 - **Date**: 2026-12-26
 - **Target Branch**: `feat/activity-history`
-- **Base (merge-base)**: `58ce053b`
-- **Reviewed-Diff-Fingerprint**: `89865d7aa6892f5219748309c6962deb14c2adc84d9e128170dd0f502be4bae7`
+- **Base (merge-base)**: `b9847b5e`
+- **Reviewed-Diff-Fingerprint**: `b7f0ed5864d9fca16fc815c792eccf89dfbcb0fd911b66734c355dfe1f0ed3c3`
 - **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_phone_activity.md`, `AI/walkthroughs/489_activity_history_crate.md`, `Cargo.lock`, `Cargo.toml`, `Docs/ACTIVITY_CRATE.md`, `Docs/README.md`, `crates/activity/Cargo.toml`, `crates/activity/src/lib.rs`, `crates/activity/tests/history_tests.rs`, `scripts/candid_review.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/phone_activity_contract.rs`
 
 ## 1. Executive Summary
+
+Only the merge of main (`b9847b5e`, merge commit `1ab8b604`) was checked this time: every added and removed line of the branch is the same as in the approved diff (fingerprint `89865d7a…`), and no line of main is lost; the text below is the review made before that merge.
 
 Third review of the branch. The first asked for changes: a PC locked and asleep all night could be shown as open all night. The second approved the correction (a sleep with the PC open before and after it starts a new watch) and left findings about documents. The last commit answers them and touches three documents only: no code or test changed since the second review.
 
