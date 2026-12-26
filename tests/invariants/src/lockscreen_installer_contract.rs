@@ -252,6 +252,70 @@ fn test_lki2_adapters_are_optional_artifacts() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// LDE11 (GitHub #1008): install.sh stages the six files of the lock-screen designs and the picture
+/// of the hyprlock snippet 0644, byte-equal, and refuses a symbolic link in their place;
+/// uninstall.sh removes them, keeps a file it did not install and follows no link.
+#[test]
+fn test_lde11_install_and_uninstall_the_designs() {
+    const DESIGNS_STAGE: &str = "usr/share/soos/quickshell/SoosLockDesigns";
+    let source = workspace_root().join("packaging/quickshell/SoosLockDesigns");
+    let picture = "usr/share/soos/lockscreen/soos-banner.png";
+    let dir = scratch("designs");
+    let (stage, art) = (dir.join("stage"), dir.join("art"));
+    artifacts(&art, false);
+    let install = |stage: &Path| run_install(stage, &art, &[OsStr::new("--skip-models")]);
+    let out = install(&stage);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    let staged = stage.join(DESIGNS_STAGE);
+    assert_eq!(mode_of(&staged), 0o755);
+    let contents = |dir: &Path| -> BTreeMap<String, Vec<u8>> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                (name, fs::read(e.path()).unwrap())
+            })
+            .collect()
+    };
+    assert_eq!(contents(&staged), contents(&source), "copied verbatim");
+    for name in contents(&staged).keys() {
+        assert_eq!(mode_of(&staged.join(name)), 0o644, "{name}");
+    }
+    assert_eq!(mode_of(&stage.join(picture)), 0o644);
+    assert_eq!(
+        fs::read(stage.join(picture)).unwrap(),
+        fs::read(workspace_root().join("packaging/lockscreen/soos-banner.png")).unwrap()
+    );
+
+    let foreign = staged.join("Mine.qml");
+    fs::write(&foreign, "// mine\n").unwrap();
+    let out = run_uninstall(&stage);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert_eq!(contents(&staged).keys().collect::<Vec<_>>(), ["Mine.qml"]);
+    assert!(!stage.join(picture).exists());
+    fs::remove_file(&foreign).unwrap();
+    assert_eq!(code(&install(&stage)), 0);
+    assert_eq!(code(&run_uninstall(&stage)), 0);
+    assert!(!stage.join("usr/share/soos").exists(), "nothing is left");
+
+    // A symbolic link in place of the directory is never followed.
+    let stage = dir.join("linked");
+    let elsewhere = dir.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("Banner.qml"), "keep\n").unwrap();
+    let link = stage.join(DESIGNS_STAGE);
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    assert_eq!(code(&run_uninstall(&stage)), 0);
+    assert_ne!(code(&install(&stage)), 0);
+    assert_eq!(
+        fs::read_to_string(elsewhere.join("Banner.qml")).unwrap(),
+        "keep\n"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// LKI3: a late failure (model verification) rolls back the adapters too: the stage is left
 /// exactly as it was, and an existing older extension file gets its previous content back.
 #[test]

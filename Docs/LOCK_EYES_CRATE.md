@@ -79,12 +79,13 @@ file that grew after `fstat` is `TooLarge` too.
 
 Nothing in the crate logs, and no error carries a path or OS text.
 
-## 6. The design of the GNOME lock screen (`design`)
+## 6. The design of the lock screen (`design`)
 
 The module `design` owns a second per-user setting, `lock-screen.toml` in the same directory
 (GitHub #924, ADR 2026-12-26 "Three Lock-Screen Designs on GNOME", spec
 `AI/architect_spec_gnome_lock_designs.md` section 2, matrix LKD1 and LKD2, user-facing description
-`Docs/LOCKSCREEN_WIDGET.md` section 11). It is here because the rules are the same: the reader of §4
+`Docs/LOCKSCREEN_WIDGET.md` sections 11 and 17). Every locker but hyprlock follows it since GitHub
+#1008. It is here because the rules are the same: the reader of §4
 and the writer of §5, shared through `write_locked`.
 
 | Item | Role |
@@ -93,6 +94,7 @@ and the writer of §5, shared through `write_locked`.
 | `parse_design`, `encode_design` | the codec: blank lines, `#` lines and exactly one line `design = "<word>"` |
 | `design_path(xdg_config_home, home)` | the rule of `setting_path` |
 | `read_design(path, uid)` | `Ok(None)` without a file, an `OffReason` when it is not used |
+| `chosen_design(xdg_config_home, home, uid)` | the design that applies, `Banner` in every doubtful case; used by `soos-lockstatus --design` and `soos-lock-widget` |
 | `set_design(path, uid, design, random)` | the only writer |
 
 The grammar is one line of TOML instead of all of TOML because the GNOME extension reads the file

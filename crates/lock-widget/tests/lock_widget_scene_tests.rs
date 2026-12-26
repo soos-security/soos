@@ -93,8 +93,10 @@ fn test_lde9_a_change_settles_over_its_token_from_what_is_shown() {
     let half = s.frame(1000 + T_MEDIUM_MS / 2);
     assert!((half.refusal - 0.75).abs() < 0.01, "{}", half.refusal);
     assert!(half.levels[0] < LIGHT_REST[0] && half.levels[0] > LIGHT_SHUT);
-    assert_eq!(s.frame(1000 + T_SHORT_MS).fade, 1.0);
-    let end = s.frame(1000 + T_MEDIUM_MS);
+    assert_eq!(s.frame(1000 + T_SHORT_MS).fade, 0.5, "the old words left");
+    let settled = s.frame(1000 + T_MEDIUM_MS);
+    assert_eq!((settled.levels, settled.refusal), ([LIGHT_SHUT; 6], 1.0));
+    let end = s.frame(1000 + 2 * T_SHORT_MS);
     assert_still(&end, [LIGHT_SHUT; 6], 1.0, Line::Warn, "settled");
     // Back to idle in the middle of the change: from there, not from the end of it.
     let mut s = Scene::new(FULL, 0);

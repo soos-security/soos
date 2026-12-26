@@ -67,7 +67,7 @@ pub struct FrameSpec {
     pub label: &'static str,
     /// Words the banner is leaving (empty: the logo).
     pub from_label: &'static str,
-    /// Progress from `from_label` to `label`, in `[0, 1]`.
+    /// Progress from `from_label` (leaves during `T_SHORT_MS`) to `label` (then comes), in `[0, 1]`.
     pub fade: f32,
     /// Words of the remote camera view line (empty when no remote view is served).
     pub remote_label: &'static str,
@@ -305,7 +305,7 @@ impl Scene {
         let fade = if self.prefs.reduced || self.still {
             1.0
         } else {
-            ease_out_quad(fraction(since, T_SHORT_MS))
+            fraction(since, 2 * T_SHORT_MS)
         };
         FrameSpec {
             levels,

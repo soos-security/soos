@@ -475,6 +475,11 @@ mod lockscreen_gnome_contract;
 /// Lock-Screen Designs on GNOME"; spec AI/architect_spec_gnome_lock_designs.md; rows LKD1-LKD10).
 mod lockscreen_gnome_designs_contract;
 
+#[cfg(test)]
+/// The lock-screen designs outside GNOME (GitHub #1008; ADR 2026-12-26 "The Three Lock-Screen
+/// Designs on Every Supported Locker"; rows LDE2-LDE8, LDE10-LDE12).
+mod lock_designs_contract;
+
 /// KDE Plasma 6 lock-screen adapter (a `Plasma/Wallpaper` package): metadata and file set,
 /// crash-guard root file, no unlock path or input, one Plasma5Support executable source with a
 /// fixed command, closed output vocabulary and three states, kill switch, reduced motion, no

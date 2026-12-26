@@ -18,8 +18,8 @@
 | `crates/lockstatus/src/args.rs`, `main.rs` | mode `--design` |
 | `packaging/quickshell/SoosLockDesigns/` | new QML module: `SoosDesigns.qml` (picks), `Curtain.qml`, `Banner.qml`, `Eyes.qml`, `DesignsFeed.qml` and `designs.js` (quickshell only) |
 | `packaging/kde/org.soos.lockscreen/contents/ui/` | `SoosCard.qml` loads the module, `SoosFeed.qml` and `once.js` read the setting; same five files |
-| `crates/lock-widget/src/` | `design.rs`, `curtain.rs`, `banner.rs` replace the ring and star of `scene.rs`, `render.rs`, `layout.rs` |
-| `packaging/lockscreen/soos-banner.svg`, `hyprlock-soos.conf` | the island as a picture and the words inside it |
+| `crates/lock-widget/src/` | the designs replace the ring and star in `scene.rs`, `render.rs`, `layout.rs`, `raster.rs`, `palette.rs`; `shapes.rs` (island and wordmark) is new |
+| `packaging/lockscreen/soos-banner.{svg,png}`, `hyprlock-soos.conf` | the island as a picture (the PNG ships, the SVG is its source) and the state under it |
 | installer, uninstaller, `packaging/{arch,rpm}`, `nix/package.nix` | the new files |
 
 ## 2. The setting
@@ -50,17 +50,18 @@ load or stops.
 
 ## 4. swaylock-plugin
 
-- Pure scene: `DesignScene::update(view, now)` and `frame(now)`; a frame is a plain value (levels of
-  the six places, refusal level, island offsets, word, notice, `animating`). No clock, no I/O.
+- Pure scene: `Scene::update(view, now)` and `frame(now)`; a frame is a plain value (levels of the six
+  places, refusal level, line, words, notice, `animating`). No clock, no I/O.
 - Painting per band and per row: a row of a band has one colour, so a curtain frame is row fills.
 - Unchanged: one buffer per output and a second only when needed, 30 frames per second at most, no
   frame at rest, no seat, the alarm vignette under the design, the lost-mode sign.
 
 ## 5. hyprlock
 
-An `image` block with the island and the logo (`soos-banner.svg`, never reloaded) and the existing
-`label` block moved inside the island, below the logo. The setting has no effect: the block is the
-choice.
+An `image` block with the island and the logo (`soos-banner.png`, never reloaded) and the existing
+`label` block right under it. The label keeps printing the star while idle: hyprlock keeps the last
+text when a command prints nothing. A PNG, because no page of hyprlock promises SVG. The setting has
+no effect: the blocks are the choice.
 
 ## 6. Security invariants
 
