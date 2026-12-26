@@ -18,15 +18,14 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
+use soos_lock_eyes::design::Design;
 use soos_lock_widget::layout::{
     buffer_len, Layout, Rect, MAX_OUTPUTS, MAX_SURFACE_DIM, MAX_SURFACE_PIXELS, MAX_TOTAL_PIXELS,
 };
-use soos_lock_widget::palette::{
-    mix, Rgb, BACKGROUND, LABEL, REMOTE_VIEW, RING_NOT_RECOGNIZED, STAR,
-};
+use soos_lock_widget::palette::{ground, mix, Rgb, BACKGROUND, BLUE, INK, LABEL, REMOTE_VIEW};
 use soos_lock_widget::raster::Canvas;
 use soos_lock_widget::render::{paint_full, paint_full_over, paint_widget, paint_widget_over};
-use soos_lock_widget::scene::FrameSpec;
+use soos_lock_widget::scene::{FrameSpec, Line, LIGHT_REST};
 use soos_lock_widget::vignette::{
     paint_vignette, VignetteCache, VignetteState, MAX_VIGNETTE_CACHE_BYTES,
 };
@@ -61,13 +60,18 @@ fn pixel(data: &mut [u8], w: u32, h: u32, x: u32, y: u32) -> Rgb {
 /// the nearest vertical and horizontal edges, `a = 1 - (1 - a_x)(1 - a_y)`, then
 /// `mix(BACKGROUND, red, a)`.
 fn reference(w: u32, h: u32, x: u32, y: u32) -> Rgb {
+    reference_over(BACKGROUND, w, h, x, y)
+}
+
+/// The same rule over another colour (GitHub #1008: the banner lies on ink).
+fn reference_over(ground: Rgb, w: u32, h: u32, x: u32, y: u32) -> Rgb {
     let band = vignette_band_px(w, h);
     let dx = x.min(w - 1 - x);
     let dy = y.min(h - 1 - y);
     let a_x = vignette_alpha(dx, band);
     let a_y = vignette_alpha(dy, band);
     let a = 1.0 - (1.0 - a_x) * (1.0 - a_y);
-    mix(BACKGROUND, Rgb(255, 0, 0), a)
+    mix(ground, Rgb(255, 0, 0), a)
 }
 
 /// Whether `(x, y)` lies in one of the four bands of a `w` × `h` surface.
@@ -78,21 +82,27 @@ fn in_band(w: u32, h: u32, x: u32, y: u32) -> bool {
 
 /// The vignette painted `on` over the whole of a background-filled `w` × `h` canvas.
 fn painted_on(w: u32, h: u32) -> Vec<u8> {
-    let mut data = filled(w, h, BACKGROUND);
-    let cache = VignetteCache::for_size(w, h).expect("a vignette cache for this size");
+    painted_on_over(BACKGROUND, w, h)
+}
+
+/// The same over another colour.
+fn painted_on_over(ground: Rgb, w: u32, h: u32) -> Vec<u8> {
+    let mut data = filled(w, h, ground);
+    let cache = VignetteCache::over(w, h, ground).expect("a vignette cache for this size");
     let mut canvas = Canvas::new(&mut data, w, h).unwrap();
     paint_vignette(&mut canvas, &cache, true, full(w, h));
     data
 }
 
-/// The frame whose widget reaches furthest into the bottom band: the warning ring, the longest
-/// label and the remote camera view line.
+/// The frame with the most parts in the top band: a refusal and the remote camera view line.
 fn wide_frame() -> FrameSpec {
     FrameSpec {
-        ring: RING_NOT_RECOGNIZED,
-        star_angle_deg: 30.0,
-        offset_x: 0.0,
+        levels: LIGHT_REST,
+        refusal: 0.0,
+        line: Line::Warn,
         label: NOT_RECOGNIZED_TEXT,
+        from_label: "",
+        fade: 1.0,
         remote_label: REMOTE_VIEW_TEXT,
         animating: false,
     }
@@ -376,12 +386,12 @@ fn test_ita46_vignette_off_restores_the_background() {
 #[test]
 fn test_ita46_vignette_paints_only_inside_the_clip() {
     let (w, h) = (1920, 1080);
-    let layout = Layout::for_surface(w, h).unwrap();
+    let layout = Layout::for_surface(w, h, Design::Banner).unwrap();
     let clip = layout.widget;
     let band = vignette_band_px(w, h);
     assert!(
-        clip.bottom() > h - band,
-        "F4-b: the widget box overlaps the bottom band"
+        clip.y < band && clip.h > 0,
+        "F4-b: the widget box overlaps the top band"
     );
     let cache = VignetteCache::for_size(w, h).unwrap();
     for on in [true, false] {
@@ -430,9 +440,16 @@ fn test_ita46_vignette_paints_only_inside_the_clip() {
 #[test]
 fn test_ita46_vignette_is_painted_under_the_widget() {
     let (w, h) = (1920, 1080);
-    let layout = Layout::for_surface(w, h).unwrap();
+    for design in [Design::Curtain, Design::Banner, Design::Off] {
+        vignette_under(design, w, h);
+    }
+}
+
+fn vignette_under(design: Design, w: u32, h: u32) {
+    let layout = Layout::for_surface(w, h, design).unwrap();
+    let under = ground(design);
     let frame = wide_frame();
-    let cache = VignetteCache::for_size(w, h).unwrap();
+    let cache = VignetteCache::over(w, h, under).unwrap();
     let box_ = layout.widget;
 
     // The same frame on a background-only canvas.
@@ -440,7 +457,7 @@ fn test_ita46_vignette_is_painted_under_the_widget() {
     paint_full(&mut Canvas::new(&mut plain, w, h).unwrap(), &layout, &frame);
 
     // The widget repainted over a vignette-on buffer.
-    let mut over = painted_on(w, h);
+    let mut over = painted_on_over(under, w, h);
     paint_widget_over(
         &mut Canvas::new(&mut over, w, h).unwrap(),
         &layout,
@@ -456,32 +473,45 @@ fn test_ita46_vignette_is_painted_under_the_widget() {
         for x in box_.x..box_.right() {
             let a = plain_canvas.pixel(x, y).unwrap();
             let b = over_canvas.pixel(x, y).unwrap();
-            if a == BACKGROUND {
+            if a == under {
                 // A pixel the widget leaves untouched shows the vignette (F4-b guard).
-                assert_eq!(b, reference(w, h, x, y), "untouched box pixel ({x}, {y})");
-                if b != BACKGROUND {
+                let want = reference_over(under, w, h, x, y);
+                assert!(
+                    b == want || (design != Design::Banner && b == BLUE),
+                    "untouched box pixel ({x}, {y})"
+                );
+                if b != under {
                     red_under_widget += 1;
                 }
             }
-            if [LABEL, STAR, RING_NOT_RECOGNIZED, REMOTE_VIEW].contains(&a) {
+            if [LABEL, REMOTE_VIEW].contains(&a) {
                 // Draw order: the widget is painted over the vignette, never under it.
                 assert_eq!(b, a, "full-coverage widget pixel ({x}, {y})");
                 if in_band(w, h, x, y) {
                     full_coverage += 1;
                 }
             }
+            if under == INK && a == BLUE {
+                // The island hides the vignette too (a rounding step on its slanted edges).
+                let close = |p: u8, q: u8| p.abs_diff(q) <= 1;
+                assert!(
+                    close(a.0, b.0) && close(a.1, b.1) && close(a.2, b.2),
+                    "island pixel ({x}, {y})"
+                );
+            }
         }
     }
+    // Without a design the box is the opaque remote camera view line alone.
     assert!(
-        red_under_widget > 0,
-        "the box overlaps the bottom band: the vignette must show inside it"
+        red_under_widget > 0 || design == Design::Off,
+        "the box overlaps the top band: the vignette must show inside it"
     );
     assert!(
         full_coverage > 0,
         "widget pixels at full coverage lie in the band (draw order is checked there)"
     );
     // Nothing outside the box is written by a widget repaint.
-    let reference_on = painted_on(w, h);
+    let reference_on = painted_on_over(under, w, h);
     let mut reference_on = reference_on;
     let ref_canvas = Canvas::new(&mut reference_on, w, h).unwrap();
     for y in 0..h {
@@ -510,14 +540,14 @@ fn test_ita46_vignette_is_painted_under_the_widget() {
     );
 
     // Without the vignette, or with it off, the buffers equal today's paths byte for byte.
-    let mut widget_plain = painted_on(w, h);
+    let mut widget_plain = painted_on_over(under, w, h);
     paint_widget(
         &mut Canvas::new(&mut widget_plain, w, h).unwrap(),
         &layout,
         &frame,
     );
     for vignette in [None, Some((&cache, false))] {
-        let mut got = painted_on(w, h);
+        let mut got = painted_on_over(under, w, h);
         paint_widget_over(
             &mut Canvas::new(&mut got, w, h).unwrap(),
             &layout,

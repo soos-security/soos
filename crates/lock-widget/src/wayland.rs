@@ -48,6 +48,7 @@ use smithay_client_toolkit::{
     delegate_compositor, delegate_layer, delegate_output, delegate_registry, delegate_shm,
     registry_handlers,
 };
+use soos_lock_eyes::design::Design;
 use soos_lockstatus::alarm::{alarm_live, unix_now_ms, ALARM_WATCH_POLL_MS};
 use soos_lockstatus::motion::{MotionPrefs, AMBIENT_REPAINT_MS};
 use soos_lockstatus::poll::Poller;
@@ -57,6 +58,7 @@ use crate::layout::{
     buffer_len, needs_extra_buffer, slot_len, Layout, Rect, MAX_OUTPUTS, MAX_TOTAL_PIXELS,
 };
 use crate::lost_sign::{paint_lost_sign, sign_rects, widget_lines};
+use crate::palette::ground;
 use crate::raster::Canvas;
 use crate::render::{paint_full_over, paint_widget_over};
 use crate::scene::Scene;
@@ -108,6 +110,8 @@ pub struct WidgetConfig {
     pub interval_ms: u64,
     /// Resolved motion preference.
     pub prefs: MotionPrefs,
+    /// The user's design (GitHub #1008).
+    pub design: Design,
 }
 
 /// One shared-memory buffer of the configured size in its own pool.
@@ -170,6 +174,7 @@ struct Widget {
     layer_shell: LayerShell,
     shm: Shm,
     surfaces: Vec<OutputSurface>,
+    design: Design,
     scene: Scene,
     started: Instant,
     handle: LoopHandle<'static, Widget>,
@@ -279,6 +284,7 @@ fn setup_and_run(config: &WidgetConfig) -> Result<Exit, Exit> {
         layer_shell,
         shm,
         surfaces: Vec::new(),
+        design: config.design,
         scene: Scene::new(config.prefs, 0),
         started,
         handle,
@@ -478,7 +484,7 @@ impl Widget {
             return false;
         };
         surface.buffers.push(first);
-        surface.layout = Layout::for_surface(width, height);
+        surface.layout = Layout::for_surface(width, height, self.design);
         surface.pixels = pixels;
         surface.layout.is_some()
     }
@@ -569,6 +575,8 @@ impl Widget {
                     }
                 }
                 paint_widget_over(&mut canvas, &layout, &frame, vignette);
+                // The design may lie under the frame of the steady sign: the sign stays on top.
+                paint_lost_sign(&mut canvas, lost_lines);
                 damage(layout.widget);
             }
             *painted = true;
@@ -607,7 +615,7 @@ impl Widget {
             let fits = vignette_cache_bytes(layout.width, layout.height)
                 .is_some_and(|bytes| others.saturating_add(bytes) <= MAX_VIGNETTE_CACHE_BYTES);
             surface.vignette = if fits {
-                VignetteCache::for_size(layout.width, layout.height)
+                VignetteCache::over(layout.width, layout.height, ground(layout.design))
             } else {
                 None
             };

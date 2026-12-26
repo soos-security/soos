@@ -67,6 +67,8 @@ pub struct VignetteCache {
     width: u32,
     height: u32,
     band: u32,
+    /// What lies behind the design (GitHub #1008): the colour the red is mixed with.
+    ground: Rgb,
     /// `band` ARGB pixels: column colour at depth d of the side bands (also the row colour of
     /// the top and bottom bands outside the corners).
     edge: Vec<[u8; 4]>,
@@ -100,10 +102,16 @@ fn argb(color: Rgb) -> [u8; 4] {
 }
 
 impl VignetteCache {
+    /// [`Self::over`] the brand background.
+    #[must_use]
+    pub fn for_size(width: u32, height: u32) -> Option<Self> {
+        Self::over(width, height, BACKGROUND)
+    }
+
     /// `None` when either side is 0, the band is 0, or the size is over the layout budgets
     /// (also when the cache would pass [`MAX_VIGNETTE_CACHE_BYTES`] or cannot be allocated).
     #[must_use]
-    pub fn for_size(width: u32, height: u32) -> Option<Self> {
+    pub fn over(width: u32, height: u32, ground: Rgb) -> Option<Self> {
         let bytes = vignette_cache_bytes(width, height)?;
         if bytes > MAX_VIGNETTE_CACHE_BYTES {
             return None;
@@ -122,7 +130,7 @@ impl VignetteCache {
         edge.extend(
             alphas
                 .iter()
-                .map(|&a| argb(mix(BACKGROUND, red, compose(a, 0.0)))),
+                .map(|&a| argb(mix(ground, red, compose(a, 0.0)))),
         );
 
         let mut corner: Vec<[u8; 4]> = Vec::new();
@@ -131,13 +139,14 @@ impl VignetteCache {
             corner.extend(
                 alphas
                     .iter()
-                    .map(|&a_x| argb(mix(BACKGROUND, red, compose(a_x, a_y)))),
+                    .map(|&a_x| argb(mix(ground, red, compose(a_x, a_y)))),
             );
         }
         Some(Self {
             width,
             height,
             band,
+            ground,
             edge,
             corner,
         })
@@ -278,7 +287,7 @@ pub fn paint_vignette(canvas: &mut Canvas<'_>, cache: &VignetteCache, on: bool, 
     let area = clip.intersect(&Rect { x: 0, y: 0, w, h });
     let span = (area.x, area.right());
     let right_band = w.saturating_sub(b);
-    let background = Source::Fill(argb(BACKGROUND));
+    let background = Source::Fill(argb(cache.ground));
     for y in area.y..area.bottom() {
         let dy = y.min(h.saturating_sub(1).saturating_sub(y));
         if dy < b {
