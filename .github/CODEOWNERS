@@ -1,0 +1,33 @@
+# Owners of the main security-sensitive paths of soos. The list is a selection: a path that is not
+# here is not necessarily harmless.
+#
+# GitHub reads this file from the base branch of a pull request and requests a review from the
+# owners of every path the pull request changes. An owner's approval is mandatory only when the
+# ruleset of `main` has "Require review from Code Owners" enabled.
+#
+# Every path lists at least two owners, because nobody can approve their own pull request.
+# Only accounts with write access count. The last matching pattern wins.
+
+# CI, git hooks, review gate, installers and packaging
+/.github/                   @Mysticaly622 @Willi363363 @MateoBusalli
+/.githooks/                 @Mysticaly622 @Willi363363 @MateoBusalli
+/scripts/                   @Mysticaly622 @Willi363363 @MateoBusalli
+/setup.sh                   @Mysticaly622 @Willi363363 @MateoBusalli
+/save.sh                    @Mysticaly622 @Willi363363 @MateoBusalli
+/packaging/                 @Mysticaly622 @Willi363363 @MateoBusalli
+
+# Dependencies and toolchain
+/deny.toml                  @Mysticaly622 @Willi363363 @MateoBusalli
+/Cargo.lock                 @Mysticaly622 @Willi363363 @MateoBusalli
+/rust-toolchain.toml        @Mysticaly622 @Willi363363 @MateoBusalli
+
+# PAM, daemon, IPC, authorization, security keys, WebAuthn and biometric storage
+/crates/pam/                @Mysticaly622 @Willi363363 @MateoBusalli
+/crates/daemon/             @Mysticaly622 @Willi363363 @MateoBusalli
+/crates/protocol/           @Mysticaly622 @Willi363363 @MateoBusalli
+/crates/policy/             @Mysticaly622 @Willi363363 @MateoBusalli
+/crates/admission/          @Mysticaly622 @Willi363363 @MateoBusalli
+/crates/hwkey*/             @Mysticaly622 @Willi363363 @MateoBusalli
+/crates/ctap-pin/           @Mysticaly622 @Willi363363 @MateoBusalli
+/crates/biometric-store/    @Mysticaly622 @Willi363363 @MateoBusalli
+/crates/web-crypto/         @Mysticaly622 @Willi363363 @MateoBusalli
