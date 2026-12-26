@@ -2205,3 +2205,16 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 - [ ] **#840.B2** — the behaviour library, soos-state reactions and the clock and field extras (LEY34–LEY41)
 - [ ] **#840.B3** — pointer games and the notch paw swipe (LEY42–LEY45)
 - [ ] **#840.C** — giant LED wall mode and its safeguards (LEY46–LEY56)
+
+## Phone Activity Page: Locks and Unlocks (GitHub #921 step P2)
+
+> **Spec**: `AI/architect_spec_phone_activity.md`
+> **ADR**: 2026-12-26 "History of Locks and Unlocks in Memory"
+> **VERIFICATION_MATRIX**: ACT1–ACT5, ACT17 and ACT18 (S1); the other ACT rows come with their steps
+
+- [x] **#921.P2.S1** — crate `soos-activity`: pure in-memory history, no consumer (walkthrough 489)
+- [ ] **#921.P2.S2** — request for the last way of opening, one slot per account in `soos-daemon`
+- [ ] **#921.P2.S3** — reading, `unlock_history` switch and `GET /api/activity` in `soos-remote`
+- [ ] **#921.P2.S4** — the page: comments shortened first, then the thread and "since"
+- [ ] **#921.P2.S5** — row in the settings of the desktop app
+- [ ] **#921.P2.S6** — check on real hardware

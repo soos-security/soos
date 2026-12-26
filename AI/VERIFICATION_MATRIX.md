@@ -5279,3 +5279,17 @@ Contract migrations of this component: M3 (harness copies the helper), M6 and M7
 | LOG3 | The web and desktop icons are the same drawing, a blue square with the two pale spikes on top; the Android foreground and monochrome are one path with the spikes cut out | `soos-invariants::brand_logo_contract::test_log3_the_icons_have_no_joint` | ✅ Verified |
 | LOG4 | On its own grid the app's wordmark has sharp straight edges, no line at the old joints, and is unchanged by a half-turn | `crates/gui/tests/it/theme_tests.rs::test_log4_wordmark_is_sharp_on_the_grid_and_has_a_half_turn` | ✅ Verified |
 | LOG5 | Android launcher and notification icons on a phone (owner check) | Manual check on the owner's phone | ⬜ Pending (owner hardware check; GitHub #1023) |
+
+## Component: History of locks and unlocks of the phone page (GitHub #921 step P2; branch `feat/activity-history` for S1, walkthrough 489; ADR 2026-12-26 "History of Locks and Unlocks in Memory"; spec `AI/architect_spec_phone_activity.md`; `Docs/ACTIVITY_CRATE.md`)
+
+Rows ACT6 to ACT16 and ACT19 to ACT25 of the spec are added with their steps.
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| ACT1 | The first reading makes no event; events alternate; "since" is the time of the newest event and is absent without one | `crates/activity/tests/history_tests.rs::test_act1_since_only_after_a_seen_change` | ✅ Verified |
+| ACT2 | A lock is dated at the last open reading, an unlock at its yes but never before the last locked reading; a change of the wall clock moves every time; a sleep of a locked PC breaks nothing | `crates/activity/tests/history_tests.rs::test_act2_dates_clock_change_and_sleep` | ✅ Verified |
+| ACT3 | More than 20 s awake without a reading, a sleep with the PC open before and after, a clock that goes back, nobody signed in or another session empties everything; 20 s or less without a reading does not | `crates/activity/tests/history_tests.rs::test_act3_a_broken_watch_starts_again_empty` | ✅ Verified |
+| ACT4 | At most 64 events; a period leaves 24 h after its end; the newest event never leaves; every view is well formed after any sequence of readings | `crates/activity/tests/history_tests.rs::test_act4_limits`, `::test_act4_bounds_and_retention`, `::test_act4_every_view_is_well_formed` | ✅ Verified |
+| ACT5 | A yes names an unlock only inside its window, once: after the first reading that saw the PC locked, and at most 10 s old with sleep included; one question per unlock; no word names a password | `crates/activity/tests/history_tests.rs::test_act5_a_method_is_joined_only_in_its_window`, `::test_act5_words_never_name_a_password` | ✅ Verified |
+| ACT17 | Memory only and silent. Crate part: no dependency, file, clock or log, no `Debug` on the history. The runtime, client, daemon table and route follow with S2 and S3 | `soos-invariants::phone_activity_contract::test_act17_history_crate_is_pure` | 🟡 Crate part verified |
+| ACT18 | The history decides nothing. Crate part: only `soos-remote` may depend on it. The rest follows with S2 and S3 | `soos-invariants::phone_activity_contract::test_act18_only_the_companion_may_hold_the_history` | 🟡 Crate part verified |

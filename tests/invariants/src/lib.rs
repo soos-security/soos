@@ -807,6 +807,8 @@ mod tests {
             "sonar",
             // GitHub #819 PR 2: the user-level audio helper of the sonar (41 -> 42).
             "sonar-helper",
+            // GitHub #921: the in-memory history of locks and unlocks of the phone page.
+            "activity",
         ];
 
         for crate_name in business_crates {
@@ -4565,6 +4567,11 @@ mod remote_brand_reveal_contract;
 /// `std` only, no I/O or logging, only the daemon may depend on it, docs page, trees, ADR.
 #[cfg(test)]
 mod intent_crate_contract;
+
+/// Lock and unlock history of the phone page (GitHub #921, ADR 2026-12-26, matrix ACT17-ACT18):
+/// in memory only, silent, and out of reach of the daemon, the PAM module and the policy crate.
+#[cfg(test)]
+mod phone_activity_contract;
 
 /// `soos-sonar` crate rules (GitHub #819, ADR 2026-12-19, matrix SON16-SON20): forbid unsafe,
 /// `std` only, no audio, file or network I/O, no dependent yet, the restrict-only rule, docs.

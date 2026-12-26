@@ -99,6 +99,7 @@ soos/
 │   ├── policy/             # authorization logic, rate limit, zero I/O
 │   ├── pam/                # cdylib pam_soos.so
 │   ├── daemon/             # root binary, Tokio
+│   ├── activity/           # soos-activity pure in-memory history of the locks and unlocks of one session, for the phone page (std only; GitHub #921)
 │   ├── admission/          # soos-admission Tokio-free admission logic of soos-daemon: session policy, peer origin, subuid, limits, event gate (GitHub #671)
 │   ├── presence-core/      # soos-presence-core Tokio-free presence state of soos-daemon: config, lock tracker, account guard, display gate (GitHub #671)
 │   ├── camera-v4l/         # V4L2, mock-camera feature

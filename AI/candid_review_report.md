@@ -1,78 +1,64 @@
 # Candid Review Report
 
 - **Date**: 2026-12-26
-- **Target Branch**: `test/umask-independent-fixtures`
-- **Base (merge-base)**: `58ce053b`
-- **Reviewed-Diff-Fingerprint**: `70164860bab88a402e47b161c6711414ddd164be51e42134e931e2d83e1ee48b`
-- **Audited Files**: `AI/walkthroughs/490_umask_independent_fixtures.md`; `crates/biometric-store/tests/{crud,encryption,metadata}_tests.rs`; `crates/enrollment-cli/tests/{debug_vision,import}_tests.rs`; `crates/remote/tests/common/{camera,harness,passkey,ring}.rs`; `crates/remote/tests/it/{alerts_server,android_app,android_push,battery_server,config,credentials,enroll,lock_screen_reresolve,offline_server,passkey_visibility_server,passkey_watch,push_receipt,push_server,push,server,tap_notice}_tests.rs`
+- **Target Branch**: `feat/activity-history`
+- **Base (merge-base)**: `92bb60ef`
+- **Reviewed-Diff-Fingerprint**: `7b42ad44e189851ec6d3867f6d5969710e58b682a0ca3bd4e35d06de45c6a011`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_phone_activity.md`, `AI/walkthroughs/489_activity_history_crate.md`, `Cargo.lock`, `Cargo.toml`, `Docs/ACTIVITY_CRATE.md`, `Docs/README.md`, `crates/activity/Cargo.toml`, `crates/activity/src/lib.rs`, `crates/activity/tests/history_tests.rs`, `scripts/candid_review.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/phone_activity_contract.rs`
 
 ## 1. Executive Summary
 
-Second review. The first one (fingerprint `f14b4b66…`) approved the change with four MINOR findings and one SUGGESTION. All five are resolved, and I found no new defect in the code. One MINOR finding remains: the walkthrough states test results that no complete log supports yet for this version.
+Fresh review of the whole branch after the merge of main (`92bb60ef`, merge commit `f94d35fe`), then of the correction `45a37362`. The merge is clean: nothing is lost from either side. The crate does what its rules say in every sequence traced by hand.
 
-Both main claims still hold: no assertion changed, and no production code of the three crates creates a file or directory with a umask-dependent mode and then refuses it.
+The review of `f94d35fe` asked for changes for one MINOR finding: the documents said that three missed readings do not empty the history, but three misses already last 20 s, the whole limit, before any delay. The correction keeps the limit of 20 s and promises no number of misses. It changes two documents and two test comments; no code and no assertion changed. Every remaining place that speaks of missed readings was read, and all agree with the code. No CRITICAL, MAJOR or MINOR finding remains.
 
-Not checked:
+**Not run**: no cargo command (build, tests, clippy, `cargo deny`), no Layer 1 script, no mutation or model test. The code, tests and contracts were read only. Run: `git` comparisons, `scripts/candid_subagent.sh --prepare`, `scripts/check_branch_name.sh` and `scripts/sync_issue.py --check` (both pass).
 
-- No build or test was run. For this version nothing shows yet that it compiles or passes: `after002.log` was incomplete when read, and `after022.log` belongs to the previous version (`0700` helper).
-- There is no log of the unchanged tests under `umask 022`. That they passed is supported only by the green CI run of `58ce053b` on `main`.
-- `cargo fmt`, `clippy` and the workspace gate.
-- Other crates under `umask 002`.
+## 2. Test Changes (mechanical listing)
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
-
-- 25 test files touched. The grep for removed or changed checks returns one line, an import in `server_tests.rs`: not an assertion.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerances): none. Inline test modules: none touched.
-- `tempdir()` / `TempDir::new()` to `tempdir_0755()`: under `umask 022` the mode is the one these fixtures already had, so CI tests the same conditions as before.
-- `encryption_tests`, `metadata_tests`, `import_tests`: the store creates its own directory (`0700`). An existing `0755` directory stays covered by `crud_tests` and `directory_validation_tests.rs:82`.
-- `config_tests`, `android_app_tests`: configuration files written with an explicit `0644`, the mode `umask 022` gave. Same bytes.
+- Test files in the patch: `crates/activity/tests/history_tests.rs` (new), `tests/invariants/src/phone_activity_contract.rs` (new), `tests/invariants/src/lib.rs` (one list entry and one module added).
+- No assertion is removed or changed against `origin/main`. No `ignore`, `should_panic`, tolerance or inline test module is added.
+- Removed lines of the patch: two sentences and the `BUSINESS_CRATES` line, each replaced by the same text with the new crate.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Can `0755` be refused where `0700` was not? `validate_store_dir`, `open_pinned_report_dir`, `check_parent_dir` and `check_config_dir` test `0o022` only. The checks that need `0o077` on a directory (ring restore file, `XDG_RUNTIME_DIR`) use separate directories set to `0700` by their fixtures: PASS.
-- `tempfile` 3.27.0 passes the mode to `mkdir`, so the result is `0755` under `002` and `022` (and `0700` under `077`, also accepted): PASS.
-- No reference to the old helper name is left in the three crates; every file that calls the new one defines or imports it: PASS (by reading).
-- Production code that creates then refuses: unchanged since the first review, which read every creation site of the three crates and of `soos-companion-state`: PASS.
+- Merge: for each of the 18 files, the added and removed lines against main are the same before and after the merge, and the set of files is the same. Both new components are in the matrix (one-shape logo, history of locks), and the decision register has the lines of main plus one. PASS.
+- Against the new main: walkthrough number 489 is used once; 47 business crates match the list in the code; `REMOTE_SOOS_DEPS` (15), the family list (11) and the daemon line count (19,730) are still what the spec states. PASS.
+- Traced: yes at the exact limits of its window, own yes before and after the reading, reuse on the next unlock, lock after a joined unlock (dates stay in order), removal by age and by number, sleep in the four pairs of states, session change, clocks going back. PASS.
+- Missed readings with real timing: the first wording was wrong; the matrix (ACT3), the spec (3.3, ACT3, ACT5, section 14) and the test comments now give the limit in time only, as the code does. PASS.
 
 ### PAM Concurrency & Deadlines
 
-Not applicable: no PAM code.
+- `crates/pam` and the daemon are not touched; nothing depends on the new crate. PASS.
 
 ### Panic Safety & Fail-Closed
 
-Not applicable: no production code. The refusals of group-writable directories are unchanged.
+- No index, `unwrap` or `expect` in `src/lib.rs`; every time subtraction saturates. No verdict can depend on the crate. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- First finding 1 (lost `0755` acceptance): the stores and the `debug-vision` report are again exercised in a `0755` directory, so tightening a check to `0o077` would fail tests: RESOLVED.
-- Refusal tests that `umask 002` satisfied through the directory mode alone (symlink output, existing report, lock file) reach the intended check: PASS.
-- Explicit refusal tests for group-writable directories are untouched: PASS.
+- The tests pin each limit on both sides. The 20 s limit is tested at the limit and 1 ms after it. The two contracts would fail on a new dependency, a `Debug` or another consumer. The correction changes two comments of the tests and no assertion. PASS.
 
 ### Memory, Bounds & Secrets
 
-Not applicable to production code. A `0755` temp directory holds only synthetic keys and passkeys, in files that stay `0600`, as in CI today.
+- 64 events, one window, one own yes and one session id, which the caller must bound. No `Debug` on the history, its view or its events. No personal data, home path or private link in the patch. PASS.
 
 ### Supply Chain & Automation
 
-Not applicable: no manifest, script or workflow change.
+- No new external dependency; `Cargo.lock` gains only the entry of the crate. `scripts/candid_review.sh` only gains the crate in its list. PASS.
 
 ### English-Only Policy
 
-PASS.
-
-### Walkthrough accuracy
-
-- Finding 2 (dangling "Walkthrough 488"): now names the branch, which does cover `soos-invariants`: RESOLVED.
-- Finding 3: `lock_screen_reresolve_tests.rs:298` uses the helper, and the sentence is limited to the passkey, push and offline stores. Every remaining plain `tempdir()` in the `soos-remote` tests was checked: none holds one of these stores without an explicit mode. Leaving `alerts_tests.rs:1374` is right: `read_ack_file` and `write_ack_file` do not check the directory: RESOLVED.
-- Finding 4 (suites or tests) and the suggestion (tap notice store): reworded correctly: RESOLVED.
-- Failure counts (5 + 6 + 79 = 90) match `before002.log`: PASS.
-- Section 4, test results: FINDING 1.
+- No non-English text found. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `AI/walkthroughs/490_umask_independent_fixtures.md`, section 4 — It says that the three crates pass under `umask 002` and `umask 022`. The complete logs that showed this are of the previous version. Required before the commit: both runs finish on this version with only `test_camera_device_path_uses_stable_by_id` failing. If so, the text is right as it stands; if not, fix the cause and review again.
+- Corrected in `45a37362`: **[MINOR]** "three missed readings do not empty the history" was not true in use (ACT3, spec 3.3 and section 9, a test comment).
+- The two suggestions of the review of `f94d35fe` are answered in the pull request: `Refs #921` is written by hand, and the section "Build cost" says what was measured and what was not.
+
+1. **[SUGGESTION]** Pull request text — its check results date from before this merge of main. Replace them with those of the full test run on the final commit.
 
 ## 5. Final Verdict
 
