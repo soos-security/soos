@@ -601,7 +601,7 @@ close_screen() {
     fi
     if [[ "${SCREEN_OPEN}" == true ]]; then
         stty "${SAVED_TTY}" 2>/dev/null || true
-        out '\030\e[0m\e[?7h\e[?25h\e[?1049l' 2>/dev/null || true
+        out '\030\e[r\e[0m\e[?7h\e[?25h\e[?1049l' 2>/dev/null || true
         ((DEPTH == 0)) || out '\e[23;2t' 2>/dev/null || true
         case "${rc}" in
             0) printf 'soos is ready.\n' ;;
@@ -1041,10 +1041,17 @@ have_ticket() {
     fi
 }
 
+# The place where another program asks for the password. All that it writes, like the lecture of `sudo`
+# to a new user, scrolls between the band and the padlock, below the rows of three tries.
+password_place() {
+    stroll 5
+    if fits && ((DEPTH > 0 && ROWS - ROW >= 8)); then out "\e[${TOP};$((ROW + 4))r"; else out '\e[r'; fi
+    at "${ROW}" 1
+}
+
 password_page() {
     show
-    stroll 5
-    at "${ROW}" 1
+    password_place
     fits || return 0
     out "${PAD}Password: ${REST}$(printf '%*s' $((WIDTH - 10)) '')${PLAIN}\e[$((LEFT + 11))G"
 }
@@ -1055,8 +1062,7 @@ get_password() {
     gap
     MOOD=hide
     show
-    stroll 5 # below the three tries of sudo
-    at "${ROW}" 1
+    password_place
     local rc=0 prompt="${PAD}Password: "
     # sudo writes "Sorry, try again." at the left edge, then this prompt again: the prompt moves
     # the line above it under the text, and draws its field. sudo-rs gets the plain one.
@@ -1077,7 +1083,7 @@ get_password() {
     fi
     stop_painter
     quiet_keys
-    out '\e[?25l\e[?7l'
+    out '\e[r\e[?25l\e[?7l'
     if ((rc != 0)); then
         PROBLEM="That did not work"
         REASON="Check the password, and that this account may administer this PC."

@@ -1584,8 +1584,18 @@ fn test_ssc35_the_padlock_lives_below_the_page() {
         let before = s.all().len();
         std::thread::sleep(Duration::from_secs(1));
         assert_eq!(s.all().len(), before);
+        // What `sudo` writes, its lecture to a new user included, scrolls above the padlock.
+        let all = s.all();
+        let page = &all[all.rfind("Your password").expect("the password page")..];
+        let above = padlock(page).iter().map(|at| at.0 - 1).min();
+        let last = page
+            .split("\x1b[")
+            .filter_map(|part| part.split_once('r')?.0.split_once(';')?.1.parse().ok())
+            .last();
+        assert!(last.is_some() && last <= above, "{last:?} {above:?}");
         s.keys.write_all(b"x\r").expect("password");
         s.answer("Setting up soos", "");
+        assert!(s.all()[all.len()..].contains("\x1b[r"), "the whole window");
         let at_work = s.all().len();
         s.answer("Add your phone?", "");
         // The logo stays still while something runs: its rows are drawn once, with the band.

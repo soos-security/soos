@@ -125,7 +125,9 @@ Owner request of 2026-12-23: the screen must be on a par with the rest of soos. 
     key moves the choice; else it does something on the spot (looks at the page then at the user, waves, hops, looks around, sits
     down), then takes a walk of 3 to 11 cells, in turn. It looks where it goes before it goes. It nods off after 26 s without a
     key and sleeps after 30 s. It also sleeps on the progress line when the count does not move for 30 s.
-  - **At the password** it turns its back, with a longer keyhole, and stands still. It stands below the rows that `sudo` may write.
+  - **At the password** it turns its back, with a longer keyhole, and stands still. It stands below the rows of
+    three tries. All that `sudo` writes, its lecture to a new user included, scrolls between the band and the padlock (a scroll
+    region of the terminal, removed once `sudo` ends).
   - On a problem page it looks at the text, makes itself small, and its shackle rattles; it does not walk or sleep there. The last page starts
     with its two jumps.
   - It is not drawn without four free rows below a page, on a page where another program writes (Tailscale link, pairing

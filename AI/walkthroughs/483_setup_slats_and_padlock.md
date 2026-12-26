@@ -83,7 +83,9 @@ build: it now reads the lines that `track` can know. A test that fails closes it
 
 ## 7. Limits
 
-The text that `sudo` shows once to a new user can run over the padlock on the password page, up to a window of 24 x 80.
+The text that `sudo` shows once to a new user used to run over the padlock on the password page, up to a window of 24 x 80. It
+now scrolls between the band and the padlock, and pushes the text of the page away when it needs the rows. In a window
+narrower than that text, the end of a wrapped row can keep the colour of the terminal.
 
 A window between 24 x 80 and 40 x 156 keeps the small logo: a pixel has no size in between. The complete setup was not run on
 a real PC with this change.
