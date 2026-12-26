@@ -5,9 +5,13 @@
 //! itself; the daemon only forwards ciphertexts between it and the key:
 //! 1. [`RelayOpener::open_holding`] finds the plugged key that holds one of the user's
 //!    credentials with a silent assertion (`up` false, no PIN: `credProtect` 2 lets the key
-//!    answer for an allowed credential), so a PIN is never sent to another key, whose retry
-//!    counter it would spend. At most [`MAX_UNLOCK_DEVICES`] keys are tried, each opened by
-//!    identity (review MINOR-4).
+//!    answer for an allowed credential). The answer must verify against the public key stored
+//!    at enrolment, over a fresh challenge ([`holds_credential`], GitHub #928), before anything
+//!    about the PIN is exchanged: another key never spends a PIN retry, and a device that only
+//!    echoes a credential id never receives the PIN hash. At most [`MAX_UNLOCK_DEVICES`] keys
+//!    are tried, each opened by identity (review MINOR-4). What this cannot detect is a device
+//!    that can forward the probe to the genuine key (placed inline, for example) and then
+//!    answers with its own key-agreement point: CTAP2 does not authenticate that point.
 //! 2. [`PinRelay::key_agreement`] reads the key's key-agreement point (`getKeyAgreement`).
 //! 3. [`PinRelay::relay_pin_token`] sends the PAM module's platform point and `pinHashEnc` in
 //!    `getPinUvAuthTokenUsingPinWithPermissions` (permission `ga`, rp id `pam://soos`), or
@@ -23,7 +27,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use soos_ctap_pin::{PIN_HASH_ENC_LEN, RELAY_PROTOCOL, SEC1_POINT_LEN, TOKEN_ENC_LEN};
-use soos_hwkey::RP_ID;
+use soos_hwkey::{verify_presence, ChallengeBook, CredentialStore, Purpose, UserName, RP_ID};
 
 use crate::authenticator::{AssertionRequest, Authenticator, AuthenticatorError};
 use crate::ctap2::{
@@ -33,6 +37,8 @@ use crate::ctap2::{
 };
 use crate::hid_authenticator::HidAuthenticator;
 use crate::hidraw::scan;
+use crate::random;
+use crate::removal_monitor::PRESENCE_CHALLENGE_TTL_MS;
 use crate::transport::{HidDevice, HidrawDevice};
 
 /// Most plugged FIDO devices tried for one unlock.
@@ -119,20 +125,20 @@ impl<D: HidDevice> PinRelay for HidAuthenticator<D> {
     }
 }
 
-/// Opens the plugged key that holds one of the user's credentials.
+/// Opens the plugged key that proves it holds one of the user's credentials.
 pub trait RelayOpener: Send {
     /// The opened key.
     type Key: PinRelay + Send;
 
-    /// The first plugged key (at most [`MAX_UNLOCK_DEVICES`]) that answers a silent assertion
-    /// for `allow_list`.
+    /// The first plugged key (at most [`MAX_UNLOCK_DEVICES`]) that proves it holds an active
+    /// credential of `user` ([`holds_credential`]).
     ///
     /// # Errors
-    /// [`AuthenticatorError::NoCredentials`] when no plugged key holds a credential, or the
-    /// last error met.
+    /// As [`first_holding`], or `Protocol` when the devices cannot be listed.
     fn open_holding(
         &mut self,
-        allow_list: &[&[u8]],
+        store: &CredentialStore,
+        user: &UserName,
         deadline: Instant,
     ) -> Result<Self::Key, AuthenticatorError>;
 }
@@ -151,28 +157,68 @@ impl HidrawRelayOpener {
     }
 }
 
-/// A silent assertion: does `key` hold one of `allow_list`?
+/// Does `key` hold an active credential of `user`? A silent assertion over a fresh challenge,
+/// verified against the public key in `store`. The counter is checked but not stored: the
+/// challenge is used once, and the unlock that follows commits a higher one.
 ///
 /// # Errors
-/// The key's answer (`NoCredentials` when it holds none), or `Protocol` when the CSPRNG fails.
+/// The key's answer (`NoCredentials` when it holds none), [`AuthenticatorError::Unproven`] when
+/// the answer does not verify, or `Protocol` when the CSPRNG fails.
 pub fn holds_credential(
     key: &mut impl Authenticator,
-    allow_list: &[&[u8]],
+    store: &CredentialStore,
+    user: &UserName,
     deadline: Instant,
 ) -> Result<(), AuthenticatorError> {
-    let mut client_data_hash = [0u8; 32];
-    getrandom::fill(&mut client_data_hash).map_err(|_| AuthenticatorError::Protocol)?;
-    key.get_assertion(
+    let started = Instant::now();
+    let nonce = random::nonce().map_err(|_| AuthenticatorError::Protocol)?;
+    let mut book = ChallengeBook::new();
+    let issued = book
+        .issue(nonce, user, Purpose::Presence, 0, PRESENCE_CHALLENGE_TTL_MS)
+        .map_err(|_| AuthenticatorError::Protocol)?;
+    let answer = key.get_assertion(
         &AssertionRequest {
             rp_id: RP_ID,
-            client_data_hash,
-            allow_list,
+            client_data_hash: issued.client_data_hash,
+            allow_list: &store.allow_list(user),
             user_presence: false,
             pin_uv_auth: None,
         },
         deadline,
-    )
-    .map(|_| ())
+    )?;
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let challenge = book
+        .consume(&issued.nonce, elapsed_ms)
+        .map_err(|_| AuthenticatorError::Timeout)?;
+    verify_presence(store, &challenge, &answer.response())
+        .map(|_| ())
+        .map_err(|_| AuthenticatorError::Unproven)
+}
+
+/// The first of `candidates` that [`holds_credential`] accepts for `user`. At most
+/// [`MAX_UNLOCK_DEVICES`] are taken; a refused one is closed before the next is opened.
+///
+/// # Errors
+/// [`AuthenticatorError::NoCredentials`] without a candidate, [`AuthenticatorError::Unproven`]
+/// when one did not verify, or the last error met.
+pub fn first_holding<K: Authenticator>(
+    candidates: impl IntoIterator<Item = Result<K, AuthenticatorError>>,
+    store: &CredentialStore,
+    user: &UserName,
+    deadline: Instant,
+) -> Result<K, AuthenticatorError> {
+    let mut last = AuthenticatorError::NoCredentials;
+    for candidate in candidates.into_iter().take(MAX_UNLOCK_DEVICES) {
+        let proved = candidate
+            .and_then(|mut key| holds_credential(&mut key, store, user, deadline).map(|()| key));
+        match proved {
+            Ok(key) => return Ok(key),
+            // A device that lied stays the answer, whatever is tried after it.
+            Err(_) if last == AuthenticatorError::Unproven => {}
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
 }
 
 impl RelayOpener for HidrawRelayOpener {
@@ -180,29 +226,23 @@ impl RelayOpener for HidrawRelayOpener {
 
     fn open_holding(
         &mut self,
-        allow_list: &[&[u8]],
+        store: &CredentialStore,
+        user: &UserName,
         deadline: Instant,
     ) -> Result<Self::Key, AuthenticatorError> {
-        if allow_list.is_empty() {
+        if store.allow_list(user).is_empty() {
             return Err(AuthenticatorError::NoCredentials);
         }
         let devices = scan(&self.class_dir)
             .map_err(|_| AuthenticatorError::Protocol)?
             .devices;
-        let mut last = AuthenticatorError::NoCredentials;
-        for device in devices.iter().take(MAX_UNLOCK_DEVICES) {
-            let mut key = match HidAuthenticator::open_verified(&self.class_dir, device, deadline) {
-                Ok(key) => key,
-                Err(error) => {
-                    last = error;
-                    continue;
-                }
-            };
-            match holds_credential(&mut key, allow_list, deadline) {
-                Ok(()) => return Ok(key),
-                Err(error) => last = error,
-            }
-        }
-        Err(last)
+        first_holding(
+            devices
+                .iter()
+                .map(|device| HidAuthenticator::open_verified(&self.class_dir, device, deadline)),
+            store,
+            user,
+            deadline,
+        )
     }
 }

@@ -473,7 +473,10 @@ its own point and learn `LEFT(SHA-256(PIN), 16)`, which is PIN-equivalent toward
 is accepted, since root can read the PAM process memory anyway. The relay protects the PIN
 against a daemon that logs or keeps what it relays, and, with the `SO_PEERCRED` root check
 below, against a non-root impostor on the socket; it does not protect against a compromised
-root.
+root. The daemon forwards only the point of a device that first proved, with a verified silent
+assertion, that it holds an enrolled credential (GitHub #928). A device that can forward the
+probe to the genuine key (placed inline, for example) passes that proof and can still swap the
+point.
 
 **Opt-in prompt and retry floor** (review MAJOR-2). The module asks a PIN only on a stack whose
 `pam_soos.so` line carries the `key_pin` argument (off by default, `Docs/PAM_MODULE.md`); on any

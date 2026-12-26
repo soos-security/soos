@@ -1,72 +1,94 @@
 # Candid Review Report
 
 - **Date**: 2026-12-26
-- **Target Branch**: `chore/preview-image-to-vision`
-- **Base (merge-base)**: `00d3c555`
-- **Reviewed-Diff-Fingerprint**: `1ad20d2a32d15e82392e51c84fb9d37ec20d1fdbee0141a84e036fbc10d47830`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `.github/CODEOWNERS`, `AGENTS.md`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/500_preview_image_to_vision.md`, `Cargo.lock`, `Docs/IPC_PROTOCOL.md`, `Docs/MACOS_PORT.md`, `Docs/VISION_CRATE.md`, `crates/daemon/src/lib.rs`, `crates/daemon/src/preview_image.rs` (moved), `crates/vision/Cargo.toml`, `crates/vision/src/lib.rs`, `crates/vision/src/preview_image.rs`, `tests/invariants/src/crate_split_contract.rs`, `tests/invariants/src/remote_security_hardening_contract.rs`
+- **Target Branch**: `fix/pin-relay-verified-key`
+- **Base (merge-base)**: `9b06446c`
+- **Reviewed-Diff-Fingerprint**: `e8ebd30eb7b11e91943aef474b0e0afeb76b77b2471892904452bd2c383f6d4a`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_hwkey_pin_relay.md`, `AI/walkthroughs/502_pin_relay_verified_key.md`, `Docs/DAEMON.md`, `Docs/HWKEY_ADAPTER_CRATE.md`, `Docs/IPC_PROTOCOL.md`, `crates/daemon/src/hwkey_unlock.rs`, `crates/daemon/tests/it/hwkey_unlock_tests.rs`, `crates/daemon/tests/it/remote_unlock_permit_tests.rs`, `crates/hwkey-adapter/src/authenticator.rs`, `crates/hwkey-adapter/src/lib.rs`, `crates/hwkey-adapter/src/relay.rs`, `crates/hwkey-adapter/tests/it/relay_tests.rs`, `crates/hwkey/src/assertion.rs`, `crates/hwkey/src/challenge.rs`, `tests/invariants/src/hwkey_relay_contract.rs`
+- **Read for how the change lands**: `crates/hwkey/src/record.rs`, `crates/hwkey-adapter/src/{removal_monitor,ctap2,transport,hid_authenticator,hidraw,random,mock}.rs`, `crates/hwkey-adapter/tests/it/fake_key.rs`, the relay call of `crates/daemon/src/dispatcher.rs`, GitHub #928
 
 ## 1. Executive Summary
 
-The change (GitHub #671, head `ed3655dd`) moves `preview_image.rs` from `soos-daemon` to `soos-vision` and claims no behaviour change. The review tried to prove that claim wrong and could not: without comments, and with the two import paths renamed, the old and the new file are identical apart from white space.
+Third pass, at the merge commit `c79927aa`. The change closes the reported hole: the device that receives the PIN hash is chosen by a silent assertion over a fresh random challenge, verified against the enrolled public key, and the same open descriptor is used afterwards.
 
-The first pass, at `b3c18fbc`, found no blocker, three MINOR findings and four suggestions. The three MINOR findings and suggestions 4 to 6 are applied. Suggestion 7 (a dated sentence of `AI/architect_spec_phone_activity.md`) is left as history, which is acceptable. The second pass read the corrections and judged the whole diff again. One optional suggestion is left.
+The first pass left four MINOR findings and one SUGGESTION, the second pass two SUGGESTIONS. All seven are corrected and nothing is open. No production code of this change differs from the second pass.
 
-**Run by the reviewer at `ed3655dd`:** `cargo fmt --all -- --check` (clean) and 65 tests of `soos-invariants` selected by name, SPL25 and RSH16 included (all pass).
+**Merge of `origin/main` (`9b06446c`, #1031).** The merge commit was compared with an automatic merge of its two parents. Apart from this report it differs in three files only: the conflict of `AI/DECISIONS.md`, and the two corrections of the second pass. In `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md` and `Docs/IPC_PROTOCOL.md`, the files changed on both sides, a line count against the merge-base and both parents finds exactly the changes of each side: nothing lost and nothing extra. No conflict marker is left. The diff against `main` holds the 17 files of this change and nothing of #1031.
 
-**Read in the logs of the author, run at `aed92140`:** clippy clean; 8,433 tests passed, 7 ignored, 1 failed. `aed92140` differs from the reviewed head only by the result lines of the walkthrough. The failure is `test_camera_device_path_uses_stable_by_id`: it reads the real cameras of the PC, this diff does not touch it or the code it calls, and GitHub #1027 already describes it.
+**This review was made by reading only.** The reviewer did not compile the workspace, did not run any test, clippy or `cargo deny`, and used no hardware. The gate script `scripts/candid_subagent.sh` was run on this report; its deterministic checks (Layer 1) passed on the committed change.
 
-**Not checked:** `cargo deny` (not installed on this PC), the Docker PAM matrix, macOS and i686 builds (CI runs them); the build timings of the walkthrough; the planted defects, which were read against the test and not replayed; the go-ahead of the owner quoted by the ADR, of which the repository holds no other trace; a real camera preview.
+Acceptance criteria of #928:
+
+| Criterion | Result |
+|---|---|
+| Echoed id with an invalid signature is not selected | Met (HWK46, HWK47). "Fails before the fix" is the author's statement, not checked |
+| No PIN material exchanged with an unverified device | Met in code; HWK47 records the raw commands of the lying device |
+| Lying device first: the genuine key is selected and unlocks | Met (HWK47, HWK48) |
+| The probe costs no PIN retry | Met: HWK25 reads the count right after the probe, and HWK47 shows that the probe is one `getAssertion` |
+| ADR and crate page describe the check and the inline limit | Met |
+
+Corrections of the earlier passes:
+
+| Finding | Correction | Checked |
+|---|---|---|
+| Retry assertions that proved nothing | HWK47 now asserts the exact commands of the genuine key (`02 04 06 06`); the HWK48 assertion and both matrix claims are gone | Right. These assertions were new in this branch, so nothing contractual was removed |
+| ADR verdict wrong for some device orders | `first_holding` keeps `Unproven` once met, with a test; ADR, matrix, crate page and walkthrough follow | Right. A device that verifies later is still selected, because success returns first |
+| Limit described only as inline | Four places now name any device that can forward the probe | Right |
+| YubiKey not named in the ADR | Items (3) and (6) name it, and say that a key which does not count silent assertions is refused | Right |
+| Stale comments, no ADR status | Both comments and the status line corrected | Right |
+| `Docs/DAEMON.md` gave the verdict only for a lying device alone | It now says: when no key qualifies | Right |
+| HWK49 looked only for the title of the ADR | It now finds the ADR entry and looks for the limit in it; the text it needs is in that entry | Right, stricter |
 
 ## 2. Test Changes (mechanical listing)
 
-- Test files touched: `crate_split_contract.rs` and `remote_security_hardening_contract.rs`.
-- Removed or changed assertions: none.
-- New `ignore`, `should_panic` or tolerance: none. Inline test modules: none.
-- New: `test_spl25_vision_owns_the_preview_frame_preparation`.
-- `remote_security_hardening_contract.rs`: one path constant follows the moved file (RSH16). Its checks on the dispatcher and on the module are unchanged.
-- The three preview suites of `soos-daemon` are unchanged. The 41 results of the log under their module names are all `ok`.
+The search for removed or changed assertions matches only prose and doc comments. No new `ignore`, `should_panic` or tolerance, no inline test module.
+
+- `test_hwk25_silent_probe_selects_the_key_holding_a_credential`: passes a store and a user instead of an id list. Same three assertions; the accepted case is stricter (signature checked).
+- `TestOpener`, `NoKey`: new signature only.
+- `MultiOpener` (used by `test_hwk34_*`): runs the production loop `first_holding`; the assertions of HWK34 are unchanged.
+- `test_hwk30_adr_docs_and_matrix`: four matrix rows added, stricter.
+- New: three `test_hwk46_*`, two `test_hwk47_*`, two `test_hwk48_*`, one `test_hwk49_*`.
+
+No assertion that exists on `main` was weakened.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-
-- **A difference hidden in the move.** Normalised comparison of both files: identical code. `soos_camera_v4l::{Frame, PixelFormat, SensorType}` are re-exports of the `soos_frame` types. PASS.
-- **A broken public path.** `soos_daemon::preview_image` and `soos_daemon::preview` still resolve; the dispatcher is untouched. PASS.
-- **Build variants.** Forwarding of `download-binaries` and `system-onnxruntime` is unchanged and `soos-protocol` has no feature. The release profile is unchanged. In dev and test builds the module now gets the existing `opt-level = 3` of `soos-vision`: speed only, overflow checks stay on. PASS.
-- **Portability.** `soos-protocol` is already in the portable set; MAC2 and MAC4 pass. No dependency cycle. PASS.
-- **Placement.** SPL3 forbids `soos-vision` to an extracted crate, so a new crate was not possible as the module stands. The departure from the split spec is now recorded in item (5) of the ADR. PASS.
-- **Numbers.** Recounted: daemon 19,862 to 19,437 lines in `src/` and 67,266 to 66,841 in total; vision 3,972 to 4,399 and 12,413 to 12,840; the module has 425. The documents agree. PASS.
+- Other ways to the key: `HidrawRelayOpener::open_holding` is the only production selection; info, retries, key agreement and the token request run on the key it returned. `soos-admin key enroll` still gives the PIN to a device it cannot verify, which is inherent to enrolment and out of scope. PASS
+- Challenge: 32 CSPRNG bytes per probe, a private book, consumed once, bound to the user and to `Presence`, so the answer cannot be used for an unlock. PASS
+- Answer without a credential id (one-entry list): accepted by the decoder, then refused by the signature check. PASS
+- Device swapped during the PIN entry: the verified descriptor is kept; nothing is opened again. PASS
+- Genuine key refused by the counter: the store is read before the key signs, so a concurrent commit of the removal monitor stays below the new counter. PASS for keys that count silent assertions or always report zero; the other case is documented.
+- `Unproven` kept over later errors: a lying device followed by a genuine key that times out now reads as `Deny` / `PolicyRefused` instead of `Unavailable` / `Timeout`. Both are `PAM_IGNORE`, and the hostile device is the more useful thing to log. The ADR says so. PASS
+- Several keys or users: only active credentials of the requesting user are named; another honest key answers `NoCredentials` and is passed over. PASS
 
 ### PAM Concurrency & Deadlines
-
-- `crates/pam` is not touched. The conversion is still called only in `handle_preview_request`, after the limiter guard and off the `Auth` path (RSH16). PASS.
+- `crates/pam` is untouched. The selection keeps the 3 s bound; the 5 s challenge lifetime cannot expire first. A silent hostile device can use the whole bound and the login falls back to the password (documented). PASS
 
 ### Panic Safety & Fail-Closed
-
-- The moved code has no `unwrap`, `expect` or unchecked index; a frame that cannot be converted still gives the explicit empty image. Who may receive a preview is still decided in the daemon. PASS.
+- No `unwrap`, `expect` or indexing in the new production code. `Unproven` maps to `Deny` / `PolicyRefused`; every other error stays a refusal. No path to `Allow` was added: `verify_unlock` and `commit_unlock` are unchanged. PASS
 
 ### Test Integrity & Anti-Weakening
-
-- **A scan that no longer reads the file.** The module leaves the directory scans of the daemon family. `#![forbid(unsafe_code)]` replaces the unsafe scan, and the forbidden list of SPL25 covers logs, files, sockets, processes and clocks. The other family scans look for D-Bus, lock, proximity and key code, which `soos-vision` has no dependency for. The ADR says so. PASS.
-- **SPL25 cannot fail.** It fails on the old layout, on a second definition in the daemon family (a non-`const` `wire_format_code` included, since the correction), on `std::io` and grouped `std::{` imports (since the correction), on a missing wipe, and on the preview or the wire protocol used by another module of `soos-vision`. PASS.
+- By reading: dropping the verification fails HWK46 and HWK47; a fixed challenge fails the recorded-answer test; skipping the counter rule fails `test_hwk46_the_stored_record_decides`; returning the last error fails the new case of `test_hwk47_lying_devices_alone_select_nothing`; an extra PIN command to the genuine key fails the request list of HWK47. PASS
+- HWK49 now fails when the limit is deleted from the ADR entry. PASS
 
 ### Memory, Bounds & Secrets
-
-- `Drop for PreviewImage`, the `Zeroizing` buffers and every bound are unchanged. No log, file or socket. `PreviewImage` derives `Debug`, as before the move; the walkthrough says it, and nothing prints one. PASS.
+- At most four devices, taken lazily; a refused one is dropped before the next is opened. Nothing sensitive is logged. PASS
 
 ### Supply Chain & Automation
-
-- `Cargo.lock` gains one line, the workspace edge from `soos-vision` to `soos-protocol`; no third-party crate. `.github/CODEOWNERS` names the file at its new place with the same three owners, as the last matching pattern. PASS.
+- No manifest, workflow or script changed. PASS
 
 ### English-Only Policy
-
-- All added text is English. PASS.
+- PASS
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `tests/invariants/src/crate_split_contract.rs:2887` — the chain `strip_prefix(…).filter(…).unwrap_or(head)` is on one line although it is longer than the chain width of rustfmt, and `cargo fmt --check` accepts it. The likely cause is the string over 100 columns in the list of the same loop, which makes rustfmt leave the whole loop alone. No effect on the test. If this file is edited again, move the list to a `const` so that the loop is formatted. Not worth a new diff now.
+None open.
+
+Firmware statement of the walkthrough, read in the first pass in the public sources of pico-fido v8.0, OpenSK, Solo 1 and the Nitrokey fido-authenticator: each signs a silent assertion for an allowed credential and advances its counter. The last three were read on their current main branch, not on a release.
 
 ## 5. Final Verdict
 
 **VERDICT: APPROVED**
+
+No finding is open. Not checked: compilation of the workspace, test results, the red-first claim, real keys (YubiKey included), and the scan order of two devices.

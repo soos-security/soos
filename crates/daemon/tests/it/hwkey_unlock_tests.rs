@@ -48,7 +48,8 @@ use soos_daemon::presence::account::PasswordLock;
 use soos_daemon::unlock_grants::UnlockGrants;
 use soos_hwkey::FaceOutcome;
 use soos_hwkey::{
-    CredentialId, CredentialRecord, KeyId, KeyMode, KeyPolicy, Label, PublicKey, UserName,
+    CredentialId, CredentialRecord, CredentialStore, KeyId, KeyMode, KeyPolicy, Label, PublicKey,
+    UserName,
 };
 use soos_hwkey_adapter::{
     AssertionRequest, Authenticator, AuthenticatorError, AuthenticatorInfo, CredentialStoreFile,
@@ -116,7 +117,7 @@ impl PinRelay for SharedKey {
     }
 }
 
-/// Opens the shared key when it holds a credential of the allow list (or nothing).
+/// Opens the shared key when it holds a credential of the user (or nothing).
 struct TestOpener {
     key: Option<SharedKey>,
     opens: Arc<std::sync::atomic::AtomicUsize>,
@@ -125,12 +126,13 @@ struct TestOpener {
 impl KeyOpener for TestOpener {
     fn open_holding(
         &self,
-        allow_list: &[&[u8]],
+        enrolled: &CredentialStore,
+        user: &UserName,
         deadline: Instant,
     ) -> Result<RelayKey, AuthenticatorError> {
         self.opens.fetch_add(1, Ordering::SeqCst);
         let mut key = self.key.clone().ok_or(AuthenticatorError::NoCredentials)?;
-        soos_hwkey_adapter::holds_credential(&mut key, allow_list, deadline)?;
+        soos_hwkey_adapter::holds_credential(&mut key, enrolled, user, deadline)?;
         Ok(Box::new(key))
     }
 }
@@ -867,22 +869,20 @@ async fn test_hwk33_face_backoff_also_refuses_the_key() {
     }
 }
 
-/// Opens whichever plugged key holds a credential of the allow list.
+/// Opens whichever plugged key holds a credential of the user.
 struct MultiOpener(Vec<SharedKey>);
 
 impl KeyOpener for MultiOpener {
     fn open_holding(
         &self,
-        allow_list: &[&[u8]],
+        enrolled: &CredentialStore,
+        user: &UserName,
         deadline: Instant,
     ) -> Result<RelayKey, AuthenticatorError> {
-        for key in &self.0 {
-            let mut key = key.clone();
-            if soos_hwkey_adapter::holds_credential(&mut key, allow_list, deadline).is_ok() {
-                return Ok(Box::new(key));
-            }
-        }
-        Err(AuthenticatorError::NoCredentials)
+        // The selection loop of the production opener.
+        let plugged = self.0.iter().cloned().map(Ok);
+        let key = soos_hwkey_adapter::first_holding(plugged, enrolled, user, deadline)?;
+        Ok(Box::new(key))
     }
 }
 
@@ -1005,6 +1005,71 @@ async fn test_hwk34_a_waiting_pin_prompt_does_not_block_other_users() {
     // Alice never typed her PIN: her relay ends without a verdict.
     drop(alice);
     assert_eq!(alice_task.await.unwrap(), None);
+}
+
+/// A key unlock of `alice` (uid 1) with the genuine key enrolled and `plugged` scanned in order.
+fn alice_unlock(
+    dir: &Path,
+    genuine: &MockAuthenticator,
+    plugged: Vec<SharedKey>,
+) -> Arc<KeyUnlock> {
+    Arc::new(
+        KeyUnlock::new(
+            KeyPolicy::new(KeyMode::KeyOnly, false, false).unwrap(),
+            enrolled_store(dir, genuine, "alice"),
+            Arc::new(MultiOpener(plugged)),
+        )
+        .with_pin_entry_timeout(Duration::from_secs(4)),
+    )
+}
+
+/// HWK48 (GitHub #928): a device that names the enrolled credential without holding its key is
+/// passed over although it comes first. It gets no part of the PIN exchange, and the genuine
+/// key behind it unlocks.
+#[tokio::test]
+async fn test_hwk48_a_lying_device_before_the_genuine_key_is_passed_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let plug = |seed| {
+        SharedKey(Arc::new(Mutex::new(MockAuthenticator::new(
+            seed, CREDENTIAL, PIN,
+        ))))
+    };
+    let (liar, genuine) = (plug(0x66), plug(0x2d));
+    let unlock = alice_unlock(
+        dir.path(),
+        &MockAuthenticator::new(0x2d, CREDENTIAL, PIN),
+        vec![liar.clone(), genuine],
+    );
+    let (mut client, task) = spawn_run(&unlock, 1, [0x48; 32]);
+    let ex = relay_client(&mut client, [0x48; 32], Client::Pin(PIN)).await;
+    assert!(ex.challenged);
+    assert_eq!(
+        liar.0.lock().unwrap().relay_calls(),
+        0,
+        "no key agreement and no PIN hash for the lying device"
+    );
+    assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+    assert_eq!(
+        task.await.unwrap(),
+        Some((Verdict::Allow, ReasonClass::FaceMatch))
+    );
+}
+
+/// HWK48: with the lying device alone (the genuine key is not plugged in) the PIN is never
+/// asked and the request is refused.
+#[tokio::test]
+async fn test_hwk48_a_lying_device_alone_never_gets_a_pin_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let genuine = MockAuthenticator::new(0x2d, CREDENTIAL, PIN);
+    let liar = SharedKey(Arc::new(Mutex::new(MockAuthenticator::new(
+        0x66, CREDENTIAL, PIN,
+    ))));
+    let unlock = alice_unlock(dir.path(), &genuine, vec![liar.clone()]);
+    let (mut client, _task) = spawn_run(&unlock, 1, [0x49; 32]);
+    let ex = relay_client(&mut client, [0x49; 32], Client::Pin(PIN)).await;
+    assert!(!ex.challenged, "no PIN is asked");
+    assert_eq!(verdict(&ex), (Verdict::Deny, ReasonClass::PolicyRefused));
+    assert_eq!(liar.0.lock().unwrap().relay_calls(), 0);
 }
 
 /// HWK35 (review MINOR-4): in `key_and_face` a matched face alone records no success: the
