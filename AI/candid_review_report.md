@@ -1,102 +1,124 @@
 # Candid Review Report
 
 - **Date**: 2026-12-26
-- **Target Branch**: `fix/preview-refusal-nonce`
-- **Base (merge-base)**: `aa86b661` (`main` merged in the branch by `c5096e43`; the earlier reviews were against `b9847b5e`)
-- **Reviewed-Diff-Fingerprint**: `391a6c87571a9523012ae1b6f8f7ef8710d5497c8b33f96f21cf88a29d963250`
-- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_remote_live_camera.md`, `AI/walkthroughs/494_preview_refusal_nonce.md` (new), `Docs/IPC_PROTOCOL.md`, `crates/gui/src/ipc_camera.rs`, `crates/gui/tests/it/ipc_camera_failure_tests.rs`, `crates/protocol/tests/preview_property_tests.rs`, `crates/remote/src/camera_ipc.rs`, `crates/remote/tests/it/camera_ipc_tests.rs`
+- **Target Branch**: `fix/denial-timing-test-flake`
+- **Base (merge-base)**: `957f7d4b` (`main` merged in the branch by `1ebffd10`, `a87d843b`, then `4cea31a6`; the earlier reviews were against `b9847b5e`)
+- **Reviewed-Diff-Fingerprint**: `1ebd4c3847acf88aff3a68aa12c635c710b647baaee41281a3ca7ea292f74af0`
+- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/495_denial_timing_test_flake.md`, `Cargo.toml`, `Docs/SECURITY_AND_QUALITY_GUIDELINES.md`, `tests/invariants/src/build_perf_contract.rs`, `tests/invariants/src/lib.rs`
 
 ## 1. Executive Summary
 
-**Third review (same day, after the merge `c5096e43` of `main`)**: the reviewed change is the approved one. The patch of commit `7fe4a2e9` against `b9847b5e`, rebuilt, has the approved
-fingerprint `984b88c3...`; the new patch differs from it only in the blob hashes and three hunk line numbers of `AI/VERIFICATION_MATRIX.md`, where `main` added one row above. The merge dropped
-and altered nothing from `main` outside this report. No finding is open.
+**Confirmation after the third merge of `main` (`957f7d4b`, #1013) and the renumbering commit `5b180720`.** The verdict stands. The whole new patch was read again.
 
-**Second review (same day, whole patch read again)**: the four findings of the first review (fingerprint `63e4409a...`) are resolved, and the production logic is the one reviewed then. No finding
-is open.
+- `main` now has its own walkthrough 494, so the one of this change is 495. The patch approved as `ee58e25a…` changes only in that number (file name, title, BP9 row, guidelines row), in one word group of the walkthrough ("is answered" became "can be answered", as suggested), and in blob ids.
+- No reference to the old number is left. The remaining mentions of walkthrough 494 are those of #1013.
+- The only conflict resolved by hand is this report. Every other file is the automatic merge result.
+- #1013 makes the preview clients of `soos-gui` and `soos-remote` treat every `Response` as a refusal, and adds tests in these crates and in `soos-protocol`. It changes no `Auth` path, camera, frame, consensus or dispatcher code, no manifest and no build profile. Its new tests use no mock camera. It does not interact with this change.
+- On the merged tree this review ran the already-built `soos-invariants` binary, which no source file of that crate is newer than: 1750 passed, 0 failed. `cargo fmt --all -- --check` is clean. The full workspace suite was not run again.
 
-Both preview clients decoded a reply as a `Response`, and when its nonce was foreign decoded the same bytes again as a `PreviewResponse`, which sometimes succeeds. The change makes a decoded
-`Response` final: foreign nonce or bad stamp is `Protocol`, a bound fresh one is the refusal. The fix is correct in both clients and fails closed.
+**Confirmation after the second merge of `main` (`aa86b661`, #1010).** The verdict stood.
 
-The reviews were done by reading the code, the `postcard` 1.1.3 sources and a throwaway simulation. The reviewer ran no cargo build or test. Stated by the author for `c5096e43`, not verified
-here: `soos-invariants` 1749 passed; `soos-remote`, `soos-gui` and `soos-protocol` with all features, no failure.
+- The new patch differs from the one approved as `4d241997…` by two lines, both for `AI/VERIFICATION_MATRIX.md`: the index blob ids and the hunk line number, moved by one row (SIT6) that #1010 adds above.
+- Again, the only conflict resolved by hand is this report. Every other file is the automatic merge result.
+- #1010 changes the issue reference that `save.sh`, `scripts/pr_loop.sh` and `scripts/sync_issue.py` write, `AGENTS.md`, two skills, their documentation and `sync_issue_contract.rs`. It touches no crate, manifest, build profile or `cargo` command, so it does not interact with this change.
+- On that merged tree this review ran the already-built `soos-invariants` binary: 1750 passed, 0 failed (#1010 adds two tests). The full workspace suite was not run again.
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
+**Confirmation after the first merge of `main` (`aadbf9dd`, #1006).** The verdict stood.
 
-- Test files touched: `crates/gui/tests/it/ipc_camera_failure_tests.rs`, `crates/protocol/tests/preview_property_tests.rs`, `crates/remote/tests/it/camera_ipc_tests.rs`.
-- Removed or changed assertions, `#[test]`, `proptest!`: none. The only removed test lines are two `use` lines, each widened with `decode_preview`.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerances): none. Inline `mod tests` changes: none.
-- Added: `test_rlc_client_never_reads_a_foreign_refusal_as_a_frame`, `test_probe_preview_never_reads_a_foreign_refusal_as_a_frame`, `prop_served_preview_is_never_a_response`,
-  `test_longest_response_payload_is_63_bytes`.
+- The new patch differs from the one approved as `08494cce…` by one line: the index blob ids of `AI/VERIFICATION_MATRIX.md`, a file that #1006 also edits, in another row (LKI3).
+- The merge resolved one conflict by hand, in this report. Every other file is the automatic merge result.
+- #1006 changes `scripts/install.sh` (rollback of directory modes), its documentation and the fixtures of three `soos-invariants` modules. It touches no crate, manifest, build profile or `cargo build` command, so it does not interact with this change.
+- On that merged tree this review ran the already-built `soos-invariants` binary: 1748 passed, 0 failed. The full workspace suite was not run again after the merge.
+
+**Second review.** The first review approved fingerprint `d005e7f1…` with one MINOR finding and three SUGGESTIONs. The corrections rewrite parts of the walkthrough (then numbered 494), update two "rows BP1-BP9" comments and reformat one line of BP9. `Cargo.toml`, the guidelines and the verification matrix are unchanged since then. The whole new patch was read again.
+
+The diff compiles `soos-frame` and `soos-camera-v4l` with `opt-level = 3` in dev and test builds, pins this with a new contract (BP9), and documents it. No production source, existing test or tolerance changes.
+
+**Does it hide a real timing leak behind GitHub #631 (VPAD-01)? No.** The late denials came from the mock camera: `MockCameraManager::notify_activity` builds and wipes a 921,600-byte frame between the end of the consensus loop and the denial hold. The production `V4lCameraManager::notify_activity` only stores an `Instant`. The timing test can still see any late work of the daemon itself.
+
+**Does it weaken a test or a security flag? No.**
+
+A small timing residual does exist in the daemon, before and after this change: the last inference is awaited without a bound. The mocks are too fast to show it in either build. The walkthrough now states this correctly, with its rate per request.
+
+No CRITICAL, MAJOR or MINOR finding; one SUGGESTION.
+
+## 2. Test Changes (mechanical listing)
+
+- Test files touched: `tests/invariants/src/build_perf_contract.rs` and `tests/invariants/src/lib.rs` (one comment). The walkthrough matches the pattern by its file name.
+- Removed or changed assertions: none. The only hit of the pattern is the old text of the guidelines table row, which contains the word "assertions".
+- New escape hatches (`#[ignore]`, `should_panic`, `cfg(any())`): none. The two hits for "tolerance" are walkthrough prose; `TOLERANCE_MS` is still 40.
+- Inline `mod tests`: none.
+- Added: `test_bp9_dev_profile_optimizes_the_crates_that_build_and_wipe_frames`.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- **A served preview is now refused**: a `Response` payload is 1 + 32 + two enum varints + two `u64` varints. Canonical minimum 37 bytes. `postcard` accepts non-canonical varints, up to 5 bytes
-  for a `u32` discriminant and 10 for a `u64`, so the maximum the decoder accepts is 33 + 5 + 5 + 10 + 10 = 63. An empty preview is at most 1 + 10 + 5 + 5 + 1 + 10 + 1 = 33 bytes, and a frame
-  of 64 data bytes is at least 71. The two bounds stated in the documents are right → PASS.
-- **The gap between the bounds (1 to 63 data bytes)**: a collision exists there. A 6x4 all-black grey frame with a 7-byte timestamp is exactly 37 bytes and decodes as a `Response`; it was a
-  frame before and is `Protocol` now. No camera geometry is that small, and every fake server used by the two clients' tests sends an empty preview or at least 96 bytes, so nothing real is
-  affected. The documents now state this gap → PASS.
-- **A reply still misread**: a decoded `Response` can no longer reach `decode_preview` in either client, and those are the only two production callers of `decode_preview`. Replies above
-  `MAX_MESSAGE_SIZE` cannot be a `Response`. `Allow` still maps to `Protocol` → PASS.
-- **A foreign refusal read as a verdict**: the nonce is tested before `map_refusal`, joined by `||` with the freshness check → PASS.
-- **Connection reuse and back-off**: a foreign refusal that did not decode as a frame was already `Protocol` (connection dropped, 200..2000 ms back-off, GUI reconnect); that is unchanged. The
-  roughly 1 in 290 that did decode kept the connection and either counted as a frame outcome or ended the view as unsupported; they now take the same `Protocol` path. Bound `Refused`,
-  `RateLimited` and `Unavailable` replies keep the connection as before. `Retryable` is decided before decoding and is untouched → PASS.
-- **Daemon side**: every preview refusal goes through `build_response` with `req.request_id`, so a conforming daemon never triggers the new path → PASS.
-- **"1 in 287"**: an independent simulation of the decoder (3 million random nonces per stamp size, 45, 49 and 51 byte payloads) gives 1 in 289 to 1 in 292, consistent with the claim → PASS.
-- **CI failure**: confirmed in the log of job 160692480355 (run 51973164315): `camera_ipc_tests::test_rlc_client_maps_daemon_replies` panicked at `camera_ipc_tests.rs:77` with "expected a
-  preview error, got a frame" → PASS.
-- **Reworded texts**: the `request_preview` doc comment matches the code (every decoded `Response` ends in `map_refusal` or `Protocol`). Walkthrough section 3 now names `probe_preview`, which did
-  answer `Ok(())` on a misread reply, and its claim that the daemon echoes the nonce of preview requests holds for every preview refusal of the dispatcher → PASS.
+Claims checked against the code:
 
-- **The merge**: `git merge-tree` of the two parents gives the committed tree except for `AI/candid_review_report.md`, the one conflict, where the branch version was kept byte for byte (this
-  review replaces it). Against `main`, the merge commit changes only the nine files of the patch and this report. The one other file both sides touched, `AI/VERIFICATION_MATRIX.md`, keeps
-  `main`'s new row SIT6 and its amended install row → PASS.
-- **Rules brought by `main`** (#1010): `Closes #N` only for a fully delivered issue, and the push and merge loop only for agents of a person with write access. The commits name no issue, so the
-  first does not apply; the second concerns who runs the loop, not this diff. #1006 (install rollback) shares no code with the change → PASS.
+- `dispatcher.rs`: for a service name containing `gdm`, `lock` or `screen`, `notify_activity()` runs after the verdict and just before `hold_denial_until_floor`. The test uses `swaylock`. TRUE.
+- `mock.rs`: `notify_activity` synthesizes a frame and stores it; the replaced frame is wiped on drop. 640 x 480 x 3 = 921,600 bytes. TRUE.
+- `v4l_impl.rs`: `notify_activity` takes a write lock and stores `Instant::now()`. TRUE.
+- `consensus.rs`: a spoof veto ends the loop at the first capture, so its wake falls inside the hold. A non-match runs until the estimate no longer fits; with mocks the estimate falls to about 1 ms, so the loop ends at the floor. TRUE.
+- The `zeroize` override does not reach the wipe. TRUE, checked in the machine code: before the change `Frame::drop` calls an unoptimized `Vec<u8>::zeroize` compiled in `soos-frame`; after it, the wipe is an inlined byte-store loop.
+
+Test binaries that were already built, 20 isolated runs each, run by this review:
+
+| Binary | Passed | Medians of the failed runs (spoof / non-match) |
+|---|---|---|
+| before the change | 16 of 20 | 250.5 to 251 ms / 292.5 to 308.5 ms |
+| after the change | 20 of 20 | none |
+
+These runs were made during the first review; nothing that affects the timing changed since.
+
+The author's raw traces were recomputed:
+
+- The run counts, the medians of the table and the "1062 tests, 10 of 10" claim match.
+- "12 to 58 ms": an earlier traced run shows 12.6 to 58.0 ms around the dispatcher call, as the walkthrough now says. The first review had looked at the finest trace only.
+- "In the failed runs the non-match median was 291 ms or more": the recorded failures are 291.5 and 293 ms. TRUE.
+- "1 of 90 non-match requests late, by 0.09 ms": the trace holds 90 requests with slow inferences and one overrun of 90 microseconds. TRUE.
+
+Scenario tried: a leak in the daemon that the faster build would mask. The override touches only the two frame crates. Work added to the daemon after the floor would still delay the non-match class only, and the test would still compare it with the same 40 ms tolerance. PASS.
 
 ### PAM Concurrency & Deadlines
 
-`crates/pam` is not touched; its client checks the nonce and has no preview decoding → PASS.
+No PAM, IPC or deadline code changes. PASS.
 
 ### Panic Safety & Fail-Closed
 
-No `unwrap`, indexing or arithmetic added in production code. A failed clock read gives 0, which `check_freshness` rejects → PASS.
+No production code changes. `[profile.release]` and `[profile.release-fast]` are untouched: `panic = "unwind"`, `overflow-checks` and `strip` keep their values, and BP1, BP2 and BP8 pass. A per-package `opt-level` does not change `overflow-checks` or debug assertions, which still come from `[profile.dev]`. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- The two client tests assert that the chosen bytes decode as a `PreviewResponse` before using them, so they cannot pass vacuously. Traced on the old code: `soos-remote` returns the frame
-  (`expect_err` panics), `probe_preview` returns `Ok(())`. Both fail → PASS.
-- Header arithmetic of the crafted nonce: 7 one-byte fields, payload 45, `pixels` = 38 (below 128, one varint byte); changing the nonce does not change the length → PASS.
-- The property test is deterministic in outcome (both lengths are outside 37..=63), so it adds no flake → PASS.
-- `test_longest_response_payload_is_63_bytes`, traced on the decoder: `[5, 5, 10, 10]` padded varints all end in a zero byte within the limit and give verdict 0 and reason 0, so the 63-byte
-  payload is accepted; one more byte in any of the four leaves the continuation bit set on the last byte allowed, so each is refused. A field added to `Response` makes it fail, and so
-  forces the 64-byte bound to be looked at again → PASS.
-- `test_rlc_client_maps_daemon_replies` is unmodified and no longer depends on the random nonce → PASS.
+- The timing test is byte-identical to `main`. Without the hold, its first assertion would still fail: a spoof would answer in a few milliseconds against a 210 ms minimum.
+- BP9 can fail: a missing table panics, another `opt-level` or any extra key breaks the equality, and a missing entry in the guidelines row breaks the last assertion.
+- BP9 pins the build setting, not the timing. The timing test remains the behavioural check. PASS.
 
 ### Memory, Bounds & Secrets
 
-Length check before allocation, `Zeroizing` buffers and the absence of logging are unchanged → PASS.
+Scenario tried: the optimizer removing the wipe. The optimized `Frame::drop` still stores zero to every byte and to the spare capacity, because the writes are volatile. This is also what release builds already did. PASS.
 
 ### Supply Chain & Automation
 
-No `Cargo.*`, workflow or script change in the patch; the script changes in the merge are those of `main` → not applicable.
+No dependency, lockfile, workflow or script change. `cargo deny` did not run locally (not installed); CI runs it. PASS.
+
+Local gate:
+
+- Author's workspace run with `umask 022`, before the last edits: 8342 passed, 1 failed (log read by this review).
+- The failure is `model_id_tests::test_camera_device_path_uses_stable_by_id`, which resolves `/dev/video2` on this laptop. The same failure appears in another worktree that does not have this change.
+- On the tree before the merge, this review ran the already-built `soos-invariants` binary, newer than the last Rust edit: 1748 passed, 0 failed. It was started directly, with `CARGO_MANIFEST_DIR` set as cargo sets it; a first start without that variable failed 228 tests that read it at run time, which says nothing about the change. `cargo fmt --all -- --check` is clean.
 
 ### English-Only Policy
 
-PASS.
+All added text is English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-None open, and none new after the merge. Findings of the first review, all resolved in this diff:
+Findings of the first review: 1 (residual understated), 2 (figures) and 3 (stale row range) are resolved; 4 (`umask 022`) was applied.
 
-- **[MINOR]** `crates/gui/src/ipc_camera.rs:252` — doc comment stated the old rule. Reworded.
-- **[MINOR]** `AI/walkthroughs/494_preview_refusal_nonce.md` section 3 — `probe_preview` was not named as a user that checks nothing. Corrected.
-- **[SUGGESTION]** `crates/protocol/tests/preview_property_tests.rs` — the 64-byte bound was hardly guarded. Fixed case added.
-- **[SUGGESTION]** `Docs/IPC_PROTOCOL.md:185` and walkthrough section 4 — frames of 1 to 63 bytes were not mentioned. Added.
+1. **[SUGGESTION]** Follow-up — the residual of the unbounded last inference predates this change and is not fixed here, but the walkthrough names no issue for it. A denial after the floor suggests that the capture was not a spoof. Open an issue to measure it with the real models or to bound it.
+
+The second review also suggested "can be answered after the floor" in the walkthrough; this is done.
 
 ## 5. Final Verdict
 
