@@ -1,6 +1,6 @@
 //! `soos-daemon` loads `[camera.ir_emitter]` fail-closed (GitHub #378, PR 1 of #353; matrix
 //! IRA16): absent means off, every invalid value refuses start-up without echoing the value,
-//! and `mode = "auto"` is accepted with a start-up warning (the emitter is not driven yet).
+//! and `mode = "auto"` is accepted with a start-up warning (the lamp is driven: GitHub #1002).
 
 #![allow(
     clippy::unwrap_used,
@@ -45,7 +45,7 @@ fn test_ira_daemon_default_is_off() {
     );
 }
 
-/// IRA16: a valid section is loaded, with a warning that the daemon does not drive it yet.
+/// IRA16: a valid section is loaded, with a warning that names it.
 #[test]
 fn test_ira_daemon_loads_valid_section_with_warning() {
     let config = DaemonConfig::from_toml_str(SECTION).unwrap();
@@ -120,4 +120,28 @@ fn test_ira_daemon_loads_with_unknown_camera_key() {
     let with_section = DaemonConfig::from_toml_str(&format!("[camera]\nexposure = 3\n{SECTION}"))
         .expect("the section still loads next to an unknown key");
     assert_eq!(with_section.pipeline.ir_emitter.mode, IrEmitterMode::Auto);
+}
+
+/// ILP9 (GitHub #1002): the camera drives the configured control with `mode = "auto"` only,
+/// wherever `[pipeline]` stands in the file.
+#[test]
+fn test_ilp9_auto_mode_reaches_the_camera_configuration() {
+    let pipeline = "[pipeline]\nidle_timeout_secs = 7\n";
+    for text in [
+        SECTION.to_string(),
+        format!("{pipeline}{SECTION}"),
+        format!("{SECTION}\n{pipeline}"),
+    ] {
+        let config = DaemonConfig::from_toml_str(&text).unwrap();
+        let driven = config.pipeline.camera.ir_emitter.as_ref();
+        assert_eq!(driven, config.pipeline.ir_emitter.descriptor.as_ref());
+        assert!(driven.is_some());
+        let warning = config.warnings.iter().find(|w| w.contains("ir_emitter"));
+        assert!(!warning.unwrap().contains("not acted upon"));
+    }
+    let off = SECTION.replace("\"auto\"", "\"off\"");
+    for text in ["", off.as_str()] {
+        let config = DaemonConfig::from_toml_str(text).unwrap();
+        assert!(config.pipeline.camera.ir_emitter.is_none());
+    }
 }

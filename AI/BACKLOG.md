@@ -2093,6 +2093,18 @@ centres could not list it, and its window had no app id the shell could match.
 
 > GitHub-only sub-issues of epic #353 (owner feature intake of 2026-10-12). Their branches are not registered in `scripts/sync_issue.py`. Split item 1 (#378, emitter control and strobe classification) is recorded in `AI/DECISIONS.md` and matrix IRA1–IRA28.
 
+### GitHub #1002 — feat(camera): light the infrared lamp while soos uses the infrared camera (part of split item 4 of #353)
+
+> **Branch**: `feat/ir-lamp-drive`  
+> **Architecture ref**: ADR 2026-12-26 "Infrared Lamp Driven While the Camera Streams"  
+> **VERIFICATION_MATRIX**: ILP1–ILP10 (ILP10 pending on the owner's hardware)
+
+- [x] **#1002.1** — Drive the configured control while the matching camera streams, restore it afterwards
+- [x] **#1002.2** — Do not publish unlit frames while the lamp is driven
+- [x] **#1002.3** — `soos-daemon` and `soos-enroll` use it with `mode = "auto"`
+- [ ] **#1002.4** — Check face unlock in the dark on the real module
+- [ ] Follow-up: find the standard Microsoft control during setup, so nobody types hexadecimal values
+
 ### GitHub #431 — feat(vision): active-illumination on/off differential liveness cues (split item 2 of #353)
 
 > **Branch**: `feat/ir-active-cues`  

@@ -15,7 +15,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::ops::RangeInclusive;
-use std::os::fd::AsRawFd as _;
+use std::os::fd::{AsRawFd as _, RawFd};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
@@ -521,6 +521,14 @@ impl UvcXuDevice {
     pub fn rdev(&self) -> u64 {
         self.rdev
     }
+
+    /// Whether `fd`, a descriptor of this process, is open on the same V4L2 node. `false` when it
+    /// cannot be read. Only this process's own descriptor link is read, never another process.
+    #[must_use]
+    pub fn is_same_node_as(&self, fd: RawFd) -> bool {
+        std::fs::metadata(format!("/proc/self/fd/{fd}"))
+            .is_ok_and(|metadata| std::os::unix::fs::MetadataExt::rdev(&metadata) == self.rdev)
+    }
 }
 
 impl XuControl for UvcXuDevice {
@@ -587,6 +595,17 @@ mod tests {
     }
 
     /// IRA5: request lengths follow the kernel rules.
+    #[test]
+    fn test_ilp2_same_node_compares_device_numbers() {
+        let open = |path: &str| File::open(path).unwrap();
+        let (null, again, zero) = (open("/dev/null"), open("/dev/null"), open("/dev/zero"));
+        let rdev = std::os::unix::fs::MetadataExt::rdev(&null.metadata().unwrap());
+        let control = UvcXuDevice { file: null, rdev };
+        assert!(control.is_same_node_as(again.as_raw_fd()));
+        assert!(!control.is_same_node_as(zero.as_raw_fd()));
+        assert!(!control.is_same_node_as(-1));
+    }
+
     #[test]
     fn test_ira_request_length_rules() {
         assert!(check_request_length(XuQuery::GetLen, 2).is_ok());

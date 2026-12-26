@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 use soos_camera_v4l::{CameraDeviceInfo, CameraEnumerator, PixelFormat};
 use soos_enrollment_cli::service::{
-    enrollment_camera_config, resolve_camera_device_from_config_reported, CameraDeviceChoice,
+    enrollment_camera_config, enrollment_lamp, resolve_camera_device_from_config_reported,
+    CameraDeviceChoice,
 };
 
 struct FakeEnumerator;
@@ -109,4 +110,23 @@ fn test_vco_enroll_full_service_uses_the_choice_opt_in() {
         !body.contains("read_daemon_camera_config"),
         "the opt-in must come from the single camera resolution read"
     );
+}
+
+/// ILP9 (GitHub #1002): enrolment lights the lamp the daemon lights, from the same single read,
+/// and leaves it off for a section the daemon would refuse.
+#[test]
+fn test_ilp9_enrolment_lights_the_configured_lamp() {
+    let section = "[camera.ir_emitter]\nmode = \"auto\"\ndevice = \"3277:0018\"\nunit = 4\n\
+                   selector = 6\non = [1, 3, 2]\noff = [1, 3, 1]\n";
+    let lamp = enrollment_lamp(section).expect("lamp configured");
+    assert_eq!((lamp.unit, lamp.selector), (4, 6));
+    for text in [
+        String::new(),
+        section.replace("auto", "off"),
+        section.replace("unit = 4", "unit = 0"),
+    ] {
+        assert!(enrollment_lamp(&text).is_none(), "{text}");
+    }
+    let source = include_str!("../src/service.rs");
+    assert!(source.contains("camera_config.ir_emitter = config_text"));
 }

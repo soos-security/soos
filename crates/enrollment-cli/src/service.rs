@@ -16,6 +16,7 @@ use soos_biometric_store::{
     AccountBinding, BiometricStore, BiometricStoreError, BiometricTemplate, CredentialSealer,
     KeyLock, MasterKey, SystemdCreds, DEFAULT_BIOMETRICS_DIR, STORE_LOCK_TIMEOUT,
 };
+use soos_camera_v4l::ir_emitter_config::parse_ir_emitter_text;
 use soos_camera_v4l::{
     CameraConfigBuilder, CameraErrorKind, CameraManager, CameraStatus, Frame, MockCameraManager,
     V4lCameraManager,
@@ -269,6 +270,17 @@ pub fn enrollment_camera_config(
         .device_path(device_path)
         .allow_virtual_device(allow_virtual_device)
         .build()
+}
+
+/// The infrared lamp `soos-daemon` lights with the configuration `config_text` (GitHub #1002), so
+/// that enrolment sees the face in the same light. `None` for a section the daemon would refuse.
+#[must_use]
+pub fn enrollment_lamp(
+    config_text: &str,
+) -> Option<soos_camera_v4l::ir_emitter_config::XuEmitterDescriptor> {
+    parse_ir_emitter_text(config_text)
+        .ok()
+        .and_then(|settings| settings.active_descriptor())
 }
 
 /// Notes about the daemon configuration at `config_path`, as
@@ -2494,7 +2506,8 @@ pub fn build_full_service_with_notes(
         ));
         (camera, pipeline)
     } else {
-        let camera_config = enrollment_camera_config(device_path, choice.allow_virtual_camera);
+        let mut camera_config = enrollment_camera_config(device_path, choice.allow_virtual_camera);
+        camera_config.ir_emitter = config_text.as_deref().ok().and_then(enrollment_lamp);
         let camera: Arc<dyn CameraManager> = Arc::new(V4lCameraManager::spawn(camera_config)?);
         (camera, build_real_pipeline(models_dir, pipeline_config)?)
     };

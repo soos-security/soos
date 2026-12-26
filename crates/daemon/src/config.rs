@@ -191,7 +191,7 @@ pub struct PipelineConfig {
     /// `1..=soos_inference_ort::MAX_INTRA_THREADS` at load.
     pub inference_intra_threads: usize,
     /// `[camera.ir_emitter]` (GitHub #378, PR 1 of #353): validated fail-closed at load, `off`
-    /// by default. Not driven by this version of `soos-daemon` (split item 4 of #353).
+    /// by default. With `auto`, its control is also in [`PipelineConfig::camera`] (GitHub #1002).
     pub ir_emitter: soos_camera_v4l::IrEmitterSettings,
     /// Escalating per-UID face back-off tuning (`[pipeline.face_backoff]`, GitHub #507).
     pub face_backoff: soos_policy::FaceBackoffConfig,
@@ -1636,11 +1636,12 @@ impl DaemonConfig {
                 .map_err(|e| DaemonError::Config(format!("Invalid [camera] section: {e}")))?;
             if settings.mode == soos_camera_v4l::IrEmitterMode::Auto {
                 config.warnings.push(
-                    "[camera.ir_emitter] mode = \"auto\" is validated but not acted upon: this \
-                     soos-daemon version never drives the IR emitter"
+                    "[camera.ir_emitter] mode = \"auto\": soos-daemon lights the infrared lamp \
+                     of the configured camera while it uses that camera"
                         .to_string(),
                 );
             }
+            config.pipeline.camera.ir_emitter = settings.active_descriptor();
             config.pipeline.ir_emitter = settings;
         }
 

@@ -13,8 +13,8 @@
 //!
 //! Parsing is fail-closed: an unknown key, a wrong type, a value out of range, a payload above
 //! [`XU_MAX_PAYLOAD_BYTES`], mismatched or identical payloads all make `soos-daemon` refuse to
-//! start. Errors name the key, never the value. `soos-daemon` does not drive the emitter yet
-//! (split item 4 of #353): `mode = "auto"` is validated and reported at start-up only.
+//! start. Errors name the key, never the value. With `mode = "auto"` the control is driven while the
+//! matching camera streams (GitHub #1002, [`crate::ir_lamp`]).
 
 use std::fmt;
 use std::fs::File;
@@ -45,8 +45,8 @@ pub enum IrEmitterMode {
     /// soos never touches the emitter (default; also when the section is absent).
     #[default]
     Off,
-    /// soos may switch the configured control on the matching IR node during its own captures
-    /// (not acted upon by `soos-daemon` before split item 4 of #353).
+    /// soos switches the configured control on the matching IR node during its own captures
+    /// (GitHub #1002).
     Auto,
 }
 
@@ -277,6 +277,15 @@ fn toml_array(bytes: &[u8]) -> String {
 }
 
 impl IrEmitterSettings {
+    /// The control to drive: `Some` only with `mode = "auto"`.
+    #[must_use]
+    pub fn active_descriptor(&self) -> Option<XuEmitterDescriptor> {
+        match self.mode {
+            IrEmitterMode::Auto => self.descriptor.clone(),
+            IrEmitterMode::Off => None,
+        }
+    }
+
     /// The `[camera.ir_emitter]` table text, parsed back by [`parse_camera_table`] into an
     /// equal value.
     #[must_use]
