@@ -57,11 +57,12 @@ PC locked for a week.
 - Two changes between two readings are not seen: 5 s awake, up to 20 s when readings fail. On a locked PC, the same is
   true around a sleep.
 - After a sleep with the PC open before and after it, the history of the day is gone. The page says since when it
-  watches. A reading right after waking makes this rarer (step S3).
+  watches. A reading right after waking (step S3) will keep the history of a PC still locked then, not of one that does
+  not lock for a sleep, or that locks after that reading.
 - A locker that never sets `LockedHint` gives no event.
 - A yes at most 10 s old can name a later unlock, made with a password for example: when it opened nothing, or when the
   lock between the two was not seen.
-- More than 32 locks and unlocks in 24 h: the oldest leave, and nothing says so. The page must say it when it receives 64
+- More than 32 openings in 24 h: the oldest leave, and nothing says so. The page must say it when it receives 64
   events (step S4).
 
 ```sh

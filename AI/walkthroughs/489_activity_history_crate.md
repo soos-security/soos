@@ -12,7 +12,7 @@ no program of soos behaves differently.
 ## 2. Architect
 
 One new crate, `crates/activity`, `std` only, one file. A new domain gets its own crate (`AGENTS.md` "Crate
-Granularity"). The types follow section 3.1 of the spec, except that `EventView` has no `Debug` either.
+Granularity"). The types follow section 3.1 of the spec, and `EventView` lost its `Debug` in the review.
 
 ## 3. Tester
 

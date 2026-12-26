@@ -25,7 +25,7 @@ Owner decisions (2026-12-26):
 
 ### Design in ten lines
 
-1. `soos-remote` reads the lock every 5 s while the switch is on, and once for each
+1. `soos-remote` reads the lock every 5 s while the switch is on, right after waking, and once for each
    `GET /api/activity`.
 2. A new pure crate, `soos-activity`, turns readings into at most 64 locks and unlocks.
 3. Only a change of logind `LockedHint` seen by `soos-remote` makes an event. A "yes" of the
@@ -95,6 +95,7 @@ Two guards on these texts:
 - **One line "Locked" for the present state only.** Past locked periods have no line.
 - While the PC is silent and the page stays visible, the list stays, but the newest line shows its
   start time only, without "so far".
+- **After the oldest opening**, only when the answer holds 64 events: "Older ones are not kept."
 - **Last line**: "soos keeps the time, the place and the count, never what was typed. Any program of
   your account can change the locks and unlocks shown here."
 - The page never says "with your password" and never comments on a missing method.
@@ -119,8 +120,7 @@ One note under the thread, by state of the history:
 
 - Two changes between two readings: 5 s awake, up to 20 s when readings fail.
 - The history of the day, after a sleep with the PC open before and after it (3.3).
-- The oldest events beyond 64, so more than 32 locks and unlocks in 24 h. With 64 events, the last line of the
-  thread says "Older ones are not kept."
+- The oldest events beyond 64, so more than 32 openings in 24 h (2.3 says it on the page).
 - Desktops whose locker never sets `LockedHint` (plain `swaylock` or `hyprlock` without the documented
   wrapper) never show an event. The page keeps the P1 texts and claims nothing.
 - The history is empty after a logout (no linger), an update, a crash, or a restart of `soos-remote`
@@ -200,7 +200,7 @@ pub struct Grant { pub method: Method, pub boot_ms: u64 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State { Locked, Unlocked, NoSession }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)] // no Debug: it says when a person was in front of the PC
 pub struct EventView { pub locked: bool, pub unix_ms: u64, pub method: Option<Method> }
 
 pub struct View {
@@ -258,7 +258,7 @@ impl History {
 | Clock of the PC changed | All times move together with the new clock. Their order against past attempts, which keep the old clock, can be wrong until those attempts leave (24 h) |
 | Sleep, locked before and after | Still one period. The monotonic clock stops, so the watch is not broken |
 | Sleep (the clocks differ by more than 1 s), open before and after | Empties the history. Many PCs lock for a sleep, and one opened just after waking would look open all night |
-| Sleep, another state after | "Locked" is dated before the sleep, "unlocked" after it. A yes from before the sleep is too old to name it |
+| Sleep, another state after | "Locked" is dated before the sleep, "unlocked" after it. A yes from before a sleep of more than 10 s is too old to name it |
 | Restart of `soos-remote` | Empty, new `watching_since` |
 | One to three missed readings | Nothing changes. The age limit of a yes does not grow |
 | More than 20 s awake without a good reading, or the monotonic clock going back | The next good reading empties the history |
@@ -599,7 +599,7 @@ ACT5 to ACT18, ACT24 and ACT25 are the security and privacy invariants. No `ACT`
 | ACT12 | Without a session: `403 login_required` on the tailnet and over Funnel; without `rp_id`: `403 passkeys_not_configured`; cross-site refused | `crates/remote/tests/it/unlock_history_tests.rs::test_act12_only_a_web_session_reads_it` |
 | ACT13 | Exact keys and words of the JSON; no id, account, phone, score, service or reason | `::test_act13_exact_answer` |
 | ACT14 | No `since`, `watching_since` or method in the status, the event stream or `auth/state`, switch on or off | `::test_act14_nothing_leaks_into_open_routes` |
-| ACT15 | Switch off (the default) or no `rp_id`: zero bus reads, zero daemon requests; on: one read per 5 s | `::test_act15_off_reads_nothing` |
+| ACT15 | Switch off (the default) or no `rp_id`: zero bus reads, zero daemon requests; on: one read per 5 s, and one right after waking | `::test_act15_off_reads_nothing` |
 | ACT16 | An own unlock is joined with its word for both `202` answers, also when the reading came before the end of the call; `unlock_flow` never waits for a reading | `::test_act16_own_unlocks` |
 | ACT17 | No file is written and nothing is logged by the crate, the runtime, the client, the table and the handler | `tests/invariants/src/phone_activity_contract.rs::test_act17_memory_only_and_silent` |
 | ACT18 | The history decides nothing: its types are named only by its runtime, its route and `note_own`; the PAM crate never names the kind | `::test_act18_information_only` |
@@ -613,7 +613,7 @@ ACT5 to ACT18, ACT24 and ACT25 are the security and privacy invariants. No `ACT`
 
 **ACT21 covers:**
 
-- every row of 2.2, every note of 2.3, every method and an unknown one;
+- every row of 2.2, every note of 2.3, the line for 64 events, every method and an unknown one;
 - no session: no request sent;
 - session that expires, or is revoked, while the page is open: one refused request, then none, and no line
   of the history left;
@@ -719,7 +719,7 @@ merged first may force an extraction before S2.
 
 | Finding | Answer |
 |---|---|
-| Open before and after a sleep was "still one period": a PC that locks for the sleep and is opened just after waking looked open all night | A new watch starts (3.3). S3 reads right after waking, so this stays rare |
+| Open before and after a sleep was "still one period": a PC that locks for the sleep and is opened just after waking looked open all night | A new watch starts (3.3). S3 reads right after waking, which keeps the history of a PC still locked then. Two kinds of PC still lose it at a sleep: one that does not lock for it, and one whose locker sets `LockedHint` only after that reading |
 | Several limits were worded too strongly | Corrected in 2.4, 3.2 and section 9 |
 | A phone unlock published late could replace a newer one that still waits | Kept: it needs two unlocks from the phone within seconds, and the event then says "Unlocked" |
 
