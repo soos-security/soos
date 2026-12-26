@@ -1,11 +1,13 @@
-# 498: A face denial never waits for a late inference
+# 503: A face denial never waits for a late inference
 
 ## What changed
 
 - `crates/daemon/src/consensus.rs`: a PAM (`Interactive`) run waits for its inference with
   `tokio::time::timeout`, bounded by what is left of the request deadline. On expiry the run is finalized with
   the captures already evaluated. A presence (`Background`) run waits as before.
-- `crates/daemon/tests/it/denial_release_cutoff_tests.rs`: contracts DRC1 to DRC5.
+- `crates/daemon/src/dispatcher.rs`: such a run is always answered `Deny` / `ScoreBelowThreshold`, what a
+  non-root peer gets for a spoof veto.
+- `crates/daemon/tests/it/denial_release_cutoff_tests.rs`: contracts DRC1 to DRC7.
 - ADR 2026-12-26 "A Face Denial Never Waits for a Late Inference", `Docs/DAEMON.md` §4,
   `Docs/POLICY_CRATE.md` §4.2.
 
@@ -24,6 +26,11 @@ An inference is stalled for 3 s against a decision budget of 1 s. Before the cha
 failed, and DRC4 (presence unchanged) passed. After it the five pass. The expected estimate of DRC3 was
 corrected once while writing it: one sample is clamped to 1000 ms and weighs 1/4, so it gives 250 ms.
 
+The first candid review found that the cut-off alone moved the leak from the timing to the verdict. The
+embedding runs only after PAD passed, so a client that tunes its deadline could have a live first capture
+abandoned (`Unavailable`) and a spoof evaluated in time (`Deny`). DRC6 and DRC7 failed on that version and pass
+with the dispatcher rule.
+
 ## Measurements
 
 Throwaway program, not committed: `release-fast`, real SCRFD, MiniFASNet and SFace on a mock camera (640x480,
@@ -38,12 +45,17 @@ ran during parts of both series, so "not loaded" is not an idle PC.
 | spoof veto, not loaded | 100 | 0 | 0 | 5.0 ms | 2.5 ms |
 | spoof veto, loaded | 100 | 2 | 0 | 6.0 ms | 3.9 ms |
 
-An owner who matches got `Allow` in 250 of 250 requests before and after when not loaded. When loaded, 249 of
-250 before and 249 of 250 after:
+Five of the six late non-matches of the "not loaded" row come from one block of 50 requests during which another
+build started; the four other blocks had 1 in 200.
 
-- before, one more `Allow` ended 57 ms after the floor, too late for PAM, and one request ran out of time;
-- after, the one refusal is a cut-off: its third inference had run for 353 ms (estimate 269 ms) at the floor.
-  Whether it would have ended within the 50 ms PAM still waits is not known.
+An owner who matches got `Allow` in time (within the 50 ms PAM still waits after the floor) in 250 of 250
+requests before and after when not loaded. When loaded:
+
+- before, 248 of 250: one `Allow` came 57 ms after the floor, too late for PAM, and one request ran out of time;
+- after, 249 of 250: the one refusal is a cut-off. Its third inference had run for 353 ms (estimate 269 ms) at the
+  floor; whether it would have ended within the 50 ms is not known.
+
+These runs predate the dispatcher rule for abandoned inferences, which changes the reason, not the timing.
 
 ## Limits
 

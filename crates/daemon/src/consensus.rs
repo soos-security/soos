@@ -174,6 +174,10 @@ pub enum ConsensusRun {
         /// Captures refused by the presence face distance gate (GitHub #685): always `0`
         /// unless [`ConsensusContext::min_face_ratio`] turns the gate on.
         too_far_captures: u32,
+        /// Whether the deadline cut off an inference in flight ([`InferencePriority::Interactive`]
+        /// only). Its result is unknown, so an answer must not depend on it: a live face takes
+        /// longer than a spoof, whose embedding is never computed (VPAD-01, GitHub #631).
+        inference_abandoned: bool,
     },
     /// A failure the dispatcher answers with this verdict (clock error, inference job
     /// panic/cancel, `VisionError::Inference`, other `VisionError`).
@@ -275,6 +279,7 @@ fn decided(
     absence_streak: u32,
     suspended: bool,
     too_far_captures: u32,
+    inference_abandoned: bool,
 ) -> ConsensusRun {
     let decision = match aggregator.decision() {
         ConsensusDecision::Allow if suspended => ConsensusDecision::Pending(None),
@@ -288,6 +293,7 @@ fn decided(
         spoof_capture,
         absence_streak,
         too_far_captures,
+        inference_abandoned,
     }
 }
 
@@ -355,8 +361,9 @@ const fn aborted(verdict: Verdict, reason: ReasonClass) -> ConsensusRun {
 ///
 /// Deadline (VPAD-01, GitHub #631): an `Interactive` run never waits past `deadline` for an
 /// inference in flight. That capture is not recorded (no pass, no veto) and the run is finalized
-/// with the captures already evaluated; the job keeps the inference slot until it ends. A
-/// `Background` run answers nobody and waits for its inference.
+/// with the captures already evaluated (`ConsensusRun::Decided::inference_abandoned`); the job
+/// keeps the inference slot until it ends. A `Background` run answers nobody and waits for its
+/// inference.
 ///
 /// Suspend (GitHub #532): `CLOCK_MONOTONIC` and the `Instant` bound of `deadline` stop during
 /// a system suspend, so a run frozen part-way would keep its budget after resume and could
@@ -412,6 +419,7 @@ pub async fn run_face_consensus_gated(
             spoof_capture,
             absence_streak,
             too_far_captures,
+            inference_abandoned,
         } if !gate.tracker.is_attending() => GatedConsensusRun {
             run: ConsensusRun::Decided {
                 decision: ConsensusDecision::Pending(Some(FrameClass::Passing)),
@@ -421,6 +429,7 @@ pub async fn run_face_consensus_gated(
                 spoof_capture,
                 absence_streak,
                 too_far_captures,
+                inference_abandoned,
             },
             attention_refusal: gate.last_refusal,
         },
@@ -465,6 +474,7 @@ async fn consensus_loop(
         }
     };
     let mut suspended = false;
+    let mut inference_abandoned = false;
     // GitHub #685: captures refused by the presence face distance gate (count only).
     let mut too_far_captures: u32 = 0;
     // GitHub #840: the face-in-view marker of the scan, when the caller observes faces.
@@ -593,6 +603,7 @@ async fn consensus_loop(
                                 let budget = deadline.remaining(start_ns);
                                 let Ok(outcome) = tokio::time::timeout(budget, job).await else {
                                     debug!("Inference overran the deadline; finalizing without it");
+                                    inference_abandoned = true;
                                     break;
                                 };
                                 outcome
@@ -797,5 +808,6 @@ async fn consensus_loop(
         absence_streak,
         suspended,
         too_far_captures,
+        inference_abandoned,
     )
 }

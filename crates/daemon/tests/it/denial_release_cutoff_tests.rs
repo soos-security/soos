@@ -1,5 +1,5 @@
 //! Contract tests of the denial release cut-off (review VPAD-01, GitHub #631; ADR 2026-12-26
-//! "A Face Denial Never Waits for a Late Inference"; matrix DRC1–DRC5).
+//! "A Face Denial Never Waits for a Late Inference"; matrix DRC1–DRC7).
 //!
 //! Every face denial is released at the request deadline. A non-match runs captures until that
 //! deadline, so its last inference could overrun it and delay the answer, while a
@@ -40,6 +40,7 @@ use soos_daemon::inference::{
     RESPONSE_WRITE_MARGIN_MS,
 };
 use soos_daemon::pipeline::{current_boot_nanos, current_monotonic_nanos};
+use soos_inference_ort::{AttackType, FaceDetector, PadResult};
 use soos_policy::{ConsensusDecision, FrameClass, ThresholdConfig};
 use soos_protocol::codec::{decode, encode};
 use soos_protocol::types::{ReasonClass, Request, RequestKind, Response, Verdict, CURRENT_VERSION};
@@ -189,16 +190,9 @@ async fn test_drc_background_run_still_waits_for_its_inference() {
     );
 }
 
-/// DRC5: through the dispatcher, an `Auth` whose completing inference overruns is a plain
-/// non-match, issued at the release floor without waiting for that inference.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_drc_dispatcher_answers_a_plain_denial_at_the_floor() {
-    let uid = nix::unistd::getuid().as_raw();
-    let mut options = PipelineOptions::new(current_monotonic_nanos);
-    options.enrolled = vec![(uid, Enrollment::LiveIdentity)];
-    let parts = build_pipeline(options).await;
-    stall_inference(&parts, 3, STALL);
-
+/// Answer to one `Auth` through a real dispatcher with the production reason disclosure:
+/// verdict, reason, and milliseconds between the request and the issued response.
+async fn auth(parts: &PipelineParts, uid: u32) -> (Verdict, ReasonClass, u64) {
     let health = Arc::new(HealthState::new());
     health.set_socket_ready(true);
     health.set_camera_ready(true);
@@ -232,14 +226,88 @@ async fn test_drc_dispatcher_answers_a_plain_denial_at_the_floor() {
     let mut buf = Vec::new();
     client.read_to_end(&mut buf).await.unwrap();
     let response = decode::<Response>(&buf).unwrap();
+    (
+        response.verdict,
+        response.reason_class,
+        response.issued_monotonic_ns.saturating_sub(start_ns) / MS_NS,
+    )
+}
 
+async fn auth_parts(uid: u32) -> PipelineParts {
+    let mut options = PipelineOptions::new(current_monotonic_nanos);
+    options.enrolled = vec![(uid, Enrollment::LiveIdentity)];
+    build_pipeline(options).await
+}
+
+fn assert_plain_denial_at_the_floor(what: &str, answer: (Verdict, ReasonClass, u64)) {
+    let (verdict, reason, issued_ms) = answer;
     assert_eq!(
-        (response.verdict, response.reason_class),
-        (Verdict::Deny, ReasonClass::ScoreBelowThreshold)
+        (verdict, reason),
+        (Verdict::Deny, ReasonClass::ScoreBelowThreshold),
+        "{what}"
     );
-    let issued_ms = response.issued_monotonic_ns.saturating_sub(start_ns) / MS_NS;
     assert!(
         issued_ms >= BUDGET_MS && u128::from(issued_ms) < STALL.as_millis(),
-        "issued {issued_ms} ms after the request"
+        "{what}: issued {issued_ms} ms after the request"
     );
+}
+
+/// DRC5: through the dispatcher, an `Auth` whose completing inference overruns is a plain
+/// non-match, issued at the release floor without waiting for that inference.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_drc_dispatcher_answers_a_plain_denial_at_the_floor() {
+    let uid = nix::unistd::getuid().as_raw();
+    let parts = auth_parts(uid).await;
+    stall_inference(&parts, 3, STALL);
+    assert_plain_denial_at_the_floor("third capture", auth(&parts, uid).await);
+}
+
+/// DRC6: the answer never says that a capture was abandoned. The embedding runs only after the
+/// presentation-attack check passed, so only a live face can overrun there: an owner, a
+/// stranger and a spoof must get the same verdict and reason even when the very first capture
+/// is the abandoned one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_drc_abandoned_first_capture_answers_like_a_spoof() {
+    let uid = nix::unistd::getuid().as_raw();
+
+    let spoof = auth_parts(uid).await;
+    spoof
+        .pad
+        .set_result(PadResult::spoof(0.05, AttackType::ScreenReplay));
+    // A root peer receives the detailed reason of the veto (`ReasonDisclosure::RootOnly`).
+    let (verdict, reason, _) = auth(&spoof, uid).await;
+    let vetoed = if uid == 0 {
+        ReasonClass::PadFailed
+    } else {
+        ReasonClass::ScoreBelowThreshold
+    };
+    assert_eq!((verdict, reason), (Verdict::Deny, vetoed), "spoof");
+
+    for (what, stranger) in [("owner", false), ("stranger", true)] {
+        let parts = auth_parts(uid).await;
+        parts.other_identity.store(stranger, Ordering::SeqCst);
+        stall_inference(&parts, 1, STALL);
+        assert_plain_denial_at_the_floor(what, auth(&parts, uid).await);
+    }
+}
+
+/// DRC7: captures without a face before the abandoned one do not show through either: the
+/// reason is not `NoFace`, which a spoof seen at the same instant would not get.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_drc_abandoned_capture_after_empty_ones_answers_like_a_spoof() {
+    let uid = nix::unistd::getuid().as_raw();
+    let parts = auth_parts(uid).await;
+    let face = parts
+        .detector
+        .detect(&vec![0; 640 * 480 * 3], 640, 480)
+        .unwrap();
+    parts.detector.set_detections(Vec::new());
+    stall_inference(&parts, 1, STALL);
+    let detector = Arc::clone(&parts.detector);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(BUDGET_MS / 3)).await;
+        detector.set_detections(face);
+    });
+    assert_plain_denial_at_the_floor("after empty captures", auth(&parts, uid).await);
+    assert_eq!(parts.inferences(), 1, "the face was reached and stalled");
 }
