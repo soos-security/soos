@@ -23,6 +23,7 @@ crates/vision/
     ├── ir_active.rs    # Lit/unlit active-illumination cues (veto only, provisional, uncalibrated)
     ├── ir_liveness.rs  # PadInputModality, fail-closed IR gate, DEFAULT_IR_PAD_THRESHOLD
     ├── pad_fusion.rs   # Multi-scale PAD fusion (mean live probability)
+    ├── preview_image.rs # Bounded camera preview frames for soos-daemon (§2.8)
     ├── quality.rs      # Pre-PAD face quality gate (face size, Laplacian sharpness)
     ├── letterbox.rs    # Letterbox params/resize (wrappers over soos_inference_ort::letterbox)
     ├── matcher.rs      # Cosine similarity and template verification
@@ -420,6 +421,19 @@ structure. A frame that cannot be converted or measured is not usable (fail safe
 pure, allocation-bounded (two 64-cell arrays), logs nothing and keeps no pixel. The daemon calls
 it only for zero-face captures of the presence (`Background`) consensus, never on the PAM path.
 The thresholds are pinned by `soos-invariants` and await hardware calibration (`tests/physical`).
+
+### 2.8 Camera Preview Frames (`preview_image.rs`, GitHub #196, #305, #671)
+
+`preview_image_for_frame` and `remote_preview_image_for_frame` prepare the frame that `soos-daemon` puts in a
+`PreviewResponse`: bounded in bytes and in size, greyscale for an infrared frame, an explicit empty image when the
+frame cannot be converted. The rules are in `Docs/IPC_PROTOCOL.md`, "Preview frame size".
+
+The module came from `soos-daemon` (ADR 2026-12-26 "Preview Frame Preparation Moves From `soos-daemon` to
+`soos-vision`"), which re-exports it as `soos_daemon::preview_image` and `soos_daemon::preview`. It is the only module
+of this crate that uses `soos-protocol` (two preview constants), and the authentication modules never use it (SPL25).
+Who may receive a preview is decided in the daemon only. A `PreviewImage` and every intermediate buffer are zeroized,
+and the module has no log, file or socket. Its tests stay in `soos-daemon` (`preview_downscale_tests`,
+`preview_ir_sensor_tests`, `preview_remote_view_tests`), unchanged: run them after a change here.
 
 ## 3. Performance & Latency Budget (Criterion V5)
 

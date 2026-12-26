@@ -9,6 +9,7 @@
 //! - Format-aware PAD policy: fail-closed IR gate and stricter threshold for `Grey` frames
 //! - Active-illumination lit/unlit differential cues for IR frames (veto only, uncalibrated)
 //! - Pre-PAD face quality gate: minimum face size and optional PAD crop sharpness floor
+//! - Preparation of the camera preview frames served by `soos-daemon` (bounded, no I/O)
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +25,7 @@ pub mod matcher;
 pub mod pad_fusion;
 pub mod pipeline;
 pub mod pose;
+pub mod preview_image;
 pub mod quality;
 pub mod scene;
 

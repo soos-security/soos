@@ -310,7 +310,7 @@ The rate limit is shared by every preview client of one UID (GUI and companion).
 
 #### Preview frame size (GitHub #196, CAM-14)
 
-A raw capture can exceed `MAX_PREVIEW_MESSAGE_SIZE` (2 MiB; a 1920x1080 YUYV frame is 4,147,200 bytes). The daemon therefore prepares every frame with `soos_daemon::preview::preview_image_for_frame` before encoding:
+A raw capture can exceed `MAX_PREVIEW_MESSAGE_SIZE` (2 MiB; a 1920x1080 YUYV frame is 4,147,200 bytes). The daemon therefore prepares every frame with `soos_daemon::preview::preview_image_for_frame` (defined in `soos-vision`, `crates/vision/src/preview_image.rs`) before encoding:
 
 - a frame at most `MAX_PREVIEW_WIDTH` (640) pixels wide, or a compressed MJPEG frame of any width, whose payload fits `MAX_PREVIEW_PIXEL_BYTES` (`MAX_PREVIEW_MESSAGE_SIZE - 1024`) is forwarded unchanged (format, size and bytes);
 - a larger frame is downscaled by integer decimation to at most 640 pixels wide and within the budget: `Grey` stays `Grey` (format `1`), `Rgb24` / `YUYV` / `NV12` / `MJPEG` become RGB24 (format `0`; MJPEG is decoded with the bounded `soos_vision::convert_to_rgb`);
@@ -473,7 +473,10 @@ its own point and learn `LEFT(SHA-256(PIN), 16)`, which is PIN-equivalent toward
 is accepted, since root can read the PAM process memory anyway. The relay protects the PIN
 against a daemon that logs or keeps what it relays, and, with the `SO_PEERCRED` root check
 below, against a non-root impostor on the socket; it does not protect against a compromised
-root.
+root. The daemon forwards only the point of a device that first proved, with a verified silent
+assertion, that it holds an enrolled credential (GitHub #928). A device that can forward the
+probe to the genuine key (placed inline, for example) passes that proof and can still swap the
+point.
 
 **Opt-in prompt and retry floor** (review MAJOR-2). The module asks a PIN only on a stack whose
 `pam_soos.so` line carries the `key_pin` argument (off by default, `Docs/PAM_MODULE.md`); on any
