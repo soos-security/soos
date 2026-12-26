@@ -2,11 +2,18 @@
 
 - **Date**: 2026-12-26
 - **Target Branch**: `fix/denial-timing-test-flake`
-- **Base (merge-base)**: `b9847b5e`
-- **Reviewed-Diff-Fingerprint**: `08494cce7ad10574ce665c16abed973d4aba2ff65882e2939004845052a7bc09`
+- **Base (merge-base)**: `aadbf9dd` (`main` merged in the branch by `1ebffd10`; the earlier reviews were against `b9847b5e`)
+- **Reviewed-Diff-Fingerprint**: `4d241997243df3185a75a9370a277aba40389cbf1ef93c78a196dd5d7de0073f`
 - **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/494_denial_timing_test_flake.md`, `Cargo.toml`, `Docs/SECURITY_AND_QUALITY_GUIDELINES.md`, `tests/invariants/src/build_perf_contract.rs`, `tests/invariants/src/lib.rs`
 
 ## 1. Executive Summary
+
+**Confirmation after the merge of `main` (`aadbf9dd`, #1006).** The verdict stands.
+
+- The new patch differs from the one approved as `08494cce…` by one line: the index blob ids of `AI/VERIFICATION_MATRIX.md`, a file that #1006 also edits, in another row (LKI3).
+- The merge resolved one conflict by hand, in this report. Every other file is the automatic merge result.
+- #1006 changes `scripts/install.sh` (rollback of directory modes), its documentation and the fixtures of three `soos-invariants` modules. It touches no crate, manifest, build profile or `cargo build` command, so it does not interact with this change.
+- On the merged tree this review ran the already-built `soos-invariants` binary: 1748 passed, 0 failed. The full workspace suite was not run again after the merge.
 
 **Second review.** The first review approved fingerprint `d005e7f1…` with one MINOR finding and three SUGGESTIONs. The corrections rewrite parts of walkthrough 494, update two "rows BP1-BP9" comments and reformat one line of BP9. `Cargo.toml`, the guidelines and the verification matrix are unchanged since then. The whole new patch was read again.
 
@@ -84,7 +91,7 @@ Local gate:
 
 - Author's workspace run with `umask 022`, before the last edits: 8342 passed, 1 failed (log read by this review).
 - The failure is `model_id_tests::test_camera_device_path_uses_stable_by_id`, which resolves `/dev/video2` on this laptop. The same failure appears in another worktree that does not have this change.
-- On the final tree, this review ran the already-built `soos-invariants` binary, newer than the last Rust edit: 1748 passed, 0 failed. It was started directly, with `CARGO_MANIFEST_DIR` set as cargo sets it; a first start without that variable failed 228 tests that read it at run time, which says nothing about the change. `cargo fmt --all -- --check` is clean.
+- On the tree before the merge, this review ran the already-built `soos-invariants` binary, newer than the last Rust edit: 1748 passed, 0 failed. It was started directly, with `CARGO_MANIFEST_DIR` set as cargo sets it; a first start without that variable failed 228 tests that read it at run time, which says nothing about the change. `cargo fmt --all -- --check` is clean.
 
 ### English-Only Policy
 
