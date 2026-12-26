@@ -1938,25 +1938,26 @@ impl ConnectionDispatcher {
 
         // Step 6f: Elevation policy (security review 2026-11-10, DIPC-04 / GitHub #512). With
         // the shipped default (`[auth] elevation = "deny"`, owner ruling, `AI/DECISIONS.md`
-        // ADR 2026-12-03) every face `Auth` whose canonical service (aliases included, GitHub
-        // #560, one table shared with the PAM module) grants privilege is refused before any
-        // pipeline step: the daemon is the trust boundary, a caller that sets `service`
-        // itself gains nothing. Only an owner who wrote `elevation = "allow"` reaches the
-        // match. This check is additive-only: it can never grant what the local-session and
-        // SO_PEERCRED checks above did not already allow (see §7 of
-        // `AI/architect_spec_face_service_scope.md`).
+        // ADR 2026-12-03) every face `Auth` whose service is not a known login or lock screen
+        // (allow list, GitHub #927) is refused before any pipeline step: the daemon is the
+        // trust boundary, a caller that sets `service` itself gains nothing. Only an owner who
+        // wrote `elevation = "allow"` lets the others reach the match. The name in the log is
+        // the peer's, hence `?`, which escapes it. This check is additive-only: it can never
+        // grant what the local-session and SO_PEERCRED checks above did not already allow
+        // (see §7 of `AI/architect_spec_face_service_scope.md`).
         if req.kind == RequestKind::Auth
             && self.auth.elevation == ElevationPolicy::Deny
-            && soos_protocol::service::is_elevation_service(&req.service)
+            && !self.auth.accepts_face(&req.service)
         {
             self.log_rejection(|suppressed| {
                 warn!(
                     uid = req.uid_hint,
-                    service = %req.service,
+                    service = ?req.service,
                     suppressed,
-                    "[auth] elevation = deny refuses face authentication for a privilege-\
-                     granting service; password fallback (set [auth] elevation = \"allow\" \
-                     in daemon.toml to opt in)"
+                    "[auth] elevation = deny refuses face authentication for a service that is \
+                     not a known login or lock screen; password fallback (daemon.toml: add a \
+                     lock screen to [auth] extra_face_services, or set [auth] elevation = \
+                     \"allow\" for every service, sudo included)"
                 );
             });
             let encoded = self.build_response(

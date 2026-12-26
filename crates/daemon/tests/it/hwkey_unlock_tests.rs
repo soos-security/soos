@@ -270,6 +270,8 @@ struct Options {
     stick_lock_timeout: Option<Duration>,
     /// The boot clock of the dispatcher (the system's for every earlier test).
     boot_clock: fn() -> Result<u64, soos_daemon::DaemonError>,
+    /// `[auth] elevation` (`allow` for every earlier test).
+    elevation: ElevationPolicy,
 }
 
 impl Options {
@@ -285,6 +287,7 @@ impl Options {
             connection_timeout_ms: 5_000,
             stick_lock_timeout: None,
             boot_clock: soos_daemon::pipeline::current_boot_nanos,
+            elevation: ElevationPolicy::Allow,
         }
     }
 }
@@ -346,7 +349,8 @@ async fn harness_with(opts: Options) -> Harness {
         parts.components.clone(),
     )
     .with_auth_config(AuthConfig {
-        elevation: ElevationPolicy::Allow,
+        elevation: opts.elevation,
+        ..AuthConfig::default()
     })
     .with_account_name_fn(alice_name)
     .with_password_lock_fn(if opts.password_locked {
@@ -692,6 +696,38 @@ async fn test_hwk29_key_only_keeps_the_gates() {
     assert!(!ex.challenged);
     assert_eq!(verdict(&ex), (Verdict::Unavailable, ReasonClass::Timeout));
     assert_eq!(h.opens.load(Ordering::SeqCst), 0);
+}
+
+/// GitHub #927: a service refused by the default `[auth]` policy never reaches the key, in any
+/// key mode, camera available or not.
+#[tokio::test]
+async fn test_efs6_a_refused_service_never_reaches_the_key() {
+    for mode in [KeyMode::KeyOnly, KeyMode::KeyAndFace, KeyMode::Fallback] {
+        let h = harness_with(Options {
+            elevation: ElevationPolicy::default(),
+            ..Options::new(Some(mode))
+        })
+        .await;
+        h.parts.camera.never_ready.store(true, Ordering::SeqCst);
+        for (nonce, service) in [(0x51, "doas"), (0x52, "site-setuid-helper")] {
+            let request_id = [nonce; 32];
+            let mut stream = UnixStream::connect(&h.sock).await.unwrap();
+            let request = Request {
+                service: service.into(),
+                ..request(request_id, u64::MAX)
+            };
+            stream.write_all(&encode(&request).unwrap()).await.unwrap();
+            let ex = relay_client(&mut stream, request_id, Client::Pin(PIN)).await;
+            assert!(!ex.challenged, "{mode:?} {service}");
+            assert_eq!(
+                verdict(&ex),
+                (Verdict::Unavailable, ReasonClass::PolicyRefused),
+                "{mode:?} {service}"
+            );
+        }
+        assert_eq!(h.opens.load(Ordering::SeqCst), 0, "{mode:?}: no key opened");
+        assert_eq!(h.parts.camera.wakes(), 0, "{mode:?}: no camera wake");
+    }
 }
 
 #[tokio::test]

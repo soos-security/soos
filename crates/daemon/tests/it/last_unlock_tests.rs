@@ -88,6 +88,7 @@ async fn face() -> Face {
     )
     .with_auth_config(AuthConfig {
         elevation: ElevationPolicy::Allow,
+        ..AuthConfig::default()
     })
     .with_unlock_grants(grants.clone());
     Face {
@@ -215,6 +216,17 @@ async fn test_act7_only_the_yes_for_a_session_is_noted() {
     face.parts.other_identity.store(false, Ordering::SeqCst);
     assert_eq!(auth(&face, "swaylock").await, Verdict::Allow);
     assert!(noted(), "the rig does note a session");
+}
+
+/// GitHub #927: `doas` and `please` open no session either.
+#[tokio::test]
+async fn test_efs7_doas_and_please_are_not_noted_as_an_unlock() {
+    let face = face().await;
+    for service in ["doas", "please"] {
+        assert_eq!(auth(&face, service).await, Verdict::Allow, "{service}");
+        let noted = face.grants.view(own_uid(), current_boot_nanos().unwrap());
+        assert!(noted.is_none(), "{service}");
+    }
 }
 
 /// ACT9: an account reads its own slot only, for thirty seconds, and never without a clock.
