@@ -11,12 +11,22 @@
 )]
 
 use soos_biometric_store::{BiometricStore, BiometricTemplate, MasterKey};
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 use zeroize::Zeroizing;
 
+/// `0755` under `umask 002` too: the store refuses a group-writable directory, not a readable one.
+fn tempdir_0755() -> TempDir {
+    tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o755))
+        .tempdir()
+        .expect("tempdir")
+}
+
 #[test]
 fn test_b4_full_crud_lifecycle() {
-    let tmp = TempDir::new().expect("tempdir");
+    let tmp = tempdir_0755();
     let key = MasterKey::generate().expect("key");
     let store = BiometricStore::new(tmp.path(), key).expect("store");
 
@@ -97,7 +107,7 @@ fn test_b4_full_crud_lifecycle() {
 
 #[test]
 fn test_delete_securely_overwrites_before_unlink() {
-    let tmp = TempDir::new().expect("tempdir");
+    let tmp = tempdir_0755();
     let key = MasterKey::generate().expect("key");
     let store = BiometricStore::new(tmp.path(), key).expect("store");
 
@@ -149,7 +159,7 @@ fn test_delete_securely_overwrites_before_unlink() {
 
 #[test]
 fn test_biometric_store_rejects_symlink_template_path() {
-    let tmp = TempDir::new().expect("tempdir");
+    let tmp = tempdir_0755();
     let key = MasterKey::generate().expect("key");
     let store = BiometricStore::new(tmp.path(), key).expect("store");
 

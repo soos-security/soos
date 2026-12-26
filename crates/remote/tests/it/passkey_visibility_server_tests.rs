@@ -93,7 +93,7 @@ fn owner_and(devices: &[&Authenticator]) -> Vec<StoredPasskey> {
 
 /// A Funnel-and-unlock harness with Web Push wired to `transport` (detailed previews).
 async fn start_with_push(transport: &FakeTransport) -> Harness {
-    start_with_push_in(tempfile::tempdir().unwrap(), transport).await
+    start_with_push_in(tempdir_0755(), transport).await
 }
 
 async fn start_with_push_in(dir: tempfile::TempDir, transport: &FakeTransport) -> Harness {
@@ -534,7 +534,7 @@ async fn test_rpv_registration_pushes_passkey_added() {
 #[tokio::test(start_paused = true)]
 async fn test_rpv_change_while_stopped_is_reported_at_start() {
     let (capture, _guard) = capture_logs();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let owner = Authenticator::owner();
     let planted = Authenticator::device(0x65, b"planted-while-stopped");
     write_store(
