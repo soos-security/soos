@@ -1531,15 +1531,16 @@ fn padlock(screen: &str) -> Vec<(i32, i32)> {
         });
         if place.is_some() {
             at = place;
-        } else if part.contains("2;229;155;220") {
+        } else if part.contains("2;229;155;220") || part.contains("2;176;104;168") {
             drawn.extend(at.take().filter(|(_, column)| *column > 1));
         }
     }
     drawn
 }
 
-/// SSC35: the padlock lives right below the page, cell by cell and inside the window. It is not there
-/// when the page needs the room, in plain text, or when the login of this PC is at risk.
+/// SSC35: the padlock comes out of the ground right below the page, and lives there, cell by cell and
+/// inside the window. It is not there when the page needs the room, in plain text, or when the login
+/// of this PC is at risk.
 #[test]
 fn test_ssc35_the_padlock_lives_below_the_page() {
     for rows in [24, 44] {
@@ -1557,6 +1558,9 @@ fn test_ssc35_the_padlock_lives_below_the_page() {
         }
         assert!(walk.windows(2).all(|w| (w[0].1 - w[1].1).abs() <= 1));
         assert!(walk.iter().all(|at| at.1 <= 80 - 7), "{walk:?}");
+        // It comes out of the ground: its shackle first, on the lowest of its rows.
+        let ground = walk.iter().map(|at| at.0).max();
+        assert_eq!(Some(walk[0].0), ground, "{walk:?}");
         // Right below the keys of the page, whatever the height of the window.
         let all = s.all();
         let page = &all[..all.rfind("Enter").expect("the keys")];
@@ -1564,7 +1568,7 @@ fn test_ssc35_the_padlock_lives_below_the_page() {
         let keys: i32 = page[page[..keys].rfind('[').unwrap() + 1..keys]
             .parse()
             .expect("its number");
-        let lowest = i32::from(rows).min(keys + 6);
+        let lowest = i32::from(rows).min(keys + 5);
         assert!(
             walk.iter().all(|at| at.0 > keys && at.0 <= lowest),
             "{keys} {walk:?}"
@@ -1670,13 +1674,15 @@ fn test_ssc38_the_padlock_runs_on_the_progress_line() {
                 .parse()
                 .unwrap();
             for (y, x) in padlock(picture) {
-                assert!((row - 5..row).contains(&y), "{y} is not on the line {row}");
+                assert!((row - 4..row).contains(&y), "{y} is not on the line {row}");
                 assert!(x + 7 <= cols, "{x}");
                 if picture.contains(" of 100") {
                     build.push(x);
+                    // It is three rows high; the last jumps of the step before are over by now.
+                    assert!(y >= row - 3 || !picture.contains("100 of 100"), "{y} {row}");
                 } else {
                     // The step is done: it is one row higher than when it stands.
-                    jumped |= y == row - 5;
+                    jumped |= y == row - 4;
                 }
             }
         }

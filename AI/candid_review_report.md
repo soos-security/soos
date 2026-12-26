@@ -2,13 +2,21 @@
 
 - **Date**: 2026-12-26
 - **Target Branch**: `feat/setup-pixel-logo`
-- **Base (merge-base)**: `309fc5b8`
-- **Reviewed-Diff-Fingerprint**: `36ca257ea0f1a4f63aa12a3bb2acaf401e193ae9d338c3c0d10b081c2f9d64a1`
+- **Base (merge-base)**: `58ce053b` (`main` merged in the branch by `cb626cb8`; the first five reviews were against `309fc5b8`)
+- **Reviewed-Diff-Fingerprint**: `2c0c7812bcc50fa883943bcc7e6cea6278d80a011c7c1cd384323ca0836c853a`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_setup_single_screen.md`, `AI/walkthroughs/483_setup_slats_and_padlock.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `scripts/setup_logo.awk` (removed), `scripts/setup_slats.awk` (new), `setup.sh`, `tests/invariants/src/setup_screen_contract.rs`
 
 ## 1. Executive Summary
 
-**Fifth review (same day, commit `784532b4`, which replaces `25107645`)**: the two MINOR findings and the two suggestions of the fourth review (14 to 17) are resolved, and the
+**Seventh review (same day, two lines of `setup.sh` in the working tree on top of `130a4ef3`)**: findings 18 and 19 are resolved. Tried with the functions alone: 28000 steps awake at a question
+and on the progress line give no drawing of its sleep, it still blinks when it stands and still sleeps after 30 s; a walk cut by Enter is no longer finished on the problem page (0 of 300, 99
+before). 43 `ssc` tests passed. One new suggestion (20). Still open: 4 (MINOR, cosmetic, accepted) and 20.
+
+**Sixth review (same day, commit `130a4ef3` on top of the merge `cb626cb8`)**: the padlock is smaller (5 x 3 cells) and plays short scenes (owner decision, not debated). The merge of `main` changes
+none of the 9 files of this branch beyond `main`'s own lines, and has no conflict marker. For a person who runs the setup no defect above MINOR was found: no text covered, no
+leftover, nothing outside the window, no error of bash. New: one MINOR, cosmetic finding (18) and one suggestion (19). Finding 9 is resolved; still open: 4 (MINOR, cosmetic, accepted).
+
+**Fifth review (same day, commit `784532b4`, now `0d350d3d`, which replaces `25107645`)**: the two MINOR findings and the two suggestions of the fourth review (14 to 17) are resolved, and the
 corrections add no new defect. Still open on the branch: 4 (MINOR, cosmetic, accepted, in the limits of the walkthrough) and 9 (SUGGESTION, one sentence of the walkthrough).
 
 **Fourth review (same day, commit `25107645`, which replaces `fc42f877`)**: the four findings of the third review (10 to 13) are resolved, the random test included. The
@@ -53,6 +61,9 @@ over text. No CRITICAL or MAJOR defect was found in the first two versions.
   two are now stricter. SSC16 goes up to SSC38. SSC38 is new. Contract migration recorded in the ADR and the walkthrough: no weakening.
 - Fifth review: the assertions of `test_ssc37_the_progress_is_under_its_step` are the same, now run for two locales (the diff shows them as removed and added because of the
   indentation). New: `test_ssc37_a_strange_byte_does_not_hide_the_step`. Both describe failures reproduced on `25107645`.
+- Sixth review: one assertion changed, in SSC38: the padlock must be in the four rows above the line instead of five, which is stricter; its jump is looked for one row higher than its new
+  height. New conditions: it comes out of the ground from its lowest row (SSC35) and stands three rows high at the end of the build (SSC38). `padlock()` also counts the second pink, the
+  shackle, so it sees more. No weakening. For the whole branch the removed assertions are still the 12 of the old SSC34.
 
 ## 3. Deep Reasoning Audit
 
@@ -94,6 +105,11 @@ over text. No CRITICAL or MAJOR defect was found in the first two versions.
 - Fifth review, `draw_bar` against `25107645`: 26694 lines, no difference; 73 characters and valid UTF-8 with a locale that is not installed. A whole run through four sizes: text covered 0,
   leftovers 0, outside 0. PASS
 
+- Sixth review, whole runs at 24x80, 20x60, 23x61 and 60x200, one through 14 window sizes, one failed run, one minute at a question (it nods off, sleeps, wakes on a key), and one with bash 5.3 and
+  GNU awk: text covered 0, leftovers 0 (its `z` included), messages of bash 0, nothing outside the window apart from the instant of a new size. PASS
+- Sixth review, `draw_lock`: every drawing named in `setup.sh`, also with its eyes shut, at three places (180 drawings): always 8 half rows of 16 half cells. But a blink while it sits: FINDING 18.
+- Sixth review, `act`, `go`, `resting`, `live` under `set -euo pipefail`: empty scenes, a scene cut by a key, by a new step or by the password, a goal outside the page: bounded, no unset variable. PASS
+
 ### PAM Concurrency & Deadlines
 
 - `crates/pam` is not touched. PASS
@@ -121,6 +137,8 @@ over text. No CRITICAL or MAJOR defect was found in the first two versions.
 - Fourth review, `Drop for Screen`: `finish` keeps the status it read before the drop, and the standard library sends no signal to a child already waited for, so the code is right and no
   other process can be hit. PASS
 - Fifth review: 43 `ssc` tests passed; the two SSC37 passed three times on 2 processors with 6 busy loops.
+- Sixth review: 43 `ssc` tests passed. SSC35 and SSC38 passed on 2 processors with 6 busy loops, SSC35 also 4 times at once. The wait of SSC35 has a margin: the first walk now comes after about 10 s
+  of the 30 allowed. The painter took 0.34 s of processor time in 8 s (0.29 s for `784532b4`), in line with the spec.
 - SSC36 fails when all slats rise together (it needs an open centre with a closed edge); SSC35 compares counts at places
   where nothing may be drawn. These were judged by reading, not by mutation.
 
@@ -156,7 +174,7 @@ Findings of the first version:
 
 New:
 
-9. **[SUGGESTION]** `AI/walkthroughs/483_setup_slats_and_padlock.md`, section 7: "in the smallest window" is not exact. It was seen at 24 x 80, the
+9. **[SUGGESTION] RESOLVED in `130a4ef3`** `AI/walkthroughs/483_setup_slats_and_padlock.md`, section 7: "in the smallest window" is not exact. It was seen at 24 x 80, the
    usual size of a new terminal, not only at 20 x 60.
 
 Third review (commit `fc42f877`), as written then, with the state now:
@@ -184,6 +202,18 @@ Fourth review (commit `25107645`), as written then, with the state now:
     Correction: cut strings of spaces, then replace the spaces with `FULL` or `EMPTY`.
 16. **[SUGGESTION] RESOLVED in `784532b4`** `setup.sh` (`find_reason`) — after a failure it still reads the whole log line by line in bash, which `work` no longer does for its cost. The same filter would do.
 17. **[SUGGESTION] RESOLVED in `784532b4`** `AI/architect_spec_setup_single_screen.md`, "2 to 4 s between two ideas": it is 15 to 34 steps of about 0.1 s, so 1.5 to 3.5 s.
+
+Sixth review (commit `130a4ef3`):
+
+18. **[MINOR] RESOLVED** `setup.sh:398` with `setup.sh:352` — when it blinks while it sits (`cdd00`, `crd00`, `qdd00`), the drawing becomes `csd00`, the one of its sleep, so a `z` shows for 0.2 s although it is awake. Seen
+    in 3 of 4 runs on the last page, about 5 s after it opened, and it can happen while it waits for the count. Cosmetic. Smallest correction: no blink while it sits, `|| [[ "${shape}" == ?b* || "${shape:3:1}" == 0 ]]`.
+19. **[SUGGESTION] RESOLVED** `setup.sh` (`attempt`, `MOOD=worry`) against `AI/architect_spec_setup_single_screen.md:129` — "it does not walk there": a walk cut by Enter on an earlier page is finished on the problem page, as
+    `LOCK_GOAL` stays (99 of 300 simulated cases). Correction: `LOCK_GOAL="${LOCK_X}"` where the mood is set.
+
+Seventh review:
+
+20. **[SUGGESTION]** `setup.sh:1023` — a walk cut there can leave the padlock on an odd half cell. When it later sits, sleeps, hops or jumps there, up to four cells of its
+    shackle need three colours (`cdd00`, `cd=41`, `osu41` measured), and a cell has only two: the shackle loses its corners. Cosmetic, until its next walk or key. `choose` avoids it with `LOCK_X=$((LOCK_X / 2 * 2))`; the same here would do.
 
 Not checked: bash 5.0 and 5.1; busybox awk with this commit; a real `sudo`, `sudo-rs`, `doas`, installation, Tailscale or phone; the look in a real terminal window; no mutation of the new tests.
 
