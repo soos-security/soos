@@ -11,14 +11,17 @@
 //! - crash guard: `main.qml` imports only `QtQuick` and `org.kde.plasma.plasmoid` and loads the
 //!   card through a `Loader` (the greeter does not check the wallpaper component);
 //! - no unlock path, no input handler, the card subtree disabled;
-//! - one Plasma5Support `executable` source with a fixed absolute command, at most one run at
-//!   a time, a watchdog and a stale-view reset; no other process, network or file API;
+//! - one Plasma5Support `executable` source with two fixed absolute commands (the state, at most
+//!   one run at a time, and the design of GitHub #1008, read once), a watchdog and a stale-view
+//!   reset; no other process, network or file API;
 //! - the closed output vocabulary of `soos-lockstatus --once --format text` and only four
 //!   shown states (the double-blink prompt is its own state, owner decision 2026-12-19);
 //! - the `/etc/soos/lockwidget.disable` kill switch and reduced motion;
 //! - no logging at all, `stderr` never read;
-//! - brand palette, motion tokens, star and layout mirror their sources; documentation and ADR;
-//! - a change set touching the package leaves PAM, the daemon, the protocol and the bridge alone.
+//! - the card draws nothing but the notice itself: the designs are the shared module, whose
+//!   palette, motion and shapes are pinned by `lock_designs_contract.rs`; documentation and ADR;
+//! - a change set touching the package leaves PAM, the daemon, the protocol and the state channel
+//!   of the bridge alone.
 
 #![allow(
     clippy::unwrap_used,
@@ -258,11 +261,15 @@ fn test_lkk4_one_executable_source_with_a_fixed_command() {
         [
             "var SYSTEM_COMMAND = \"/usr/bin/soos-lockstatus --once --format text\";",
             "var LOCAL_COMMAND = \"/usr/local/bin/soos-lockstatus --once --format text\";",
+            "var SYSTEM_DESIGN_COMMAND = \"/usr/bin/soos-lockstatus --design\";",
+            "var LOCAL_DESIGN_COMMAND = \"/usr/local/bin/soos-lockstatus --design\";",
         ]
     );
     for command in [
         "/usr/bin/soos-lockstatus --once --format text",
         "/usr/local/bin/soos-lockstatus --once --format text",
+        "/usr/bin/soos-lockstatus --design",
+        "/usr/local/bin/soos-lockstatus --design",
     ] {
         assert!(
             !command
@@ -275,15 +282,23 @@ fn test_lkk4_one_executable_source_with_a_fixed_command() {
     assert!(
         feed.contains("readonly property string command: Once.commandFor(Qt.resolvedUrl(\".\"))")
     );
-    // Every connect uses the fixed command; a run starts only when none is connected.
-    assert_eq!(
-        feed.matches("connectSource(").count() - feed.matches("disconnectSource(").count(),
-        1
-    );
+    assert!(feed.contains(
+        "readonly property string designCommand: Once.designCommandFor(Qt.resolvedUrl(\".\"))"
+    ));
+    // Every connect uses a fixed command; a run starts only when none of it is connected.
+    assert_eq!(feed.matches(".connectSource(").count(), 2);
     assert!(feed.contains("bridge.connectSource(command);"));
+    assert!(feed.contains(
+        "if (bridge.connectedSources.indexOf(designCommand) < 0)\n                bridge.connectSource(designCommand);"
+    ));
     let tick = &feed[feed.find("function tick()").expect("tick")..];
     let tick = &tick[..tick.find("\n    }\n").expect("tick end")];
-    assert!(tick.contains("if (bridge.connectedSources.length > 0) {"));
+    assert!(tick.contains("if (bridge.connectedSources.indexOf(command) >= 0) {"));
+    // The setting is read until it is known, once; no answer in time is the banner.
+    assert!(tick.contains("if (design === \"\") {"));
+    assert!(tick.contains("if (designTicks > watchdogTicks) {"));
+    assert!(tick.contains("design = Once.DEFAULT_DESIGN;"));
+    assert!(feed.contains("if (feed.running && feed.design === \"\")"));
     assert!(tick.contains("if (pendingTicks <= watchdogTicks)"));
     assert!(tick.contains("if (idleTicks > staleTicks)"));
     assert!(feed.contains("readonly property int pollIntervalMs: 500"));
@@ -308,7 +323,6 @@ fn test_lkk4_one_executable_source_with_a_fixed_command() {
         .collect();
     let allowed: BTreeSet<String> = [
         "QtQuick",
-        "QtQuick.Shapes",
         "Qt.labs.folderlistmodel",
         "org.kde.plasma.plasmoid",
         "org.kde.plasma.plasma5support",
@@ -360,12 +374,11 @@ fn test_lkk5_closed_vocabulary_and_three_states() {
     ] {
         assert!(format.contains(line), "format.rs {line}");
     }
-    // The card shows only the four states' words; the prompt maps to its own state.
+    // The prompt maps to its own state; the words on the screen are those of the shared designs
+    // (`lock_designs_contract.rs`).
     assert!(scan.contains("case \"Blink twice to unlock\":\n        return \"awaiting_intent\";"));
-    let card = code("contents/ui/SoosCard.qml");
-    assert!(card.contains(
-        "readonly property var words: ({idle: \"\", scanning: \"Scanning\", not_recognized: \"Not recognized\", awaiting_intent: \"Blink twice to unlock\"})"
-    ));
+    assert!(once.contains("var DESIGN_NAMES = [\"curtain\", \"banner\", \"eyes\", \"off\"];"));
+    assert!(once.contains("var DEFAULT_DESIGN = \"banner\";"));
     let feed = code("contents/ui/SoosFeed.qml");
     assert!(feed.contains("Once.STATE_NAMES.indexOf(view.state) >= 0 ? view.state : \"idle\""));
 }
@@ -393,7 +406,11 @@ fn test_lkk5_reader_behaviour_with_node_when_available() {
          console.log(JSON.stringify({{parse: outputs.map(parse), runs: runs.map(fromExecutable),\n  \
          commands: [commandFor('file:///usr/share/plasma/wallpapers/org.soos.lockscreen/contents/ui/'),\n  \
          commandFor('file:///usr/local/share/plasma/wallpapers/org.soos.lockscreen/contents/ui/'),\n  \
-         commandFor('file:///home/u/.local/share/plasma/wallpapers/org.soos.lockscreen/contents/ui/')]}}));\n"
+         commandFor('file:///home/u/.local/share/plasma/wallpapers/org.soos.lockscreen/contents/ui/'),\n  \
+         designCommandFor('file:///usr/share/plasma/wallpapers/org.soos.lockscreen/contents/ui/'),\n  \
+         designCommandFor('file:///usr/local/share/plasma/wallpapers/org.soos.lockscreen/contents/ui/')],\n  \
+         designs: ['curtain', 'banner', 'eyes', 'off', 'stars', '', 'off\\n'].map(w => designFrom({{'exit code': 0, 'exit status': 0, stdout: w}}))\n  \
+         .concat([designFrom({{'exit code': 2, 'exit status': 0, stdout: 'off'}}), designFrom(null)])}}));\n"
     );
     let dir = std::env::temp_dir().join(format!("soos_lkk5_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -417,7 +434,9 @@ fn test_lkk5_reader_behaviour_with_node_when_available() {
          \"runs\":[{scanning},{idle},{idle},{idle},{idle}],\
          \"commands\":[\"/usr/bin/soos-lockstatus --once --format text\",\
          \"/usr/local/bin/soos-lockstatus --once --format text\",\
-         \"/usr/bin/soos-lockstatus --once --format text\"]}}"
+         \"/usr/bin/soos-lockstatus --once --format text\",\
+         \"/usr/bin/soos-lockstatus --design\",\"/usr/local/bin/soos-lockstatus --design\"],\
+         \"designs\":[\"curtain\",\"banner\",\"eyes\",\"off\",\"banner\",\"banner\",\"banner\",\"banner\",\"banner\"]}}"
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
 }
@@ -440,12 +459,12 @@ fn test_lkk6_kill_switch_and_reduced_motion() {
         .contains("readonly LOCK_WIDGET_READ_FLAG=\"/etc/soos/lockwidget.disable\""));
     let card = code("contents/ui/SoosCard.qml");
     assert!(card.contains("readonly property bool reducedMotion: Kirigami.Units.longDuration <= 1"));
-    assert!(card.contains(
-        "readonly property bool pending: shown === \"scanning\" || shown === \"awaiting_intent\""
-    ));
-    assert!(card.contains("if (pending && !reducedMotion) {"));
-    assert!(card.contains("if (!card.reducedMotion)\n                shake.restart();"));
-    assert!(card.contains("ColorAnimation { duration: card.reducedMotion ? 0 : card.shortMs }"));
+    // The shared module moves nothing with `reduced` (`lock_designs_contract.rs`), and the kill
+    // switch leaves the background alone.
+    assert!(card.contains("item.reduced = Qt.binding(() => card.reducedMotion);"));
+    assert!(
+        card.contains("item.design = Qt.binding(() => feed.switchedOff ? \"off\" : feed.design);")
+    );
 }
 
 #[test]
@@ -457,9 +476,10 @@ fn test_lkk7_no_logging_and_stderr_never_read() {
         }
     }
     let once = code("contents/ui/once.js");
-    let from = &once[once
-        .find("function fromExecutable(")
-        .expect("fromExecutable")..];
+    let from = &once[once.find("function printed(").expect("printed")..];
+    assert!(
+        once.contains("return parse(printed(data));") && once.contains("var word = printed(data);")
+    );
     let keys: BTreeSet<&str> = from
         .match_indices("data[\"")
         .map(|(i, _)| {
@@ -487,94 +507,35 @@ fn test_lkk8_qml_check_script_passes() {
     );
 }
 
-/// `pub const NAME: Color32 = Color32::from_rgb(0x.., 0x.., 0x..);` → `#rrggbb`.
-fn theme_hex(theme: &str, name: &str) -> String {
-    let prefix = format!("pub const {name}: Color32 = Color32::from_rgb(");
-    let line = theme
-        .lines()
-        .find(|l| l.starts_with(&prefix))
-        .unwrap_or_else(|| panic!("theme.rs {name}"));
-    let inner = &line[prefix.len()..line.find(')').unwrap()];
-    let mut hex = String::from("#");
-    for part in inner.split(',') {
-        hex.push_str(&part.trim().trim_start_matches("0x").to_ascii_lowercase());
-    }
-    hex
-}
-
+/// LKK8: the card draws the shared designs and, by itself, only the notice of a remote view.
 #[test]
-fn test_lkk8_palette_motion_star_and_layout_mirror_their_sources() {
-    let theme = read("crates/gui/src/theme.rs");
-    let all = all_code().to_ascii_lowercase();
-    let mut palette = BTreeSet::new();
-    for name in ["BLUE", "PALE", "PALE_4", "PINK", "WARN_BORDER"] {
-        let hex = theme_hex(&theme, name);
-        assert!(
-            all.contains(&format!("\"{hex}\"")),
-            "the package uses {name} {hex}"
-        );
-        palette.insert(hex);
-    }
-    for (i, _) in all.match_indices("\"#") {
-        let hex: String = all[i + 1..].chars().take(7).collect();
-        assert!(palette.contains(&hex), "colour {hex} is not a brand colour");
-    }
+fn test_lkk8_card_loads_the_shared_designs() {
     let card = code("contents/ui/SoosCard.qml");
-    let motion = read("Docs/UI_MOTION.md");
-    for (css_name, rust, value, ours) in [
-        ("--t-short", "T_SHORT", "180", "shortMs"),
-        ("--t-medium", "T_MEDIUM", "260", "mediumMs"),
-        ("--t-pending", "T_PENDING", "1200", "pendingMs"),
-        ("--slide", "SLIDE_PX", "8", "slidePx"),
-    ] {
-        let unit = if css_name == "--slide" { "px" } else { "ms" };
-        assert!(motion.contains(&format!("| `{css_name}` | `{rust}` | `{value}{unit}` |")));
-        assert!(
-            card.contains(&format!(" {ours}: {value}\n")),
-            "SoosCard.qml {ours} = {value}"
-        );
-    }
-    // Four quarter turns of T_PENDING = PENDING_LOOP_MAX_MS of soos-lockstatus.
-    assert!(card.contains("readonly property int pendingTurns: 4"));
-    assert!(read("crates/lockstatus/src/motion.rs")
-        .contains("pub const PENDING_LOOP_MAX_MS: u64 = 4800;"));
-    let brand = read("crates/gui/src/brand.rs");
-    assert!(brand.contains("C(254.0, 140.28, 367.72, 254.0, 508.0, 254.0)"));
-    assert!(brand.contains("C(140.28, 254.0, 254.0, 367.72, 254.0, 508.0)"));
     assert!(card.contains(
-        "path: \"M 254 0 C 254 140.28 367.72 254 508 254 L 254 254 Z M 0 254 C 140.28 254 254 367.72 254 508 L 254 254 L 0 254 Z\""
+        "source: Qt.resolvedUrl(\"../../../../../soos/quickshell/SoosLockDesigns/SoosDesigns.qml\")"
     ));
-    assert!(card.contains("scale: Qt.size(star.width / 508, star.height / 508)"));
-    let layout = read("crates/lock-widget/src/layout.rs");
-    for (rust, qml) in [
-        (
-            "pub const WIDGET_CENTER_Y_FRACTION: f32 = 0.78;",
-            "readonly property real centerYFraction: 0.78",
-        ),
-        (
-            "const RADIUS_FRACTION: f32 = 0.045;",
-            "Math.max(20, Math.min(72, height * 0.045))",
-        ),
-        ("const MIN_RADIUS_PX: f32 = 20.0;", "Math.max(20,"),
-        ("const MAX_RADIUS_PX: f32 = 72.0;", "Math.min(72,"),
-        ("const STROKE_DIVISOR: f32 = 12.0;", "ringRadius / 12"),
-        (
-            "const MIN_STROKE_PX: f32 = 2.0;",
-            "Math.max(2, ringRadius / 12)",
-        ),
-        (
-            "const STAR_HALF_FRACTION: f32 = 0.55;",
-            "starSize: ringRadius * 1.1",
-        ),
+    for binding in [
+        "item.ground = true;",
+        "item.remoteView = Qt.binding(() => feed.remoteView);",
+        "item.shown = Qt.binding(() => feed.scanState);",
     ] {
-        assert!(layout.contains(rust), "layout.rs {rust}");
-        assert!(card.contains(qml), "SoosCard.qml {qml}");
+        assert!(card.contains(binding), "{binding}");
     }
-    // The remote view line is motionless: it is never moved by the shake and has no animation.
+    // Without the module the notice still shows, motionless.
     let remote = &card[card.find("id: remoteLine").expect("remote line")..];
-    assert!(remote.contains("anchors.horizontalCenter: parent.horizontalCenter"));
-    assert!(!remote.contains("shakeOffset") && !remote.contains("Behavior"));
-    assert!(remote.contains("visible: feed.remoteView === true"));
+    assert!(remote.contains("visible: feed.remoteView === true && designs.status !== Loader.Ready"));
+    assert!(remote.contains("text: \"Remote camera view\""));
+    assert!(!remote.contains("Behavior") && !remote.contains("Animation"));
+    // The background and the notice are the only colours left in the package.
+    let theme = read("crates/gui/src/theme.rs");
+    assert!(theme.contains("pub const BLUE: Color32 = Color32::from_rgb(0x00, 0x47, 0xBB);"));
+    assert!(theme.contains("pub const WARN_BORDER: Color32 = Color32::from_rgb(0xF5, 0xB5, 0x47);"));
+    let all = all_code();
+    let colours: BTreeSet<&str> = all
+        .match_indices("\"#")
+        .map(|(i, _)| &all[i + 1..i + 8])
+        .collect();
+    assert_eq!(colours, BTreeSet::from(["#0047BB", "#F5B547"]));
 }
 
 #[test]
@@ -636,7 +597,12 @@ fn test_lkk9_package_change_set_leaves_pam_daemon_protocol_and_bridge_alone() {
             "crates/pam/",
             "crates/daemon/",
             "crates/protocol/",
-            "crates/lockstatus/",
+            // The state channel of the bridge. Its modes may grow (`--design`, GitHub #1008).
+            "crates/lockstatus/src/client.rs",
+            "crates/lockstatus/src/format.rs",
+            "crates/lockstatus/src/poll.rs",
+            "crates/lockstatus/src/shared.rs",
+            "crates/lockstatus/src/view.rs",
         ] {
             assert!(
                 !file.starts_with(guarded),
