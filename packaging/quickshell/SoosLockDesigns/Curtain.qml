@@ -166,15 +166,17 @@ Item {
             }
 
             Rectangle {
+                /* How much of the red shows. Not `y`: that also moves when the output changes size. */
+                property real share: curtain.shown === "not_recognized" && !curtain.leaving ? 1 : 0
                 visible: band.place >= 4
                 width: parent.width
                 height: Math.round(band.height * (band.place === 5 ? 0.39 : 0.24))
-                y: band.height - (curtain.shown === "not_recognized" && !curtain.leaving ? height : 0)
+                y: Math.round(band.height - height * share)
                 gradient: Gradient {
                     GradientStop { position: 0; color: "#008A1426" }
                     GradientStop { position: 1; color: "#8A1426" }
                 }
-                Behavior on y {
+                Behavior on share {
                     enabled: !curtain.reduced
                     NumberAnimation { duration: curtain.mediumMs; easing.type: Easing.OutQuad }
                 }

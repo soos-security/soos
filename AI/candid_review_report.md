@@ -1,94 +1,77 @@
 # Candid Review Report
 
-- **Date**: 2026-12-26 (second review; replaces the one of `50778a38…`)
+- **Date**: 2026-12-26 (third review; replaces the one of `89eb5b1a…`)
 - **Target Branch**: `feat/lock-designs-everywhere`
 - **Base (merge-base)**: `b9847b5e`
-- **Reviewed-Diff-Fingerprint**: `89eb5b1a774f29c0c7d0c08f15b98585cee90953a19bf2c365ce983fe7c19065`
-- **Audited Files**: every hunk of `ebfdaba8` (18 files) with the code around it. The rest of the branch rests on the
-  first review of today, and the commits of `fix/logo-single-shape` and `feat/gnome-lock-designs` on their own approvals.
+- **Reviewed-Diff-Fingerprint**: `78fcf384aaa345976604d460bf54c751b8558f7395f701af7768d7fa3277c09c`
+- **Audited Files**: every hunk of `4d56989d` (11 files) with the code around it. The rest of the branch rests on the two
+  reviews of today, and the commits of `fix/logo-single-shape` and `feat/gnome-lock-designs` on their own approvals.
 
 ## 1. Executive Summary
 
-Both former MAJOR findings are solved: the QML banner always ends on the last state, and the words and the stillness of
-the QML designs are pinned in CI. The veil vignette, its damage and the widget scene are right. The correction of the
-QML curtain does not work: its light still jumps after a refusal, and at every change of state one frame can show the
-target light before the fade starts. Both were measured frame by frame. That blocks.
+The blocking finding is solved: the light of the QML curtain starts every change from what is on the screen, measured at
+each drawn frame with both render loops. The four mutations that survived are now caught in CI. No CRITICAL or MAJOR
+finding is left. Two MINOR ones remain; the first is a decision that only the owner can take, **to be answered before the
+merge**: the alarm over the curtain costs more than the accepted bound.
 
 ## 2. Test Changes
 
-- `lock_widget_scene_tests.rs` (`test_lka8_presence_cadence_never_jumps`): a second scan during the first wave is added.
-  The allowed step of the light goes from 0.141 to 0.165, because a wave at its top (0.74) may now fall to 0.05 in
-  260 ms; the bound of the red is tighter. Justified: without the correction of the scene the test fails.
-- `lock_widget_vignette_tests.rs` (ITA46): blue is accepted only inside the notice (former S1); the curtain is compared
-  with the red laid over its own pixels, within two steps. The tolerance on the island goes from one step to two.
-- `lockscreen_kde_contract.rs` (LKK9): guards all of `crates/lockstatus` again, except four named files. Stricter.
-- New: `test_lde5_the_words_are_closed_and_reduced_motion_is_still`. No `#[ignore]`, no removed test.
+- `lock_widget_vignette_tests.rs` (ITA46): the test asks `VignetteCache::for_design`, the function the widget uses, instead
+  of a copy of its rule; a new test drives `vignette_work` with two buffers in turn. Stricter.
+- `lock_designs_contract.rs` (LDE5): three assertions added (`level` is no binding, no `from:`, the comparison with `asked`).
+- `scripts/lock_designs_qml_check.sh`: four checks of the level added.
+- No assertion removed or loosened.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Former findings: 1 solved, 2 solved, M1 solved in the widget but **not in QML**, M2 solved, M3 solved, M4 solved (the
-  ADR still says "the same strictness"), M5 solved, S1 solved, S2 solved, S3 solved by reading.
-- Banner with `asked`: 45 random series of 2 to 6 changes, 1 to 170 ms apart, with the remote view and reduced motion
-  switching: the end picture was right every time → PASS.
-- Scene, a second scan while one shows: starts from the shown light and red, words not faded again, loop bound kept → PASS.
-- Veil: no overflow (at most 65 152 in 16 bits, result at most 255); the curtain is repainted whole before every veil, so
-  red never adds up; "off" writes nothing and the curtain repaint removes the red; words stay on top → PASS.
-- `vignette_shown`: on/off edges with one buffer, with two that alternate, after a failed attach (the damage stays pending
-  on the surface), after a resize and with the lost-mode sign: bands painted and reported each time → PASS.
-- QML curtain, light frame by frame at each change → FINDING 1.
+- QML curtain at each drawn frame, `basic` and `threaded`: refusal to scan (0.050, 0.050…), scan that ends in the middle of
+  a wave (0.642, 0.606, 0.572… and 0.34 at rest), scan to refusal and back within 100 ms, prompt, exit: no jump, no
+  flash. 30 random series of quick changes per loop: every band ends at its rest, largest step 0.10 per 16 ms → PASS.
+- `calm()` twice in one change: whichever handler comes first, the last call has the new rest, since `onRestChanged` runs
+  after `rest` has changed. Idle and Scanning share a rest, so there only the root handler acts, as intended → PASS.
+- Creation: the bands exist before the host binds `shown`, so `itemAt()` is never null; the first level is the rest of each
+  band, and a curtain loaded during a refusal ends at 0.05 with its red → PASS.
+- Red of a refusal: rises and falls from where it is → PASS. When the output changes size → FINDING M2.
+- Vignette, first pass skipped when the box is the whole output: `paint_widget_over` then repaints every pixel, vignette
+  included, for the curtain and for a banner on a tiny output, whatever the buffer held. With a smaller box the pass runs
+  when the buffer is stale; when only the output is stale the pixels are already right and only the damage is sent → PASS.
 ### PAM Concurrency & Deadlines
 - Nothing in `crates/pam`, `crates/daemon` or `crates/protocol` changes → PASS.
 ### Panic Safety & Fail-Closed
-- The new code of the widget uses checked slices and saturating arithmetic; no panic path → PASS.
+- `for_design` and `vignette_work` cannot panic → PASS.
 ### Test Integrity & Anti-Weakening
-- Mutations in a scratch copy. Caught: another word, each of the three `reduced` guards, the scene correction, the veil on
-  one side. Not caught in CI: finding M1.
+- Mutations in a scratch copy, all caught in CI: the old comparison of the banner, `from: band.rest` put back, `over` for
+  the curtain, the shown state ignored. Without the call from the root `onShownChanged` only the local probe fails.
+  Wrong arguments given to `vignette_work` in `wayland.rs` are still seen by no test → PASS, with that limit.
 ### Memory, Bounds & Secrets
-- Same cache size and buffers; no new data read or printed → PASS.
+- Unchanged → PASS.
 ### Supply Chain & Automation
-- No dependency change; the QML check script stays offscreen → PASS.
+- No dependency change → PASS.
 ### English-Only Policy
 - PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MAJOR] 1** `packaging/quickshell/SoosLockDesigns/Curtain.qml:68` — `property real level: rest` is a binding, and a QML
-  animation does not remove it: each change of `rest` writes the target into `level` at once. Measured offscreen, light of
-  the outer band at each drawn frame:
-  - Not recognized to Scanning, both render loops: 0.05, then 0.34 in the first frame, and it stays there, because `wave()`
-    stops `settle`. This is the jump of the former M1; removing `from` did not change it. The commit message and
-    `Docs/LOCKSCREEN_WIDGET.md` section 8 (followed by section 15) say that it is gone.
-  - Every other change, with the `basic` render loop: Idle to Not recognized draws 0.34, **0.05**, 0.30, 0.27…; Not
-    recognized to the prompt draws 0.05, **0.50**, 0.10, 0.15… The whole screen flashes for one frame. The `threaded` loop
-    did not show this one.
-
-  Correction, tried in a scratch copy with the `basic` loop: no binding (`property real level: 0` and
-  `Component.onCompleted: level = rest`); both effects are gone. Add a check of the level to
-  `scripts/lock_designs_qml_check.sh`.
-- **[MINOR] M1** `AI/walkthroughs/492_lock_designs_everywhere.md` ("All three are fixed and tested") — in CI, which has no
-  `qml`, the banner correction is not tested: with the old comparison every contract passes and only the local probe fails.
-  `from: band.rest` put back passes the probe too. In the widget, using `over` instead of `veil` for the curtain
-  (`wayland.rs:626`) or ignoring `vignette_shown` (`wayland.rs:564`) passes every test. Pin the comparison with `asked` in
-  `lock_designs_contract.rs`, move the choice of the cache into a function of `vignette.rs` that the test calls, and say
-  what only the local probe covers.
-- **[MINOR] M2** `AI/VERIFICATION_MATRIX.md` (ITA47) — the accepted bound is under 2 % of one core while the alarm is live.
-  The curtain now takes 7 %, by the author's own measurement, and the row states both. It is disclosed, but a bound of an
-  accepted decision is exceeded and the new ADR does not say so. Record the owner's agreement, or lower the cost (at each
-  edge the veil is painted once on the old picture, then again after the curtain is redrawn: `wayland.rs:572`).
-- **[SUGGESTION] S1** `crates/lock-widget/src/vignette.rs:3` and `:317` — "row copies only" and `copy_from_slice` no longer
-  describe the code.
-- **[SUGGESTION] S2** `tests/invariants/src/lockscreen_kde_contract.rs:602` — the records say "the comments of `motion.rs`",
-  the test exempts the whole file, its constants included.
+- **[MINOR] M1** `AI/DECISIONS.md:330`, `AI/VERIFICATION_MATRIX.md` (ITA47), `AI/walkthroughs/492_lock_designs_everywhere.md`
+  section 6 — the figures are honest (7 to 9 % of one core for the curtain, against an accepted bound of 2 %), their status
+  is not. The ADR is "Accepted" and tells the excess as settled; no file says that the owner has not agreed yet. A reader
+  after the merge would take it for an owner decision. The ADR also says that the banner "still does" stay under 2 %, while
+  section 4 of the page, the matrix and the walkthrough measured "about 2 %". Correction: write "awaiting the owner's
+  agreement" in the ADR and in section 6 until the answer is there, and "about 2 %" for the banner.
+- **[MINOR] M2** `packaging/quickshell/SoosLockDesigns/Curtain.qml:177` (older than this commit) — `Behavior on y` animates
+  the red of a refusal also when the height of the output changes. Measured with an idle curtain whose window goes from 800
+  to 1000 pixels: half of the red shows in the centre bands and leaves in about 260 ms, although nothing was refused. It
+  can happen when a monitor changes mode while the screen is locked. Animate the share of the red (0 to 1), not `y`.
 
 Tests run: `soos-lock-widget`, `soos-lockstatus`, `soos-lock-eyes` all pass; `soos-invariants -- lock`: 255 pass and
-`test_lkg7_*` fails, as documented for the stacked branch. `cargo fmt --check`, and clippy on the two changed crates,
-are clean. Both QML probes pass with Qt 6.
+`test_lkg7_*` fails, as documented for the stacked branch. `cargo fmt --check` and clippy on `soos-lock-widget` and
+`soos-invariants` are clean. Both QML probes pass with Qt 6.
 
-Not checked: real Plasma 6, quickshell, swaylock-plugin or hyprlock (LDE13), and which render loop they use; the widget in
-a headless compositor, so the vignette damage only by reading; the CPU figures; the full workspace gate, `cargo deny`
+Not checked: real Plasma 6, quickshell, swaylock-plugin or hyprlock (LDE13); the widget in a headless compositor, so the
+vignette damage only by reading and by the test of `vignette_work`; the CPU figures; the full workspace gate, `cargo deny`
 and package builds.
 
 ## 5. Final Verdict
 
-**VERDICT: CHANGES_REQUESTED**
+**VERDICT: APPROVED**

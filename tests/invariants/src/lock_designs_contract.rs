@@ -388,7 +388,7 @@ fn test_lde5_the_words_are_closed_and_reduced_motion_is_still() {
     assert!(host.contains("if(reduced||part.item===null)return0;"));
     let curtain = compact(&code("Curtain.qml"));
     assert!(curtain.contains("duration:curtain.reduced?0:curtain.mediumMs"));
-    assert!(curtain.contains("Behaviorony{enabled:!curtain.reduced"));
+    assert!(curtain.contains("Behavioronshare{enabled:!curtain.reduced"));
     assert_eq!(curtain.matches("Behavioron").count(), 1);
     for start in ["wave()", "dip()", "rise()"] {
         assert_eq!(

@@ -63,6 +63,8 @@ probe, which needs a Qt 6 `qml` runtime and so skips in CI; the contracts pin th
 
 ## 6. Not done
 
+- The alarm over the curtain costs 7 to 9 % of one core where ITA47 accepted less than 2 %: the owner has
+  not agreed yet.
 - No real Plasma 6, quickshell, swaylock-plugin or hyprlock session was available (LDE13).
 - KDE and swaylock-plugin play no exit: neither learns that the session was unlocked.
 - The choice in the desktop app is on another branch and speaks of GNOME only.

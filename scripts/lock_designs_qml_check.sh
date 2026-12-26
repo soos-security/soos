@@ -124,6 +124,14 @@ Window {
         return words(host).indexOf(text) >= 0;
     }
 
+    /* The red of the curtain that shows, in pixels, over every band. */
+    function red(item) {
+        let found = item.share !== undefined && item.visible ? item.parent.height - item.y : 0;
+        for (let i = 0; i < item.children.length; i++)
+            found += red(item.children[i]);
+        return found;
+    }
+
     /* The level of the outer band of the curtain. */
     function light(item) {
         if (item.level !== undefined)
@@ -212,6 +220,7 @@ Window {
         /* The light starts every change from where it is. */
         [600, () => {
             need(Math.abs(light(good.item) - 0.05) < 0.001, "the light is out: " + light(good.item));
+            need(red(good.item) > 0, "a refusal is red");
             good.item.shown = "scanning";
             need(light(good.item) < 0.06, "the light jumps to its rest");
         }],
@@ -224,6 +233,12 @@ Window {
             good.item.shown = "awaiting_intent";
             need(light(good.item) < 0.35, "the light jumps to the prompt");
             good.item.shown = "idle";
+        }],
+        /* Another size of the output is no refusal. */
+        [600, () => win.height = 1000],
+        [100, () => {
+            need(good.item.height === 1000 && red(good.item) === 0, "red without a refusal: " + red(good.item));
+            win.height = 800;
         }],
         [300, () => {
             need(good.item.leave() === 900, "exit of the curtain");
