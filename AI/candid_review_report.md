@@ -3,10 +3,23 @@
 - **Date**: 2026-12-26
 - **Target Branch**: `feat/setup-pixel-logo`
 - **Base (merge-base)**: `309fc5b8`
-- **Reviewed-Diff-Fingerprint**: `11c46a55c93e8c5a1a046675e78245e47dce5e2a7bb9358af874511404353758`
+- **Reviewed-Diff-Fingerprint**: `36ca257ea0f1a4f63aa12a3bb2acaf401e193ae9d338c3c0d10b081c2f9d64a1`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_setup_single_screen.md`, `AI/walkthroughs/483_setup_slats_and_padlock.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `scripts/setup_logo.awk` (removed), `scripts/setup_slats.awk` (new), `setup.sh`, `tests/invariants/src/setup_screen_contract.rs`
 
 ## 1. Executive Summary
+
+**Fifth review (same day, commit `784532b4`, which replaces `25107645`)**: the two MINOR findings and the two suggestions of the fourth review (14 to 17) are resolved, and the
+corrections add no new defect. Still open on the branch: 4 (MINOR, cosmetic, accepted, in the limits of the walkthrough) and 9 (SUGGESTION, one sentence of the walkthrough).
+
+**Fourth review (same day, commit `25107645`, which replaces `fc42f877`)**: the four findings of the third review (10 to 13) are resolved, the random test included. The
+rest of the change was tried: the painter that waits with `read -t`, the shorter `draw_bar`, `track` after a step, `Drop for Screen`. Two MINOR findings (14, 15), each in a rare
+case, and two suggestions, all resolved since. No CRITICAL or MAJOR finding is open.
+
+**Third review (same day, commit `fc42f877` on top of `b331efb9`)**: the padlock now runs after the progress line and lives right
+below the page of a question (owner decision, not debated). For a person who runs the setup, no defect above MINOR was found: no text covered, no leftover,
+nothing outside the window, no error of bash, in every size and storm of sizes tried. But the changed test SSC35 waits for a random walk and
+**failed in 7 of 15 runs** here, the first plain run of the `ssc` tests included. CI would have failed about one time in three. That MAJOR finding is now resolved.
+The points marked "Third review" are new; the rest was found on the earlier versions and is not touched by this commit.
 
 **Re-review (same day, commit `954cf569`)**: the change since the first review (`50595707`) was read line by line and
 tried again: `read_key`, `drop_keys`, `load_art`, `widen`, the mood of the padlock, two tests and four documents. Of the 8 findings,
@@ -19,7 +32,7 @@ The engine, the exposure helper and every privileged step are unchanged.
 
 The screen was driven in a pseudo-terminal against a stub PC (no real `sudo`, engine or service), and its
 output was replayed in a small terminal emulator that reports writes outside the window and padlock cells
-over text. No CRITICAL or MAJOR defect was found, in the first version or in this one.
+over text. No CRITICAL or MAJOR defect was found in the first two versions.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
@@ -35,6 +48,11 @@ over text. No CRITICAL or MAJOR defect was found, in the first version or in thi
 - New: SSC35, SSC36, SSC37.
 - Re-review: no assertion removed. SSC16 now checks the rows up to SSC37, SSC34 removes the drawing while the screen is open,
   and SSC36 sends a NUL byte after its key. The last two describe the exact failures reproduced on the first version.
+- Third review: SSC35 is rewritten with the owner's new design (place right below the page instead of the last rows). It keeps every older
+  condition: one cell at a time, inside the window, still at the password, absent without room, in plain text and at a login at risk; the last
+  two are now stricter. SSC16 goes up to SSC38. SSC38 is new. Contract migration recorded in the ADR and the walkthrough: no weakening.
+- Fifth review: the assertions of `test_ssc37_the_progress_is_under_its_step` are the same, now run for two locales (the diff shows them as removed and added because of the
+  indentation). New: `test_ssc37_a_strange_byte_does_not_hide_the_step`. Both describe failures reproduced on `25107645`.
 
 ## 3. Deep Reasoning Audit
 
@@ -55,6 +73,27 @@ over text. No CRITICAL or MAJOR defect was found, in the first version or in thi
 - Re-review, callers of `read_key`: a question (arrows, Enter, NUL), the page "Make this window taller" (NUL, `q`, a new size), the
   pairing code (NUL, a new size, which gives one new code, then `s`) and the sign-in page through three sizes: right each time. PASS
 
+- Third review, whole runs at 24x80, 20x60, 21x61, 25x81, 40x156 and 60x200, one run through 14 window sizes (too small ones included), one failed run through three
+  sizes: every padlock cell was compared with what was there before (blank cells too) and the screen was searched for older padlock cells after each
+  drawing. Text covered: 0. Leftovers: 0. Outside the window: 0. Messages of bash: 0. PASS
+- Third review, rows of the progress page: 16 rows from `TOP`, so the last is 18 of 20, and 23 of 24. PASS
+- Third review, password page at 20x60, 22x80 and 24x80 with three wrong tries: `sudo` ends above the padlock. PASS
+- Third review, sleep after 30 s, then a key: it wakes, no `z` stays. PASS
+- Third review, `set -euo pipefail`: `LOCK_ROW` is set before `escort` and both are skipped in plain text; `LOCK_GOAL` and `LOCK_X` are bounded in `live` before any use as a
+  place; no arithmetic is the last command of a function. PASS
+
+- Fourth review, `draw_bar` against `fc42f877`: 26694 lines compared cell by cell and colour by colour (each head of the light, the count from 0 to 1010 per mille, widths 56, 57, 76, 152,
+  with and without the colours of awk, true colour, `NO_COLOR` and ASCII): no difference in a locale that exists. In one that does not: FINDING 15.
+- Fourth review, `stroll` alone, 60000 steps at 60, 61 and 80 columns: each walk has 4 to 15 cells, the padlock stays between 0 and the last cell and reaches both. PASS
+- Fourth review, the painter: after a SIGKILL of the parent it is gone within 2 s; TERM ends it (each page after a step comes without delay); nothing is ever written to `NAP`, so it cannot return early;
+  a new size in the wait is followed. Whole runs through four sizes from 24x80 and 20x60, with bash 5.2 and with bash 5.3 and GNU awk: text covered 0, leftovers 0, outside 0, messages of bash 0. PASS
+- Fourth review, `track` after a step: the four tags and `Building [...]` all have a bracket. PASS, but for `grep` on bytes that are not text: FINDING 14.
+
+- Fifth review, `find_reason` with and without the filter: 400 logs made at random from 23 kinds of lines (tags without text, indented, in the middle of a line, after a carriage return, with bytes
+  that are not UTF-8, with `\\`, `*` and `$(id)`), for its four callers and in three locales: 4800 cases, no difference. One improvement: a last line without its end is now read. PASS
+- Fifth review, `draw_bar` against `25107645`: 26694 lines, no difference; 73 characters and valid UTF-8 with a locale that is not installed. A whole run through four sizes: text covered 0,
+  leftovers 0, outside 0. PASS
+
 ### PAM Concurrency & Deadlines
 
 - `crates/pam` is not touched. PASS
@@ -63,7 +102,7 @@ over text. No CRITICAL or MAJOR defect was found, in the first version or in thi
 
 - End of the terminal: `read -t 0` reports it as ready, the read fails, exit 129; no spin, in the opening or at a question. PASS
 - The terminal settings were the same after every exit tried. PASS
-- C10: at a login at risk the mood is empty, so no padlock; the warning is still shown in a small window (SSC26, SSC33, SSC35). PASS
+- C10 (third review too): at a login at risk the mood is empty, so no padlock; the warning is still shown in a small window (SSC26, SSC33, SSC35). PASS
 - No key answers a question that is not shown: keys typed in the opening are dropped after the page is drawn. PASS
 - Re-review, `read -rsn1 -d ''` alone in a pseudo-terminal, bash 5.2 and 5.3, same result: Enter as `\r` and `\n`, and as `\r` without `icrnl`;
   both forms of the arrows, also in one write; a lone Escape, then a letter; NUL alone, five in a row, before Enter, after Escape;
@@ -76,6 +115,12 @@ over text. No CRITICAL or MAJOR defect was found, in the first version or in thi
   complete runs read) and SSC35 to SSC37 on 2 processors shared with 6 busy loops (3 rounds each): no failure. The time
   limit of SSC36 (1.5 s for an opening of 1.8 s) and the 30 to 37 cells of SSC37 held. PASS
 - Re-review: 41 `ssc` tests passed again on the new version. The runs under load were not repeated.
+- Third review: SSC35 failed in 7 of 15 runs, with and without load: FINDING 10. SSC38 passed on 4 processors with 8 threads and on 2 processors with 2 and 4
+  busy loops, and failed twice out of twice with 6: FINDING 11. The other 40 tests passed in the 3 runs of the group.
+- Fourth review: 42 `ssc` tests passed; again twice on 4 processors with 8 threads; SSC35 20 times, 4 at once; SSC35 to SSC38 twice on 2 processors with 6 busy loops: no failure.
+- Fourth review, `Drop for Screen`: `finish` keeps the status it read before the drop, and the standard library sends no signal to a child already waited for, so the code is right and no
+  other process can be hit. PASS
+- Fifth review: 43 `ssc` tests passed; the two SSC37 passed three times on 2 processors with 6 busy loops.
 - SSC36 fails when all slats rise together (it needs an open centre with a closed edge); SSC35 compares counts at places
   where nothing may be drawn. These were judged by reading, not by mutation.
 
@@ -114,10 +159,36 @@ New:
 9. **[SUGGESTION]** `AI/walkthroughs/483_setup_slats_and_padlock.md`, section 7: "in the smallest window" is not exact. It was seen at 24 x 80, the
    usual size of a new terminal, not only at 20 x 60.
 
-Not checked: bash 5.0 and 5.1; a real `sudo`, `doas`, installation, Tailscale or phone.
+Third review (commit `fc42f877`), as written then, with the state now:
+
+10. **[MAJOR] RESOLVED (a look and a walk in turn, away from a near edge; SSC35 passed 20 of 20)** `tests/invariants/src/setup_screen_contract.rs:1523` with `setup.sh:399` — "it never walks" after 30 s. An idea comes every 15 to 34 steps, one in three is a
+    walk, and from the left edge (`LOCK_X=0`, where it starts) `LOCK_X + RANDOM % 25 - 12` is brought back to 0 thirteen times out of 25. So an idea moves it with a chance of 0.16, and it
+    falls asleep after 30 s. Computed: 14 to 16 % of the windows see no step in 30 s, so 26 to 30 % of the runs of the test (it opens two windows) fail. Seen: 7 of 15. The same cause makes it
+    stand still for a long time on the welcome page, against the spec ("takes a few steps"). Correction: in the production code, make a walk certain and real, for example a fixed
+    turn of ideas where every second or third is a walk of at least 3 cells, away from an edge that is near. Do not only lengthen the wait: it sleeps after 30 s.
+11. **[MINOR] RESOLVED (10 s at 100; passed under the load that failed)** `tests/invariants/src/setup_screen_contract.rs:1621,1654` — SSC38 gives 8 s for 63 steps of one cell, so a step may not pass about 125 ms, and the painter
+    already sleeps 100. On 2 processors with 6 busy loops it does not reach the end: 2 failures of 2. SSC35 to SSC37 of the earlier version held there. Correction: stay longer at 100
+    (8 s), or wait for the end of the line instead of a time.
+12. **[MINOR] RESOLVED (measured here in the same conditions, 8 s: `origin/main` 0.19 s, `b331efb9` 0.32 s, `fc42f877` 0.48 s, now 0.24 s)** `AI/architect_spec_setup_single_screen.md:129` and `setup.sh:803` — "2.4 ms with the whole progress page" is the time of the functions alone. The painter process measured
+    during a run at 24x80 took 0.83 s of processor time in 8 s with its children, about 11 ms a step and 10 % of a processor; `b331efb9` took 0.54 s, `origin/main` 0.24 s. At a question
+    the whole loop takes about 2 ms a step, not 0.6. This runs for the whole build. Correction: write the measured cost of the process, and lower it if it is easy (the 73 colours of the line and the sub-shell of the clock are built again at each step).
+13. **[SUGGESTION] RESOLVED** `AI/architect_spec_setup_single_screen.md:125` — "after 30 s without anything new it sleeps": not on a problem page nor on the last page, where the mood comes first in `live`.
+
+Fourth review (commit `25107645`), as written then, with the state now:
+
+14. **[MINOR] RESOLVED in `784532b4`** `setup.sh:866` (`work`) — `grep -F '['` takes a log with a byte that is not text for a binary file. Reproduced with bash and GNU grep 3.11 on a stub engine: with a byte that is not UTF-8,
+    `grep: (standard input): binary file matches` is written on the screen until the next page; with a NUL byte no line comes out either, so a failed install is named "Check this PC: this step did
+    not finish" instead of "Install soos". `fc42f877` did neither. Correction: `grep -aF '['`.
+15. **[MINOR] RESOLVED in `784532b4`** `setup.sh:745-764` (`draw_bar`) — the line is cut from strings with `${full:0:i}`. With `LANG` set to a UTF-8 locale that this PC has not generated, bash counts bytes, so characters are cut in
+    the middle. Reproduced with `LANG=xx_XX.UTF-8`: 83 characters instead of 73 and bytes that are not UTF-8 in each picture, for the whole build; `fc42f877` drew 73. A new PC can be in that state. Cosmetic.
+    Correction: cut strings of spaces, then replace the spaces with `FULL` or `EMPTY`.
+16. **[SUGGESTION] RESOLVED in `784532b4`** `setup.sh` (`find_reason`) — after a failure it still reads the whole log line by line in bash, which `work` no longer does for its cost. The same filter would do.
+17. **[SUGGESTION] RESOLVED in `784532b4`** `AI/architect_spec_setup_single_screen.md`, "2 to 4 s between two ideas": it is 15 to 34 steps of about 0.1 s, so 1.5 to 3.5 s.
+
+Not checked: bash 5.0 and 5.1; busybox awk with this commit; a real `sudo`, `sudo-rs`, `doas`, installation, Tailscale or phone; the look in a real terminal window; no mutation of the new tests.
 
 ## 5. Final Verdict
 
-No CRITICAL or MAJOR finding.
+No CRITICAL or MAJOR finding is open.
 
 **VERDICT: APPROVED**

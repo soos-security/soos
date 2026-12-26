@@ -1,5 +1,5 @@
 //! One command, one screen: `./setup.sh` (GitHub #901; ADR 2026-12-23 "One Command, One Screen:
-//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC37).
+//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC38).
 //!
 //! A child module of `setup_contract`, so that it reuses its fake checkout. The screen runs on a
 //! pseudo-terminal given by `script` (util-linux) and is driven key by key: a key is sent only
@@ -248,6 +248,14 @@ impl Screen {
         };
         std::thread::sleep(Duration::from_millis(100));
         (status.code().unwrap_or(-1), self.all())
+    }
+}
+
+/// A test that fails closes its terminal, and so ends its screen: else it would wait for a key for ever.
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -720,7 +728,7 @@ fn test_ssc16_docs_adr_matrix_walkthrough() {
     assert!(read_repo("Docs/SETUP_TUI_CRATE.md").contains("`./setup.sh`"));
     assert!(read_repo("AI/DECISIONS.md").contains("One Command, One Screen: `./setup.sh`"));
     let matrix = read_repo("AI/VERIFICATION_MATRIX.md");
-    for n in 1..=37 {
+    for n in 1..=38 {
         assert!(matrix.contains(&format!("| SSC{n} |")), "row SSC{n}");
     }
     assert!(workspace_root()
@@ -1436,111 +1444,159 @@ fn test_ssc36_the_slats_open_on_the_first_page() {
 /// has none, so a light passes along it. No percentage is made up on the page.
 #[test]
 fn test_ssc37_the_progress_is_under_its_step() {
-    let mut h = phone_harness("line");
-    h.set_env("NO_COLOR", "1");
-    h.set_env("LC_ALL", "C.UTF-8");
-    write_exec(
+    // The second locale is not installed, as on a new PC: bash then counts bytes.
+    for (tag, locale) in [("line", "C.UTF-8"), ("linebytes", "xx_XX.UTF-8")] {
+        let mut h = phone_harness(tag);
+        h.set_env("NO_COLOR", "1");
+        h.set_env("LC_ALL", locale);
+        write_exec(
         &h.repo.join("scripts/setup.sh"),
         &format!(
             "#!{}\necho '[INFO]  Building: x'\nsleep 1\nfor n in 25 50; do printf '  Building [=> ] %s/100: x\\r' $n; sleep 1.5; done\necho '[DONE] build'\nsleep 1.5\necho '[DONE] pam'\n",
             bash_path().display()
         ),
     );
+        let mut s = Screen::start(&h, &[]);
+        s.answer("Enter  Start", ENTER);
+        s.answer("Password:", "x\r");
+        s.answer("Add your phone?", "q");
+        let (_, screen) = s.finish();
+        let screen = visible(screen.as_bytes());
+        let line_under = |step: &str| -> Vec<(usize, bool)> {
+            screen
+                .match_indices(step)
+                .filter_map(|(at, _)| {
+                    let after = &screen[at..];
+                    let start = after.find(['\u{2501}', '\u{2500}'])?;
+                    let line: String = after[start..]
+                        .chars()
+                        .take_while(|c| "\u{2501}\u{2500}".contains(*c))
+                        .collect();
+                    // Only when the line comes right under this step.
+                    (start < 90 && line.chars().count() == 73).then(|| {
+                        (
+                            line.matches('\u{2501}').count(),
+                            line.starts_with('\u{2501}'),
+                        )
+                    })
+                })
+                .collect()
+        };
+        let build = line_under("50 of 100");
+        let full: Vec<usize> = build.iter().map(|(n, _)| *n).collect();
+        assert!(
+            full.is_sorted() && build.iter().all(|(_, left)| *left),
+            "{build:?}"
+        );
+        let last = *full.last().expect("a line under the build");
+        assert!((30..=37).contains(&last), "half of 73 cells: {full:?}");
+        // A light of at most 16 cells: it moves, and is not always at the left end.
+        let passing = line_under("Install soos");
+        assert!(passing.iter().all(|(n, _)| *n <= 16), "{passing:?}");
+        assert!(passing.iter().any(|(_, left)| !left), "{passing:?}");
+        assert!(passing.windows(2).any(|w| w[0] != w[1]), "{passing:?}");
+        assert!(!screen.contains('%'), "no percentage on the page");
+    }
+}
+
+/// SSC37: bytes that are not text in the log hide no line from the screen and show nothing on it.
+#[test]
+fn test_ssc37_a_strange_byte_does_not_hide_the_step() {
+    let h = phone_harness("bytes");
+    write_exec(
+        &h.repo.join("scripts/setup.sh"),
+        &format!(
+            "#!{}\nprintf '\\377\\0\\n[DONE] build\\n[FAIL] deploy: disk full\\n'\nexit 50\n",
+            bash_path().display()
+        ),
+    );
     let mut s = Screen::start(&h, &[]);
     s.answer("Enter  Start", ENTER);
     s.answer("Password:", "x\r");
-    s.answer("Add your phone?", "q");
+    s.answer("Install soos: this step did not finish", "");
+    s.answer("disk full", "q");
     let (_, screen) = s.finish();
-    let screen = visible(screen.as_bytes());
-    let line_under = |step: &str| -> Vec<(usize, bool)> {
-        screen
-            .match_indices(step)
-            .filter_map(|(at, _)| {
-                let after = &screen[at..];
-                let start = after.find(['\u{2501}', '\u{2500}'])?;
-                let line: String = after[start..]
-                    .chars()
-                    .take_while(|c| "\u{2501}\u{2500}".contains(*c))
-                    .collect();
-                // Only when the line comes right under this step.
-                (start < 90 && line.chars().count() == 73).then(|| {
-                    (
-                        line.matches('\u{2501}').count(),
-                        line.starts_with('\u{2501}'),
-                    )
-                })
-            })
-            .collect()
-    };
-    let build = line_under("50 of 100");
-    let full: Vec<usize> = build.iter().map(|(n, _)| *n).collect();
-    assert!(
-        full.is_sorted() && build.iter().all(|(_, left)| *left),
-        "{build:?}"
-    );
-    let last = *full.last().expect("a line under the build");
-    assert!((30..=37).contains(&last), "half of 73 cells: {full:?}");
-    // A light of at most 16 cells: it moves, and is not always at the left end.
-    let passing = line_under("Install soos");
-    assert!(passing.iter().all(|(n, _)| *n <= 16), "{passing:?}");
-    assert!(passing.iter().any(|(_, left)| !left), "{passing:?}");
-    assert!(passing.windows(2).any(|w| w[0] != w[1]), "{passing:?}");
-    assert!(!screen.contains('%'), "no percentage on the page");
+    assert!(!screen.contains("grep:"), "{screen}");
 }
 
-/// The columns where the padlock was drawn, in order: its top row is the fourth from the bottom.
-fn padlock(screen: &str, rows: u16) -> Vec<i32> {
-    screen
-        .split(&format!("\x1b[{};", rows - 3))
-        .skip(1)
-        .filter_map(|part| part.split_once('H')?.0.parse().ok())
-        .filter(|column| *column > 1) // the first column is where a page starts its rows
-        .collect()
+/// The rows and columns where the padlock was drawn, in order: writes in its two pinks that do not
+/// start at the left edge, as the band and the rows of a page do.
+fn padlock(screen: &str) -> Vec<(i32, i32)> {
+    let mut drawn = Vec::new();
+    let mut at = None;
+    for part in screen.split("\x1b[").skip(1) {
+        let place = part.split_once('H').and_then(|(place, _)| {
+            let (row, column) = place.split_once(';')?;
+            Some((row.parse().ok()?, column.parse().ok()?))
+        });
+        if place.is_some() {
+            at = place;
+        } else if part.contains("2;229;155;220") {
+            drawn.extend(at.take().filter(|(_, column)| *column > 1));
+        }
+    }
+    drawn
 }
 
-/// SSC35: a small padlock walks below the page, cell by cell and inside the window. It is not there
+/// SSC35: the padlock lives right below the page, cell by cell and inside the window. It is not there
 /// when the page needs the room, in plain text, or when the login of this PC is at risk.
 #[test]
-fn test_ssc35_the_padlock_walks_below_the_page() {
-    let mut h = screen_harness("padlock");
-    in_colour(&mut h);
-    let mut s = Screen::start_with_rows(&h, &[], 24);
-    s.answer("Enter  Start", "");
-    // It may rest for three seconds before its next step.
-    let end = Instant::now() + WAIT;
-    let mut walk = Vec::new();
-    while walk.last() == walk.first() {
-        assert!(Instant::now() < end, "it never walks: {walk:?}");
-        std::thread::sleep(Duration::from_millis(100));
-        walk = padlock(&s.all(), 24);
+fn test_ssc35_the_padlock_lives_below_the_page() {
+    for rows in [24, 44] {
+        let mut h = screen_harness(&format!("padlock{rows}"));
+        in_colour(&mut h);
+        let mut s = Screen::start_with_rows(&h, &[], rows);
+        s.answer("Enter  Start", "");
+        // It may look around for some seconds before its next steps.
+        let end = Instant::now() + WAIT;
+        let mut walk: Vec<(i32, i32)> = Vec::new();
+        while walk.iter().all(|at| at.1 == walk[0].1) {
+            assert!(Instant::now() < end, "it never walks: {walk:?}");
+            std::thread::sleep(Duration::from_millis(100));
+            walk = padlock(&s.all());
+        }
+        assert!(walk.windows(2).all(|w| (w[0].1 - w[1].1).abs() <= 1));
+        assert!(walk.iter().all(|at| at.1 <= 80 - 7), "{walk:?}");
+        // Right below the keys of the page, whatever the height of the window.
+        let all = s.all();
+        let page = &all[..all.rfind("Enter").expect("the keys")];
+        let keys = page.rfind(";1H").expect("a row");
+        let keys: i32 = page[page[..keys].rfind('[').unwrap() + 1..keys]
+            .parse()
+            .expect("its number");
+        let lowest = i32::from(rows).min(keys + 6);
+        assert!(
+            walk.iter().all(|at| at.0 > keys && at.0 <= lowest),
+            "{keys} {walk:?}"
+        );
+        s.keys.write_all(ENTER.as_bytes()).expect("start");
+        // It turns its back while `sudo` reads the password, and nothing is drawn there.
+        s.answer("Password:", "");
+        let before = s.all().len();
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(s.all().len(), before);
+        s.keys.write_all(b"x\r").expect("password");
+        s.answer("Setting up soos", "");
+        let at_work = s.all().len();
+        s.answer("Add your phone?", "");
+        // The logo stays still while something runs: its rows are drawn once, with the band.
+        let work = s.all()[at_work..].to_owned();
+        assert!(work.matches("\x1b[3;1H").count() <= 1, "the logo moves");
+        s.keys.write_all(ENTER.as_bytes()).expect("later");
+        s.answer("soos is ready", ENTER);
+        assert_eq!(s.finish().0, 0);
     }
-    assert!(walk.windows(2).all(|w| (w[0] - w[1]).abs() <= 1));
-    assert!(walk.iter().all(|x| *x <= 80 - 11), "{walk:?}");
-    s.keys.write_all(ENTER.as_bytes()).expect("start");
-    // It hides its eyes and stands still while `sudo` reads the password.
-    s.answer("Password:", "");
-    let before = padlock(&s.all(), 24).len();
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(padlock(&s.all(), 24).len(), before);
-    s.keys.write_all(b"x\r").expect("password");
-    s.answer("Setting up soos", "");
-    let at_work = s.all().len();
-    s.answer("Add your phone?", "");
-    // The logo stays still while something runs: its rows are drawn once, with the band.
-    let work = s.all()[at_work..].to_owned();
-    assert!(work.matches("\x1b[3;1H").count() <= 1, "the logo moves");
-    s.keys.write_all(ENTER.as_bytes()).expect("later");
-    s.answer("soos is ready", ENTER);
-    assert_eq!(s.finish().0, 0);
 
     let mut h = screen_harness("nopadlock");
     in_colour(&mut h);
     h.set_env("NO_COLOR", "1");
     let mut s = Screen::start_with_rows(&h, &[], 40);
-    s.answer("Enter  Start", "");
-    std::thread::sleep(Duration::from_secs(1));
-    s.keys.write_all(b"q").expect("quit");
-    assert_eq!(padlock(&s.finish().1, 40), [], "plain text");
+    s.answer("Enter  Start", ENTER);
+    s.answer("Password:", "x\r");
+    s.answer("Add your phone?", "q");
+    let (_, screen) = s.finish();
+    assert!(!screen.contains("229;155;220"), "plain text");
+    assert!(!screen.contains(['\u{2598}', '\u{2590}', '\u{259f}']));
 
     // A problem that fills the smallest window leaves no room.
     let long = "a long reason ".repeat(28);
@@ -1558,9 +1614,9 @@ fn test_ssc35_the_padlock_walks_below_the_page() {
     s.answer("Password:", "x\r");
     s.answer("This PC is not ready for soos", "");
     s.answer("Confirm", "");
-    let before = padlock(&s.all(), 20).len();
+    let before = padlock(&s.all()).len();
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(padlock(&s.all(), 20).len(), before, "no room");
+    assert_eq!(padlock(&s.all()).len(), before, "no room");
     s.keys.write_all(b"q").expect("quit");
     assert_ne!(s.finish().0, 0);
 
@@ -1573,11 +1629,65 @@ fn test_ssc35_the_padlock_walks_below_the_page() {
     s.answer("Enter  Start", ENTER);
     s.answer("Password:", "x\r");
     s.answer("Do not log out or restart yet", "");
-    let before = padlock(&s.all(), 40).len();
+    s.answer("Confirm", "");
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(padlock(&s.all(), 40).len(), before, "no joke here");
     s.keys.write_all(b"q").expect("quit");
-    assert_ne!(s.finish().0, 0);
+    let (code, screen) = s.finish();
+    assert_ne!(code, 0);
+    let page = screen.find("Do not log out or restart yet").expect("page");
+    assert_eq!(padlock(&screen[page..]), [], "no joke here");
+}
+
+/// SSC38: while something runs, the padlock stands on the progress line, in the rows kept free for
+/// it: it runs after the end of the line that fills, and jumps when the step is done. In the
+/// smallest window too, and it never covers a row of text.
+#[test]
+fn test_ssc38_the_padlock_runs_on_the_progress_line() {
+    for (rows, cols) in [(24, 80), (20, 60)] {
+        let mut h = phone_harness(&format!("runner{rows}"));
+        in_colour(&mut h);
+        write_exec(
+            &h.repo.join("scripts/setup.sh"),
+            &format!(
+                "#!{}\necho '[INFO]  Building: x'\nfor n in 5 50 100; do printf '  Building [=> ] %s/100: x\\r' $n; sleep 5; done\nsleep 5\necho '[DONE] build'\nsleep 3\necho '[DONE] pam'\n",
+                bash_path().display()
+            ),
+        );
+        let mut s = Screen::start_after(&h, &[], rows, &format!("stty cols {cols};"));
+        s.answer("Enter  Start", ENTER);
+        s.answer("Password:", "x\r");
+        s.answer("Add your phone?", "q");
+        let (_, screen) = s.finish();
+        // One picture of the progress for each title row.
+        let pictures: Vec<&str> = screen.split("Setting up soos").skip(1).collect();
+        assert!(pictures.len() > 60, "{}", pictures.len());
+        let (mut build, mut jumped) = (Vec::new(), false);
+        for picture in &pictures {
+            let picture = picture.split("Add your phone?").next().unwrap();
+            let line = picture.find('\u{2501}').expect("a progress line");
+            let at = picture[..line].rfind(";1H").expect("its row");
+            let row: i32 = picture[picture[..at].rfind('[').unwrap() + 1..at]
+                .parse()
+                .unwrap();
+            for (y, x) in padlock(picture) {
+                assert!((row - 5..row).contains(&y), "{y} is not on the line {row}");
+                assert!(x + 7 <= cols, "{x}");
+                if picture.contains(" of 100") {
+                    build.push(x);
+                } else {
+                    // The step is done: it is one row higher than when it stands.
+                    jumped |= y == row - 5;
+                }
+            }
+        }
+        assert!(jumped, "no jump");
+        assert!(build.windows(2).all(|w| (w[0] - w[1]).abs() <= 1));
+        assert!(
+            build.first() < build.last() && *build.last().unwrap() >= cols - 12,
+            "it follows the line to its end: {build:?}"
+        );
+        assert!(build.is_sorted(), "it never turns back: {build:?}");
+    }
 }
 
 /// SSC31: in the smallest window a long problem leaves room for its choices, and nothing is ever

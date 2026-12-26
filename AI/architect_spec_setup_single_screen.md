@@ -9,7 +9,7 @@
 - **Owner decisions of 2026-12-26**: the logo is in pixels and does not move; a small padlock lives on the screen; the
   opening is the one the owner chose for the lock screen ("Lames"); the progress must be more refined and logical than one
   bar with a percentage.
-- **Matrix**: SSC1–SSC37
+- **Matrix**: SSC1–SSC38
 
 ## 1. The screen on a blank PC
 
@@ -112,12 +112,22 @@ Owner request of 2026-12-23: the screen must be on a par with the rest of soos. 
 - **Progress**: a thin line under the step that runs. The build has a count, shown at the end of its row, so its line fills,
   with a light at its head. No other step has one, so a light passes along its line. There is no percentage of the whole
   on the page, as it would be a guess; the window title keeps one, to be read from afar. The time is on the title row.
-- **Padlock**: a mascot of 4 x 3 cells, drawn with quarters of a cell (`▘ ▝ ▖ ▗` and their kin). It is the padlock of the lock
-  screen (`Docs/LOCKSCREEN_WIDGET.md` section 14.7): a square body with two eyes and no mouth. It lives on the last four
-  rows of the window: it walks half a cell at a time, looks around, hops, naps and blinks, a step every 0.15 s. It hides
-  its eyes and stands still at the password, shivers on a problem page, and has its shackle open on the last page. It is
-  not drawn when the page needs those rows, on a page where another program writes (Tailscale link, pairing code), in plain
-  text, nor when the login is at risk (C10). It takes about 1 ms of processor time per step.
+- **Padlock**: a mascot of 6 x 4 cells, drawn with quarters of a cell (`▘ ▝ ▖ ▗` and their kin). It is the padlock of the
+  lock screen (`Docs/LOCKSCREEN_WIDGET.md` section 14.7): a square body with two eyes and no mouth. It moves for a reason, a
+  step every 0.1 s, one cell at a time:
+  - **While something runs** it stands on the progress line, in five rows kept free above it. When the line fills, it lets it
+    go ahead by four cells, runs after its end, then waits: it looks up at the count, at the user, along the line. When only a
+    light passes, it runs after it, is left behind, and goes back once it is at the end. A step that ends makes it jump, with
+    its shackle open.
+  - **At a question** it lives right below the page, not at the bottom of a high window. It looks at the page when a key
+    moves the choice; else it looks somewhere, then takes a walk of 4 to 15 cells, in turn, with 1.5 to 3.5 s between two ideas.
+    After 30 s without a key it sleeps. It also sleeps on the progress line when the count does not move for 30 s.
+  - **At the password** it turns its back and stands still. It stands below the rows that `sudo` may write.
+  - On a problem page it shivers; on the last page it jumps and keeps its shackle open. It does not sleep there.
+  - It is not drawn without four free rows below a page, on a page where another program writes (Tailscale link, pairing
+    code), in plain text, nor when the login is at risk (C10). In plain text no row is kept free for it. Nothing is written
+    when it did not move. The whole drawing of the progress page took 0.31 s of processor time in 8 s (4 % of one
+    processor, measured at 24 x 80 on the development PC); the wait between two steps starts no process.
 - **Motion**: while something runs, a small sign turns before the step and its line moves. Only the padlock moves at a
   question.
 - **Window size**: the page is as wide as the logo and its propeller, centred, with a third of the free rows above it, at most 4. A new
