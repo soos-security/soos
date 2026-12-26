@@ -39,7 +39,8 @@ keeps `y_expand` with `y_align START`. All others are unchanged.
 - `scripts/gnome_lockscreen_check.sh` on GNOME Shell 46, with one and with two monitors: 105 checks. Share of one
   processor core used by the shell at 2560 x 1600, headless: nothing is drawn at rest by the banner, the
   curtain and `off`; banner scanning about 5 %; curtain scanning 6 to 20 % on one monitor, up to
-  25 % on two, for at most 4.8 s; eyes 4 to 10 %.
+  25 % on two, for at most 4.8 s; eyes 4 to 10 % at rest and about 40 % while they look around during a scan
+  (measured by the independent review on a busy PC; the core limits each look to 5.5 s, then pauses).
 
 ## 5. Found on the way
 

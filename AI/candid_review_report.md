@@ -1,78 +1,69 @@
 # Candid Review Report
 
-- **Date**: 2026-12-26 (fifth review; replaces the one of `a682fbfd…`)
+- **Date**: 2026-12-26 (sixth review; replaces the one of `4235b39d…`)
 - **Target Branch**: `feat/gnome-lock-designs`
-- **Base (merge-base)**: `309fc5b8` (the merge of `2053e2bb`, which holds `origin/main` `58ce053b`, is staged and not committed)
-- **Reviewed-Diff-Fingerprint**: `4235b39debc2d91ba52f657a22130066dd77d65851bc6a2a540a6d499f3b1117`
-- **Audited Files**: the 55 files of the patch. Read in full: every change since `d7d3ba4f` except
-  `AI/audits/2026-12-24/**` and walkthrough 481, which are byte for byte those of `origin/main`. The design files of
-  `d7d3ba4f` that did not change since then rest on the fourth review and on the runs below.
-
-**Fingerprint after the merge commit.** Once the merge is committed, the merge-base becomes `58ce053b` and the same
-tree gives `4235b39debc2d91ba52f657a22130066dd77d65851bc6a2a540a6d499f3b1117` (computed by `candid_subagent.sh` in a
-scratch clone holding that commit). That diff is this one without the 14 files already in `origin/main`, so this
-review covers it too. The pre-push hook and CI will ask for that value.
+- **Base (merge-base)**: `7dbaf82b`, the head of `fix/logo-single-shape` (`CANDID_BASE_REF=fix/logo-single-shape`)
+- **Reviewed-Diff-Fingerprint**: `e2d9d42c8fbfdaf4272becfee04951f47d39fc800e49947dd136f3aaee2f0006`
+- **Audited Files**: the whole diff at `934da679` against that base (23 files): the extension and its style sheet, the module
+  `design` of `soos-lock-eyes` and its tests, `scripts/gnome_lockscreen_check.{sh,js}`, the GNOME contracts, the documents
 
 ## 1. Executive Summary
 
-No defect was found. The merge took each side unchanged: the logo files equal `2053e2bb`, the design files equal
-`d7d3ba4f`, and `AI/DECISIONS.md` keeps both ADRs of 2026-12-26 with no line lost. The banner draws the welded logo with
-sharp edges and no joint. No unlock path, input, spawn, timer or signal changed.
+The card of the GNOME lock screen becomes three designs and a setting. No path to unlock, no input and no new process was
+added; the notice of a remote camera view stays in every case; a design that fails leaves the banner or the notice. The
+extension was read in full and played in a real, isolated GNOME Shell 46. One MINOR finding: the written cost of the eyes
+leaves out their most expensive moment. Two suggestions about documents.
 
 ## 2. Test Changes
 
-- `lockscreen_gnome_contract.rs` (LKG8): follows the one-shape `WORDMARK`; still compares every number and letter with
-  `brand.rs`, and now also pins one path, the width 512 and the stroke of whole pixels. Stricter.
-- `remote_brand_contract.rs` (RMC83, RMC84), `desktop_metadata_contract.rs` (DSK4), `theme_tests.rs` (GUX5): pin the
-  new drawing instead of the old one, by owner decision (ADR "The SOOS Logo Is One Welded Shape"). Exact comparisons
-  stay exact; GUX5 goes from "at least 6" to "exactly 3" subpaths.
-- New: `brand_logo_contract.rs` (LOG1-LOG3), LOG4.
-- The card assertions removed from `lockscreen_gnome_contract.rs` belong to `d7d3ba4f` and were justified in the
-  fourth review (spec section 7).
-- No `#[ignore]`, `should_panic` or tolerance was added.
+- LKG6: `_destroyDesign` instead of `_destroyCard`. LKG12: the notice belongs to the frame; the shake is gone with the card.
+  LKG16: the same anchoring, on `_buildFrame`; the margin of 48 px is now checked on the notice in LKG12.
+- LKG8: the wordmark, number by number against `brand.rs`, instead of the star; every style must have a rule and veils must be
+  of brand colours, which was not checked before.
+- These contracts described the card that the owner replaced (spec section 7). Nothing is ignored or loosened beyond it.
+- New: LKD1 to LKD10, with the parser and the reader run under `node`, and the tests of the crate.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- Old and new wordmark compared at 524,288 points (0.25 unit apart), widths matched: no difference; winding numbers are
-  only 0 and 1, so no renderer can fill a spike or a crossing by mistake: PASS.
-- Old and new Android mark at 64,516 points: no difference; it is the exact complement of the two icon spikes: PASS.
-- Banner in the real shell at 2560 and at 1920 pixels wide (both give the island an odd width): straight edges go from
-  background to full in one pixel, the joints of S and O and of the star show no line: PASS.
-- Logo against the line below it for the whole range of scales (0.5 to 2): no overlap: PASS.
-- Other copies of the old drawing: none left in a product file; the KDE card uses the two-spike star: PASS.
-- README pictures: only the header band changed, digests match `MANIFEST.toml`: PASS.
+- Isolated GNOME Shell 46, one and two monitors: 105 checks each, RESULT ok; the pictures looked at are right → PASS.
+- Exit: starts only when `isLocked` is false, timer armed first, longest movement 0.9 s of 1.2 s; a new lock, `disable()` and an
+  error end it → PASS.
+- An import of the eyes that ends late is dropped by an object unique to each build → PASS.
+- Rust and JavaScript give the same answer to the shared cases. More were tried on the JavaScript side in `gjs` (byte order
+  mark, NUL, no-break space, two carriage returns): all refused, as the Rust code does → PASS.
+- Merge: equal to the automatic merge of both parents → PASS.
 ### PAM Concurrency & Deadlines
-Not touched: PASS.
+- Not touched → PASS.
 ### Panic Safety & Fail-Closed
-The new banner code runs in the constructor that already falls back to the notice; the injected faults still leave the
-banner and the notice: PASS.
+- Every callback is guarded. Injected faults leave the banner and the notice; without a place for the curtain the banner shows;
+  the fallback runs once, never in a loop → PASS.
 ### Test Integrity & Anti-Weakening
-See section 2: PASS.
+- See section 2 → PASS.
 ### Memory, Bounds & Secrets
-No new input, file or log: PASS.
+- Setting: owner, mode, link and size checked, bounded read, atomic 0600 write under the lock, root refused, no path logged. It
+  only names one of four words → PASS.
+- The eyes core is loaded from two fixed directories, when directory and entry belong to root and nobody else can write
+  them → PASS.
 ### Supply Chain & Automation
-No dependency, workflow or script change since `d7d3ba4f`: PASS.
+- No dependency. The check script runs in bubblewrap without network, system bus or the real home → PASS.
 ### English-Only Policy
-PASS.
-
-Runs: `soos-invariants` 1755 passed, `soos-gui` all passed, `soos-remote` all passed, `soos-lock-eyes` 38 passed,
-`cargo fmt --check` clean, clippy with `-D warnings` clean on `soos-invariants`, `soos-gui` and `soos-lock-eyes`,
-`scripts/gnome_lockscreen_check.sh` 105 checks and RESULT ok (and again on a scratch copy at 1920 x 1080),
-`scripts/candid_review.sh` passed.
-
-One clippy run first failed with "could not find `design` in `soos_lock_eyes`". The cause is the shared `target`
-directory: it holds builds of that crate made from the logo branch, which has no `design.rs`. With an empty target
-directory the same commands pass, so it is not a defect of the diff.
+- PASS.
 
 ## 4. Detailed Findings & Action Items
 
-1. **[SUGGESTION]** `AI/walkthroughs/488_logo_single_shape.md`, section 5 — it still lists the GNOME banner's own copy of
-   the logo as left to do; this merge does it. Walkthrough 484 says so, so nothing is wrong, only out of date.
+1. **[MINOR]** `AI/walkthroughs/484_gnome_lock_designs.md:42` says "eyes 4 to 10 %" of a core, and
+   `Docs/LOCKSCREEN_WIDGET.md:479` "about 20 frames per second". While the core plays its scan look, the sweep lights many
+   background dots, `_litDots` keeps them all, and the shell draws 30 frames per second for about 40 % of a core (five
+   measurements of one second: 40, 40, 43, 38, 22 %; 6 to 8 % at rest in the same runs). The core limits it to 5.5 s per look,
+   with a pause of 12 s that doubles. Concrete effect: whoever judges the battery use of the eyes (LKD12) starts from a figure
+   four times too low. Write the real figure.
+2. **[SUGGESTION]** `Docs/LOCK_EYES_CRATE.md:82` and `:102`: two sections 6.
+3. **[SUGGESTION]** `AI/walkthroughs/488_logo_single_shape.md`, section 5: the banner's own copy of the logo is still listed as
+   left to do; this branch does it.
 
-Not covered: GNOME 45 and 47 to 51, X11, HiDPI and fractional scaling, the logo on a real lock screen (LKD12 pending), an
-Android phone (LOG5 pending), a browser rendering of the page and icons, `cargo deny` (not installed), and the full
-workspace gate.
+The measurements were made on a busy PC (load 30 to 40), headless. Not checked: any cargo command (the author runs the
+tests); GNOME 45 and 47 to 51; X11; HiDPI and fractional scaling; a real lock screen (LKD12); `cargo deny`; `shellcheck`.
 
 ## 5. Final Verdict
 

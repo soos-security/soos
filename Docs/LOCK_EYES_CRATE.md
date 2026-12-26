@@ -99,7 +99,7 @@ The grammar is one line of TOML instead of all of TOML because the GNOME extensi
 with its own few lines of JavaScript. `tests/it/design_cases.txt` is the shared list of cases: the
 crate and the extension (LKD1) must answer all of it alike.
 
-## 6. Tests
+## 7. Tests
 
 `crates/lock-eyes/tests/it` (one target): `setting_tests` (LEY1, LEY16 pins), `read_tests` (LEY2),
 `watcher_tests` (LEY2), `write_tests` (LEY3). `cargo test -p soos-lock-eyes --test it`.
