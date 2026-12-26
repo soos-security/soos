@@ -601,7 +601,9 @@ close_screen() {
     fi
     if [[ "${SCREEN_OPEN}" == true ]]; then
         stty "${SAVED_TTY}" 2>/dev/null || true
-        out '\030\e[r\e[0m\e[?7h\e[?25h\e[?1049l' 2>/dev/null || true
+        # It also moves the cursor: only where a page can have set a region.
+        ((DEPTH == 0)) || out '\030\e[r' 2>/dev/null || true
+        out '\030\e[0m\e[?7h\e[?25h\e[?1049l' 2>/dev/null || true
         ((DEPTH == 0)) || out '\e[23;2t' 2>/dev/null || true
         case "${rc}" in
             0) printf 'soos is ready.\n' ;;

@@ -2,11 +2,15 @@
 
 - **Date**: 2026-12-26
 - **Target Branch**: `feat/setup-pixel-logo`
-- **Base (merge-base)**: `58ce053b` (`main` merged in the branch by `cb626cb8`; the first five reviews were against `309fc5b8`)
-- **Reviewed-Diff-Fingerprint**: `7f8c0c45512f5664ef3bc1363b5e3119270727e623bf7993dc704f35e0de77ce`
+- **Base (merge-base)**: `03e0d7c8` (`main` merged in the branch by `456e6f72`; earlier reviews were against `58ce053b` and `309fc5b8`)
+- **Reviewed-Diff-Fingerprint**: `76d0c3cc9ca5a41fe9ff1a0a2ecc98349acdf2279224488f08091de7d0839fd9`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_setup_single_screen.md`, `AI/walkthroughs/483_setup_slats_and_padlock.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `scripts/setup_logo.awk` (removed), `scripts/setup_slats.awk` (new), `setup.sh`, `tests/invariants/src/setup_screen_contract.rs`
 
 ## 1. Executive Summary
+
+**Ninth review (same day, commit `9cefc769`, then the merge `456e6f72` of `main`)**: while `sudo` or `doas` asks, what it writes now scrolls in a region between the band and the padlock. This resolves
+finding 4, the last one open. The merge brings only `main`'s own files; no conflict marker. One MINOR, cosmetic finding (22), on a Linux console only, resolved since by two
+lines of `setup.sh` read and tried in the working tree. No finding is open.
 
 **Eighth review (same day, commit `d4fa053a` on top of `4fe775bb`)**: the padlock keeps its size and scenes and gets a shape of its own: blue, white eyes, pink keyhole and shackle, hops
 instead of legs (choice of drawing not debated). It moves by whole cells, which resolves finding 20 at its cause. No CRITICAL, MAJOR or new MINOR finding; one suggestion (21), resolved since by two
@@ -71,6 +75,7 @@ over text. No CRITICAL or MAJOR defect was found in the first two versions.
 - Eighth review, SSC38: the condition "three rows high at 100 of 100", added by the commit before, is removed. It was true only of a walk on legs: a hop now rises one row on purpose. The conditions that
   protect a person stay: inside the four free rows, inside the window, one cell at a time, never back, to the end of the line. The jump at the end of a step is now found by its shut eyes one row higher
   than those of a blink, which a hop cannot give (it does not blink) and sleep cannot reach in this test (30 s without a change). As exact as before, so no weakening.
+- Ninth review: SSC35 gains two conditions (the region ends above the padlock, and is removed after the password). Nothing removed.
 
 ## 3. Deep Reasoning Audit
 
@@ -122,6 +127,12 @@ over text. No CRITICAL or MAJOR defect was found in the first two versions.
 - Eighth review, a window that shrinks from 80 to 60 columns at a random moment of a hop, 400 times: always inside. Whole runs at 24x80 and 20x60, one through 14 sizes with two in the middle of
   its way, one with 256 colours (no true colour written): text covered 0, leftovers 0, messages of bash 0. PASS
 
+- Ninth review, seen in the engine of GNOME Terminal (VTE, off screen) with a stub `sudo`: three wrong passwords at 80x24 and 60x20, with and without the lecture. The padlock keeps its rows, each "Sorry, try
+  again." and each field stand in their place, the lecture is readable (its first lines leave at 60x20), "3 incorrect password attempts" is seen, and the next page is drawn whole. PASS
+- Ninth review, a new size while `sudo` waits (100x30, then 62x21), too small a window (50x15) then back to 80x24: the region follows and the field is in its place. Ctrl-C there: the terminal is given back,
+  the message stands on the first row of the normal screen. PASS
+- Ninth review, the region exists exactly when the padlock is drawn (`ROWS - ROW >= 8` is the "four free rows" of `stroll 5`), and ends one row above its box. None in plain text. PASS
+
 ### PAM Concurrency & Deadlines
 
 - `crates/pam` is not touched. PASS
@@ -152,6 +163,7 @@ over text. No CRITICAL or MAJOR defect was found in the first two versions.
 - Sixth review: 43 `ssc` tests passed. SSC35 and SSC38 passed on 2 processors with 6 busy loops, SSC35 also 4 times at once. The wait of SSC35 has a margin: the first walk now comes after about 10 s
   of the 30 allowed. The painter took 0.34 s of processor time in 8 s (0.29 s for `784532b4`), in line with the spec.
 - Eighth review: 43 `ssc` tests passed; SSC35 and SSC38 on 2 processors with 6 busy loops, SSC35 also 4 times at once: no failure.
+- Ninth review: 43 `ssc` tests passed; SSC35 three times at once on 2 processors.
 - SSC36 fails when all slats rise together (it needs an open centre with a closed edge); SSC35 compares counts at places
   where nothing may be drawn. These were judged by reading, not by mutation.
 
@@ -178,7 +190,7 @@ Findings of the first version:
 1. **[MINOR] RESOLVED** `drop_keys` blocked at a NUL key. Now `-d ''` in both readers. The case that failed (Ctrl-Space at 0.2 s, `q` at 4 s) quits at the first `q`.
 2. **[MINOR] RESOLVED** `load_art` kept its key after a failed drawing. The case that ended with `ART[0]: unbound variable` now goes on.
 3. **[MINOR] RESOLVED** `widen` wrote the whole band beside the sign-in link. It writes only blue again, as before this branch.
-4. **[MINOR] ACCEPTED** `setup.sh` (`get_password`): the text that `sudo` shows once to a new user runs over the padlock. Cosmetic; in the
+4. **[MINOR] RESOLVED in `9cefc769`** `setup.sh` (`get_password`): the text that `sudo` shows once to a new user runs over the padlock. Cosmetic; in the
    limits of walkthrough 483.
 5. **[SUGGESTION] RESOLVED** the mood after "Skip".
 6. **[SUGGESTION] RESOLVED** SSC16 and the header of the tests go up to SSC37.
@@ -232,6 +244,12 @@ Eighth review (commit `d4fa053a`):
 
 21. **[SUGGESTION] RESOLVED** `AI/architect_spec_setup_single_screen.md:133` and walkthrough 483, section 6 — "about 0.2 s of processor time in 8 s (3 %)" was measured with a count that stands still, when the padlock
     mostly waits. In a run whose count moves, four measures gave 0.23 to 0.45 s (`4fe775bb`: 0.40 to 0.51 s). Correction: say that the count stood still, or write 3 to 6 %.
+
+Ninth review (commit `9cefc769`):
+
+22. **[MINOR] RESOLVED (the last message comes after the page again with `TERM=linux`; in colour the region is still removed after Ctrl-C at the password)** `setup.sh:604` (`close_screen`) — `\e[r` also moves the cursor to the first row. A Linux console (`TERM=linux`) whose kernel has no alternate screen then gets the last message ("Setup is not finished",
+    the path of the log, or the warning of a login at risk) on top of the page, and the prompt of the shell in the middle of its old text. Before, they came after the page. Reproduced by replaying the output with
+    `TERM=linux` in an emulator without that screen; not seen on a real console. Correction: no region is ever set in plain text, so write it only in colour: `((DEPTH == 0)) || out '\030\e[r'` before that line.
 
 Not checked: bash 5.0 and 5.1; busybox awk with this commit; a real `sudo`, `sudo-rs`, `doas`, installation, Tailscale or phone; the look in a real terminal window; no mutation of the new tests.
 
