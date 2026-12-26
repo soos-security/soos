@@ -6,14 +6,16 @@ lock screens that allow it. Epic GitHub #352; this page covers PR 2 (GitHub #401
 PR 4 (GitHub #405): the **GNOME Shell** system extension `soos-lockscreen@soos` (§11), and PR 6
 (GitHub #432): the installer opt-in through `scripts/install.sh` and `scripts/setup.sh` (§3), and
 item 5 of the epic: the **KDE Plasma 6** lock screen wallpaper `org.soos.lockscreen` (§15; owner
-decision of 2026-10-13: swaylock-plugin and hyprlock first, then GNOME, then KDE).
+decision of 2026-10-13: swaylock-plugin and hyprlock first, then GNOME, then KDE). The three designs
+of the GNOME lock screen, on every locker that can draw them, are §17 (GitHub #1008).
 
 Decisions: ADR 2026-10-13 "Read-Only Lock-Screen State Channel" (the daemon side, PR 1, GitHub
 #380) and ADR 2026-10-15 "Lock-Screen Adapters for swaylock-plugin and hyprlock" in
 `AI/DECISIONS.md`, ADR 2026-10-17 "GNOME Shell Lock-Screen Extension" and ADR 2026-12-26
 "Three Lock-Screen Designs on GNOME" for §11, and ADR
 2026-10-18 "Installer Opt-In of the Lock-Screen Adapters and the Shipped Widget Build" for §3, and
-ADR 2026-12-18 "KDE Plasma 6 Lock-Screen Adapter as a Wallpaper Plugin" for §15. Wire contract: `Docs/IPC_PROTOCOL.md` §14. Motion: `Docs/UI_MOTION.md`.
+ADR 2026-12-18 "KDE Plasma 6 Lock-Screen Adapter as a Wallpaper Plugin" for §15, and ADR 2026-12-26
+"The Three Lock-Screen Designs on Every Supported Locker" for §17. Wire contract: `Docs/IPC_PROTOCOL.md` §14. Motion: `Docs/UI_MOTION.md`.
 
 ## 1. Why adapters
 
@@ -24,11 +26,12 @@ adapter that reads it:
 
 | Locker | Adapter | Animation |
 |---|---|---|
-| swaylock-plugin (`--command`, wlr-layer-shell background) | `soos-lock-widget` | full: star, ring, words |
-| hyprlock (`label` with `cmd[update:N]`) | `soos-lockstatus --once` and `packaging/lockscreen/hyprlock-soos.conf` | coarse: a glyph and words per poll |
+| swaylock-plugin (`--command`, wlr-layer-shell background) | `soos-lock-widget` | full: the curtain or the banner (§17), words |
+| hyprlock (`label` with `cmd[update:N]`) | `soos-lockstatus --once` and `packaging/lockscreen/hyprlock-soos.conf` | a still island at the top edge, a glyph and words per poll |
 | GNOME Shell 45 or later (lock screen and unlock dialog) | system extension `soos-lockscreen@soos` (`packaging/gnome-shell/`), through `soos-lockstatus --watch --remote-view` (§11) | full: three designs to choose from, words |
-| quickshell (a QML locker, opt-in companion) | the lock-screen eyes `packaging/quickshell/SoosLockEyes/`, through `soos-lockstatus --watch --remote-view --alarm --eyes` (§14) | full: LED-dot eyes reacting to the soos states |
-| KDE Plasma 6 | lock screen wallpaper `org.soos.lockscreen` (`packaging/kde/`), picked in System Settings, through `soos-lockstatus --once --format text` (§15) | full: star, ring, words (blurred while the password prompt is shown) |
+| quickshell (a QML locker) | the three designs `packaging/quickshell/SoosLockDesigns/`, through `soos-lockstatus --watch --remote-view` (§17) | full: three designs to choose from, words |
+| quickshell (opt-in companion) | the lock-screen eyes `packaging/quickshell/SoosLockEyes/`, through `soos-lockstatus --watch --remote-view --alarm --eyes` (§14) | full: LED-dot eyes reacting to the soos states |
+| KDE Plasma 6 | lock screen wallpaper `org.soos.lockscreen` (`packaging/kde/`), picked in System Settings, through `soos-lockstatus --once --format text` (§15) | full: three designs to choose from (§17), words (blurred while the password prompt is shown) |
 | plain swaylock, i3lock, xscreensaver | none (no extension point); use swaylock-plugin | — |
 
 No adapter can unlock, start a scan, wake the camera or send input to the locker. Removing or
@@ -42,10 +45,10 @@ own state with its own words, never drawn as Scanning (owner decision of 2026-12
 
 | State | When | swaylock-plugin widget | hyprlock label |
 |---|---|---|---|
-| Idle | no scan running, nothing to report — and also whenever the daemon cannot be asked (stopped, older than #380, refusing, socket missing, no private runtime directory) | pale ring, pink star at rest, no words | `✦` |
-| Scanning | a face scan of **your** user is running: a PAM face request (Enter in the locker) or a presence auto-unlock scan (owner decision Q3) | bright ring, the star turns a quarter turn per 1.2 s, "Scanning" | turning `◜◝◞◟` (static `◌` with reduced motion) and "Scanning" |
-| Not recognized | the last scan ended without verifying your face, **whatever the reason** (no face, low score, presentation attack, camera or model failure, timeout) | amber ring, one short shake, "Not recognized" | `✕` and "Not recognized" |
-| Blink twice to unlock | only with `[presence] presence_intent = "double_blink"`: a presence scan of **your** user is running and waits for a double blink; shown from the scan start instead of Scanning, whatever the face check decides (it never says your face matched) | bright ring, the star turns like Scanning, "Blink twice to unlock" | turning `◜◝◞◟` (static `◌` with reduced motion) and "Blink twice to unlock" |
+| Idle | no scan running, nothing to report — and also whenever the daemon cannot be asked (stopped, older than #380, refusing, socket missing, no private runtime directory) | the design at rest, no words | `✦` |
+| Scanning | a face scan of **your** user is running: a PAM face request (Enter in the locker) or a presence auto-unlock scan (owner decision Q3) | the light of the curtain rises in a wave, or a segment travels on the line of the banner; "Scanning" | turning `◜◝◞◟` (static `◌` with reduced motion) and "Scanning" |
+| Not recognized | the last scan ended without verifying your face, **whatever the reason** (no face, low score, presentation attack, camera or model failure, timeout) | the light goes out and dark red shows in the four centre bands, or the line of the banner is amber; "Not recognized" | `✕` and "Not recognized" |
+| Blink twice to unlock | only with `[presence] presence_intent = "double_blink"`: a presence scan of **your** user is running and waits for a double blink; shown from the scan start instead of Scanning, whatever the face check decides (it never says your face matched) | the light goes down twice, or two segments close twice; "Blink twice to unlock" | turning `◜◝◞◟` (static `◌` with reduced motion) and "Blink twice to unlock" |
 
 There is no "recognized" state: the screen unlocking is the success signal. The daemon reveals a
 failure no earlier than 3.24 s after the scan started and holds it 3 s (`Docs/IPC_PROTOCOL.md`
@@ -71,12 +74,13 @@ default), and the adapters drop it within one more poll interval. There is no op
 
 | Adapter | Shown while a remote view runs |
 |---|---|
-| swaylock-plugin widget | a second line "Remote camera view" in amber below the scan label (no motion) |
+| swaylock-plugin widget | "Remote camera view" in amber at the top centre, below the design, or in the banner itself when no scan runs, with every design and with `off` (no motion) |
 | hyprlock `--once --format label` | the scan label, two spaces, `◉  Remote camera view` |
 | hyprlock `--once --format glyph` / `text` | the scan glyph or words, two spaces, `◉` or "Remote camera view" (alone while idle in `text`) |
 | `soos-lockstatus --watch --remote-view` | every JSON line gains `"remote_view":true` (or `false`); a change of the flag alone writes a line (§6) |
 | GNOME Shell extension | a second, motionless line "Remote camera view" in amber below the design, or in the banner itself when no scan runs, with every design and with `off` (it runs `--watch --remote-view` and requires the fourth key, §11) |
-| KDE Plasma lock screen wallpaper | a motionless amber line "Remote camera view" below the words (it reads the `--once --format text` suffix, §15) |
+| KDE Plasma lock screen wallpaper | the same motionless notice at the top centre, with every design and with `off` (it reads the `--once --format text` suffix, §15) |
+| quickshell designs (§17) | the same motionless notice |
 | `soos`, session unlocked | an amber notice "Remote camera view: soos-remote is showing this PC's camera on another device right now." at the top of the window, within about 1 s |
 | any status bar, session unlocked | `soos-lockstatus --once --format text` polled every second or slower (the daemon answers the flag to any UID with a local seat session, locked or not), for example a waybar `custom` module with `"exec": "soos-lockstatus --once --format text"` and `"interval": 1`: it prints "Remote camera view" while a view runs and nothing while idle |
 
@@ -95,7 +99,8 @@ or list the same files) installs, root-owned:
 |---|---|
 | `/usr/bin/soos-lockstatus`, `/usr/bin/soos-lock-widget` (when built; a build without them installs and says so) | 0755 |
 | `/usr/share/gnome-shell/extensions/soos-lockscreen@soos/` (`metadata.json`, `extension.js`, `stylesheet.css`) | 0755 / 0644 |
-| `/usr/share/soos/lockscreen/hyprlock-soos.conf` (the snippet of §5) | 0644 |
+| `/usr/share/soos/lockscreen/hyprlock-soos.conf` (the snippet of §5) and `soos-banner.png` (its picture) | 0644 |
+| `/usr/share/soos/quickshell/SoosLockDesigns/` (the designs of KDE Plasma and quickshell, §17) | 0755 / 0644 |
 | `/usr/share/plasma/wallpapers/org.soos.lockscreen/` (`metadata.json`, `contents/ui/main.qml`, `SoosCard.qml`, `SoosFeed.qml`, `once.js`; §15) | 0755 / 0644 |
 
 Every file is journaled: a failed install removes them again, and `scripts/uninstall.sh` removes
@@ -160,8 +165,10 @@ After the installer, `scripts/setup.sh` prints this line with the absolute path
 instance per output); every instance shares the same coordination, so the daemon still sees one
 connection at a time.
 
-The widget draws the brand blue background, the pink star mark and a ring at 78 % of the screen
-height, below swaylock's own indicator, with the words under the ring. It binds no seat (no
+The widget draws the design of `~/.config/soos/lock-screen.toml` (§17): the curtain over the whole
+output with its words at 69 % of the height, below swaylock's own indicator, or the banner at the top
+edge on a dark background. `eyes` is drawn as the banner: the eyes are a JavaScript core that this
+program has no engine for. `off` leaves the brand blue. The file is read once per lock. It binds no seat (no
 keyboard, pointer or touch), draws a `background` layer with `KeyboardInteractivity::None`, and
 never covers the password prompt (swaylock-plugin draws its indicator on top).
 
@@ -181,7 +188,8 @@ per output pixel; an output whose cache would pass it shows no vignette). The wi
 most 30 times per second and only while something moves; once the state is stable it draws
 nothing. It re-reads the alarm signal file every 500 ms; while the alarm is live it repaints the
 vignette bands at each strobe edge (about 7.9 times per second, 2 with reduced motion), at a cost
-estimated offline under 2 % of one core (host measurement E-W2 pending).
+of about 2 % of one core with the banner and 7 to 9 % with the curtain, which is repainted at every edge
+(2560x1600, headless sway, software rendering; host measurement E-W2 pending).
 
 ## 5. hyprlock
 
@@ -191,16 +199,34 @@ Append `packaging/lockscreen/hyprlock-soos.conf` (installed as
 `scripts/setup.sh` prints; it never runs it):
 
 ```ini
+image {
+    monitor =
+    path = /usr/share/soos/lockscreen/soos-banner.png
+    size = 94
+    rounding = 0
+    border_size = 0
+    position = 0, 0
+    halign = center
+    valign = top
+}
+
 label {
     monitor =
     text = cmd[update:500] soos-lockstatus --once --format label
     color = rgba(237, 241, 255, 1.0)
     font_size = 18
-    position = 0, -160
+    position = 0, -108
     halign = center
-    valign = center
+    valign = top
 }
 ```
+
+The first block is the island of the banner with the logo, a still picture at the top edge; the second
+is the state right under it. hyprlock draws pictures and text only, so the setting of §17 has no effect
+here: remove a block to turn it off. The label uses a format that always prints something, because
+hyprlock keeps its last text when a command prints nothing. With another prefix than `/usr` change the
+`path` of the picture (NixOS: `/run/current-system/sw/share/soos/lockscreen/soos-banner.png`); without
+the file hyprlock draws nothing there.
 
 `soos-lockstatus --once` prints one rendering without a newline and exits 0 within 300 ms in
 every case (daemon down, socket missing, stalled answer), never writes to stderr (hyprlock renders
@@ -331,15 +357,14 @@ face `Auth`.
 ## 8. Reduced motion
 
 `--reduce-motion`, else `SOOS_REDUCE_MOTION=1` (reduced) or `SOOS_REDUCE_MOTION=0` (full motion),
-else full motion. Reduced motion: colours change at once, the star never turns, no shake, static
-glyphs. The desktop portal setting is not read on the lock screen (that would need a D-Bus client
-in this path, which the lock-state ADR excludes).
+else full motion. Reduced motion: the still picture of every state at once, static glyphs. The desktop
+portal setting is not read on the lock screen (that would need a D-Bus client in this path, which the
+lock-state ADR excludes). KDE Plasma follows its own animation speed (§15.3).
 
-Motion with full motion (`Docs/UI_MOTION.md` tokens): the words change on the first frame; the ring
-colour cross-fades in 180 ms; the star turns one quarter per 1200 ms with the standard easing,
-never later than 4.8 s after the scan started, and always stops on a half-turn (the star repeats every 180°); a new
-failure shakes the widget once by at most 8 px over 260 ms. While presence keeps failing (a new
-scan about every 4.24 s), the turn continues from scan to scan.
+Motion with full motion (`Docs/UI_MOTION.md` tokens): the words of the curtain change on the first
+frame, those of the banner fade out, then in, over 180 ms each; the light and the red settle over 260 ms
+from what is on the screen, so they never jump; the line of the banner changes at once. A scan has four beats of 1200 ms at most, counted from
+its first poll: nothing moves later than 4.8 s after the scan started.
 
 ## 9. Troubleshooting
 
@@ -402,7 +427,7 @@ design = "curtain"
 The words are `curtain`, `banner`, `eyes` and `off`. Without the file the design is `banner`. The same
 holds for a file that is not valid (one `design` line, blank lines and `#` lines only, at most
 512 bytes, UTF-8), is a link, belongs to somebody else or can be written by the group or by others.
-The setting only concerns GNOME.
+The same line chooses the design on KDE Plasma, quickshell and swaylock-plugin (§17).
 
 **The remote camera view.** The notice of a remote camera view always stays: no design and no
 setting hides it, `off` included. While a `soos-remote` live camera view runs (§2.1), the words
@@ -811,10 +836,11 @@ Nothing to configure: the widget of §4 shows the vignette by itself (GitHub #74
   restarts it, and a gap starts a new one. One strobe timer, armed only while live, wakes at the
   absolute deadline of each edge computed from the burst origin, so the steps never drift and every
   output flashes in step (one draw of all outputs per edge).
-- **Layering.** The vignette is drawn on the widget's background layer: background, vignette, then
-  the ring, star, label and remote-view line, which stay on top of it where the widget box overlaps
-  the bottom band. The centre (64 % × 64 %) is never written, and swaylock-plugin draws its own
-  indicator above the layer. No seat is bound: the vignette can neither read nor block input.
+- **Layering.** The vignette is drawn on the widget's background layer: what lies behind the design
+  (the bands of the curtain included), vignette, then the island, the words and the remote view line,
+  which stay on top of it where they overlap. The light of the curtain shows through the red. The vignette never writes the centre
+  (64 % × 64 %), and swaylock-plugin draws its own indicator above the layer. No seat is bound: the
+  vignette can neither read nor block input.
 - **Skipped, never shifted.** When the compositor still holds every buffer of an output, the frame
   is retried after 33 ms and draws the state of its own time: a flash can be skipped on that
   output, but the rhythm is never shifted.
@@ -1362,9 +1388,9 @@ shell package (Plasma 6.1 and later; the Look-and-Feel package in 6.0), and repl
 means shadowing the whole shell package. What it does offer, from 6.0 to today, is the **lock
 screen wallpaper**: a `Plasma/Wallpaper` package the user picks in System Settings, loaded by the
 greeter behind its own lock screen UI. soos ships one, `org.soos.lockscreen`
-(`packaging/kde/org.soos.lockscreen/`), that draws the brand background and the same scene as
-the swaylock-plugin widget (§4): a ring at 78 % of the screen height, the pink star, the words
-"Scanning", "Not recognized" or "Blink twice to unlock", and the amber "Remote camera view" line (§2.1). The stock lock
+(`packaging/kde/org.soos.lockscreen/`), that draws the design of `~/.config/soos/lock-screen.toml`
+(curtain, banner, eyes or none, §17) from the installed module `SoosLockDesigns`, the words
+"Scanning", "Not recognized" or "Blink twice to unlock", and the amber "Remote camera view" notice (§2.1). The stock lock
 screen, its password field and its clock are unchanged and drawn above it. Decision: ADR
 2026-12-18 "KDE Plasma 6 Lock-Screen Adapter as a Wallpaper Plugin".
 
@@ -1379,7 +1405,8 @@ host; it does nothing until a user picks it. As the user:
 
 It applies at the next lock. To turn it off pick another wallpaper type, or, for every user at
 once, create `/etc/soos/lockwidget.disable` (`scripts/setup.sh --lock-widget off`): the wallpaper
-then shows only its blue background and runs nothing. The package has no settings page.
+then shows only its blue background and runs nothing. The package has no settings page: the design is
+chosen in `lock-screen.toml` (§17) and applies at the next lock.
 
 ### 15.2 How it reads the state
 
@@ -1400,7 +1427,9 @@ the Plasma5Support `executable` engine:
   anything else, a non-zero exit or a crash reads Idle;
 - four states are shown. "Blink twice to unlock" (the opt-in intent prompt of §2) is its own
   state `awaiting_intent` (owner decision of 2026-12-19: a dedicated prompt, never drawn as
-  Scanning): the card shows its words, with the bright ring and the turning star of Scanning.
+  Scanning): the design shows its words with their own movement;
+- the design is read once per lock with a second fixed command, `soos-lockstatus --design`, from the
+  same path; no answer after 3 s, or any other word, is the banner.
 
 Every screen of the greeter loads its own wallpaper, so a two-screen lock runs two
 `soos-lockstatus` per poll; they share the per-user cache and lock of §7, so the daemon still
@@ -1408,11 +1437,8 @@ sees one connection at a time.
 
 ### 15.3 Motion
 
-Ring colour cross-fade `T_SHORT` (180 ms), one quarter turn of the star per `T_PENDING` (1200 ms)
-while scanning or while the "Blink twice to unlock" prompt shows, for at most four turns after the scan starts, then rest on a half turn, one shake
-of 8 px over `T_MEDIUM` (260 ms) per new Not recognized. Reduced motion follows Plasma's animation
-speed (System Settings, General Behavior, Animation speed at "Instant"): no turn, no shake, no
-cross-fade.
+The motion of §8. Reduced motion follows Plasma's animation speed (System Settings, General Behavior,
+Animation speed at "Instant"): no beat, no fade, the still picture of every state.
 
 ### 15.4 Fail-safe and limits
 
@@ -1420,8 +1446,9 @@ cross-fade.
   so a wallpaper root file that does not compile would crash the greeter (after four crashes
   Plasma shows its "screen locker is broken" screen). `main.qml` therefore imports only `QtQuick`
   and `org.kde.plasma.plasmoid`, the two modules every Plasma wallpaper uses, and loads the card through
-  a `Loader`: a missing `plasma5support`, Kirigami or `QtQuick.Shapes` module, or an error in the
-  card, leaves only the blue background. The QML is checked by
+  a `Loader`: a missing `plasma5support` or Kirigami module, or an error in the card, leaves only the
+  blue background. The card loads the designs through a `Loader` too: without the module the words are
+  missing but the notice of the remote view stays. The QML is checked by
   `scripts/kde_lockscreen_qml_check.sh` (a Qt 6 `qmllint` syntax pass and an offscreen probe with
   stub Plasma modules; it warns and skips without Qt 6 tools).
 - **Read-only.** The card subtree is disabled and holds no pointer, key or touch handler; the
@@ -1431,10 +1458,10 @@ cross-fade.
   wallpaper is picked).
 - **Blur while the password prompt shows.** When the lock screen UI is shown (a key press or a
   mouse move, so also during a PAM face attempt after Enter), the stock Breeze lock screen blurs
-  and darkens the wallpaper. The ring colour and motion stay visible; the words are not readable
+  and darkens the wallpaper. The colours and the motion stay visible; the words are not readable
   until the prompt hides again. Presence scans run while the prompt is hidden and read clearly.
-- **Your lock screen picture.** The wallpaper replaces the lock screen picture with the brand
-  blue background (the desktop wallpaper is unchanged).
+- **Your lock screen picture.** The wallpaper replaces the lock screen picture with a plain colour:
+  dark behind the banner, brand blue otherwise (the desktop wallpaper is unchanged).
 - **Not a desktop wallpaper.** Picked as the desktop wallpaper it shows the same status and polls
   every 500 ms while visible; it is meant for the lock screen only.
 - **The `/etc/soos` folder must exist** (it does wherever soos is installed): the kill switch is
@@ -1557,8 +1584,8 @@ renders label text as Pango markup, which is why the contact line can never hold
 ### 16.5 `soos-lock-widget` (swaylock-plugin)
 
 The widget polls the same answer every 2 s on its own thread and, while the sign is shown, paints a
-steady red frame around every output and the fixed line near the top (far from the scan ring, so
-no animation frame ever touches it); the contact line is drawn only when every character has a
+steady red frame around every output and the fixed line near the top, below the banner and its notice
+(the curtain covers the whole output: there the sign is painted again over every frame); the contact line is drawn only when every character has a
 glyph in the widget's bitmap font (the ASCII letters, digits, space and `+ @ . , - / ( ) ' ! ? :`),
 otherwise it is left out. Three failed polls in a row are needed to hide a shown sign (no blink on
 one slow answer). The frame stays on top of the intruder alarm vignette when both are on.
@@ -1568,3 +1595,88 @@ one slow answer). The frame stays on top of the intruder alarm vignette when bot
 The GNOME Shell extension (§11) and the KDE wallpaper (§15) do not show the sign yet. A lock screen
 that shows it tells whoever holds the PC that it is in lost mode: that is the point, and the
 reason it is off by default.
+
+## 17. The three designs on every locker (GitHub #1008)
+
+The designs of the GNOME lock screen (§11 describes them) are drawn by every locker that can:
+
+| Locker | `curtain` | `banner` (without a choice) | `eyes` | `off` |
+|---|---|---|---|---|
+| GNOME Shell (§11) | yes | yes | yes | nothing |
+| KDE Plasma 6 (§15) | yes | yes, on a dark background | yes | the blue background |
+| quickshell (below) | yes | yes, over the locker's own background | yes | nothing |
+| swaylock-plugin (§4) | yes | yes, on a dark background | the banner | the blue background |
+| hyprlock (§5) | no | a still island and the state under it, whatever the setting | no | no |
+| plain swaylock, i3lock, xscreensaver | no extension point | — | — | — |
+
+**One setting.** `~/.config/soos/lock-screen.toml`, one line, described in §11, applies to all of them
+from the next lock. `soos-lockstatus --design` prints the word that applies (`curtain`, `banner`,
+`eyes` or `off`) without a newline and exits 0. It asks no daemon, and prints `banner` whenever the
+file is missing, not valid or not trusted. It combines with no other mode (`--once`, `--watch`…).
+
+**What never changes.** The notice "Remote camera view" shows with every design and with `off`, and
+never moves. No design takes input, unlocks, starts a scan or wakes the camera. A design that does not
+load is replaced by the banner until the next lock; when the banner fails too, the notice stays. A
+scan has four beats of 1.2 s at most.
+
+### 17.1 The QML module
+
+`<prefix>/share/soos/quickshell/SoosLockDesigns/` holds `SoosDesigns.qml` (picks the design, holds the
+notice and the beats), `Curtain.qml`, `Banner.qml`, `Eyes.qml` (it uses the core of §14) and, for
+quickshell only, `DesignsFeed.qml` with `designs.js`. Everything but the feed imports only `QtQuick`.
+The KDE wallpaper finds it by the path between the two installed folders.
+
+### 17.2 Plugging it into a quickshell locker
+
+As in §14.3 the locker **never imports it**: it is loaded through two `Loader`s with constant `file:`
+URLs, and a missing or broken file only leaves a `Loader` empty. Part A goes at the root of the shell.
+Part B goes in every `WlSessionLockSurface` (here `id: surf`), right after the locker's own background
+and **before** its clock and its password field, which stay in front:
+
+```qml
+// soos lock-screen designs, part A (Docs/LOCKSCREEN_WIDGET.md section 17), at the shell root.
+Loader {
+    id: soosDesignsFeed
+    active: root.active || root.preview
+    source: "file:///usr/share/soos/quickshell/SoosLockDesigns/DesignsFeed.qml"
+}
+
+// soos lock-screen designs, part B: behind the content of each WlSessionLockSurface.
+Loader {
+    id: soosDesigns
+    anchors.fill: parent
+    source: "file:///usr/share/soos/quickshell/SoosLockDesigns/SoosDesigns.qml"
+    onLoaded: {
+        item.primary = Qt.binding(() => surf.screen === Quickshell.screens[0]);
+        item.design = Qt.binding(() => soosDesignsFeed.item ? soosDesignsFeed.item.design : "");
+        item.shown = Qt.binding(() => soosDesignsFeed.item ? soosDesignsFeed.item.shown : "idle");
+        item.remoteView = Qt.binding(() => soosDesignsFeed.item ? soosDesignsFeed.item.remoteView : false);
+        item.reduced = Qt.binding(() => soosDesignsFeed.item ? soosDesignsFeed.item.reduced : false);
+    }
+}
+```
+
+- **With the eyes of §14.** They hang at the top edge too. Add
+  `item.topTaken = Qt.binding(() => root.soosEyes > 0);` to part B: while they are on, `banner` and
+  `eyes` make room and only the curtain is drawn. The notice stays.
+- **Without a background of its own** the locker sets `item.ground = true`: dark behind the banner,
+  brand blue otherwise.
+- **The exit is optional.** After the password or the face was accepted, `leave()` plays the exit and
+  returns for how many milliseconds it runs (at most 900, 0 with reduced motion). The locker may keep
+  its surface that long before it unlocks the session; nothing is lost when it does not. Call it in a
+  guard so that the unlock always runs:
+  `let ms = 0; try { if (soosDesigns.item) ms = soosDesigns.item.leave(); } catch (e) {}`
+- **Reduced motion**: `SOOS_REDUCE_MOTION=1` in the environment of the locker.
+
+### 17.3 Checks and limits
+
+- `scripts/lock_designs_qml_check.sh` runs the module offscreen in every design and state, with
+  stand-ins for the Quickshell modules; `--pictures DIR` saves one picture of each. It warns and skips
+  without a Qt 6 `qml` runtime.
+- `soos-lock-widget` draws the words with its small bitmap font and leaves with the locker: it learns
+  nothing of the unlock, so it plays no exit. The KDE wallpaper plays none either.
+- A curtain on swaylock-plugin repaints the whole output while something moves: 9 to 11 % of one core
+  at 2560x1600 during the 4.8 s of a scan (4 % for the banner), nothing at rest (measured in a headless sway, software
+  rendering).
+- Real Plasma 6, quickshell, swaylock-plugin and hyprlock sessions: matrix LDE13 (pending, GitHub #1017,
+  #1021, #1020 and #1022).

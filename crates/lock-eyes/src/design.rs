@@ -1,5 +1,5 @@
-//! The design that soos shows on the GNOME lock screen (GitHub #924, spec
-//! `AI/architect_spec_gnome_lock_designs.md` section 2): the per-user file
+//! The design that soos shows on the lock screen (GitHub #924, spec
+//! `AI/architect_spec_gnome_lock_designs.md` section 2; every locker since #1008): the per-user file
 //! `$XDG_CONFIG_HOME/soos/lock-screen.toml`, read and written with the rules of `lock-eyes.toml`.
 //!
 //! The GNOME Shell extension reads the same file with its own reader. The grammar is one line of
@@ -16,7 +16,7 @@ use crate::{
 /// Name of the setting file, next to `lock-eyes.toml`.
 pub const DESIGN_FILE_NAME: &str = "lock-screen.toml";
 
-/// What soos shows on the GNOME lock screen.
+/// What soos shows on the lock screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Design {
     /// Bands over the whole screen, behind the clock and the prompt.
@@ -83,8 +83,8 @@ fn trim(text: &str) -> &str {
 #[must_use]
 pub fn encode_design(design: Design) -> String {
     format!(
-        "# soos lock screen on GNOME (Docs/LOCKSCREEN_WIDGET.md section 11): curtain, banner, \
-         eyes or off.\ndesign = \"{}\"\n",
+        "# soos lock screen (Docs/LOCKSCREEN_WIDGET.md section 17): curtain, banner, eyes or \
+         off.\ndesign = \"{}\"\n",
         design.word()
     )
 }
@@ -109,6 +109,14 @@ pub fn read_design(path: &Path, uid: u32) -> Result<Option<Design>, OffReason> {
     parse_design(&bytes)
         .map(Some)
         .map_err(|_| OffReason::Invalid)
+}
+
+/// What to show for a user: the choice of the file, [`Design::default`] in any doubt.
+#[must_use]
+pub fn chosen_design(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>, uid: u32) -> Design {
+    design_path(xdg_config_home, home)
+        .and_then(|path| read_design(&path, uid).ok().flatten())
+        .unwrap_or_default()
 }
 
 /// Writes the choice under `<path>.lock`, atomically (0600).
