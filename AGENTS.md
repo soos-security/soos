@@ -138,7 +138,7 @@ soos/
 │   ├── push-sender/        # soos-push-sender sandboxed outbound Web Push system service (DynamicUser, per-user socket)
 │   ├── lockstatus/         # soos-lockstatus user-level lock-screen scan-state bridge (hyprlock, --watch)
 │   ├── lock-widget/        # soos-lock-widget swaylock-plugin layer-shell scan widget
-│   ├── lock-eyes/          # soos-lock-eyes opt-in setting of the lock-screen eyes companion: codec, owner-checked read, atomic write (GitHub #840)
+│   ├── lock-eyes/          # soos-lock-eyes opt-in setting of the lock-screen eyes companion: codec, owner-checked read, atomic write (GitHub #840), and the design of the GNOME lock screen (GitHub #924)
 │   ├── hwkey/              # soos-hwkey pure physical security key logic: credential store rules, challenges, FIDO2 ES256 assertion verification, plain-stick pad, mode decision, lock on removal (no I/O; GitHub #817)
 │   ├── hwkey-adapter/      # soos-hwkey-adapter authenticator seam and mock, CTAPHID hidraw transport, CTAP2, PIN protocol, enrolment, PIN relay, FIDO hidraw discovery, removal monitor, 0600 credential store file (pure Rust, no libfido2; GitHub #817)
 │   ├── ctap-pin/           # soos-ctap-pin pure platform side of the CTAP2 PIN/UV auth protocols (ECDH, HKDF, AES-256-CBC, HMAC), shared by the admin CLI and the PIN blind relay of pam_soos.so (no I/O, no randomness; GitHub #817)

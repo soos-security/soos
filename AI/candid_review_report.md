@@ -1,37 +1,39 @@
 # Candid Review Report
 
-- **Date**: 2026-12-26 (fifth review; replaces the one of `352e4907…`)
-- **Target Branch**: `fix/logo-single-shape`
-- **Base (merge-base)**: `96b1b1d3`
-- **Reviewed-Diff-Fingerprint**: `6b572e552369e298071851f1e4729ff9175125cb9a9f2e749c0008aa0a9ed3ea`
-- **Audited Files**: the merge `9ca506a2` of main `96b1b1d3` (#1014). The rest of the branch is unchanged since the third and
-  fourth reviews of today, which read it whole.
+- **Date**: 2026-12-26 (seventh review; replaces the one of `e2d9d42c…`)
+- **Target Branch**: `feat/gnome-lock-designs`
+- **Base (merge-base)**: `9ca506a2`, the head of `fix/logo-single-shape` (`CANDID_BASE_REF=fix/logo-single-shape`)
+- **Reviewed-Diff-Fingerprint**: `45021a1fc17e4eb00a688bb144d4387cd1c61e05a514230eac0fcc94ddbc6f47`
+- **Audited Files**: every hunk of `574809d5` (walkthroughs 484 and 488, `Docs/LOCKSCREEN_WIDGET.md`,
+  `Docs/LOCK_EYES_CRATE.md`) and the merge `d2b58bab`. The rest is unchanged since the sixth review of today, which read it whole.
 
 ## 1. Executive Summary
 
-The merge brings main's lines and nothing else. The change set of the branch is the approved one. No finding.
+The three findings of the sixth review are solved: the cost of the eyes during a scan is written, the sections are numbered
+once each, walkthrough 488 no longer lists the banner as left to do. The merge lost no line. No finding is left.
 
 ## 2. Test Changes
 
-None since the third review. The test change that main brings (#1014) is unchanged by the merge.
+None since the sixth review.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-- The automatic merge of both parents equals the commit, but for this report, whose conflict was solved with the version of the
-  branch → PASS.
-- Without this report, main's changed lines and the branch's changed lines are each identical before and after → PASS.
-- Drawings, copies and icons: unchanged since they were rendered and compared in the third review → PASS.
+- The cost of the eyes agrees with the measurements of the sixth review: 6 to 8 % and 20 frames per second at rest, about 40 %
+  and 30 frames per second during a look, 5.5 s at most, then a pause. Both documents say so → PASS.
+- Merge: equal to the automatic merge of both parents but for the two conflicts. In `AI/DECISIONS.md` the corrected logo entry
+  replaces the old one; against the base the file only gains the entry of the GNOME designs → PASS.
+- Without this report, the changed lines of each side are identical before and after → PASS.
 ### PAM Concurrency & Deadlines
 - Not touched by the branch → PASS.
 ### Panic Safety & Fail-Closed
-- Unchanged since the third review → PASS.
+- Unchanged since the sixth review → PASS.
 ### Test Integrity & Anti-Weakening
 - See section 2 → PASS.
 ### Memory, Bounds & Secrets
-- Unchanged since the third review → PASS.
+- Unchanged since the sixth review → PASS.
 ### Supply Chain & Automation
-- Unchanged since the third review → PASS.
+- Unchanged since the sixth review → PASS.
 ### English-Only Policy
 - PASS.
 
@@ -39,8 +41,9 @@ None since the third review. The test change that main brings (#1014) is unchang
 
 None.
 
-Not checked: any cargo command (the author runs the tests); a browser; an Android build or phone (LOG5, GitHub #1023); the
-`web-*.png` pictures, which still show the old drawing (GitHub #1029); `cargo deny`.
+Not checked: any cargo command (the author runs the tests); the check in the isolated GNOME Shell was not repeated, as the
+extension did not change; GNOME 45 and 47 to 51, X11, HiDPI and fractional scaling, a real lock screen (LKD12, GitHub #1018);
+`cargo deny`; `shellcheck`.
 
 ## 5. Final Verdict
 

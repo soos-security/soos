@@ -42,8 +42,6 @@ change.
 
 ## 5. Left
 
-- The banner of the GNOME lock screen has its own copy on `feat/gnome-lock-designs`, which takes this
-  branch in.
 - `feat/remote-interface-rework` (new phone page) takes the path when it takes in `main`.
 - Android icons on a phone: GitHub #1023 (LOG5).
 - The `web-*.png` pictures of the README, at the next run of `scripts/capture_readme_web.sh`
