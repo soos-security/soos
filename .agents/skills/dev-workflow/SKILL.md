@@ -42,6 +42,9 @@ A failed gate loops back to the phase that owns the defect (plan → architect, 
 failing code → developer). Never skip a phase because the change "looks small"; for a docs-only
 or CI-only change, phases 1–4 may be condensed into one written plan, but 5–7 always run.
 
+Phase 7 is for an agent that works for a person with write access, at that person's request. Any other
+agent stops at the local commit and follows `CONTRIBUTING.md` (see `AGENTS.md`, "Maintainers' agents only").
+
 ## 2. Phase Details
 
 ### Phase 0 — Topic branch
@@ -52,7 +55,7 @@ or CI-only change, phases 1–4 may be condensed into one written plan, but 5–
 - Register `"<type>/<name>": <backlog_id>` in `BRANCH_TO_ISSUE` if absent and run
   `python3 scripts/sync_issue.py --check` (offline; rejects duplicate GitHub targets and unknown
   ids). A branch fixing a GitHub-only issue (review finding, no backlog id) is **not** registered;
-  its commit message carries `Closes #N` instead.
+  its commit message carries `Closes #N` instead (`Refs #N` if the issue is only partly resolved).
 
 ### Phases 1–4
 Invoke each skill in order and keep their deliverables in the conversation/plan; they feed the
