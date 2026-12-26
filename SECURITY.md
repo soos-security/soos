@@ -10,7 +10,8 @@ flaw in it can let someone into a computer, so please report vulnerabilities pri
   **Report a vulnerability**). Only the maintainers see the report.
 - **Do not open a public issue**, pull request or discussion with the details. If the private
   form is not available, open a public issue that says only that you need a private security
-  contact, with no technical detail, and wait for a maintainer to answer.
+  contact, with no technical detail (use the bug form and write "private contact" in its required
+  fields), and wait for a maintainer to answer.
 - Include what you can: the affected component (`pam_soos.so`, `soos-daemon`, `soos-remote`,
   `soos-push-sender`, the installer, a PAM recipe in the documentation, ...), the commit or
   release, the distribution and desktop, the configuration that matters (for example
