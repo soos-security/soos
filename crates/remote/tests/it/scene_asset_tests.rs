@@ -176,3 +176,43 @@ async fn test_brv8_index_loads_scene_js_before_app_js() {
         "scene.js is the first child of <body>"
     );
 }
+
+/// RMC-S54, RSH-S6 (GitHub #921 section 9): the font is served like the other files, to everybody and
+/// with the unchanged policy, and is the only answer that a browser keeps. Its name changes with its
+/// bytes, so an old copy is never used for a new one.
+#[tokio::test(start_paused = true)]
+async fn test_the_font_is_served_and_is_the_only_file_that_is_kept() {
+    const FONT: &str = "/geist-6db7e691.woff2";
+    const KEPT: &str = "private, max-age=31536000, immutable";
+    let h = Harness::start_with(Options::funnel()).await;
+    for via in [Via::Tailnet, Via::funnel(IP_A)] {
+        for method in ["GET", "HEAD"] {
+            let r = h.send(&via, method, FONT, &[], None).await;
+            assert_eq!(r.status, 200);
+            assert_eq!(r.header("content-type"), Some("font/woff2"));
+            assert_eq!(r.header("cache-control"), Some(KEPT));
+            assert_eq!(r.header("content-security-policy"), Some(CSP));
+            assert!(r.header("set-cookie").is_none());
+            assert_eq!(r.body.starts_with(b"wOF2"), method == "GET");
+        }
+        let refused = h.send(&via, "POST", FONT, &[], None).await;
+        assert_eq!(refused.status, 405);
+        refused.assert_mandatory_headers();
+        for path in [
+            "/",
+            "/app.js",
+            "/scene.js",
+            "/style.css",
+            "/sw.js",
+            "/icon.svg",
+            "/icon-192.png",
+            "/manifest.webmanifest",
+            "/api/status",
+            "/api/auth/state",
+            "/geist.woff2",
+            "/geist-00000000.woff2",
+        ] {
+            h.get_via(&via, path).await.assert_mandatory_headers();
+        }
+    }
+}

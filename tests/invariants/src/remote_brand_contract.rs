@@ -367,8 +367,19 @@ const ENROLL_CODE_ATTRIBUTES: [(&str, &str); 8] = [
     ("aria-label", "Enrollment code"),
 ];
 
-/// The fixed web asset set: twelve files. `scene.js` replaces `reveal.js` (GitHub #921).
-const ASSET_FILES: [&str; 12] = [
+/// The one font of `style.css`, word for word, and the one address in the file. The readers of rules
+/// take it out first: it is not a rule of the page.
+pub(crate) const FONT_FACE: &str = "@font-face {
+  font-family: Geist;
+  src: url(\"geist-6db7e691.woff2\") format(\"woff2\");
+  font-weight: 400 600;
+  font-display: swap;
+}
+";
+
+/// The fixed web asset set: thirteen files. `scene.js` replaces `reveal.js`, and the font of the
+/// design is one more (GitHub #921).
+const ASSET_FILES: [&str; 13] = [
     "index.html",
     "app.js",
     "scene.js",
@@ -381,6 +392,7 @@ const ASSET_FILES: [&str; 12] = [
     "icon-512.png",
     "icon-maskable-512.png",
     "badge-96.png",
+    "geist-6db7e691.woff2",
 ];
 
 // ---------------------------------------------------------------------------------------------
@@ -684,7 +696,8 @@ fn parse_css(css: &str) -> Result<Vec<Rule>, String> {
 }
 
 fn css_rules() -> Vec<Rule> {
-    parse_css(&read(STYLE)).unwrap_or_else(|e| panic!("style.css does not parse: {e}"))
+    parse_css(&read(STYLE).replacen(FONT_FACE, "", 1))
+        .unwrap_or_else(|e| panic!("style.css does not parse: {e}"))
 }
 
 fn top_root_decls(rules: &[Rule]) -> Vec<(String, String)> {
@@ -2083,7 +2096,10 @@ fn test_rmc_s49_no_inline_style_script_or_data_uri() {
         SIGNS.into_iter().collect(),
         "every sign of the page is drawn somewhere"
     );
-    let css = strip_css_comments(&read(STYLE)).to_ascii_lowercase();
+    // The font of our own address is the one file that the style sheet names (RMC-S54).
+    let css = strip_css_comments(&read(STYLE))
+        .replacen(FONT_FACE, "", 1)
+        .to_ascii_lowercase();
     for needle in ["url(", "@import", "@font-face", "expression("] {
         assert!(
             !css.contains(needle),
@@ -2550,9 +2566,12 @@ fn test_rmc_s53_manifest_and_meta_colors() {
 // Test 73 – RMC-S54
 // ---------------------------------------------------------------------------------------------
 
-/// Test 73 (RMC86): the system font stack only and the fixed twelve-file asset set (amended by
-/// ADR 2026-10-09 Android, ADR 2026-12-07 and ADR 2026-12-25, where `scene.js` replaces
-/// `reveal.js`).
+/// Test 73 (RMC86): the system font stack, Geist before it once `app.js` runs, and the fixed
+/// thirteen-file asset set (amended by ADR 2026-10-09 Android, ADR 2026-12-07 and ADR 2026-12-25,
+/// where `scene.js` replaces `reveal.js`).
+///
+/// Owner-approved contract migration (2026-12-26, GitHub #921 section 12): twelve files and no font
+/// file. Now: thirteen, with exactly one font, from our own address, whose name is its own SHA-256.
 #[test]
 fn test_rmc_s54_system_fonts_and_fixed_asset_set() {
     let rules = css_rules();
@@ -2581,13 +2600,13 @@ fn test_rmc_s54_system_fonts_and_fixed_asset_set() {
     assert_eq!(
         listed,
         sorted_strs(&ASSET_FILES),
-        "the asset directory holds exactly twelve files"
+        "the asset directory holds exactly thirteen files"
     );
     let assets_rs = read(ASSETS_RS);
     assert_eq!(
         assets_rs.matches("include_bytes!(\"../assets/").count(),
-        12,
-        "assets.rs embeds twelve files"
+        13,
+        "assets.rs embeds thirteen files"
     );
     for f in ASSET_FILES {
         assert!(
@@ -2595,6 +2614,40 @@ fn test_rmc_s54_system_fonts_and_fixed_asset_set() {
             "assets.rs embeds {f}"
         );
     }
+
+    // One font, named once, and only `app.js` asks for it: a page whose script does not run keeps
+    // the font of the phone.
+    let css = strip_css_comments(&read(STYLE));
+    assert_eq!(css.matches("@font-face").count(), 1);
+    assert_eq!(css.matches(FONT_FACE).count(), 1, "text never waits for it");
+    let named: Vec<&str> = css
+        .lines()
+        .filter(|line| line.contains("Geist"))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "font-family: Geist;",
+            "--font: Geist, system-ui, sans-serif;"
+        ]
+    );
+    assert!(css.contains(".geist {\n  --font: Geist"));
+    assert!(!read(INDEX).contains("geist"), "no preload, no class");
+    let app = read(APP_JS);
+    assert_eq!(app.matches("geist").count(), 1);
+    assert!(app.contains("document.documentElement.classList.add(\"geist\");"));
+
+    let file = workspace_root()
+        .join(ASSETS_DIR)
+        .join("geist-6db7e691.woff2");
+    assert!(fs::metadata(&file).expect("the font").len() <= 30_000);
+    let sum = std::process::Command::new("sha256sum")
+        .arg(&file)
+        .output()
+        .expect("sha256sum");
+    assert!(String::from_utf8_lossy(&sum.stdout).starts_with("6db7e691"));
+    assert!(read("LICENSES/Geist-OFL.txt").contains("SIL OPEN FONT LICENSE Version 1.1"));
 }
 
 // ---------------------------------------------------------------------------------------------

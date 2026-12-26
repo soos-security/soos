@@ -29,6 +29,13 @@ test.describe("locked scene with alerts", () => {
     await expect(page.locator("#unlock")).toBeEnabled();
   });
 
+  test("the letters of the design come from the PC", async ({ page, app }) => {
+    await openApp(page, app);
+    await expect
+      .poll(() => page.evaluate(() => [...document.fonts].map((face) => face.status)))
+      .toEqual(["loaded"]);
+  });
+
   test("battery line comes from the event stream", async ({ page, app }) => {
     await openApp(page, app);
     await expect(page.locator(".battery")).toBeVisible();

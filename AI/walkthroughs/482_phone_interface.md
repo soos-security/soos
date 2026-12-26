@@ -89,9 +89,8 @@ says "A camera view is already open on the PC." because it cannot know whose vie
 ## 3. Contracts that changed
 
 The list was approved with GitHub #921 (section 12). The rows marked "added" were found while building, on 2026-12-25:
-section 12 names them too, and they **wait for the approval of the owner**, who is asked in the pull request. Every
-other test is untouched, and every migrated test says in its own comment what it checked before. No rule on behaviour,
-privacy or security is relaxed.
+section 12 names them too, and the owner approved them on 2026-12-26. Every other test is untouched, and every
+migrated test says in its own comment what it checked before. No rule on behaviour, privacy or security is relaxed.
 
 | Contract | Before | Now |
 |---|---|---|
@@ -133,17 +132,31 @@ each of them. Six went unnoticed at first and gave four more rules (PHI7, PHI8, 
 | Measure | Before | Now | Budget of #921 |
 |---|---:|---:|---:|
 | First load, without a font | 225.4 kB | 259.9 kB | 260 kB |
+| Font, once | none | 19.7 kB | 30 kB |
 | Requests before the page can be used, besides the page | 3 | 3 | 3 |
 | Frames asked for at rest | 0 | 0 | 0 |
 
-## 5. Limits and what is left
+## 5. The letters of the design (2026-12-26)
+
+The owner agreed to Geist. The page has one font file, 400 to 600, that the PC serves (RMC-S54, PHI13).
+
+- `scripts/build_fonts.py` makes it from the official release, whose SHA-256 it checks: Latin letters and the signs of
+  the page, digits of one width. The same source gives the same bytes.
+- `app.js` asks for it with a class, without preload. Text is there at once in the font of the phone, and stays so when
+  the file is refused.
+- Its name is the start of its hash, so this one answer may be kept by the browser. The mandatory headers and the policy
+  did not change by a byte.
+- Contracts: twelve files become thirteen, `@font-face` and `url(` go from "never" to this one rule, word for word. The
+  three readers of the style sheet take that rule out before they read the others.
+- Seen in Firefox with invented data, at 390 x 844 and 320 x 568.
+
+## 6. Limits and what is left
 
 - Not seen on a real iPhone nor on a real Android phone: PHI12, by the owner. The passkey of the tests is a stand-in.
 - The browser bench (`tests/browser`, Chromium, Firefox and WebKit) cannot run on this machine, which has no Playwright:
-  the CI job "Browser" runs it. It never blocks, so its log has to be read. First run on the new page: 57 of 58 tests
-  pass in each engine. The last one expected a sentence of the page of before; its text is corrected (RPW5).
+  the CI job "Browser" runs it. It never blocks, so its log has to be read. Run of 2026-12-26, before the font: 58 of 58
+  tests pass in each engine.
 - The two pictures of the README show the old page. They are made with an installed Chrome
   (`scripts/capture_readme_web.sh`), which this machine does not have: #921.5.
-- The letters are those of the system. Geist has to be downloaded and served by the PC: a question to the owner.
 - Locks and unlocks of the day, the map, the corner given by the Android app and the battery of the phone are #921.2 to
   #921.4, each in its own pull request.

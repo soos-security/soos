@@ -15,6 +15,8 @@
  */
 "use strict";
 
+document.documentElement.classList.add("geist");
+
 // Show "Unreachable" when no event arrived for this long (the server re-sends every 15 s).
 const STALE_UI_MS = 45000;
 // After this long without the new state, the page says that the PC did not confirm.

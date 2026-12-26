@@ -16,8 +16,8 @@
 use proptest::prelude::*;
 
 use soos_companion_http::http::{
-    encode_response, encode_sse_event, encode_sse_head, parse_request_head, HttpError, Method,
-    RequestHead, Response,
+    encode_response, encode_response_head, encode_sse_event, encode_sse_head, parse_request_head,
+    HttpError, Method, RequestHead, Response,
 };
 use soos_companion_http::{MAX_HEADERS, MAX_PATH_LEN, MAX_REQUEST_HEAD_BYTES};
 
@@ -71,6 +71,37 @@ fn assert_mandatory_headers(headers: &[(String, String)]) {
     assert_eq!(header(headers, "referrer-policy"), vec!["no-referrer"]);
     assert_eq!(header(headers, "x-frame-options"), vec!["DENY"]);
     assert_eq!(header(headers, "connection"), vec!["close"]);
+}
+
+/// RMC-S54, RSH-S6 (GitHub #921 section 9): the font, whose name changes with its bytes, is the only
+/// answer that a browser may keep. Every other line of its head is the usual one, `no-store` is not
+/// said as well, and a refusal of that type is not kept.
+#[test]
+fn test_the_font_is_the_only_answer_that_is_kept() {
+    let answer = |status, content_type| Response {
+        status,
+        content_type,
+        body: vec![1, 2, 3],
+        extra_headers: Vec::new(),
+    };
+    let head = |status, content_type| {
+        String::from_utf8(encode_response_head(&answer(status, content_type))).unwrap()
+    };
+    let font = head(200, "font/woff2");
+    let kept = "Cache-Control: private, max-age=31536000, immutable\r\n";
+    assert_eq!(font.matches("Cache-Control").count(), 1);
+    assert_eq!(
+        font.replace(kept, "Cache-Control: no-store\r\n"),
+        head(200, "image/png").replace("image/png", "font/woff2"),
+        "nothing else differs"
+    );
+    for (status, content_type) in [
+        (404, "font/woff2"),
+        (200, "text/html; charset=utf-8"),
+        (200, "application/json"),
+    ] {
+        assert!(head(status, content_type).contains("\r\nCache-Control: no-store\r\n"));
+    }
 }
 
 // ---------------------------------------------------------------------------------------

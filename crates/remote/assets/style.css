@@ -4,7 +4,6 @@
  * Rules use the roles below, never a colour of their own; the one dark block changes roles only.
  */
 
-/* Palette: identical to crates/gui/src/theme.rs. */
 :root {
   --blue: #0047BB;
   --blue-hover: #1D5CC3;
@@ -215,6 +214,18 @@
   }
 }
 
+/* The letters of soos, asked for once app.js runs. */
+@font-face {
+  font-family: Geist;
+  src: url("geist-6db7e691.woff2") format("woff2");
+  font-weight: 400 600;
+  font-display: swap;
+}
+
+.geist {
+  --font: Geist, system-ui, sans-serif;
+}
+
 /*
  * iPhone and iPad: the root takes the text size of the system (17 px at the usual one). Only
  * there: the same font keyword is 13 px on a Mac.
@@ -319,7 +330,6 @@
   }
 }
 
-/* Base. */
 *,
 *::before,
 *::after {
@@ -434,7 +444,6 @@ html[data-curtain="up"] .tabs {
   opacity: 0;
 }
 
-/* Header: the logo straight on the cascade, and the line of the link with the PC. */
 .band {
   position: absolute;
   top: calc(env(safe-area-inset-top) + 4px);
@@ -547,7 +556,6 @@ html[data-curtain="up"] .tabs {
   color: var(--bad);
 }
 
-/* Buttons. */
 button {
   display: flex;
   align-items: center;
@@ -634,7 +642,6 @@ a {
   text-underline-offset: 3px;
 }
 
-/* Vertical rhythm of a tile. */
 .card button + button,
 .detail ~ button,
 .fold-on > * + *,
@@ -838,7 +845,7 @@ button.is-pending::after {
   overflow-wrap: anywhere;
 }
 
-/* The battery of the PC. scene.js moves the level. */
+/* scene.js moves the level of the battery. */
 .battery {
   flex: none;
   max-width: 55%;
@@ -925,7 +932,6 @@ button.is-pending::after {
   display: none;
 }
 
-/* Rows: a sign, a title and its line, an arrow when it opens something. */
 .row {
   display: flex;
   align-items: center;
@@ -1297,7 +1303,6 @@ details[open] .chevron {
   color: var(--bad);
 }
 
-/* Camera. */
 .camera {
   padding: 7px;
 }
@@ -1438,7 +1443,6 @@ html:not(.camera-lock)::view-transition-group(camera-stage) {
   animation-duration: var(--t-medium);
 }
 
-/* Settings. */
 .push-list,
 .passkeys-list {
   margin-top: 12px;
@@ -1480,7 +1484,6 @@ footer a {
   min-height: 44px;
 }
 
-/* Sign in and link. */
 .login,
 .enroll {
   text-align: center;

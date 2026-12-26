@@ -183,11 +183,13 @@ function applyCameraFull() {
 /// The CSP of every response (`crates/companion-http/src/http.rs`), unchanged.
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-/// The twelve embedded web assets. `scene.js` replaces `reveal.js` (GitHub #921).
-const ASSET_FILES: [&str; 12] = [
+/// The thirteen embedded web assets. `scene.js` replaces `reveal.js` and the font is one more (GitHub
+/// #921).
+const ASSET_FILES: [&str; 13] = [
     "app.js",
     "apple-touch-icon.png",
     "badge-96.png",
+    "geist-6db7e691.woff2",
     "icon-192.png",
     "icon-512.png",
     "icon-maskable-512.png",
@@ -412,7 +414,8 @@ fn parse_css(css: &str) -> Result<Vec<Rule>, String> {
 }
 
 pub(crate) fn css_rules() -> Vec<Rule> {
-    parse_css(&read(STYLE)).unwrap_or_else(|e| panic!("style.css does not parse: {e}"))
+    let css = read(STYLE).replacen(crate::remote_brand_contract::FONT_FACE, "", 1);
+    parse_css(&css).unwrap_or_else(|e| panic!("style.css does not parse: {e}"))
 }
 
 /// Whether an at-rule prelude is the reduced-motion media block.

@@ -2216,7 +2216,7 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 > **VERIFICATION_MATRIX**: PHI1–PHI12; migrated rows BRV8–BRV11, RMC, RMO, RXB, PTR, LOC, PPF, ITA, RPW
 > **Status**: owner's go-ahead of 2026-12-25; in progress on its branch (draft pull request until the owner has used it).
 
-- [x] **#921.1** — the page: five tabs, sheets, light and dark, start-up, monitor, reach, corners by style sheet, buttons of the map apps, thread of the attempts and offline periods, the three yes-or-no fields for a signed-in phone (PHI1–PHI11)
+- [x] **#921.1** — the page: five tabs, sheets, light and dark, start-up, monitor, reach, corners by style sheet, buttons of the map apps, thread of the attempts and offline periods, the three yes-or-no fields for a signed-in phone (PHI1–PHI11, PHI13)
 - [ ] **#921.2** — Activity: crate `soos-activity`, record of the daemon, `GET /api/activity`, methods, "since", lost mode (separate pull request, security audit first)
 - [ ] **#921.3** — map drawn from data that the PC downloads: decoder, protocol, sandboxed service, setting (separate pull request, security audit first)
 - [ ] **#921.4** — corner of the screen given by the Android app, battery of the phone for the desktop app

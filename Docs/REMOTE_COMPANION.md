@@ -1121,6 +1121,12 @@ approved picture is `Docs/prototypes/phone_app_prototype.html`; the movements ar
   CSP), a classic script at the top of `<body>`, so that the page is covered before it is built. The Playwright bench
   runs with reduced motion, except `motion.spec.mjs` and `reveal.spec.mjs`, and `scripts/capture_readme_web.sh` passes
   `--force-prefers-reduced-motion`: no README picture contains the start-up.
+- **Letters.** Geist, weights 400 to 600, one file of 20 kB that the PC serves (`AssetId::Font`,
+  `GET /geist-6db7e691.woff2`, public like the others). `app.js` adds the class that asks for it, so a page whose
+  script does not run, and the time before the file is there, use the font of the phone; a letter that Geist does not
+  have does so too. All digits have the same width. The name of the file is the start of its SHA-256, and this answer
+  alone is kept by the browser (`Cache-Control: private, max-age=31536000, immutable`, only with status `200`).
+  `scripts/build_fonts.py` makes the file from the official release; licence OFL 1.1 in `LICENSES/Geist-OFL.txt`.
 - **Icons.** `icon.svg` (also the favicon) is the owner's star mark. `apple-touch-icon.png`
   (180 x 180, opaque RGB, deterministic bytes) is generated from it on a developer machine:
 
@@ -1174,7 +1180,7 @@ approved picture is `Docs/prototypes/phone_app_prototype.html`; the movements ar
 - **Unchanged by the brand redesign.** The Content Security Policy, `app.js`, `sw.js`, every
   element id and label, and the routes (the later Android support of section 2h kept the CSP and
   every element id, but changed the login label, `app.js`, `sw.js` and added the four PNG
-  routes). The page uses the system font stack (no font file, no CDN) and contains no raster
+  routes). The page loads nothing from a CDN (its one font file came later, see Letters) and contains no raster
   from the brand archive. The later camera card (section 2f) is built by `app.js` at runtime with
   the same tokens and adds no element id.
 
@@ -1562,8 +1568,8 @@ owner decisions of 2026-10-13 on #355):
   CSRF, `Origin`, `Sec-Fetch-Site`, passkey user verification, web session) is the same for every
   browser, so a capability flag can never open a server path.
 - **No polyfill, no CDN, no framework, no bundler**: the CSP is unchanged and the asset set is
-  the twelve embedded files (the eleven of this policy plus `scene.js`, which draws the page and its
-  start-up, GitHub #921); per-feature messages only (no "this browser" panel).
+  the thirteen embedded files (the eleven of this policy, `scene.js`, which draws the page and its
+  start-up, and the font, GitHub #921); per-feature messages only (no "this browser" panel).
 
 What each feature does when the browser lacks it:
 
@@ -2795,7 +2801,7 @@ nothing is written.
 `unavailable`: the service never reports `unlocked` unless a fresh read returned
 `LockedHint == false`. The body never contains the uid, user name, session id or seat.
 
-Every response carries `Cache-Control: no-store`, the CSP, `X-Content-Type-Options: nosniff`,
+Every response carries `Cache-Control: no-store` (except the font, section 2e, Letters), the CSP, `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` and `Connection: close`. Requests are
 bounded: 16 connections, 8 KiB head, 32 headers, 256-byte path, 5 s to send the head, 2 s per
 write, no request body except on the four passkey body routes, `POST /api/camera/start`, `POST /api/ring/start`, `POST /api/lost-mode`, `POST /api/locate` and the two

@@ -1133,7 +1133,7 @@ fn test_rxb_s6_no_user_agent_logic() {
 /// full screen only, and is the landscape mode.
 #[test]
 fn test_rxb_s7_css_fallbacks() {
-    let rules = parse_css(&read(STYLE));
+    let rules = parse_css(&read(STYLE).replacen(crate::remote_brand_contract::FONT_FACE, "", 1));
     let has_block = in_block(&rules, HAS_BLOCK);
     let cq_block = in_block(&rules, CQ_BLOCK);
     assert!(!has_block.is_empty(), "a `{HAS_BLOCK}` block exists");
@@ -1277,6 +1277,7 @@ const SCENE_JS: &str = "crates/remote/assets/scene.js";
 ///
 /// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): `scene.js` takes the
 /// place of `reveal.js`, and one more tapped address is exempt, once: the Google Maps link base.
+/// 2026-12-26: the font of the design is one more file, and the one address in `style.css`.
 #[test]
 fn test_rxb_s8_no_new_network_surface() {
     let http = read(HTTP_RS);
@@ -1295,7 +1296,7 @@ fn test_rxb_s8_no_new_network_surface() {
         .filter_map(Result::ok)
         .filter(|e| e.path().is_file())
         .count();
-    assert_eq!(assets, 12, "the asset set keeps eleven files plus scene.js");
+    assert_eq!(assets, 13, "eleven files, scene.js and the font");
     for rel in [APP_JS, SW_JS, STYLE, MANIFEST, SCENE_JS] {
         // Only the APK fallback constant of the intent link (a tapped navigation target, never
         // fetched) is exempt, once (ADR 2026-12-11, ATW3).
@@ -1326,7 +1327,9 @@ fn test_rxb_s8_no_new_network_surface() {
             );
         }
     }
-    let css = read(STYLE).to_ascii_lowercase();
+    let css = read(STYLE)
+        .replacen(crate::remote_brand_contract::FONT_FACE, "", 1)
+        .to_ascii_lowercase();
     for forbidden in ["url(", "@import", "@font-face"] {
         assert!(
             !css.contains(forbidden),

@@ -107,7 +107,11 @@ fn test_rac_web_routes_serve_only_allow_listed_assets() {
     );
     // Owner-approved contract migration (2026-12-25, GitHub #921 section 12): `scene.js` takes the
     // place of `reveal.js`, whose old address now answers like any other unknown one.
-    assert_eq!(ASSET_NAMES.len(), 12, "eleven base assets plus scene.js");
+    assert_eq!(
+        ASSET_NAMES.len(),
+        13,
+        "eleven base assets, scene.js and the font"
+    );
     assert_eq!(
         route(scene, "GET", "/scene.js", 0),
         FixtureResponse::Asset("scene.js"),

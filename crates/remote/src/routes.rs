@@ -269,6 +269,7 @@ pub fn route(method: Method, path: &str) -> Route {
         "/icon-512.png" => Some(Route::Asset(AssetId::Icon512)),
         "/icon-maskable-512.png" => Some(Route::Asset(AssetId::IconMaskable512)),
         "/badge-96.png" => Some(Route::Asset(AssetId::Badge96)),
+        "/geist-6db7e691.woff2" => Some(Route::Asset(AssetId::Font)),
         "/api/status" => Some(Route::Status),
         "/api/events" => Some(Route::Events),
         AUTH_STATE_PATH => Some(Route::AuthState),

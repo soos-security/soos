@@ -19,7 +19,7 @@ Everything that needs no new data from the PC beyond the yes-or-no fields of sec
 | Position | coordinates, "Copy", the two buttons of the map apps | the map (P3) |
 | Corners of the bar | the table of the iPhones, the average elsewhere, `#r=` read by the page | `#r=` given by the Android app (P4) |
 | Battery | the PC, as today | the phone, for the desktop app (P4) |
-| Letters | the font of the system | Geist, once the owner has agreed to the file |
+| Letters | the font of the system | Geist (owner, 2026-12-26) |
 
 What the page says differently from the annexes, and why:
 
@@ -209,7 +209,7 @@ A field name of the status may not contain `uid`, `session`, `seat` or `name` (`
 | `app.js` | the logic of today, kept function by function: about sixty functions are read by the contracts. It gains tabs, sheets, the thread and the map request, and still has no `.style.`, `.animate(` or `requestAnimationFrame` (RMO-S8) |
 | `style.css` | tokens, one dark block, one reduced-motion block; every new CSS function is Baseline widely available or has a fallback, as in `style.css:1175-1215` |
 | `sw.js` | unchanged, except the tap on a notification: it brings the open page to the front and asks it to show Activity (a message with one fixed word), or opens `/#activity`. The page reads this fragment like `#enroll=`: exact word, removed at once, anything else ignored. Still no `fetch` handler |
-| Geist | one file with the Latin letters, their accents and the signs of the page, served by the PC. A name that needs any other character, for example on the map, is written entirely in the font of the phone. The style sheet names Geist only under a class that `app.js` adds once it runs, with `font-display: swap` and no preload: over Funnel without a session a third request at the same time is refused (`503 busy`), not queued. The licence (OFL 1.1) is in the repository outside `crates/remote/assets`, and goes in every package |
+| Geist | one file with the Latin letters, their accents and the signs of the page, served by the PC. A name that needs any other character, for example on the map, is written entirely in the font of the phone (with the map, part 3; until then only the letters that Geist lacks). The style sheet names Geist only under a class that `app.js` adds once it runs, with `font-display: swap` and no preload: over Funnel without a session a third request at the same time is refused (`503 busy`), not queued. The licence (OFL 1.1) is in the repository outside `crates/remote/assets`, and goes in every package |
 | `soos-activity` (`crates/activity`, P2) | pure: changes, join with a method, limits, view |
 | `soos-map-protocol`, `soos-map-tiles`, `soos-map-fetch` (P3) | local messages, decoder, sandboxed service. Only the last one has a network client |
 

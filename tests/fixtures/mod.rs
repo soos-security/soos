@@ -313,11 +313,12 @@ pub mod readme_web {
     pub const FIXTURE_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
     /// The files of `crates/remote/assets` (`/` serves `index.html`), `scene.js` (the drawings and
-    /// the start-up, GitHub #709 PR 3, #921) included.
-    pub const ASSET_NAMES: [&str; 12] = [
+    /// the start-up, GitHub #709 PR 3, #921) and the font included.
+    pub const ASSET_NAMES: [&str; 13] = [
         "app.js",
         "apple-touch-icon.png",
         "badge-96.png",
+        "geist-6db7e691.woff2",
         "icon-192.png",
         "icon-512.png",
         "icon-maskable-512.png",
@@ -599,6 +600,7 @@ pub mod readme_web {
             Some("css") => "text/css; charset=utf-8",
             Some("png") => "image/png",
             Some("svg") => "image/svg+xml",
+            Some("woff2") => "font/woff2",
             Some("webmanifest") => "application/manifest+json",
             _ => "application/octet-stream",
         }
