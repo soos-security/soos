@@ -1,65 +1,76 @@
 # Candid Review Report
 
 - **Date**: 2026-12-26
-- **Target Branch**: `chore/audit-2026-12-24-report`
-- **Base (merge-base)**: `309fc5b8`
-- **Reviewed-Diff-Fingerprint**: `26290983b0b948f14a013a84df6cc001e1bd163f266675a14f761c8b2af5d0ec`
-- **Audited Files**: `AI/audits/2026-12-24/README.md`, the 12 files of `AI/audits/2026-12-24/proofs/`, `AI/walkthroughs/481_audit_2026_12_24_report.md`
+- **Target Branch**: `fix/logo-single-shape`
+- **Base (merge-base)**: `58ce053b`
+- **Reviewed-Diff-Fingerprint**: `a31a2904794279c629a09f3d6d50a8adffee7c1bc6edcef929e8134238371a69`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_logo_single_shape.md`, `AI/walkthroughs/488_logo_single_shape.md`, `Docs/GUI_APPLICATION.md`, `Docs/REMOTE_COMPANION.md`, `Docs/assets/MANIFEST.toml`, `Docs/assets/screenshots/gui-{guided-enrollment,live-inspection,profiles}.png`, `Docs/prototypes/ui_motion_prototype.html`, `android/app/src/main/res/drawable/ic_launcher_{foreground,monochrome}.xml`, `crates/gui/src/{app,brand}.rs`, `crates/gui/tests/it/theme_tests.rs`, `crates/remote/assets/{icon.svg,index.html}`, `packaging/desktop/io.github.soos_security.soos.svg`, `tests/invariants/src/{brand_logo_contract,desktop_metadata_contract,lib,remote_brand_contract}.rs`
 
 ## 1. Executive Summary
 
-Second review. Documentation-only change: an audit report, 12 proof files outside every crate, and a walkthrough. The first review (fingerprint `29d0a615…`) requested changes: 3 major, 5 minor, 2 suggestions. All ten are fixed, and comparing the two frozen patches shows no other change. No finding remains.
+Second review. The first one (fingerprint `db3ce337…`, APPROVED) left one minor finding and two suggestions; all three are fixed. Git blob ids show that five files changed since then and every other file is identical: the walkthrough number (486 to 488) in the walkthrough, the decision register and the matrix, and two module comments (`crates/gui/src/brand.rs`, `tests/invariants/src/desktop_metadata_contract.rs`). No code, drawing or test logic changed, so the geometry measurements of the first review, repeated below, still apply.
 
-The publication of unfixed findings is an owner decision and was not treated as a defect.
+The change replaces the wordmark (six abutting shapes) and the icon (four abutting shapes) with drawings that have no abutting edges. It touches vector data, one layout constant, tests, documentation and three screenshots. No authentication, PAM, IPC, daemon or script code changes.
 
-Not done: no proof was compiled or run to completion, no test suite was run, and `shellcheck` (a CI step for every tracked `.sh`) is not installed here. `bash -n`, `scripts/secret_scan.sh --staged` and layer 1 (`scripts/candid_review.sh`) pass. Claims about third-party software (OpenSSH, sudo, polkit, BlueZ, PipeWire, authselect) were not checked. The code was compared with 32 of the 278 confirmed findings in the first review; the others were checked for path existence and consistency only.
+The new geometry was compared with the old one by a separate rasterizer written for this review. The silhouette is preserved and the icons are identical. No finding remains.
+
+Run again on this diff: `cargo fmt --all -- --check`; clippy with `-D warnings` and all tests of `soos-invariants` (1745 passed) and `soos-gui` (all passed), all features; `scripts/candid_review.sh` (passed).
+
+Not verified: the full workspace test gate, the `soos-remote` test suite (the author reports it green), `cargo deny` (not installed), rendering in a real browser, an Android build or phone (LOG5 is correctly marked pending), and the walkthrough's statement that PNG icons rendered from the old and new drawings differ by at most 1 level (`rsvg-convert` is not installed). The Figma file is outside the diff.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- Test files touched: none. The `.rs` files under `proofs/` belong to no crate and are not compiled.
-- Removed or changed assertions: none.
-- New escape hatches (`#[ignore]`, `should_panic`, tolerances): none.
+- `theme_tests.rs`, GUX5: expected width 514/64 becomes 512/64; `polylines.len() >= 6` becomes `== 3`. The drawing changed by owner decision (ADR 2026-12-26). The new check is exact, so stricter. Justified.
+- `remote_brand_contract.rs`, RMC-S51: view box and paths now pin the one new path exactly. Justified.
+- `remote_brand_contract.rs`, RMC-S52, and `desktop_metadata_contract.rs`, DSK4: blue square plus exactly the two pale spikes, instead of pale square plus four blue shapes. Same strictness. Justified.
+- `STAR_SPIKE_PATHS` moved unchanged to `brand_logo_contract.rs`; the tile star checks still use it.
+- New: LOG1, LOG2, LOG3 (`brand_logo_contract.rs`) and LOG4 (`theme_tests.rs`).
+- No test removed or ignored, no tolerance added to an existing check.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Counted the tables: 37 medium, 160 low, 81 informational (278), 35 plausible (3/31/1), 11 rejected, 324 in total; no duplicate ID, no ID in two sections: PASS.
-- Every repository path with a line number in the report exists at that length (prose abbreviations such as `main.rs:901` excluded): PASS.
-- Read the code for F-001, F-002, F-004, F-005, F-006, F-011, F-014, F-021, F-022, F-023, F-042, F-044, F-056, F-058, F-062, F-072, F-074, F-077, F-091, F-124, F-126, F-134, F-152, F-182, F-194, F-226, F-227, F-229, T-degraded-X-07, alarm-ring-intruder-X-01, gui-render-X-01 and gui-render-X-09. Location and title match the code: PASS.
-- Every finding ID used in the report is defined in it, and no auditor-local number is left: PASS.
-- The "How to run" column names a target path, package and arguments for each proof; package names match the manifests: PASS.
+- Wordmark silhouette, old (scaled 512/514) against new, 8 x 8 samples per unit: 0.08 of 32,768 square units differ, nowhere thicker than 0.375 unit. PASS.
+- Winding mistake that fills or empties a spike: nonzero and even-odd fills are identical, so the result does not depend on the renderer's rule. PASS.
+- Half-turn symmetry: no sample differs. The new path also equals the start-up reveal contours (`crates/brand-reveal/src/geometry.rs`) with no sample different, so the hand-off from the reveal to the header does not change shape. PASS.
+- Icon: old and new blue areas identical; both Android paths identical to the old icon, under both fill rules. PASS.
+- Missed copies: a search of the whole repository for the old numbers finds them only in frozen historical specifications, the decision register, the new documents and the LOG2 deny list. PASS.
+- Header width: `app.rs` reserves 512/64, the ratio of `WORDMARK_VIEWBOX`. The web page sizes the mark by height with automatic width. PASS.
+- Screenshots: manifest hashes match the files; old and new pictures differ only in rows 0 to 43, the header band. PASS.
 
 ### PAM Concurrency & Deadlines
 
-- No file of `crates/pam` changes: PASS.
+Not touched. PASS.
 
 ### Panic Safety & Fail-Closed
 
-- No production code changes: PASS.
+`brand.rs` changes constants and comments only; `flatten`, `map_shapes` and `rasterize` are unchanged and handle one shape with three subpaths. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- Compared the assertions of the F-001, F-002, F-004 and F-005 proofs with the claims made from them: they assert what is claimed: PASS.
+- LOG4 against a plausible wrong drawing: abutting quarter shapes, a stretched view box, or a filled spike break the exact 0/255 checks, the half-turn check, or the LOG1 path equality. PASS.
+- LOG1 compares the Rust commands with the web path number by number, so the copies cannot drift. PASS.
 
 ### Memory, Bounds & Secrets
 
-- Searched for account names, home paths, the host name, tailnet names, network and hardware addresses: none, except the fixture address `A4:C1:38:00:11:22` already used by the repository's tests and the documentation address `203.0.113.7`: PASS.
-- Searched for facts about the audit machine: the two found in the first review are gone: PASS.
-- Read every proof for harmful behaviour. They use mocks, temporary directories, throw-away keys or a private mount namespace, and none is a ready-to-use attack: PASS.
-- Ran `audit_pgp_tag.sh` on a non-empty directory and on a relative path: both refused with exit 2, and the directory was left intact: PASS.
+No allocation, file or log change. The SVG files carry no script or external reference (still tested). PASS.
 
 ### Supply Chain & Automation
 
-- No workflow, dependency or project script changes. CI lints the new `.sh` files (`bash -n`, `shellcheck --severity=error`); the second was not run here: PASS with that limit.
+No dependency, workflow or script change. PASS.
 
 ### English-Only Policy
 
-- All added text is English: PASS.
+All additions are in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-None open. Before merging, post the final bodies of issues #925 to #928 and update #997: `AI/audits/2026-12-24/README.md:5` says every confirmed finding is described in an issue, which is true only then.
+None open. Fixed since the first review:
+
+- **[MINOR]** walkthrough number 486 was also used by `feat/ir-lamp-drive`: now 488, which no local or fetched remote branch uses.
+- **[SUGGESTION]** `tests/invariants/src/desktop_metadata_contract.rs:6`: the comment no longer names `Icon_logo.svg`.
+- **[SUGGESTION]** `crates/gui/src/brand.rs:4`: the long comment line is rewrapped.
 
 ## 5. Final Verdict
 
