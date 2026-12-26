@@ -9,11 +9,9 @@ Amends ADR 2026-10-05 "Remote Companion" item (4) (reading of the lock) and ADR 
 
 Paths are relative to the repository. Nothing was built or run when this spec was written.
 
-**Status.** S1 (crate `soos-activity`) is built on its own branch from `main`, before the merge of
-#923, because nothing uses it yet. S2 (the question to the daemon) is built on top of it, on
-`feat/last-unlock-method`. S3 (`soos-remote`) is built on top of S2, on `feat/unlock-history`, not on #923: it has
-no code of the page. S4 to S6 are not started. The owner accepted decision 5 on
-2026-12-26. For the other decisions the recommendation applies until the owner says otherwise.
+**Status.** S1 (crate `soos-activity`, #1007) and S2 (the question to the daemon, #1011) are on `main`.
+S3 (`soos-remote`, #1016) is built on top of them, not on #923: it has no code of the page. S4 to S6 are
+not started; S6, the checks on real hardware, is #1030. The owner accepted decision 5 on 2026-12-26. For the other decisions the recommendation applies until the owner says otherwise.
 
 ## 1. Goal and scope
 
@@ -264,7 +262,7 @@ impl History {
 | Sleep (the clocks differ by more than 1 s), open before and after | Empties the history. Many PCs lock for a sleep, and one opened just after waking would look open all night |
 | Sleep, another state after | "Locked" is dated before the sleep, "unlocked" after it. A yes from before a sleep of more than 10 s is too old to name it |
 | Restart of `soos-remote` | Empty, new `watching_since` |
-| One to three missed readings | Nothing changes. The age limit of a yes does not grow |
+| Missed readings, 20 s or less since the last good one | Nothing changes. The age limit of a yes does not grow |
 | More than 20 s awake without a good reading, or the monotonic clock going back | The next good reading empties the history |
 | Nobody signed in | Empties the history. State `NoSession`, both times null |
 | Another session id selected (new login, text console of the same account) | Empties the history. `select_session` keeps its rule |
@@ -439,7 +437,7 @@ extraction PR comes first. Tests go to `crates/daemon/tests/it`, never into `src
   readings is a kernel timer on `CLOCK_BOOTTIME`, which goes on during a sleep: after a sleep longer than
   the pause it fires at once. (Revision 5: this replaces the logind signal `PrepareForSleep`. No signal
   match, no bus connection that stays open, no text to parse.)
-- **Measured on 2026-12-26** (walkthrough 494): 64 ms over 10 minutes with no page open, for the service and
+- **Measured on 2026-12-26** (walkthrough 497): 64 ms over 10 minutes with no page open, for the service and
   `systemd-logind` together, switch on compared with switch off. The ticket asks for "no measurable processor use
   over 10 minutes"; here that means under 600 ms, 0.1 % of one core.
 
@@ -593,9 +591,9 @@ ACT5 to ACT18, ACT24 and ACT25 are the security and privacy invariants. No `ACT`
 |---|---|---|
 | ACT1 | First reading makes no event; events alternate; `since` equals the time of `events[0]` and is null when empty | `crates/activity/tests/history_tests.rs::test_act1_since_only_after_a_seen_change` |
 | ACT2 | Dates: a lock at the last open reading; an unlock at the yes, never before the last locked reading; never backwards; a clock change moves all; a sleep of a locked PC breaks nothing | `::test_act2_dates_clock_change_and_sleep` |
-| ACT3 | More than 20 s awake without a reading, a sleep with the PC open before and after, no session, or another session id empties everything; three misses do not | `::test_act3_a_broken_watch_starts_again_empty` |
+| ACT3 | More than 20 s awake without a reading, a sleep with the PC open before and after, no session, or another session id empties everything; 20 s or less without a reading does not | `::test_act3_a_broken_watch_starts_again_empty` |
 | ACT4 | At most 64 events; an ended period leaves after 24 h; the newest never leaves (property test on random readings) | `::test_act4_bounds_and_retention` |
-| ACT5 | A method only inside the window. Refused: a yes before the first locked reading (`doas` just before a lock), older than 10 s, from before a longer sleep, ignored by the locker, after three missed readings, used twice. A yes published after the reading still joins. No word names a password | `::test_act5_a_method_is_joined_only_in_its_window` |
+| ACT5 | A method only inside the window. Refused: a yes before the first locked reading (`doas` just before a lock), older than 10 s, from before a longer sleep, ignored by the locker, after missed readings, used twice. A yes published after the reading still joins. No word names a password | `::test_act5_a_method_is_joined_only_in_its_window` |
 | ACT6 | The daemon records only after the answer was written; a closed peer records nothing; exact word for a face, and for a key and a stick in `key_only`, `fallback` and `key_and_face` where the mode allows them | `crates/daemon/tests/it/last_unlock_tests.rs::test_act6_a_delivered_face_is_noted`, `::test_act6_an_undelivered_yes_is_not_noted`; `hwkey_unlock_tests.rs::test_act6_the_word_is_the_factor_that_decided`, `::test_act6_a_refused_key_or_a_failed_clock_notes_nothing` |
 | ACT7 | `sudo`, `su`, `runuser`, `polkit-1`, their aliases, a refusal and a permit record nothing | `last_unlock_tests.rs::test_act7_only_the_yes_for_a_session_is_noted` |
 | ACT8 | Kind 10 has index 10; both answer forms fit in 48 bytes; no answer is accepted as another kind | `crates/protocol/tests/last_unlock_tests.rs::test_act8_wire_shape_and_exclusivity` |
@@ -683,7 +681,7 @@ about 700 changed lines, tests excluded.
 | S6 | Hardware check | results | ACT23 |
 
 - Every step adds its matrix rows and its walkthrough.
-- S1 has no consumer and goes to `main` before #923. S2 to S4 follow the merge of #923. S5 needs #922 and S3 merged, so that the row never shows a key the
+- S1 has no consumer and goes to `main` before #923. S2 and S3 did not need #923 either, S4 follows its merge. S5 needs #922 and S3 merged, so that the row never shows a key the
   service would refuse. S4b and S5 can come in any order.
 - S2 before or after S3 both work: without the daemon part the page says "Unlocked".
 
@@ -727,6 +725,7 @@ merged first may force an extraction before S2.
 |---|---|
 | Open before and after a sleep was "still one period": a PC that locks for the sleep and is opened just after waking looked open all night | A new watch starts (3.3). S3 reads right after waking, which keeps the history of a PC still locked then. Two kinds of PC still lose it at a sleep: one that does not lock for it, and one whose locker sets `LockedHint` only after that reading |
 | Several limits were worded too strongly | Corrected in 2.4, 3.2 and section 9 |
+| "Three missed readings do not empty the history" was not true in use: with 5 s between two readings, three misses already last 20 s, and a little more with the time each one takes | No number of misses is promised, only the limit of 20 s |
 | A phone unlock published late could replace a newer one that still waits | Kept: it needs two unlocks from the phone within seconds, and the event then says "Unlocked" |
 
 ## 15. Security audit of step S2

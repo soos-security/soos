@@ -329,6 +329,15 @@ opt-level = 3
 [profile.dev.package.soos-inference-ort]
 opt-level = 3
 
+# `Frame` wipes its pixels on drop and the mock camera synthesizes frames: that code is compiled
+# into these two crates, so the `zeroize` override below does not reach it. Unoptimized, one mock
+# camera wake took 12 to 58 ms and made the denial timing test (VPAD-01) flaky.
+[profile.dev.package.soos-frame]
+opt-level = 3
+
+[profile.dev.package.soos-camera-v4l]
+opt-level = 3
+
 [profile.dev.package.jpeg-decoder]
 opt-level = 3
 

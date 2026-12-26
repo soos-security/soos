@@ -1111,6 +1111,8 @@ KDE_WALLPAPER_SRC="${WORKSPACE_ROOT}/packaging/kde/${KDE_WALLPAPER_ID}"
 KDE_WALLPAPER_DIR="${PREFIX}/share/plasma/wallpapers/${KDE_WALLPAPER_ID}"
 LOCK_EYES_SRC="${WORKSPACE_ROOT}/packaging/quickshell/SoosLockEyes"
 LOCK_EYES_DIR="${PREFIX}/share/soos/quickshell/SoosLockEyes"
+LOCK_DESIGNS_SRC="${WORKSPACE_ROOT}/packaging/quickshell/SoosLockDesigns"
+LOCK_DESIGNS_DIR="${PREFIX}/share/soos/quickshell/SoosLockDesigns"
 LOCK_WIDGET_BIN="${PREFIX}/bin/soos-lock-widget"
 KILL_SWITCH="${SYSCONFDIR}/soos/disabled"
 STATE_DIR="${LOCALSTATEDIR}/lib/soos/state"
@@ -1756,6 +1758,7 @@ system_up_to_date() {
     fi
     if [[ -f "${HYPRLOCK_SNIPPET_SRC}" ]]; then
         cmp -s -- "${HYPRLOCK_SNIPPET_SRC}" "${HYPRLOCK_SNIPPET}" || return 1
+        cmp -s -- "${HYPRLOCK_SNIPPET_SRC%/*}/soos-banner.png" "${HYPRLOCK_SNIPPET%/*}/soos-banner.png" || return 1
     fi
     # The KDE Plasma lock screen wallpaper: compared when this checkout has it.
     if kde_wallpaper_in_checkout; then
@@ -1770,6 +1773,12 @@ system_up_to_date() {
         done
         for name in "${LOCK_EYES_SRC}"/core/*.mjs; do
             cmp -s -- "${name}" "${LOCK_EYES_DIR}/core/${name##*/}" || return 1
+        done
+    fi
+    # The lock-screen designs of KDE Plasma and quickshell (GitHub #1008).
+    if [[ -d "${LOCK_DESIGNS_SRC}" ]]; then
+        for name in "${LOCK_DESIGNS_SRC}"/*; do
+            cmp -s -- "${name}" "${LOCK_DESIGNS_DIR}/${name##*/}" || return 1
         done
     fi
     cmp -s -- "${WORKSPACE_ROOT}/scripts/provision_master_key.sh" \

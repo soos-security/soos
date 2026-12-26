@@ -177,7 +177,8 @@ All commit messages must strictly conform to the [Conventional Commits 1.0.0](CO
 
 ## 7. Autonomous PR Loop & Streamlined Auto-Merge
 
-For automated AI workflows or contributors desiring end-to-end automation:
+For maintainers and their agents only (it needs write access; external contributors and their agents follow
+[`CONTRIBUTING.md`](../CONTRIBUTING.md)):
 
 ```bash
 # Autonomous loop: validation, candid review, push, PR, CI monitoring, and auto-merge:
@@ -212,6 +213,7 @@ branches may deliver the same backlog id).
 | `--auto --local-only` | no | no | `save.sh` before staging: reports the branch's still-open sub-issues |
 | `--auto` | no | yes | after the push (`save.sh --push-pr`, `scripts/pr_loop.sh`): mirrors the committed checkboxes |
 | `--print-github-issue` | no | no | prints the branch's GitHub issue number, if any |
+| `--print-issue-reference` | no | no | `save.sh --push-pr` and `scripts/pr_loop.sh`: prints `Closes #N` when every sub-issue of the branch's backlog section is checked, otherwise `Refs #N`; nothing without a GitHub issue |
 
 - **Self-check** (`--check`): fails on a duplicated `### Issue #N` heading, a duplicated sub-issue
   id, two backlog ids sharing one GitHub target, or a table entry naming an unknown backlog id.
@@ -228,7 +230,8 @@ branches may deliver the same backlog id).
 - **GitHub-only branches**: branches that fix a review finding tracked only as a GitHub issue (no
   backlog id, e.g. the `AI/reviews/FULL_PROJECT_REVIEW_2026-09-29.md` remediation) are
   intentionally **not** registered in `BRANCH_TO_ISSUE`. `--auto` is a visible no-op for them, and
-  the commit message closes the issue explicitly with `Closes #N`. Register a branch only when it
+  the commit message names the issue explicitly: `Closes #N` when the change resolves all of it,
+  otherwise `Refs #N`. Register a branch only when it
   implements a `### Issue #N` heading of `AI/BACKLOG.md`.
 
 ## 9. README Assets (GitHub #381)

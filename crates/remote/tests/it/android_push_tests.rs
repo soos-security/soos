@@ -108,7 +108,7 @@ impl Env {
             Ok(())
         });
         Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: tempdir_0755(),
             clock: TestClock::new(),
             random,
         }
@@ -199,7 +199,7 @@ async fn start_push(env: &Env, journal: &ScriptedJournal, transport: &FakeTransp
     }));
     settle().await;
     let h = Harness {
-        _dir: tempfile::tempdir().unwrap(),
+        _dir: tempdir_0755(),
         dir,
         path,
         store_path,

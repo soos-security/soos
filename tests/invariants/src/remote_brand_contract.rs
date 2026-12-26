@@ -35,6 +35,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
+use crate::brand_logo_contract::{STAR_SPIKE_PATHS, WORDMARK_PATH};
 use crate::remote_companion_contract::{exists, read, workspace_root};
 
 const INDEX: &str = "crates/remote/assets/index.html";
@@ -202,30 +203,6 @@ const SCALE: [&str; 27] = [
     "--strip-h",
     "--touch",
     "--t-fast",
-];
-
-/// The six `d` strings of the owner's `text_logo.svg` (equal to `brand.rs` `WORDMARK`).
-const WORDMARK_PATHS: [&str; 6] = [
-    "M128.5 32H112.438V16H58.3913C54.7967 16.0001 53.9151 20.9841 57.2932 22.2078L128.5 48V56C128.5 60.4183 124.904 64 120.469 64H0V32H16.0625V48H70.1087C73.7034 48 74.585 43.0159 71.2068 41.7922L0 16V8C0 3.58172 3.59571 0 8.03125 0H128.5V32Z",
-    "M514 32H497.938V16H443.891C440.297 16.0001 439.415 20.9841 442.793 22.2078L514 48V56C514 60.4183 510.404 64 505.969 64H385.5V32H401.562V48H455.609C459.203 48 460.085 43.0159 456.707 41.7922L385.5 16V8C385.5 3.58172 389.096 0 393.531 0H514V32Z",
-    "M257 48C257 56.8366 249.809 64 240.938 64H144.562C135.691 64 128.5 56.8366 128.5 48H257ZM240.938 0C249.809 0 257 7.16344 257 16V32H240.938V24C240.938 19.5817 237.342 16 232.906 16H152.594C148.158 16 144.562 19.5817 144.562 24V32H128.5V16C128.5 7.16344 135.691 0 144.562 0H240.938Z",
-    "M240.938 48H257C257 39.1634 249.809 32 240.938 32V48Z",
-    "M257 32H273.062V40C273.062 44.4183 276.658 48 281.094 48H361.406C365.842 48 369.438 44.4183 369.438 40V32H385.5V48C385.5 56.8366 378.309 64 369.438 64H273.062C264.191 64 257 56.8366 257 48V32ZM369.438 0C378.309 0 385.5 7.16344 385.5 16H363.013V16.1594C362.494 16.0545 361.956 16 361.406 16H257C257 7.16344 264.191 0 273.062 0H369.438Z",
-    "M273.062 16H257C257 24.8366 264.191 32 273.062 32V16Z",
-];
-
-/// The four blue `d` strings of the owner's `Icon_logo.svg`.
-const ICON_PATHS: [&str; 4] = [
-    "M0 0H254V254H0V0Z",
-    "M254 254H508V508H254V254Z",
-    "M0 254C140.28 254 254 367.72 254 508H0V254Z",
-    "M254 0L508 0V254C367.72 254 254 140.28 254 0Z",
-];
-
-/// The two star spikes of `brand.rs` `STAR_SPIKES` (the pink star of the GUI tiles).
-const STAR_SPIKE_PATHS: [&str; 2] = [
-    "M254 0C254 140.28 367.72 254 508 254L254 254Z",
-    "M0 254C140.28 254 254 367.72 254 508V254H0Z",
 ];
 
 /// Verbatim lines of `origin/main:crates/gui/src/theme.rs` at `47ab53e` (parser self-test).
@@ -2200,7 +2177,7 @@ fn test_rmc_s51_header_band_carries_the_wordmark() {
     let svg_tag = &open_tags(svg)[0];
     assert_eq!(
         svg_tag.value("viewbox"),
-        Some("0 0 514 64"),
+        Some("0 0 512 64"),
         "wordmark viewBox"
     );
     assert_eq!(
@@ -2217,11 +2194,7 @@ fn test_rmc_s51_header_band_carries_the_wordmark() {
         svg_tag.classes().contains(&"wordmark"),
         "svg class wordmark"
     );
-    assert_eq!(
-        sorted(path_ds(svg)),
-        sorted_strs(&WORDMARK_PATHS),
-        "the six wordmark paths"
-    );
+    assert_eq!(path_ds(svg), [WORDMARK_PATH], "the wordmark is one path");
     let after_svg = &h1[h1.find("</svg>").unwrap()..];
     assert!(
         after_svg.contains(r#"class="visually-hidden">soos remote</span>"#),
@@ -2270,13 +2243,13 @@ fn test_rmc_s52_icons_are_the_brand_mark() {
         "icon.svg viewBox"
     );
     assert!(
-        icon.contains(r##"<rect width="508" height="508" fill="#EDF1FF"/>"##),
-        "icon.svg pale background rect"
+        icon.contains(r##"<rect width="508" height="508" fill="#0047BB"/>"##),
+        "icon.svg blue square"
     );
     assert_eq!(
         sorted(path_ds(&icon)),
-        sorted_strs(&ICON_PATHS),
-        "the four blue mark paths"
+        sorted_strs(&STAR_SPIKE_PATHS),
+        "the two pale spikes"
     );
 
     let html = read(INDEX);

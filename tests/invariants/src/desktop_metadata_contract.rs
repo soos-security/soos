@@ -3,7 +3,7 @@
 //!
 //! - `packaging/desktop/` holds exactly three files named after the app id
 //!   `io.github.soos_security.soos`: the `.desktop` entry, the `.metainfo.xml` AppStream
-//!   component and the scalable `.svg` icon (the brand icon of `Icon_logo.svg`).
+//!   component and the scalable `.svg` icon (the brand icon).
 //! - `soos-gui` sets the same id as its Wayland app id and X11 window class, so the shell
 //!   matches the window to the entry and its icon.
 //! - The Arch and RPM recipes and the Nix package install the three files; the Debian package
@@ -27,6 +27,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+use crate::brand_logo_contract::STAR_SPIKE_PATHS;
 
 const APP_ID: &str = "io.github.soos_security.soos";
 const DESKTOP_SRC: &str = "packaging/desktop/io.github.soos_security.soos.desktop";
@@ -53,13 +55,6 @@ const REQUIRED: [&str; 5] = [
     "soos-enroll",
     "soos",
     "libpam_soos.so",
-];
-/// The four blue `d` strings of the owner's `Icon_logo.svg` (same as `remote_brand_contract`).
-const ICON_PATHS: [&str; 4] = [
-    "M0 0H254V254H0V0Z",
-    "M254 254H508V508H254V254Z",
-    "M0 254C140.28 254 254 367.72 254 508H0V254Z",
-    "M254 0L508 0V254C367.72 254 254 140.28 254 0Z",
 ];
 const RAW_MAIN: &str = "https://raw.githubusercontent.com/soos-security/soos/main/";
 
@@ -410,7 +405,7 @@ fn test_dsk3_screenshots_are_tracked_repository_images() {
     }
 }
 
-/// DSK4: the icon is the brand icon (the four blue shapes of `Icon_logo.svg` on the pale
+/// DSK4: the icon is the brand icon (the two pale star spikes on the blue
 /// square, 508 x 508), and an SVG that the desktop renders carries no script, foreign object,
 /// embedded image or external reference.
 #[test]
@@ -428,7 +423,7 @@ fn test_dsk4_icon_is_the_brand_icon() {
     assert_eq!(rects.len(), 1, "one background square");
     assert_eq!(
         rects[0].attrs.get("fill").map(String::as_str),
-        Some("#EDF1FF")
+        Some("#0047BB")
     );
     let paths: Vec<(&str, &str)> = all
         .iter()
@@ -437,8 +432,8 @@ fn test_dsk4_icon_is_the_brand_icon() {
         .collect();
     assert_eq!(
         paths,
-        ICON_PATHS.map(|d| (d, "#0047BB")).to_vec(),
-        "the four blue shapes of Icon_logo.svg"
+        STAR_SPIKE_PATHS.map(|d| (d, "#EDF1FF")).to_vec(),
+        "the two pale spikes"
     );
     let lower = src.to_ascii_lowercase();
     for needle in [

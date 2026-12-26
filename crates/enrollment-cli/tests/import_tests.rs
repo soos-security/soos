@@ -59,7 +59,6 @@ fn test_import_embedding_success() {
     let tmp = tempdir().expect("tempdir");
     let key_path = tmp.path().join("master.key");
     let bio_dir = tmp.path().join("biometrics");
-    std::fs::create_dir_all(&bio_dir).expect("mkdir biometrics");
 
     let key = MasterKey::load_or_create(&key_path).expect("master key");
     let store = Arc::new(BiometricStore::new(&bio_dir, key).expect("store"));
@@ -99,7 +98,6 @@ fn test_import_embedding_dimension_mismatch_fails() {
     let tmp = tempdir().expect("tempdir");
     let key_path = tmp.path().join("master.key");
     let bio_dir = tmp.path().join("biometrics");
-    std::fs::create_dir_all(&bio_dir).expect("mkdir biometrics");
 
     let key = MasterKey::load_or_create(&key_path).expect("master key");
     let store = Arc::new(BiometricStore::new(&bio_dir, key).expect("store"));
@@ -133,7 +131,6 @@ fn test_import_nonexistent_file_fails() {
     let tmp = tempdir().expect("tempdir");
     let key_path = tmp.path().join("master.key");
     let bio_dir = tmp.path().join("biometrics");
-    std::fs::create_dir_all(&bio_dir).expect("mkdir biometrics");
 
     let key = MasterKey::load_or_create(&key_path).expect("master key");
     let store = Arc::new(BiometricStore::new(&bio_dir, key).expect("store"));

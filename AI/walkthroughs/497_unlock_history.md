@@ -1,4 +1,4 @@
-# Walkthrough 494 — history of locks and unlocks in `soos-remote` (GitHub #921, P2 step S3)
+# Walkthrough 497 — history of locks and unlocks in `soos-remote` (GitHub #921, P2 step S3)
 
 Branch `feat/unlock-history`, on top of `feat/last-unlock-method`. ADR 2026-12-26 "`soos-remote` Reads the Lock Every
 Five Seconds When the Owner Asks for a History". Spec `AI/architect_spec_phone_activity.md` sections 6 and 16. Matrix
@@ -33,7 +33,7 @@ never reads it.
 
 ## 5. Developer
 
-About 500 lines in `crates/remote/src` (18,255 now, limit 20,000). One edge to the crate `soos-activity`, no new external
+About 500 lines in `crates/remote/src` (about 18,260 now, limit 20,000). One edge to the crate `soos-activity`, no new external
 dependency, no `unsafe`.
 
 ## 6. Cost, measured

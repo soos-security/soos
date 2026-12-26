@@ -437,6 +437,8 @@ impl TapSessions for Seat {
             self.called_at_ns.store(now, Ordering::SeqCst);
             let noted = grants.view(self.uid, now).is_some();
             self.noted_at_unlock.store(noted, Ordering::SeqCst);
+            // Long enough that a time read after the call differs in milliseconds.
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         if let Some(board) = self.board.as_ref() {
             self.seen_at_unlock
