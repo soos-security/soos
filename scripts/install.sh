@@ -577,7 +577,7 @@ if [[ "${START_UNIT}" = true && ( "${LIVE_INSTALL}" = false || "${SKIP_SYSTEMD}"
 fi
 
 # A.2 Required tools ('find' only for the --build target directory check).
-REQUIRED_TOOLS=(install mv cp rm rmdir mkdir chmod)
+REQUIRED_TOOLS=(install mv cp rm rmdir mkdir chmod stat)
 if [[ "${DO_BUILD}" = true ]]; then
     REQUIRED_TOOLS+=(find)
 fi
@@ -869,6 +869,8 @@ fi
 # =============================================================================
 JOURNAL_FILES=()          # files created by this run (removed on rollback)
 JOURNAL_DIRS=()           # directories created by this run (rmdir on rollback)
+JOURNAL_MODE_DIRS=()      # existing directories whose mode this run changed ...
+JOURNAL_MODES=()          # ... and their previous mode
 JOURNAL_BACKUP_ORIG=()    # files overwritten by this run ...
 JOURNAL_BACKUP_COPY=()    # ... and their saved previous version
 GROUP_CREATED=false
@@ -910,6 +912,15 @@ rollback() {
     for ((i = ${#JOURNAL_DIRS[@]} - 1; i >= 0; i--)); do
         rmdir -- "${JOURNAL_DIRS[i]}" 2>/dev/null
     done
+    # Last: a previous mode without the write bit would block the removals above.
+    for ((i = ${#JOURNAL_MODE_DIRS[@]} - 1; i >= 0; i--)); do
+        # Nothing to do when the change itself had been refused.
+        [[ "$(stat -L -c '%a' -- "${JOURNAL_MODE_DIRS[i]}")" == "${JOURNAL_MODES[i]}" ]] && continue
+        if ! chmod "${JOURNAL_MODES[i]}" "${JOURNAL_MODE_DIRS[i]}"; then
+            error "Could not restore mode ${JOURNAL_MODES[i]} of ${JOURNAL_MODE_DIRS[i]}"
+            KEEP_BACKUP=true
+        fi
+    done
     if [[ "${UNIT_INSTALLED}" = true && "${LIVE_INSTALL}" = true && -d /run/systemd/system ]] \
             && command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload >/dev/null 2>&1
@@ -943,10 +954,11 @@ trap 'exit 143' TERM
 
 # Creates a directory (and any missing parent), journaling every created level.
 # MODE is applied to the leaf when it is created, or always when ENFORCE=owned
-# (soos-owned directories). Pre-existing system directories are never re-moded.
+# (soos-owned directories; a previous mode is journaled for rollback). Pre-existing system
+# directories are never re-moded.
 ensure_dir() {
     local dir="$1" mode="$2" enforce="${3:-system}"
-    local missing=() probe="${dir}" i created_leaf=false
+    local missing=() probe="${dir}" i created_leaf=false previous
     while [[ -n "${probe}" && "${probe}" != "/" && ! -e "${probe}" ]]; do
         missing=("${probe}" "${missing[@]}")
         probe="$(dirname "${probe}")"
@@ -961,6 +973,13 @@ ensure_dir() {
         return 1
     fi
     if [[ "${created_leaf}" = true || "${enforce}" == "owned" ]]; then
+        if [[ "${created_leaf}" = false ]]; then
+            # -L: chmod follows a symbolic link too.
+            previous="$(stat -L -c '%a' -- "${dir}")"
+            # Mode first: an interruption in between never leaves a directory without one.
+            JOURNAL_MODES+=("${previous}")
+            JOURNAL_MODE_DIRS+=("${dir}")
+        fi
         chmod "${mode}" "${dir}"
     fi
 }
@@ -1229,8 +1248,8 @@ if [[ -d "${LOCK_EYES_SRC}" ]]; then
             exit 1
         fi
     done
-    ensure_dir "${TARGET_LOCK_EYES_DIR}/core" 0755
-    chmod 0755 "${TARGET_LOCK_EYES_DIR}" "${TARGET_LOCK_EYES_DIR}/core"
+    ensure_dir "${TARGET_LOCK_EYES_DIR}" 0755 owned
+    ensure_dir "${TARGET_LOCK_EYES_DIR}/core" 0755 owned
     for lock_eyes_qml in LockEyesFeed.qml LockEyesEyes.qml; do
         tracked_install 0644 "${LOCK_EYES_SRC}/${lock_eyes_qml}" "${TARGET_LOCK_EYES_DIR}/${lock_eyes_qml}"
     done
