@@ -47,13 +47,13 @@ STATES=(todo todo todo todo todo todo)
 readonly QUARTERS=(" " ▘ ▝ ▀ ▖ ▌ ▞ ▛ ▗ ▚ ▐ ▜ ▄ ▙ ▟ █)
 
 # The scenes of the padlock. A drawing is five signs: its shackle (c closed, q pressed, o open), its
-# eyes (d at the user, u at the page, l, r, s shut, b none: its back), its arms (= out, u up, w one
-# up, d down), its feet (4 standing, 1 and 2 walking, 0 sitting), and its height in half rows, below
-# zero when it is still partly in the ground.
-readonly COMES_OUT=(cd=4-5:6 cd=4-4:5 cl=4-2:7 cr=4-2:7 cd=4-2:5 qd=4-3:2 cdu42:2 cdu41:1 qdd40:2 cd=40:4
-    cdw40:2 cd=40:2 cdw40:2 cd=40:2 cdw40:3 cd=40:10)
-readonly JOY=(qdd40:2 osu41:1 osu42:2 osu41:1 qdd40:2 osu41:1 osu42:2 osu41:1 qdd40:2 cdu40:4 cd=40:6)
-readonly ASLEEP=(csd00:9 qsd00:9)
+# eyes (d at the user, u at the page, for which it stretches, l, r, s shut, b none: its back), its arms
+# (= not seen, u up, w one up), its body (t tall, l low, as when it sits), and its height in half
+# rows, below zero when it is still partly in the ground.
+readonly COMES_OUT=(cd=t-5:6 cd=t-4:5 cl=t-2:7 cr=t-2:7 cd=t-2:5 qd=t-3:2 cdut2:2 cdut1:1 qd=l0:2 cd=t0:4
+    cdwt0:2 cd=t0:2 cdwt0:2 cd=t0:2 cdwt0:3 cd=t0:10)
+readonly JOY=(qd=l0:2 osut1:1 osut2:2 osut1:1 qd=l0:2 osut1:1 osut2:2 osut1:1 qd=l0:2 cdut0:4 cd=t0:6)
+readonly ASLEEP=(cs=l0:9 qs=l0:9)
 
 PREFIX="/usr"
 SYSCONFDIR="/etc"
@@ -69,10 +69,11 @@ READY=false
 AT_RISK=false
 OPENING=false                 # the next page is shown by the slats, as they rise
 MOOD=walk                     # of the padlock: walk, hide, worry, or empty (not there)
-LOCK_X=0                      # where it is, in half cells, and where it goes
+LOCK_X=0                      # its cell on the page, and the one it goes to
 LOCK_GOAL=0
 LOCK_PLAY=()                  # the scene that it plays: drawings, each with its number of steps
 LOCK_HOLD=0                   # steps already spent on the first of them
+LOCK_HOP=0                    # where it is in a hop
 LOCK_NEW=true                 # it has not come out yet
 LOCK_IDEA=0
 LOCK_IDLE=0                   # steps since something happened: it falls asleep
@@ -200,7 +201,7 @@ light_page() {
     [[ -z "${NO_COLOR:-}" ]] || ACCENT='' GOOD='' BAD=''
     BAND="${PLAIN}" PICK="${ACCENT}${BOLD}" REST=''
     ((DEPTH > 0)) || return 0
-    local ink muted soft good bad mauve
+    local ink muted soft good bad doze
     tone BLUE 25 0 71 187
     tone PALE 255 237 241 255
     tone PINK 176 229 155 220
@@ -210,8 +211,8 @@ light_page() {
     tone soft 189 201 214 250
     tone good 22 20 108 42
     tone bad 88 138 20 38
-    tone mauve 133 176 104 168
-    INKS=([" "]="${PALE}" [P]="${PINK}" [M]="${mauve}" [K]="${ink}")
+    tone doze 69 96 136 230
+    INKS=([" "]="${PALE}" [P]="${PINK}" [B]="${BLUE}" [W]="5;231" [S]="${doze}")
     PLAIN="\e[0;38;${ink};48;${PALE}m"
     DIM="\e[38;${muted}m" ACCENT="\e[38;${BLUE}m" GOOD="\e[38;${good}m" BAD="\e[38;${bad}m"
     BAND="\e[0;38;${PALE};48;${BLUE}m" SOFT="\e[38;${soft}m"
@@ -288,7 +289,7 @@ quarters() {
             four=("${art[y]:x:1}" "${art[y]:x+1:1}" "${art[y + 1]:x:1}" "${art[y + 1]:x+1:1}")
             back="${four[0]}" ink="${four[0]}" bits=0
             if [[ "${back}" == z ]]; then
-                cells+="\e[38;${INKS[M]};48;${INKS[" "]}mz"
+                cells+="\e[38;${INKS[S]};48;${INKS[" "]}mz"
                 continue
             fi
             for i in 1 2 3; do
@@ -303,58 +304,44 @@ quarters() {
     done
 }
 
-# Draws the padlock on row $1: drawing $2 (see COMES_OUT). It is 5 cells wide and 3 high, in 8 x 4 cells
-# that leave room for a jump and wipe where it was.
+# Draws the padlock with its foot on row $1: drawing $2 (see COMES_OUT). It is 5 cells wide and 3 high, in
+# 8 x 4 cells that leave room for a jump and wipe where it was. A cell holds two colours only, so it
+# moves by whole cells, and looks aside only at an even height.
 draw_lock() {
-    local row="$1" shape="$2" none="                " shift eyes arm i y
-    local -a body=("PPPPPPPP" "PPPPPPPP" "PPPPPPPP") arms=(" " " " " ") lock art=()
+    local row="$1" shape="$2" none="                " eyes nose="BBBBPPBBBB" left=" " right=" " i y
+    local -a lock art=()
     [[ "${LOCK_DRAWN}" != "$* ${LOCK_X}" ]] || return 0
     LOCK_DRAWN="$* ${LOCK_X}"
-    case "${shape:0:1}" in
-        c) lock=("  MMMMMM  " "  MM  MM  ") ;;
-        o) lock=("MMMMMM    " "MM        ") ;;
-        q) lock=("  MMMMMM  ") ;;
-    esac
     case "${shape:1:1}" in
-        d|u) eyes="PPKPPKPP" ;;
-        l) eyes="PKPPKPPP" ;;
-        r) eyes="PPPKPPKP" ;;
-        s) eyes="PPMPPMPP" ;;
-        b) eyes="PPPMMPPP" ;; # the keyhole
+        d|u) eyes="BWWBBWWB" ;;
+        l) eyes="BWWBWWBB" nose="BBBPPBBBBB" ;;
+        r) eyes="BBWWBWWB" nose="BBBBBPPBBB" ;;
+        s) eyes="BSSBBSSB" ;;
+        b) eyes="BBBPPBBB" ;; # the keyhole
     esac
-    if [[ "${shape:1:1}" == u ]]; then body[0]="${eyes}"; else body[1]="${eyes}"; fi
     case "${shape:2:1}" in
-        =) arms[1]=P ;;
-        u) arms[0]=P ;;
-        d) arms[2]=P ;;
+        u) left=B right=B ;;
+        w) right=B ;;
     esac
-    for i in 0 1 2; do
-        arm="${arms[i]}${body[i]}${arms[i]}"
-        # One arm up, the other out.
-        [[ "${shape:2:1}:${i}" != w:0 ]] || arm=" ${body[i]}P"
-        [[ "${shape:2:1}:${i}" != w:1 ]] || arm="P${body[i]} "
-        lock+=("${arm}")
-    done
-    case "${shape:3:1}" in
-        4) lock+=(" P P  P P ") ;;
-        1) lock+=("  P P P P ") ;;
-        2) lock+=(" P P P P  ") ;;
+    lock=("  PPPPPP  ")
+    case "${shape:0:1}" in
+        c) lock+=("${left} PP  PP ${right}") ;;
+        o) lock+=("${left} PP     ${right}") ;;
     esac
-    shift=$((LOCK_X % 2))
+    lock+=("${left}BBBBBBBB${right}" "B${eyes}B")
+    if [[ "${shape:3:1}" == t ]]; then lock+=("${nose}" " BBBBBBBB "); else lock+=("BBBBBBBBBB"); fi
+    # It stretches to look up.
+    [[ "${shape:1:1}" != u ]] || lock=("${lock[0]}" " BBBBBBBB " " ${eyes} " "${nose}" "BBBBBBBBBB" " BBBBBBBB ")
     for ((i = 0; i < 8; i++)); do
         y=$((i - 8 + ${#lock[@]} + ${shape:4}))
-        if ((y >= 0 && y < ${#lock[@]})); then
-            art+=("${none:0:2 + shift}${lock[y]}${none:0:4 - shift}")
-        else
-            art+=("${none}")
-        fi
+        if ((y >= 0 && y < ${#lock[@]})); then art+=("  ${lock[y]}    "); else art+=("${none}"); fi
     done
-    if [[ "${shape}" == ?s?0* ]]; then
+    if [[ "${shape}" == ?s?l* ]]; then
         # Its breath, higher with the shackle.
         [[ "${shape}" == c* ]] && i=2 || i=4
         art[i]="${art[i]:0:14}zz" art[i + 1]="${art[i + 1]:0:14}zz"
     fi
-    quarters $((row - 3)) $((LEFT + 3 + LOCK_X / 2)) "${art[@]}"
+    quarters $((row - 3)) $((LEFT + 3 + LOCK_X)) "${art[@]}"
     out "${PLAIN}"
 }
 
@@ -364,16 +351,16 @@ act() { LOCK_PLAY=("$@") LOCK_HOLD=0; }
 # It has nothing to do: no scene, and it is where it wanted to go.
 resting() { ((${#LOCK_PLAY[@]} == 0 && LOCK_X == LOCK_GOAL)); }
 
-# It wants to go to half cell $1: it looks there first.
+# It wants to go to cell $1: it looks there first.
 go() {
-    local last=$((2 * (WIDTH - 9)))
+    local last=$((WIDTH - 9))
     LOCK_GOAL=$(($1 < 0 ? 0 : $1 > last ? last : $1))
-    if ((LOCK_GOAL > LOCK_X)); then act cr=40:2 qr=40:1; elif ((LOCK_GOAL < LOCK_X)); then act cl=40:2 ql=40:1; fi
+    if ((LOCK_GOAL > LOCK_X)); then act cr=t0:3; elif ((LOCK_GOAL < LOCK_X)); then act cl=t0:3; fi
 }
 
-# One step of the padlock, its feet on row $1: its scene, then its walk, $2 half cells at a time.
+# One step of the padlock, its foot on row $1: its scene, then its way, by hops of $2 steps.
 live() {
-    local shape="cd=40" way last=$((2 * (WIDTH - 9)))
+    local shape="cd=t0" side=r last=$((WIDTH - 9))
     LOCK_TICK=$((LOCK_TICK + 1))
     LOCK_IDLE=$((LOCK_IDLE + 1))
     # The window may be smaller than at the last step.
@@ -381,21 +368,26 @@ live() {
     ((LOCK_X <= last)) || LOCK_X="${last}"
     if [[ "${MOOD}" == hide ]]; then
         act
-        shape="cb=40"
+        shape="cb=t0"
     elif ((${#LOCK_PLAY[@]} > 0)); then
+        LOCK_HOP=0
         shape="${LOCK_PLAY[0]%:*}"
         LOCK_HOLD=$((LOCK_HOLD + 1))
         ((LOCK_HOLD < ${LOCK_PLAY[0]#*:})) || act "${LOCK_PLAY[@]:1}"
     elif ((LOCK_X != LOCK_GOAL)); then
-        way=$((LOCK_GOAL - LOCK_X))
-        ((way > 0)) && shape="r=" || shape="l="
-        ((LOCK_TICK % 2 == 0)) && shape="c${shape}10" || shape="q${shape}20"
-        ((way <= $2)) || way="$2"
-        ((way >= -$2)) || way="-$2"
-        LOCK_X=$((LOCK_X + way))
+        ((LOCK_X < LOCK_GOAL)) || side=l
+        case $((LOCK_HOP % $2)) in
+            0) shape="q${side}=t0" ;;
+            1|2)
+                shape="c${side}=t2"
+                LOCK_X=$((LOCK_X + (LOCK_X < LOCK_GOAL ? 1 : -1)))
+                ;;
+            *) shape="c${side}=t0" ;;
+        esac
+        LOCK_HOP=$((LOCK_HOP + 1))
     fi
-    # It blinks, but not when it sits: that is how it sleeps.
-    ((LOCK_TICK % 40 >= 2)) || [[ "${shape}" == ?b* || "${shape:3:1}" == 0 ]] || shape="${shape:0:1}s${shape:2}"
+    # It blinks when it stands: it sleeps sitting.
+    ((LOCK_TICK % 40 >= 2)) || [[ "${shape}" != ?[dlru]?t0 ]] || shape="${shape:0:1}s${shape:2}"
     draw_lock "$1" "${shape}"
 }
 
@@ -414,34 +406,34 @@ stroll() {
     elif resting; then
         LOCK_IDEA=$((LOCK_IDEA + 1))
         if [[ "${MOOD}" == worry ]]; then
-            act qud40:12 qdd40:12 cdd40:1 qdd40:1 cdd40:1 qdd40:1 cdd40:1 qdd40:8
+            act cu=t0:12 qd=l0:12 cd=l0:1 qd=l0:1 cd=l0:1 qd=l0:1 cd=l0:1 qd=l0:8
         elif ((LOCK_IDLE > 300)); then
             act "${ASLEEP[@]}"
         elif ((LOCK_IDLE > 260)); then
-            act cdd00:8 csd00:5 qsd00:7 cd=40:2 cr=40:3 cl=40:3 cdd00:8 # it nods off, and wakes up
+            act cd=l0:8 cs=l0:5 qs=l0:7 cd=t0:2 cr=t0:3 cl=t0:3 cd=l0:8 # it nods off, and wakes up
         elif ((LOCK_IDEA % 2 == 0)); then
             # A walk, away from an edge that is near.
-            steps=$((2 * (3 + RANDOM % 9)))
-            ((LOCK_X + steps <= 2 * (WIDTH - 9) && (LOCK_X < steps || RANDOM % 2 == 0))) || steps=$((-steps))
+            steps=$((3 + RANDOM % 9))
+            ((LOCK_X + steps <= WIDTH - 9 && (LOCK_X < steps || RANDOM % 2 == 0))) || steps=$((-steps))
             go $((LOCK_X + steps))
         else
             case $((RANDOM % 5)) in
-                0) act cu=40:9 cd=40:12 ;;                                 # the page, then the user
-                1) act cd=40:6 cdw40:2 cd=40:2 cdw40:2 cd=40:12 ;;         # hello
-                2) act cd=40:8 qd=40:1 cd=41:1 qd=40:1 cd=41:1 cd=40:12 ;; # two hops
-                3) act cl=40:7 cr=40:7 cd=40:10 ;;
-                4) act cdd00:12 qdd00:2 cdd00:2 qdd00:2 cdd00:12 ;;        # it sits down
+                0) act cu=t0:9 cd=t0:12 ;;                                   # the page, then the user
+                1) act cd=t0:6 cdwt0:2 cd=t0:2 cdwt0:2 cd=t0:12 ;;           # hello
+                2) act cd=t0:8 qd=t0:1 cd=t2:2 qd=t0:1 cd=t2:2 cd=t0:12 ;;   # two hops
+                3) act cl=t0:7 cr=t0:7 cd=t0:10 ;;
+                4) act cd=l0:12 qd=l0:2 cd=l0:2 qd=l0:2 cd=l0:12 ;;          # it sits down
             esac
         fi
     fi
-    live $((row + free - 1)) 1
+    live $((row + free - 1)) 4
 }
 
 # The padlock while something runs. It stands on the progress line, whose light ends at cell $1. $2:
 # `count` when the line fills: it runs after the end of the line, then sits down and waits for it.
 # Else the light only passes: it runs after it for a while, and goes back once it is at the end.
 escort() {
-    local head="$1" row last=$((WIDTH - 9)) here
+    local head="$1" row last=$((WIDTH - 9))
     if [[ "${LOCK_SEEN}" != "${CURRENT}" ]]; then
         # The line went to another step.
         for ((row = LOCK_ROW - 3; row <= LOCK_ROW; row++)); do
@@ -454,16 +446,15 @@ escort() {
         LOCK_IDLE=0
     fi
     if resting; then
-        here=$((LOCK_X / 2))
         if [[ "$2" == count ]]; then
             head=$((head - 3 < last ? head - 3 : last))
             ((head >= 0)) || head=0
-            if ((head - here >= 4 || here > head || (head > here && head == last))); then
-                go $((2 * head))
+            if ((head - LOCK_X >= 4 || LOCK_X > head || (head > LOCK_X && head == last))); then
+                go "${head}"
                 LOCK_IDLE=0
             fi
-        elif ((head >= here + 3 && head < here + 5)); then
-            go $((here < last ? 2 * here + 28 : 0))
+        elif ((head >= LOCK_X + 3 && head < LOCK_X + 5)); then
+            go $((LOCK_X < last ? LOCK_X + 14 : 0))
             LOCK_IDLE=0
         fi
     fi
@@ -474,18 +465,18 @@ escort() {
         elif [[ "$2" == count ]]; then
             LOCK_IDEA=$((LOCK_IDEA + 1))
             case $((LOCK_IDEA % 4)) in
-                0) act cu=40:9 ;;
-                1) act cdd00:8 ;;
-                2) act crd00:9 ;;
-                3) act qdd00:1 cdd00:1 qdd00:1 cdd00:1 ;;
+                0) act cu=t0:9 ;;
+                1) act cd=l0:8 ;;
+                2) act cr=l0:9 ;;
+                3) act qd=l0:1 cd=l0:1 qd=l0:1 cd=l0:1 ;;
             esac
-        elif ((head >= here)); then
-            act cr=40:1
+        elif ((head >= LOCK_X)); then
+            act cr=t0:1
         else
-            act cl=40:1
+            act cl=t0:1
         fi
     fi
-    live "${LOCK_ROW}" 2
+    live "${LOCK_ROW}" 3
 }
 
 # Clears the window and draws the band. CAN ends a sequence that a killed painter may have left
@@ -695,8 +686,8 @@ choose() {
             esac
             if [[ "${KEY}" != resize ]]; then
                 # It starts, and reads the choice.
-                LOCK_X=$((LOCK_X / 2 * 2)) LOCK_GOAL="${LOCK_X}" LOCK_IDLE=0
-                act qu=40:1 cd=41:1 cu=40:14 cd=40:6
+                LOCK_GOAL="${LOCK_X}" LOCK_IDLE=0
+                act qd=t0:1 cu=t2:1 cu=t0:14 cd=t0:6
             fi
             HOLD=true
             ROW="${top}"

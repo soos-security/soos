@@ -32,7 +32,9 @@ endearing, and chose among four mascots (the padlock that runs, a cat, a drop, a
 after the progress line, with eyes that look at something.
 
 In the terminal that one (6 x 4 cells) was still too large and not endearing enough: the owner asked for a smaller and simpler
-one, close to the mascot of Claude Code. It is now 5 x 3 cells and flat, with arms and four short legs. Its life comes from short
+one, close to the mascot of Claude Code. A first drawing of 5 x 3 cells was too close: a flat pink block with side arms and
+four legs. The owner liked its size and its scenes, not its shape. It is now drawn in the colours of soos, round and blue, with
+white eyes, a pink keyhole and a pink shackle; without legs, it hops. Its life comes from short
 scenes instead of single poses: it comes out of the ground and waves, looks where it goes before it goes, sits down to wait
 for the count, hops when a key moves the choice, nods off before it sleeps. A scene is a list of drawings, so a new one is one
 line of `setup.sh`.
@@ -75,7 +77,7 @@ documents did not say that the slats of the lock screen are not merged yet.
 
 The review of the padlock that runs asked for changes, all made: at a question it could stand still for a long time, as a
 walk was left to chance and often cut by the left edge (now a look and a walk in turn, away from a near edge); the drawing of
-the progress took 0.75 s of processor time in 8 s (then 0.31 s, and 0.38 s with the scenes: the line has at most 16 colours to compose, and the wait
+the progress took 0.75 s of processor time in 8 s (then 0.31 s, and 0.2 to 0.5 s with the small one that hops, more when the count moves: the line has at most 16 colours to compose, and the wait
 starts no process). Loaded runs then showed that the screen read the whole log again after a step, which is slow for a long
 build: it now reads the lines that `track` can know. A test that fails closes its screen.
 

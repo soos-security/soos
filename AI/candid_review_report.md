@@ -3,10 +3,14 @@
 - **Date**: 2026-12-26
 - **Target Branch**: `feat/setup-pixel-logo`
 - **Base (merge-base)**: `58ce053b` (`main` merged in the branch by `cb626cb8`; the first five reviews were against `309fc5b8`)
-- **Reviewed-Diff-Fingerprint**: `2c0c7812bcc50fa883943bcc7e6cea6278d80a011c7c1cd384323ca0836c853a`
+- **Reviewed-Diff-Fingerprint**: `7f8c0c45512f5664ef3bc1363b5e3119270727e623bf7993dc704f35e0de77ce`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_setup_single_screen.md`, `AI/walkthroughs/483_setup_slats_and_padlock.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `scripts/setup_logo.awk` (removed), `scripts/setup_slats.awk` (new), `setup.sh`, `tests/invariants/src/setup_screen_contract.rs`
 
 ## 1. Executive Summary
+
+**Eighth review (same day, commit `d4fa053a` on top of `4fe775bb`)**: the padlock keeps its size and scenes and gets a shape of its own: blue, white eyes, pink keyhole and shackle, hops
+instead of legs (choice of drawing not debated). It moves by whole cells, which resolves finding 20 at its cause. No CRITICAL, MAJOR or new MINOR finding; one suggestion (21), resolved since by two
+changes of wording, read in the working tree; they agree with what was measured. Still open: 4 (MINOR, cosmetic, accepted).
 
 **Seventh review (same day, two lines of `setup.sh` in the working tree on top of `130a4ef3`)**: findings 18 and 19 are resolved. Tried with the functions alone: 28000 steps awake at a question
 and on the progress line give no drawing of its sleep, it still blinks when it stands and still sleeps after 30 s; a walk cut by Enter is no longer finished on the problem page (0 of 300, 99
@@ -64,6 +68,9 @@ over text. No CRITICAL or MAJOR defect was found in the first two versions.
 - Sixth review: one assertion changed, in SSC38: the padlock must be in the four rows above the line instead of five, which is stricter; its jump is looked for one row higher than its new
   height. New conditions: it comes out of the ground from its lowest row (SSC35) and stands three rows high at the end of the build (SSC38). `padlock()` also counts the second pink, the
   shackle, so it sees more. No weakening. For the whole branch the removed assertions are still the 12 of the old SSC34.
+- Eighth review, SSC38: the condition "three rows high at 100 of 100", added by the commit before, is removed. It was true only of a walk on legs: a hop now rises one row on purpose. The conditions that
+  protect a person stay: inside the four free rows, inside the window, one cell at a time, never back, to the end of the line. The jump at the end of a step is now found by its shut eyes one row higher
+  than those of a blink, which a hop cannot give (it does not blink) and sleep cannot reach in this test (30 s without a change). As exact as before, so no weakening.
 
 ## 3. Deep Reasoning Audit
 
@@ -110,6 +117,11 @@ over text. No CRITICAL or MAJOR defect was found in the first two versions.
 - Sixth review, `draw_lock`: every drawing named in `setup.sh`, also with its eyes shut, at three places (180 drawings): always 8 half rows of 16 half cells. But a blink while it sits: FINDING 18.
 - Sixth review, `act`, `go`, `resting`, `live` under `set -euo pipefail`: empty scenes, a scene cut by a key, by a new step or by the password, a goal outside the page: bounded, no unset variable. PASS
 
+- Eighth review, `stroll`, `escort` and `live` run alone at 56 and 76 columns through all moods, walks cut by a key, a problem page, the password and a jump, both kinds of line, naps and sleep: 33 different
+  drawings are reached (blinks and hops included). None has a cell with three colours, each is 8 half rows of 16 half cells, a step moves one cell at most, no walk on a problem page. PASS
+- Eighth review, a window that shrinks from 80 to 60 columns at a random moment of a hop, 400 times: always inside. Whole runs at 24x80 and 20x60, one through 14 sizes with two in the middle of
+  its way, one with 256 colours (no true colour written): text covered 0, leftovers 0, messages of bash 0. PASS
+
 ### PAM Concurrency & Deadlines
 
 - `crates/pam` is not touched. PASS
@@ -139,6 +151,7 @@ over text. No CRITICAL or MAJOR defect was found in the first two versions.
 - Fifth review: 43 `ssc` tests passed; the two SSC37 passed three times on 2 processors with 6 busy loops.
 - Sixth review: 43 `ssc` tests passed. SSC35 and SSC38 passed on 2 processors with 6 busy loops, SSC35 also 4 times at once. The wait of SSC35 has a margin: the first walk now comes after about 10 s
   of the 30 allowed. The painter took 0.34 s of processor time in 8 s (0.29 s for `784532b4`), in line with the spec.
+- Eighth review: 43 `ssc` tests passed; SSC35 and SSC38 on 2 processors with 6 busy loops, SSC35 also 4 times at once: no failure.
 - SSC36 fails when all slats rise together (it needs an open centre with a closed edge); SSC35 compares counts at places
   where nothing may be drawn. These were judged by reading, not by mutation.
 
@@ -212,8 +225,13 @@ Sixth review (commit `130a4ef3`):
 
 Seventh review:
 
-20. **[SUGGESTION]** `setup.sh:1023` — a walk cut there can leave the padlock on an odd half cell. When it later sits, sleeps, hops or jumps there, up to four cells of its
+20. **[SUGGESTION] RESOLVED in `d4fa053a`** `setup.sh:1023` — a walk cut there can leave the padlock on an odd half cell. When it later sits, sleeps, hops or jumps there, up to four cells of its
     shackle need three colours (`cdd00`, `cd=41`, `osu41` measured), and a cell has only two: the shackle loses its corners. Cosmetic, until its next walk or key. `choose` avoids it with `LOCK_X=$((LOCK_X / 2 * 2))`; the same here would do.
+
+Eighth review (commit `d4fa053a`):
+
+21. **[SUGGESTION] RESOLVED** `AI/architect_spec_setup_single_screen.md:133` and walkthrough 483, section 6 — "about 0.2 s of processor time in 8 s (3 %)" was measured with a count that stands still, when the padlock
+    mostly waits. In a run whose count moves, four measures gave 0.23 to 0.45 s (`4fe775bb`: 0.40 to 0.51 s). Correction: say that the count stood still, or write 3 to 6 %.
 
 Not checked: bash 5.0 and 5.1; busybox awk with this commit; a real `sudo`, `sudo-rs`, `doas`, installation, Tailscale or phone; the look in a real terminal window; no mutation of the new tests.
 

@@ -1519,9 +1519,14 @@ fn test_ssc37_a_strange_byte_does_not_hide_the_step() {
     assert!(!screen.contains("grep:"), "{screen}");
 }
 
-/// The rows and columns where the padlock was drawn, in order: writes in its two pinks that do not
-/// start at the left edge, as the band and the rows of a page do.
+/// The rows and columns where the padlock was drawn, in order: writes in its blue and pink.
 fn padlock(screen: &str) -> Vec<(i32, i32)> {
+    painted(screen, &["2;229;155;220", "2;0;71;187"])
+}
+
+/// The rows and columns of the writes in one of `colours`, in order, but those that start at the
+/// left edge, as the band and the rows of a page do.
+fn painted(screen: &str, colours: &[&str]) -> Vec<(i32, i32)> {
     let mut drawn = Vec::new();
     let mut at = None;
     for part in screen.split("\x1b[").skip(1) {
@@ -1531,7 +1536,7 @@ fn padlock(screen: &str) -> Vec<(i32, i32)> {
         });
         if place.is_some() {
             at = place;
-        } else if part.contains("2;229;155;220") || part.contains("2;176;104;168") {
+        } else if colours.iter().any(|colour| part.contains(colour)) {
             drawn.extend(at.take().filter(|(_, column)| *column > 1));
         }
     }
@@ -1678,13 +1683,12 @@ fn test_ssc38_the_padlock_runs_on_the_progress_line() {
                 assert!(x + 7 <= cols, "{x}");
                 if picture.contains(" of 100") {
                     build.push(x);
-                    // It is three rows high; the last jumps of the step before are over by now.
-                    assert!(y >= row - 3 || !picture.contains("100 of 100"), "{y} {row}");
-                } else {
-                    // The step is done: it is one row higher than when it stands.
-                    jumped |= y == row - 4;
                 }
             }
+            // The step is done: it jumps with its eyes shut, one row higher than when it blinks.
+            jumped |= painted(picture, &["2;96;136;230"])
+                .iter()
+                .any(|at| at.0 == row - 3);
         }
         assert!(jumped, "no jump");
         assert!(build.windows(2).all(|w| (w[0] - w[1]).abs() <= 1));

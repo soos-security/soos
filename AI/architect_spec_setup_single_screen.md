@@ -112,25 +112,25 @@ Owner request of 2026-12-23: the screen must be on a par with the rest of soos. 
 - **Progress**: a thin line under the step that runs. The build has a count, shown at the end of its row, so its line fills,
   with a light at its head. No other step has one, so a light passes along its line. There is no percentage of the whole
   on the page, as it would be a guess; the window title keeps one, to be read from afar. The time is on the title row.
-- **Padlock**: a mascot of 5 x 3 cells, drawn with quarters of a cell (`▘ ▝ ▖ ▗` and their kin): one flat body with two
-  eyes, two arms and four short legs, and the shackle that makes it a padlock. No mouth, no outline. It moves by half cells,
-  a step every 0.1 s, and plays short scenes: a scene is a list of drawings in `setup.sh`, each five signs long (shackle, eyes,
-  arms, legs, height).
+- **Padlock**: a mascot of 5 x 3 cells, drawn with quarters of a cell (`▘ ▝ ▖ ▗` and their kin), in the colours of
+  soos: a round blue body, two white eyes, a pink keyhole below them and a pink shackle. It has no legs, so it hops; its two
+  arms show only when it waves or jumps. A step takes 0.1 s, and it moves by whole cells, as a cell holds two colours only. It
+  plays short scenes: a scene is a list of drawings in `setup.sh`, each five signs long (shackle, eyes, arms, body, height).
   - **The first time** it comes out of the ground: its shackle, its eyes that look left and right, a jump, then it waves.
   - **While something runs** it stands on the progress line, in four rows kept free above it. When the line fills, it lets it
-    go ahead by four cells, trots after its end, then sits down and waits: it looks up at the count, at the user, along the
+    go ahead by four cells, hops after its end, then sits down and waits: it looks up at the count, at the user, along the
     line, and nods. When only a light passes, it runs after it, is left behind, and goes back once it is at the end. A step
     that ends makes it jump twice, arms up, with its shackle open.
-  - **At a question** it lives right below the page, not at the bottom of a high window. It hops and looks at the page when a
+  - **At a question** it lives right below the page, not at the bottom of a high window. It hops and stretches to look at the page when a
     key moves the choice; else it does something on the spot (looks at the page then at the user, waves, hops, looks around, sits
     down), then takes a walk of 3 to 11 cells, in turn. It looks where it goes before it goes. It nods off after 26 s without a
     key and sleeps after 30 s. It also sleeps on the progress line when the count does not move for 30 s.
-  - **At the password** it turns its back and stands still. It stands below the rows that `sudo` may write.
-  - On a problem page it makes itself small and its shackle rattles; it does not walk or sleep there. The last page starts
+  - **At the password** it turns its back, with a longer keyhole, and stands still. It stands below the rows that `sudo` may write.
+  - On a problem page it looks at the text, makes itself small, and its shackle rattles; it does not walk or sleep there. The last page starts
     with its two jumps.
   - It is not drawn without four free rows below a page, on a page where another program writes (Tailscale link, pairing
     code), in plain text, nor when the login is at risk (C10). In plain text no row is kept free for it. Nothing is written
-    when it did not move. The whole drawing of the progress page took 0.38 s of processor time in 8 s (5 % of one
+    when it did not move. The whole drawing of the progress page took 0.2 to 0.5 s of processor time in 8 s (3 to 6 % of one
     processor, measured at 24 x 80 on the development PC); the wait between two steps starts no process.
 - **Motion**: while something runs, a small sign turns before the step and its line moves. Only the padlock moves at a
   question.
