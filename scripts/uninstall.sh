@@ -883,6 +883,10 @@ LOCKSCREEN_SHARE_DIR="${SOOS_SHARE_DIR}/lockscreen"
 # user's own lock-eyes.toml (in their configuration directory) is left alone.
 QUICKSHELL_SHARE_DIR="${SOOS_SHARE_DIR}/quickshell"
 LOCK_EYES_DIR="${SOOS_SHARE_DIR}/quickshell/SoosLockEyes"
+# The lock-screen designs (GitHub #1008), removed the same way. The user's own lock-screen.toml is
+# left alone.
+LOCK_DESIGNS_DIR="${SOOS_SHARE_DIR}/quickshell/SoosLockDesigns"
+LOCK_DESIGNS_FILES=(SoosDesigns.qml Curtain.qml Banner.qml Eyes.qml DesignsFeed.qml designs.js)
 LOCK_EYES_CORE_FILES=(brain.mjs constants.mjs eyes.mjs feed.mjs fx.mjs geometry.mjs gesture.mjs giant.mjs index.mjs mascot.mjs mascot_canvas.mjs mascot_eyes.mjs mascot_fast.mjs mascot_plan.mjs mascot_texture.mjs mascot_walker.mjs math.mjs moods.mjs pacing.mjs padlock.mjs painter.mjs pointer.mjs rng.mjs shape.mjs stage.mjs stagepaint.mjs swipe.mjs walker.mjs wall.mjs)
 if [[ "${SOOS_SHARE_LINKED}" == false ]]; then
     if [[ -L "${QUICKSHELL_SHARE_DIR}" || -L "${LOCK_EYES_DIR}" || -L "${LOCK_EYES_DIR}/core" ]]; then
@@ -900,8 +904,21 @@ if [[ "${SOOS_SHARE_LINKED}" == false ]]; then
         fi
         rmdir "${QUICKSHELL_SHARE_DIR}" 2>/dev/null || true
     fi
+    if [[ -L "${QUICKSHELL_SHARE_DIR}" || -L "${LOCK_DESIGNS_DIR}" ]]; then
+        warn "${LOCK_DESIGNS_DIR} goes through a symbolic link: not followed, left in place."
+    elif [[ -d "${LOCK_DESIGNS_DIR}" ]]; then
+        for lock_designs_file in "${LOCK_DESIGNS_FILES[@]}"; do
+            rm -f "${LOCK_DESIGNS_DIR}/${lock_designs_file}"
+        done
+        if rmdir "${LOCK_DESIGNS_DIR}" 2>/dev/null; then
+            success "Removed the lock-screen designs ${LOCK_DESIGNS_DIR}"
+        else
+            warn "Kept ${LOCK_DESIGNS_DIR}: it holds files soos did not install."
+        fi
+        rmdir "${QUICKSHELL_SHARE_DIR}" 2>/dev/null || true
+    fi
     if [[ -f "${LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf" && ! -L "${LOCKSCREEN_SHARE_DIR}" ]]; then
-        rm -f "${LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf"
+        rm -f "${LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf" "${LOCKSCREEN_SHARE_DIR}/soos-banner.png"
         success "Removed the hyprlock snippet."
     fi
     [[ -L "${LOCKSCREEN_SHARE_DIR}" ]] || rmdir "${LOCKSCREEN_SHARE_DIR}" 2>/dev/null || true

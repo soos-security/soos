@@ -438,10 +438,16 @@ TARGET_KDE_WALLPAPER_DIR="${DESTDIR}${PREFIX}/share/plasma/wallpapers/${KDE_WALL
 KDE_WALLPAPER_SRC="${WORKSPACE_ROOT}/packaging/kde/${KDE_WALLPAPER_ID}"
 GNOME_EXTENSION_SRC="${WORKSPACE_ROOT}/packaging/gnome-shell/${GNOME_EXTENSION_UUID}"
 HYPRLOCK_SNIPPET_SRC="${WORKSPACE_ROOT}/packaging/lockscreen/hyprlock-soos.conf"
+HYPRLOCK_BANNER_SRC="${WORKSPACE_ROOT}/packaging/lockscreen/soos-banner.png"
 # The opt-in lock-screen eyes QML module of quickshell (GitHub #840, Docs/LOCKSCREEN_WIDGET.md
 # section 14): loaded by the locker through Loaders with constant file: URLs.
 TARGET_LOCK_EYES_DIR="${DESTDIR}${PREFIX}/share/soos/quickshell/SoosLockEyes"
 LOCK_EYES_SRC="${WORKSPACE_ROOT}/packaging/quickshell/SoosLockEyes"
+# The three lock-screen designs (GitHub #1008, Docs/LOCKSCREEN_WIDGET.md section 17), shared by
+# the KDE Plasma wallpaper and quickshell; its eyes import the core of the module above.
+TARGET_LOCK_DESIGNS_DIR="${DESTDIR}${PREFIX}/share/soos/quickshell/SoosLockDesigns"
+LOCK_DESIGNS_SRC="${WORKSPACE_ROOT}/packaging/quickshell/SoosLockDesigns"
+readonly LOCK_DESIGNS_FILES=(SoosDesigns.qml Curtain.qml Banner.qml Eyes.qml DesignsFeed.qml designs.js)
 # Dedicated polkit actions (GitHub #758): polkit reads only /usr/share/polkit-1/actions, and
 # the exec.path annotations name /usr/bin/soos-admin and /usr/bin/soos-enroll, so the file is
 # installed only with the /usr prefix.
@@ -534,6 +540,7 @@ info "PAM Templates:      ${PAM_FAMILY:-invalid} (--distro ${DISTRO})"
 info "Lock screen:        ${TARGET_BIN_DIR}/soos-lockstatus, ${TARGET_BIN_DIR}/soos-lock-widget (when built),"
 info "                    ${TARGET_GNOME_EXT_DIR}, ${TARGET_LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf,"
 info "                    ${TARGET_KDE_WALLPAPER_DIR}/ (KDE Plasma lock screen wallpaper),"
+info "                    ${TARGET_LOCK_DESIGNS_DIR}/ (lock-screen designs of KDE Plasma and quickshell),"
 info "                    ${TARGET_LOCK_EYES_DIR}/ (quickshell eyes, opt-in)"
 if [[ "${PREFIX}" == "/usr" ]]; then
     info "Polkit actions:     ${TARGET_POLKIT_ACTIONS_DIR}/org.soos.policy"
@@ -1210,7 +1217,7 @@ if [[ "${KDE_WALLPAPER_COMPLETE}" = true ]]; then
 else
     info "KDE Plasma lock screen wallpaper not found in this checkout (${KDE_WALLPAPER_SRC}); skipped."
 fi
-# hyprlock label snippet: reference material, appended by the user to hyprlock.conf.
+# hyprlock snippet and its picture: reference material, appended by the user to hyprlock.conf.
 if [[ -f "${HYPRLOCK_SNIPPET_SRC}" ]]; then
     if [[ -L "${TARGET_LOCKSCREEN_SHARE_DIR}" ]]; then
         error "Refusing to install through the symbolic link ${TARGET_LOCKSCREEN_SHARE_DIR}"
@@ -1218,6 +1225,7 @@ if [[ -f "${HYPRLOCK_SNIPPET_SRC}" ]]; then
     fi
     ensure_dir "${TARGET_LOCKSCREEN_SHARE_DIR}" 0755
     tracked_install 0644 "${HYPRLOCK_SNIPPET_SRC}" "${TARGET_LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf"
+    tracked_install 0644 "${HYPRLOCK_BANNER_SRC}" "${TARGET_LOCKSCREEN_SHARE_DIR}/soos-banner.png"
     success "Installed the hyprlock snippet ${TARGET_LOCKSCREEN_SHARE_DIR}/hyprlock-soos.conf"
 fi
 # quickshell lock-screen eyes (GitHub #840): LockEyesFeed.qml, LockEyesEyes.qml and core/*.mjs,
@@ -1238,6 +1246,21 @@ if [[ -d "${LOCK_EYES_SRC}" ]]; then
         tracked_install 0644 "${lock_eyes_core}" "${TARGET_LOCK_EYES_DIR}/core/$(basename "${lock_eyes_core}")"
     done
     success "Installed the quickshell lock-screen eyes ${TARGET_LOCK_EYES_DIR}"
+fi
+# The lock-screen designs (GitHub #1008): six 0644 files in one 0755 directory. The user's setting
+# in ~/.config/soos/lock-screen.toml picks one of them.
+if [[ -d "${LOCK_DESIGNS_SRC}" ]]; then
+    for lock_designs_dir in "$(dirname "${TARGET_LOCK_DESIGNS_DIR}")" "${TARGET_LOCK_DESIGNS_DIR}"; do
+        if [[ -L "${lock_designs_dir}" ]]; then
+            error "Refusing to install through the symbolic link ${lock_designs_dir}"
+            exit 1
+        fi
+    done
+    ensure_dir "${TARGET_LOCK_DESIGNS_DIR}" 0755
+    for lock_designs_file in "${LOCK_DESIGNS_FILES[@]}"; do
+        tracked_install 0644 "${LOCK_DESIGNS_SRC}/${lock_designs_file}" "${TARGET_LOCK_DESIGNS_DIR}/${lock_designs_file}"
+    done
+    success "Installed the lock-screen designs ${TARGET_LOCK_DESIGNS_DIR}"
 fi
 
 # 4c. Dedicated polkit actions org.soos.admin and org.soos.enroll (GitHub #758): the dialogs of
