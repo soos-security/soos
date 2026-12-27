@@ -73,6 +73,11 @@ pub(super) const SECTION: Section = Section {
                                page, and a program could use it while you simply sit here. Off \
                                is safer: only the logins and lock screens soos knows then accept \
                                your face.",
+                    more: &[
+                        "A lock screen that soos does not know asks for your password. An \
+                         administrator can add its name to extra_face_services, under [auth] in \
+                         /etc/soos/daemon.toml.",
+                    ],
                     store: Store::Daemon,
                     form: Form::Words {
                         on: "allow",

@@ -39,9 +39,15 @@ impl ProgramRunner for Units {
         deadline: Option<Duration>,
         _max_stdout: usize,
     ) -> Result<ProgramOutput, String> {
+        assert!(deadline.is_some(), "a reading always ends");
+        if program.ends_with("/.local/bin/soos-remote") {
+            // This companion does not answer.
+            assert_eq!(self.remote, RUNS);
+            assert_eq!(args.last().unwrap(), "list");
+            return Err("no answer".to_owned());
+        }
         assert_eq!(program, "/usr/bin/systemctl");
         assert!(args.starts_with(&["--user".to_owned(), "show".to_owned()]));
-        assert!(deadline.is_some(), "a reading always ends");
         let text = match args.last().unwrap().as_str() {
             "soos-remote.service" => self.remote,
             "soos-lights.service" => self.lights,

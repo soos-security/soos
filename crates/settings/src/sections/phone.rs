@@ -62,9 +62,10 @@ pub(super) const SECTION: Section = Section {
                     notes: &[
                         ("no phone", "No phone linked. Scan a code with your phone. It takes a minute."),
                         ("one device", "on this phone only"),
+                        ("may sync", "can be synced with a cloud account"),
                         ("synced", "synced with a cloud account"),
                     ],
-                    words: "passkey linked phones unlink remove",
+                    words: "passkey linked phones unlink remove add pair qr code access",
                     ..ROW
                 },
                 Entry {
@@ -75,6 +76,7 @@ pub(super) const SECTION: Section = Section {
                     store: Store::Elsewhere("soos-remote push list"),
                     buttons: &["Remove"],
                     needs: &[needs::COMPANION, needs::PHONE_PAGE],
+                    notes: &[("none", "None")],
                     words: "push subscription alert",
                     ..ROW
                 },

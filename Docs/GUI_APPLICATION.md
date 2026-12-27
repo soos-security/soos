@@ -544,7 +544,7 @@ says "permission denied"). A file that is not a valid record, a symlink or a FIF
 `Not known` in both rows. The module
 (`proximity_status`) rereads the file at most every 2 s on the UI thread: one read of at most
 257 bytes from tmpfs, `O_NOFOLLOW | O_NONBLOCK`, regular files only. The labels come from
-`crates/gui/src/proximity_status.rs`; no row ever shows the Bluetooth address, the key or a signal value. The README
+`crates/gui-onboarding/src/proximity_status.rs`; no row ever shows the Bluetooth address, the key or a signal value. The README
 capture never reads the file (`ProximityPoll::disabled`).
 
 ## 1h. Security Key Rows (GitHub #817)
@@ -783,6 +783,14 @@ gets smaller, then leaves, before a function loses its place.
   In "Phone", "Show the code" asks `soos-remote` for a one-time code and draws it to scan. The picture leaves with the
   dialog, on a change of page, once a phone is linked, and after five minutes (DUI125 to DUI127). Closing the dialog
   does not take the code back: it can be used once, from the tailnet, until its five minutes are over.
+  Each linked phone has a row with its date, its fingerprint and where its passkey is. "Unlink" asks first, then
+  removes that passkey with `soos-remote`; "Remove" ends the alerts of a device, and "Sign out" every Internet session
+  (DUI129 to DUI131). "Lock screen design" chooses Curtain, Banner, Eyes or None (LKD13).
+- **The drawn phone** (`interface::phone`) shows its edge at the bottom right of every page. It rises when the pointer
+  stays on it, or after a click or Enter, and leaves with the pointer, on Escape, on a click elsewhere and on a change of
+  page. Without a phone it holds the code; with one it says since when, has the four switches Unlock, Alerts, Live camera
+  and From anywhere, and "Unlink". It makes the same changes as the rows of Settings, with the same questions. The code
+  goes with it; a code whose modules would be smaller than four pixels is shown in the dialog instead (DUI132, DUI133).
 
 Deleting and replacing a profile ask first, with the name of the person, and "Cancel" has the keyboard.
 

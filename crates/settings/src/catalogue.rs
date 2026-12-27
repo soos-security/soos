@@ -105,6 +105,8 @@ pub enum Store {
     Lights,
     /// `lock-eyes.toml`, read and written by `soos-lock-eyes`.
     LockEyes,
+    /// `lock-screen.toml`, read and written by `soos-lock-eyes`.
+    LockScreen,
     /// `gui-preferences.json`, the file of this app.
     Preferences,
     /// This file of `/etc/soos`: while it is there, the row is off.
@@ -481,6 +483,7 @@ impl Entry {
             Store::Remote => "remote.",
             Store::Lights => "lights.",
             Store::LockEyes => "lock-eyes.",
+            Store::LockScreen => "lock-screen.",
             Store::Preferences => "app.",
             _ => "",
         };

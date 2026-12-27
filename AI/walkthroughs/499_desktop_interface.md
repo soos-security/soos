@@ -254,15 +254,36 @@ owner chose to have the code in the app before the merge.
   test (a PC that slept, an app run as root, the state of the nearby phone); three sentences said more than the app
   knows; a window that is not drawn kept the picture after its end.
 
-## 10. Limits and what is left
+## 10. The linked phones, the drawn phone, and what came meanwhile (2026-12-27)
+
+The owner asked for the list of the linked devices with a way to take their access away, for the small phone of the
+prototype, and for a check that nothing merged since the prototype is missing.
+
+- **The list** (DUI129 to DUI131): one row per phone with "Unlink", the notification devices with "Remove", and "Sign
+  out every phone". `soos-remote` does the work and is not changed. The number of a phone is looked up by its fingerprint
+  just before the removal, and the list is read again after it. The rules, P1 to P7, are in section 10 of the spec.
+- **The drawn phone** (DUI132, DUI133): the place, the colours, the movement and the words of the prototype, without the
+  battery. It holds the code, or the four options with "Unlink" and "Settings".
+- **The design of the lock screen** (LKD13): the row that was ready on `feat/gui-lock-design-choice` for GNOME, for every
+  desktop since #1008. The card that "Scan status" spoke of no longer exists: its sentence is corrected.
+- **Rows that waited** and have a command today: "Lost mode", "Your security keys", "Configuration file".
+- **Checked and complete**: every key of `daemon.toml`, `remote.toml` and `lights.toml` was compared with the catalogue.
+  Technical keys stay out, as GitHub #920 says.
+- **Room under BL7**: `proximity_status`, `hwkey_status` and `sonar_status` moved to `soos-gui-onboarding` as they were.
+  PXY14 names that crate in the place of `soos-gui`, which no longer depends on `soos-proximity`.
+- **Contracts.** DUI64 listed "Lost mode", "Unlink" and "Sign out" among the words that this version must not show,
+  because it did nothing with them. It does now; the list has the placeholders of the catalogue instead. The fake
+  programs of `settings_state_tests` accept the two lists. The catalogue has 93 rows.
+
+## 11. Limits and what is left
 
 - Not seen with a real camera nor with a real administrator prompt: DUI109, by the owner.
 - The menu of the service says "Face unlock is turned on" where the approved text said "ready": lost mode refuses the
   face too, and only an administrator can read it. #920.6 brings that reading.
 - No screen reader hears the app yet: every control has its name, eframe is built without `accesskit`.
-- The values of `daemon.toml` are read only. One Save with one password is #920.6, the drawn phone with its battery #920.7,
-  each in its own pull request. The list of the linked phones, the devices that get the alerts and "Sign out every phone"
-  come with #920.7 too.
+- The values of `daemon.toml` are read only. One Save with one password is #920.6, in its own pull request. The battery
+  of the drawn phone waits for the phone page that sends it (#921).
+- No real phone was unlinked from the app: the tests use a companion that keeps its lists in memory.
 - The code was read back from the pixels that the app draws, not yet scanned with a real phone: DUI109.
-- `[auth] extra_face_services` (lock screens added by hand) and `unlock_history` (history for the phone) are not on the
-  page yet: #920.6 writes the first, step S5 of `AI/architect_spec_phone_activity.md` adds the second.
+- `[auth] extra_face_services` (lock screens added by hand) is only named, and `unlock_history` (history for the phone) is
+  not on the page yet: #920.6 writes the first, step S5 of `AI/architect_spec_phone_activity.md` adds the second.

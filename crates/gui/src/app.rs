@@ -45,19 +45,19 @@ use crate::interface::feed::Feed;
 use crate::interface::grid::{Grid, Unit};
 use crate::interface::head::Head;
 use crate::interface::live::{self, Comparison, Layers};
-use crate::interface::profiles;
-use crate::interface::settings;
 use crate::interface::shell::{self, Face, Fondu, Message, Notice, Page, Service, Shared, Veil};
 use crate::interface::stage::Stage;
 use crate::interface::tour::{show_tour, TourEvent, TourView};
 use crate::interface::Ask;
+use crate::interface::{phone, profiles, settings};
 use crate::intruder_switch::{IntruderSnapshot, SUBTITLE_FLASHING};
 use crate::local_time::{Zone, ZONE_FILE};
 use crate::motion::{self, portal::PortalReader, MotionControl, MotionPrefs};
 use crate::onboarding::{
     should_show_tour, tour_state_path, FeatureSnapshot, Tour, TourLoad, TourStore,
 };
-use crate::phone_link::{Companion, PhoneLink, SystemCompanion};
+use crate::phone_link::{Companion, PhoneLink, Step, SystemCompanion};
+use crate::phones::{PhoneChange, Print};
 use crate::preferences::{Preferences, PreferencesStore};
 use crate::privileged::{
     PkexecExecutor, PrivilegedAction, PrivilegedOutcome, TaskRunner, NOT_ALLOWED,
@@ -237,6 +237,8 @@ pub struct SoosApp {
     sonar: SonarPoll,
     /// The code that links a phone, while its dialog is open.
     link: Option<PhoneLink>,
+    /// It was asked from the drawn phone, which shows it.
+    link_on_phone: bool,
     /// Finds `soos-remote`, on the thread that runs it.
     companion: fn() -> Option<Box<dyn Companion>>,
 }
@@ -266,6 +268,8 @@ enum Dialog {
     },
     /// Commands to copy.
     Commands(Sheet),
+    /// Unlink this phone.
+    Unlink(Print),
 }
 
 /// What the window draws with, kept from one frame to the next. Nothing here decides anything.
@@ -279,6 +283,7 @@ struct Look {
     head: Head,
     profiles: profiles::State,
     settings: settings::State,
+    phone: phone::State,
     /// The cause of the camera problem is open.
     details: bool,
 }
@@ -452,6 +457,7 @@ impl SoosApp {
                 crate::feature_control::DAEMON_CONFIG_PATH,
             )),
             link: None,
+            link_on_phone: false,
             companion: SystemCompanion::of_this_account,
         };
         motion::install_prefs(&cc.egui_ctx, MotionPrefs::REDUCED);
@@ -678,7 +684,11 @@ impl SoosApp {
     /// is closed.
     fn forget_failure(&mut self, ask: Option<&Ask>) {
         self.failure
-            .take_if(|failure| ask.is_some() && failure.ask.as_ref() == ask);
+            .take_if(|failure| match (failure.ask.as_ref(), ask) {
+                // Another choice of the same row.
+                (Some(Ask::Choose(failed, _)), Some(Ask::Choose(kept, _))) => failed == kept,
+                (failed, ask) => ask.is_some() && failed == ask,
+            });
     }
 
     /// Whether an administrator prompt is open, whichever part of the app opened it.
@@ -1344,6 +1354,7 @@ impl SoosApp {
                     self.refresh_features();
                 }
                 self.current_tab = tab;
+                self.look.phone.put_away();
             }
             Ask::Pause | Ask::Resume | Ask::ListProfiles | Ask::Delete(_) | Ask::Save => {
                 if !self.prompt_open() {
@@ -1401,8 +1412,21 @@ impl SoosApp {
                 self.message.say("Address copied");
             }
             Ask::Turn(name, on) => self.turn(name, on, false),
+            Ask::Choose(name, index) => self.choose(name, index),
             Ask::Commands(name) => self.show_commands(name),
             Ask::LinkPhone => self.link_phone(ctx),
+            Ask::LinkOnPhone => {
+                self.link_phone(ctx);
+                self.link_on_phone = true;
+            }
+            Ask::PhoneSettings => {
+                self.look.settings.open_section("Phone");
+                self.carry_out(ctx, Ask::Open(AppTab::Settings));
+            }
+            Ask::UnlinkQuestion(print) => self.dialog = Some(Dialog::Unlink(print)),
+            Ask::Phone(change) => {
+                self.submit_feature(FeatureAction::Phone(change), Ask::Phone(change));
+            }
             Ask::Prefer(preferences) => self.prefer(preferences),
             Ask::PlayOpening => self.play_opening(ctx),
             Ask::Tour => {
@@ -1423,7 +1447,7 @@ impl SoosApp {
         if self.prompt_open() {
             return;
         }
-        if self.link.is_some() {
+        if self.link.is_some() && !self.link_on_phone {
             self.render_link(ctx, unit);
             return;
         }
@@ -1489,6 +1513,19 @@ impl SoosApp {
                 let answers = [(Kind::Quiet, "Cancel"), (Kind::Primary, does)];
                 (title.clone(), text.clone(), answers)
             }
+            Dialog::Unlink(print) => {
+                let phones = self.reading.as_ref().and_then(|r| r.phones.as_ref());
+                let alone = phones.is_some_and(|phones| phones.len() == 1);
+                let which = match alone {
+                    true => String::new(),
+                    false => format!("The phone {print}. "),
+                };
+                (
+                    "Unlink this phone?".to_string(),
+                    format!("{which}{UNLINK_TEXT}"),
+                    [(Kind::Quiet, "Cancel"), (Kind::DangerPrimary, "Unlink")],
+                )
+            }
             Dialog::Commands(_) => return,
         };
         let question = Question {
@@ -1510,6 +1547,7 @@ impl SoosApp {
                 Some(Ask::Save)
             }
             Dialog::Delete { uid } => Some(Ask::Delete(uid)),
+            Dialog::Unlink(print) => Some(Ask::Phone(PhoneChange::Unlink(print))),
             Dialog::Turn { name, on, .. } => {
                 self.turn(name, on, true);
                 None
@@ -1622,7 +1660,11 @@ impl eframe::App for SoosApp {
         self.handle_close_request(ctx);
         if let Some(link) = &mut self.link {
             // Also while the window is not drawn: the code goes at its end.
-            link.step();
+            let waited = !matches!(link.last(), Step::Linked);
+            if waited && matches!(link.step(), Step::Linked) {
+                // The list of the phones follows.
+                self.refresh_features();
+            }
         }
     }
 
@@ -1666,6 +1708,7 @@ impl eframe::App for SoosApp {
         if self.reveal.phase() == RevealPhase::Finished {
             self.render_tour(&ctx);
         }
+        self.render_phone(&ctx);
         self.render_dialogs(&ctx);
         shell::dialogs_done(&ctx);
         self.reveal.paint(&ctx);
@@ -1702,6 +1745,12 @@ fn sentence(cause: &str) -> String {
         format!("{}{}.", first.to_uppercase(), letters.as_str())
     })
 }
+
+/// What unlinking a phone does, and what it does not.
+const UNLINK_TEXT: &str =
+    "This phone can no longer unlock this PC, open its camera or sign in over \
+     the Internet. While it stays in your Tailscale network it can still see whether this PC is \
+     locked, lock it and receive the alerts: remove it in Tailscale, and in Notification devices.";
 
 /// Text of the question shown when the window is closed while this session paused the daemon
 /// (GitHub #550, GUI-05).

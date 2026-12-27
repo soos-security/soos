@@ -127,6 +127,7 @@ fn stored(row: &Entry) -> String {
         Store::Remote => "remote.toml".to_owned(),
         Store::Lights => "lights.toml".to_owned(),
         Store::LockEyes => "lock-eyes.toml".to_owned(),
+        Store::LockScreen => "lock-screen.toml".to_owned(),
         Store::Preferences => "gui-preferences.json".to_owned(),
         Store::Flag(path) => format!("no file {path}"),
         Store::Unit(name) => name.to_owned(),
@@ -193,7 +194,7 @@ fn test_dui50_every_row_has_a_name_a_title_a_sentence_and_words() {
             assert!(!words.contains("  "), "{words}");
         }
     }
-    assert_eq!(names.len(), 92);
+    assert_eq!(names.len(), 93);
 }
 
 /// DUI50: two rows of one group never share a title. One title comes twice on the page, in two

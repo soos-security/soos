@@ -15,13 +15,14 @@ use eframe::egui::{
 };
 use soos_settings::{Entry, Known, State as Reads};
 
-use super::{Place, Sheet, State, View, DOCUMENTATION};
+use super::{Place as Found, Sheet, State, View, DOCUMENTATION};
 use crate::app::AppTab;
 use crate::interface::controls::{self, Kind};
 use crate::interface::grid::Unit;
 use crate::interface::icons;
 use crate::interface::live::LAYERS;
 use crate::interface::Ask;
+use crate::phones::{PhoneChange, Place};
 use crate::preferences::Preferences;
 use crate::proximity_status::RowTone;
 use crate::settings_state::{Acts, Row, Says};
@@ -30,8 +31,104 @@ use crate::theme;
 /// One row to draw.
 pub(super) struct Line {
     pub(super) entry: &'static Entry,
-    pub(super) found: Option<Place>,
+    pub(super) found: Option<Found>,
     pub(super) row: Row,
+    /// The phone or the device of the row, when the row is one of a list.
+    pub(super) item: Option<Item>,
+}
+
+/// One of a list: its title, its sentence, its button.
+pub(super) struct Item {
+    title: String,
+    sentence: String,
+    button: Option<(&'static str, Ask)>,
+}
+
+/// The rows of `entry`: one, or one for each phone and each device.
+pub(super) fn lines(view: &View<'_>, entry: &'static Entry, found: Option<Found>) -> Vec<Line> {
+    let row = shown(view, entry);
+    let line = |row: &Row, item: Option<Item>| Line {
+        entry,
+        found,
+        row: row.clone(),
+        item,
+    };
+    let button = entry.buttons.first().copied();
+    let read = view.reading.filter(|_| row.says == Says::Nothing);
+    match entry.name {
+        "phones.linked" => {
+            let Some(phones) = read.and_then(|reading| reading.phones.as_ref()) else {
+                let item = Item {
+                    title: "Linked phones".to_owned(),
+                    sentence: "The phones that hold a passkey of this PC.".to_owned(),
+                    button: None,
+                };
+                return vec![line(&row, Some(item))];
+            };
+            if phones.is_empty() {
+                let words = entry.note("no phone").unwrap_or_default();
+                let (title, sentence) = words.split_once(". ").unwrap_or((words, ""));
+                let item = Item {
+                    title: title.to_owned(),
+                    sentence: sentence.to_owned(),
+                    button: Some(("Show the code", Ask::LinkPhone)),
+                };
+                return vec![line(&row, Some(item))];
+            }
+            let phones = (1_usize..).zip(phones);
+            phones
+                .map(|(number, phone)| {
+                    let place = entry.note(match phone.place {
+                        Place::OnePhone => "one device",
+                        Place::MaySync => "may sync",
+                        Place::Synced => "synced",
+                    });
+                    let item = Item {
+                        title: entry.title.replace("{n}", &number.to_string()),
+                        sentence: entry
+                            .sentence
+                            .replace("{date}", &view.zone.date(phone.since).day())
+                            .replace("{fingerprint}", &phone.print.to_string())
+                            .replace("{place}", place.unwrap_or_default()),
+                        button: button.map(|words| (words, Ask::UnlinkQuestion(phone.print))),
+                    };
+                    line(&row, Some(item))
+                })
+                .collect()
+        }
+        "phones.notifications" => {
+            let Some(devices) = read.and_then(|reading| reading.devices.as_ref()) else {
+                return vec![line(&row, None)];
+            };
+            if devices.is_empty() {
+                let mut row = row;
+                row.says = Says::Value(entry.note("none").unwrap_or_default().to_owned());
+                return vec![line(&row, None)];
+            }
+            let alone = devices.len() == 1;
+            let devices = (1_usize..).zip(devices);
+            devices
+                .map(|(number, device)| {
+                    let since = view.zone.date(device.since).day();
+                    let mut row = row.clone();
+                    row.says = Says::Value(format!("{}, {since}", device.host));
+                    let title = if alone {
+                        entry.title.to_owned()
+                    } else {
+                        format!("Notification device {number}")
+                    };
+                    let forget = Ask::Phone(PhoneChange::Forget(device.since));
+                    let item = Item {
+                        title,
+                        sentence: entry.sentence.to_owned(),
+                        button: button.map(|words| (words, forget)),
+                    };
+                    line(&row, Some(item))
+                })
+                .collect()
+        }
+        _ => vec![line(&row, None)],
+    }
 }
 
 /// What the row says: from the reading, or from this app for the rows that need none.
@@ -113,12 +210,20 @@ pub(in crate::interface) fn warns(says: &Says, known: &Known, entry: &Entry) -> 
 enum Part {
     Button(&'static str, Ask),
     Switch(bool, bool, Ask),
-    Segments(&'static [&'static str], usize, [Preferences; 3]),
+    /// The words, the one in use, and what each one asks.
+    Segments(Vec<&'static str>, Option<usize>, Vec<Ask>),
 }
 
 fn parts(line: &Line, view: &View<'_>) -> Vec<Part> {
     let name = line.entry.name;
     let preferences = view.preferences;
+    if let Some(item) = &line.item {
+        let button = item.button.clone();
+        return button
+            .map(|(words, ask)| Part::Button(words, ask))
+            .into_iter()
+            .collect();
+    }
     match name {
         "app.opening_animation" => {
             let to = Preferences {
@@ -138,12 +243,14 @@ fn parts(line: &Line, view: &View<'_>) -> Vec<Part> {
                 .iter()
                 .position(|way| *way == preferences.reduce_motion)
                 .unwrap_or(0);
-            let to = to.map(|reduce_motion| Preferences {
-                reduce_motion,
-                ..preferences
+            let to = to.map(|reduce_motion| {
+                Ask::Prefer(Preferences {
+                    reduce_motion,
+                    ..preferences
+                })
             });
-            const WAYS: [&str; 3] = ["Same as system", "On", "Off"];
-            return vec![Part::Segments(&WAYS, chosen, to)];
+            let ways = vec!["Same as system", "On", "Off"];
+            return vec![Part::Segments(ways, Some(chosen), to.into())];
         }
         "app.shown_at_start" => {
             return vec![Part::Button("Open Live", Ask::Open(AppTab::LiveInspection))]
@@ -151,6 +258,10 @@ fn parts(line: &Line, view: &View<'_>) -> Vec<Part> {
         // A row that is closed, not read yet or refused to root says why.
         "phones.link" if line.row.says == Says::Nothing => {
             return vec![Part::Button("Show the code", Ask::LinkPhone)]
+        }
+        "phones.sign_out" if line.row.says == Says::Nothing && view.reading.is_some() => {
+            let ask = Ask::Phone(PhoneChange::SignOut);
+            return vec![Part::Button("Sign out", ask)];
         }
         "about.profiles" => return vec![Part::Button("Open", Ask::Open(AppTab::Profiles))],
         "about.tour" => return vec![Part::Button("Start", Ask::Tour)],
@@ -173,6 +284,12 @@ fn parts(line: &Line, view: &View<'_>) -> Vec<Part> {
             parts.push(Part::Button("Set up", Ask::Turn(name, true)));
         }
         Acts::Switch { on, open } => parts.push(Part::Switch(on, open, Ask::Turn(name, !on))),
+        Acts::Choice { chosen } => {
+            let choices = line.entry.choices();
+            let ways = choices.iter().map(|choice| choice.title).collect();
+            let to = (0..choices.len()).map(|index| Ask::Choose(name, index));
+            parts.push(Part::Segments(ways, chosen, to.collect()));
+        }
         Acts::Buttons { off, on } => {
             if on {
                 parts.push(Part::Button("Turn on", Ask::Turn(name, true)));
@@ -222,8 +339,10 @@ impl Part {
             }
             Self::Segments(ways, chosen, to) => {
                 let rect = tall(controls::BUTTON_H);
-                let picked = controls::segments(ui, unit, rect, ways, Some(chosen), true, title)?;
-                to.get(picked).map(|to| Ask::Prefer(*to))
+                // A choice for the app itself waits for nothing.
+                let open = free || matches!(to.first(), Some(Ask::Prefer(_)));
+                let picked = controls::segments(ui, unit, rect, &ways, chosen, open, title)?;
+                to.into_iter().nth(picked)
             }
         }
     }
@@ -241,7 +360,8 @@ pub(super) fn row(
         unit, view, known, ..
     } = sheet;
     let entry = line.entry;
-    let title = known.title(entry);
+    let item = line.item.as_ref();
+    let title = item.map_or_else(|| known.title(entry), |item| item.title.as_str().into());
     let gap = unit.px(26.0);
     let shield = entry.kind == soos_settings::Kind::Administrator;
     let parts = parts(line, view);
@@ -273,7 +393,10 @@ pub(super) fn row(
     let words_width = (width - 2.0 * gap - right_width).max(unit.line(200.0));
     let sentence = match entry.name {
         "about.version" => Cow::Borrowed(env!("CARGO_PKG_VERSION")),
-        _ => known.sentence(entry),
+        _ => item.map_or_else(
+            || known.sentence(entry),
+            |item| item.sentence.as_str().into(),
+        ),
     };
     let ink = if closed(known, entry) {
         [theme::INK_QUIET; 2]

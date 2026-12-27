@@ -132,4 +132,5 @@ motionless notice and gains "in every design". LKG16 keeps `y_expand` for what h
 | LKD9 | The exit starts only when the session is no longer locked, is bounded by a timer and ends at a new lock |
 | LKD10 | Reduced motion: no beat, no exit; loops bounded by `PENDING_LOOP_MAX_MS` |
 | LKD11 | Isolated GNOME Shell 46 run: the four settings through lock, every state, unlock and a second lock; no warning of the extension, no actor left behind, the frame cost measured |
+| LKD13 | The app chooses the design: the four words of the file, own at once, 0600, a refused file marks none and is written again, never by root |
 | LKD12 | Owner hardware: scan, blink, not recognized, remote view, unlock, two monitors, battery |

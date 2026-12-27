@@ -15,7 +15,8 @@ pub(super) const SECTION: Section = Section {
                 Entry {
                     name: "flag.lockwidget.disable",
                     title: "Scan status",
-                    sentence: "A small card on the GNOME and KDE lock screens, for every account.",
+                    sentence:
+                        "What soos shows on the GNOME and KDE lock screens, for every account.",
                     store: Store::Flag("/etc/soos/lockwidget.disable"),
                     control: Control::Switch,
                     default: ON,
@@ -30,6 +31,37 @@ pub(super) const SECTION: Section = Section {
                         ),
                     ],
                     words: "widget card extension wallpaper face",
+                    ..ROW
+                },
+                Entry {
+                    name: "lock-screen.design",
+                    title: "Lock screen design",
+                    sentence: "What soos shows while this PC is locked. From the next lock.",
+                    more: &[
+                        "Curtain covers the whole screen, behind the clock and the password, and \
+                         rises when this PC unlocks. Banner is an island with the logo at the top \
+                         of the screen. Eyes are the animated eyes, at the top of the screen.",
+                        "GNOME and KDE follow this choice while Scan status is on, quickshell and \
+                         swaylock-plugin always. \
+                         swaylock-plugin shows the banner in place of the eyes. On quickshell, \
+                         only the curtain shows while the animated eyes below are on. hyprlock \
+                         always shows a still island.",
+                    ],
+                    kind: Kind::Own,
+                    store: Store::LockScreen,
+                    form: Form::Word(Reads::Exactly),
+                    control: Control::Segments(&[
+                        word("curtain", "Curtain"),
+                        word("banner", "Banner"),
+                        word("eyes", "Eyes"),
+                        word("off", "None"),
+                    ]),
+                    default: Some(&Value::Word("banner")),
+                    notes: &[(
+                        "not valid",
+                        "The settings file is not valid. Choosing a design writes it again.",
+                    )],
+                    words: "theme look curtain banner island eyes none gnome kde sway quickshell",
                     ..ROW
                 },
                 Entry {

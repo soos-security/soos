@@ -440,6 +440,9 @@ G5 ("nothing auto-dismisses"). Gradients, glass and the soft shadow of a tile ar
 other prohibitions of that principle stay: no neon, no emoji, no confetti, no parallax, no particle, no animation
 library, no sound, no haptics.
 
+**The drawn phone** rises and leaves in 0.7 s on `cubic-bezier(.22,1,.36,1)`, 0.07 s after the pointer arrives and 0.28 s
+after it leaves, so that a pointer that only crosses it moves nothing. With reduced motion it is there at once.
+
 ### 13.3 Start-up, "Orgue"
 
 Steps 1 to 11 of section 12.2 are unchanged up to 8.0 s: the wordmark, the star and its opening. Steps 12 and 13 are

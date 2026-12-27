@@ -20,13 +20,16 @@ use soos_gui::interface::grid::Grid;
 use soos_gui::interface::settings::{self, State, View, DOCUMENTATION};
 use soos_gui::interface::shell::{Face, Page, Service, Veil};
 use soos_gui::interface::Ask;
+use soos_gui::local_time::Zone;
 use soos_gui::motion::MotionPrefs;
 use soos_gui::phone_link::{Picture, Step};
+use soos_gui::phones::{devices, PhoneChange};
 use soos_gui::preferences::Preferences;
 use soos_gui::proximity_status::{proximity_rows, ProximityView, StatusRow};
 use soos_gui::settings_state::Reading;
-use soos_settings::{entries, Value, SECTIONS};
+use soos_settings::{entries, Fact, Value, SECTIONS};
 
+use crate::common::companion::{phones, Says};
 use crate::common::page_bench::{Bench, DESIGN};
 use crate::common::reading::reading;
 
@@ -43,6 +46,7 @@ struct Settings {
     reduced: bool,
     warned: Option<&'static str>,
     nearby: Option<StatusRow>,
+    zone: Zone,
     state: State,
 }
 
@@ -59,6 +63,7 @@ impl Settings {
             reduced: false,
             warned: None,
             nearby: None,
+            zone: Zone::default(),
             state: State::default(),
         };
         settings.draw();
@@ -92,6 +97,7 @@ impl Settings {
             warned: self.warned,
             models_verified: true,
             nearby: self.nearby,
+            zone: &self.zone,
         };
         let state = &mut self.state;
         act(&mut self.bench, &mut |page| {
@@ -184,7 +190,11 @@ fn test_dui64_every_section_and_every_row() {
             if !soos_gui::settings_state::on_page(&reading.known, row) {
                 continue;
             }
-            let wanted = reading.known.title(row);
+            let wanted = match row.name {
+                // Its title is the one of each phone; the list was not read.
+                "phones.linked" => "Linked phones".into(),
+                _ => reading.known.title(row),
+            };
             let title = settings
                 .bench
                 .words()
@@ -210,9 +220,9 @@ fn test_dui64_nothing_is_offered_that_the_app_does_not_do() {
     for section in &SECTIONS {
         settings.open(section.title);
         for absent in [
-            "Lost mode",
+            "{key}",
+            "Phone {n}",
             "Unlink",
-            "Sign out",
             "Diagnostic report",
             "Restore",
             "Save",
@@ -342,6 +352,24 @@ fn test_dui65_clicks() {
     settings.draw();
     assert!(settings.bench.says("Service not known yet"));
     assert!(!settings.bench.says("Resume") && !settings.bench.says("Pause"));
+}
+
+/// LKD13: one click on a design asks for it; the one in use and a page that is busy ask nothing.
+#[test]
+fn test_lkd13_a_click_picks_the_design_of_the_lock_screen() {
+    let mut settings = Settings::still();
+    settings.open("Lock screen");
+    settings.bench.picture("lkd13-lock-screen");
+    for (index, words) in ["Curtain", "Banner", "Eyes", "None"]
+        .into_iter()
+        .enumerate()
+    {
+        let asked = (words != "Banner").then_some(Ask::Choose("lock-screen.design", index));
+        assert_eq!(settings.click_on_page(words), asked, "{words}");
+    }
+    settings.busy = true;
+    settings.draw();
+    assert_eq!(settings.click_on_page("Curtain"), None);
 }
 
 /// DUI87: a service that does not run is a warning: it is at full strength while the page still
@@ -874,4 +902,70 @@ fn scanned(bench: &Bench, picture: &Picture, window: Rect) {
             assert!(if *dark { black } else { light }, "{x} {y}");
         }
     }
+}
+
+/// DUI131: each phone and each device has its row; the first one says how to link a phone.
+#[test]
+fn test_dui131_the_page_lists_the_phones_and_the_devices() {
+    let mut settings = Settings::still();
+    settings.open("Phone");
+    assert!(settings.bench.says("Linked phones"));
+    let two = phones(&[
+        ("3f9a61c2", 1_700_000_000, "device-bound"),
+        ("0badcafe", 1_700_086_400, "synced"),
+    ]);
+    let read = settings.reading.as_mut().unwrap();
+    read.phones = Some(two.clone());
+    read.known.facts.insert(Fact::PhoneLinked, true);
+    read.devices = devices(&Says("1  push.example  created 1700000000\n"));
+    settings.draw();
+    settings.bench.picture("dui131-two");
+    for said in [
+        "Phone 1",
+        "Phone 2",
+        "Notification devices",
+        "Sign out every phone",
+        "Link another phone",
+        "push.example, 14 Nov 2023",
+    ] {
+        assert!(
+            settings.bench.says(said),
+            "{said}:\n{}",
+            settings.bench.said()
+        );
+    }
+    for said in [
+        "Linked on 14 Nov 2023, 3f9a61c2, on this phone only",
+        "Linked on 15 Nov 2023, 0badcafe, synced with a cloud account",
+    ] {
+        assert!(
+            settings.bench.said().contains(said),
+            "{}",
+            settings.bench.said()
+        );
+    }
+    assert_eq!(
+        settings.click("Unlink"),
+        Some(Ask::UnlinkQuestion(two[0].print))
+    );
+    let forget = Ask::Phone(PhoneChange::Forget(1_700_000_000));
+    assert_eq!(settings.click("Remove"), Some(forget));
+    let out = Ask::Phone(PhoneChange::SignOut);
+    assert_eq!(settings.click("Sign out"), Some(out));
+    settings.busy = true;
+    settings.draw();
+    assert_eq!(settings.click("Unlink"), None);
+    settings.busy = false;
+
+    let read = settings.reading.as_mut().unwrap();
+    read.phones = Some(Vec::new());
+    read.devices = Some(Vec::new());
+    read.known.facts.insert(Fact::PhoneLinked, false);
+    settings.draw();
+    settings.bench.picture("dui131-none");
+    assert!(settings.bench.says("No phone linked"));
+    for absent in ["Unlink", "Sign out", "Link another phone"] {
+        assert!(!settings.bench.says(absent), "{absent}");
+    }
+    assert_eq!(settings.click("Show the code"), Some(Ask::LinkPhone));
 }

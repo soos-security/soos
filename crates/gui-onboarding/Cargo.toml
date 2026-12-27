@@ -22,6 +22,8 @@ soos-enrollment-cli = { workspace = true }
 soos-intruder = { workspace = true }
 # The lock-screen eyes switch (GitHub #840): the setting codec, safe read and atomic write.
 soos-lock-eyes = { workspace = true }
+# The state of the nearby phone (GitHub #682): the status codec and its display labels (std only).
+soos-proximity = { workspace = true }
 # The catalogue of the Settings page (GitHub #920).
 soos-settings = { workspace = true }
 
@@ -32,6 +34,9 @@ nix = { workspace = true, features = ["time"] }
 serde_json = { workspace = true }
 getrandom = { workspace = true }
 toml = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

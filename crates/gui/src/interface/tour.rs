@@ -295,7 +295,7 @@ fn offer_row(
         acts => {
             let (on, open) = match acts {
                 Acts::Switch { on, open } => (Some(on), open),
-                Acts::Buttons { .. } | Acts::Nothing => (None, false),
+                Acts::Buttons { .. } | Acts::Choice { .. } | Acts::Nothing => (None, false),
             };
             let place = at_the_end(rect, vec2(unit.px(wide), unit.px(tall)));
             let asked = controls::switch(ui, unit, place, on, open && free, title).clicked();

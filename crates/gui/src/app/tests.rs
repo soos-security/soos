@@ -704,22 +704,236 @@ fn test_dui127_the_code_leaves_a_window_that_is_not_drawn() {
     }
 }
 
+/// A companion that holds these phones: fingerprint, when, where.
+struct Listed(Vec<(&'static str, u64, &'static str)>);
+
+impl crate::phone_link::Companion for Listed {
+    fn run(&self, _: &[&str]) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+        let mut said = "Configuration: /x\n".to_owned();
+        for (number, (print, since, place)) in (1..).zip(&self.0) {
+            said.push_str(&format!(
+                "{number}  kind=x  created_unix_s={since}  {place}  fingerprint={print}\n"
+            ));
+        }
+        Some(zeroize::Zeroizing::new(said.into_bytes()))
+    }
+}
+
+/// Puts the window on Settings with these phones, after the start-up, and gives what its worker
+/// receives.
+fn with_phones(
+    passkeys: &[(&'static str, u64, &'static str)],
+) -> (Window, Arc<std::sync::Mutex<Vec<FeatureAction>>>) {
+    use soos_settings::{read_remote, Fact, Known, Value};
+
+    let mut window = Window::new();
+    window.app.reveal.end();
+    window.app.current_tab = AppTab::Settings;
+    let mut values = read_remote("rp_id = \"x\"\nallow_unlock = true\n");
+    values.insert("unit.soos-remote", Value::Switch(true));
+    let facts = [
+        (Fact::CompanionInstalled, true),
+        (Fact::CompanionAllowed, true),
+        (Fact::PhoneLinked, !passkeys.is_empty()),
+    ];
+    window.app.reading = Some(Reading {
+        features: FeatureSnapshot {
+            running_as_root: false,
+            remote_unit: crate::onboarding::UnitState::Active,
+            ..FeatureSnapshot::unknown()
+        },
+        known: Known {
+            values,
+            facts: facts.into(),
+        },
+        alarm: None,
+        threshold: None,
+        eyes: soos_lock_eyes::LockEyes::Off(soos_lock_eyes::OffReason::NotConfigured),
+        design_refused: false,
+        phones: crate::phones::linked(&Listed(passkeys.to_vec())),
+        devices: Some(Vec::new()),
+        protected: false,
+        thresholds: None,
+    });
+    let given = Arc::<std::sync::Mutex<Vec<FeatureAction>>>::default();
+    let worker = Given(None, Arc::clone(&given));
+    window.app.feature_runner = FeatureRunner::new(Arc::new(worker), Arc::new(|| {}));
+    (window, given)
+}
+
+/// DUI130: a phone is unlinked after the question only, and it is that phone.
+#[test]
+fn test_dui130_a_phone_is_unlinked_after_the_question() {
+    use crate::phones::PhoneChange;
+
+    let two = [("3f9a61c2", 7, "synced"), ("0badcafe", 9, "synced")];
+    let (mut window, given) = with_phones(&two);
+    let changes = |given: &std::sync::Mutex<Vec<FeatureAction>>| {
+        let given = given.lock().unwrap();
+        let changes = given
+            .iter()
+            .filter(|a| matches!(a, FeatureAction::Phone(_)));
+        changes.copied().collect::<Vec<_>>()
+    };
+    let phones = window.app.reading.as_ref().unwrap().phones.clone().unwrap();
+    let second = phones.last().unwrap().print;
+    let ctx = window.ctx.clone();
+    let asked = crate::interface::Ask::UnlinkQuestion(second);
+    window.app.carry_out(&ctx, asked.clone());
+    window.draw();
+    let said = window.draw();
+    assert!(said.iter().any(|text| text == "Unlink this phone?"));
+    assert!(said
+        .iter()
+        .any(|text| text.starts_with("The phone 0badcafe. This phone can no")));
+    for _ in 0..10 {
+        window.draw();
+    }
+    window.click("Cancel");
+    assert!(changes(&given).is_empty());
+
+    window.app.carry_out(&ctx, asked);
+    for _ in 0..10 {
+        window.draw();
+    }
+    window.click("Unlink");
+    let limit = Instant::now() + Duration::from_secs(10);
+    while changes(&given).is_empty() {
+        assert!(Instant::now() < limit);
+        window.draw();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let unlink = FeatureAction::Phone(PhoneChange::Unlink(second));
+    assert_eq!(changes(&given), [unlink]);
+}
+
+/// DUI131: once a phone is linked the list is read again, also while the window is not drawn.
+#[test]
+fn test_dui131_the_list_follows_a_phone_that_was_linked() {
+    use crate::phone_link::{Pace, PhoneLink, Step};
+    use std::sync::atomic::AtomicUsize;
+
+    /// Its second list has one phone more.
+    struct Links(AtomicUsize);
+
+    impl crate::phone_link::Companion for Links {
+        fn run(&self, args: &[&str]) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+            if args == ["phone"] {
+                return NoPhone.run(args);
+            }
+            let phones = self.0.fetch_add(1, Ordering::SeqCst).min(1);
+            let phone = ("3f9a61c2", 7, "synced");
+            Listed([phone].into_iter().take(phones).collect()).run(args)
+        }
+    }
+
+    let (mut window, given) = with_phones(&[]);
+    let pace = Pace {
+        life: Duration::from_secs(300),
+        every: Duration::from_millis(5),
+        late: Duration::ZERO,
+    };
+    let companion = || -> Option<Box<dyn crate::phone_link::Companion>> {
+        Some(Box::new(Links(AtomicUsize::new(0))))
+    };
+    window.app.link = Some(PhoneLink::start(companion, pace, Arc::new(|| {})));
+    let ctx = window.ctx.clone();
+    let limit = Instant::now() + Duration::from_secs(10);
+    let linked =
+        |app: &SoosApp| matches!(app.link.as_ref().map(PhoneLink::last), Some(Step::Linked));
+    while !linked(&window.app) {
+        assert!(Instant::now() < limit);
+        assert!(given.lock().unwrap().is_empty(), "nothing is read before");
+        std::thread::sleep(Duration::from_millis(1));
+        window.app.logic(&ctx, &mut window.frame);
+    }
+    while given.lock().unwrap().is_empty() {
+        assert!(Instant::now() < limit);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(*given.lock().unwrap(), [FeatureAction::Refresh]);
+}
+
+/// DUI133: the code asked from the drawn phone never opens the dialog when it is large enough there, and
+/// goes when the phone is put away or when the page changes; too small, it goes on in the dialog.
+#[test]
+fn test_dui133_the_code_goes_with_the_phone() {
+    use crate::interface::Ask;
+
+    let shown = |scale: f32| {
+        let (mut window, _) = with_phones(&[]);
+        window.app.companion = || Some(Box::new(NoPhone));
+        window.ctx.set_pixels_per_point(scale);
+        window.draw();
+        window.draw();
+        let limit = Instant::now() + Duration::from_secs(10);
+        // The pointer waits on the edge of the phone, then presses the button.
+        let edge = egui::pos2(1150.0, 710.0);
+        while !window.app.look.phone.raised() {
+            assert!(Instant::now() < limit);
+            window.events.push(egui::Event::PointerMoved(edge));
+            window.draw();
+        }
+        for _ in 0..50 {
+            window.draw();
+        }
+        window.click("Show the code");
+        let ctx = window.ctx.clone();
+        loop {
+            window.app.logic(&ctx, &mut window.frame);
+            let said = window.draw();
+            if said.iter().any(|text| text.starts_with("Valid for ")) {
+                window.draw();
+                return (window, said);
+            }
+            assert!(Instant::now() < limit, "{said:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let (mut window, _) = shown(2.0);
+    let said = window.draw();
+    assert!(!said.iter().any(|text| text == "Link a phone"), "{said:?}");
+    assert!(window.app.link.is_some());
+    window.events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    window.draw();
+    assert!(
+        window.app.link.is_none(),
+        "put away, it takes the code with it"
+    );
+
+    let (mut window, _) = shown(2.0);
+    let ctx = window.ctx.clone();
+    window
+        .app
+        .carry_out(&ctx, Ask::Open(AppTab::LiveInspection));
+    assert!(window.app.link.is_none() && !window.app.look.phone.raised());
+
+    let (mut window, _) = shown(1.0);
+    for _ in 0..3 {
+        window.draw();
+    }
+    let said = window.draw();
+    assert!(
+        said.iter()
+            .any(|text| text.ends_with("at most. It works once.")),
+        "{said:?}"
+    );
+}
+
 /// DUI128: the row of the nearby phone says what the service writes.
 #[test]
 fn test_dui128_the_state_comes_from_the_service() {
-    use soos_proximity::{
-        encode_status, AdapterHealth, GateMode, PairingState, ProximityState, RuntimeStatus,
-    };
-
     let run = tempfile::tempdir().unwrap();
-    let status = RuntimeStatus {
-        gate: GateMode::Off,
-        walk_away: true,
-        pairing: PairingState::Paired,
-        state: ProximityState::Away,
-        adapter: AdapterHealth::Working,
-    };
-    std::fs::write(run.path().join("proximity-status"), encode_status(&status)).unwrap();
+    // The words of the service (`soos_proximity::encode_status`).
+    let status = "soos-proximity-status v1\ngate=off\nwalk_away=on\npairing=paired\nstate=away\n\
+                  adapter=working\n";
+    std::fs::write(run.path().join("proximity-status"), status).unwrap();
     for (dir, says) in [(Some(run.path()), true), (None, false)] {
         let mut window = Window::new();
         window.app.reveal.end();
@@ -731,6 +945,9 @@ fn test_dui128_the_state_comes_from_the_service() {
             alarm: None,
             threshold: None,
             eyes: soos_lock_eyes::LockEyes::Off(soos_lock_eyes::OffReason::NotConfigured),
+            design_refused: false,
+            phones: None,
+            devices: None,
             protected: false,
             thresholds: None,
         });
@@ -744,4 +961,81 @@ fn test_dui128_the_state_comes_from_the_service() {
         assert!(said.iter().any(|text| text == "Bluetooth pairing"));
         assert_eq!(said.iter().any(|text| text == "Away"), says, "{said:?}");
     }
+}
+
+/// What the worker of the settings was given; every change fails with this cause, or succeeds.
+struct Given(
+    Option<&'static str>,
+    Arc<std::sync::Mutex<Vec<FeatureAction>>>,
+);
+
+impl crate::feature_control::FeatureExecutor for Given {
+    fn execute(&self, action: FeatureAction) -> crate::feature_control::FeatureOutcome {
+        self.1.lock().unwrap().push(action);
+        crate::feature_control::FeatureOutcome::Applied {
+            action,
+            result: self.0.map_or(Ok(()), |cause| Err(cause.to_owned())),
+        }
+    }
+}
+
+/// No unit is known: only files are read.
+struct NoUnits;
+
+impl crate::feature_control::ProgramRunner for NoUnits {
+    fn run(
+        &self,
+        _: &str,
+        _: &[String],
+        _: Option<Duration>,
+        _: usize,
+    ) -> Result<crate::feature_control::ProgramOutput, String> {
+        Err("not here".to_owned())
+    }
+}
+
+/// The page of a PC whose files are all in `root`.
+fn reading_of(root: &std::path::Path) -> crate::settings_state::Reading {
+    let paths = crate::feature_control::FeaturePaths {
+        etc_dir: root.join("etc"),
+        network_lock_rule: root.join("rule"),
+        network_lock_rfkill: root.join("rfkill"),
+        daemon_config: root.join("daemon.toml"),
+        remote_config: Some(root.join("soos/remote.toml")),
+        running_as_root: false,
+        uid: nix::unistd::getuid().as_raw(),
+    };
+    let features = crate::feature_control::probe_snapshot(&paths, &NoUnits);
+    crate::settings_state::read(&paths, root, features, &NoUnits)
+}
+
+/// LKD13: a click on a design reaches the worker, and a design that is kept removes the notice of
+/// another one that was not.
+#[test]
+fn test_lkd13_a_choice_reaches_the_worker() {
+    use soos_lock_eyes::design::Design;
+    let row = "lock-screen.design";
+    let mut app = Window::new().app;
+    let empty = tempfile::tempdir().unwrap();
+    app.reading = Some(reading_of(empty.path()));
+    let given = Arc::default();
+    let answers = Given(None, Arc::clone(&given));
+    app.feature_runner = FeatureRunner::new(Arc::new(answers), Arc::new(|| {}));
+    app.carry_out(&egui::Context::default(), Ask::Choose(row, 0));
+    assert_eq!(app.changing, Some(Ask::Choose(row, 0)));
+    let limit = Instant::now() + Duration::from_secs(5);
+    while given.lock().unwrap().is_empty() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        *given.lock().unwrap(),
+        [FeatureAction::SetLockDesign(Design::Curtain)]
+    );
+
+    app.note_result(Some(Ask::Choose(row, 0)), Err("not kept".to_owned()), "");
+    assert!(app.failure.is_some());
+    app.note_result(Some(Ask::Choose("another.row", 0)), Ok(()), "Done");
+    assert!(app.failure.is_some(), "it is about another row");
+    app.note_result(Some(Ask::Choose(row, 2)), Ok(()), "Done");
+    assert!(app.failure.is_none());
 }

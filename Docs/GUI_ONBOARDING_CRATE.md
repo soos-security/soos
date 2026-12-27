@@ -27,6 +27,8 @@ the `~/.local/bin/soos-remote` of the account), never through a shell.
 | `onboarding` | The nine features of the tour: words, states, what a switch may do (`toggle_route`), the pages of the tour, the note that it was seen, and the bounded readers and writers of the person's own files |
 | `intruder_switch`, `lock_eyes_switch` | The intruder alarm (GitHub #743) and the eyes of the lock screen (GitHub #840) |
 | `phone_link` | The code that links a phone: runs `soos-remote phone`, reads the symbol (`Picture`), and follows it until a phone is linked or the code expires (`PhoneLink`, `Step`). What holds the code is wiped and prints nothing. Rules L1 to L8: `AI/architect_spec_desktop_interface.md` section 9 |
+| `phones` | The linked phones and the devices that receive the alerts, read from `soos-remote passkeys list` and `push list` (`Phone`, `Device`), and what takes an access away (`PhoneChange`, `change`). Rules P1 to P7: section 10 of the same spec |
+| `proximity_status`, `hwkey_status`, `sonar_status` | The states of the nearby phone, of the security key and of the sonar that Live shows, read from `/run/soos` and `daemon.toml` |
 | `settings_state` | What the Settings page shows and does: see section 3 |
 | `preferences` | The person's choices for the app itself: see section 4 |
 
@@ -35,7 +37,8 @@ the `~/.local/bin/soos-remote` of the account), never through a shell.
 ## 3. Settings (`settings_state`)
 
 `Reader` reads on its own thread: `daemon.toml` of the service, `remote.toml` and `lights.toml` of the person, the flag
-files, the two user services, the alarm and the eyes. Its result is a `Reading`: the values and facts of
+files, the two user services, the alarm, the eyes, the design of the lock screen and, while the companion runs, the two
+lists of phones. Its result is a `Reading`: the values and facts of
 `soos_settings::Known`, plus what the features snapshot already knew. The interface thread never reads a file nor starts
 a program. A second request while a reading runs is kept and read once, afterwards.
 

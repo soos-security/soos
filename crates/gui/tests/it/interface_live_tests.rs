@@ -1039,3 +1039,51 @@ fn test_dui28_a_head_that_does_not_move_is_not_computed_again() {
     fresh.draw();
     assert!(mesh(&fresh).vertices == mesh(&page).vertices);
 }
+
+/// DUI132: the edge of the drawn phone, at rest, covers no word of Live in any window.
+#[test]
+fn test_dui132_the_edge_of_the_phone_covers_no_word() {
+    use soos_gui::interface::phone::{self, View as PhoneView};
+
+    let frame = frame(1);
+    let with = Comparison::With {
+        name: "alice",
+        score: Some(0.83),
+        threshold: 0.5,
+    };
+    let mut read = crate::common::reading::reading("", "rp_id = \"x\"\n");
+    read.phones = Some(Vec::new());
+    for size in [DESIGN, [900.0, 600.0], [1280.0, 640.0], [1024.0, 768.0]] {
+        let mut page = Live::new(Some(&frame), with);
+        page.bench = Bench::new(size, MotionPrefs::REDUCED);
+        (page.score, page.head) = Default::default();
+        let zone = soos_gui::local_time::Zone::default();
+        let mut state = phone::State::default();
+        let mut edge = egui::Rect::NOTHING;
+        for _ in 0..3 {
+            let (bench, mut add) = page.parts();
+            bench.show(|page| {
+                let grid = page.grid;
+                add(page);
+                let view = PhoneView {
+                    reading: Some(&read),
+                    zone: &zone,
+                    code: None,
+                    busy: false,
+                    free: true,
+                    corner: egui::pos2(grid.body.max.x, grid.window.max.y),
+                };
+                edge = egui::Rect::from_min_max(
+                    view.corner - egui::vec2(375.0, 78.0) * grid.unit.text,
+                    view.corner,
+                );
+                phone::show(page.ui.ctx(), grid.unit, &view, &mut state);
+            });
+        }
+        page.bench.picture(&format!("dui132-live-{}", size[0]));
+        for (word, place) in page.bench.words() {
+            let its_own = word == "Link a phone";
+            assert!(its_own || !place.intersects(edge), "{word} in {size:?}");
+        }
+    }
+}

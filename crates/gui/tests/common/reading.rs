@@ -36,6 +36,7 @@ pub fn reading(daemon: &str, remote: &str) -> Reading {
         values.insert(name, Value::Switch(on));
     }
     values.insert("alarm.threshold", Value::Number(3));
+    values.insert("lock-screen.design", Value::Word("banner"));
     let facts = BTreeMap::from([
         (Fact::ServiceRuns, true),
         (Fact::CompanionInstalled, true),
@@ -63,6 +64,9 @@ pub fn reading(daemon: &str, remote: &str) -> Reading {
         alarm: None,
         threshold: None,
         eyes: LockEyes::Off(OffReason::NotConfigured),
+        design_refused: false,
+        phones: None,
+        devices: None,
         protected: false,
         thresholds: None,
     }

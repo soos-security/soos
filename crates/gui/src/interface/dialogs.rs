@@ -151,10 +151,11 @@ pub fn link(ctx: &Context, unit: Unit, step: &Step, left: Duration) -> Option<Li
             Step::Preparing => waiting_line(ui, unit, "Making the code..."),
             Step::Code(picture) => {
                 shell::words(ui, unit, SCAN, 27.0);
-                symbol(ui, unit, picture);
-                // Rounded up: the last second is a second.
-                let s = left.as_secs().saturating_add(1).min(300);
-                let clock = format!("Valid for {}:{:02} at most. It works once.", s / 60, s % 60);
+                let most = unit.px(620.0).min(ui.ctx().content_rect().height() * 0.45);
+                let (area, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), most), Sense::hover());
+                symbol(ui, area, picture, 2.0);
+                let clock = format!("Valid for {} at most. It works once.", clock(left));
                 shell::words(ui, unit, &clock, 25.0);
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
             }
@@ -195,21 +196,30 @@ const FAILED: &str =
     "The phone companion did not answer, or its program is not in ~/.local/bin. If \
                       this lasts, run the soos setup again.";
 
-/// The symbol, dark on white. A module is a whole number of pixels, so that a phone reads it.
-fn symbol(ui: &mut Ui, unit: Unit, picture: &Picture) {
+/// What is left of the life of a code. Rounded up: the last second is a second.
+pub(super) fn clock(left: Duration) -> String {
+    let s = left.as_secs().saturating_add(1).min(300);
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// The symbol in the middle of `area`, dark on white. A module is a whole number of pixels, at least
+/// `least`, so that a phone reads it.
+pub(super) fn symbol(ui: &Ui, area: Rect, picture: &Picture, least: f32) {
     let px = ui.ctx().pixels_per_point();
-    let most = unit.px(620.0).min(ui.ctx().content_rect().height() * 0.45);
-    let module = (most * px / picture.side() as f32).floor().max(2.0) / px;
+    let most = area.width().min(area.height());
+    let module = (most * px / picture.side() as f32).floor().max(least) / px;
     let side = module * picture.side() as f32;
-    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), side), Sense::hover());
+    let response = ui.interact(area, ui.id().with("symbol"), Sense::hover());
     response.widget_info(|| {
         WidgetInfo::labeled(WidgetType::Image, true, "Code to scan with the phone")
     });
     let whole = |at: f32| (at * px).round() / px;
-    let from = pos2(whole(row.center().x - side / 2.0), whole(row.min.y));
+    let from = pos2(
+        whole(area.center().x - side / 2.0),
+        whole(area.center().y - side / 2.0),
+    );
     let ground = Rect::from_min_size(from, Vec2::splat(side));
-    ui.painter()
-        .rect_filled(ground, unit.radius(), theme::WHITE);
+    ui.painter().rect_filled(ground, 6.0, theme::WHITE);
     let mut mesh = Mesh::default();
     for (y, row) in picture.rows().enumerate() {
         let mut x = 0;

@@ -433,6 +433,7 @@ pub fn capture_app(
         hwkey: crate::hwkey_status::HwkeyPoll::disabled(),
         sonar: crate::sonar_status::SonarPoll::disabled(),
         link: None,
+        link_on_phone: false,
         companion: || None,
     })
 }

@@ -22,6 +22,7 @@ use super::icons::{self, Icon};
 use super::shell::{self, Page, Service};
 use super::Ask;
 use crate::daemon_control::DaemonState;
+use crate::local_time::Zone;
 use crate::preferences::Preferences;
 use crate::proximity_status::StatusRow;
 use crate::settings_state::{on_page, Reading};
@@ -29,8 +30,8 @@ use crate::{motion, theme};
 
 mod row;
 
+use row::{lines, row, shown};
 pub(super) use row::{note_ink, warns};
-use row::{row, shown, Line};
 
 /// Where the documentation is.
 pub const DOCUMENTATION: &str = "https://github.com/soos-security/soos/tree/main/Docs";
@@ -82,6 +83,8 @@ pub struct View<'a> {
     pub models_verified: bool,
     /// What the service says of the nearby phone, while it follows one.
     pub nearby: Option<StatusRow>,
+    /// The time zone of this PC.
+    pub zone: &'a Zone,
 }
 
 /// What the page draws with, kept from one frame to the next.
@@ -572,7 +575,9 @@ fn blocks(
             let top = y;
             for (index, group) in groups.iter().enumerate() {
                 let rows = group.rows.iter().filter(|(row, _)| on_page(known, row));
-                let rows: Vec<_> = rows.collect();
+                let rows: Vec<_> = rows
+                    .flat_map(|(entry, found)| lines(sheet.view, entry, *found))
+                    .collect();
                 if rows.is_empty() {
                     continue;
                 }
@@ -589,17 +594,12 @@ fn blocks(
                     y += unit.line(32.0) + unit.px(9.0);
                     let frame = ui.painter().add(Shape::Noop);
                     let first = y;
-                    for (place, (entry, found)) in rows.iter().enumerate() {
+                    for (place, line) in rows.iter().enumerate() {
                         if place > 0 {
                             shell::hairline(ui, unit, pos2(left, y + away), right);
                         }
-                        let line = Line {
-                            entry,
-                            found: *found,
-                            row: shown(sheet.view, entry),
-                        };
                         let place = (pos2(left, y + away), right - left);
-                        let (tall, asked) = row(ui, sheet, place, &line, state);
+                        let (tall, asked) = row(ui, sheet, place, line, state);
                         ask = ask.take().or(asked);
                         y += tall;
                     }

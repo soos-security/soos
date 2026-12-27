@@ -161,6 +161,11 @@ pub enum FeatureAction {
     /// Turn the lock-screen eyes on (`true`) or off by writing `lock-eyes.toml` next to
     /// `remote.toml` (GitHub #840); refused as root.
     SetLockEyes(bool),
+    /// Choose the design of the lock screen by writing `lock-screen.toml` next to
+    /// `remote.toml` (GitHub #924); refused as root.
+    SetLockDesign(soos_lock_eyes::design::Design),
+    /// Take the access of a phone away through `soos-remote` (GitHub #920); refused as root.
+    Phone(crate::phones::PhoneChange),
 }
 
 impl FeatureAction {
@@ -1160,6 +1165,13 @@ impl SystemFeatureExecutor {
             }
             FeatureAction::SetLockEyes(enabled) => {
                 crate::lock_eyes_switch::set_lock_eyes(&self.paths, enabled).map_err(str::to_owned)
+            }
+            FeatureAction::SetLockDesign(design) => {
+                crate::lock_eyes_switch::set_lock_design(&self.paths, design).map_err(str::to_owned)
+            }
+            FeatureAction::Phone(change) => {
+                crate::phones::change_for(&self.paths, self.runner.as_ref(), change)
+                    .map_err(str::to_owned)
             }
         }
     }

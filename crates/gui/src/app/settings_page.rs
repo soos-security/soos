@@ -9,14 +9,15 @@ use super::{sentence, Dialog, Failure, SoosApp};
 use crate::feature_control::{FeatureAction, FeatureOutcome, FeatureRunnerError};
 use crate::interface::controls::Kind;
 use crate::interface::dialogs::{self, LinkAnswer, Question, MAKE_ROOM};
-use crate::interface::grid::Unit;
+use crate::interface::grid::{Grid, Unit};
 use crate::interface::live::Layers;
-use crate::interface::settings;
 use crate::interface::shell::Page;
 use crate::interface::Ask;
-use crate::phone_link::{Pace, PhoneLink};
+use crate::interface::{phone, settings};
+use crate::phone_link::{Pace, PhoneLink, Step};
 use crate::preferences::{preferences_path, Preferences, PreferencesStore};
 use crate::proximity_status::{proximity_rows, ProximityView};
+use crate::reveal::RevealPhase;
 use crate::settings_state::{done, Sheet, Turn};
 
 /// The preferences of the person who runs the app: their file and what it holds. A file in the
@@ -51,6 +52,7 @@ impl SoosApp {
             warned: self.warning(&self.render_notices()),
             models_verified: self.models_verified,
             nearby,
+            zone: &self.zone,
         };
         settings::show(page, &view, &mut self.look.settings)
     }
@@ -175,6 +177,19 @@ impl SoosApp {
         }
     }
 
+    /// The person picked the choice at `index` in the row `name`.
+    pub(super) fn choose(&mut self, name: &'static str, index: usize) {
+        let entry = soos_settings::entry(name);
+        let Some((reading, entry)) = self.reading.as_ref().zip(entry) else {
+            return;
+        };
+        match reading.choose(entry, index) {
+            Turn::Do(action) => self.submit_feature(action, Ask::Choose(name, index)),
+            Turn::Show(sheet) => self.dialog = Some(Dialog::Commands(sheet)),
+            Turn::No(why) => self.failure = Some(Failure::of(why.to_owned(), None)),
+        }
+    }
+
     /// Shows the commands of the row `name`.
     pub(super) fn show_commands(&mut self, name: &str) {
         let entry = soos_settings::entry(name);
@@ -188,6 +203,53 @@ impl SoosApp {
         let ctx = ctx.clone();
         let notify = Arc::new(move || ctx.request_repaint());
         self.link = Some(PhoneLink::start(self.companion, Pace::default(), notify));
+        self.link_on_phone = false;
+    }
+
+    /// Draws the phone at the edge of the window, and does what it asks for.
+    pub(super) fn render_phone(&mut self, ctx: &egui::Context) {
+        let grid = Grid::new(ctx.content_rect(), 0.0);
+        let on_phone = self.link_on_phone;
+        let left = self.link.as_ref().map(PhoneLink::left).unwrap_or_default();
+        let code = self.link.as_ref().filter(|_| on_phone).map(PhoneLink::last);
+        let view = phone::View {
+            // It waits for the end of the start-up.
+            reading: self
+                .reading
+                .as_ref()
+                .filter(|_| self.reveal.phase() == RevealPhase::Finished),
+            zone: &self.zone,
+            code: code.map(|step| (step, left)),
+            busy: self.changes_wait(),
+            free: self.dialog.is_none()
+                && !self.tour.is_open()
+                && !self.prompt_open()
+                && !self.pause_guard.is_asking()
+                && !self.pause_guard.is_resuming()
+                && (self.link.is_none() || on_phone),
+            corner: egui::pos2(grid.body.max.x, grid.window.max.y),
+        };
+        let asked = phone::show(ctx, grid.unit, &view, &mut self.look.phone);
+        if on_phone && self.link.is_some() {
+            match self.link.as_ref().map(PhoneLink::last) {
+                Some(Step::Linked) => {
+                    self.link = None;
+                    self.message.say("Phone linked");
+                }
+                // The dialog says what to do, and shows a code that is too small here.
+                Some(Step::Full | Step::Failed) => self.link_on_phone = false,
+                Some(Step::Code(picture)) if !phone::fits(ctx, grid.unit, picture) => {
+                    self.link_on_phone = false;
+                }
+                _ => {}
+            }
+            if !self.look.phone.raised() {
+                self.link = None;
+            }
+        }
+        if let Some(ask) = asked {
+            self.carry_out(ctx, ask);
+        }
     }
 
     /// The code that links a phone, until the person leaves it.

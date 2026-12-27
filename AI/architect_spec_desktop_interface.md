@@ -295,8 +295,7 @@ pull request lists the old and the new assertion side by side.
 ## 9. The code that links a phone (first part of #920.7)
 
 Owner trial of 2026-12-27: the page sent people to "Settings, Phone", where nothing could link a phone. Owner choice of
-the same day: the code is shown in the app, in this pull request. The drawn phone, its battery and its options stay for
-#920.7. The rows "Phone N", "Notification devices" and "Sign out every phone" stay hidden.
+the same day: the code is shown in the app, in this pull request. The drawn phone and the list came next (section 10).
 
 **Path.** "Link another phone", button "Show the code" → a thread runs `soos-remote passkeys list`, then
 `soos-remote phone`, reads the symbol and hands it to the window. Every two seconds it lists the passkeys again: a new
@@ -322,3 +321,36 @@ not wiped: the same lasts for any text on screen.
 
 **Phone nearby.** "Bluetooth pairing" is on the page with its commands (decision D: `soos-admin proximity pair` needs the
 administrator and a comparison of two screens). It says what `/run/soos/proximity-status` says, or "Unknown" (DUI128).
+
+## 10. The list of the phones, the drawn phone, and what `main` gained meanwhile (#920.7 without the battery)
+
+Owner request of 2026-12-27: see the devices that are linked and manage their access, or allow one at a time; bring back
+the small phone of the approved prototype; and check that everything merged since the prototype has its place. The list
+with removal is built: one phone only is obtained by unlinking the others, and a new phone can be linked before the old
+one leaves.
+
+**Path.** While the companion runs, the reader of the settings runs `soos-remote passkeys list` and `push list`.
+`FeatureAction::Phone` runs `passkeys remove N`, `push remove N` or `sessions revoke-all` on the worker of the features.
+`soos-remote` is not changed. Removing a passkey already ends the sessions that it opened.
+
+| | Rule | Test |
+|---|---|---|
+| P1 | A list is read whole or it is not known: one line that is not understood hides the whole list, never one phone | DUI129 |
+| P2 | A phone is known by the fingerprint that the companion prints, a device by its date. The number is looked up again just before the removal; none: nothing is removed; two: refused | DUI130 |
+| P3 | Success is said only when the list, read again, no longer has it | DUI130 |
+| P4 | Same program as L5, never by root, at most 3 s per run (10 s for the code) and 16 KiB. Nothing runs while the companion is off | DUI131 |
+| P5 | Unlinking asks first, and says what a phone can still do from the tailnet. With several phones the question names the fingerprint | DUI130 |
+| P6 | The drawn phone says only what was read, makes its changes through the same `Ask` and the same questions as Settings, and answers nothing under a dialog, during a change or while it leaves | DUI132 |
+| P7 | A code on the drawn phone leaves with it. Modules smaller than four pixels: the dialog shows it | DUI133 |
+
+**Accepted.** Between the look-up of P2 and the removal, some milliseconds, a removal made in a terminal could shift the
+numbers. P3 then says that the phone is still there. A passkey in a cloud account belongs to every device of that account:
+unlinking removes it for all of them.
+
+**Rows shown now, as commands to copy** (no new privileged code): "Lost mode" with the state of its two latch files,
+"Your security keys", "Configuration file". "Use my face for administrator actions" names
+`[auth] extra_face_services`. Still absent, because nothing behind them exists yet: "Restore the recommended thresholds"
+and "Diagnostic report". `unlock_history` waits for the phone page that shows it.
+
+**Lock screen design.** The row works on every desktop (LKD13): GNOME and KDE while Scan status is on, quickshell and
+swaylock-plugin always; hyprlock keeps its still island.

@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use soos_camera_v4l::daemon_config::{read_daemon_config_text, DaemonConfigError};
 use soos_enrollment_cli::{enrollment_thresholds_from_read, EnrollmentThresholds};
+use soos_lock_eyes::design::Design;
 use soos_lock_eyes::{Density, LockEyes};
 use soos_settings::{
     entry, read_daemon, read_lights, read_remote, Account, Command, Entry, Fact, Kind, Known,
@@ -26,28 +27,19 @@ use crate::intruder_switch::{
     probe_intruder_in, probe_intruder_threshold, validated_runtime_dir, wall_clock_unix_ms,
     IntruderSnapshot, ThresholdInfo, ThresholdOrigin,
 };
-use crate::lock_eyes_switch::{file_refused, probe_lock_eyes, quickshell_on_path};
+use crate::lock_eyes_switch::{file_refused, probe_design, probe_lock_eyes, quickshell_on_path};
 use crate::onboarding::{
     remote_switch, toggle_route, Feature, FeatureSnapshot, RemoteConfigState, ToggleRoute,
     UnitState,
 };
+use crate::phones::{Device, Phone, PhoneChange, Place};
 use crate::privileged::Notify;
 
 /// Why the files of the person are not changed by an app that runs as root.
 pub const AS_ROOT: &str = "Open soos as your own user to change this.";
 
 /// Rows that need a command or a list of a later step: they are not on the page yet.
-const LATER: [&str; 9] = [
-    "phones.linked",
-    "phones.notifications",
-    "phones.sign_out",
-    "keys.list",
-    "keys.one",
-    "latch.lost-mode",
-    "thresholds.recommended",
-    "config.check",
-    "about.report",
-];
+const LATER: [&str; 3] = ["keys.one", "thresholds.recommended", "about.report"];
 
 /// The rows of the features of [`Feature`].
 const FEATURE_ROWS: [(&str, Feature); 9] = [
@@ -64,6 +56,8 @@ const FEATURE_ROWS: [(&str, Feature); 9] = [
 const ALARM: &str = "alarm.armed";
 const LOCATE_FUNNEL: &str = "remote.locate_funnel";
 const EYES: &str = "lock-eyes.enabled";
+const LOST_MODE: &str = "latch.lost-mode";
+const DESIGN: &str = "lock-screen.design";
 
 /// Everything that was read at one moment.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,6 +72,12 @@ pub struct Reading {
     pub threshold: Option<ThresholdInfo>,
     /// The animated eyes of the lock screen.
     pub eyes: LockEyes,
+    /// The file of the design of the lock screen is there and was refused.
+    pub design_refused: bool,
+    /// The linked phones, while the companion runs; `None` when the list was not read.
+    pub phones: Option<Vec<Phone>>,
+    /// The devices that receive the alerts, in the same way.
+    pub devices: Option<Vec<Device>>,
     /// `daemon.toml` is there, and only an administrator can read it.
     pub protected: bool,
     /// The thresholds that `daemon.toml` gives now; `None` when the service refuses the file.
@@ -196,6 +196,7 @@ pub fn read(
         put(name, there(&paths.etc_dir.join(file)).map(|off| !off));
     }
     put("unit.soos-remote", unit_on(features.remote_unit));
+    put(LOST_MODE, lost_mode(system));
     let alarm = read_alarm(paths);
     put(ALARM, alarm.map(|alarm| alarm.armed.unwrap_or(false)));
     let eyes = probe_lock_eyes(paths);
@@ -204,6 +205,8 @@ pub fn read(
         let dots = Value::Number(i64::from(density_dots(density)));
         known.values.insert("lock-eyes.density", dots);
     }
+    let (design, design_refused) = probe_design(paths);
+    known.values.insert(DESIGN, Value::Word(design.word()));
 
     let own_files = paths
         .remote_config
@@ -228,6 +231,10 @@ pub fn read(
         known.values.insert("alarm.threshold", rings_after);
     }
 
+    let (phones, devices) = match features.remote_unit {
+        UnitState::Active => crate::phones::read(paths, runner),
+        _ => (None, None),
+    };
     let companion = features.remote_unit;
     let mut fact = |fact: Fact, so: Option<bool>| {
         if let Some(so) = so {
@@ -251,6 +258,15 @@ pub fn read(
         Fact::NetworkManager,
         there(&system.join("run/NetworkManager")),
     );
+    fact(
+        Fact::PhoneLinked,
+        phones.as_ref().map(|all| !all.is_empty()),
+    );
+    let stays = |phone: &Phone| phone.place == Place::OnePhone;
+    fact(
+        Fact::PasskeyStaysOnPhone,
+        phones.as_ref().map(|all| all.iter().any(stays)),
+    );
     let gdm = uses_gdm(system);
     fact(Fact::GdmUsed, Some(gdm));
     if gdm {
@@ -267,6 +283,9 @@ pub fn read(
         alarm,
         threshold,
         eyes,
+        design_refused,
+        phones,
+        devices,
         protected,
         thresholds,
     }
@@ -286,6 +305,16 @@ fn there(path: &Path) -> Option<bool> {
         Ok(_) => Some(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
         Err(_) => None,
+    }
+}
+
+/// Whether lost mode is on, from its two latch files. Outside the group of the service nobody can
+/// look, and it stays unknown.
+fn lost_mode(system: &Path) -> Option<bool> {
+    let latches = ["var/lib/soos/latch/lost-mode", "run/soos/lost-mode"];
+    match latches.map(|latch| there(&system.join(latch))) {
+        [Some(false), Some(false)] => Some(false),
+        [a, b] => (a == Some(true) || b == Some(true)).then_some(true),
     }
 }
 
@@ -404,6 +433,11 @@ pub enum Acts {
         /// Whether it can be used.
         open: bool,
     },
+    /// One of the choices of the row, by its place; each one is possible.
+    Choice {
+        /// The one in use.
+        chosen: Option<usize>,
+    },
     /// The state is not known: a button for each change that is possible.
     Buttons {
         /// "Turn off".
@@ -449,7 +483,10 @@ pub enum Turn {
 /// Whether the row is on the page in this version, on this PC.
 #[must_use]
 pub fn on_page(known: &Known, entry: &Entry) -> bool {
-    !LATER.contains(&entry.name) && known.has_row(entry)
+    // Without a phone, the row that says so has the button, and nobody is signed in.
+    let first = ["phones.link", "phones.sign_out"].contains(&entry.name)
+        && known.facts.get(&Fact::PhoneLinked) == Some(&false);
+    !first && !LATER.contains(&entry.name) && known.has_row(entry)
 }
 
 /// What to say once `action` has succeeded.
@@ -486,6 +523,18 @@ pub fn done(action: FeatureAction) -> String {
         FeatureAction::SetIntruderAlarm(true) => "Alarm armed".to_owned(),
         FeatureAction::SetIntruderAlarm(false) => "Alarm disarmed".to_owned(),
         FeatureAction::SetLockEyes(on) => row(EYES, on),
+        FeatureAction::SetLockDesign(design) => entry(DESIGN).map_or_else(String::new, |entry| {
+            let value = Value::Word(design.word());
+            let chosen = entry.choices().iter().find(|choice| choice.value == value);
+            format!(
+                "{} is {}",
+                entry.title,
+                chosen.map_or("", |choice| choice.title)
+            )
+        }),
+        FeatureAction::Phone(PhoneChange::Unlink(_)) => "Phone unlinked".to_owned(),
+        FeatureAction::Phone(PhoneChange::Forget(_)) => "Notification device removed".to_owned(),
+        FeatureAction::Phone(PhoneChange::SignOut) => "Every phone is signed out".to_owned(),
     }
 }
 
@@ -525,9 +574,11 @@ impl Reading {
         let shown = |value: &Value| Says::Value(self.known.shown(entry, value));
         let (says, acts) = match &state {
             _ if as_root => (note(AS_ROOT), Acts::Nothing),
+            State::Unknown if self.listed(entry) => (Says::Nothing, Acts::Nothing),
             State::Unknown => (note(self.unknown(entry)), self.ways_out(entry, turns)),
             State::Is(value) => match value {
                 Value::Switch(on) if turns => (self.detail(entry), switch(*on, true)),
+                value if entry.name == DESIGN => (self.detail(entry), self.designs(entry, value)),
                 value => (shown(value), Acts::Nothing),
             },
             State::Paused { value, why, .. } => {
@@ -557,6 +608,23 @@ impl Reading {
         }
     }
 
+    /// Whether the row is a list that was read.
+    fn listed(&self, entry: &Entry) -> bool {
+        match entry.name {
+            "phones.linked" => self.phones.is_some(),
+            "phones.notifications" => self.devices.is_some(),
+            _ => false,
+        }
+    }
+
+    /// The designs of the lock screen, with `value` marked. A choice that is marked cannot be
+    /// clicked: a refused file marks none.
+    fn designs(&self, entry: &Entry, value: &Value) -> Acts {
+        let mut choices = entry.choices().iter();
+        let chosen = choices.position(|c| !self.design_refused && c.value == *value);
+        Acts::Choice { chosen }
+    }
+
     /// The words of a row whose value is not known.
     fn unknown(&self, entry: &Entry) -> &'static str {
         if let Some(words) = entry.note("not read") {
@@ -573,6 +641,7 @@ impl Reading {
         let not_valid = match entry.name {
             ALARM => self.alarm.is_some_and(|alarm| alarm.armed.is_none()),
             EYES => file_refused(self.eyes),
+            DESIGN => self.design_refused,
             _ => false,
         };
         let words = if not_valid {
@@ -629,6 +698,21 @@ impl Reading {
             ToggleRoute::Command(_) => Turn::Show(self.sheet(entry, Some(on))),
             ToggleRoute::Unavailable(why) => Turn::No(why),
         }
+    }
+
+    /// What happens when the person picks the choice of `entry` at this place.
+    #[must_use]
+    pub fn choose(&self, entry: &Entry, index: usize) -> Turn {
+        if self.features.running_as_root {
+            return Turn::No(AS_ROOT);
+        }
+        let design = match entry.choices().get(index).map(|choice| &choice.value) {
+            Some(Value::Word(word)) if entry.name == DESIGN => Design::from_word(word),
+            _ => None,
+        };
+        design.map_or(Turn::No("This cannot be changed here."), |design| {
+            Turn::Do(FeatureAction::SetLockDesign(design))
+        })
     }
 
     /// The question to ask before `entry` is turned on or off, when there is one: its title and

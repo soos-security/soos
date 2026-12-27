@@ -18,11 +18,13 @@ use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
+use soos_lock_eyes::design::{read_design, set_design, Design, DESIGN_FILE_NAME};
 use soos_lock_eyes::{
     read_setting, set_enabled, LockEyes, OffReason, WriteError, SETTING_FILE_NAME,
 };
 
 use crate::feature_control::FeaturePaths;
+use crate::settings_state::AS_ROOT;
 
 /// The CSPRNG fill seam of `soos_companion_state::write_atomic` (the temporary file name).
 type RandomFill = dyn Fn(&mut [u8]) -> Result<(), getrandom::Error>;
@@ -31,12 +33,45 @@ type RandomFill = dyn Fn(&mut [u8]) -> Result<(), getrandom::Error>;
 pub const ROOT_REFUSAL: &str = "Run soos as your own user to change the lock-screen eyes.";
 /// The message of any other failed write (never an OS error text or a path).
 pub const WRITE_FAILED: &str = "Could not save the lock-screen eyes setting.";
+/// The same, for the design of the lock screen.
+pub const DESIGN_NOT_SAVED: &str = "Could not save the design of the lock screen.";
+
+/// The design of the lock screen (GitHub #924), and whether its file was refused: the lock
+/// screen then shows the default.
+#[must_use]
+pub fn probe_design(paths: &FeaturePaths) -> (Design, bool) {
+    match beside_remote(paths, DESIGN_FILE_NAME).map(|path| read_design(&path, paths.uid)) {
+        Some(Ok(design)) => (design.unwrap_or_default(), false),
+        Some(Err(_)) => (Design::default(), true),
+        None => (Design::default(), false),
+    }
+}
+
+/// Writes the design of the lock screen.
+///
+/// # Errors
+///
+/// [`AS_ROOT`] as root, else [`DESIGN_NOT_SAVED`].
+pub fn set_lock_design(paths: &FeaturePaths, design: Design) -> Result<(), &'static str> {
+    if paths.running_as_root {
+        return Err(AS_ROOT);
+    }
+    let path = beside_remote(paths, DESIGN_FILE_NAME).ok_or(DESIGN_NOT_SAVED)?;
+    let random: Box<RandomFill> = Box::new(|buf: &mut [u8]| getrandom::fill(buf));
+    set_design(&path, paths.uid, design, &random).map_err(|error| match error {
+        WriteError::Root => AS_ROOT,
+        WriteError::Insecure | WriteError::Locked | WriteError::Io => DESIGN_NOT_SAVED,
+    })
+}
+
+fn beside_remote(paths: &FeaturePaths, name: &str) -> Option<PathBuf> {
+    Some(paths.remote_config.as_deref()?.parent()?.join(name))
+}
 
 /// `lock-eyes.toml` next to `remote.toml` (`None` without a configuration directory).
 #[must_use]
 pub fn lock_eyes_path(paths: &FeaturePaths) -> Option<PathBuf> {
-    let remote = paths.remote_config.as_deref()?;
-    Some(remote.parent()?.join(SETTING_FILE_NAME))
+    beside_remote(paths, SETTING_FILE_NAME)
 }
 
 /// Reads the setting (bounded, owner-checked); never writes.

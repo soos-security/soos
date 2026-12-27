@@ -17,12 +17,13 @@ use std::time::{Duration, Instant, SystemTime};
 use zeroize::Zeroizing;
 
 use crate::feature_control::{wait_within, FeaturePaths};
+use crate::phones::{linked, Phone};
 use crate::privileged::Notify;
 
 /// How many phones the companion accepts (`soos_remote::MAX_PASSKEYS`).
 pub const MOST_PHONES: usize = 4;
 /// Most bytes of an answer that are read.
-const MOST_BYTES: usize = 16_384;
+pub(crate) const MOST_BYTES: usize = 16_384;
 /// How long the companion may take to answer.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// Light modules around the symbol, and the sides that a symbol with them can have.
@@ -157,6 +158,17 @@ impl SystemCompanion {
         }
     }
 
+    /// The whole line of `args`, with the settings of the account; `None` for a path that is not
+    /// UTF-8.
+    pub(crate) fn args(&self, args: &[&str]) -> Option<Vec<String>> {
+        let mut all = Vec::new();
+        if let Some(config) = &self.config {
+            all.extend(["--config".to_owned(), config.to_str()?.to_owned()]);
+        }
+        all.extend(args.iter().map(|arg| (*arg).to_owned()));
+        Some(all)
+    }
+
     /// Where the program is.
     #[must_use]
     pub fn program(&self) -> &Path {
@@ -198,19 +210,6 @@ impl Companion for SystemCompanion {
             .ok()?;
         (said.len() <= MOST_BYTES).then_some(said)
     }
-}
-
-/// The passkeys that are registered now, by their fingerprints.
-fn phones(companion: &dyn Companion) -> Option<Vec<String>> {
-    let said = companion.run(&["passkeys", "list"])?;
-    let text = std::str::from_utf8(&said).ok()?;
-    if !text.starts_with("Configuration: ") {
-        return None;
-    }
-    let prints = text
-        .lines()
-        .filter_map(|line| line.split_once("fingerprint="));
-    Some(prints.map(|(_, print)| print.trim().to_owned()).collect())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -389,7 +388,7 @@ fn follow(
     say: &dyn Fn(Step, Option<End>),
     gone: &Receiver<()>,
 ) {
-    let Some(before) = phones(companion) else {
+    let Some(before) = linked(companion) else {
         return say(Step::Failed, None);
     };
     if before.len() >= MOST_PHONES {
@@ -404,8 +403,9 @@ fn follow(
         if gone.recv_timeout(pace.every) != Err(RecvTimeoutError::Timeout) {
             return;
         }
-        let now = phones(companion).unwrap_or_default();
-        if now.iter().any(|phone| !before.contains(phone)) {
+        let now = linked(companion).unwrap_or_default();
+        let known = |phone: &Phone| before.iter().any(|old| old.print == phone.print);
+        if !now.iter().all(known) {
             return say(Step::Linked, None);
         }
         if !over && end.left().is_zero() {

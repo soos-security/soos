@@ -37,6 +37,7 @@ Use my face for administrator actions. For sudo and su, for any other program th
   protects less: On
   asks, TurnedOn: Use your face for administrator actions? Your face is then enough to change every setting of this page, and a program could use it while you simply sit here.
   says: [saving] Confirm with your face or your password.
+  more: A lock screen that soos does not know asks for your password. An administrator can add its name to extra_face_services, under [auth] in /etc/soos/daemon.toml.
   found with: root admin polkit pkexec terminal elevation privilege
 
 -- On arrival
@@ -263,8 +264,9 @@ Phone {n}. Linked on {date}, {fingerprint}, {place}
   needs: remote.rp_id on
   says: [no phone] No phone linked. Scan a code with your phone. It takes a minute.
   says: [one device] on this phone only
+  says: [may sync] can be synced with a cloud account
   says: [synced] synced with a cloud account
-  found with: passkey linked phones unlink remove
+  found with: passkey linked phones unlink remove add pair qr code access
 
 Notification devices. The phones and browsers that receive the alerts.
   name: phones.notifications
@@ -273,6 +275,7 @@ Notification devices. The phones and browsers that receive the alerts.
   kind: own, at once
   needs: unit.soos-remote on
   needs: remote.rp_id on
+  says: [none] None
   found with: push subscription alert
 
 Sign out every phone. Ends every Internet session. The phones stay linked.
@@ -645,6 +648,11 @@ Your security keys. The list is protected.
   buttons: Show my keys
   stored: soos-admin --format json key list
   kind: administrator, at once
+  says: [not read] Protected
+  command: See the registered keys, each with its id.
+    : sudo soos-admin key list
+  command: Refuse a lost key for ever: write its id in place of <key id>.
+    : sudo soos-admin key revoke <key id>
   found with: yubikey fido2 registered
 
 {key}. {account}, {kind}
@@ -733,6 +741,10 @@ Lost mode. Only the password opens this PC, until an administrator ends it.
   asks, TurnedOff: End lost mode? Your face, your phone and your key work again at once.
   says: [on] Lost mode is on.
   says: [the service is paused] The service must run to end it.
+  command: Every open session of this PC locks at once, for every account. Then only the password opens it.
+    : sudo soos-admin lost-mode arm
+  command: To end it:
+    : sudo soos-admin lost-mode clear
   found with: stolen theft lost lock everything arm
 
 Turn it on by itself. When soos has not seen you sign in for this long, sleep included. A password typed in swaylock or hyprlock and an unlock from the phone do not count.
@@ -919,7 +931,7 @@ What shows and lights up while this PC is locked.
 
 -- On the screen
 
-Scan status. A small card on the GNOME and KDE lock screens, for every account.
+Scan status. What soos shows on the GNOME and KDE lock screens, for every account.
   name: flag.lockwidget.disable
   control: switch, On
   stored: no file /etc/soos/lockwidget.disable
@@ -929,6 +941,16 @@ Scan status. A small card on the GNOME and KDE lock screens, for every account.
   says: [KDE] On KDE, also choose the soos lock screen wallpaper.
   says: [the cards keep the notice] The notice of a remote camera view always stays.
   found with: widget card extension wallpaper face
+
+Lock screen design. What soos shows while this PC is locked. From the next lock.
+  name: lock-screen.design
+  control: segments, Curtain / Banner / Eyes / None, Banner
+  stored: lock-screen.toml, design = "curtain" | "banner" | "eyes" | "off"
+  kind: own, at once
+  says: [not valid] The settings file is not valid. Choosing a design writes it again.
+  more: Curtain covers the whole screen, behind the clock and the password, and rises when this PC unlocks. Banner is an island with the logo at the top of the screen. Eyes are the animated eyes, at the top of the screen.
+  more: GNOME and KDE follow this choice while Scan status is on, quickshell and swaylock-plugin always. swaylock-plugin shows the banner in place of the eyes. On quickshell, only the curtain shows while the animated eyes below are on. hyprlock always shows a still island.
+  found with: theme look curtain banner island eyes none gnome kde sway quickshell
 
 Animated eyes. They follow the scan. Only on a quickshell lock screen.
   name: lock-eyes.enabled
@@ -1080,6 +1102,8 @@ Configuration file. /etc/soos/daemon.toml holds the remaining technical options.
   name: config.check
   buttons: Check
   kind: information
+  command: Checks the file as the service reads it, and changes nothing.
+    : sudo /usr/libexec/soos/soos-daemon --check-config
   found with: settings file validate support
 
 == About

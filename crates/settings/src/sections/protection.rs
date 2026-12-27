@@ -105,6 +105,19 @@ pub(super) const SECTION: Section = Section {
                         ("on", "Lost mode is on."),
                         ("the service is paused", "The service must run to end it."),
                     ],
+                    commands: &[
+                        Command {
+                            turns: Some(true),
+                            say: "Every open session of this PC locks at once, for every account. \
+                                  Then only the password opens it.",
+                            lines: &["sudo soos-admin lost-mode arm"],
+                        },
+                        Command {
+                            turns: Some(false),
+                            say: "To end it:",
+                            lines: &["sudo soos-admin lost-mode clear"],
+                        },
+                    ],
                     words: "stolen theft lost lock everything arm",
                     ..ROW
                 },

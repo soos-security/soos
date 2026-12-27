@@ -98,6 +98,19 @@ pub(super) const SECTION: Section = Section {
                     kind: Kind::AdministratorNow,
                     store: Store::Elsewhere("soos-admin --format json key list"),
                     buttons: &["Show my keys"],
+                    notes: &[("not read", "Protected")],
+                    commands: &[
+                        Command {
+                            turns: None,
+                            say: "See the registered keys, each with its id.",
+                            lines: &["sudo soos-admin key list"],
+                        },
+                        Command {
+                            turns: None,
+                            say: "Refuse a lost key for ever: write its id in place of <key id>.",
+                            lines: &["sudo soos-admin key revoke <key id>"],
+                        },
+                    ],
                     words: "yubikey fido2 registered",
                     ..ROW
                 },

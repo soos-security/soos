@@ -127,6 +127,11 @@ pub(super) const SECTION: Section = Section {
                     sentence: "/etc/soos/daemon.toml holds the remaining technical options.",
                     kind: Kind::Information,
                     buttons: &["Check"],
+                    commands: &[Command {
+                        turns: None,
+                        say: "Checks the file as the service reads it, and changes nothing.",
+                        lines: &["sudo /usr/libexec/soos/soos-daemon --check-config"],
+                    }],
                     words: "settings file validate support",
                     ..ROW
                 },

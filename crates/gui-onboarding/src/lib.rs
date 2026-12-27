@@ -10,10 +10,14 @@
 
 pub mod daemon_control;
 pub mod feature_control;
+pub mod hwkey_status;
 pub mod intruder_switch;
 pub mod lock_eyes_switch;
 pub mod onboarding;
 pub mod phone_link;
+pub mod phones;
 pub mod preferences;
 pub mod privileged;
+pub mod proximity_status;
 pub mod settings_state;
+pub mod sonar_status;

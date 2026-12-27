@@ -13,6 +13,7 @@ pub mod grid;
 pub mod head;
 pub mod icons;
 pub mod live;
+pub mod phone;
 pub mod profiles;
 pub mod settings;
 pub mod shell;
@@ -20,6 +21,7 @@ pub mod stage;
 pub mod tour;
 
 use crate::app::AppTab;
+use crate::phones::{PhoneChange, Print};
 use crate::preferences::Preferences;
 
 /// What the person asked for. A page never does it itself.
@@ -71,10 +73,20 @@ pub enum Ask {
     CopyAddress(&'static str),
     /// Turn the row of the settings with this name on or off.
     Turn(&'static str, bool),
+    /// Pick the choice at this place in the row of the settings with this name.
+    Choose(&'static str, usize),
     /// Show the commands of the row of the settings with this name.
     Commands(&'static str),
     /// Show the code that links a phone.
     LinkPhone,
+    /// The same, on the drawn phone.
+    LinkOnPhone,
+    /// Open the phone section of the settings.
+    PhoneSettings,
+    /// Ask whether this phone must be unlinked.
+    UnlinkQuestion(Print),
+    /// Take an access away from a phone: the person has confirmed.
+    Phone(PhoneChange),
     /// Keep these choices for the app.
     Prefer(Preferences),
     /// Play the start-up now.
