@@ -381,7 +381,8 @@ impl Drawn {
         let (words, linked) = match screen {
             Screen::Linked([_]) => ("Phone linked", true),
             Screen::Linked(_) => ("Phones linked", true),
-            _ => ("Link a phone", false),
+            Screen::Free => ("Link a phone", false),
+            Screen::Not(_) => ("Your phone", false),
         };
         let text = painter.layout_no_wrap(words.to_owned(), unit.medium(24.0), white);
         let dot = if linked { unit.px(24.0) } else { 0.0 };
@@ -401,7 +402,8 @@ impl Drawn {
             _ if state.up => "Put the phone away",
             Screen::Linked([_]) => "Linked phone",
             Screen::Linked(_) => "Linked phones",
-            _ => "Link your phone",
+            Screen::Free => "Link your phone",
+            Screen::Not(_) => "Your phone",
         };
         let mark = rect.shrink(self.unit.px(8.0));
         controls::focus_mark(ui, self.unit, &response, mark, 40.0, theme::PINK);
@@ -503,7 +505,7 @@ impl Drawn {
                 let rest = bar.with_max_x(bar.min.x + bar.width() * share);
                 ui.painter()
                     .rect_filled(rest, self.unit.corner(4.0), theme::BLUE);
-                let clock = format!("Valid for {}", dialogs::clock(left));
+                let clock = format!("Valid for {} at most", dialogs::clock(left));
                 self.words(ui, end + 14.0, &clock, 23.0, ink);
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
                 return None;
@@ -555,9 +557,21 @@ impl Drawn {
                 ui.painter().hline(row.x_range(), row.min.y, line);
             }
             let font = self.unit.medium(25.0);
-            controls::line(ui, row, Align::Min, title, font, theme::INK);
             let known = reading.known.value(name);
             let shown = reading.row(entry);
+            // On, but something keeps it from working: Settings says what, and the pointer too.
+            let works = !matches!(
+                (&shown.says, shown.acts),
+                (Says::Note(_), Acts::Switch { on: true, .. })
+            );
+            if works {
+                controls::line(ui, row, Align::Min, title, font, theme::INK);
+            } else {
+                let (over, under) = row.split_top_bottom_at_fraction(0.55);
+                controls::line(ui, over, Align::Min, title, font, theme::INK);
+                let small = self.unit.medium(20.0);
+                controls::line(ui, under, Align::Min, "Paused", small, theme::WATCH);
+            }
             let (on, open) = match shown.acts {
                 Acts::Switch { on, open } => (Some(on), open),
                 _ => (known.map(|value| value == Value::Switch(true)), false),
@@ -594,4 +608,4 @@ impl Drawn {
     }
 }
 
-const SCAN: &str = "Scan it with your phone, then create your passkey.";
+const SCAN: &str = "Turn on Tailscale on your phone, scan this code, then create your passkey.";

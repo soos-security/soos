@@ -29,6 +29,8 @@ pub struct Lists {
     pub mute: bool,
     /// Says yes and removes nothing.
     pub stubborn: bool,
+    /// Does not answer any more after its next removal.
+    pub tired: bool,
 }
 
 /// See the module.
@@ -43,6 +45,7 @@ impl Companion for InMemory {
         }
         if args.last() != Some(&"list") {
             lists.changes.push(args.join(" "));
+            lists.mute = lists.tired;
         }
         let said = match args {
             ["passkeys", "list"] => {

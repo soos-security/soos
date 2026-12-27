@@ -56,7 +56,7 @@ use crate::motion::{self, portal::PortalReader, MotionControl, MotionPrefs};
 use crate::onboarding::{
     should_show_tour, tour_state_path, FeatureSnapshot, Tour, TourLoad, TourStore,
 };
-use crate::phone_link::{Companion, PhoneLink, Step, SystemCompanion};
+use crate::phone_link::{Companion, PhoneLink, SystemCompanion};
 use crate::phones::{PhoneChange, Print};
 use crate::preferences::{Preferences, PreferencesStore};
 use crate::privileged::{
@@ -1658,14 +1658,8 @@ impl eframe::App for SoosApp {
         self.observe_service();
         self.follow_focus(ctx);
         self.handle_close_request(ctx);
-        if let Some(link) = &mut self.link {
-            // Also while the window is not drawn: the code goes at its end.
-            let waited = !matches!(link.last(), Step::Linked);
-            if waited && matches!(link.step(), Step::Linked) {
-                // The list of the phones follows.
-                self.refresh_features();
-            }
-        }
+        // Also while the window is not drawn: the code goes at its end.
+        self.follow_link();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1750,7 +1744,7 @@ fn sentence(cause: &str) -> String {
 const UNLINK_TEXT: &str =
     "This phone can no longer unlock this PC, open its camera or sign in over \
      the Internet. While it stays in your Tailscale network it can still see whether this PC is \
-     locked, lock it and receive the alerts: remove it in Tailscale, and in Notification devices.";
+     locked and receive the alerts: remove it in Tailscale, and in Notification devices.";
 
 /// Text of the question shown when the window is closed while this session paused the daemon
 /// (GitHub #550, GUI-05).

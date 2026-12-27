@@ -252,13 +252,25 @@ impl SoosApp {
         }
     }
 
-    /// The code that links a phone, until the person leaves it.
-    pub(super) fn render_link(&mut self, ctx: &egui::Context, unit: Unit) {
+    /// Looks where the code on screen stands. Once a phone is linked, the list of the phones is read
+    /// again.
+    pub(super) fn follow_link(&mut self) {
         let Some(link) = &mut self.link else {
             return;
         };
-        let left = link.left();
-        match dialogs::link(ctx, unit, link.step(), left) {
+        let waited = !matches!(link.last(), Step::Linked);
+        if waited && matches!(link.step(), Step::Linked) {
+            self.refresh_features();
+        }
+    }
+
+    /// The code that links a phone, until the person leaves it.
+    pub(super) fn render_link(&mut self, ctx: &egui::Context, unit: Unit) {
+        self.follow_link();
+        let Some(link) = &self.link else {
+            return;
+        };
+        match dialogs::link(ctx, unit, link.last(), link.left()) {
             Some(LinkAnswer::Close) => self.link = None,
             Some(LinkAnswer::Again) => self.link_phone(ctx),
             Some(LinkAnswer::Copy(step)) => {

@@ -137,9 +137,19 @@ fn test_dui130_a_removal_that_failed_is_said() {
     assert!(change(&companion, PhoneChange::Forget(7)).is_err());
     assert!(companion.0.lock().unwrap().changes.is_empty());
 
+    // Its registration was renewed: the device is still there, under another date.
+    companion.0.lock().unwrap().devices = vec![("a", 8)];
+    let changed = Err("The list has changed. Nothing was removed.");
+    assert_eq!(change(&companion, PhoneChange::Forget(7)), changed);
+    assert!(companion.0.lock().unwrap().changes.is_empty());
+
     companion.0.lock().unwrap().passkeys = vec![TWO[0]];
     companion.0.lock().unwrap().stubborn = true;
     assert!(change(&companion, PhoneChange::Unlink(first)).is_err());
+    // It answers no more after the removal: whether it worked is not known, and that is said.
+    companion.0.lock().unwrap().tired = true;
+    let not_known = Err("The phone companion did not answer. Look at the list again.");
+    assert_eq!(change(&companion, PhoneChange::Unlink(first)), not_known);
     companion.0.lock().unwrap().mute = true;
     for asked in [
         PhoneChange::Unlink(first),
@@ -452,6 +462,16 @@ fn test_dui132_what_the_linked_phone_may_do() {
     corner.frames(2);
     assert!(!corner.bench.says("Unlink"), "it is put away");
 
+    // On, but it cannot work: it is not shown as if it did.
+    assert!(!corner.bench.says("Paused"));
+    let known = &mut corner.reading.as_mut().unwrap().known;
+    known
+        .values
+        .insert("hwkey.mode", Value::Word("key_and_face"));
+    corner.raise();
+    corner.bench.picture("dui132-paused");
+    assert!(corner.bench.says("Paused"), "{}", corner.bench.said());
+
     // With several phones, the list of the settings tells which one to unlink.
     let mut corner = Corner::with(&TWO, MotionPrefs::REDUCED);
     corner.raise();
@@ -484,7 +504,7 @@ fn test_dui133_the_code_on_the_phone() {
     corner.code = Some((Step::Code(picture()), Duration::from_secs(246)));
     corner.frames(2);
     assert!(
-        corner.bench.says("Valid for 4:07"),
+        corner.bench.says("Valid for 4:07 at most"),
         "{}",
         corner.bench.said()
     );
@@ -514,15 +534,18 @@ fn test_dui133_a_small_code_is_for_the_dialog() {
 #[test]
 fn test_dui132_it_says_only_what_was_read() {
     let mut corner = Corner::with(&TWO, MotionPrefs::REDUCED);
-    corner.raise();
     let told = |corner: &mut Corner, change: &dyn Fn(&mut Reading), words: &str| {
         let before = corner.reading.clone();
         change(corner.reading.as_mut().unwrap());
         corner.draw();
+        assert_eq!(corner.bench.said(), "Your phone", "its edge at rest");
+        corner.raise();
         assert!(corner.bench.says(words), "{}", corner.bench.said());
         assert!(!corner.bench.says("2 phones linked") && !corner.bench.says("Unlock"));
         corner.bench.picture(&format!("dui132-{}", words.len()));
         corner.reading = before;
+        corner.state.put_away();
+        corner.point(pos2(9.0, 9.0));
     };
     let off = |read: &mut Reading| {
         read.known

@@ -269,10 +269,14 @@ prototype, and for a check that nothing merged since the prototype is missing.
 - **Rows that waited** and have a command today: "Lost mode", "Your security keys", "Configuration file".
 - **Checked and complete**: every key of `daemon.toml`, `remote.toml` and `lights.toml` was compared with the catalogue.
   Technical keys stay out, as GitHub #920 says.
+- **Found by the independent review and corrected**: the question said that an unlinked phone can still lock this PC,
+  which it cannot; a phone linked while the window was being drawn did not refresh the list; a notification device whose
+  registration was renewed was said to be removed; a switch that is on but paused looked simply on.
 - **Room under BL7**: `proximity_status`, `hwkey_status` and `sonar_status` moved to `soos-gui-onboarding` as they were.
   PXY14 names that crate in the place of `soos-gui`, which no longer depends on `soos-proximity`.
-- **Contracts.** DUI64 listed "Lost mode", "Unlink" and "Sign out" among the words that this version must not show,
-  because it did nothing with them. It does now; the list has the placeholders of the catalogue instead. The fake
+- **Contracts.** DUI64 listed "Lost mode" and "Sign out" among the words that this version must not show, because it did
+  nothing with them. It does now. "Unlink" stays in the list, which has no phone, and the placeholders of the catalogue
+  join it. The fake
   programs of `settings_state_tests` accept the two lists. The catalogue has 93 rows.
 
 ## 11. Limits and what is left

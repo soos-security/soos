@@ -1799,7 +1799,7 @@ What each lever stops (the `soos-remote` commands run on the PC as yourself, nev
 | Lever | Stops | Does not stop |
 |---|---|---|
 | `soos-remote sessions revoke-all` | every Funnel web session (a stolen session cookie included) at its next request or keep-alive; the passkeys stay registered, so you sign in again with yours | a thief who also holds a passkey (remove it with `passkeys remove N`); tailnet callers |
-| `soos-remote passkeys remove N` | unlock and camera view with that passkey on every path, and the Funnel sessions it opened | tailnet status, events and lock of a phone still on the tailnet |
+| `soos-remote passkeys remove N` | unlock and camera view with that passkey on every path, and the Funnel sessions it opened | tailnet status and events of a phone still on the tailnet (locking needs a web session there, which a passkey opens, GitHub #751) |
 | `allow_unlock = false`, then `systemctl --user restart soos-remote` | every remote unlock | Funnel sign-in, status, lock and the camera view |
 | `allow_funnel = false` (with `camera_view_funnel = false`), then a restart | every Funnel request (`403`) | tailnet callers |
 | `systemctl --user disable --now soos-remote` | everything the companion serves | nothing of the companion keeps running |

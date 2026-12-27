@@ -827,31 +827,38 @@ fn test_dui131_the_list_follows_a_phone_that_was_linked() {
         }
     }
 
-    let (mut window, given) = with_phones(&[]);
-    let pace = Pace {
-        life: Duration::from_secs(300),
-        every: Duration::from_millis(5),
-        late: Duration::ZERO,
-    };
-    let companion = || -> Option<Box<dyn crate::phone_link::Companion>> {
-        Some(Box::new(Links(AtomicUsize::new(0))))
-    };
-    window.app.link = Some(PhoneLink::start(companion, pace, Arc::new(|| {})));
-    let ctx = window.ctx.clone();
-    let limit = Instant::now() + Duration::from_secs(10);
-    let linked =
-        |app: &SoosApp| matches!(app.link.as_ref().map(PhoneLink::last), Some(Step::Linked));
-    while !linked(&window.app) {
-        assert!(Instant::now() < limit);
-        assert!(given.lock().unwrap().is_empty(), "nothing is read before");
-        std::thread::sleep(Duration::from_millis(1));
-        window.app.logic(&ctx, &mut window.frame);
+    // Whoever sees it first.
+    for drawn in [false, true] {
+        let (mut window, given) = with_phones(&[]);
+        let pace = Pace {
+            life: Duration::from_secs(300),
+            every: Duration::from_millis(5),
+            late: Duration::ZERO,
+        };
+        let companion = || -> Option<Box<dyn crate::phone_link::Companion>> {
+            Some(Box::new(Links(AtomicUsize::new(0))))
+        };
+        window.app.link = Some(PhoneLink::start(companion, pace, Arc::new(|| {})));
+        let ctx = window.ctx.clone();
+        let limit = Instant::now() + Duration::from_secs(10);
+        let linked =
+            |app: &SoosApp| matches!(app.link.as_ref().map(PhoneLink::last), Some(Step::Linked));
+        while !linked(&window.app) {
+            assert!(Instant::now() < limit);
+            assert!(given.lock().unwrap().is_empty(), "nothing is read before");
+            std::thread::sleep(Duration::from_millis(1));
+            if drawn {
+                window.draw();
+            } else {
+                window.app.logic(&ctx, &mut window.frame);
+            }
+        }
+        while given.lock().unwrap().is_empty() {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(*given.lock().unwrap(), [FeatureAction::Refresh]);
     }
-    while given.lock().unwrap().is_empty() {
-        assert!(Instant::now() < limit);
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert_eq!(*given.lock().unwrap(), [FeatureAction::Refresh]);
 }
 
 /// DUI133: the code asked from the drawn phone never opens the dialog when it is large enough there, and

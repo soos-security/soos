@@ -18,6 +18,8 @@ use crate::settings_state::AS_ROOT;
 const ANSWER_WITHIN: Duration = Duration::from_secs(3);
 
 const NO_ANSWER: &str = "The phone companion did not answer. Nothing was changed.";
+const CHANGED: &str = "The list has changed. Nothing was removed.";
+const NOT_KNOWN: &str = "The phone companion did not answer. Look at the list again.";
 const NOT_REMOVED: &str = "The phone companion could not remove it. Look at the list again.";
 const NOT_SIGNED_OUT: &str = "The phone companion could not sign the phones out.";
 
@@ -187,7 +189,8 @@ pub fn change(companion: &dyn Companion, change: PhoneChange) -> Result<(), &'st
         PhoneChange::Forget(_) => "push",
     };
     match number().ok_or(NO_ANSWER)? {
-        // It has gone already.
+        // A device that is not found may have another date by now; a phone has gone already.
+        Found::None if list == "push" => return Err(CHANGED),
         Found::None => return Ok(()),
         Found::Several => return Err(NOT_REMOVED),
         Found::One(number) => {
@@ -197,7 +200,8 @@ pub fn change(companion: &dyn Companion, change: PhoneChange) -> Result<(), &'st
     }
     match number() {
         Some(Found::None) => Ok(()),
-        _ => Err(NOT_REMOVED),
+        Some(_) => Err(NOT_REMOVED),
+        None => Err(NOT_KNOWN),
     }
 }
 
