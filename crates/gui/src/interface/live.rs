@@ -181,7 +181,7 @@ fn advice(rejection: Option<FaceQualityRejection>) -> &'static str {
     match rejection {
         Some(FaceQualityRejection::TooClose) => "Move back a little.",
         // A colour camera gives a grey picture when there is too little light.
-        Some(FaceQualityRejection::NoColour) => "Turn on more light.",
+        Some(FaceQualityRejection::NoColour) => "The picture has no colour. Turn on more light.",
         _ => "Come closer and hold still.",
     }
 }

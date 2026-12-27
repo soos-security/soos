@@ -358,6 +358,42 @@ fn test_gcv_empty_preview_before_first_frame_is_not_an_error() {
     server.join().unwrap();
 }
 
+/// DUI121: a service that answers without a picture for longer than a camera needs to start has no
+/// camera to use, and the app says it instead of "Connecting" for ever.
+#[test]
+fn test_dui121_a_camera_that_never_gives_a_picture_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("daemon.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        while read_request(&mut stream).is_some() {
+            if stream
+                .write_all(&encoded(&preview(0, 0, 255, Vec::new())))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let manager = IpcCameraManager::spawn(&sock);
+    let said = || {
+        manager.notify_activity();
+        manager.last_error() == Some(IpcPreviewError::Unavailable)
+    };
+    assert!(!wait_until(Duration::from_secs(3), said), "too early");
+    assert!(wait_until(Duration::from_secs(10), said));
+    assert!(matches!(
+        manager.status(),
+        CameraStatus::Error {
+            kind: CameraErrorKind::SourceUnavailable,
+            ..
+        }
+    ));
+    drop(manager);
+    server.join().unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // GCV15 / GCV16 / GCV17 — #314
 // ---------------------------------------------------------------------------

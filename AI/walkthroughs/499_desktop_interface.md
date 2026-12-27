@@ -1,9 +1,9 @@
 # Walkthrough 499 — New interface of the soos app (GitHub #920)
 
 Branch `feat/gui-interface-rework`. ADR 2026-12-25 "New Interface of the soos App". Spec
-`AI/architect_spec_desktop_interface.md`, plan evaluation `AI/plan_evaluator_report.md`. Look `Docs/UI_DESIGN.md`,
+`AI/architect_spec_desktop_interface.md`. Look `Docs/UI_DESIGN.md`,
 motion `Docs/UI_MOTION.md` section 13, drawings `Docs/SCENE_CRATE.md`, settings `Docs/SETTINGS_CRATE.md`, app
-`Docs/GUI_APPLICATION.md` section 5. Matrix DUI1–DUI120.
+`Docs/GUI_APPLICATION.md` section 5. Matrix DUI1–DUI121.
 
 ## 1. What changes for a person
 
@@ -196,6 +196,10 @@ The owner saw the start-up and the tabs, and agreed to the typeface. Three chang
   picture gives the advice "Turn on more light", in Live and in Enrollment. The app takes that rule from the same file
   as the daemon (DUI120), marks the faces it enrols as colour ones (CCO18), and opens the camera with the same rule
   when the service is paused.
+- **No camera to use.** On a PC without a colour camera the service answers without a picture for ever, and the app
+  stayed on "Connecting to camera". After 5 s it now says that the camera of the service is not available (DUI121).
+- **The closed view** said "soos uses the camera and works normally", which the app cannot know. It now says only that
+  the service does not show the camera to this account.
 - **Settings.** "Preferred sensor" and "Which one is infrared?" are gone: an installed soos ignores
   `sensor_preference`, and a row that does nothing would not be true. "Liveness" no longer speaks of infrared. 92 rows
   instead of 93.

@@ -671,7 +671,7 @@ Failure paths without a daemon or camera (oversized, zero-length and truncated p
 daemon without camera, `EACCES` socket, direct-mode `EACCES` / `EBUSY`) are covered by
 `crates/gui/tests/it/ipc_camera_failure_tests.rs` (matrix CHT5–CHT6, GitHub #198).
 Interface: rows GUX1–GUX13, `crates/gui/tests/it/theme_tests.rs` and
-`crates/gui/tests/it/brand_layout_tests.rs`, and rows DUI30–DUI119 (§5.5). Frame pacing and stable card ids: rows GFP1–GFP3,
+`crates/gui/tests/it/brand_layout_tests.rs`, and rows DUI30–DUI121 (§5.5). Frame pacing and stable card ids: rows GFP1–GFP3,
 `crates/gui/tests/it/ipc_preview_cadence_tests.rs`, `crates/gui/tests/it/worker_pacing_tests.rs` and
 `crates/gui/tests/it/card_id_stability_tests.rs`.
 Core-dump protection: rows GND1–GND3, `crates/gui/tests/process_guard_tests.rs`.
@@ -829,4 +829,4 @@ is built without `accesskit`, so no screen reader hears them yet.
 
 The pages are tested without a window: `crates/gui/tests/common/page_bench.rs` draws a page, moves the pointer, types,
 and reads the texts and the `Ask`. With `SOOS_PAGE_PICTURES=<folder>` it also writes what was drawn as PNG files. Matrix
-rows DUI30 to DUI119.
+rows DUI30 to DUI121.

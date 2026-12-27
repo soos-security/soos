@@ -9,8 +9,8 @@
 //! format or a payload whose length disagrees with the geometry is a protocol error. An empty
 //! preview after the first frame means the daemon camera failed (GitHub #306): the frozen frame
 //! is withdrawn and the source is reported unavailable until frames resume. The daemon sends
-//! frames of an infrared sensor as greyscale (wire format 1, GitHub #305), so they take the
-//! Monochrome PAD path here.
+//! frames of an infrared sensor as greyscale (wire format 1, GitHub #305); the pipeline refuses
+//! them here as it does there (ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven").
 
 use arc_swap::ArcSwapOption;
 use soos_camera_v4l::{
@@ -44,6 +44,10 @@ const RATE_LIMIT_BACKOFF: Duration = Duration::from_millis(250);
 const UNAVAILABLE_BACKOFF: Duration = Duration::from_millis(100);
 /// Delay between reconnection attempts after a transport failure.
 const RECONNECT_DELAY: Duration = Duration::from_millis(200);
+
+/// A camera that gives nothing for this long is not warming up: on a PC without a colour camera the
+/// service answers without a picture for ever.
+const WARM_UP: Duration = Duration::from_secs(5);
 
 /// Without a question from the app for this long, no page shows the camera: the service is asked for
 /// nothing, so its camera goes to sleep.
@@ -109,6 +113,7 @@ impl IpcCameraManager {
         let worker = WorkerState {
             latest_frame: Arc::clone(&latest_frame),
             had_frame: AtomicBool::new(false),
+            empty_since: Mutex::new(None),
             is_ready: Arc::clone(&is_ready),
             running: Arc::clone(&running),
             wanted: Arc::clone(&wanted),
@@ -211,6 +216,8 @@ struct WorkerState {
     latest_frame: Arc<ArcSwapOption<Frame>>,
     /// Whether a frame was ever received (an empty preview then means a camera failure).
     had_frame: AtomicBool,
+    /// Since when the answers hold no picture.
+    empty_since: Mutex<Option<Instant>>,
     is_ready: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     wanted: Arc<AtomicBool>,
@@ -240,6 +247,16 @@ impl WorkerState {
         }
     }
 
+    /// Whether the answers have held no picture for longer than a camera needs to start.
+    fn is_late(&self) -> bool {
+        let mut since = self.empty_since.lock().unwrap_or_else(|e| e.into_inner());
+        since.get_or_insert_with(Instant::now).elapsed() >= WARM_UP
+    }
+
+    fn forget_empty(&self) {
+        *self.empty_since.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     fn not_ready(&self) {
         self.is_ready.store(false, Ordering::Release);
     }
@@ -249,6 +266,7 @@ impl WorkerState {
         self.not_ready();
         self.latest_frame.store(None);
         self.had_frame.store(false, Ordering::Release);
+        self.forget_empty();
         *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.status.set(CameraStatus::Starting);
     }
@@ -437,15 +455,16 @@ fn poll_once(stream: &mut UnixStream, uid: u32, state: &WorkerState, answered: b
         Ok(Some(frame)) => {
             state.latest_frame.store(Some(Arc::new(frame)));
             state.had_frame.store(true, Ordering::Release);
+            state.forget_empty();
             state.set_error(None);
             state.is_ready.store(true, Ordering::Release);
             PollStep::Cadence
         }
         Ok(None) => {
-            // Before the first frame an empty preview means the daemon camera is warming up.
-            // After it, the daemon camera failed (GitHub #306): withdraw the frozen frame and
+            // Before the first frame an empty preview means the daemon camera is warming up, for a
+            // few seconds. After it, the daemon camera failed (GitHub #306): withdraw the frozen frame and
             // its overlays and say so, instead of staying Ready on the last frame.
-            if state.had_frame.load(Ordering::Acquire) {
+            if state.had_frame.load(Ordering::Acquire) || state.is_late() {
                 state.not_ready();
                 state.latest_frame.store(None);
                 state.set_error(Some(IpcPreviewError::Unavailable));
@@ -501,6 +520,7 @@ fn run_ipc_camera_worker(socket_path: PathBuf, state: &WorkerState) {
         let mut stream = match UnixStream::connect(&socket_path) {
             Ok(s) => s,
             Err(_) => {
+                state.forget_empty();
                 state.set_error(Some(IpcPreviewError::Io));
                 state.not_ready();
                 thread::sleep(RECONNECT_DELAY);
@@ -534,6 +554,8 @@ fn run_ipc_camera_worker(socket_path: PathBuf, state: &WorkerState) {
         if renew {
             continue;
         }
+        // A service that comes back starts its camera again.
+        state.forget_empty();
         state.not_ready();
         if state.running.load(Ordering::Acquire) {
             thread::sleep(UNAVAILABLE_BACKOFF);

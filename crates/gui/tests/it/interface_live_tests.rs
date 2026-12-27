@@ -206,7 +206,7 @@ fn test_dui43_the_score_tile_says_what_this_frame_proves_and_nothing_else() {
             Some(&unsure(Some(FaceQualityRejection::NoColour))),
             NOBODY,
             "No reading",
-            "Turn on more light.",
+            "The picture has no colour. Turn on more light.",
         ),
         // The likeness of a photo is never shown, however high it is.
         (
@@ -714,7 +714,7 @@ fn test_dui46_the_picture_says_what_is_wrong_and_offers_the_way_out() {
         (
             blocked(closed, false),
             "Camera view is off for your account",
-            "soos uses the camera and works normally. You can allow the view in Settings, Camera.",
+            "The service does not show the camera to this account. This does not change face unlock. You can allow the view in Settings, Camera.",
             vec![settings.clone()],
         ),
         (
