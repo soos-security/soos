@@ -23,6 +23,7 @@ use super::shell::{self, Page, Service};
 use super::Ask;
 use crate::daemon_control::DaemonState;
 use crate::preferences::Preferences;
+use crate::proximity_status::StatusRow;
 use crate::settings_state::{on_page, Reading};
 use crate::{motion, theme};
 
@@ -79,6 +80,8 @@ pub struct View<'a> {
     pub warned: Option<&'static str>,
     /// The models were checked when the app started.
     pub models_verified: bool,
+    /// What the service says of the nearby phone, while it follows one.
+    pub nearby: Option<StatusRow>,
 }
 
 /// What the page draws with, kept from one frame to the next.

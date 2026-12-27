@@ -3,7 +3,7 @@
 Branch `feat/gui-interface-rework`. ADR 2026-12-25 "New Interface of the soos App". Spec
 `AI/architect_spec_desktop_interface.md`. Look `Docs/UI_DESIGN.md`,
 motion `Docs/UI_MOTION.md` section 13, drawings `Docs/SCENE_CRATE.md`, settings `Docs/SETTINGS_CRATE.md`, app
-`Docs/GUI_APPLICATION.md` section 5. Matrix DUI1–DUI124.
+`Docs/GUI_APPLICATION.md` section 5. Matrix DUI1–DUI128.
 
 ## 1. What changes for a person
 
@@ -227,13 +227,38 @@ The owner asked for them to be met before the merge. The places, colours and mov
   seen: the letters keep their widths and are a fraction of a pixel lower or softer. With hinting, the pictures of
   the README were the same as before but for eight points that differ by one level out of 255. They are drawn again.
 
-## 9. Limits and what is left
+## 9. The code that links a phone (2026-12-27)
+
+The first trial by the owner found that nothing in the app could link a phone, while the tour and the note of a pairing
+that is not valid both sent people to "Settings, Phone". The rows were in the catalogue and hidden until #920.7. The
+owner chose to have the code in the app before the merge.
+
+- **"Link another phone" has the button "Show the code"** (DUI125 to DUI127). It opens a dialog with the symbol to scan
+  and the time that is left. When a new passkey is registered the dialog says that a phone was linked. The other states
+  say what to do: a new code, two commands to unlink a phone when four are linked, or "Try again".
+- **How.** The new module `phone_link` of `soos-gui-onboarding` runs `soos-remote phone`, reads the symbol out of its
+  half blocks and wipes what it read. `soos-remote` is not changed, no crate is added, and who may link a phone is still
+  decided there. The rules, L1 to L8, are in section 9 of the spec.
+- **The program is `~/.local/bin/soos-remote`**, the one of the unit, with the home folder that the password database
+  gives. The terminal of the owner did not find `soos-remote` by its name, so the commands that the dialog shows are
+  written with their folder too.
+- **"Bluetooth pairing" is on the page** with its commands and the state that the service gives, or "Unknown"
+  (DUI128). Its sentence no longer says "Not known" while the state is known.
+- **Contracts.** DUI64 listed "Show the code" among the words that this version must not show, because it did nothing.
+  It does now, so the word left that list and DUI127 says when it is there. The snapshot of the catalogue has the new
+  sentence.
+- **Text of ATW6 kept in step.** The tests of the app read `crates/gui/tests/phone_code.txt`, a false code. A test of
+  `soos-remote` fails when its output is no longer that text.
+
+## 10. Limits and what is left
 
 - Not seen with a real camera nor with a real administrator prompt: DUI109, by the owner.
 - The menu of the service says "Face unlock is turned on" where the approved text said "ready": lost mode refuses the
   face too, and only an administrator can read it. #920.6 brings that reading.
 - No screen reader hears the app yet: every control has its name, eframe is built without `accesskit`.
-- The values of `daemon.toml` are read only. One Save with one password is #920.6, the phone tile #920.7, each in its
-  own pull request.
+- The values of `daemon.toml` are read only. One Save with one password is #920.6, the drawn phone with its battery #920.7,
+  each in its own pull request. The list of the linked phones, the devices that get the alerts and "Sign out every phone"
+  come with #920.7 too.
+- The code was read back from the pixels that the app draws, not yet scanned with a real phone: DUI109.
 - `[auth] extra_face_services` (lock screens added by hand) and `unlock_history` (history for the phone) are not on the
   page yet: #920.6 writes the first, step S5 of `AI/architect_spec_phone_activity.md` adds the second.

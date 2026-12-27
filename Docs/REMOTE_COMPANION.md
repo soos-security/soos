@@ -2185,8 +2185,8 @@ PC is unreachable, and the Bluetooth proximity token (below). Its application id
 
 1. On the PC, run `scripts/setup.sh` (Tailscale login and Funnel, as for the web app).
 2. On the phone, install Tailscale and sign in to the same tailnet.
-3. On the PC, show the pairing QR code (today: run `soos-remote phone` in a terminal; the `soos`
-   desktop app will show it once its rework lands) and scan it with the phone camera. Chrome
+3. On the PC, show the pairing QR code (in the `soos` desktop app: Settings, Phone, **Show the
+   code**; in a terminal: `~/.local/bin/soos-remote phone`) and scan it with the phone camera. Chrome
    opens the companion page with the one-time enrollment code filled in: create the passkey,
    then tap **Open in the soos app**. The first time, this downloads `soos-android.apk` from the
    latest GitHub release; open it, allow the install, then tap the link again. The app shows the
@@ -3199,8 +3199,9 @@ reason classes.
     server cannot tell the copies apart. Do not share it; the `credential` fingerprint of the
     audit lines and the activity notices of section 2d make such use visible, not impossible.
   - **soos never shows a QR code** to sign in, unlock or open the camera. The only QR code is
-    the pairing code that `soos-remote phone` prints in your own terminal; it opens the soos
-    address itself to register a passkey over the tailnet. A cross-device sign-in (the "use a phone" QR code
+    the pairing code that `soos-remote phone` prints in your own terminal, or that the desktop
+    app shows after a click on **Show the code**; it opens the soos address itself to register
+    a passkey over the tailnet. A cross-device sign-in (the "use a phone" QR code
     of a browser on another computer, then Bluetooth proximity) lets that other computer ask
     your phone to approve a soos prompt on the real soos address: approving it there hands
     that screen the sign-in, the unlock or the camera view. The page names the action before

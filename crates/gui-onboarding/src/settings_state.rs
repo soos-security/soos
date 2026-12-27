@@ -37,12 +37,10 @@ use crate::privileged::Notify;
 pub const AS_ROOT: &str = "Open soos as your own user to change this.";
 
 /// Rows that need a command or a list of a later step: they are not on the page yet.
-const LATER: [&str; 11] = [
+const LATER: [&str; 9] = [
     "phones.linked",
     "phones.notifications",
     "phones.sign_out",
-    "phones.link",
-    "phones.nearby",
     "keys.list",
     "keys.one",
     "latch.lost-mode",

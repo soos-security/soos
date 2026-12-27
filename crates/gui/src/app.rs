@@ -57,6 +57,7 @@ use crate::motion::{self, portal::PortalReader, MotionControl, MotionPrefs};
 use crate::onboarding::{
     should_show_tour, tour_state_path, FeatureSnapshot, Tour, TourLoad, TourStore,
 };
+use crate::phone_link::{Companion, PhoneLink, SystemCompanion};
 use crate::preferences::{Preferences, PreferencesStore};
 use crate::privileged::{
     PkexecExecutor, PrivilegedAction, PrivilegedOutcome, TaskRunner, NOT_ALLOWED,
@@ -234,6 +235,10 @@ pub struct SoosApp {
     /// Experimental sonar row of the Analysis tile of Live (GitHub #819 PR 4): one bounded read of
     /// `daemon.toml` at most every two seconds; never any audio.
     sonar: SonarPoll,
+    /// The code that links a phone, while its dialog is open.
+    link: Option<PhoneLink>,
+    /// Finds `soos-remote`, on the thread that runs it.
+    companion: fn() -> Option<Box<dyn Companion>>,
 }
 
 /// A question that waits for its answer.
@@ -446,6 +451,8 @@ impl SoosApp {
             sonar: SonarPoll::new(std::path::PathBuf::from(
                 crate::feature_control::DAEMON_CONFIG_PATH,
             )),
+            link: None,
+            companion: SystemCompanion::of_this_account,
         };
         motion::install_prefs(&cc.egui_ctx, MotionPrefs::REDUCED);
         app.refresh_features();
@@ -1328,6 +1335,8 @@ impl SoosApp {
 
     /// Carries out what the person asked for.
     fn carry_out(&mut self, ctx: &egui::Context, ask: Ask) {
+        // Whatever else is asked, a change of page above all: the code of a phone leaves the screen.
+        self.link = None;
         match ask {
             Ask::Open(AppTab::GuidedEnrollment) => self.open_enrollment(None),
             Ask::Open(tab) => {
@@ -1393,6 +1402,7 @@ impl SoosApp {
             }
             Ask::Turn(name, on) => self.turn(name, on, false),
             Ask::Commands(name) => self.show_commands(name),
+            Ask::LinkPhone => self.link_phone(ctx),
             Ask::Prefer(preferences) => self.prefer(preferences),
             Ask::PlayOpening => self.play_opening(ctx),
             Ask::Tour => {
@@ -1411,6 +1421,10 @@ impl SoosApp {
         }
         dialogs::waiting(ctx, unit, self.prompt_open());
         if self.prompt_open() {
+            return;
+        }
+        if self.link.is_some() {
+            self.render_link(ctx, unit);
             return;
         }
         let Some(dialog) = self.dialog.clone() else {

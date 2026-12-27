@@ -250,8 +250,11 @@ pub(super) const SECTION: Section = Section {
                 Entry {
                     name: "phones.nearby",
                     title: "Bluetooth pairing",
-                    sentence: "Not known: soos follows the phone only while one of these options \
-                               is on",
+                    sentence: "soos can notice by Bluetooth that your phone is near.",
+                    more: &[
+                        "soos follows the phone only while one of the options below is on. Until \
+                         then it does not know whether a phone is paired.",
+                    ],
                     kind: Kind::AdministratorNow,
                     store: Store::Elsewhere("/run/soos/proximity-status"),
                     buttons: &["Pair", "Unpair", "Show"],

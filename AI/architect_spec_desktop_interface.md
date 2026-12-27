@@ -291,3 +291,32 @@ pull request lists the old and the new assertion side by side.
 3. Shell and Live, then Enrollment and Profiles, then Settings and tour, then the opening.
 4. `soos-admin settings apply` and the checks of `soos-remote`, in their own pull request.
 5. Phone tile, README pictures, measures, removal of the unused drawing code.
+
+## 9. The code that links a phone (first part of #920.7)
+
+Owner trial of 2026-12-27: the page sent people to "Settings, Phone", where nothing could link a phone. Owner choice of
+the same day: the code is shown in the app, in this pull request. The drawn phone, its battery and its options stay for
+#920.7. The rows "Phone N", "Notification devices" and "Sign out every phone" stay hidden.
+
+**Path.** "Link another phone", button "Show the code" → a thread runs `soos-remote passkeys list`, then
+`soos-remote phone`, reads the symbol and hands it to the window. Every two seconds it lists the passkeys again: a new
+one means that the phone is linked. `soos-remote` is not changed: who may link a phone, the tailnet rule of the
+registration, the five minutes and the three wrong tries are its own.
+
+| | Rule | Test |
+|---|---|---|
+| L1 | Nothing runs before the click. The code is asked once per click, on a thread of its own | DUI127 |
+| L2 | The code travels through the standard output of the child only: never an argument, the environment, a file, a log, the clipboard, a text on screen or the name of a control | DUI125, DUI127 |
+| L3 | Output of at most 16 KiB, read into memory reserved beforehand (no copy is left behind by a buffer that grows) and wiped, as are the modules of the symbol. Their `Debug` says nothing | DUI125 |
+| L4 | Only a whole symbol is drawn: square, odd side from 29 to 185, four light modules around it, the four half blocks only, followed by the address. Anything else is "could not be made" | DUI125 |
+| L5 | The program is `<home of the account>/.local/bin/soos-remote`, the one of the user unit, with the home of the password database and not of `HOME`; never through a shell nor `PATH`. An app that runs as root never runs it | DUI126 |
+| L6 | The picture leaves when the dialog closes, on a change of page, when a phone is linked and after five minutes, by the clock that never goes back and by the one of the wall, whichever comes first (a suspended PC) | DUI126, DUI127 |
+| L7 | Each run ends within ten seconds or is killed and reaped. The thread ends with the dialog | DUI126 |
+| L8 | With four passkeys no code is asked: the companion would refuse the fifth | DUI126 |
+
+**Accepted.** Closing the dialog does not take the code back: the phone may be making its passkey at that moment. It
+stays usable until its five minutes are over, once, from the tailnet. What the graphics library copied of the symbol is
+not wiped: the same lasts for any text on screen.
+
+**Phone nearby.** "Bluetooth pairing" is on the page with its commands (decision D: `soos-admin proximity pair` needs the
+administrator and a comparison of two screens). It says what `/run/soos/proximity-status` says, or "Unknown" (DUI128).

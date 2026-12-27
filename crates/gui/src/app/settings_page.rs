@@ -1,17 +1,22 @@
 //! What the window does for its Settings page and for its own preferences (GitHub #920).
 
+use std::sync::Arc;
+use std::time::Instant;
+
 use eframe::egui;
 
 use super::{sentence, Dialog, Failure, SoosApp};
 use crate::feature_control::{FeatureAction, FeatureOutcome, FeatureRunnerError};
 use crate::interface::controls::Kind;
-use crate::interface::dialogs::{self, Question};
+use crate::interface::dialogs::{self, LinkAnswer, Question, MAKE_ROOM};
 use crate::interface::grid::Unit;
 use crate::interface::live::Layers;
 use crate::interface::settings;
 use crate::interface::shell::Page;
 use crate::interface::Ask;
+use crate::phone_link::{Pace, PhoneLink};
 use crate::preferences::{preferences_path, Preferences, PreferencesStore};
+use crate::proximity_status::{proximity_rows, ProximityView};
 use crate::settings_state::{done, Sheet, Turn};
 
 /// The preferences of the person who runs the app: their file and what it holds. A file in the
@@ -32,6 +37,10 @@ impl SoosApp {
     /// Draws the Settings page.
     pub(super) fn settings_page(&mut self, page: &mut Page<'_>) -> Option<Ask> {
         let service = self.service();
+        let nearby = match self.proximity.view_at(Instant::now()) {
+            ProximityView::Off => None,
+            view => proximity_rows(view).into_iter().next(),
+        };
         let view = settings::View {
             reading: self.reading.as_ref(),
             service,
@@ -41,6 +50,7 @@ impl SoosApp {
             motion_reduced: crate::motion::prefs(page.ui.ctx()).reduced,
             warned: self.warning(&self.render_notices()),
             models_verified: self.models_verified,
+            nearby,
         };
         settings::show(page, &view, &mut self.look.settings)
     }
@@ -170,6 +180,32 @@ impl SoosApp {
         let entry = soos_settings::entry(name);
         if let Some((reading, entry)) = self.reading.as_ref().zip(entry) {
             self.dialog = Some(Dialog::Commands(reading.sheet(entry, None)));
+        }
+    }
+
+    /// Asks for a code that links a phone. The one on screen, if any, goes.
+    pub(super) fn link_phone(&mut self, ctx: &egui::Context) {
+        let ctx = ctx.clone();
+        let notify = Arc::new(move || ctx.request_repaint());
+        self.link = Some(PhoneLink::start(self.companion, Pace::default(), notify));
+    }
+
+    /// The code that links a phone, until the person leaves it.
+    pub(super) fn render_link(&mut self, ctx: &egui::Context, unit: Unit) {
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        let left = link.left();
+        match dialogs::link(ctx, unit, link.step(), left) {
+            Some(LinkAnswer::Close) => self.link = None,
+            Some(LinkAnswer::Again) => self.link_phone(ctx),
+            Some(LinkAnswer::Copy(step)) => {
+                if let Some((_, run)) = MAKE_ROOM.get(step) {
+                    ctx.copy_text((*run).to_owned());
+                    self.message.say("Command copied");
+                }
+            }
+            None => {}
         }
     }
 

@@ -13,6 +13,7 @@ pub mod feature_control;
 pub mod intruder_switch;
 pub mod lock_eyes_switch;
 pub mod onboarding;
+pub mod phone_link;
 pub mod preferences;
 pub mod privileged;
 pub mod settings_state;

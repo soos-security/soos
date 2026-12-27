@@ -240,6 +240,14 @@ fn test_atw6_phone_lines_layout() {
     assert_eq!(with_code.len(), 1);
 }
 
+/// The desktop app reads the symbol out of this output (GitHub #920): its tests use this very text.
+#[test]
+fn test_atw6_the_desktop_app_reads_this_very_output() {
+    let mut said = phone_lines(RP_ID, &scripted_code()).unwrap().join("\n");
+    said.push('\n');
+    assert_eq!(said, include_str!("../../../gui/tests/phone_code.txt"));
+}
+
 // ---------------------------------------------------------------------------------------
 // Shared code issuance (enroll-code and phone)
 // ---------------------------------------------------------------------------------------

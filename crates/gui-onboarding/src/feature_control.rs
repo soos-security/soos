@@ -18,7 +18,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -787,29 +787,7 @@ impl ProgramRunner for SystemProgramRunner {
             None => child
                 .wait()
                 .map_err(|e| format!("failed to wait ({})", e.kind()))?,
-            Some(limit) => {
-                let start = Instant::now();
-                loop {
-                    match child.try_wait() {
-                        Ok(Some(status)) => break status,
-                        Ok(None) if start.elapsed() < limit => thread::sleep(CHILD_POLL),
-                        Ok(None) => {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            return Err(format!(
-                                "{} did not answer within {} ms",
-                                display_name(Path::new(program)),
-                                limit.as_millis()
-                            ));
-                        }
-                        Err(e) => {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            return Err(format!("failed to wait ({})", e.kind()));
-                        }
-                    }
-                }
-            }
+            Some(limit) => wait_within(&mut child, limit, &display_name(Path::new(program)))?,
         };
         // Outputs read here are tiny (a few short lines) and the child has exited: the pipe
         // holds everything it wrote. The read is still bounded.
@@ -823,6 +801,28 @@ impl ProgramRunner for SystemProgramRunner {
             stdout,
         })
     }
+}
+
+/// Waits for `child`, which is killed and reaped after `limit`. `name` is for the message.
+pub(crate) fn wait_within(
+    child: &mut Child,
+    limit: Duration,
+    name: &str,
+) -> Result<ExitStatus, String> {
+    let start = Instant::now();
+    let failed = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if start.elapsed() < limit => thread::sleep(CHILD_POLL),
+            Ok(None) => {
+                break format!("{name} did not answer within {} ms", limit.as_millis());
+            }
+            Err(e) => break format!("failed to wait ({})", e.kind()),
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(failed)
 }
 
 // ---------------------------------------------------------------------------------------------

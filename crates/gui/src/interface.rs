@@ -73,6 +73,8 @@ pub enum Ask {
     Turn(&'static str, bool),
     /// Show the commands of the row of the settings with this name.
     Commands(&'static str),
+    /// Show the code that links a phone.
+    LinkPhone,
     /// Keep these choices for the app.
     Prefer(Preferences),
     /// Play the start-up now.

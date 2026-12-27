@@ -64,6 +64,7 @@ mod onboarding_audit_tests;
 mod onboarding_feature_tests;
 mod onboarding_state_tests;
 mod onboarding_view_tests;
+mod phone_link_tests;
 mod profiles_lazy_load_tests;
 mod program_path_tests;
 mod remote_android_edit_tests;

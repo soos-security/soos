@@ -14,8 +14,8 @@ Only `soos-gui` depends on it. `soos-gui` re-exports its modules under the names
 (`soos_gui::privileged`, `soos_gui::onboarding`, …), so no caller changed.
 
 It is a business crate: `#![forbid(unsafe_code)]`, workspace lints, no egui, no Tokio, no socket. It starts a program
-only through `Command` with an absolute path and a fixed list of arguments (`/usr/bin/pkexec`, `/usr/bin/systemctl`),
-never through a shell.
+only through `Command` with an absolute path and a fixed list of arguments (`/usr/bin/pkexec`, `/usr/bin/systemctl` and
+the `~/.local/bin/soos-remote` of the account), never through a shell.
 
 ## 2. Modules
 
@@ -26,6 +26,7 @@ never through a shell.
 | `feature_control` | State and change of each feature (`FeatureAction`, `FeatureRunner`, `probe_snapshot`); a key of `remote.toml` is only ever turned **off**, by an exact line edit checked by a parse and written atomically |
 | `onboarding` | The nine features of the tour: words, states, what a switch may do (`toggle_route`), the pages of the tour, the note that it was seen, and the bounded readers and writers of the person's own files |
 | `intruder_switch`, `lock_eyes_switch` | The intruder alarm (GitHub #743) and the eyes of the lock screen (GitHub #840) |
+| `phone_link` | The code that links a phone: runs `soos-remote phone`, reads the symbol (`Picture`), and follows it until a phone is linked or the code expires (`PhoneLink`, `Step`). What holds the code is wiped and prints nothing. Rules L1 to L8: `AI/architect_spec_desktop_interface.md` section 9 |
 | `settings_state` | What the Settings page shows and does: see section 3 |
 | `preferences` | The person's choices for the app itself: see section 4 |
 

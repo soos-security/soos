@@ -432,5 +432,7 @@ pub fn capture_app(
         // Nor the security key settings or status (GitHub #817).
         hwkey: crate::hwkey_status::HwkeyPoll::disabled(),
         sonar: crate::sonar_status::SonarPoll::disabled(),
+        link: None,
+        companion: || None,
     })
 }

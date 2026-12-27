@@ -370,7 +370,7 @@ Accept only passkeys that never leave one device. Most phones copy their passkey
 
 -- Phone nearby
 
-Bluetooth pairing. Not known: soos follows the phone only while one of these options is on
+Bluetooth pairing. soos can notice by Bluetooth that your phone is near.
   name: phones.nearby
   buttons: Pair, Unpair, Show
   stored: /run/soos/proximity-status
@@ -384,6 +384,7 @@ Bluetooth pairing. Not known: soos follows the phone only while one of these opt
   says: [off] Bluetooth is off
   says: [no adapter] No Bluetooth adapter
   says: [error] Bluetooth error
+  more: soos follows the phone only while one of the options below is on. Until then it does not know whether a phone is paired.
   command: On the phone, hold the soos icon, open Proximity token and tap Use this phone as a proximity token. Then run these commands and compare the code on both screens.
     : sudo soos-admin proximity pair
     : sudo systemctl restart soos-daemon

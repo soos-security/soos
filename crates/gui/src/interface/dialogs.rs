@@ -1,11 +1,23 @@
 //! The questions the window asks: a title, what it means, and the answers. The words are final
 //! (`Docs/UI_DESIGN.md`); the answer that changes nothing always comes first and takes the keyboard.
 
-use eframe::egui::{Context, Id, Label, RichText, ScrollArea, Sense, Ui, Vec2};
+#![allow(
+    unknown_lints,
+    clippy::arithmetic_side_effects,
+    reason = "GUI coordinate calculations on bounded f32 values"
+)]
+
+use std::time::Duration;
+
+use eframe::egui::{
+    pos2, vec2, Context, Id, Label, Mesh, Rect, RichText, ScrollArea, Sense, Ui, Vec2, WidgetInfo,
+    WidgetType,
+};
 
 use super::controls::Kind;
 use super::grid::Unit;
 use super::shell::{self, DIALOG_W};
+use crate::phone_link::{Picture, Step};
 use crate::{brand, motion, theme};
 
 /// How long an administrator prompt may stay open before the window says that it waits.
@@ -104,6 +116,112 @@ fn waiting_line(ui: &mut Ui, unit: Unit, text: &str) {
         brand::paint_star_rotated(ui, star, theme::BLUE, angle);
         ui.vertical(|ui| shell::words(ui, unit, text, 27.0));
     });
+}
+
+/// What the person answers to the code of a phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkAnswer {
+    /// Leave: the code goes.
+    Close,
+    /// Make a new code.
+    Again,
+    /// Copy the command of this number.
+    Copy(usize),
+}
+
+/// The commands that make room for a phone, with what they do.
+pub const MAKE_ROOM: [(&str, &str); 2] = [
+    (
+        "See the linked phones, each with its number:",
+        "~/.local/bin/soos-remote passkeys list",
+    ),
+    (
+        "Unlink one: write its number in place of N.",
+        "~/.local/bin/soos-remote passkeys remove N",
+    ),
+];
+
+/// The code that links a phone, from its making to its end. `left`: how long it can still be used.
+pub fn link(ctx: &Context, unit: Unit, step: &Step, left: Duration) -> Option<LinkAnswer> {
+    let (answer, leave) = shell::dialog(ctx, unit, "link", DIALOG_W, |ui, opens| {
+        shell::heading(ui, unit, "Link a phone", 40.0);
+        let mut copy = None;
+        let mut again = None;
+        match step {
+            Step::Preparing => waiting_line(ui, unit, "Making the code..."),
+            Step::Code(picture) => {
+                shell::words(ui, unit, SCAN, 27.0);
+                symbol(ui, unit, picture);
+                // Rounded up: the last second is a second.
+                let s = left.as_secs().saturating_add(1).min(300);
+                let clock = format!("Valid for {}:{:02}. It works once.", s / 60, s % 60);
+                shell::words(ui, unit, &clock, 25.0);
+                ui.ctx().request_repaint_after(Duration::from_millis(500));
+            }
+            Step::Linked => shell::words(ui, unit, LINKED, 27.0),
+            Step::Expired => {
+                shell::words(ui, unit, "This code has expired.", 27.0);
+                again = Some("New code");
+            }
+            Step::Full => {
+                let commands = MAKE_ROOM.map(|(say, run)| (say.to_owned(), run.to_owned()));
+                shell::words(ui, unit, FULL, 27.0);
+                copy = steps(ui, unit, &commands);
+            }
+            Step::Failed => {
+                cause_line(ui, unit, "The code could not be made.");
+                shell::words(ui, unit, FAILED, 27.0);
+                again = Some("Try again");
+            }
+        }
+        let mut answers = vec![(Kind::Quiet, "Close", true)];
+        answers.extend(again.map(|again| (Kind::Primary, again, true)));
+        match shell::dialog_buttons(ui, unit, &answers, opens.then_some(0)) {
+            Some(0) => Some(LinkAnswer::Close),
+            Some(_) => Some(LinkAnswer::Again),
+            None => copy.map(LinkAnswer::Copy),
+        }
+    });
+    answer.or(leave.then_some(LinkAnswer::Close))
+}
+
+const SCAN: &str =
+    "On the phone, turn on Tailscale, signed in to your account. Then scan this code \
+                    with the camera and create the passkey. Keep the code to yourself.";
+const LINKED: &str = "A phone was linked. The page of this PC now opens on it with its passkey.";
+const FULL: &str = "Four phones are linked already, and this PC accepts no more. Unlink one, then \
+                    show the code again.";
+const FAILED: &str = "Check that the phone companion is on, then try again.";
+
+/// The symbol, dark on white. A module is a whole number of pixels, so that a phone reads it.
+fn symbol(ui: &mut Ui, unit: Unit, picture: &Picture) {
+    let px = ui.ctx().pixels_per_point();
+    let most = unit.px(620.0).min(ui.ctx().content_rect().height() * 0.45);
+    let module = (most * px / picture.side() as f32).floor().max(2.0) / px;
+    let side = module * picture.side() as f32;
+    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), side), Sense::hover());
+    response.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::Image, true, "Code to scan with the phone")
+    });
+    let whole = |at: f32| (at * px).round() / px;
+    let from = pos2(whole(row.center().x - side / 2.0), whole(row.min.y));
+    let ground = Rect::from_min_size(from, Vec2::splat(side));
+    ui.painter()
+        .rect_filled(ground, unit.radius(), theme::WHITE);
+    let mut mesh = Mesh::default();
+    for (y, row) in picture.rows().enumerate() {
+        let mut x = 0;
+        // Neighbours are one surface: no line of light between them.
+        for run in row.chunk_by(|a, b| a == b) {
+            if run.first() == Some(&true) {
+                let at = from + vec2(x as f32, y as f32) * module;
+                let size = vec2(run.len() as f32, 1.0) * module;
+                mesh.add_colored_rect(Rect::from_min_size(at, size), theme::INK);
+            }
+            x += run.len();
+        }
+    }
+    ui.painter().add(mesh);
 }
 
 /// Says that the system asks for the administrator password in its own window, while it does. The

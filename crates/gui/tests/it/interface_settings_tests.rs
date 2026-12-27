@@ -11,17 +11,19 @@
 
 use std::time::Duration;
 
-use eframe::egui::{pos2, Event, Key, Rect};
+use eframe::egui::{pos2, vec2, Event, Key, Rect, Shape};
 use soos_gui::app::AppTab;
 use soos_gui::daemon_control::DaemonState;
 use soos_gui::interface::controls::Kind;
-use soos_gui::interface::dialogs::{self, Question};
+use soos_gui::interface::dialogs::{self, LinkAnswer, Question};
 use soos_gui::interface::grid::Grid;
 use soos_gui::interface::settings::{self, State, View, DOCUMENTATION};
 use soos_gui::interface::shell::{Face, Page, Service, Veil};
 use soos_gui::interface::Ask;
 use soos_gui::motion::MotionPrefs;
+use soos_gui::phone_link::{Picture, Step};
 use soos_gui::preferences::Preferences;
+use soos_gui::proximity_status::{proximity_rows, ProximityView, StatusRow};
 use soos_gui::settings_state::Reading;
 use soos_settings::{entries, Value, SECTIONS};
 
@@ -40,6 +42,7 @@ struct Settings {
     forced: bool,
     reduced: bool,
     warned: Option<&'static str>,
+    nearby: Option<StatusRow>,
     state: State,
 }
 
@@ -55,6 +58,7 @@ impl Settings {
             forced: false,
             reduced: false,
             warned: None,
+            nearby: None,
             state: State::default(),
         };
         settings.draw();
@@ -87,6 +91,7 @@ impl Settings {
             motion_reduced: self.reduced,
             warned: self.warned,
             models_verified: true,
+            nearby: self.nearby,
         };
         let state = &mut self.state;
         act(&mut self.bench, &mut |page| {
@@ -143,6 +148,20 @@ impl Settings {
     fn place(&self, text: &str) -> Rect {
         self.bench.place(text)
     }
+
+    /// What the row with this title says at its right end, before its button.
+    fn near_the_row(&self, title: &str) -> String {
+        let row = self.place(title);
+        let words = self.bench.words().into_iter();
+        let mut right: Vec<(String, Rect)> = words
+            .filter(|(_, place)| {
+                place.min.x > self.page().center().x
+                    && (place.center().y - row.center().y).abs() < 24.0
+            })
+            .collect();
+        right.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+        right.first().unwrap().0.clone()
+    }
 }
 
 /// DUI64: each section shows its title, its sentence and every row of the catalogue that is on the
@@ -194,7 +213,6 @@ fn test_dui64_nothing_is_offered_that_the_app_does_not_do() {
             "Lost mode",
             "Unlink",
             "Sign out",
-            "Show the code",
             "Diagnostic report",
             "Restore",
             "Save",
@@ -202,6 +220,66 @@ fn test_dui64_nothing_is_offered_that_the_app_does_not_do() {
             assert!(!settings.bench.says(absent), "{absent}: {}", section.title);
         }
     }
+}
+
+/// DUI127: a phone can be linked from the page, and only when the companion can answer it.
+#[test]
+fn test_dui127_the_page_offers_the_code_when_a_phone_can_be_linked() {
+    let mut settings = Settings::still();
+    settings.open("Phone");
+    assert_eq!(settings.click("Show the code"), Some(Ask::LinkPhone));
+    settings.busy = true;
+    settings.draw();
+    assert_eq!(settings.click("Show the code"), None);
+    settings.busy = false;
+
+    let known = &mut settings.reading.as_mut().unwrap().known;
+    known
+        .values
+        .insert("unit.soos-remote", Value::Switch(false));
+    settings.draw();
+    assert!(settings.bench.says("Link another phone"));
+    assert!(!settings.bench.says("Show the code"));
+
+    settings.reading = Some(reading("", ""));
+    settings.draw();
+    assert!(!settings.bench.says("Show the code"));
+
+    let mut as_root = reading("", REMOTE);
+    as_root.features.running_as_root = true;
+    settings.reading = Some(as_root);
+    settings.draw();
+    assert!(!settings.bench.says("Show the code"));
+}
+
+/// DUI128: the nearby phone has its row and its commands. The row says what the service says, and
+/// Unknown while the service does not follow a phone.
+#[test]
+fn test_dui128_the_nearby_phone() {
+    let mut settings = Settings::still();
+    settings.bench = Bench::new([DESIGN[0], 3000.0], MotionPrefs::REDUCED);
+    settings.size = [DESIGN[0], 3000.0];
+    settings.open("Phone");
+    let entry = soos_settings::entry("phones.nearby").unwrap();
+    let row = settings.reading.as_ref().unwrap().row(entry);
+    assert!(row.commands);
+    let sheet = settings.reading.as_ref().unwrap().sheet(entry, None);
+    assert!(sheet
+        .steps
+        .iter()
+        .any(|(_, run)| run.contains("sudo soos-admin proximity pair")));
+    assert_eq!(settings.near_the_row("Bluetooth pairing"), "Unknown");
+
+    let [phone, _] = proximity_rows(ProximityView::Unreadable);
+    settings.nearby = Some(phone);
+    settings.draw();
+    assert_eq!(settings.near_the_row("Bluetooth pairing"), "Not known");
+    settings.nearby = Some(StatusRow {
+        value: "Near",
+        ..phone
+    });
+    settings.draw();
+    assert_eq!(settings.near_the_row("Bluetooth pairing"), "Near");
 }
 
 /// DUI64: before the first reading nothing is on or off, and nothing can be changed.
@@ -694,6 +772,106 @@ fn test_dui87_a_setting_that_does_not_work_is_whole_when_its_section_opens() {
             settings.draw();
             assert!((settings.bench.strength(said) - 1.0).abs() < 1e-6, "{said}");
             assert_eq!(settings.place(said), place, "{said} moves");
+        }
+    }
+}
+
+/// DUI127: each state of the code says what it is, offers what helps, and lets the person leave. The
+/// symbol lies on white, its modules are whole pixels, and it is whole in the smallest window too.
+#[test]
+fn test_dui127_the_dialog_of_the_code() {
+    let picture = || Picture::read(include_bytes!("../phone_code.txt")).unwrap();
+    let four_minutes = Duration::from_millis(246_500);
+    for (step, says, other) in [
+        (Step::Preparing, "Making the code...", None),
+        (
+            Step::Code(picture()),
+            "Valid for 4:07. It works once.",
+            None,
+        ),
+        (
+            Step::Linked,
+            "A phone was linked. The page of this PC now opens on it with its passkey.",
+            None,
+        ),
+        (
+            Step::Expired,
+            "This code has expired.",
+            Some(("New code", LinkAnswer::Again)),
+        ),
+        (
+            Step::Full,
+            "~/.local/bin/soos-remote passkeys list",
+            Some(("Copy", LinkAnswer::Copy(0))),
+        ),
+        (
+            Step::Failed,
+            "The code could not be made.",
+            Some(("Try again", LinkAnswer::Again)),
+        ),
+    ] {
+        for size in [DESIGN, [760.0, 560.0]] {
+            let mut bench = Bench::new(size, MotionPrefs::REDUCED);
+            let mut link = |page: &mut Page<'_>| {
+                dialogs::link(page.ui.ctx(), page.grid.unit, &step, four_minutes)
+            };
+            for _ in 0..3 {
+                assert_eq!(bench.show(&mut link), None);
+            }
+            bench.picture(
+                &format!("link-{step:?}-{}", size[0]).replace("(Picture(<redacted>))", ""),
+            );
+            assert!(bench.says("Link a phone") && bench.says(says), "{says}");
+            assert!(bench.cut().is_empty(), "{:?}", bench.cut());
+            if let Some((text, answer)) = other {
+                assert_eq!(bench.click(text, &mut link), Some(answer));
+            }
+            assert_eq!(bench.click("Close", &mut link), Some(LinkAnswer::Close));
+            assert_eq!(bench.key(Key::Escape, &mut link), Some(LinkAnswer::Close));
+
+            let window = Rect::from_min_size(pos2(0.0, 0.0), size.into());
+            for place in bench.words().iter().map(|(_, place)| place) {
+                assert!(window.contains_rect(*place), "{says}: {place:?}");
+            }
+            if matches!(step, Step::Code(_)) {
+                scanned(&bench, &picture(), window);
+            }
+        }
+    }
+}
+
+/// Reads the symbol back from the pixels of the frame, as a phone does.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "The points lie in the picture"
+)]
+fn scanned(bench: &Bench, picture: &Picture, window: Rect) {
+    let meshes = bench.shapes().iter().filter_map(|clipped| {
+        let Shape::Mesh(mesh) = &clipped.shape else {
+            return None;
+        };
+        let dark = mesh
+            .vertices
+            .iter()
+            .all(|v| v.color == soos_gui::theme::INK);
+        (dark && !mesh.vertices.is_empty()).then(|| (mesh.calc_bounds(), clipped.clip_rect))
+    });
+    let (dark, clip) = meshes.reduce(|_, last| last).unwrap();
+    assert!(clip.contains_rect(dark) && window.contains_rect(dark));
+    // The symbol without its light edge of four modules.
+    let side = picture.side();
+    let module = dark.width() / (side - 8) as f32;
+    assert!(module * bench.scale >= 2.0, "{module}");
+    let from = dark.min - vec2(4.0, 4.0) * module;
+    let image = bench.image();
+    for (y, row) in picture.rows().enumerate() {
+        for (x, dark) in row.iter().enumerate() {
+            let at = (from + vec2(x as f32 + 0.5, y as f32 + 0.5) * module) * bench.scale;
+            let place = (at.y as usize * image.width as usize + at.x as usize) * 4;
+            let light = image.pixels[place..place + 3].iter().all(|c| *c > 240);
+            let black = image.pixels[place..place + 3].iter().all(|c| *c < 60);
+            assert!(if *dark { black } else { light }, "{x} {y}");
         }
     }
 }

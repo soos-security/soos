@@ -29,6 +29,7 @@ waits on I/O it does not own.
 | `pkexec` (pause/resume daemon, list/import/delete templates) | `soos-gui-privileged` | `privileged` |
 | Camera-source probing, switching and device release | `soos-gui-camera-source` | `camera_source` |
 | Feature probes and switches of Settings and of the tour (`pkexec`, `systemctl --user`, `remote.toml` edit) | `soos-gui-features` | `feature_control` |
+| The code that links a phone (`soos-remote phone`, then `passkeys list` every 2 s while it is shown) | `soos-gui-phone-link` | `phone_link` |
 | Tour state write (`gui-tour.json`) | `soos-gui-tour-state` | `onboarding` |
 | Remote camera view flag (`LockState` through the `soos-lockstatus` poller) | `soos-gui-remote-view` | `remote_view` |
 
@@ -671,7 +672,7 @@ Failure paths without a daemon or camera (oversized, zero-length and truncated p
 daemon without camera, `EACCES` socket, direct-mode `EACCES` / `EBUSY`) are covered by
 `crates/gui/tests/it/ipc_camera_failure_tests.rs` (matrix CHT5–CHT6, GitHub #198).
 Interface: rows GUX1–GUX13, `crates/gui/tests/it/theme_tests.rs` and
-`crates/gui/tests/it/brand_layout_tests.rs`, and rows DUI30–DUI124 (§5.5). Frame pacing and stable card ids: rows GFP1–GFP3,
+`crates/gui/tests/it/brand_layout_tests.rs`, and rows DUI30–DUI128 (§5.5). Frame pacing and stable card ids: rows GFP1–GFP3,
 `crates/gui/tests/it/ipc_preview_cadence_tests.rs`, `crates/gui/tests/it/worker_pacing_tests.rs` and
 `crates/gui/tests/it/card_id_stability_tests.rs`.
 Core-dump protection: rows GND1–GND3, `crates/gui/tests/process_guard_tests.rs`.
@@ -779,6 +780,9 @@ gets smaller, then leaves, before a function loses its place.
   "Enroll again" and "Delete", and one pipe per face on this PC.
 - **Settings**: eleven sections with a search field ([`SETTINGS_CRATE.md`](SETTINGS_CRATE.md)). Every value that was
   read is shown, with what it needs. What the app can change has its control; the rest names the command.
+  In "Phone", "Show the code" asks `soos-remote` for a one-time code and draws it to scan. The picture leaves with the
+  dialog, on a change of page, once a phone is linked, and after five minutes (DUI125 to DUI127). Closing the dialog
+  does not take the code back: it can be used once, from the tailnet, until its five minutes are over.
 
 Deleting and replacing a profile ask first, with the name of the person, and "Cancel" has the keyboard.
 
@@ -831,4 +835,4 @@ is built without `accesskit`, so no screen reader hears them yet.
 
 The pages are tested without a window: `crates/gui/tests/common/page_bench.rs` draws a page, moves the pointer, types,
 and reads the texts and the `Ask`. With `SOOS_PAGE_PICTURES=<folder>` it also writes what was drawn as PNG files. Matrix
-rows DUI30 to DUI124.
+rows DUI30 to DUI128.

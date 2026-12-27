@@ -574,3 +574,106 @@ fn test_dui124_a_page_at_rest_paints_what_is_seen() {
         assert!((15..=21).contains(&glass), "{page}: {glass} pictures");
     }
 }
+
+/// The output of `soos-remote phone` for a false code.
+const FALSE_CODE: &str = include_str!("../../tests/phone_code.txt");
+
+/// A companion without a phone.
+struct NoPhone;
+
+impl crate::phone_link::Companion for NoPhone {
+    fn run(&self, args: &[&str]) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+        let said = if args == ["phone"] {
+            FALSE_CODE
+        } else {
+            "Configuration: /x\nPasskey store: /y\nNo passkey registered.\n"
+        };
+        Some(zeroize::Zeroizing::new(said.as_bytes().to_vec()))
+    }
+}
+
+/// The window on Settings with the code on screen, and its texts.
+fn with_the_code() -> (Window, Vec<String>) {
+    let mut window = Window::new();
+    window.app.companion = || Some(Box::new(NoPhone));
+    window.app.current_tab = AppTab::Settings;
+    // The first click would only end the start-up.
+    window.app.reveal.end();
+    window.draw();
+    assert!(window.app.link.is_none());
+    let ctx = window.ctx.clone();
+    window.app.carry_out(&ctx, crate::interface::Ask::LinkPhone);
+    let limit = Instant::now() + Duration::from_secs(10);
+    loop {
+        let said = window.draw();
+        if said.iter().any(|text| text.starts_with("Valid for ")) {
+            // The dialog takes its size and its place.
+            for _ in 0..30 {
+                window.draw();
+            }
+            return (window, said);
+        }
+        assert!(Instant::now() < limit, "{said:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// DUI127: the code is on screen after the click only, as a symbol that is the one of the companion
+/// to the pixel. No text and no name of a control says it, and nothing is put on the clipboard.
+#[test]
+fn test_dui127_the_code_is_shown_after_a_click() {
+    use crate::phone_link::Picture;
+
+    let (mut window, said) = with_the_code();
+    assert!(said.iter().any(|text| text == "Link a phone"));
+
+    let (_, output) = window.output();
+    let picture = Picture::read(FALSE_CODE.as_bytes()).unwrap();
+    let dark: usize = picture
+        .rows()
+        .map(|row| row.iter().filter(|dark| **dark).count())
+        .sum();
+    let symbol = output.shapes.iter().find_map(|clipped| {
+        let Shape::Mesh(mesh) = &clipped.shape else {
+            return None;
+        };
+        mesh.vertices
+            .iter()
+            .all(|v| v.color == theme::INK)
+            .then(|| Arc::clone(mesh))
+    });
+    let symbol = symbol.unwrap();
+    // The surface of the dark modules, each of them a whole number of pixels.
+    let quads = symbol.vertices.as_chunks::<4>().0;
+    let first = quads.first().unwrap();
+    let height = first[3].pos.y - first[0].pos.y;
+    assert!(height >= 2.0 && height.fract() == 0.0, "{height}");
+    let surface: f32 = quads
+        .iter()
+        .map(|quad| (quad[3].pos.x - quad[0].pos.x) * (quad[3].pos.y - quad[0].pos.y))
+        .sum();
+    assert_eq!(surface, dark as f32 * height * height);
+
+    let everything = format!("{said:?} {:?}", output.platform_output.events);
+    for part in ["01234", "56789", "#enroll", "pc.tail1234"] {
+        assert!(!everything.contains(part), "{part}");
+    }
+    assert!(output.platform_output.commands.is_empty());
+}
+
+/// DUI127: the code leaves with the dialog and on a change of page.
+#[test]
+fn test_dui127_the_code_leaves_with_the_dialog() {
+    use crate::interface::Ask;
+
+    let (mut window, _) = with_the_code();
+    window.click("Close");
+    assert!(window.app.link.is_none());
+
+    let (mut window, _) = with_the_code();
+    let ctx = window.ctx.clone();
+    window
+        .app
+        .carry_out(&ctx, Ask::Open(AppTab::LiveInspection));
+    assert!(window.app.link.is_none());
+}

@@ -23,6 +23,7 @@ use crate::interface::icons;
 use crate::interface::live::LAYERS;
 use crate::interface::Ask;
 use crate::preferences::Preferences;
+use crate::proximity_status::RowTone;
 use crate::settings_state::{Acts, Row, Says};
 use crate::theme;
 
@@ -79,6 +80,13 @@ pub(super) fn shown(view: &View<'_>, entry: &'static Entry) -> Row {
                         value.push_str(" · ");
                         value.push_str(from);
                     }
+                }
+                if let ("phones.nearby", Some(phone)) = (entry.name, view.nearby) {
+                    let value = phone.value.to_owned();
+                    row.says = match phone.tone {
+                        RowTone::Bad => Says::Note(value),
+                        _ => Says::Value(value),
+                    };
                 }
                 row
             }
@@ -139,6 +147,10 @@ fn parts(line: &Line, view: &View<'_>) -> Vec<Part> {
         }
         "app.shown_at_start" => {
             return vec![Part::Button("Open Live", Ask::Open(AppTab::LiveInspection))]
+        }
+        // A row that is closed, not read yet or refused to root says why.
+        "phones.link" if line.row.says == Says::Nothing => {
+            return vec![Part::Button("Show the code", Ask::LinkPhone)]
         }
         "about.profiles" => return vec![Part::Button("Open", Ask::Open(AppTab::Profiles))],
         "about.tour" => return vec![Part::Button("Start", Ask::Tour)],
