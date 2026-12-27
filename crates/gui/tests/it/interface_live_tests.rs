@@ -714,7 +714,7 @@ fn test_dui46_the_picture_says_what_is_wrong_and_offers_the_way_out() {
         (
             blocked(closed, false),
             "Camera view is off for your account",
-            "The service does not show the camera to this account. This does not change face unlock. You can allow the view in Settings, Camera.",
+            "The service does not show the camera to this account, which does not change face unlock. You can allow the view in Settings, Camera.",
             vec![settings.clone()],
         ),
         (

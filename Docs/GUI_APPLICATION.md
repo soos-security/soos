@@ -591,7 +591,7 @@ preview worker stops). A problem is drawn whole on the frame it arrives (GMO22).
 | `SourceUnreachable` | Daemon preview unreachable | Daemon paused or stopped |
 | `SourceUnauthorized` | Daemon preview not authorized | UID not in `[preview] allowed_uids`, or no active local seat session (GUI started from SSH, under a lingering user manager, or after a full logout) |
 | `SourceRateLimited` | Daemon preview rate-limited | `[preview] max_requests_per_sec` |
-| `SourceUnavailable` | Daemon camera unavailable | Daemon has no camera frame to serve (`Verdict::Unavailable`, or an empty preview after the first frame) |
+| `SourceUnavailable` | Daemon camera unavailable | Daemon has no camera frame to serve (`Verdict::Unavailable`, an empty preview after the first frame, or 5 s of empty previews before it) |
 | `SourceProtocol` | Daemon preview protocol error | GUI/daemon version mismatch, stale or unstamped daemon `Response` |
 
 `IpcCameraManager` maps each `IpcPreviewError` to the matching `Source*` kind
@@ -600,7 +600,7 @@ preview worker stops). A problem is drawn whole on the frame it arrives (GMO22).
 
 | Reply | Before the first frame | After a frame was shown |
 |---|---|---|
-| Empty preview (no data, `format = 255`) | `Starting` ("Connecting to camera"), keep polling | frame and overlays withdrawn, not ready, `SourceUnavailable` until frames resume |
+| Empty preview (no data, `format = 255`) | `Starting` ("Connecting to camera"), keep polling; `SourceUnavailable` after 5 s without a picture (DUI121) | frame and overlays withdrawn, not ready, `SourceUnavailable` until frames resume |
 | Known format, payload length equal to the geometry (any non-empty length for MJPEG) | frame shown, `Ready` | frame shown, `Ready`, error cleared |
 | Unknown format code, `255` with data, zero dimension with data, length mismatch | `SourceProtocol`, reconnect | `SourceProtocol`, reconnect |
 | Greyscale (`format = 1`, how a developer build sends an infrared frame) | shown, but no liveness verdict and no match (`FaceQualityRejection::NoColour`) | same |

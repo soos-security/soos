@@ -198,8 +198,8 @@ The owner saw the start-up and the tabs, and agreed to the typeface. Three chang
   when the service is paused.
 - **No camera to use.** On a PC without a colour camera the service answers without a picture for ever, and the app
   stayed on "Connecting to camera". After 5 s it now says that the camera of the service is not available (DUI121).
-- **The closed view** said "soos uses the camera and works normally", which the app cannot know. It now says only that
-  the service does not show the camera to this account.
+- **The closed view** said "soos uses the camera and works normally", which the app cannot know. It now says that
+  the service does not show the camera to this account, and that this does not change face unlock.
 - **Settings.** "Preferred sensor" and "Which one is infrared?" are gone: an installed soos ignores
   `sensor_preference`, and a row that does nothing would not be true. "Liveness" no longer speaks of infrared. 92 rows
   instead of 93.

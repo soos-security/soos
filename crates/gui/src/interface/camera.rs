@@ -90,7 +90,7 @@ fn not_allowed() -> Card {
         calm: true,
         ..Card::new(
             "Camera view is off for your account",
-            "The service does not show the camera to this account. This does not change face \
+            "The service does not show the camera to this account, which does not change face \
              unlock. You can allow the view in Settings, Camera.",
         )
     }
