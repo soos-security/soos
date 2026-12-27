@@ -100,7 +100,8 @@ lock-screen eyes. A cut-off inference is answered as a denial whether or not its
 - `soos-admin camera list` selects the colour camera of a module that also has an infrared one.
 - Enrolled again in colour. `sudo` still asks for the password: `[auth] elevation = "deny"` is the default and this
   change keeps it.
-- Lock screen with the real face: 4 unlocks out of 9 tries. At least 3 refusals were real faces judged as attacks.
+- Lock screen with the real face: 4 unlocks out of 9 tries. The journal shows 3 of the 5
+  refusals judged as attacks; the cause of the other two is unknown.
 - Lock screen with a photo on a phone: no unlock in 18 tries, but the daemon judged 4 of them at most. The others fell in
   the cool-down that follows refused attacks.
 - Not tried: the message for an infrared `camera_device`.
@@ -118,15 +119,19 @@ three passing pictures in a row and none judged as an attack. The threshold is 0
 What this shows:
 
 - The real face is recognized with a wide margin: similarity 0.836 to 0.881 for a threshold of 0.50.
-- About one real picture in six is judged as an attack, which explains the refused unlocks.
-- With no pass, the true rate is below about 6 % for the phone (46 pictures) and 8 % for paper (37), at 95 % confidence and
-  for these presentations only.
+- 3 of 18 real pictures were judged as attacks, about one in six (4 % to 41 % at 95 % confidence). This fits 3 of the 5
+  refused unlocks.
+- With no pass, the true rate per picture is below about 7 % for the phone (46 pictures) and 8 % for paper (37), at 95 %
+  confidence. This assumes independent pictures and holds for these presentations only.
 - Paper is the closest attack: two pictures of the first series reached 0.55 and 0.56. The second series, which tried to
-  repeat that position, stayed at 0.25 or below. The threshold must not be lowered.
+  repeat that position, reached 0.252 at most. The threshold must not be lowered.
 
 ## 9. Not proven
 
 - One person, one camera, one phone, one light and one print, whose printer type was not recorded. The inkjet and laser
   comparison is still open, and so are masks and cut-out prints.
 - The pictures were judged one at a time. The full lock screen path has seen 4 photo attacks at most.
+- `soos-enroll verify` drops the first 20 pictures after it opens the camera; the daemon drops none by default. The
+  scores come from a settled camera, and an unlock that has to start the camera may judge less well exposed pictures.
+  In the lock screen tries above, the soos app kept the camera running.
 - This change removes the unproven infrared path. It does not change the liveness model or its threshold.
