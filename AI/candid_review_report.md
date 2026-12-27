@@ -1,69 +1,71 @@
 # Candid Review Report
 
-- **Date**: 2026-12-26
+- **Date**: 2026-12-27
 - **Target Branch**: `feat/colour-camera-only`
-- **Base (merge-base)**: `b9847b5e`
-- **Review round**: 4 (round 1: `80942b49…` and round 2: `cbf0cec0…`, changes requested; round 3: `8e59326d…`, approved)
-- **Reviewed-Diff-Fingerprint**: `2e6b230b58d6f9ca2fd8b47b602e1f0b7acf0811b132848a572d9ec6be1e0089`
-- **Audited Files**: `.github/workflows/ci.yml`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_colour_camera_only.md`, `AI/walkthroughs/492_colour_camera_only.md`, `Docs/BIOMETRIC_STORE_CRATE.md`, `Docs/CAMERA_V4L_CRATE.md`, `Docs/DAEMON.md`, `Docs/ENROLLMENT_CLI.md`, `Docs/GUI_APPLICATION.md`, `Docs/VISION_CRATE.md`, `README.md`, `crates/admin-cli/Cargo.toml`, `crates/admin-cli/src/args.rs`, `crates/admin-cli/src/camera.rs`, `crates/admin-cli/src/daemon_config.rs`, `crates/admin-cli/src/main.rs`, `crates/admin-cli/tests/it/camera_config_shared_reader_tests.rs`, `crates/admin-cli/tests/it/camera_config_tests.rs`, `crates/admin-cli/tests/it/colour_camera_only_tests.rs`, `crates/admin-cli/tests/it/main.rs`, `crates/biometric-store/src/store.rs`, `crates/biometric-store/src/template.rs`, `crates/biometric-store/tests/colour_camera_flag_tests.rs`, `crates/camera-v4l/Cargo.toml`, `crates/camera-v4l/src/config.rs`, `crates/camera-v4l/src/daemon_config.rs`, `crates/camera-v4l/src/diagnostics.rs`, `crates/camera-v4l/src/error.rs`, `crates/camera-v4l/src/lib.rs`, `crates/camera-v4l/src/resolver.rs`, `crates/camera-v4l/src/sensor.rs`, `crates/camera-v4l/src/status.rs`, `crates/camera-v4l/src/v4l_impl.rs`, `crates/camera-v4l/src/v4l_impl/supervisor_tests.rs`, `crates/camera-v4l/tests/colour_camera_only_tests.rs`, `crates/camera-v4l/tests/dual_sensor_tests.rs`, `crates/camera-v4l/tests/enumeration_tests.rs`, `crates/camera-v4l/tests/resolver_tests.rs`, `crates/daemon/Cargo.toml`, `crates/daemon/src/config.rs`, `crates/daemon/src/consensus.rs`, `crates/daemon/src/intent_burst.rs`, `crates/daemon/src/main.rs`, `crates/daemon/src/pipeline.rs`, `crates/daemon/src/presence/worker.rs`, `crates/daemon/src/presence/worker/absence_lock.rs`, `crates/daemon/tests/it/camera_resolution_tests.rs`, `crates/daemon/tests/it/colour_camera_only_tests.rs`, `crates/daemon/tests/it/config_tests.rs`, `crates/daemon/tests/it/daemon_review_minor_tests.rs`, `crates/daemon/tests/it/main.rs`, `crates/daemon/tests/pipeline_integration_tests.rs`, `crates/enrollment-cli/Cargo.toml`, `crates/enrollment-cli/src/error.rs`, `crates/enrollment-cli/src/main.rs`, `crates/enrollment-cli/src/service.rs`, `crates/enrollment-cli/tests/camera_resolver_parity_tests.rs`, `crates/enrollment-cli/tests/colour_camera_only_tests.rs`, `crates/enrollment-cli/tests/daemon_config_shared_reader_tests.rs`, `crates/enrollment-cli/tests/device_resolution_hermetic_tests.rs`, `crates/enrollment-cli/tests/verify_pad_report_tests.rs`, `crates/gui/src/app.rs`, `crates/gui/src/camera_source.rs`, `crates/gui/src/camera_status.rs`, `crates/gui/src/main.rs`, `crates/gui/tests/it/colour_camera_only_tests.rs`, `crates/gui/tests/it/main.rs`, `crates/vision/src/error.rs`, `crates/vision/src/ir_liveness.rs`, `crates/vision/src/pipeline.rs`, `crates/vision/src/quality.rs`, `crates/vision/tests/colour_only_policy_tests.rs`, `crates/vision/tests/content_modality_tests.rs`, `crates/vision/tests/ir_pad_policy_tests.rs`, `crates/vision/tests/ir_sensor_policy_tests.rs`, `crates/vision/tests/pad_ensemble_tests.rs`, `scripts/camera_report.sh`, `tests/invariants/src/colour_camera_contract.rs`, `tests/invariants/src/lib.rs`
+- **Base (merge-base)**: `869a526f`
+- **Review round**: 5 (round 4 approved the change on base `b9847b5e`; this round reviews it after the merge of `main`, commit `e9544fe3`)
+- **Reviewed-Diff-Fingerprint**: `9b076610104d1960f51f1587621e28de43948c585dd49939ae7acc99edadce4c`
+- **Audited Files**: `.github/workflows/ci.yml`, `AI/ARCHITECTURE.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_colour_camera_only.md`, `AI/walkthroughs/498_colour_camera_only.md`, `Docs/BIOMETRIC_STORE_CRATE.md`, `Docs/CAMERA_V4L_CRATE.md`, `Docs/DAEMON.md`, `Docs/ENROLLMENT_CLI.md`, `Docs/GUI_APPLICATION.md`, `Docs/VISION_CRATE.md`, `README.md`, `crates/admin-cli/Cargo.toml`, `crates/admin-cli/src/args.rs`, `crates/admin-cli/src/camera.rs`, `crates/admin-cli/src/daemon_config.rs`, `crates/admin-cli/src/main.rs`, `crates/admin-cli/tests/it/camera_config_shared_reader_tests.rs`, `crates/admin-cli/tests/it/camera_config_tests.rs`, `crates/admin-cli/tests/it/colour_camera_only_tests.rs`, `crates/admin-cli/tests/it/main.rs`, `crates/biometric-store/src/store.rs`, `crates/biometric-store/src/template.rs`, `crates/biometric-store/tests/colour_camera_flag_tests.rs`, `crates/camera-v4l/Cargo.toml`, `crates/camera-v4l/src/config.rs`, `crates/camera-v4l/src/daemon_config.rs`, `crates/camera-v4l/src/diagnostics.rs`, `crates/camera-v4l/src/error.rs`, `crates/camera-v4l/src/lib.rs`, `crates/camera-v4l/src/resolver.rs`, `crates/camera-v4l/src/sensor.rs`, `crates/camera-v4l/src/status.rs`, `crates/camera-v4l/src/v4l_impl.rs`, `crates/camera-v4l/src/v4l_impl/supervisor_tests.rs`, `crates/camera-v4l/tests/colour_camera_only_tests.rs`, `crates/camera-v4l/tests/dual_sensor_tests.rs`, `crates/camera-v4l/tests/enumeration_tests.rs`, `crates/camera-v4l/tests/resolver_tests.rs`, `crates/daemon/Cargo.toml`, `crates/daemon/src/config.rs`, `crates/daemon/src/consensus.rs`, `crates/daemon/src/intent_burst.rs`, `crates/daemon/src/main.rs`, `crates/daemon/src/pipeline.rs`, `crates/daemon/src/presence/worker.rs`, `crates/daemon/src/presence/worker/absence_lock.rs`, `crates/daemon/tests/it/camera_resolution_tests.rs`, `crates/daemon/tests/it/colour_camera_only_tests.rs`, `crates/daemon/tests/it/config_tests.rs`, `crates/daemon/tests/it/daemon_review_minor_tests.rs`, `crates/daemon/tests/it/main.rs`, `crates/daemon/tests/pipeline_integration_tests.rs`, `crates/enrollment-cli/Cargo.toml`, `crates/enrollment-cli/src/error.rs`, `crates/enrollment-cli/src/main.rs`, `crates/enrollment-cli/src/service.rs`, `crates/enrollment-cli/tests/camera_resolver_parity_tests.rs`, `crates/enrollment-cli/tests/colour_camera_only_tests.rs`, `crates/enrollment-cli/tests/daemon_config_shared_reader_tests.rs`, `crates/enrollment-cli/tests/device_resolution_hermetic_tests.rs`, `crates/enrollment-cli/tests/verify_pad_report_tests.rs`, `crates/gui/src/app.rs`, `crates/gui/src/camera_source.rs`, `crates/gui/src/camera_status.rs`, `crates/gui/src/main.rs`, `crates/gui/tests/it/colour_camera_only_tests.rs`, `crates/gui/tests/it/main.rs`, `crates/vision/src/error.rs`, `crates/vision/src/ir_liveness.rs`, `crates/vision/src/pipeline.rs`, `crates/vision/src/quality.rs`, `crates/vision/tests/colour_only_policy_tests.rs`, `crates/vision/tests/content_modality_tests.rs`, `crates/vision/tests/ir_pad_policy_tests.rs`, `crates/vision/tests/ir_sensor_policy_tests.rs`, `crates/vision/tests/pad_ensemble_tests.rs`, `scripts/camera_report.sh`, `tests/invariants/src/colour_camera_contract.rs`, `tests/invariants/src/lib.rs`
 
 ## 1. Executive Summary
 
-No critical or major finding remains. Both major findings of round 2 are fixed, with a test for each. No path was found by which an infrared picture becomes an unlock, an enrolment or a presence match in an installed build, and every failure ends in the password.
+No critical or major finding. The merge is correct, and no path was found by which an infrared picture becomes an unlock or a presence match in an installed build.
 
-The minor finding of round 3 (a warning that could stay hidden) is fixed. Two known suggestions remain; neither blocks the merge.
+- **What the merge changed in this branch**: nothing in the code. Compared line by line, the change on the new base differs from the approved one only in the walkthrough number (492 to 498) and in statements about `sudo`. Compared with an automatic merge, the merge commit differs only in `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, this report and the walkthrough.
+- **What it could have broken**: the cut-off of late inferences (#1036) and the refusal of a picture without colour work together without a new difference between a live face and an attack (section 3).
+- **New findings**: one minor finding that earlier rounds missed (the picture rule does not look at RGB24 pictures, which the app receives from the daemon for cameras wider than 640 pixels), and five suggestions, two of them already known.
 
-Scope of this round: one line of code. The commit whose diff has the round 3 fingerprint (`043162bb`) and the one with this fingerprint (`0277eb57`) differ only by `absence_logged = None` in `supervise` and, outside the fingerprint, by this report. Everything else was read in rounds 1 to 3.
-
-By reading only: this review ran no build, test or camera. Gate results reported by the coordinator, not verified here: fmt, clippy, the installed-configuration tests and the doctests pass. The full test run had one failure, `denial_timing_oracle_tests::test_vpad01_spoof_and_non_match_denials_are_latency_indistinguishable`, a wall-clock test reported to fail as often on unmodified `origin/main` (1 run in 12 on each side, same medians). `cargo deny` was not run (not installed); CI runs it. CCO19 and CCO20 still wait for the owner's hardware.
-
-| Round 2 finding | Result |
-|---|---|
-| 1 MAJOR, a camera that worked before the first unlocked sample was forgotten | Resolved: `note_working_camera` runs on every tick, before the session is looked at |
-| 2 MAJOR, check without a time limit | Resolved: 1 s limit, one check in flight, a late or failed check does not hold the lock |
-| 3 MINOR, repeated warning on an infrared-only machine | Resolved; its side effect, found in round 3, is fixed in round 4 |
-| 4 MINOR, the module exception could hide a plain colour camera | Resolved in the first choice and in re-resolution; constraint 1 reworded |
-| 5 SUGGESTION, wording of the `camera list` note | Left as is: finding 1 |
-| 6 SUGGESTION, extra camera listing at each wake | Not fixed, recorded in walkthrough 492 section 7: finding 2 |
+By reading only: this review ran no build, no test and no camera. It ran `scripts/candid_review.sh` (static checks, passed) and recomputed the fingerprint. Gate results reported by the coordinator, not verified here: fmt and clippy clean; full workspace run 8519 passed and 2 failed (LKG7, LKK9, which compare the working tree with the merge base while the merge was not committed), then `soos-invariants` 1796 passed after the commit; doctests pass; the installed-configuration step of CI passes. `cargo deny` was not run (not installed); CI runs it. CCO19 and CCO20 still wait for the owner's hardware.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-Same 18 changed assertions as in rounds 1 and 2; none removed without a replacement of equal strength; no threshold in a test changed. Round 3 only adds tests; round 4 changes none, so the one-line fix has no test of its own (it affects a log level only).
+18 removed assertion lines, the same as in round 4. None is lost without a replacement of equal strength, and no threshold in a test changed. The branch edits no test that `main` added or changed since `b9847b5e`, except the module list `crates/daemon/tests/it/main.rs` (one added line).
 
-- Default `PreferIr` becomes `RgbOnly`, and the infrared alias becomes the colour alias: `dual_sensor_tests`, `config_tests`, `camera_resolution_tests`, `camera_config_tests`, `camera_config_shared_reader_tests`, `camera_resolver_parity_tests`, `daemon_config_shared_reader_tests`, `device_resolution_hermetic_tests`. Justified by the owner decision (new default).
-- Explicit opt-in to `PreferIr` or `allow_monochrome: true`: `resolver_tests`, `enumeration_tests`, `supervisor_tests`, `ir_pad_policy_tests`, `ir_sensor_policy_tests`, `content_modality_tests`, `pad_ensemble_tests`, `pipeline_integration_tests`, `verify_pad_report_tests`. Assertions untouched.
-- `test_drm_known_sensor_preference_has_no_warning`: "no warning" becomes an exact count and "never `not recognized`". Justified by CCO4.
-- New escape hatches: three `cfg_attr(not(feature = "infrared-lab"), ignore)` in `supervisor_tests`; they still run in the `--all-features` gate. Accepted.
-- New in round 3: `test_cco8_a_plain_colour_camera_goes_first`, `test_cco14_unplugging_before_login_or_a_stuck_check_still_locks`. Both fail against the round 2 code.
+- Default `PreferIr` becomes `RgbOnly`, or the infrared alias becomes the colour alias: `dual_sensor_tests` (1), `camera_config_tests` (5, with the `prefer_ir (default)` note), `camera_config_shared_reader_tests` (1), `camera_resolver_parity_tests` (2), `daemon_config_shared_reader_tests` (6), `device_resolution_hermetic_tests` (2). Justified by the owner decision and ADR 2026-12-26.
+- `daemon_review_minor_tests` (1): "no warning" becomes an exact count, and never "not recognized". Justified by CCO4.
+- Changed expectations without a removed `assert` line: `config_tests`, `camera_resolution_tests`. Same reason.
+- Explicit opt-in to infrared, assertions untouched: `resolver_tests`, `enumeration_tests`, `supervisor_tests`, `ir_pad_policy_tests`, `ir_sensor_policy_tests`, `content_modality_tests`, `pad_ensemble_tests`, `pipeline_integration_tests`, `verify_pad_report_tests`.
+- New escape hatches: three `cfg_attr(not(feature = "infrared-lab"), ignore)` in `supervisor_tests`; these tests still run in the `--all-features` gate. Accepted.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Webcam works at the login screen, then is unplugged before the session opens: the check is dropped at the next tick, even with no session, no enrolled face or logind unavailable: PASS. A camera in standby still counts as working, so a short stream is not missed: PASS.
-- `RgbOnly` choice with no node, no colour node, a plain colour node after a module half, a module half alone: right node and right reason: PASS. The other preferences keep their order: PASS.
-- Real loss of a camera after an earlier "not found" at boot: the mark is now cleared when a stream ends in standby as well as in error, so the loss is logged as a warning: PASS. Standby is reached only through an accepted stream, so a refused or missing camera cannot clear the mark and fill the log again: PASS.
+- Places that match on `VisionError` after the merge: `detector_hit` and `consensus_loop` (`consensus.rs`), `judge` (`intent_burst.rs`), enrolment and verification (`service.rs`). All handle `NoColour`; none falls into the "abort the request" branch: PASS.
+- Camera selection and pipeline construction added by `main` (activity history, last way of opening, preview preparation, PIN relay, face service list): none selects a camera, builds a production pipeline or reads `SensorPreference`: PASS.
+- `PresenceWorker` after the merge: the unlock record of #1011 is written only after a successful `UnlockSession`; the held absence watch never reaches it. The working-camera check still runs before every early return except the kill switch: PASS.
+- Move of the preview preparation to `soos-vision` (#1031): only paths and comments changed. The infrared stamp still becomes a greyscale preview, which the app then refuses: PASS. The RGB24 case is finding 1.
+- Conflict resolution: `AI/DECISIONS.md` is `main` plus exactly one entry. `AI/VERIFICATION_MATRIX.md` is `main` plus the CCO component; the changed rows are CAM1, ASG3, ASG4, CLP2, CSR1, CSR2, CHT3 and DHX5, all for the new default or a renamed test. No row lost, no new duplicate row identifier, no conflict marker: PASS.
+- `sudo` statement of the walkthrough and CCO19: `DEFAULT_ELEVATION_POLICY` is `Deny`, so it is right after #1034: PASS.
 
 ### PAM Concurrency & Deadlines
 
-- `crates/pam` is unchanged. The worker waits 1 s at most for the check and is aborted at shutdown if needed: PASS.
+- `crates/pam` is not touched by the branch. A refused picture runs fewer models than a colour one, so it cannot lengthen an inference: PASS.
+- Verdict: a refused picture is recorded as "no face", so the run continues to the deadline and the denial is held to the same floor as every other one: PASS.
+- Cut-off after refused pictures: `inference_abandoned` is tested before the class of the last capture, so the answer is `Deny` / `ScoreBelowThreshold`, as for a veto, and never `NoFace`: PASS.
+- Cut-off of a picture without colour: same answer and same face-in-view mark as for a colour one: PASS.
 
 ### Panic Safety & Fail-Closed
 
-- Check that panics, is late, or is still running: "not refused", so the session can lock: PASS. The in-flight mark is released when the blocking job ends, also after a panic: PASS.
-- One late check on an infrared-only machine counts as one missed sample; with the default delay of 8 s a single one does not lock: PASS.
+- `NoColour` is decided from the pixels and the sensor stamp, before the liveness model, so neither its answer, its duration nor its mark can depend on the liveness result: PASS.
+- A grey picture between two passing captures breaks the run of consecutive passes; it never counts as one: PASS.
+- No `unwrap`, `expect` or indexing added to production code: PASS.
+- Infrared node in an installed build: `enforced()` in the resolver, `plan_colour_capture` before any format or stream, and `allow_monochrome` tied to the same preference in the daemon, `soos-enroll` and the app: PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- The stuck check of the new test lasts longer than the limit at every attempt, so the test cannot pass through a normal answer: PASS.
+- CCO9 counts the calls of the liveness model and fails if it runs; CCO11 uses a template that matches the scene: PASS.
+- The tests of the cut-off (DRC1–DRC8) use colour pictures, since they reach the embedding with the default pipeline; they are not made empty by the new rule: PASS.
+- The mark for a picture without colour has no test: finding 2.
 
 ### Memory, Bounds & Secrets
 
-- At most one blocking thread is held by a stuck driver: PASS. No new data in logs: PASS.
+- One camera check in flight at most, 1 s limit; no new data in logs; no personal data in the documents of the branch: PASS.
 
 ### Supply Chain & Automation
 
-- Unchanged since round 2: PASS.
+- No new dependency, `Cargo.lock` unchanged. `infrared-lab` is named only by its own crate and by `[dev-dependencies]`; every shipping build found (`setup.sh`, `install.sh`, the package scripts, `nix/package.nix` with `doCheck = false`) uses `cargo build` without `--all-features` or `--all-targets`: PASS.
+- `crates/daemon/src` is at 19,678 lines, under the limit of 20,000: finding 3.
 
 ### English-Only Policy
 
@@ -71,8 +73,12 @@ Same 18 changed assertions as in rounds 1 and 2; none removed without a replacem
 
 ## 4. Detailed Findings & Action Items
 
-1. **[SUGGESTION]** `crates/admin-cli/src/camera.rs:380` — the note "by-id IR token ignored (stem shared by several capture nodes)" is also printed when the card name is what is shared.
-2. **[SUGGESTION]** `crates/camera-v4l/src/v4l_impl.rs:979` — on modules with `IR` in their shared name, each camera wake lists all cameras again; not measured against the 1000 ms PAM budget. Accepted for now and recorded in the walkthrough.
+1. **[MINOR]** `crates/vision/src/ir_liveness.rs:161` with `crates/vision/src/preview_image.rs:124` and `crates/gui/src/app.rs:2196` — the content rule covers YUYV, NV12 and MJPEG, not RGB24. The daemon turns an uncompressed colour-format picture wider than 640 pixels into RGB24 for the app, so the app can enrol from a grey picture (very dim light, or an infrared node that calls itself a colour camera) and still record "colour camera". The comment at `app.rs:2196` and constraint 1 of walkthrough 498 say this cannot happen. Not a way in: unlocking uses the daemon's own pictures, which are checked, the colour liveness model still runs, and the mark never enters a decision. It existed before the merge. Correction, now or in a follow-up: record the limit in section 9 of the spec, or apply the content rule to RGB24 pictures from the daemon.
+2. **[SUGGESTION]** `crates/daemon/src/consensus.rs:65` — no test covers the face-in-view mark for a picture without colour, although walkthrough 498 section 7 states it. The `matches!` is not exhaustive, so removing the line would compile and pass. Add one case next to the LEF4 tests.
+3. **[SUGGESTION]** `AGENTS.md:165` — the branch adds 163 lines to `crates/daemon/src` and leaves about 320 before the split limit, while the text says about 560. Refresh the figure and plan the extraction of `config.rs` before the next daemon change.
+4. **[SUGGESTION, exists on `main`, outside this change]** `crates/daemon/src/dispatcher.rs:2540` — the reason follows the last capture. Someone who shows a face and then removes it gets `NoFace` if the liveness check had passed, and `ScoreBelowThreshold` if it had failed. A non-root process that sends its own request can read this difference. A picture that turns grey now does the same as removing the face; it adds no new information. Worth its own issue.
+5. **[SUGGESTION, known]** `crates/admin-cli/src/camera.rs:380` — the note "by-id IR token ignored (stem shared by several capture nodes)" is also printed when the card name is what is shared.
+6. **[SUGGESTION, known]** `crates/camera-v4l/src/v4l_impl.rs:979` — on modules with `IR` in their shared name, each camera wake lists all cameras again; not measured against the 1000 ms PAM budget. Recorded in walkthrough 498 section 7.
 
 ## 5. Final Verdict
 

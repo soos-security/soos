@@ -105,3 +105,7 @@ the daemon logs one count at start.
   not make it stronger against a phone screen, and must not be described as doing so.
 - A colour-looking infrared picture with enough colour noise passes the content rule and is then judged by the
   colour liveness model.
+- The picture check does not look at the content of `Rgb24` frames (contract CRR18). The daemon sends the app `Rgb24`
+  when it shrinks an uncompressed stream wider than 640 pixels, so the app could then enrol from a grey picture and
+  mark it as colour. The default stream (640 x 480) is not concerned, and the daemon still checks its own pictures at
+  each unlock.

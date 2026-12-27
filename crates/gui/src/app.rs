@@ -2194,6 +2194,7 @@ impl SoosApp {
         )
         .and_then(|template| template.with_account(target.username.clone()))
         // The pipeline refused every picture without colour, unless a developer allowed them.
+        // An RGB24 picture is taken as colour without a check (spec colour_camera_only section 9).
         .map(|template| template.with_colour_camera(!self.pipeline.config().allow_monochrome));
         let template = match res {
             Ok(template) => template,

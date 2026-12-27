@@ -71,7 +71,7 @@ the colour camera, or they opt in to infrared explicitly. No assertion was remov
 
 | # | Constraint | Verified by |
 |---|---|---|
-| 1 | No setting of an installed build brings infrared back; a node recognized as infrared never streams, and a picture without colour is never judged | CCO1, CCO3, CCO6, CCO9, CCO17, CCO18 |
+| 1 | No setting of an installed build brings infrared back; a node recognized as infrared never streams, and a picture without colour is never judged (`Rgb24` pictures excepted: spec section 9) | CCO1, CCO3, CCO6, CCO9, CCO17, CCO18 |
 | 2 | A refused camera is an error, never a success; PAM keeps `PAM_IGNORE` | CCO11, CCO12; PAM unchanged |
 | 3 | Unplugging a camera cannot turn the absence lock off | CCO14 |
 | 4 | The colour mark never enters an authentication decision | only `soos-enroll list` and one start-up log line read it |
