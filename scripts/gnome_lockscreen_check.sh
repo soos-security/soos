@@ -33,6 +33,7 @@ readonly OUT
 ext="${WORK}/home/.local/share/gnome-shell/extensions"
 mkdir -p "${ext}/driver@soos" "${WORK}/home/.config/glib-2.0/settings" "${WORK}/home/.config/soos"
 cp -r "${ROOT}/packaging/gnome-shell/${UUID}" "${ext}/${UUID}"
+chmod -R u=rwX,go=rX "${ext}/${UUID}"
 cp "${ROOT}/scripts/gnome_lockscreen_check.js" "${ext}/driver@soos/extension.js"
 printf '%s' '{"uuid":"driver@soos","name":"driver","description":"check","session-modes":["user","unlock-dialog"],"shell-version":["45","46","47","48","49","50","51"]}' \
     >"${ext}/driver@soos/metadata.json"
@@ -89,7 +90,7 @@ status=0
 bwrap --die-with-parent --unshare-user --uid 0 --gid 0 --unshare-net --unshare-pid --unshare-ipc \
     "${system[@]}" \
     --dir /usr/share/soos/quickshell/SoosLockEyes \
-    --ro-bind "${WORK}/core" /usr/share/soos/quickshell/SoosLockEyes/core \
+    --bind "${WORK}/core" /usr/share/soos/quickshell/SoosLockEyes/core \
     --ro-bind "${WORK}/soos-lockstatus" /usr/bin/soos-lockstatus \
     --dev /dev --dev-bind-try /dev/dri /dev/dri --proc /proc --tmpfs /run --tmpfs /tmp \
     --bind "${WORK}/home" /tmp/home --bind "${OUT}" /tmp/out --dir /run/user/0 --chmod 0700 /run/user/0 \
@@ -111,9 +112,14 @@ if [[ ! -f "${OUT}/result.txt" ]]; then
     exit 1
 fi
 cat "${OUT}/result.txt"
-# "the design failed" is the answer to the two faults that the driver injects.
+# "the design failed" is the answer to the two faults that the driver injects, the three others to the
+# broken updates that it installs (one that does not load, four that do not start, two styles).
 if [[ "$(grep -cF "soos-lockscreen: the design failed" "${OUT}/shell.log")" != 2 ]] ||
-    grep -E -A4 "soos-lockscreen: |JS ERROR" "${OUT}/shell.log" | grep -vF "the design failed" | grep -E "soos-lockscreen: |JS ERROR"; then
+    [[ "$(grep -cF "soos-lockscreen: loading the new version failed" "${OUT}/shell.log")" != 1 ]] ||
+    [[ "$(grep -cF "soos-lockscreen: starting the new version failed" "${OUT}/shell.log")" != 4 ]] ||
+    [[ "$(grep -cF "soos-lockscreen: loading the new style failed" "${OUT}/shell.log")" != 2 ]] ||
+    grep -E -A4 "soos-lockscreen: |JS ERROR" "${OUT}/shell.log" |
+    grep -vE "the design failed|(loading|starting|stopping) the new (version|style) failed|enable failed" | grep -E "soos-lockscreen: |JS ERROR"; then
     echo "error: the extension complained (above)." >&2
     exit 1
 fi
