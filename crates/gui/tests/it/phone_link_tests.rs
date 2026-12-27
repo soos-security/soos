@@ -38,8 +38,10 @@ struct Fake {
     /// The last phone was replaced by another one.
     other: AtomicBool,
     asked: Mutex<Vec<String>>,
-    /// How long each answer takes, in milliseconds.
-    slow: AtomicUsize,
+    /// The answers wait until the test lets them go.
+    held: AtomicBool,
+    /// The same for the codes only.
+    codes_held: AtomicBool,
     /// How many codes are being made, now and at most.
     making: AtomicUsize,
     most_making: AtomicUsize,
@@ -70,9 +72,11 @@ impl Companion for Of {
         let phone = usize::from(args == ["phone"]);
         let making = self.0.making.fetch_add(phone, Ordering::SeqCst) + phone;
         self.0.most_making.fetch_max(making, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(
-            self.0.slow.load(Ordering::SeqCst) as u64
-        ));
+        while self.0.held.load(Ordering::SeqCst)
+            || (phone == 1 && self.0.codes_held.load(Ordering::SeqCst))
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         self.0.making.fetch_sub(phone, Ordering::SeqCst);
         if self.0.mute.load(Ordering::SeqCst) {
             return None;
@@ -287,22 +291,29 @@ fn test_dui126_the_thread_ends_with_the_dialog() {
 #[test]
 fn test_dui126_no_code_for_a_dialog_that_has_gone() {
     let fake = Fake::with(0);
-    fake.slow.store(50, Ordering::SeqCst);
+    fake.held.store(true, Ordering::SeqCst);
     let link = start(&fake, QUICK);
     while fake.runs() < 1 {
         std::thread::sleep(Duration::from_millis(1));
     }
     drop(link);
+    fake.held.store(false, Ordering::SeqCst);
     comes_to_rest(&fake);
     assert_eq!((fake.runs(), fake.codes()), (1, 0));
 
+    fake.codes_held.store(true, Ordering::SeqCst);
     let first = start(&fake, QUICK);
     while fake.codes() < 1 {
         std::thread::sleep(Duration::from_millis(1));
     }
     drop(first);
-    fake.slow.store(5, Ordering::SeqCst);
     let mut second = start(&fake, QUICK);
+    // The second one reads the passkeys, and would then ask for its code beside the first.
+    while fake.runs() < 4 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    fake.codes_held.store(false, Ordering::SeqCst);
     until(&mut second, |step| matches!(step, Step::Code(_)));
     assert_eq!(fake.codes(), 2);
     assert_eq!(fake.most_making.load(Ordering::SeqCst), 1);
