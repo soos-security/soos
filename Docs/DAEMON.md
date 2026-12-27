@@ -1246,7 +1246,8 @@ Source of truth: `crates/presence-core/src/sonar.rs` (`SonarScheduler`, pure),
   without a restart in auto mode. An explicit device is never replaced by another one.
 - **Pictures without colour.** An infrared node that calls itself a colour camera, a black-and-white
   print, or the owner in very little light gives `VisionError::NoColour`: the capture is unusable, like
-  a frame without a face. It never passes and is not counted as an attack.
+  a frame without a face. It never passes and is not counted as an attack. The content of `RGB24` pictures is
+  not checked: a camera that streams that format has only the camera check above.
 - **Absence lock.** While the machine has cameras but no usable colour one, `absence_lock = "on"` is
   held (`PresenceWorker::with_camera_refusal_check`), with a warning: the session is **not** locked when
   the owner leaves. Otherwise "camera unavailable" would lock the session again after every unlock.
