@@ -2442,6 +2442,7 @@ impl ConnectionDispatcher {
                 consecutive_passing,
                 last_capture_stale,
                 spoof_capture,
+                inference_abandoned,
             ) = match run {
                 ConsensusRun::Decided {
                     decision,
@@ -2449,6 +2450,7 @@ impl ConnectionDispatcher {
                     consecutive_passing,
                     last_capture_stale,
                     spoof_capture,
+                    inference_abandoned,
                     ..
                 } => (
                     decision,
@@ -2456,6 +2458,7 @@ impl ConnectionDispatcher {
                     consecutive_passing,
                     last_capture_stale,
                     spoof_capture,
+                    inference_abandoned,
                 ),
                 ConsensusRun::Aborted {
                     verdict,
@@ -2521,6 +2524,12 @@ impl ConnectionDispatcher {
                         "Face verification consensus reached; authorizing authentication"
                     );
                     decision.verdict()
+                }
+                // VPAD-01 (#631): only a capture that passed PAD is slowed by the embedding, so
+                // an inference cut off by the deadline must answer like a spoof veto, whatever
+                // the captures before it showed.
+                ConsensusDecision::Pending(_) if inference_abandoned => {
+                    (Verdict::Deny, ReasonClass::ScoreBelowThreshold)
                 }
                 ConsensusDecision::Pending(_) if last_capture_stale => {
                     (Verdict::Unavailable, ReasonClass::StaleFrame)
