@@ -1620,6 +1620,10 @@ impl eframe::App for SoosApp {
         self.observe_service();
         self.follow_focus(ctx);
         self.handle_close_request(ctx);
+        if let Some(link) = &mut self.link {
+            // Also while the window is not drawn: the code goes at its end.
+            link.step();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

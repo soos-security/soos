@@ -234,8 +234,8 @@ that is not valid both sent people to "Settings, Phone". The rows were in the ca
 owner chose to have the code in the app before the merge.
 
 - **"Link another phone" has the button "Show the code"** (DUI125 to DUI127). It opens a dialog with the symbol to scan
-  and the time that is left. When a new passkey is registered the dialog says that a phone was linked. The other states
-  say what to do: a new code, two commands to unlink a phone when four are linked, or "Try again".
+  and the time that is left. When a new passkey is registered the dialog says it. The other states say what to do: a new
+  code, two commands to remove a passkey when there are four, or "Try again".
 - **How.** The new module `phone_link` of `soos-gui-onboarding` runs `soos-remote phone`, reads the symbol out of its
   half blocks and wipes what it read. `soos-remote` is not changed, no crate is added, and who may link a phone is still
   decided there. The rules, L1 to L8, are in section 9 of the spec.
@@ -247,8 +247,12 @@ owner chose to have the code in the app before the merge.
 - **Contracts.** DUI64 listed "Show the code" among the words that this version must not show, because it did nothing.
   It does now, so the word left that list and DUI127 says when it is there. The snapshot of the catalogue has the new
   sentence.
-- **Text of ATW6 kept in step.** The tests of the app read `crates/gui/tests/phone_code.txt`, a false code. A test of
-  `soos-remote` fails when its output is no longer that text.
+- **ATW6 kept in step.** The tests of the app read `crates/gui/tests/phone_code.txt`, a false code. Two tests of
+  `soos-remote` fail when its output is no longer that text, or when the life of a code or the number of passkeys is no
+  longer the one that the app says.
+- **Found by the independent review and corrected**: a dialog closed at once still had a code made; three rules had no
+  test (a PC that slept, an app run as root, the state of the nearby phone); three sentences said more than the app
+  knows; a window that is not drawn kept the picture after its end.
 
 ## 10. Limits and what is left
 

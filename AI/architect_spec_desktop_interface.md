@@ -310,11 +310,13 @@ registration, the five minutes and the three wrong tries are its own.
 | L3 | Output of at most 16 KiB, read into memory reserved beforehand (no copy is left behind by a buffer that grows) and wiped, as are the modules of the symbol. Their `Debug` says nothing | DUI125 |
 | L4 | Only a whole symbol is drawn: square, odd side from 29 to 185, four light modules around it, the four half blocks only, followed by the address. Anything else is "could not be made" | DUI125 |
 | L5 | The program is `<home of the account>/.local/bin/soos-remote`, the one of the user unit, with the home of the password database and not of `HOME`; never through a shell nor `PATH`. An app that runs as root never runs it | DUI126 |
-| L6 | The picture leaves when the dialog closes, on a change of page, when a phone is linked and after five minutes, by the clock that never goes back and by the one of the wall, whichever comes first (a suspended PC) | DUI126, DUI127 |
-| L7 | Each run ends within ten seconds or is killed and reaped. The thread ends with the dialog | DUI126 |
+| L6 | The picture leaves when the dialog closes, on a change of page, when a phone is linked and after five minutes, by the clock that never goes back and by the one of the wall, whichever comes first (a suspended PC), also while the window is not drawn | DUI126, DUI127 |
+| L7 | Each run ends within ten seconds or is killed and reaped. The thread ends with the dialog, and a dialog that is closed before the code is asked has none made. Codes are made one after the other, so the one on screen is the last one, which is the one that the companion keeps | DUI126 |
 | L8 | With four passkeys no code is asked: the companion would refuse the fifth | DUI126 |
 
-**Accepted.** Closing the dialog does not take the code back: the phone may be making its passkey at that moment. It
+**Accepted.** A dialog that is closed while the code is being made leaves a code that nobody saw: it ends by itself, and
+only its hash is in a file. The window cannot know that a code was refused three times or replaced from a terminal, so it
+says "at most" beside the time that is left. Closing the dialog does not take the code back: the phone may be making its passkey at that moment. It
 stays usable until its five minutes are over, once, from the tailnet. What the graphics library copied of the symbol is
 not wiped: the same lasts for any text on screen.
 

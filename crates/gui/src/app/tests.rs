@@ -677,3 +677,71 @@ fn test_dui127_the_code_leaves_with_the_dialog() {
         .carry_out(&ctx, Ask::Open(AppTab::LiveInspection));
     assert!(window.app.link.is_none());
 }
+
+/// DUI127: the code goes at its end, or when a phone is linked, also while the window is not drawn.
+#[test]
+fn test_dui127_the_code_leaves_a_window_that_is_not_drawn() {
+    use crate::phone_link::{Pace, PhoneLink, Step};
+
+    let mut window = Window::new();
+    let pace = Pace {
+        life: Duration::from_millis(1),
+        every: Duration::from_millis(5),
+        late: Duration::ZERO,
+    };
+    let link = PhoneLink::start(|| Some(Box::new(NoPhone)), pace, Arc::new(|| {}));
+    window.app.link = Some(link);
+    let ctx = window.ctx.clone();
+    let limit = Instant::now() + Duration::from_secs(10);
+    loop {
+        window.app.logic(&ctx, &mut window.frame);
+        let link = window.app.link.as_ref().unwrap();
+        if matches!(link.last(), Step::Expired) {
+            break;
+        }
+        assert!(Instant::now() < limit, "{:?}", link.last());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// DUI128: the row of the nearby phone says what the service writes.
+#[test]
+fn test_dui128_the_state_comes_from_the_service() {
+    use soos_proximity::{
+        encode_status, AdapterHealth, GateMode, PairingState, ProximityState, RuntimeStatus,
+    };
+
+    let run = tempfile::tempdir().unwrap();
+    let status = RuntimeStatus {
+        gate: GateMode::Off,
+        walk_away: true,
+        pairing: PairingState::Paired,
+        state: ProximityState::Away,
+        adapter: AdapterHealth::Working,
+    };
+    std::fs::write(run.path().join("proximity-status"), encode_status(&status)).unwrap();
+    for (dir, says) in [(Some(run.path()), true), (None, false)] {
+        let mut window = Window::new();
+        window.app.reveal.end();
+        window.app.current_tab = AppTab::Settings;
+        window.app.look.settings.open_section("Phone");
+        window.app.reading = Some(Reading {
+            features: FeatureSnapshot::unknown(),
+            known: soos_settings::Known::default(),
+            alarm: None,
+            threshold: None,
+            eyes: soos_lock_eyes::LockEyes::Off(soos_lock_eyes::OffReason::NotConfigured),
+            protected: false,
+            thresholds: None,
+        });
+        if let Some(dir) = dir {
+            window.app.proximity = ProximityPoll::new(dir.to_path_buf());
+        }
+        let mut said = Vec::new();
+        for _ in 0..60 {
+            said = window.draw();
+        }
+        assert!(said.iter().any(|text| text == "Bluetooth pairing"));
+        assert_eq!(said.iter().any(|text| text == "Away"), says, "{said:?}");
+    }
+}

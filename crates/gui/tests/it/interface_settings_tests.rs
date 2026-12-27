@@ -786,12 +786,12 @@ fn test_dui127_the_dialog_of_the_code() {
         (Step::Preparing, "Making the code...", None),
         (
             Step::Code(picture()),
-            "Valid for 4:07. It works once.",
+            "Valid for 4:07 at most. It works once.",
             None,
         ),
         (
             Step::Linked,
-            "A phone was linked. The page of this PC now opens on it with its passkey.",
+            "Done: a new passkey was registered. The page of this PC opens with it.",
             None,
         ),
         (

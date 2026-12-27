@@ -248,6 +248,18 @@ fn test_atw6_the_desktop_app_reads_this_very_output() {
     assert_eq!(said, include_str!("../../../gui/tests/phone_code.txt"));
 }
 
+/// It also says how long the code lasts and when no phone can be added, with numbers of its own.
+#[test]
+fn test_atw6_the_desktop_app_has_the_same_bounds() {
+    let app = include_str!("../../../gui-onboarding/src/phone_link.rs");
+    let most = format!(
+        "pub const MOST_PHONES: usize = {};",
+        soos_remote::MAX_PASSKEYS
+    );
+    let life = format!("life: Duration::from_secs({ENROLL_CODE_TTL_S}),");
+    assert!(app.contains(&most) && app.contains(&life));
+}
+
 // ---------------------------------------------------------------------------------------
 // Shared code issuance (enroll-code and phone)
 // ---------------------------------------------------------------------------------------

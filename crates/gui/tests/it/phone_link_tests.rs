@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use soos_gui::feature_control::FeaturePaths;
 use soos_gui::phone_link::{Companion, Pace, PhoneLink, Picture, Step, SystemCompanion};
 use zeroize::Zeroizing;
 
@@ -37,6 +38,11 @@ struct Fake {
     /// The last phone was replaced by another one.
     other: AtomicBool,
     asked: Mutex<Vec<String>>,
+    /// How long each answer takes, in milliseconds.
+    slow: AtomicUsize,
+    /// How many codes are being made, now and at most.
+    making: AtomicUsize,
+    most_making: AtomicUsize,
 }
 
 impl Fake {
@@ -61,6 +67,13 @@ struct Of(Arc<Fake>);
 impl Companion for Of {
     fn run(&self, args: &[&str]) -> Option<Zeroizing<Vec<u8>>> {
         self.0.asked.lock().unwrap().push(args.join(" "));
+        let phone = usize::from(args == ["phone"]);
+        let making = self.0.making.fetch_add(phone, Ordering::SeqCst) + phone;
+        self.0.most_making.fetch_max(making, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(
+            self.0.slow.load(Ordering::SeqCst) as u64
+        ));
+        self.0.making.fetch_sub(phone, Ordering::SeqCst);
         if self.0.mute.load(Ordering::SeqCst) {
             return None;
         }
@@ -269,17 +282,48 @@ fn test_dui126_the_thread_ends_with_the_dialog() {
     comes_to_rest(&fake);
 }
 
+/// DUI126: a dialog that is closed before the code is made has none made, and two dialogs in a row
+/// have theirs one after the other: the companion keeps the last one, which is the one on screen.
+#[test]
+fn test_dui126_no_code_for_a_dialog_that_has_gone() {
+    let fake = Fake::with(0);
+    fake.slow.store(50, Ordering::SeqCst);
+    let link = start(&fake, QUICK);
+    while fake.runs() < 1 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    drop(link);
+    comes_to_rest(&fake);
+    assert_eq!((fake.runs(), fake.codes()), (1, 0));
+
+    let first = start(&fake, QUICK);
+    while fake.codes() < 1 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    drop(first);
+    fake.slow.store(5, Ordering::SeqCst);
+    let mut second = start(&fake, QUICK);
+    until(&mut second, |step| matches!(step, Step::Code(_)));
+    assert_eq!(fake.codes(), 2);
+    assert_eq!(fake.most_making.load(Ordering::SeqCst), 1);
+}
+
 /// DUI126: the program is the one of the unit, in the home of the account, with the file that the app
 /// reads. Root has none.
 #[test]
 fn test_dui126_the_program_of_the_account() {
-    let own = SystemCompanion::new(false, 0, None).unwrap();
+    let paths = |running_as_root| FeaturePaths {
+        running_as_root,
+        uid: 0,
+        ..FeaturePaths::system()
+    };
+    let own = SystemCompanion::of(paths(false)).unwrap();
     let root = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(0));
     let home = root.unwrap().unwrap().dir;
     assert_eq!(own.program(), home.join(".local/bin/soos-remote"));
     let unit = include_str!("../../../../packaging/soos-remote.service");
     assert!(unit.contains("ExecStart=%h/.local/bin/soos-remote\n"));
-    assert!(SystemCompanion::new(true, 0, None).is_none());
+    assert!(SystemCompanion::of(paths(true)).is_none());
 }
 
 /// DUI126: the companion is run without a shell, is given its file, and is killed when it does not

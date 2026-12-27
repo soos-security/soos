@@ -11,6 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use zeroize::Zeroizing;
@@ -129,23 +130,21 @@ impl SystemCompanion {
     /// the interface.
     #[must_use]
     pub fn of_this_account() -> Option<Box<dyn Companion>> {
-        let paths = FeaturePaths::system();
-        let own = Self::new(paths.running_as_root, paths.uid, paths.remote_config)?;
-        Some(Box::new(own))
+        Some(Box::new(Self::of(FeaturePaths::system())?))
     }
 
-    /// The one of the account `uid`, whose settings are in `config`. A program in the folder of a
-    /// person is never run by root.
+    /// The one of the account of `paths`, with its settings. A program in the folder of a person is
+    /// never run by root.
     #[must_use]
-    pub fn new(running_as_root: bool, uid: u32, config: Option<PathBuf>) -> Option<Self> {
-        if running_as_root {
+    pub fn of(paths: FeaturePaths) -> Option<Self> {
+        if paths.running_as_root {
             return None;
         }
         // Not `HOME`, which anything can set: the home that systemd gives to the unit (`%h`).
-        let user = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid));
+        let user = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(paths.uid));
         let home = user.ok().flatten()?.dir;
         let program = home.join(".local/bin/soos-remote");
-        Some(Self::at(program, config, ANSWER_WITHIN))
+        Some(Self::at(program, paths.remote_config, ANSWER_WITHIN))
     }
 
     /// The program at this place, which must answer within `limit`.
@@ -273,9 +272,13 @@ impl End {
     }
 
     fn left(self) -> Duration {
-        let wall = self.wall.duration_since(SystemTime::now());
+        self.left_at(Instant::now(), SystemTime::now())
+    }
+
+    fn left_at(self, steady: Instant, wall: SystemTime) -> Duration {
+        let wall = self.wall.duration_since(wall);
         self.steady
-            .saturating_duration_since(Instant::now())
+            .saturating_duration_since(steady)
             .min(wall.unwrap_or_default())
     }
 }
@@ -343,11 +346,40 @@ impl PhoneLink {
         &self.step
     }
 
+    /// The last step that was seen.
+    #[must_use]
+    pub fn last(&self) -> &Step {
+        &self.step
+    }
+
     /// How long the code can still be used.
     #[must_use]
     pub fn left(&self) -> Duration {
         self.end.map(End::left).unwrap_or_default()
     }
+}
+
+/// The companion keeps one code, the last one. Two dialogs in a row ask one after the other, so that
+/// the code on screen is that one.
+static ONE_CODE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// A fresh code and its end, unless nobody waits for it any more.
+fn fresh(
+    companion: &dyn Companion,
+    pace: Pace,
+    gone: &Receiver<()>,
+) -> Option<(Picture, End, End)> {
+    let _turn = ONE_CODE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if gone.try_recv() != Err(TryRecvError::Empty) {
+        return None;
+    }
+    // Counted from before the code exists, so it never looks valid for longer than it is.
+    let end = End::after(pace.life)?;
+    let last_look = End::after(pace.life.saturating_add(pace.late))?;
+    let picture = Picture::read(&companion.run(&["phone"])?)?;
+    Some((picture, end, last_look))
 }
 
 /// Asks for the code, then looks for a new phone until `gone` says that nobody shows it any more.
@@ -363,15 +395,7 @@ fn follow(
     if before.len() >= MOST_PHONES {
         return say(Step::Full, None);
     }
-    // Counted from before the code exists, so it never looks valid for longer than it is.
-    let (end, last_look) = (
-        End::after(pace.life),
-        End::after(pace.life.saturating_add(pace.late)),
-    );
-    let picture = companion
-        .run(&["phone"])
-        .and_then(|said| Picture::read(&said));
-    let (Some(picture), Some(end), Some(last_look)) = (picture, end, last_look) else {
+    let Some((picture, end, last_look)) = fresh(companion, pace, gone) else {
         return say(Step::Failed, None);
     };
     say(Step::Code(picture), Some(end));
@@ -389,5 +413,31 @@ fn follow(
             // The window may be at rest: it lets go of the picture.
             say(Step::Expired, None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// DUI126: the time that is left is the shorter of the two clocks, so a code does not look valid
+    /// after the PC has slept, nor when its clock was set back.
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "unit test")]
+    fn test_dui126_a_pc_that_slept_does_not_keep_the_code() {
+        let life = Duration::from_secs(300);
+        let end = End::after(life).unwrap();
+        let steady = end.steady.checked_sub(life).unwrap();
+        let wall = end.wall.checked_sub(life).unwrap();
+        let after = |s: u64, w: u64| {
+            let steady = steady.checked_add(Duration::from_secs(s)).unwrap();
+            let wall = wall.checked_add(Duration::from_secs(w)).unwrap();
+            end.left_at(steady, wall).as_secs()
+        };
+        assert_eq!(after(10, 10), 290);
+        assert_eq!(after(10, 200), 100, "asleep for a while");
+        assert_eq!(after(10, 4000), 0, "asleep for longer than the code");
+        assert_eq!(after(200, 0), 100, "the clock was set back");
+        assert_eq!(after(301, 0), 0);
     }
 }

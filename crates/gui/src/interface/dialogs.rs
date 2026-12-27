@@ -132,11 +132,11 @@ pub enum LinkAnswer {
 /// The commands that make room for a phone, with what they do.
 pub const MAKE_ROOM: [(&str, &str); 2] = [
     (
-        "See the linked phones, each with its number:",
+        "See the passkeys, each with its number:",
         "~/.local/bin/soos-remote passkeys list",
     ),
     (
-        "Unlink one: write its number in place of N.",
+        "Remove one: write its number in place of N.",
         "~/.local/bin/soos-remote passkeys remove N",
     ),
 ];
@@ -154,7 +154,7 @@ pub fn link(ctx: &Context, unit: Unit, step: &Step, left: Duration) -> Option<Li
                 symbol(ui, unit, picture);
                 // Rounded up: the last second is a second.
                 let s = left.as_secs().saturating_add(1).min(300);
-                let clock = format!("Valid for {}:{:02}. It works once.", s / 60, s % 60);
+                let clock = format!("Valid for {}:{:02} at most. It works once.", s / 60, s % 60);
                 shell::words(ui, unit, &clock, 25.0);
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
             }
@@ -188,10 +188,12 @@ pub fn link(ctx: &Context, unit: Unit, step: &Step, left: Duration) -> Option<Li
 const SCAN: &str =
     "On the phone, turn on Tailscale, signed in to your account. Then scan this code \
                     with the camera and create the passkey. Keep the code to yourself.";
-const LINKED: &str = "A phone was linked. The page of this PC now opens on it with its passkey.";
-const FULL: &str = "Four phones are linked already, and this PC accepts no more. Unlink one, then \
-                    show the code again.";
-const FAILED: &str = "Check that the phone companion is on, then try again.";
+const LINKED: &str = "Done: a new passkey was registered. The page of this PC opens with it.";
+const FULL: &str = "This PC has four passkeys already, and accepts no more. Remove one, then show \
+                    the code again.";
+const FAILED: &str =
+    "The phone companion did not answer, or its program is not in ~/.local/bin. If \
+                      this lasts, run the soos setup again.";
 
 /// The symbol, dark on white. A module is a whole number of pixels, so that a phone reads it.
 fn symbol(ui: &mut Ui, unit: Unit, picture: &Picture) {
