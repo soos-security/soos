@@ -48,6 +48,7 @@ use smithay_client_toolkit::{
     delegate_compositor, delegate_layer, delegate_output, delegate_registry, delegate_shm,
     registry_handlers,
 };
+use soos_lock_eyes::design::Design;
 use soos_lockstatus::alarm::{alarm_live, unix_now_ms, ALARM_WATCH_POLL_MS};
 use soos_lockstatus::motion::{MotionPrefs, AMBIENT_REPAINT_MS};
 use soos_lockstatus::poll::Poller;
@@ -61,7 +62,8 @@ use crate::raster::Canvas;
 use crate::render::{paint_full_over, paint_widget_over};
 use crate::scene::Scene;
 use crate::vignette::{
-    paint_vignette, vignette_cache_bytes, VignetteCache, VignetteState, MAX_VIGNETTE_CACHE_BYTES,
+    paint_vignette, vignette_cache_bytes, vignette_work, VignetteCache, VignetteState,
+    MAX_VIGNETTE_CACHE_BYTES,
 };
 use soos_lockstatus::lost_mode::{query_lost_mode_sign, LOST_MODE_SIGN_POLL_MS};
 
@@ -108,6 +110,8 @@ pub struct WidgetConfig {
     pub interval_ms: u64,
     /// Resolved motion preference.
     pub prefs: MotionPrefs,
+    /// The user's design (GitHub #1008).
+    pub design: Design,
 }
 
 /// One shared-memory buffer of the configured size in its own pool.
@@ -161,6 +165,8 @@ struct OutputSurface {
     /// The cache of the configured size was refused (over `MAX_VIGNETTE_CACHE_BYTES` with the
     /// other surfaces, or not allocated): no vignette on this surface until the size changes.
     vignette_refused: bool,
+    /// State of the alarm vignette in the last buffer given to the compositor.
+    vignette_shown: Option<bool>,
 }
 
 struct Widget {
@@ -170,6 +176,7 @@ struct Widget {
     layer_shell: LayerShell,
     shm: Shm,
     surfaces: Vec<OutputSurface>,
+    design: Design,
     scene: Scene,
     started: Instant,
     handle: LoopHandle<'static, Widget>,
@@ -279,6 +286,7 @@ fn setup_and_run(config: &WidgetConfig) -> Result<Exit, Exit> {
         layer_shell,
         shm,
         surfaces: Vec::new(),
+        design: config.design,
         scene: Scene::new(config.prefs, 0),
         started,
         handle,
@@ -437,6 +445,7 @@ impl Widget {
             pixels: 0,
             vignette: None,
             vignette_refused: false,
+            vignette_shown: None,
         });
     }
 
@@ -478,7 +487,7 @@ impl Widget {
             return false;
         };
         surface.buffers.push(first);
-        surface.layout = Layout::for_surface(width, height);
+        surface.layout = Layout::for_surface(width, height, self.design);
         surface.pixels = pixels;
         surface.layout.is_some()
     }
@@ -549,14 +558,19 @@ impl Widget {
                     h: layout.height,
                 });
             } else {
-                if let Some(cache) = cache.filter(|_| *vignette_painted != Some(wanted)) {
+                let (paint, report) =
+                    vignette_work(*vignette_painted, surface.vignette_shown, wanted);
+                if let Some(cache) = cache.filter(|_| report) {
                     let all = Rect {
                         x: 0,
                         y: 0,
                         w: layout.width,
                         h: layout.height,
                     };
-                    paint_vignette(&mut canvas, cache, wanted, all);
+                    // The curtain is repainted as a whole below, with its vignette.
+                    if paint && layout.widget != all {
+                        paint_vignette(&mut canvas, cache, wanted, all);
+                    }
                     for band in cache.band_rects() {
                         damage(band);
                     }
@@ -569,10 +583,13 @@ impl Widget {
                     }
                 }
                 paint_widget_over(&mut canvas, &layout, &frame, vignette);
+                // The design may lie under the frame of the steady sign: the sign stays on top.
+                paint_lost_sign(&mut canvas, lost_lines);
                 damage(layout.widget);
             }
             *painted = true;
             *vignette_painted = Some(wanted);
+            surface.vignette_shown = Some(wanted);
             if buffer.attach_to(wl_surface).is_err() {
                 retry = true;
                 continue;
@@ -607,7 +624,7 @@ impl Widget {
             let fits = vignette_cache_bytes(layout.width, layout.height)
                 .is_some_and(|bytes| others.saturating_add(bytes) <= MAX_VIGNETTE_CACHE_BYTES);
             surface.vignette = if fits {
-                VignetteCache::for_size(layout.width, layout.height)
+                VignetteCache::for_design(layout.design, layout.width, layout.height)
             } else {
                 None
             };

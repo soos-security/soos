@@ -9,7 +9,7 @@
 use soos_lockstatus::lost_mode::{LostModeSignView, LOST_MODE_FRAME_RGB, LOST_MODE_SIGN_TEXT};
 
 use crate::font::{glyph, GLYPH_H};
-use crate::layout::{px_f32, Rect};
+use crate::layout::{below_the_top, px_f32, Rect};
 use crate::palette::Rgb;
 use crate::raster::Canvas;
 
@@ -89,15 +89,18 @@ pub fn text_scale(height: u32) -> u32 {
     (height / 270).clamp(2, 6)
 }
 
-/// The text block of `count` lines: full width inside the side bands, starting three frame
-/// widths below the top edge (the widget box sits at 78 % of the height, far below it).
+/// The text block of `count` lines: full width inside the side bands, one frame width below
+/// everything a design hangs at the top edge (GitHub #1008).
 #[must_use]
 pub fn text_rect(width: u32, height: u32, count: usize) -> Rect {
     let scale = text_scale(height);
     let line_px = (GLYPH_H + 3).saturating_mul(scale);
     let count = u32::try_from(count).unwrap_or(u32::MAX);
     let frame = frame_px(width, height);
-    let top = frame.saturating_mul(3).min(height);
+    let top = frame
+        .saturating_mul(3)
+        .max(below_the_top(width).saturating_add(frame))
+        .min(height);
     Rect {
         x: frame.min(width),
         y: top,

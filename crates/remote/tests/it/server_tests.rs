@@ -65,8 +65,8 @@ use soos_remote::{
 use crate::common::passkey;
 
 use passkey::{
-    assertion_auth_data, assertion_body, b64url, client_data, own_uid, store_json, write_file_mode,
-    Authenticator, StoredPasskey,
+    assertion_auth_data, assertion_body, b64url, client_data, own_uid, store_json, tempdir_0755,
+    write_file_mode, Authenticator, StoredPasskey,
 };
 
 /// The owner's user handle in the harness credential store.
@@ -759,7 +759,7 @@ impl Harness {
 
     async fn start_with(options: Options) -> Self {
         let frozen = FrozenClock::hold();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir_0755();
         let path = dir.path().join("remote.sock");
         // Setup only (ADR 2026-10-06 Funnel/passkey item 10): passkeys configured with the
         // owner's synced passkey stored; Funnel stays off, so every existing request shape is

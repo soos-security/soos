@@ -99,7 +99,7 @@ async fn start(
     wiring: Wiring,
 ) -> (Harness, ScriptedJournal) {
     let frozen = FrozenClock::hold();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let path = dir.path().join("remote.sock");
     let store_path = dir.path().join(CREDENTIALS_FILE_NAME);
     let owner = Authenticator::owner();

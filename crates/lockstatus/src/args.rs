@@ -46,7 +46,7 @@ pub enum SvgFrame {
 #[command(group(
     clap::ArgGroup::new("mode")
         .required(true)
-        .args(["once", "watch", "alarm_frame", "alarm_svg", "lost_mode"])
+        .args(["once", "watch", "alarm_frame", "alarm_svg", "lost_mode", "design"])
 ))]
 pub struct Args {
     /// Print the current state once and exit 0 (hyprlock `cmd[update:N]`).
@@ -56,6 +56,10 @@ pub struct Args {
     /// when the sign is off or lost mode is not armed) and exit 0 (GitHub #908).
     #[arg(long)]
     pub lost_mode: bool,
+    /// Print the design of the lock screen (`curtain`, `banner`, `eyes` or `off`) from the
+    /// user's own `lock-screen.toml`, `banner` in any doubt, and exit 0 (GitHub #1008).
+    #[arg(long)]
+    pub design: bool,
     /// Print one JSON line per state change until stdout closes.
     #[arg(long)]
     pub watch: bool,

@@ -379,8 +379,9 @@ impl PreviewSource for DaemonPreviewClient { /* §5.2 */ }
    time) with a **new** nonce. A failure of the retry, or any failure on a fresh connection, is `Io`. This covers an
    operator `connection_timeout_ms` below `1000 / camera_fps` ms; `Docs/REMOTE_COMPANION.md` §2f recommends
    `connection_timeout_ms` > `1000 / camera_fps` ms (default 2500 > 1000).
-4. If `declared <= MAX_MESSAGE_SIZE` and `codec::decode::<Response>` succeeds and `matches_request(&request_id)`:
-   `check_freshness(monotonic_now_ns(), MAX_RESPONSE_FUTURE_SKEW_NS)` failing → `Protocol`; else map verdict:
+4. If `declared <= MAX_MESSAGE_SIZE` and `codec::decode::<Response>` succeeds: `matches_request(&request_id)`
+   or `check_freshness(monotonic_now_ns(), MAX_RESPONSE_FUTURE_SKEW_NS)` failing → `Protocol`, never step 5 (a
+   `Response` with a foreign nonce can also decode as a `PreviewResponse`, walkthrough 494); else map verdict:
    `ProtocolError`+`RateLimited` → `RateLimited`; `ProtocolError`/`Deny` → `Refused`; `Unavailable` → `Unavailable`;
    `Allow` → `Protocol`. (Same rules as `crates/gui/src/ipc_camera.rs`, duplicated ≈ 70 lines per ADR item 2.)
 5. Else `codec::decode_preview::<PreviewResponse>` → failure `Protocol`; success: `PreviewFrame { data:

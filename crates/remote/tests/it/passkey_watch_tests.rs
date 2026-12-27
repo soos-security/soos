@@ -118,7 +118,7 @@ fn test_rpv_baseline_path_is_next_to_the_store() {
 /// upgrade), as a `0600` file holding only SHA-256 digests; loading again says nothing.
 #[test]
 fn test_rpv_missing_baseline_is_recorded_silently() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     write_file_mode(
         &dir.path().join(CREDENTIALS_FILE_NAME),
         store_json(&OWNER_HANDLE, &owner_and(&[])).as_bytes(),
@@ -151,7 +151,7 @@ fn test_rpv_missing_baseline_is_recorded_silently() {
 /// fresh store (a restarted service) against the updated baseline says nothing either.
 #[test]
 fn test_rpv_direct_store_edit_is_reported_once() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let store_path = dir.path().join(CREDENTIALS_FILE_NAME);
     write_file_mode(
         &store_path,
@@ -179,7 +179,7 @@ fn test_rpv_direct_store_edit_is_reported_once() {
 /// removal (store file deleted included) is reported as removed.
 #[test]
 fn test_rpv_change_while_stopped_and_removal_are_reported() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let store_path = dir.path().join(CREDENTIALS_FILE_NAME);
     let second = Authenticator::device(0x52, b"second-credential");
     write_file_mode(
@@ -231,7 +231,7 @@ fn test_rpv_unreadable_baseline_counts_every_passkey_as_added() {
         ),
     ];
     for (name, bytes, mode) in cases {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir_0755();
         let second = Authenticator::device(0x53, b"third-credential");
         write_file_mode(
             &dir.path().join(CREDENTIALS_FILE_NAME),
@@ -256,7 +256,7 @@ fn test_rpv_unreadable_baseline_counts_every_passkey_as_added() {
 /// the link target is untouched and the change is reported.
 #[test]
 fn test_rpv_baseline_symlink_is_not_followed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     write_file_mode(
         &dir.path().join(CREDENTIALS_FILE_NAME),
         store_json(&OWNER_HANDLE, &owner_and(&[])).as_bytes(),
@@ -275,7 +275,7 @@ fn test_rpv_baseline_symlink_is_not_followed() {
 /// a baseline.
 #[test]
 fn test_rpv_unwatched_store_writes_no_baseline() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     write_file_mode(
         &dir.path().join(CREDENTIALS_FILE_NAME),
         store_json(&OWNER_HANDLE, &owner_and(&[])).as_bytes(),

@@ -3659,14 +3659,18 @@ fn test_rh8_cargo_config_above_or_in_the_checkout_is_refused_before_build() {
     // other-writable, and refused when it is.
     let h = Harness::new("cargocfgown");
     let own = h.home.join(".cargo/config.toml");
-    fs::create_dir_all(own.parent().expect("parent")).expect(".cargo");
+    let own_dir = own.parent().expect("parent");
+    fs::create_dir_all(own_dir).expect(".cargo");
+    fs::set_permissions(own_dir, fs::Permissions::from_mode(0o755)).expect("dir mode");
     fs::write(&own, "[net]\nretry = 3\n").expect("config");
     fs::set_permissions(&own, fs::Permissions::from_mode(0o644)).expect("mode");
     let out = h.run(&["--yes"]);
     assert_eq!(code(&out), 0, "own config accepted: {}", text(&out));
     let h = Harness::new("cargocfgownw");
     let own = h.home.join(".cargo/config.toml");
-    fs::create_dir_all(own.parent().expect("parent")).expect(".cargo");
+    let own_dir = own.parent().expect("parent");
+    fs::create_dir_all(own_dir).expect(".cargo");
+    fs::set_permissions(own_dir, fs::Permissions::from_mode(0o755)).expect("dir mode");
     fs::write(&own, "[net]\nretry = 3\n").expect("config");
     fs::set_permissions(&own, fs::Permissions::from_mode(0o664)).expect("mode");
     let out = h.run(&["--yes"]);

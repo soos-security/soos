@@ -1,4 +1,4 @@
-# Walkthrough 492 — Colour cameras only until infrared is proven
+# Walkthrough 498 — Colour cameras only until infrared is proven
 
 - **Date**: 2026-12-26
 - **Issue**: owner decisions of 2026-12-26 (no backlog id) — **Branch**: `feat/colour-camera-only`
@@ -91,10 +91,14 @@ choosing an odd infrared module before a plain colour camera, and a camera that 
 Left as is: on a module with "IR" in its shared name, each camera wake lists the cameras once more. The delay is not
 measured on such a machine.
 
+Merge with `main` of 2026-12-27: `main` now cuts off an inference that overruns the deadline of a request (walkthrough
+503). A picture without colour keeps its meaning there: neither a pass nor an attack, and a face in view for the
+lock-screen eyes. A cut-off inference is answered as a denial whether or not its picture had colours.
+
 ## 8. Owner checks (the only ones that count for real use)
 
-After installing the branch, `soos-admin camera list` must select the colour camera. Then enrol again, and try the lock
-screen and `sudo`.
+After installing the branch, `soos-admin camera list` must select the colour camera. Then enrol again and try the lock
+screen. `sudo` must still ask for the password: `[auth] elevation = "deny"` is the default and this change keeps it.
 
 Attack session (CCO20): in normal room light, 20 attempts each with a photo on a phone, a video on a phone, an inkjet
 print and a laser print of the enrolled face. One acceptance is enough to propose limiting face unlock to the lock

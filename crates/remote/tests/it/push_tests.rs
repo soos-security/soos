@@ -613,7 +613,7 @@ fn test_rwp_store_round_trip_and_fail_closed() {
     let random = counter_random();
 
     // Creation.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let path = store_path(dir.path());
     let store = PushStore::new(path.clone(), uid);
     assert!(store.load().unwrap().is_none(), "absent → Ok(None)");
@@ -645,7 +645,7 @@ fn test_rwp_store_round_trip_and_fail_closed() {
 
     // A valid store written by hand loads.
     let valid = store_text(PRIVATE_B64, &[sub(apple_endpoint(1), 1, 1_759_700_000)]);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let path = store_path(dir.path());
     write_file_mode(&path, valid.as_bytes(), 0o600);
     let loaded = PushStore::new(path.clone(), uid).load().unwrap().unwrap();
@@ -687,7 +687,7 @@ fn test_rwp_store_round_trip_and_fail_closed() {
         ("short private key", short_key.into_bytes()),
     ];
     for (what, bytes) in malformed {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir_0755();
         let path = store_path(dir.path());
         write_file_mode(&path, &bytes, 0o600);
         let before = snapshot(&path);
@@ -702,7 +702,7 @@ fn test_rwp_store_round_trip_and_fail_closed() {
     }
     // Oversized (refused before parsing, whatever the class).
     {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir_0755();
         let path = store_path(dir.path());
         write_file_mode(&path, &big, 0o600);
         let before = snapshot(&path);
@@ -716,7 +716,7 @@ fn test_rwp_store_round_trip_and_fail_closed() {
     }
     // Insecure: mode 0644, a foreign owner, a symlink to a valid store, a directory.
     {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir_0755();
         let path = store_path(dir.path());
         write_file_mode(&path, valid.as_bytes(), 0o644);
         let before = snapshot(&path);
@@ -752,7 +752,7 @@ fn test_rwp_store_round_trip_and_fail_closed() {
     }
     // RNG failure on an absent file: no file.
     {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir_0755();
         let path = store_path(dir.path());
         let store = PushStore::new(path.clone(), uid);
         assert_eq!(
@@ -768,7 +768,7 @@ fn test_rwp_store_round_trip_and_fail_closed() {
     }
 
     // F-7: deleted while running → never recreated except by reset.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let path = store_path(dir.path());
     let store = PushStore::new(path.clone(), uid);
     let first = store.load_or_create(&random).unwrap();
@@ -808,7 +808,7 @@ fn test_rwp_store_round_trip_and_fail_closed() {
     assert_eq!(store.load().unwrap().unwrap().subscriptions.len(), 0);
 
     // reset over an invalid file owned by the uid (0644, bad JSON) → replaced.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let path = store_path(dir.path());
     write_file_mode(&path, b"{not json", 0o644);
     let store = PushStore::new(path.clone(), uid);
@@ -858,7 +858,7 @@ fn test_rwp_store_round_trip_and_fail_closed() {
 fn test_rwp_store_subscription_operations() {
     let uid = own_uid();
     let random = counter_random();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let path = store_path(dir.path());
     let store = PushStore::new(path.clone(), uid);
     store.load_or_create(&random).unwrap();

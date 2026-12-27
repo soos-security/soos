@@ -80,6 +80,8 @@ pub mod sessions_revoke;
 pub mod socket;
 pub mod status;
 pub mod tap_notice;
+pub mod unlock_grant;
+pub mod unlock_history;
 pub mod unlock_permit;
 // The web cryptography moved to `soos-web-crypto` (GitHub #671); the paths stay.
 pub use soos_web_crypto::{webauthn, webpush};

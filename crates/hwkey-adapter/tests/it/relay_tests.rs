@@ -2,6 +2,9 @@
 //! authenticator side — the PAM math of `soos-ctap-pin` unlocks with the right PIN, a wrong
 //! PIN costs a retry and blocks at zero, a replayed or foreign `pinUvAuthParam` is refused, and
 //! the opened-identity check refuses a device that took the node since the scan (MINOR-4).
+//!
+//! HWK46–HWK47 (GitHub #928): the silent probe that picks the key is a verified challenge. A
+//! device that only echoes an enrolled credential id is refused and receives nothing else.
 
 #![allow(
     clippy::panic_in_result_fn,
@@ -12,18 +15,44 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use soos_ctap_pin::{relay_pin_hash, relay_pin_uv_auth_param, Pin};
-use soos_hwkey::RP_ID;
+use soos_hwkey::{
+    CredentialId, CredentialRecord, CredentialStore, KeyId, Label, PublicKey, UserName, RP_ID,
+};
+use soos_hwkey_adapter::ctaphid::{encode_message, CMD_CBOR};
 use soos_hwkey_adapter::hidraw::{check_opened_identity, scan};
 use soos_hwkey_adapter::{
-    holds_credential, supports_relay, AssertionRequest, Authenticator, AuthenticatorError,
-    MockAuthenticator, PinRelay, PinUvAuthParam,
+    first_holding, holds_credential, supports_relay, AssertionRequest, Authenticator,
+    AuthenticatorError, HidAuthenticator, MockAuthenticator, PinRelay, PinUvAuthParam,
+    RawAssertion, MAX_UNLOCK_DEVICES,
 };
+
+use crate::fake_key::{FakeHid, SoftCtap, FAKE_CID, FAKE_PIN};
 
 const CREDENTIAL: &[u8] = b"mock-credential-relay";
 const PIN: &str = "4682";
 
 fn soon() -> Instant {
     Instant::now() + Duration::from_secs(5)
+}
+
+fn alice() -> UserName {
+    UserName::parse("alice").unwrap()
+}
+
+/// A store where `alice` enrolled one key, last seen at `sign_count`.
+fn enrolled(credential: &[u8], public_key: &[u8], sign_count: u32) -> CredentialStore {
+    let mut store = CredentialStore::new();
+    store
+        .enroll(CredentialRecord::fido2(
+            KeyId::from_bytes([0x51; 16]).unwrap(),
+            alice(),
+            Label::parse("yubikey").unwrap(),
+            CredentialId::new(credential).unwrap(),
+            PublicKey::from_sec1(public_key).unwrap(),
+            sign_count,
+        ))
+        .unwrap();
+    store
 }
 
 /// The PAM side, then the key side, of one relay; returns the `pinUvAuthParam` for `cdh`.
@@ -116,11 +145,11 @@ fn test_hwk25_param_is_bound_to_the_client_data_hash() {
 #[test]
 fn test_hwk25_silent_probe_selects_the_key_holding_a_credential() {
     let mut key = MockAuthenticator::new(0x24, CREDENTIAL, PIN);
-    let allow: [&[u8]; 1] = [CREDENTIAL];
-    holds_credential(&mut key, &allow, soon()).unwrap();
-    let other: [&[u8]; 1] = [b"another"];
+    let store = enrolled(CREDENTIAL, &key.public_key(), 0);
+    holds_credential(&mut key, &store, &alice(), soon()).unwrap();
+    let other = enrolled(b"another", &key.public_key(), 0);
     assert_eq!(
-        holds_credential(&mut key, &other, soon()),
+        holds_credential(&mut key, &other, &alice(), soon()),
         Err(AuthenticatorError::NoCredentials)
     );
     // The probe never spends a PIN retry.
@@ -214,5 +243,183 @@ fn test_hwk31_pin_retries_are_read_without_spending_one() {
     assert_eq!(
         key.read_pin_retries(soon()),
         Err(AuthenticatorError::DeviceRemoved)
+    );
+}
+
+/// `status 0 || {1: {id, type}, 2: authData, 3: signature}` with arbitrary data and signature.
+fn echoed_answer(credential_id: &[u8]) -> Vec<u8> {
+    use ciborium::value::Value;
+    let text = |v: &str| Value::Text(v.to_owned());
+    let body = Value::Map(vec![
+        (
+            Value::from(1),
+            Value::Map(vec![
+                (text("id"), Value::Bytes(credential_id.to_vec())),
+                (text("type"), text("public-key")),
+            ]),
+        ),
+        (Value::from(2), Value::Bytes(vec![0xaa; 37])),
+        (Value::from(3), Value::Bytes(vec![0xde, 0xad, 0xbe, 0xef])),
+    ]);
+    let mut out = vec![0];
+    ciborium::ser::into_writer(&body, &mut out).unwrap();
+    out
+}
+
+/// A device that names the credential of `owner` but signs with its own key.
+fn impostor(owner: &SoftCtap) -> SoftCtap {
+    let mut other = SoftCtap::new(0x66);
+    other.credential_id = owner.credential_id.clone();
+    other
+}
+
+/// HWK46: an enrolled credential id proves nothing alone, through the real transport and
+/// decoder: arbitrary bytes and a valid signature of another key are both refused.
+#[test]
+fn test_hwk46_an_echoed_credential_id_is_not_a_proof() {
+    let owner = SoftCtap::new(0x41);
+    let store = enrolled(&owner.credential_id, &owner.public_key(), 0);
+
+    let mut echo = FakeHid::new(SoftCtap::new(0x66));
+    echo.script.raw.push_back(
+        encode_message(FAKE_CID, CMD_CBOR, &echoed_answer(&owner.credential_id)).unwrap(),
+    );
+    let mut other_key = FakeHid::new(impostor(&owner));
+    for fake in [&mut echo, &mut other_key] {
+        let mut key = HidAuthenticator::init(fake, soon()).unwrap();
+        assert_eq!(
+            holds_credential(&mut key, &store, &alice(), soon()),
+            Err(AuthenticatorError::Unproven)
+        );
+    }
+
+    // The genuine key passes the same check over the same transport.
+    let mut genuine = FakeHid::new(owner);
+    let mut key = HidAuthenticator::init(&mut genuine, soon()).unwrap();
+    holds_credential(&mut key, &store, &alice(), soon()).unwrap();
+}
+
+/// Records what the genuine key answers, or replays it.
+struct Recorder<'a> {
+    key: Option<&'a mut MockAuthenticator>,
+    answer: Option<RawAssertion>,
+}
+
+impl Authenticator for Recorder<'_> {
+    fn get_assertion(
+        &mut self,
+        request: &AssertionRequest<'_>,
+        deadline: Instant,
+    ) -> Result<RawAssertion, AuthenticatorError> {
+        if let Some(key) = self.key.as_mut() {
+            self.answer = Some(key.get_assertion(request, deadline)?);
+        }
+        self.answer.clone().ok_or(AuthenticatorError::Protocol)
+    }
+}
+
+/// HWK46: every probe has its own challenge, so a recorded answer of the genuine key is
+/// refused, and the genuine key can be probed again without its counter being stored.
+#[test]
+fn test_hwk46_a_recorded_answer_is_not_a_proof() {
+    let mut genuine = MockAuthenticator::new(0x24, CREDENTIAL, PIN);
+    let store = enrolled(CREDENTIAL, &genuine.public_key(), 0);
+    let mut recorder = Recorder {
+        key: Some(&mut genuine),
+        answer: None,
+    };
+    holds_credential(&mut recorder, &store, &alice(), soon()).unwrap();
+    let mut replay = Recorder {
+        key: None,
+        answer: recorder.answer,
+    };
+    assert_eq!(
+        holds_credential(&mut replay, &store, &alice(), soon()),
+        Err(AuthenticatorError::Unproven)
+    );
+    holds_credential(&mut genuine, &store, &alice(), soon()).unwrap();
+}
+
+/// HWK46: the rules of the stored record apply: a counter that did not increase is refused, and
+/// a revoked key or another account's key is not even named to the device.
+#[test]
+fn test_hwk46_the_stored_record_decides() {
+    let mut key = MockAuthenticator::new(0x24, CREDENTIAL, PIN);
+    let ahead = enrolled(CREDENTIAL, &key.public_key(), 100);
+    assert_eq!(
+        holds_credential(&mut key, &ahead, &alice(), soon()),
+        Err(AuthenticatorError::Unproven)
+    );
+    let mut store = enrolled(CREDENTIAL, &key.public_key(), 0);
+    let bob = UserName::parse("bob").unwrap();
+    assert_eq!(
+        holds_credential(&mut key, &store, &bob, soon()),
+        Err(AuthenticatorError::NoCredentials)
+    );
+    store
+        .revoke(&KeyId::from_bytes([0x51; 16]).unwrap())
+        .unwrap();
+    assert_eq!(
+        holds_credential(&mut key, &store, &alice(), soon()),
+        Err(AuthenticatorError::NoCredentials)
+    );
+}
+
+/// HWK47: with the lying device scanned first the genuine key is selected and the relay works;
+/// the lying device saw one `getAssertion` (0x02), never `getInfo` (0x04) or `clientPIN` (0x06).
+#[test]
+fn test_hwk47_the_genuine_key_is_selected_behind_a_lying_device() {
+    let owner = SoftCtap::new(0x41);
+    let store = enrolled(&owner.credential_id, &owner.public_key(), 0);
+    let mut liar = FakeHid::new(impostor(&owner));
+    let mut genuine = FakeHid::new(owner);
+    let point = genuine.key.agreement.public_sec1();
+    {
+        let candidates = [&mut liar, &mut genuine].map(|fake| HidAuthenticator::init(fake, soon()));
+        let mut key = first_holding(candidates, &store, &alice(), soon()).unwrap();
+        let info = key.relay_info(soon()).unwrap();
+        let agreement = key.key_agreement(soon()).unwrap();
+        assert_eq!(agreement.as_slice(), point.as_slice(), "the genuine key");
+        let pin = Pin::from_bytes(FAKE_PIN.as_bytes()).unwrap();
+        let (platform, _shared, pin_hash_enc) =
+            relay_pin_hash(&[0x42; 32], &[0x24; 16], &agreement, &pin).unwrap();
+        key.relay_pin_token(&info, &platform, &pin_hash_enc, soon())
+            .unwrap();
+    }
+    assert_eq!(liar.requests, [0x02]);
+    // One probe, then getInfo, the key agreement and the PIN token: one PIN attempt in all.
+    assert_eq!(genuine.requests, [0x02, 0x04, 0x06, 0x06]);
+}
+
+/// HWK47: without a proof nothing is selected, and at most [`MAX_UNLOCK_DEVICES`] devices are
+/// opened, one after the other.
+#[test]
+fn test_hwk47_lying_devices_alone_select_nothing() {
+    let owner = MockAuthenticator::new(0x24, CREDENTIAL, PIN);
+    let store = enrolled(CREDENTIAL, &owner.public_key(), 0);
+    let opened = std::cell::Cell::new(0);
+    let liars = std::iter::repeat_with(|| {
+        opened.set(opened.get() + 1);
+        Ok(MockAuthenticator::new(0x66, CREDENTIAL, PIN))
+    });
+    assert_eq!(
+        first_holding(liars, &store, &alice(), soon()).err(),
+        Some(AuthenticatorError::Unproven)
+    );
+    assert_eq!(opened.get(), MAX_UNLOCK_DEVICES);
+    // An honest key without the credential does not hide the lying device tried before it.
+    let candidates = [(0x66, CREDENTIAL), (0x12, b"another")]
+        .map(|(seed, credential)| Ok(MockAuthenticator::new(seed, credential, PIN)));
+    assert_eq!(
+        first_holding(candidates, &store, &alice(), soon()).err(),
+        Some(AuthenticatorError::Unproven)
+    );
+    // A device that cannot be opened is passed over too; no device at all is "no credential".
+    let removed = Err(AuthenticatorError::DeviceRemoved);
+    first_holding([removed, Ok(owner)], &store, &alice(), soon()).unwrap();
+    let nothing = std::iter::empty::<Result<MockAuthenticator, AuthenticatorError>>();
+    assert_eq!(
+        first_holding(nothing, &store, &alice(), soon()).err(),
+        Some(AuthenticatorError::NoCredentials)
     );
 }

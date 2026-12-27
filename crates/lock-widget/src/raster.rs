@@ -6,9 +6,14 @@
 use crate::font::{self, GLYPH_GAP, GLYPH_H, GLYPH_W};
 use crate::layout::{buffer_len, px_f32, to_px, Rect};
 use crate::palette::{mix, Rgb};
+use crate::shapes::Edge;
 
-/// Subsamples per axis of the star coverage.
-const STAR_SUPERSAMPLE: u32 = 4;
+/// Rows of samples per pixel of a shape.
+const SHAPE_ROWS: u32 = 4;
+/// Edges crossed by one row at most (the wordmark crosses 16).
+const MAX_CROSSINGS: usize = 32;
+/// Stretches covered on the sampled rows of one pixel row at most.
+const MAX_SPANS: usize = 64;
 /// Upper bound of any coordinate accepted by a primitive (far outside any canvas).
 const MAX_COORD: f32 = 1.0e6;
 
@@ -118,83 +123,49 @@ impl<'a> Canvas<'a> {
     pub fn fill_rect(&mut self, rect: Rect, color: Rgb) {
         let area = rect.intersect(&self.bounds());
         for y in area.y..area.bottom() {
-            for x in area.x..area.right() {
-                self.put(x, y, color);
-            }
-        }
-    }
-
-    /// Pixel range covering `[lo, hi]` inside `clip` and the canvas.
-    fn span(&self, lo_x: f32, hi_x: f32, lo_y: f32, hi_y: f32, clip: Rect) -> Rect {
-        let area = clip.intersect(&self.bounds());
-        let x0 = to_px(lo_x.floor()).max(area.x);
-        let x1 = to_px(hi_x.ceil()).min(area.right());
-        let y0 = to_px(lo_y.floor()).max(area.y);
-        let y1 = to_px(hi_y.ceil()).min(area.bottom());
-        Rect {
-            x: x0,
-            y: y0,
-            w: x1.saturating_sub(x0),
-            h: y1.saturating_sub(y0),
-        }
-    }
-
-    /// Anti-aliased ring blended over the canvas inside `clip`; non-finite or non-positive
-    /// geometry draws nothing.
-    pub fn ring(&mut self, cx: f32, cy: f32, radius: f32, stroke: f32, color: Rgb, clip: Rect) {
-        if !sane(cx) || !sane(cy) || !sane(radius) || !sane(stroke) {
-            return;
-        }
-        if radius <= 0.0 || stroke <= 0.0 {
-            return;
-        }
-        let reach = radius + stroke / 2.0 + 1.0;
-        let area = self.span(cx - reach, cx + reach, cy - reach, cy + reach, clip);
-        let half = stroke / 2.0;
-        for y in area.y..area.bottom() {
-            for x in area.x..area.right() {
-                let dx = px_f32(x) + 0.5 - cx;
-                let dy = px_f32(y) + 0.5 - cy;
-                let distance = dx.hypot(dy);
-                let coverage = (half + 0.5 - (distance - radius).abs()).clamp(0.0, 1.0);
-                self.blend(x, y, color, coverage);
-            }
-        }
-    }
-
-    /// The brand star of half-size `half` centred on `(cx, cy)`, turned `angle_deg` clockwise,
-    /// 4 × 4 supersampled, inside `clip`.
-    pub fn star(&mut self, cx: f32, cy: f32, half: f32, angle_deg: f32, color: Rgb, clip: Rect) {
-        if !sane(cx) || !sane(cy) || !sane(half) || half <= 0.0 {
-            return;
-        }
-        let angle = if angle_deg.is_finite() {
-            angle_deg.to_radians()
-        } else {
-            0.0
-        };
-        let (sin, cos) = angle.sin_cos();
-        let reach = half * std::f32::consts::SQRT_2 + 1.0;
-        let area = self.span(cx - reach, cx + reach, cy - reach, cy + reach, clip);
-        let step = 1.0 / px_f32(STAR_SUPERSAMPLE);
-        let total = px_f32(STAR_SUPERSAMPLE * STAR_SUPERSAMPLE);
-        let size = 2.0 * half;
-        for y in area.y..area.bottom() {
-            for x in area.x..area.right() {
-                let mut hits = 0u32;
-                for sy in 0..STAR_SUPERSAMPLE {
-                    for sx in 0..STAR_SUPERSAMPLE {
-                        let px = px_f32(x) + (px_f32(sx) + 0.5) * step - cx;
-                        let py = px_f32(y) + (px_f32(sy) + 0.5) * step - cy;
-                        // Inverse of the clockwise screen rotation (y pointing down).
-                        let ux = px * cos + py * sin;
-                        let uy = -px * sin + py * cos;
-                        if star_contains(0.5 + ux / size, 0.5 + uy / size) {
-                            hits = hits.saturating_add(1);
-                        }
-                    }
+            if let Some(row) = self.row_span_mut(area.x, y, area.w) {
+                for px in row.as_chunks_mut::<4>().0 {
+                    *px = [color.2, color.1, color.0, 0xFF];
                 }
-                self.blend(x, y, color, px_f32(hits) / total);
+            }
+        }
+    }
+
+    /// Fills a closed shape (nonzero winding) whose drawing is `drawn_width` units wide into
+    /// `place`, `place.w` pixels wide, inside `clip`: four rows of samples per pixel, exact
+    /// coverage along a row. Bad geometry draws nothing.
+    pub fn shape(
+        &mut self,
+        edges: &[Edge],
+        drawn_width: f32,
+        place: Rect,
+        color: Rgb,
+        opacity: f32,
+        clip: Rect,
+    ) {
+        let scale = px_f32(place.w) / drawn_width;
+        if !scale.is_finite() || scale <= 0.0 {
+            return;
+        }
+        let area = place.intersect(&clip).intersect(&self.bounds());
+        let step = 1.0 / px_f32(SHAPE_ROWS);
+        for y in area.y..area.bottom() {
+            // Every stretch covered on the sampled rows of this pixel row.
+            let mut spans = [(0.0_f32, 0.0_f32); MAX_SPANS];
+            let mut count = 0_usize;
+            for row in 0..SHAPE_ROWS {
+                let at = (px_f32(y) - px_f32(place.y) + (px_f32(row) + 0.5) * step) / scale;
+                count = covered(edges, at, &mut spans, count);
+            }
+            let spans = spans.get(..count).unwrap_or(&[]);
+            for x in area.x..area.right() {
+                let left = (px_f32(x) - px_f32(place.x)) / scale;
+                let right = left + 1.0 / scale;
+                let inside: f32 = spans
+                    .iter()
+                    .map(|(from, to)| (to.min(right) - from.max(left)).max(0.0))
+                    .sum();
+                self.blend(x, y, color, inside * scale * step * opacity);
             }
         }
     }
@@ -246,15 +217,38 @@ fn sane(value: f32) -> bool {
     value.is_finite() && value.abs() <= MAX_COORD
 }
 
-/// The brand star in the unit square (`v` pointing down): the top-right and bottom-left quadrants
-/// minus the quarter discs of radius 0.5 centred on the outer corners (`STAR_SPIKES` of
-/// `crates/gui/src/brand.rs`).
-#[must_use]
-pub fn star_contains(u: f32, v: f32) -> bool {
-    if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
-        return false;
+/// Adds the stretches of the row `at` inside the shape (nonzero winding) after the first `count`
+/// of `spans`; returns the new count. More than fits is left out.
+fn covered(edges: &[Edge], at: f32, spans: &mut [(f32, f32); MAX_SPANS], count: usize) -> usize {
+    let mut crossings = [(0.0_f32, 0_i32); MAX_CROSSINGS];
+    let mut found = 0_usize;
+    for &[x0, y0, x1, y1] in edges {
+        let turn = match (y0 <= at, y1 <= at) {
+            (true, false) => 1,
+            (false, true) => -1,
+            _ => continue,
+        };
+        if let Some(slot) = crossings.get_mut(found) {
+            *slot = (x0 + (at - y0) / (y1 - y0) * (x1 - x0), turn);
+            found = found.saturating_add(1);
+        }
     }
-    let top_right = u >= 0.5 && v <= 0.5 && (1.0 - u).hypot(v) >= 0.5;
-    let bottom_left = u <= 0.5 && v >= 0.5 && u.hypot(1.0 - v) >= 0.5;
-    top_right || bottom_left
+    let Some(crossings) = crossings.get_mut(..found) else {
+        return count;
+    };
+    crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut winding, mut from, mut count) = (0_i32, 0.0, count);
+    for &(x, turn) in crossings.iter() {
+        let before = winding;
+        winding = winding.saturating_add(turn);
+        if before == 0 {
+            from = x;
+        } else if winding == 0 {
+            if let Some(slot) = spans.get_mut(count) {
+                *slot = (from, x);
+                count = count.saturating_add(1);
+            }
+        }
+    }
+    count
 }

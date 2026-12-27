@@ -172,6 +172,91 @@ fn test_dipc04_elevation_default_is_deny() {
     );
 }
 
+/// The string literals of the array constant `name` of `crates/protocol/src/service.rs`.
+fn service_list(name: &str) -> Vec<String> {
+    let src = production("crates/protocol/src/service.rs");
+    let start = src
+        .find(&format!("pub const {name}: ["))
+        .unwrap_or_else(|| panic!("`{name}` not found"));
+    let body = src[start..].split_once("] = [").expect("array body").1;
+    let body = body.split_once("];").expect("array end").0;
+    body.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// EFS10 (GitHub #927): the default refusal is an allow list. A refusal built on the list of known
+/// privilege tools lets the next tool through (`doas` did).
+#[test]
+fn test_efs10_the_default_refusal_is_an_allow_list() {
+    let dispatcher = production("crates/daemon/src/dispatcher.rs");
+    assert!(
+        dispatcher.contains(
+            "&& self.auth.elevation == ElevationPolicy::Deny\n            \
+             && !self.auth.accepts_face(&req.service)"
+        ),
+        "dispatcher step 6f must refuse every service `accepts_face` does not know"
+    );
+    let config = production("crates/daemon/src/config.rs");
+    let accepts = item_body(&config, "pub fn accepts_face(");
+    assert!(accepts.contains("is_face_service(service)"));
+    assert!(!accepts.contains("is_elevation_service"));
+}
+
+/// EFS10: the administrator's page and the protocol name the same services.
+#[test]
+fn test_efs10_daemon_docs_list_every_face_service() {
+    let docs = read("Docs/DAEMON.md");
+    let row = docs
+        .lines()
+        .find(|l| l.starts_with("**Services that may use the face by default**"))
+        .expect("Docs/DAEMON.md must list the services that may use the face by default");
+    let documented: Vec<&str> = row.split('`').skip(1).step_by(2).collect();
+    assert_eq!(documented, service_list("FACE_SERVICES"));
+    let refused = docs
+        .lines()
+        .find(|l| l.starts_with("| `extra_face_services` |"))
+        .expect("Docs/DAEMON.md must document extra_face_services");
+    for service in service_list("ELEVATION_SERVICES") {
+        assert!(refused.contains(&format!("`{service}`")), "{service}");
+    }
+}
+
+/// EFS11 (GitHub #927): the systemd harness runs the packaged `doas` against the real module and
+/// the real daemon, with the opt-in as the control run.
+#[test]
+fn test_efs11_harness_drives_the_real_doas() {
+    let dockerfile = read("tests/docker/Dockerfile.systemd");
+    assert!(dockerfile.lines().any(|l| l.trim() == "opendoas \\"));
+    let harness = read("tests/docker/systemd_unit_acceptance_test.sh");
+    assert!(harness.contains("cargo build --locked --release -p soos-pam\n"));
+    assert!(harness.contains(
+        "        part6_reinstall_preserves_state\n        part7_doas_gets_no_face_by_default\n"
+    ));
+    let part7 = item_body(&harness, "part7_doas_gets_no_face_by_default() {");
+    for needle in [
+        "/etc/pam.d/doas",
+        "'service=\"doas\"'",
+        "'elevation = \"allow\"'",
+        "'Target UID is not enrolled'",
+    ] {
+        assert!(part7.contains(needle), "part 7 must contain `{needle}`");
+    }
+    // The harness keys on these lines of the daemon.
+    let dispatcher = production("crates/daemon/src/dispatcher.rs");
+    assert!(dispatcher.contains("Target UID is not enrolled"));
+    let one_line = dispatcher
+        .replace("\\\n", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(one_line.contains(
+        "refuses face authentication for a service that is not a known login or lock screen"
+    ));
+}
+
 /// PPHY-02 / GitHub #570: the lost-mode latch lives under the daemon's own runtime directory
 /// (`/run/soos`), never under `/etc/soos` (fix-design caveat `G302-05`: the daemon must not
 /// gain write access to `/etc/soos`).

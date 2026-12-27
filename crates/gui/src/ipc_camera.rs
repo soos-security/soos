@@ -249,8 +249,9 @@ fn fresh_request_id() -> Result<RequestId, IpcPreviewError> {
 
 /// Sends one `PreviewFrame` request and decodes the reply.
 ///
-/// A daemon refusal is a standard `Response` bound to the request nonce and is mapped to the
-/// matching [`IpcPreviewError`]; any other reply must decode as a bounded `PreviewResponse`.
+/// A reply that decodes as a standard `Response` is always a refusal: bound to the request nonce
+/// and fresh, it is mapped to the matching [`IpcPreviewError`], otherwise it is
+/// [`IpcPreviewError::Protocol`]. Any other reply must decode as a bounded `PreviewResponse`.
 fn request_preview(stream: &mut UnixStream, uid: u32) -> Result<PreviewResponse, IpcPreviewError> {
     let request_id = fresh_request_id()?;
     let req = Request {
@@ -294,15 +295,15 @@ fn request_preview(stream: &mut UnixStream, uid: u32) -> Result<PreviewResponse,
     // verdict (a clock read failure passes 0 and is rejected too, fail closed).
     if declared_size <= MAX_MESSAGE_SIZE {
         if let Ok(resp) = decode::<Response>(&buf) {
-            if resp.matches_request(&request_id) {
-                if resp
+            // Never retried as a frame: a foreign nonce can also decode as a `PreviewResponse`.
+            if !resp.matches_request(&request_id)
+                || resp
                     .check_freshness(monotonic_now_ns(), MAX_RESPONSE_FUTURE_SKEW_NS)
                     .is_err()
-                {
-                    return Err(IpcPreviewError::Protocol);
-                }
-                return Err(map_refusal(&resp));
+            {
+                return Err(IpcPreviewError::Protocol);
             }
+            return Err(map_refusal(&resp));
         }
     }
 

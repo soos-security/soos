@@ -105,7 +105,7 @@ impl Env {
 
     fn with_random(random: RandomSource) -> Self {
         Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: tempdir_0755(),
             clock: TestClock::new(),
             random,
         }
@@ -236,7 +236,7 @@ async fn start_push(
     }));
     settle().await;
     let h = Harness {
-        _dir: tempfile::tempdir().unwrap(),
+        _dir: tempdir_0755(),
         dir,
         path,
         store_path,
@@ -1856,7 +1856,7 @@ async fn test_rwp_store_failure_is_unavailable() {
         let (capture, _guard) = capture_logs();
         let env = Env::new();
         let store = env.push_store();
-        let fresh = tempfile::tempdir().unwrap();
+        let fresh = tempdir_0755();
         let tmp = PushStore::new(fresh.path().join("x.json"), own_uid());
         tmp.load_or_create(&counter_random()).unwrap();
         let bytes = fs::read(fresh.path().join("x.json")).unwrap();
@@ -2037,7 +2037,7 @@ fn fake_sender(
 #[tokio::test(start_paused = true)]
 async fn test_rwp_unix_transport_round_trip() {
     let _frozen = FrozenClock::hold();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let uid = own_uid();
     let path = dir.path().join("push.sock");
     let request = sample_request();

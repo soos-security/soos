@@ -48,6 +48,12 @@ fn main() -> ExitCode {
         runtime_dir,
         uid,
         interval_ms: args.interval_ms,
+        // Read once: swaylock-plugin starts this program at every lock.
+        design: soos_lock_eyes::design::chosen_design(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+            uid,
+        ),
         prefs: resolve_motion_prefs(
             args.reduce_motion,
             std::env::var_os(REDUCE_MOTION_ENV).as_deref(),

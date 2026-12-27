@@ -108,11 +108,13 @@ fn test_lms8_paint_frame_and_text() {
     assert!(red_in_text_rows, "the text is drawn in the upper half");
 }
 
-/// LMS8: the text block never meets the widget box (which every animated frame repaints), at the
-/// usual sizes, with one and two lines, so the sign stays steady; every rectangle the sign writes
-/// is inside the surface.
+/// LMS8: the text block never meets the box of the banner (which every animated frame repaints),
+/// at the usual sizes, with one and two lines, so both stay readable; every rectangle the sign
+/// writes is inside the surface. The curtain owns the whole surface: there the sign is painted
+/// again over every frame (GitHub #1008), clear of the words of the state.
 #[test]
 fn test_lms8_text_never_meets_the_widget_box() {
+    use soos_lock_eyes::design::Design;
     use soos_lock_widget::layout::Layout;
     for (w, h) in [
         (800, 600),
@@ -124,11 +126,19 @@ fn test_lms8_text_never_meets_the_widget_box() {
         (3840, 2160),
         (1080, 1920),
     ] {
-        let layout = Layout::for_surface(w, h).unwrap();
+        let curtain = Layout::for_surface(w, h, Design::Curtain).unwrap();
         for count in [1, 2] {
             let text = text_rect(w, h, count);
-            let meet = text.intersect(&layout.widget);
-            assert!(meet.w == 0 || meet.h == 0, "{w}x{h}, {count} lines");
+            for design in [Design::Banner, Design::Off] {
+                let layout = Layout::for_surface(w, h, design).unwrap();
+                let meet = text.intersect(&layout.widget);
+                assert!(meet.w == 0 || meet.h == 0, "{w}x{h}, {count} lines");
+            }
+            assert!(text.y >= curtain.notice.bottom(), "{w}x{h}");
+            assert!(
+                f64::from(text.bottom()) < f64::from(curtain.word_top),
+                "{w}x{h}"
+            );
             for rect in sign_rects(w, h, count) {
                 assert!(rect.right() <= w && rect.bottom() <= h, "{w}x{h}");
             }

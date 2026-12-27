@@ -11,9 +11,9 @@
 //! (`421`) → classification (tailnet identity or Funnel marker, `403`) → Funnel class permit
 //! (`503 busy`) and Funnel host = `rp_id` (`421`) → route → Funnel session (revocation, then
 //! validation; `403 login_required`, register routes `403 forbidden`) and anonymous permit →
-//! tailnet session of the state-changing tailnet routes when `rp_id` is configured (GitHub
-//! #751; `403 login_required`) → route CSRF (`403`) → route gates (`allow_unlock`, `rp_id`,
-//! body presence, lockout) → anonymous body-read reservation → bounded body read (no mutex
+//! tailnet session of the state-changing tailnet routes and of `/api/activity` when `rp_id` is
+//! configured (GitHub #751, #921; `403 login_required`) → route CSRF (`403`) → route gates
+//! (`allow_unlock`, `rp_id`, body presence, lockout) → anonymous body-read reservation → bounded body read (no mutex
 //! held) → handler. No logind call, stream slot, subscriber registration or body read happens
 //! before every check has passed, and every unlock needs a fresh passkey assertion with user
 //! verification.
@@ -52,6 +52,11 @@
 //! starts the offline runtime after the push store, supervises its watcher, and on a clean
 //! shutdown writes the stop marker under `OFFLINE_STOP_DEADLINE_MS`. `GET /api/offline` has
 //! the visibility of `/api/alerts` (never Funnel-public).
+//!
+//! Lock and unlock history (ADR 2026-12-26 "History of Locks and Unlocks in Memory"): with
+//! `unlock_history = true` and `rp_id`, `serve` supervises a task that reads logind every 5 s,
+//! stream or not, and keeps what changed in memory. `GET /api/activity` needs a web session on
+//! both paths and never extends it.
 //!
 //! Battery level (ADR 2026-10-07 "Live Battery Level in `soos-remote`"): when
 //! `battery_status = true` and a source is wired, `serve` supervises a sampler that reads the
@@ -139,6 +144,7 @@ use crate::session::{select_session, SessionProps};
 use crate::sessions_revoke::{take_revoke_request, RevokeRequest};
 use crate::status::{status_from, view_changed, Reading, StatusView};
 use crate::tap_notice::{run_tap_notice, TapNoticeSource};
+use crate::unlock_history::{HistoryRuntime, HistoryWiring};
 use crate::unlock_permit::{UnlockPermit, UnlockPermitSource};
 use crate::webauthn::{
     b64url_encode, parse_client_data, verify_registration, CeremonyType, RelyingParty,
@@ -174,6 +180,7 @@ use crate::{
 use crate::{MAX_PASSKEYS as PASSKEY_LIST_BOUND, UNLOCK_REFUSED_AUDIT_MIN_INTERVAL_MS};
 use soos_ring::RingControl;
 
+mod activity_handlers;
 mod intruder_handlers;
 mod locate_handlers;
 mod ring_handlers;
@@ -262,6 +269,8 @@ pub struct ServerState<S: SessionSource> {
     locate_funnel: bool,
     /// `device_bound_actions` (GitHub #354); `Default` (the policy off) unless applied.
     device_bound: DeviceBoundPolicy,
+    /// `unlock_history` (GitHub #921); `None` (the default): nothing is read nor kept.
+    unlock_history: Option<HistoryWiring>,
     /// The intruder alarm state file (GitHub #743); `None` keeps the alarm disarmed.
     intruder_state_path: Option<PathBuf>,
     /// Test hook of the intruder engine tick (GitHub #743); never set in production.
@@ -308,6 +317,7 @@ impl<S: SessionSource> ServerState<S> {
             locate: None,
             locate_funnel: false,
             device_bound: DeviceBoundPolicy::default(),
+            unlock_history: None,
             intruder_state_path: None,
             intruder_probe: None,
             intruder_light_dir: None,
@@ -438,6 +448,14 @@ impl<S: SessionSource> ServerState<S> {
     #[must_use]
     pub fn with_android_app(mut self, app: AndroidAppConfig) -> Self {
         self.android = Some(app);
+        self
+    }
+
+    /// Turns the lock and unlock history on (`unlock_history = true`, GitHub #921). Ignored without
+    /// `rp_id`: nobody could sign in to read it, so nothing is kept.
+    #[must_use]
+    pub fn with_unlock_history(mut self, wiring: HistoryWiring) -> Self {
+        self.unlock_history = self.config.auth.rp_id.is_some().then_some(wiring);
         self
     }
 
@@ -714,6 +732,8 @@ struct Shared<S: SessionSource> {
     intruder_refused_audit: AuditGate,
     /// Locate-on-request (GitHub #679); `None` while `locate` is `off`.
     locate: Option<locate_handlers::LocateRuntime>,
+    /// Lock and unlock history (GitHub #921); `None` while the switch is off.
+    history: Option<Arc<HistoryRuntime>>,
 }
 
 impl<S: SessionSource> Shared<S> {
@@ -739,6 +759,10 @@ impl<S: SessionSource> Shared<S> {
                 .locate
                 .clone()
                 .map(|source| locate_handlers::LocateRuntime::new(source, state.locate_funnel)),
+            history: state
+                .unlock_history
+                .clone()
+                .map(|wiring| Arc::new(HistoryRuntime::new(wiring))),
             intruder_refused_audit: AuditGate::new(INTRUDER_REFUSED_AUDIT_MIN_INTERVAL_MS),
             seq: AtomicU64::new(state.seq_start),
             fatal: AtomicBool::new(false),
@@ -1471,6 +1495,14 @@ pub async fn serve<S: SessionSource>(
             std::future::pending::<ServeError>().await
         });
     }
+    if let Some(history) = shared.history.clone() {
+        // The history never ends `serve` on its own; a panic is `TaskPanicked`.
+        let shared = Arc::clone(&shared);
+        supervised.spawn(async move {
+            activity_handlers::run_history(shared, history).await;
+            std::future::pending::<ServeError>().await
+        });
+    }
     supervised.spawn(accept_loop(
         listener,
         Arc::clone(&shared),
@@ -1755,8 +1787,8 @@ struct RequestContext {
     /// The tailnet caller (`Some` exactly for the tailnet class).
     tailnet: Option<TailnetCaller>,
     /// SHA-256 of a valid web-session token presented on the tailnet path (GitHub #751): read
-    /// only with `rp_id` configured, on the state-changing tailnet routes, the auth state, the
-    /// login verification and the logout. Kept apart from [`Self::session`] so the limiter
+    /// only with `rp_id` configured, on the state-changing tailnet routes, `/api/activity`, the
+    /// auth state, the login verification and the logout. Kept apart from [`Self::session`] so the limiter
     /// keys, challenge bindings, camera view owner and stream of a tailnet caller never change.
     tailnet_session: Option<[u8; 32]>,
     /// Anonymous rate-limit bucket (Funnel only; `UNKNOWN` on the tailnet, never used there).
@@ -2034,9 +2066,12 @@ async fn handle_connection<S: SessionSource>(
     let mut session = None;
     if class == PathClass::Funnel {
         let touch = match resolved {
-            Route::Asset(_) | Route::AssetLinks | Route::NotFound | Route::MethodNotAllowed => {
-                Touch::Keep
-            }
+            // The page asks for the history by itself: that is no use of the session (#921).
+            Route::Asset(_)
+            | Route::AssetLinks
+            | Route::Activity
+            | Route::NotFound
+            | Route::MethodNotAllowed => Touch::Keep,
             _ => Touch::Refresh,
         };
         session = shared.validate_session(presented, touch).await;
@@ -2065,8 +2100,8 @@ async fn handle_connection<S: SessionSource>(
         }
     }
     // GitHub #751 (second half of remedy (a) of review RIDN-01, GitHub #601): with `rp_id`
-    // configured, the state-changing tailnet routes need a valid web session, checked after
-    // the self-origin refusal and before any route work. The session is only read on the
+    // configured, the state-changing tailnet routes and `/api/activity` (#921) need a valid web
+    // session, checked after the self-origin refusal and before any route work. The session is only read on the
     // routes that use it; without `rp_id` no session can exist and the tailnet stays one-tap.
     let mut tailnet_session = None;
     if class == PathClass::Tailnet && config.auth.rp_id.is_some() {
@@ -2077,7 +2112,12 @@ async fn handle_connection<S: SessionSource>(
                     Route::AuthState | Route::LoginVerify | Route::Logout
                 ))
         {
-            tailnet_session = shared.validate_session(presented, Touch::Refresh).await;
+            let touch = if resolved == Route::Activity {
+                Touch::Keep
+            } else {
+                Touch::Refresh
+            };
+            tailnet_session = shared.validate_session(presented, touch).await;
         }
         if requires_tailnet_session(resolved) && tailnet_session.is_none() {
             debug!("tailnet request refused before routing: no web session");
@@ -2166,6 +2206,7 @@ async fn handle_connection<S: SessionSource>(
         Route::Battery => Some(battery_response(&shared).await),
         Route::Passkeys => Some(shared.passkeys_view().await),
         Route::Offline => Some(offline_response(&shared)),
+        Route::Activity => Some(activity_handlers::activity(&shared, &ctx).await),
         Route::PushSubscribe => {
             push_body_route(&shared, &ctx, &mut stream, PushBodyRoute::Subscribe).await
         }
@@ -3124,6 +3165,8 @@ async fn unlock_flow<S: SessionSource>(
     // Set once `UnlockSession` is about to be written to the bus (GitHub #612): from then on
     // logind may execute it whatever happens to the reply, so a timeout is "unconfirmed".
     let sent = std::sync::atomic::AtomicBool::new(false);
+    // Boot clock at that moment, for the history (GitHub #921).
+    let sent_boot_ms = AtomicU64::new(0);
     let flow = async {
         let mut gate = shared.unlock_gate.lock().await;
         if let Some(last) = *gate {
@@ -3190,8 +3233,12 @@ async fn unlock_flow<S: SessionSource>(
         *gate = Some(Instant::now());
         audit::unlock_requested(class, credential_hash);
         sent.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(history) = shared.history.as_ref() {
+            sent_boot_ms.store(history.boot_ms(), Ordering::SeqCst);
+        }
         match shared.state.source.unlock_session(&session.id).await {
             Ok(()) => {
+                note_own_unlock(shared, class, &sent_boot_ms);
                 // An accepted unlock from the Internet is pushed to every subscribed device
                 // (GitHub #478); a tailnet unlock is not.
                 if class == PathClass::Funnel {
@@ -3206,6 +3253,7 @@ async fn unlock_flow<S: SessionSource>(
             }
             Err(SourceError::Timeout) => {
                 debug!("unlock call sent, reply timed out");
+                note_own_unlock(shared, class, &sent_boot_ms);
                 unconfirmed_unlock(shared, class)
             }
             Err(err) => {
@@ -3218,12 +3266,21 @@ async fn unlock_flow<S: SessionSource>(
         Ok(response) => response,
         Err(_) if sent.load(std::sync::atomic::Ordering::SeqCst) => {
             debug!("unlock flow deadline after UnlockSession was sent");
+            note_own_unlock(shared, class, &sent_boot_ms);
             unconfirmed_unlock(shared, class)
         }
         Err(_) => {
             debug!("unlock flow deadline");
             Response::json(503, "unavailable")
         }
+    }
+}
+
+/// Tells the history that this unlock came from the phone page (GitHub #921). It is a proposal: the
+/// history names an unlock only when it saw the PC open.
+fn note_own_unlock<S: SessionSource>(shared: &Shared<S>, class: PathClass, sent_ms: &AtomicU64) {
+    if let Some(history) = shared.history.as_ref() {
+        history.note_own(class, sent_ms.load(Ordering::SeqCst));
     }
 }
 

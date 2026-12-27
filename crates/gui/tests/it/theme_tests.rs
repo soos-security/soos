@@ -16,7 +16,7 @@
     reason = "Contractual integration tests use assertions, unwrap, and expect"
 )]
 
-use eframe::egui::{self, pos2, vec2, Color32, Rect};
+use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect};
 use soos_gui::brand;
 use soos_gui::daemon_control::DaemonState;
 use soos_gui::header::DaemonSwitch;
@@ -141,10 +141,10 @@ fn test_gux5_wordmark_geometry_fits_inside_target_rect() {
     let fitted = brand::fit_aspect(target, brand::WORDMARK_VIEWBOX);
     assert!(target.expand(0.01).contains_rect(fitted));
     assert!((fitted.height() - 18.0).abs() < 0.01, "height-bound fit");
-    assert!((fitted.width() - 18.0 * 514.0 / 64.0).abs() < 0.05);
+    assert!((fitted.width() - 18.0 * 512.0 / 64.0).abs() < 0.05);
 
     let polylines = brand::wordmark_polylines(fitted);
-    assert!(polylines.len() >= 6, "every wordmark subpath is flattened");
+    assert_eq!(polylines.len(), 3, "one outline and the two star spikes");
     for poly in &polylines {
         assert!(poly.len() >= 3);
         for p in poly {
@@ -200,6 +200,43 @@ fn test_gux6_wordmark_mask_has_ink_and_holes() {
     let empty = cov.iter().filter(|&&c| c == 0).count();
     assert!(covered > 257 * 32 / 4, "the letters are filled");
     assert!(empty > 257 * 32 / 8, "the counters stay open");
+}
+
+/// LOG4: on its own grid the wordmark has no blurred straight edge and no joint, and a half-turn
+/// leaves it unchanged.
+#[test]
+fn test_log4_wordmark_is_sharp_on_the_grid_and_has_a_half_turn() {
+    let rect = Rect::from_min_size(Pos2::ZERO, brand::WORDMARK_VIEWBOX);
+    let cov = brand::rasterize(
+        &brand::wordmark_paths(rect),
+        brand::WORDMARK_VIEWBOX,
+        512,
+        64,
+    );
+    let at = |x: usize, y: usize| cov[y * 512 + x];
+    // Along the bars of the two O, above and below the inner edges and across the old joints.
+    for x in 152..232 {
+        assert_eq!((at(x, 15), at(x, 16)), (255, 0), "upper bar, x {x}");
+        assert_eq!((at(x, 47), at(x, 48)), (0, 255), "lower bar, x {x}");
+    }
+    for x in 262..271 {
+        assert_eq!(
+            (at(x, 15), at(x, 16)),
+            (255, 255),
+            "joint of the star, x {x}"
+        );
+    }
+    for y in 17..32 {
+        assert_eq!(
+            (at(127, y), at(128, y)),
+            (255, 255),
+            "joint of S and O, y {y}"
+        );
+    }
+    let differ = (0..64 * 512)
+        .filter(|&i| cov[i].abs_diff(cov[64 * 512 - 1 - i]) > 16)
+        .count();
+    assert_eq!(differ, 0, "a half-turn changes {differ} pixels");
 }
 
 #[test]

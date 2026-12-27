@@ -28,7 +28,7 @@ use soos_daemon::config::DispatcherConfig;
 use soos_daemon::dispatcher::ConnectionDispatcher;
 use soos_daemon::health::HealthState;
 use soos_daemon::hwkey_unlock::{KeyOpener, KeyUnlock, RelayKey};
-use soos_hwkey::{KeyMode, KeyPolicy};
+use soos_hwkey::{CredentialStore, KeyMode, KeyPolicy, UserName};
 use soos_hwkey_adapter::{AuthenticatorError, CredentialStoreFile};
 use soos_protocol::codec::decode;
 use soos_protocol::message::encode_request;
@@ -46,7 +46,8 @@ struct NoKey;
 impl KeyOpener for NoKey {
     fn open_holding(
         &self,
-        _allow_list: &[&[u8]],
+        _store: &CredentialStore,
+        _user: &UserName,
         _deadline: Instant,
     ) -> Result<RelayKey, AuthenticatorError> {
         Err(AuthenticatorError::NoCredentials)

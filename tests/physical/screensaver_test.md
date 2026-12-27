@@ -212,7 +212,8 @@ Keep the distribution file (Arch: `auth include system-auth`). Do not add a `pam
 line of its own.
 
 Face for `sudo` is opt-in (ADR 2026-12-03 "Face Is Opt-In For Privilege-Granting Services"): the
-daemon refuses face for `sudo`, `su`, `runuser` and `polkit-1` unless `/etc/soos/daemon.toml`
+daemon refuses face for `sudo`, `su`, `doas`, polkit and every other service that is not a known
+login or lock screen (GitHub #927) unless `/etc/soos/daemon.toml`
 contains `[auth]` / `elevation = "allow"` and the daemon was restarted.
 
 #### Test Procedure:

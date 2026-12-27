@@ -59,6 +59,8 @@ fn test_rmc_route_table() {
         );
         assert_eq!(route(method, "/api/status"), Route::Status);
         assert_eq!(route(method, "/api/events"), Route::Events);
+        assert_eq!(route(method, "/api/activity"), Route::Activity);
+        assert_eq!(route(method, "/api/activity/x"), Route::NotFound);
         assert_eq!(route(method, "/api/lock"), Route::MethodNotAllowed);
     }
     assert_eq!(route(Method::Post, "/api/lock"), Route::Lock);

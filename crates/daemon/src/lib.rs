@@ -44,8 +44,8 @@ pub mod peercred;
 pub mod pipeline;
 pub mod presence;
 pub mod preview;
-pub mod preview_image;
 pub use soos_admission::preview_peer;
+pub use soos_vision::preview_image;
 pub mod proximity;
 pub mod sd_notify;
 pub use soos_admission::session;
@@ -54,6 +54,7 @@ pub mod shutdown;
 pub mod socket;
 pub mod sonar_report;
 pub use soos_admission::subordinate_ids;
+pub use soos_admission::unlock_grants;
 
 pub use config::{DaemonConfig, DispatcherConfig, PipelineConfig, SocketConfig};
 pub use error::DaemonError;

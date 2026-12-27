@@ -5,12 +5,14 @@
 # 1. Syntax: Qt 6 qmllint on main.qml, SoosFeed.qml, SoosCard.qml and once.js with only the
 #    syntax pass (the Plasma modules are not installed in CI, so import warnings are off).
 # 2. Offscreen load probe: copies the package into a temporary directory, points its kill
-#    switch folder at a temporary directory, provides stub modules for org.kde.plasma.plasmoid
+#    switch folder at a temporary directory, puts the shared module SoosLockDesigns at its
+#    installed place next to it, provides stub modules for org.kde.plasma.plasmoid
 #    (WallpaperItem), org.kde.kirigami (Units) and org.kde.plasma.plasma5support (a DataSource
 #    whose "executable" runs print a fixed bridge output), loads main.qml with the Qt 6 qml
-#    runtime and passes only when the card shows "Scanning" and the "Remote camera view" line
-#    for the output "Scanning  Remote camera view", ran exactly the fixed command, and shows
-#    nothing and runs nothing while the kill switch file exists.
+#    runtime and passes only when each design shows "Scanning" and the "Remote camera view" line
+#    for the output "Scanning  Remote camera view" ("off": the line alone), when exactly the two
+#    fixed commands ran and the setting was read once, when the line still shows without the
+#    module, and when nothing shows and nothing runs while the kill switch file exists.
 #
 # It never touches the live session: the offscreen platform, the display variables removed,
 # and private XDG directories inside the temporary directory. Without a Qt 6 qmllint or qml
@@ -62,9 +64,13 @@ mkdir -p "$TMP/runtime" "$TMP/config" "$TMP/cache" "$TMP/state" "$TMP/etcsoos" \
   "$TMP/imports/org/kde/plasma/plasmoid" "$TMP/imports/org/kde/kirigami" \
   "$TMP/imports/org/kde/plasma/plasma5support"
 chmod 0700 "$TMP/runtime"
-cp -R "$PKG" "$TMP/pkg"
-sed -i "s|\"file:///etc/soos\"|\"file://$TMP/etcsoos\"|" "$TMP/pkg/contents/ui/SoosFeed.qml"
-grep -qF "file://$TMP/etcsoos" "$TMP/pkg/contents/ui/SoosFeed.qml" || {
+INSTALLED="$TMP/share/plasma/wallpapers/org.soos.lockscreen"
+MODULES="$TMP/share/soos/quickshell"
+mkdir -p "$(dirname "$INSTALLED")" "$MODULES"
+cp -R "$PKG" "$INSTALLED"
+cp -R "$ROOT/packaging/quickshell/SoosLockDesigns" "$ROOT/packaging/quickshell/SoosLockEyes" "$MODULES/"
+sed -i "s|\"file:///etc/soos\"|\"file://$TMP/etcsoos\"|" "$INSTALLED/contents/ui/SoosFeed.qml"
+grep -qF "file://$TMP/etcsoos" "$INSTALLED/contents/ui/SoosFeed.qml" || {
   echo "error: the kill switch folder of SoosFeed.qml is not file:///etc/soos." >&2
   exit 1
 }
@@ -83,7 +89,9 @@ cat >"$TMP/imports/org/kde/plasma/plasma5support/qmldir" <<'EOF'
 module org.kde.plasma.plasma5support
 DataSource 1.0 DataSource.qml
 EOF
-cat >"$TMP/imports/org/kde/plasma/plasma5support/DataSource.qml" <<'EOF'
+# $1: what `soos-lockstatus --design` prints.
+write_bridge() {
+  sed "s/@DESIGN@/$1/" >"$TMP/imports/org/kde/plasma/plasma5support/DataSource.qml" <<'EOF'
 import QtQuick
 QtObject {
     id: source
@@ -94,7 +102,7 @@ QtObject {
         console.log("soos-kde-probe: run " + source.engine + " " + name);
         connectedSources = connectedSources.concat([name]);
         Qt.callLater(function () {
-            source.newData(name, {"exit code": 0, "exit status": 0, "stdout": "Scanning  Remote camera view", "stderr": "ignored"});
+            source.newData(name, {"exit code": 0, "exit status": 0, "stdout": name.endsWith("--design") ? "@DESIGN@" : "Scanning  Remote camera view", "stderr": "ignored"});
         });
     }
     function disconnectSource(name) {
@@ -102,8 +110,9 @@ QtObject {
     }
 }
 EOF
+}
 
-# $1: "on" or "off" (kill switch file present).
+# $1: "on", "line" (only the remote view line) or "off" (kill switch file present).
 write_probe() {
   local mode="$1"
   cat >"$TMP/probe.qml" <<QML
@@ -119,7 +128,7 @@ Window {
     Loader {
         id: wallpaper
         anchors.fill: parent
-        source: "file://$TMP/pkg/contents/ui/main.qml"
+        source: "file://$INSTALLED/contents/ui/main.qml"
     }
 
     function shownText(item, words) {
@@ -148,7 +157,7 @@ Window {
             }
             const scanning = shownText(wallpaper.item, "Scanning");
             const remote = shownText(wallpaper.item, "Remote camera view");
-            if ("$mode" === "on" && scanning && remote) {
+            if (("$mode" === "on" && scanning && remote) || ("$mode" === "line" && remote && !scanning && ticks >= 20)) {
                 console.log("$READY");
                 Qt.quit();
             } else if ("$mode" === "off" && ticks >= 20) {
@@ -181,12 +190,23 @@ fail() {
   exit 1
 }
 
-write_probe on
+for design in curtain banner eyes off nonsense; do
+  write_bridge "$design"
+  if [[ "$design" == "off" ]]; then write_probe line; else write_probe on; fi
+  run_probe
+  grep -qF "$READY" <<<"$OUTPUT" || fail "the KDE lock screen probe did not show the state and the remote view line ($design)"
+  if grep -qE "Error|is not defined|Unable to assign" <<<"$OUTPUT"; then fail "QML errors ($design)"; fi
+  runs="$(grep -F "soos-kde-probe: run " <<<"$OUTPUT" | sed 's/.*soos-kde-probe: run //')"
+  [[ "$(sort -u <<<"$runs")" == "executable /usr/bin/soos-lockstatus --design
+executable /usr/bin/soos-lockstatus --once --format text" ]] || fail "unexpected runs: $runs"
+  [[ "$(grep -c -- "--design" <<<"$runs")" == 1 ]] || fail "the setting was read more than once"
+done
+
+mv "$MODULES/SoosLockDesigns" "$TMP/away"
+write_probe line
 run_probe
-grep -qF "$READY" <<<"$OUTPUT" || fail "the KDE lock screen probe did not show Scanning and the remote view line"
-runs="$(grep -F "soos-kde-probe: run " <<<"$OUTPUT" | sed 's/.*soos-kde-probe: run //' | sort -u)"
-[[ "$runs" == "executable /usr/bin/soos-lockstatus --once --format text" ]] \
-  || fail "unexpected runs: $runs"
+grep -qF "$READY" <<<"$OUTPUT" || fail "without the module, the remote view line did not show"
+mv "$TMP/away" "$MODULES/SoosLockDesigns"
 
 touch "$TMP/etcsoos/lockwidget.disable"
 write_probe off
@@ -196,4 +216,4 @@ if grep -qF "soos-kde-probe: run " <<<"$OUTPUT"; then
   fail "the KDE lock screen probe ran the bridge with the kill switch present"
 fi
 
-echo "KDE lock screen QML probe: ready (offscreen), kill switch honoured"
+echo "KDE lock screen QML probe: ready (offscreen), every design, module missing and kill switch honoured"

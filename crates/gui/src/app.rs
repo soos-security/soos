@@ -985,7 +985,7 @@ impl SoosApp {
         // Wordmark, 18 points high, vertically centered in the band.
         let wordmark = Rect::from_min_size(
             Pos2::new(full.min.x + metrics.pad, full.min.y + (band_h - 18.0) / 2.0),
-            Vec2::new(18.0 * 514.0 / 64.0, 18.0),
+            Vec2::new(18.0 * 512.0 / 64.0, 18.0),
         );
         brand::paint_wordmark(ui, wordmark, theme::PALE);
         self.reveal_block(ui, wordmark_start, wordmark);

@@ -323,17 +323,18 @@ impl Default for PipelineConfig {
 ///
 /// **Privilege-granting services are opt-in** (owner ruling, ADR 2026-12-03 "Face Is Opt-In
 /// For Privilege-Granting Services", GitHub #512): [`DEFAULT_ELEVATION_POLICY`] is `Deny`, so
-/// `sudo`, `sudo-i`, `su`, `su-l`, `runuser`, `runuser-l` and `polkit-1` do not accept a face
-/// verdict until the owner writes `[auth] elevation = "allow"` in `daemon.toml`. `sudo`
+/// only the known logins and lock screens accept a face verdict (allow list, GitHub #927);
+/// `sudo`, `doas`, polkit and every unknown service do not until the owner writes
+/// `[auth] elevation = "allow"` in `daemon.toml`. `sudo`
 /// suppresses PAM module output, so an `Allow` default lets any process running as the user
 /// obtain a silent root while the owner looks at the screen (attack chain CH-LOCAL-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ElevationPolicy {
-    /// Face answers `sudo`, `su`, `runuser` and `polkit-1` (and their aliases). Opt-in only.
+    /// Face answers every PAM service, `sudo` and polkit included. Opt-in only.
     Allow,
-    /// The daemon refuses every face `Auth` whose canonical service is a privilege-granting
-    /// service, before the rate-limit reservation and before any camera wake. This is the
-    /// shipped default.
+    /// The daemon refuses every face `Auth` whose service is not accepted by
+    /// [`AuthConfig::accepts_face`], before the rate-limit reservation and before any camera
+    /// wake. This is the shipped default.
     #[default]
     Deny,
 }
@@ -344,16 +345,29 @@ pub enum ElevationPolicy {
 pub const DEFAULT_ELEVATION_POLICY: ElevationPolicy = ElevationPolicy::Deny;
 
 /// `[auth]` table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthConfig {
     /// Face policy for privilege-granting PAM services.
     pub elevation: ElevationPolicy,
+    /// Services added to `soos_protocol::service::FACE_SERVICES` under `Deny` (GitHub #927).
+    pub extra_face_services: Vec<String>,
+}
+
+impl AuthConfig {
+    /// Whether `service` may use the face under [`ElevationPolicy::Deny`]; an unknown name may
+    /// not.
+    #[must_use]
+    pub fn accepts_face(&self, service: &str) -> bool {
+        soos_protocol::service::is_face_service(service)
+            || self.extra_face_services.iter().any(|s| s == service)
+    }
 }
 
 impl Default for AuthConfig {
     fn default() -> Self {
         Self {
             elevation: DEFAULT_ELEVATION_POLICY,
+            extra_face_services: Vec::new(),
         }
     }
 }
@@ -546,7 +560,7 @@ const KNOWN_DAEMON_KEYS: &[(&str, &[&str])] = &[
         ],
     ),
     ("hwkey", &["mode", "lock_on_removal", "plain_stick"]),
-    ("auth", &["elevation"]),
+    ("auth", &["elevation", "extra_face_services"]),
     (
         "lost_mode",
         &[
@@ -746,6 +760,8 @@ struct AuthConfigFile {
     /// config error at load time (never a silent default and never a silent fail-closed
     /// surprise), parsed by [`parse_elevation_policy`].
     elevation: Option<String>,
+    /// Lock screens or logins to add to the built-in list; any invalid name is a hard error.
+    extra_face_services: Option<Vec<String>>,
 }
 
 /// `[lost_mode]` table (GitHub #570): the opt-in dead-man rule.
@@ -1734,6 +1750,21 @@ impl DaemonConfig {
                         ))
                     }
                 }
+            }
+            if let Some(extra) = auth.extra_face_services {
+                use soos_protocol::service::{
+                    is_valid_extra_face_service, MAX_EXTRA_FACE_SERVICES,
+                };
+                if extra.len() > MAX_EXTRA_FACE_SERVICES
+                    || !extra.iter().all(|s| is_valid_extra_face_service(s))
+                {
+                    return Err(DaemonError::Config(format!(
+                        "[auth] extra_face_services must hold at most {MAX_EXTRA_FACE_SERVICES} PAM \
+                         service names (letters, digits, '.', '_', '-'), and never sudo, su, \
+                         runuser, polkit-1, doas or please"
+                    )));
+                }
+                config.auth.extra_face_services = extra;
             }
         }
 
