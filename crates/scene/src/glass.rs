@@ -35,7 +35,7 @@ pub struct Glass {
     /// Number of corners of the drawing they were found on: it tells the opening from the cascade at rest.
     corners: usize,
     taps: [f32; TAPS],
-    /// The picture, sharp then blurred, 0 to 255; and the same lying on its side, blurred one way.
+    /// The picture, sharp then blurred, 0 to 255; and the same blurred one way.
     picture: Vec<Rgb>,
     side: Vec<Rgb>,
     pixels: Vec<[u8; 4]>,
@@ -55,26 +55,42 @@ fn cross(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
     (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 }
 
-/// Blurs the lines of a picture and writes them as columns, so that two passes blur both ways and bring
-/// the picture back upright.
-fn blur(from: &[Rgb], width: usize, taps: &[f32; TAPS], to: &mut [Rgb]) {
-    let height = from.chunks_exact(width).len();
+/// Adds each line of `from`, as strong as its tap, to `to`. The parts are added in the order of the
+/// taps, so the compiler can work on several of them at once.
+fn add<'a>(from: impl Iterator<Item = &'a [Rgb]>, taps: &[f32; TAPS], to: &mut [Rgb]) {
+    to.fill([0.0; 3]);
+    for (line, tap) in from.zip(taps) {
+        for (out, part) in to.as_flattened_mut().iter_mut().zip(line.as_flattened()) {
+            *out += part * tap;
+        }
+    }
+}
+
+/// Blurs the lines of a picture. The first and the last texel go on beyond the border.
+fn blur_lines(from: &[Rgb], taps: &[f32; TAPS], to: &mut [Rgb]) {
     let mut line = [[0.0; 3]; GLASS_SIZE[0] + TAPS - 1];
-    for (y, row) in from.chunks_exact(width).enumerate() {
-        // The first and the last texel go on beyond the border.
+    let rows = from.as_chunks::<{ GLASS_SIZE[0] }>().0;
+    let to = to.as_chunks_mut::<{ GLASS_SIZE[0] }>().0;
+    for (row, to) in rows.iter().zip(to) {
         for (x, cell) in line.iter_mut().enumerate() {
             let inside = row.get(x.saturating_sub(REACH)).or(row.last());
             *cell = inside.copied().unwrap_or_default();
         }
-        let column = to.iter_mut().skip(y).step_by(height);
-        for (out, around) in column.zip(line.windows(TAPS)) {
-            *out = [0.0; 3];
-            for (texel, tap) in around.iter().zip(taps) {
-                for (out, part) in out.iter_mut().zip(texel) {
-                    *out += part * tap;
-                }
-            }
-        }
+        add(line.windows(GLASS_SIZE[0]), taps, to);
+    }
+}
+
+/// Blurs the columns of a picture in the same way.
+fn blur_columns(from: &[Rgb], taps: &[f32; TAPS], to: &mut [Rgb]) {
+    let rows = from.as_chunks::<{ GLASS_SIZE[0] }>().0;
+    let to = to.as_chunks_mut::<{ GLASS_SIZE[0] }>().0;
+    for (y, to) in to.iter_mut().enumerate() {
+        let around = (0..TAPS).map(|k| {
+            let row = y.saturating_add(k).saturating_sub(REACH);
+            let row = rows.get(row).or(rows.last());
+            row.map_or(&[][..], <[Rgb; GLASS_SIZE[0]]>::as_slice)
+        });
+        add(around, taps, to);
     }
 }
 
@@ -177,8 +193,8 @@ impl Glass {
                 }
             }
         }
-        blur(&self.picture, GLASS_SIZE[0], &self.taps, &mut self.side);
-        blur(&self.side, GLASS_SIZE[1], &self.taps, &mut self.picture);
+        blur_lines(&self.picture, &self.taps, &mut self.side);
+        blur_columns(&self.side, &self.taps, &mut self.picture);
         for (pixel, color) in self.pixels.iter_mut().zip(&self.picture) {
             for ((out, blurred), tint) in pixel.iter_mut().zip(color).zip(PALE) {
                 *out = (mix(*blurred, tint * 255.0, pale) + 0.5) as u8;

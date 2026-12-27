@@ -278,6 +278,11 @@ struct Look {
     details: bool,
 }
 
+/// The drawings of the window, which take a few milliseconds to make: `main` makes them on another
+/// thread while the window opens.
+#[derive(Default)]
+pub struct Drawings(Look);
+
 impl SoosApp {
     /// Creates and initializes a new `SoosApp` with background inference worker.
     pub fn new(
@@ -285,6 +290,7 @@ impl SoosApp {
         store: GuiStore,
         camera: Arc<dyn CameraManager>,
         pipeline: Arc<VisionPipeline>,
+        drawings: Drawings,
     ) -> Self {
         theme::apply(&cc.egui_ctx);
         let store_banner = store.notice();
@@ -389,7 +395,7 @@ impl SoosApp {
             last_rendered_seq: u64::MAX,
             look: Look {
                 layers: Layers(preferences.shown_at_start),
-                ..Look::default()
+                ..drawings.0
             },
             enrollment: EnrollmentGuiState::default(),
             profiles: ProfilesGuiState::default(),
@@ -544,6 +550,7 @@ impl SoosApp {
     /// Lets go of the picture on screen.
     fn forget_picture(&mut self) {
         self.latest_frame_slot.store(None);
+        self.worker_input.forget_drawing();
         self.video_texture = None;
         self.aligned_crop_texture = None;
         self.last_rendered_seq = u64::MAX;
@@ -1116,6 +1123,7 @@ impl SoosApp {
         let old_places = leaving.map(|_| Page::places(ui));
         let places = Page::places(ui);
         let mut shared = Shared::own(veil);
+        let mut opaque = Vec::new();
         if let (Some((tab, old)), Some(old_places)) = (leaving, old_places) {
             let mut kept = Shared::own(old);
             if tab.shows_camera() && self.current_tab.shows_camera() {
@@ -1133,6 +1141,7 @@ impl SoosApp {
                 ui.disable();
                 let mut page = Page::new(ui, grid, glass, old, kept, old_places);
                 let _ = self.page(&mut page, tab, frame);
+                opaque = page.opaque;
             });
         }
         let tab = self.current_tab;
@@ -1140,9 +1149,12 @@ impl SoosApp {
             .push_id(tab, |ui| {
                 let mut page = Page::new(ui, grid, glass, veil, shared, places);
                 page.opening = opening;
-                self.page(&mut page, tab, frame)
+                let asked = self.page(&mut page, tab, frame);
+                opaque.append(&mut page.opaque);
+                asked
             })
             .inner;
+        self.look.stage.hide_under(ui, opaque);
         // The guided session goes on only from a picture that the person has seen.
         let seen = self.look.organ.seen.take().unwrap_or(0);
         self.worker_input
@@ -1574,8 +1586,7 @@ impl SoosApp {
             return;
         }
         self.last_rendered_seq = frame.sequence;
-        let size = [frame.width as usize, frame.height as usize];
-        let picture = egui::ColorImage::from_rgb(size, &frame.rgb);
+        let picture = self.worker_input.take_drawing(frame);
         set_texture(&mut self.video_texture, ctx, "video_frame", picture);
         if let Some(face) = &frame.aligned_crop {
             let face = egui::ColorImage::from_rgb([112, 112], face);

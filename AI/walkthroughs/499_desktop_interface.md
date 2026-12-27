@@ -3,7 +3,7 @@
 Branch `feat/gui-interface-rework`. ADR 2026-12-25 "New Interface of the soos App". Spec
 `AI/architect_spec_desktop_interface.md`. Look `Docs/UI_DESIGN.md`,
 motion `Docs/UI_MOTION.md` section 13, drawings `Docs/SCENE_CRATE.md`, settings `Docs/SETTINGS_CRATE.md`, app
-`Docs/GUI_APPLICATION.md` section 5. Matrix DUI1–DUI121.
+`Docs/GUI_APPLICATION.md` section 5. Matrix DUI1–DUI124.
 
 ## 1. What changes for a person
 
@@ -118,20 +118,21 @@ crates `gui-onboarding`, `scene` and `settings` join the list of business crates
 
 ## 4. Checks
 
-Figures of 2026-12-25, one laptop on mains power in the mode "power-saver", simulated camera, window of 2568 x 1482:
+Figures of 2026-12-27, one laptop on mains power in the mode "power-saver", simulated camera, window of 2568 x 1482,
+release builds. "Before" is `3fb6136f` (branch of #1012), whose `crates/gui` is that of `main`. Both were measured on
+the same day and in turn; section 8 says what was changed to get there.
 
-| Measure | Before | Now | Budget of #920 |
-|---|---|---|---|
-| First window | 144 to 200 ms (15 starts, median 170) | 175 to 207 ms (5 starts, median 182) | not above before |
-| Memory in use, Live | 148 MB | 156 MB | + 30 MB |
-| Program | 38,498,672 bytes | 39,558,856 bytes | + 3 MB |
-| Interface thread per frame, Live | 0.55 ms | 0.76 ms | + 10 % |
-| Interface thread at rest, Profiles / Settings | Profiles kept the camera and its analysis running / no such page | 3.9 % / 4.9 % of one core, camera off | 4 % |
-| Pictures per second at rest | those of the camera | 20, none without the focus or with reduced motion | 20 |
+| Measure | Before | First version (`4191a8cf`) | Now | Budget of #920 |
+|---|---|---|---|---|
+| First window (median) | 160 ms (21 starts, 138 to 187) | 203 ms (21 starts, 175 to 230) | 158 ms (21 starts, 137 to 185) | not above before |
+| Memory in use, Live | 148 MB | 153 MB | 155 MB | + 30 MB |
+| Program | 38,484,592 bytes | not measured again | 39,853,856 bytes | + 3 MB |
+| Interface thread per frame, Live | 0.55 ms | 0.81 ms | 0.58 ms | + 10 % |
+| Interface thread at rest, Profiles / Settings | Profiles kept the camera and its analysis running / no such page | 4.1 % / 5.1 % of one core | 2.9 % / 3.8 % of one core, camera off | 4 % |
+| Pictures per second at rest | those of the camera | 20 | 20, none without the focus or with reduced motion | 20 |
 
-**Not met**: the time per frame of Live (+ 0.21 ms, which is 0.6 % of one core at the 30 pictures per second of a
-camera), Settings at rest (4.9 % in this mode), and the first window by about 10 ms, within the spread of the
-measure. The analysis of a real face is not in these figures.
+Every budget is met; the first window takes as long as before, within the spread of the measure. The analysis of a real
+face is not in these figures.
 
 Clean `cargo build --locked --offline -p soos-gui --timings`, dev profile, no compiler cache, an empty target directory
 for each run; "before" is `309fc5b8`. Seconds.
@@ -142,7 +143,7 @@ for each run; "before" is `309fc5b8`. Seconds.
 | Now | 38.4 | same | 3.1 | 0.9 | 3.1 | 4.0 | 1.8 |
 
 The path is the same and the three new crates build beside `zbus`, off the path. The difference of the totals is within
-the spread of the measure. `crates/gui/src` is 18,738 lines, under the 20,000 of BL7.
+the spread of the measure. `crates/gui/src` is 19,147 lines, under the 20,000 of BL7.
 
 The four commands of the full gate (format, clippy, tests, `cargo deny`) and the candid review are recorded in the pull
 request. `cargo deny` is not installed on this machine: only CI runs it, and `Cargo.lock` gains no package from outside
@@ -208,7 +209,25 @@ The owner saw the start-up and the tabs, and agreed to the typeface. Three chang
 - **The logo** is the one-shape SOOS logo of `main`. The pictures of the README are drawn again.
 - This walkthrough was number 481, which `main` took for the audit report.
 
-## 8. Limits and what is left
+## 8. The three budgets that were missed (2026-12-27)
+
+The owner asked for them to be met before the merge. The places, colours and movements are the same.
+
+- **What a tile hides is not painted** (DUI122, DUI124). The cascade has 7,048 corners, and most of them lie under
+  opaque glass. The tiles of a page tell the background where they are, and what they hide is left out: about 2,250
+  corners are left. A tile that fades hides nothing.
+- **A tile that stands still is kept** from one frame to the next instead of being built again.
+- **The picture of the camera is prepared by the thread that analyses it** (DUI123). It is given once and let go
+  with the frame, so no picture stays longer than before.
+- **The glass takes the light of every second step**, ten times per second. Three quarters of it are pale, so its light moves four times less
+  than that of the cascade.
+- **The blur** gives the same pixels in half the time (compared on 600 pictures).
+- **The head, its table of lights and the cascade are made while the window opens**, on another thread.
+- **Geist is drawn without its hinting program**, which took 15 ms of the first picture. This can be
+  seen: the letters keep their widths and are a fraction of a pixel lower or softer. With hinting, the pictures of
+  the README were the same as before but for eight points that differ by one level out of 255. They are drawn again.
+
+## 9. Limits and what is left
 
 - Not seen with a real camera nor with a real administrator prompt: DUI109, by the owner.
 - The menu of the service says "Face unlock is turned on" where the approved text said "ready": lost mode refuses the

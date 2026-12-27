@@ -5,15 +5,16 @@
 #![allow(
     unknown_lints,
     clippy::arithmetic_side_effects,
-    reason = "GUI coordinate calculations on bounded f32 values"
+    clippy::cast_possible_truncation,
+    reason = "GUI coordinate calculations on bounded f32 values, and some thousands of corners"
 )]
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, pos2, vec2, Color32, ColorImage, Context, Mesh, Painter, Pos2, Shape, TextureHandle,
-    TextureId, TextureOptions, Ui, Vec2,
+    self, layers::ShapeIdx, pos2, vec2, Color32, ColorImage, Context, Mesh, Painter, Pos2, Rect,
+    Shape, TextureHandle, TextureId, TextureOptions, Ui, Vec2,
 };
 use soos_scene::{Bands, Fit, Opening, GLASS_SIZE, OPENING_START_S};
 
@@ -36,19 +37,78 @@ impl Triangles {
         to.clear();
         to.texture_id = texture;
         to.indices.extend_from_slice(&from.indices);
-        to.vertices.extend(from.vertices.iter().map(|v| {
-            let [r, g, b, a] = v.color;
-            egui::epaint::Vertex {
-                pos: origin + vec2(v.x, v.y),
-                uv: pos2(v.u, v.v),
-                color: Color32::from_rgba_premultiplied(r, g, b, a),
-            }
-        }));
+        to.vertices
+            .extend(from.vertices.iter().map(|v| corner(v, origin)));
     }
 
     /// Paints them.
-    pub fn paint(&self, painter: &Painter) {
-        painter.add(Shape::Mesh(Arc::clone(&self.0)));
+    pub fn paint(&self, painter: &Painter) -> ShapeIdx {
+        painter.add(Shape::Mesh(Arc::clone(&self.0)))
+    }
+}
+
+fn corner(from: &soos_scene::Vertex, origin: Pos2) -> egui::epaint::Vertex {
+    let [r, g, b, a] = from.color;
+    egui::epaint::Vertex {
+        pos: origin + vec2(from.x, from.y),
+        uv: pos2(from.u, from.v),
+        color: Color32::from_rgba_premultiplied(r, g, b, a),
+    }
+}
+
+/// The part of the cascade at rest that is seen: what lies under opaque tiles is not painted.
+#[derive(Default)]
+struct Seen {
+    drawn: Triangles,
+    /// Number, in the cascade, of each corner of `drawn`.
+    corners: Vec<u32>,
+    /// The tiles that `drawn` was cut for.
+    under: Vec<Rect>,
+}
+
+impl Seen {
+    /// Cuts `from` for a `window` where `under` hides all that lies in it. The triangles that stay are
+    /// the same, in the same order.
+    fn cut(&mut self, from: &soos_scene::Mesh, window: Rect, under: &[Rect]) {
+        self.under.clear();
+        self.under.extend_from_slice(under);
+        self.corners.clear();
+        let to = Arc::make_mut(&mut self.drawn.0);
+        to.clear();
+        let mut numbers = vec![None; from.vertices.len()];
+        for triangle in from.indices.as_chunks::<3>().0 {
+            let places = triangle.map(|i| {
+                let v = from.vertices.get(i as usize).copied().unwrap_or_default();
+                window.min + vec2(v.x, v.y)
+            });
+            let place = Rect::from_points(&places);
+            if !place.intersects(window) || under.iter().any(|tile| tile.contains_rect(place)) {
+                continue;
+            }
+            for i in triangle {
+                let (Some(v), Some(number)) =
+                    (from.vertices.get(*i as usize), numbers.get_mut(*i as usize))
+                else {
+                    continue;
+                };
+                let number = *number.get_or_insert_with(|| {
+                    to.vertices.push(corner(v, window.min));
+                    self.corners.push(*i);
+                    self.corners.len() as u32 - 1
+                });
+                to.indices.push(number);
+            }
+        }
+    }
+
+    /// Gives what was cut the colours that `from` holds now.
+    fn color(&mut self, from: &soos_scene::Mesh) {
+        let to = Arc::make_mut(&mut self.drawn.0);
+        for (to, i) in to.vertices.iter_mut().zip(&self.corners) {
+            if let Some(v) = from.vertices.get(*i as usize) {
+                to.color = corner(v, Pos2::ZERO).color;
+            }
+        }
     }
 }
 
@@ -65,6 +125,11 @@ pub struct Stage {
     blur: soos_scene::Glass,
     orgue: Option<Box<Orgue>>,
     drawn: Triangles,
+    seen: Seen,
+    /// Where the cascade at rest is in the paint list of this frame.
+    layer: Option<ShapeIdx>,
+    /// The opaque tiles of the last frame.
+    tiles: Vec<Rect>,
     texture: Option<TextureHandle>,
     fit: Fit,
     /// Size of the window and of one physical pixel, in points, that the places were computed for.
@@ -73,6 +138,8 @@ pub struct Stage {
     moment: f64,
     /// Time of the window at the last step of the light; `None` while it stands still.
     stepped: Option<f64>,
+    /// The last step of the light left the glass as it was.
+    odd: bool,
 }
 
 impl Default for Stage {
@@ -83,11 +150,15 @@ impl Default for Stage {
             orgue: None,
             bands,
             drawn: Triangles::default(),
+            seen: Seen::default(),
+            layer: None,
+            tiles: Vec::new(),
             texture: None,
             fit: Fit::cover(1.0, 1.0),
             placed: None,
             moment: STILL_S,
             stepped: None,
+            odd: false,
         }
     }
 }
@@ -99,6 +170,8 @@ impl Stage {
         let ctx = ui.ctx();
         let window = ctx.content_rect();
         let place = Some((window.size(), 1.0 / ctx.pixels_per_point().max(0.1)));
+        self.layer = None;
+        let tiles = std::mem::take(&mut self.tiles);
         if let Some(at) = opening {
             return self.open(ui, at, window, place);
         }
@@ -112,15 +185,36 @@ impl Stage {
         }
         if moved {
             self.bands.rest(self.moment);
-            self.blur.update(&self.bands);
-            show_glass(&mut self.texture, ctx, &self.blur);
+            // Three quarters of the glass are pale: its light moves four times less than that of the
+            // cascade, so every second step is enough.
+            self.odd = !self.odd && !opened && self.texture.is_some();
+            if !self.odd {
+                self.blur.update(&self.bands);
+                show_glass(&mut self.texture, ctx, &self.blur);
+            }
         }
-        if moved || resized {
-            self.drawn
-                .set(self.bands.mesh(), window.min, TextureId::default());
+        if resized || opened || self.seen.under != tiles {
+            self.seen.cut(self.bands.mesh(), window, &tiles);
+        } else if moved {
+            self.seen.color(self.bands.mesh());
         }
-        self.drawn.paint(ui.painter());
+        self.layer = Some(self.seen.drawn.paint(ui.painter()));
         self.glass(window.min)
+    }
+
+    /// Tells which opaque `tiles` this frame has painted over the cascade: what they hide is left out.
+    /// To call in every frame, after [`Self::paint`], which starts from the tiles of the last one.
+    pub fn hide_under(&mut self, ui: &Ui, tiles: Vec<Rect>) {
+        let Some(layer) = self.layer else {
+            return;
+        };
+        if self.seen.under != tiles {
+            self.seen
+                .cut(self.bands.mesh(), ui.ctx().content_rect(), &tiles);
+            ui.painter()
+                .set(layer, Shape::Mesh(Arc::clone(&self.seen.drawn.0)));
+        }
+        self.tiles = tiles;
     }
 
     /// The same `at` seconds after the start. The logo covers the window at first: nothing is drawn.

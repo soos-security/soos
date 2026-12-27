@@ -286,7 +286,12 @@ fn fonts() -> egui::FontDefinitions {
         (egui::FontFamily::Proportional, "Geist-Regular", regular),
         (medium, "Geist-Medium", bold),
     ] {
-        let data = egui::FontData::from_static(file);
+        // The hinting program of Geist takes 15 ms of the first picture, and as much again when a page
+        // opens for the first time. Without it the letters keep their widths.
+        let data = egui::FontData::from_static(file).tweak(egui::FontTweak {
+            hinting: Some(false),
+            ..Default::default()
+        });
         fonts.font_data.insert(name.to_owned(), data.into());
         let names = std::iter::once(name.to_owned()).chain(built_in.iter().cloned());
         fonts.families.insert(family, names.collect());

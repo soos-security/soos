@@ -1,5 +1,5 @@
 //! The whole window without a screen: what it does by itself (GitHub #920, matrix DUI37, DUI74,
-//! DUI116).
+//! DUI116, DUI123, DUI124).
 
 #![allow(
     clippy::unwrap_used,
@@ -22,6 +22,9 @@ use super::*;
 use crate::motion::{MotionControl, MotionPrefs};
 use crate::privileged::PrivilegedExecutor;
 use crate::remote_view::{RemoteViewSource, REMOTE_VIEW_NOTICE};
+
+/// Every text of a frame with its place and its strength, and the dark panels at full strength.
+type Drawn = (Vec<(String, Rect, f32)>, Vec<Rect>);
 
 struct Window {
     ctx: egui::Context,
@@ -74,8 +77,13 @@ impl Window {
 
     /// Draws one frame and returns every text on it, with its place and its strength, and the dark
     /// panels at full strength.
-    fn paint(&mut self) -> (Vec<(String, Rect, f32)>, Vec<Rect>) {
-        fn read(shape: &Shape, out: &mut (Vec<(String, Rect, f32)>, Vec<Rect>)) {
+    fn paint(&mut self) -> Drawn {
+        self.output().0
+    }
+
+    /// The same with all that the frame gives to the graphics card.
+    fn output(&mut self) -> (Drawn, egui::FullOutput) {
+        fn read(shape: &Shape, out: &mut Drawn) {
             match shape {
                 Shape::Text(text) => out.0.push((
                     text.galley.text().to_owned(),
@@ -103,7 +111,7 @@ impl Window {
         for ClippedShape { shape, .. } in &output.shapes {
             read(shape, &mut out);
         }
-        out
+        (out, output)
     }
 }
 
@@ -486,4 +494,83 @@ fn test_dui116_the_tour_opens_a_new_enrollment() {
     assert!(!window.app.tour.is_open());
     assert_eq!(window.app.current_tab, AppTab::GuidedEnrollment);
     assert_eq!(window.app.enrollment.phase, EnrollmentPhase::Ready);
+}
+
+/// Corners of the cascade in a frame.
+fn cascade(output: &egui::FullOutput) -> usize {
+    let first = output.shapes.iter().find_map(|s| match &s.shape {
+        Shape::Mesh(mesh) => Some(mesh.vertices.len()),
+        _ => None,
+    });
+    first.unwrap()
+}
+
+/// DUI123: once no page shows the camera, the picture that the worker prepared is gone.
+#[test]
+fn test_dui123_no_drawing_is_kept_without_a_page_that_shows_it() {
+    let mut window = Window::new();
+    window.app.reveal.end();
+    window.draw();
+    let frame = window.app.latest_frame_slot.load_full().unwrap();
+    let size = [frame.width as usize, frame.height as usize];
+    let mark = egui::ColorImage::filled(size, egui::Color32::RED);
+    let input = Arc::clone(&window.app.worker_input);
+    let put = || input.put_drawing(Some((frame.sequence, mark.clone())));
+    put();
+    window.draw();
+    assert!(input.take_drawing(&frame) == mark, "harness control");
+    put();
+    window.click("Profiles");
+    for _ in 0..60 {
+        window.draw();
+    }
+    assert!(input.take_drawing(&frame) != mark);
+}
+
+/// DUI124: while a page takes the place of another one, only glass at full strength hides the cascade:
+/// never more of it is left out than under one of the two pages.
+#[test]
+fn test_dui124_a_tile_that_fades_hides_nothing() {
+    let mut window = Window::new();
+    window.app.reveal.end();
+    let rest = |window: &mut Window, page: &str| {
+        window.click(page);
+        for _ in 0..60 {
+            window.draw();
+        }
+        cascade(&window.output().1)
+    };
+    let pages = ["Live", "Settings"].map(|page| rest(&mut window, page));
+    window.click("Live");
+    let least = pages.into_iter().min();
+    let seen: Vec<_> = (0..30).map(|_| cascade(&window.output().1)).collect();
+    assert_eq!(seen.last(), pages.first(), "the change is over");
+    assert!(seen.iter().min().copied() >= least, "{pages:?}: {seen:?}");
+}
+
+/// DUI124: at rest a page paints only the part of the cascade that is seen, and gives the glass a new
+/// picture at every second step of the light at most.
+#[test]
+fn test_dui124_a_page_at_rest_paints_what_is_seen() {
+    let whole = soos_scene::Bands::new().mesh().vertices.len();
+    for page in ["Live", "Profiles", "Settings"] {
+        let mut window = Window::new();
+        window.app.reveal.end();
+        window.click(page);
+        for _ in 0..120 {
+            window.draw();
+        }
+        let mut glass = 0;
+        // Two seconds: forty steps of the light.
+        for _ in 0..120 {
+            let (_, output) = window.output();
+            let cascade = cascade(&output);
+            assert!(cascade > 0 && cascade * 2 < whole, "{page}: {cascade}");
+            let given = output.textures_delta.set.iter();
+            glass += given
+                .filter(|(_, delta)| delta.image.size() == soos_scene::GLASS_SIZE)
+                .count();
+        }
+        assert!((15..=21).contains(&glass), "{page}: {glass} pictures");
+    }
 }

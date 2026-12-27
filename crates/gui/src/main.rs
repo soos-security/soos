@@ -9,7 +9,7 @@ use clap::Parser;
 use eframe::egui;
 use soos_camera_v4l::{CameraConfigBuilder, CameraManager, MockCameraManager};
 use soos_enrollment_cli::service::{MODEL_ID_EMBEDDING, MODEL_ID_FACE_DETECTOR, MODEL_ID_PAD};
-use soos_gui::app::SoosApp;
+use soos_gui::app::{Drawings, SoosApp};
 use soos_gui::args::GuiArgs;
 use soos_gui::camera_source::{CameraSourceBackend, SwitchableCamera, SystemCameraSourceBackend};
 use soos_gui::feature_control::DAEMON_CONFIG_PATH;
@@ -139,11 +139,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
 
+    // Without the thread they are made when the window is there.
+    let drawings = std::thread::Builder::new().spawn(Drawings::default).ok();
     eframe::run_native(
         "SOOS — Biometric Management & Live Analysis",
         native_options,
         Box::new(move |cc| {
-            let mut app = SoosApp::new(cc, gui_store, camera, pipeline);
+            let drawings = drawings
+                .and_then(|made| made.join().ok())
+                .unwrap_or_default();
+            let mut app = SoosApp::new(cc, gui_store, camera, pipeline, drawings);
             if models_verified {
                 app.note_models_verified();
             }

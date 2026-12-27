@@ -9,9 +9,11 @@
 )]
 
 use std::f32::consts::FRAC_PI_2;
+use std::hash::{Hash, Hasher};
 
+use eframe::egui::cache::{ComputerMut, FrameCache};
 use eframe::egui::epaint::{RectShape, Vertex, WHITE_UV};
-use eframe::egui::{self, pos2, vec2, Color32, Mesh, Pos2, Rect, Shape, TextureId, Vec2};
+use eframe::egui::{self, pos2, vec2, Color32, Context, Mesh, Pos2, Rect, Shape, TextureId, Vec2};
 use soos_scene::{Arrival, FRAME};
 
 use super::grid::Unit;
@@ -53,6 +55,14 @@ impl Glass {
     /// The tile `rect`: shadow, fill, rim.
     pub fn tile(&self, rect: Rect, unit: Unit) -> Shape {
         self.layers(rect, unit, THERE, 0.0, 1.0, Color32::TRANSPARENT)
+    }
+
+    /// [`Self::tile`], kept as long as a frame asks for the same one.
+    pub fn kept(&self, ctx: &Context, rect: Rect, unit: Unit) -> Shape {
+        ctx.memory_mut(|memory| {
+            let kept = memory.caches.cache::<FrameCache<Shape, Tiles>>();
+            kept.get(Tile(*self, rect, unit)).clone()
+        })
     }
 
     /// The glass of `rect`, part of a tile, from clear at its top to whole at its bottom with the
@@ -151,6 +161,31 @@ impl Glass {
             }
         }
         mesh
+    }
+}
+
+/// A tile that stands still.
+#[derive(Clone, Copy)]
+struct Tile(Glass, Rect, Unit);
+
+impl Hash for Tile {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let Self(glass, rect, unit) = self;
+        glass.texture.hash(state);
+        let ends = [glass.origin, glass.scale.to_pos2(), rect.min, rect.max];
+        for number in ends.iter().flat_map(|p| [p.x, p.y]) {
+            number.to_bits().hash(state);
+        }
+        [unit.u, unit.text].map(f32::to_bits).hash(state);
+    }
+}
+
+#[derive(Default)]
+struct Tiles;
+
+impl ComputerMut<Tile, Shape> for Tiles {
+    fn compute(&mut self, Tile(glass, rect, unit): Tile) -> Shape {
+        glass.tile(rect, unit)
     }
 }
 

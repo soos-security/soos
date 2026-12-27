@@ -9,8 +9,8 @@
 )]
 
 use eframe::egui::{
-    pos2, Align2, Color32, ColorImage, Context, Pos2, Rect, Sense, TextureHandle, TextureOptions,
-    WidgetInfo, WidgetType,
+    pos2, Align2, Color32, ColorImage, Context, Pos2, Rect, Sense, TextureHandle, TextureId,
+    TextureOptions, WidgetInfo, WidgetType,
 };
 use soos_scene::{Avatar, Pose, View};
 
@@ -23,13 +23,46 @@ use crate::{motion, theme};
 pub const DASH: &str = "—";
 
 /// The head, kept from one frame to the next.
-#[derive(Default)]
 pub struct Head {
     avatar: Avatar,
     drawn: Triangles,
     /// Where and how `drawn` was made: it is made again only when the head moves or this changes.
     seen: Option<(Pos2, View)>,
-    light: Option<TextureHandle>,
+    light: Light,
+}
+
+/// The table of lights of the head: made with it, given to the graphics card when it is first shown.
+enum Light {
+    Made(ColorImage),
+    Given(TextureHandle),
+}
+
+impl Default for Head {
+    fn default() -> Self {
+        let pixels = soos_scene::light_table()
+            .into_iter()
+            .map(|[r, g, b, _]| Color32::from_rgb(r, g, b))
+            .collect();
+        Self {
+            avatar: Avatar::default(),
+            drawn: Triangles::default(),
+            seen: None,
+            light: Light::Made(ColorImage::new(soos_scene::LIGHT_SIZE, pixels)),
+        }
+    }
+}
+
+impl Light {
+    fn texture(&mut self, ctx: &Context) -> TextureId {
+        if let Self::Made(image) = self {
+            let image = std::mem::take(image);
+            *self = Self::Given(ctx.load_texture("soos_light", image, TextureOptions::LINEAR));
+        }
+        match self {
+            Self::Made(_) => TextureId::default(),
+            Self::Given(texture) => texture.id(),
+        }
+    }
 }
 
 /// The pose of the only face of the frame.
@@ -72,7 +105,7 @@ pub fn show(
             pixel: 1.0 / ctx.pixels_per_point(),
             built,
         };
-        let light = head.light.get_or_insert_with(|| light(&ctx)).id();
+        let light = head.light.texture(&ctx);
         if head.avatar.pose() != before || head.seen != Some((tile.min, view)) {
             head.seen = Some((tile.min, view));
             head.drawn.set(head.avatar.draw(&view), tile.min, light);
@@ -102,14 +135,4 @@ pub fn show(
         ui.interact(tile, ui.id().with("avatar"), Sense::hover())
             .widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &said));
     });
-}
-
-/// The table of lights of the head, made once.
-fn light(ctx: &Context) -> TextureHandle {
-    let pixels = soos_scene::light_table()
-        .into_iter()
-        .map(|[r, g, b, _]| Color32::from_rgb(r, g, b))
-        .collect();
-    let image = ColorImage::new(soos_scene::LIGHT_SIZE, pixels);
-    ctx.load_texture("soos_light", image, TextureOptions::LINEAR)
 }

@@ -178,6 +178,8 @@ pub struct Page<'a> {
     pub opening: Option<f32>,
     /// How the last tile arrives, for what is painted on it.
     here: Option<Arriving>,
+    /// Where opaque glass hides the cascade, for [`super::stage::Stage::hide_under`].
+    pub opaque: Vec<Rect>,
 }
 
 /// Paints what `add` paints, with `opacity` of it there, where `here` puts it.
@@ -217,6 +219,7 @@ impl<'a> Page<'a> {
             places,
             opening: None,
             here: None,
+            opaque: Vec::new(),
         }
     }
 
@@ -246,6 +249,18 @@ impl<'a> Page<'a> {
         }
     }
 
+    /// Paints the glass of a tile that stands at its place.
+    fn put_tile(&mut self, opacity: f32, rect: Rect) {
+        if opacity >= 1.0 && !self.places.is_empty() {
+            // Clear of the round corners, and of the edges, which fade over one pixel.
+            let edge = 2.0 / self.ui.pixels_per_point();
+            self.opaque
+                .push(rect.shrink(f32::from(self.unit.radius().nw).max(edge)));
+        }
+        let glass = self.glass.kept(self.ui.ctx(), rect, self.unit);
+        self.put(opacity, glass);
+    }
+
     /// Paints one tile: its glass, then what `add` puts on it.
     pub fn tile<R>(&mut self, rect: Rect, add: impl FnOnce(&mut Ui, Unit) -> R) -> R {
         self.veiled_tile(self.veil, rect, add)
@@ -270,15 +285,15 @@ impl<'a> Page<'a> {
     ) -> R {
         let window = self.grid.window;
         self.here = self.opening.and_then(|at| Arriving::tile(at, window, rect));
-        let glass = match self.here {
-            None => self.glass.tile(rect, self.unit),
+        match self.here {
+            None => self.put_tile(veil.glass, rect),
             Some(Arriving { arrival, place }) => {
                 let light = self.opening.map_or(0.0, soos_scene::tile_light);
-                self.glass
-                    .arriving(place.mul_rect(rect), self.unit, arrival, light)
+                let place = place.mul_rect(rect);
+                let glass = self.glass.arriving(place, self.unit, arrival, light);
+                self.put(veil.glass, glass);
             }
-        };
-        self.put(veil.glass, glass);
+        }
         self.words(veil.text, add)
     }
 
@@ -289,8 +304,7 @@ impl<'a> Page<'a> {
             return self.tile(rect, add);
         }
         self.here = None;
-        let glass = self.glass.tile(rect, self.unit);
-        self.put(1.0, glass);
+        self.put_tile(1.0, rect);
         self.warning(add)
     }
 

@@ -616,7 +616,7 @@ is said to be black, in Live and in Enrollment, as a warning: "Black picture. Ch
 Unknown format codes used to be decoded as RGB24 and an empty preview used to leave the last
 frame frozen on screen as `Ready`. The reply buffer and the published frame copies
 (`LatestFrameData::rgb`, `aligned_crop`) are `Zeroizing`, and `LatestFrameData`'s `Debug`
-prints only lengths (GitHub #314, CAM-NEW-6). That wiping covers only those buffers: every rendered frame is also copied by `egui::ColorImage::from_rgb` into an ordinary `Vec<Color32>` and uploaded with `ctx.load_texture` (the full frame and the 112x112 aligned crop). These `ColorImage` buffers and the GPU textures holding face frames cannot be zeroized and are freed normally, so a swapped page of the GUI process can still contain recent face frames (residual, GitHub #552). Core dumps are closed off at start-up: `soos-gui` is not dumpable and its `RLIMIT_CORE` is zero (§3a). A daemon refusal (`Response` echoing the request nonce) is trusted
+prints only lengths (GitHub #314, CAM-NEW-6). That wiping covers only those buffers: every analysed frame is also copied by `egui::ColorImage::from_rgb` into an ordinary `Vec<Color32>` (the full frame by the analysis thread, which keeps the last one until the window takes it or lets it go, DUI123) and uploaded with `ctx.load_texture` (the full frame and the 112x112 aligned crop). These `ColorImage` buffers and the GPU textures holding face frames cannot be zeroized and are freed normally, so a swapped page of the GUI process can still contain recent face frames (residual, GitHub #552). Core dumps are closed off at start-up: `soos-gui` is not dumpable and its `RLIMIT_CORE` is zero (§3a). A daemon refusal (`Response` echoing the request nonce) is trusted
 only after `Response::check_freshness` with the shared `MAX_RESPONSE_FUTURE_SKEW_NS` against
 CLOCK_MONOTONIC, exactly like `pam_soos.so` and `soos-admin test-pam`: a stale, unstamped or
 future-dated `Response` is `IpcPreviewError::Protocol`, and no `Response` is ever an authorized
@@ -671,7 +671,7 @@ Failure paths without a daemon or camera (oversized, zero-length and truncated p
 daemon without camera, `EACCES` socket, direct-mode `EACCES` / `EBUSY`) are covered by
 `crates/gui/tests/it/ipc_camera_failure_tests.rs` (matrix CHT5–CHT6, GitHub #198).
 Interface: rows GUX1–GUX13, `crates/gui/tests/it/theme_tests.rs` and
-`crates/gui/tests/it/brand_layout_tests.rs`, and rows DUI30–DUI121 (§5.5). Frame pacing and stable card ids: rows GFP1–GFP3,
+`crates/gui/tests/it/brand_layout_tests.rs`, and rows DUI30–DUI124 (§5.5). Frame pacing and stable card ids: rows GFP1–GFP3,
 `crates/gui/tests/it/ipc_preview_cadence_tests.rs`, `crates/gui/tests/it/worker_pacing_tests.rs` and
 `crates/gui/tests/it/card_id_stability_tests.rs`.
 Core-dump protection: rows GND1–GND3, `crates/gui/tests/process_guard_tests.rs`.
@@ -819,14 +819,16 @@ stands still and nothing requests a motion repaint.
 
 **Repaint budget** ([`UI_MOTION.md`](UI_MOTION.md) section 13.4): the cascade is the one thing that moves at rest, at
 most 20 times per second and only while the window has the focus; the pictures of the camera carry it on Live and
-Enrollment; everything else asks for frames only until it has arrived (GMO6, GMO7).
+Enrollment; everything else asks for frames only until it has arrived (GMO6, GMO7). What opaque tiles hide of the cascade is not
+painted, and the glass takes a new picture at every second step of the light (DUI122, DUI124).
 
 ### 5.5 Fonts, screen readers, tests
 
 The default proportional family is Geist 400 and `soos-medium` Geist 500 (`crates/gui/fonts/`, 95 kB together, built by
-`scripts/build_fonts.py`), with the fonts of egui behind them. Every control and every drawing has its name for assistive tools, but eframe
+`scripts/build_fonts.py`), with the fonts of egui behind them. Geist is drawn without its hinting program, which took 15 ms of the first
+picture. Every control and every drawing has its name for assistive tools, but eframe
 is built without `accesskit`, so no screen reader hears them yet.
 
 The pages are tested without a window: `crates/gui/tests/common/page_bench.rs` draws a page, moves the pointer, types,
 and reads the texts and the `Ask`. With `SOOS_PAGE_PICTURES=<folder>` it also writes what was drawn as PNG files. Matrix
-rows DUI30 to DUI121.
+rows DUI30 to DUI124.

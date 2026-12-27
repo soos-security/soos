@@ -49,6 +49,9 @@ pub struct WorkerSharedInput {
     /// No page shows the camera (GitHub #920): the worker neither asks for pictures nor keeps the
     /// camera awake.
     pub camera_idle: AtomicBool,
+    /// The last picture as egui wants it, with the number of its frame. It is made here because the
+    /// window has no time to lose, and [`Self::take_drawing`] leaves nothing behind.
+    drawing: Mutex<Option<(u64, egui::ColorImage)>>,
 }
 
 impl WorkerSharedInput {
@@ -61,6 +64,27 @@ impl WorkerSharedInput {
             .unwrap_or_else(PoisonError::into_inner);
         *current = session;
         self.enrollment_reading.store(None);
+    }
+
+    pub(crate) fn put_drawing(&self, drawing: Option<(u64, egui::ColorImage)>) {
+        *self.drawing.lock().unwrap_or_else(PoisonError::into_inner) = drawing;
+    }
+
+    /// The drawing of `frame`, once: made now when the worker has already gone on to another one.
+    pub fn take_drawing(&self, frame: &LatestFrameData) -> egui::ColorImage {
+        let ready = self
+            .drawing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        ready
+            .filter(|(sequence, _)| *sequence == frame.sequence)
+            .map_or_else(|| drawing(frame), |(_, drawing)| drawing)
+    }
+
+    /// Lets go of a drawing that no page will show.
+    pub fn forget_drawing(&self) {
+        self.put_drawing(None);
     }
 
     /// The last picture and its match score, both of the same analysis: the worker publishes them
@@ -80,6 +104,10 @@ impl WorkerSharedInput {
             .unwrap_or_else(PoisonError::into_inner);
         (frame, score)
     }
+}
+
+fn drawing(frame: &LatestFrameData) -> egui::ColorImage {
+    egui::ColorImage::from_rgb([frame.width as usize, frame.height as usize], &frame.rgb)
 }
 
 /// Replaces the live-verification match reference after a profile selection (GitHub #298).
@@ -443,6 +471,7 @@ pub fn spawn_vision_worker(
                                     fps: current_fps,
                                     sequence: number,
                                 };
+                                shared_input.put_drawing(Some((number, drawing(&frame_data))));
 
                                 // Held for a few microseconds: the picture is ready before, and
                                 // the one it replaces is wiped after.
@@ -509,6 +538,7 @@ pub fn spawn_vision_worker(
                                         fps: current_fps,
                                         sequence: number,
                                     };
+                                    shared_input.forget_drawing();
                                     latest_frame_slot.store(Some(Arc::new(fallback_frame)));
                                     published = true;
                                     egui_ctx.request_repaint();
@@ -520,6 +550,7 @@ pub fn spawn_vision_worker(
                     // The source failed or was switched: withdraw the frozen frame so the UI
                     // shows the camera status instead (GitHub #154 / #155).
                     latest_frame_slot.store(None);
+                    shared_input.forget_drawing();
                     published = false;
                     gap = true;
                     egui_ctx.request_repaint();
@@ -531,4 +562,48 @@ pub fn spawn_vision_worker(
                 }
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// DUI123: the drawing that the worker made is the one of the frame on screen, it is given once,
+    /// and nothing of it stays here.
+    #[test]
+    fn test_dui123_a_drawing_is_of_its_frame_and_leaves_nothing_behind() {
+        let frame = LatestFrameData {
+            rgb: Zeroizing::new(vec![9; 12]),
+            width: 2,
+            height: 2,
+            detections: Vec::new(),
+            pad_result: None,
+            pad_live: false,
+            pad_threshold: 0.0,
+            pose: None,
+            aligned_crop: None,
+            quality_rejection: None,
+            failed: false,
+            pipeline_latency_ms: None,
+            fps: None,
+            sequence: 7,
+        };
+        let input = WorkerSharedInput::default();
+        let empty = || input.drawing.lock().is_ok_and(|slot| slot.is_none());
+        let mark = egui::ColorImage::filled([2, 2], egui::Color32::RED);
+        let own = drawing(&frame);
+        assert_eq!(own.pixels, [egui::Color32::from_rgb(9, 9, 9); 4]);
+
+        input.put_drawing(Some((7, mark.clone())));
+        assert!(input.take_drawing(&frame) == mark, "ready");
+        assert!(empty() && input.take_drawing(&frame) == own, "once");
+
+        input.put_drawing(Some((8, mark.clone())));
+        assert!(input.take_drawing(&frame) == own, "never another frame");
+        assert!(empty());
+
+        input.put_drawing(Some((7, mark)));
+        input.forget_drawing();
+        assert!(empty(), "no page shows the camera");
+    }
 }
