@@ -3,7 +3,7 @@
 ## 1. Purpose
 
 `soos-settings` (`crates/settings`) holds the Settings page of the desktop app as data (GitHub #920): the eleven
-sections, their groups and 93 rows, and for each row its words, its control, where its value is stored, what it needs,
+sections, their groups and 92 rows, and for each row its words, its control, where its value is stored, what it needs,
 what goes off with it, what a change asks first and the words that find it. Pure functions read the values from the
 text of the settings files and answer from all of them together. `soos-gui` draws the page from it; the later command
 of `soos-admin` that applies a list of changes finds the same rows by the same names.

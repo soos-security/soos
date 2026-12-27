@@ -13,10 +13,10 @@ use crate::image_controls::{changed_controls, control_name, ImageControlSnapshot
 use crate::manager::{CameraHealth, CameraManager};
 use crate::resolver::{CameraEnumerator, SystemCameraEnumerator, DEFAULT_BY_ID_DIR};
 use crate::sensor::{
-    classify_sensor_with_hints, device_frame_sizes, has_ir_token, virtual_node_rejection,
-    SensorHints, SensorType,
+    classify_sensor_with_hints, device_frame_sizes, explain_sensor_classification, has_ir_token,
+    virtual_node_rejection, ClassificationReason, SensorHints, SensorPreference, SensorType,
 };
-use crate::status::{CameraStatus, CameraStatusCell};
+use crate::status::{CameraErrorKind, CameraStatus, CameraStatusCell};
 use crate::v4l_guard::{
     enum_formats_guarded, guard_v4l_call, guarded_v4l_drop, mmap_stream_guarded,
     query_caps_guarded, reject_nul_device_path, set_format_guarded, DropGuarded,
@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use v4l::capability::Flags;
 use v4l::format::fourcc::FourCC;
 use v4l::io::traits::CaptureStream;
@@ -96,6 +96,17 @@ trait CaptureBackend: Send + 'static {
 
     /// Opens the node (`open(2)`); the raw OS error is kept for classification.
     fn open_device(&self, path: &Path) -> std::io::Result<Self::Device>;
+
+    /// Which names of `path` the resolver does not use because another capture node has them too.
+    fn shared_names(&self, path: &Path) -> SharedNames;
+}
+
+/// The names of a node that cannot tell it from another node of its module, by the resolver's
+/// own rule ([`crate::resolver::CandidateClassification`]).
+#[derive(Debug, Clone, Copy, Default)]
+struct SharedNames {
+    by_id: bool,
+    card: bool,
 }
 
 /// Operations on one opened node, in the order the open path issues them.
@@ -149,6 +160,23 @@ impl CaptureBackend for V4lBackend {
     fn open_device(&self, path: &Path) -> std::io::Result<v4l::Device> {
         reject_nul_device_path(path)?;
         guard_v4l_call(|| v4l::Device::with_path(path)).and_then(|result| result)
+    }
+
+    fn shared_names(&self, path: &Path) -> SharedNames {
+        let node = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let opened = node(path);
+        crate::resolver::explain_camera_resolution(
+            None,
+            SensorPreference::RgbOnly,
+            &SystemCameraEnumerator::default(),
+        )
+        .candidates
+        .iter()
+        .find(|c| node(&c.device.path) == opened)
+        .map_or_else(SharedNames::default, |c| SharedNames {
+            by_id: c.by_id_hint_ignored,
+            card: c.card_hint_ignored,
+        })
     }
 }
 
@@ -255,6 +283,7 @@ fn warrants_reresolution(err: &CameraError) -> bool {
             | CameraError::UnsupportedCapability { .. }
             | CameraError::VirtualDevice { .. }
             | CameraError::SensorMismatch { .. }
+            | CameraError::NotColour { .. }
     )
 }
 
@@ -586,6 +615,8 @@ fn supervise<B: CaptureBackend>(
 ) {
     let mut active = config.clone();
     let mut current_backoff = config.min_backoff;
+    // No colour camera, or none at all, can last for days: one warning, not one per retry.
+    let mut absence_logged = None;
     // Pinned at the first accepted open, for the supervisor lifetime (GitHub #491).
     let mut identity: Option<NodeIdentity> = None;
     let mut resume = StandbyResume::default();
@@ -598,6 +629,7 @@ fn supervise<B: CaptureBackend>(
             }
             Ok(SupervisorAction::Suspend) => {
                 resume.streamed();
+                absence_logged = None;
                 shared.withdraw_frames();
                 shared.set_health(CameraHealth::Standby);
                 shared.status.set(CameraStatus::Suspended);
@@ -631,6 +663,7 @@ fn supervise<B: CaptureBackend>(
                 if shared.latest_frame.load().is_some() {
                     shared.status.set(CameraStatus::Starting);
                     resume.streamed();
+                    absence_logged = None;
                 }
                 shared.withdraw_frames();
                 shared.set_health(CameraHealth::Recovering);
@@ -645,7 +678,15 @@ fn supervise<B: CaptureBackend>(
                             current_backoff
                         )
                     );
+                } else if absence_logged == Some(err.kind()) {
+                    debug!("{err}");
                 } else {
+                    absence_logged = Some(err.kind()).filter(|kind| {
+                        matches!(
+                            kind,
+                            CameraErrorKind::NotColour | CameraErrorKind::DeviceNotFound
+                        )
+                    });
                     warn!(
                         "Camera error on '{}': {}. Backing off for {:?}",
                         active.device_path.display(),
@@ -917,6 +958,42 @@ fn settle_stream_teardown(
     }
 }
 
+/// Plans the capture of a node that must be a colour camera, the only kind an installed build
+/// streams (ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven").
+///
+/// Both halves of a colour and infrared module often carry the same names, with `IR` in them. The
+/// supervisor sees one node only, so when a name alone decided it asks the resolver which names
+/// are shared and classifies again without them: the colour half the resolver accepts streams.
+fn plan_colour_capture<B: CaptureBackend>(
+    backend: &B,
+    mut card: &str,
+    supported: &[PixelFormat],
+    mut hints: SensorHints,
+    config: &CameraConfig,
+) -> Result<CapturePlan, CameraError> {
+    let (_, reason) = explain_sensor_classification(card, supported, &hints);
+    if matches!(
+        reason,
+        ClassificationReason::ByIdIrToken | ClassificationReason::CardNameIrMarker
+    ) {
+        let shared = backend.shared_names(&config.device_path);
+        if shared.by_id {
+            hints.by_id_name = None;
+        }
+        if shared.card {
+            card = "";
+        }
+    }
+    let found = classify_sensor_with_hints(card, supported, &hints);
+    if found != SensorType::Rgb {
+        return Err(CameraError::NotColour {
+            path: config.device_path.clone(),
+            found,
+        });
+    }
+    plan_capture_with_hints(card, supported, &hints, config)
+}
+
 /// Opens device, allocates MMAP queue, discards warmup frames, and streams frames into RAM snapshot.
 fn open_and_stream<B: CaptureBackend>(
     backend: &B,
@@ -985,7 +1062,11 @@ fn open_and_stream<B: CaptureBackend>(
     // A plain `/dev/videoN` path carries no by-id name: look up its alias (GitHub #289). It can
     // only add an IR stamp, never remove one (`supervisor_alias_hints`).
     let hints = supervisor_alias_hints(hints, &config.device_path, Path::new(DEFAULT_BY_ID_DIR));
-    let plan = plan_capture_with_hints(&caps.card, &supported, &hints, config)?;
+    let plan = if config.sensor_preference.allows_infrared() {
+        plan_capture_with_hints(&caps.card, &supported, &hints, config)?
+    } else {
+        plan_colour_capture(backend, &caps.card, &supported, hints, config)?
+    };
     let target_format = plan.format;
 
     // Identity pin (GitHub #491): a node of another sensor type than the first accepted node

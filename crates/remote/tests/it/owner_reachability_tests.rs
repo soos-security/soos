@@ -344,7 +344,7 @@ fn get_head(path: &str, headers: &[(&str, &[u8])]) -> RequestHead {
     }
 }
 
-const READ_PATHS: [&str; 10] = [
+const READ_PATHS: [&str; 11] = [
     "/api/status",
     "/api/events",
     "/api/auth/state",
@@ -355,6 +355,7 @@ const READ_PATHS: [&str; 10] = [
     "/api/battery",
     "/api/offline",
     "/api/passkeys",
+    "/api/activity",
 ];
 
 /// ROR14 (#614, camera part): the `(Funnel, CameraView)` pool holds `MAX_PENDING_CHALLENGES`

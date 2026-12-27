@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use soos_camera_v4l::daemon_config::read_daemon_camera_config;
 use soos_enrollment_cli::{enrollment_pipeline_config, read_enrollment_thresholds};
 use soos_policy::ThresholdConfig;
 use soos_vision::VisionPipelineConfig;
@@ -31,21 +32,31 @@ pub const CHANGED_THRESHOLDS: StatusRow = StatusRow {
 /// Whether `now`, read again from the file of the daemon, is not what `config` judges with.
 #[must_use]
 pub fn thresholds_changed(config: &VisionPipelineConfig, now: Option<&ThresholdConfig>) -> bool {
-    now.is_some_and(|now| enrollment_pipeline_config(now) != *config)
+    now.is_some_and(|now| {
+        let now = VisionPipelineConfig {
+            allow_monochrome: config.allow_monochrome,
+            ..enrollment_pipeline_config(now)
+        };
+        now != *config
+    })
 }
 
 /// The pipeline settings of the daemon configured at `path`, and whether its thresholds could be
 /// read. When they could not, the built-in ones stand in for them, and the window says so: the
 /// daemon refuses to start with such a file.
 pub fn daemon_pipeline_config(path: &Path) -> (VisionPipelineConfig, bool) {
-    match read_enrollment_thresholds(path) {
-        Ok(applied) => (enrollment_pipeline_config(&applied.thresholds), true),
+    let (thresholds, known) = match read_enrollment_thresholds(path) {
+        Ok(applied) => (applied.thresholds, true),
         Err(cause) => {
             tracing::warn!("the preview uses the default thresholds: {cause}");
-            (
-                enrollment_pipeline_config(&ThresholdConfig::default()),
-                false,
-            )
+            (ThresholdConfig::default(), false)
         }
-    }
+    };
+    let config = VisionPipelineConfig {
+        // `false` in every installed build (ADR 2026-12-26 "Colour Cameras Only").
+        allow_monochrome: read_daemon_camera_config(path)
+            .is_ok_and(|config| config.sensor_preference().allows_infrared()),
+        ..enrollment_pipeline_config(&thresholds)
+    };
+    (config, known)
 }

@@ -1,5 +1,5 @@
 //! Fast build and test loop, tooling part (GitHub #669; spec AI/architect_spec_build_perf.md;
-//! rows BP1-BP8).
+//! rows BP1-BP9).
 //!
 //! The release profile builds with thin LTO and parallel codegen units while every flag that
 //! carries a security property stays pinned (`panic = "unwind"`, `overflow-checks = true`,
@@ -169,6 +169,32 @@ fn test_bp3_dev_and_test_profiles_use_line_tables_only() {
         assert!(
             body.iter().any(|l| l == "overflow-checks = true"),
             "{header} must keep overflow-checks = true; found {body:?}"
+        );
+    }
+}
+
+/// The synthetic frames of the mock camera and the volatile wipe of every dropped `Frame` are
+/// compiled into these two crates, so the `zeroize` override does not reach them. Unoptimized,
+/// one `notify_activity` of the mock camera took 12 to 58 ms, which the VPAD-01 timing test
+/// measured as a late denial.
+#[test]
+fn test_bp9_dev_profile_optimizes_the_crates_that_build_and_wipe_frames() {
+    let cargo = read("Cargo.toml");
+    let guidelines = read("Docs/SECURITY_AND_QUALITY_GUIDELINES.md");
+    for krate in ["soos-frame", "soos-camera-v4l"] {
+        let body = settings(table(&cargo, &format!("[profile.dev.package.{krate}]")));
+        assert_eq!(
+            body,
+            ["opt-level = 3"],
+            "[profile.dev.package.{krate}] must raise opt-level and nothing else"
+        );
+        let row = guidelines
+            .lines()
+            .find(|l| l.starts_with("| `[profile.dev.package.<crate>] opt-level`"))
+            .expect("the guidelines document the per-crate dev overrides");
+        assert!(
+            row.contains(&format!("`{krate}`")),
+            "the row must list {krate}"
         );
     }
 }

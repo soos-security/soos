@@ -263,7 +263,7 @@ fn test_scan_then_resolve_prefers_ir_capture_node_alias() {
         ],
     };
 
-    let resolved = resolve_camera_device(None, SensorPreference::default(), &enumerator);
+    let resolved = resolve_camera_device(None, SensorPreference::PreferIr, &enumerator);
     assert_eq!(
         resolved.path,
         PathBuf::from("/dev/v4l/by-id/usb-Cam_IR-video-index0")

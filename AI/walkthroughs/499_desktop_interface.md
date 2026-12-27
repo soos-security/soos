@@ -1,9 +1,9 @@
-# Walkthrough 481 — New interface of the soos app (GitHub #920)
+# Walkthrough 499 — New interface of the soos app (GitHub #920)
 
 Branch `feat/gui-interface-rework`. ADR 2026-12-25 "New Interface of the soos App". Spec
 `AI/architect_spec_desktop_interface.md`, plan evaluation `AI/plan_evaluator_report.md`. Look `Docs/UI_DESIGN.md`,
 motion `Docs/UI_MOTION.md` section 13, drawings `Docs/SCENE_CRATE.md`, settings `Docs/SETTINGS_CRATE.md`, app
-`Docs/GUI_APPLICATION.md` section 5. Matrix DUI1–DUI119.
+`Docs/GUI_APPLICATION.md` section 5. Matrix DUI1–DUI120.
 
 ## 1. What changes for a person
 
@@ -189,7 +189,22 @@ The owner saw the start-up and the tabs, and agreed to the typeface. Three chang
   allows changed copies under the same licence and no name is reserved; the names, the copyright and the licence stay
   in the files. The pictures of the README are drawn again.
 
-## 7. Limits and what is left
+## 7. Brought up to date with `main` (2026-12-27)
+
+- **Colour cameras only** (ADR 2026-12-26). `soos-daemon` no longer uses an infrared camera, so the app says it. A
+  camera that is not a colour camera has its own card, the card "No camera found" asks for a colour camera, and a grey
+  picture gives the advice "Turn on more light", in Live and in Enrollment. The app takes that rule from the same file
+  as the daemon (DUI120), marks the faces it enrols as colour ones (CCO18), and opens the camera with the same rule
+  when the service is paused.
+- **Settings.** "Preferred sensor" and "Which one is infrared?" are gone: an installed soos ignores
+  `sensor_preference`, and a row that does nothing would not be true. "Liveness" no longer speaks of infrared. 92 rows
+  instead of 93.
+- **Face for administrator actions** (ADR 2026-12-26 "Face Only For Known Login and Lock-Screen Services"): the sentence
+  now says that "on" is for every program that asks for the password, and "off" for known logins and lock screens only.
+- **The logo** is the one-shape SOOS logo of `main`. The pictures of the README are drawn again.
+- This walkthrough was number 481, which `main` took for the audit report.
+
+## 8. Limits and what is left
 
 - Not seen with a real camera nor with a real administrator prompt: DUI109, by the owner.
 - The menu of the service says "Face unlock is turned on" where the approved text said "ready": lost mode refuses the
@@ -197,3 +212,5 @@ The owner saw the start-up and the tabs, and agreed to the typeface. Three chang
 - No screen reader hears the app yet: every control has its name, eframe is built without `accesskit`.
 - The values of `daemon.toml` are read only. One Save with one password is #920.6, the phone tile #920.7, each in its
   own pull request.
+- `[auth] extra_face_services` (lock screens added by hand) and `unlock_history` (history for the phone) are not on the
+  page yet: #920.6 writes the first, step S5 of `AI/architect_spec_phone_activity.md` adds the second.

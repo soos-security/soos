@@ -39,6 +39,15 @@ use soos_vision::{VisionPipeline, VisionPipelineConfig};
 /// (about 1.2 MiB once base64-encoded), so anything below 64 KiB cannot hold the frame.
 const GEOMETRY_ONLY_REPORT_MAX_BYTES: usize = 64 * 1024;
 
+/// `0755` under `umask 002` too: `debug-vision` refuses a group-writable directory, not a readable
+/// one.
+fn tempdir_0755() -> TempDir {
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o755))
+        .tempdir()
+        .unwrap()
+}
+
 fn setup_service(temp: &TempDir, detector: Arc<MockFaceDetector>) -> EnrollmentService {
     let key = MasterKey::generate().unwrap();
     let store = Arc::new(BiometricStore::new(temp.path().join("biometrics"), key).unwrap());
@@ -80,7 +89,7 @@ fn file_mode(path: &Path) -> u32 {
 
 #[test]
 fn test_debug_vision_creates_report_with_mode_0600() {
-    let temp = TempDir::new().unwrap();
+    let temp = tempdir_0755();
     let service = setup_service(&temp, centered_face_detector());
     let output = temp.path().join("report.html");
 
@@ -109,7 +118,7 @@ fn test_debug_vision_creates_report_with_mode_0600() {
 
 #[test]
 fn test_debug_vision_refuses_symlink_output_and_leaves_target_untouched() {
-    let temp = TempDir::new().unwrap();
+    let temp = tempdir_0755();
     let service = setup_service(&temp, centered_face_detector());
 
     let victim = temp.path().join("victim.txt");
@@ -139,7 +148,7 @@ fn test_debug_vision_refuses_symlink_output_and_leaves_target_untouched() {
 
 #[test]
 fn test_debug_vision_refuses_existing_file_without_truncation() {
-    let temp = TempDir::new().unwrap();
+    let temp = tempdir_0755();
     let service = setup_service(&temp, centered_face_detector());
 
     let output = temp.path().join("report.html");
@@ -159,7 +168,7 @@ fn test_debug_vision_refuses_existing_file_without_truncation() {
 
 #[test]
 fn test_debug_vision_refuses_symlinked_parent_directory() {
-    let temp = TempDir::new().unwrap();
+    let temp = tempdir_0755();
     let service = setup_service(&temp, centered_face_detector());
 
     let real_dir = temp.path().join("real");
@@ -181,7 +190,7 @@ fn test_debug_vision_refuses_symlinked_parent_directory() {
 
 #[test]
 fn test_debug_vision_rejects_traversal_output_path() {
-    let temp = TempDir::new().unwrap();
+    let temp = tempdir_0755();
     let service = setup_service(&temp, centered_face_detector());
 
     let traversal = temp.path().join("..").join("report.html");
@@ -201,7 +210,7 @@ fn test_debug_vision_rejects_traversal_output_path() {
 
 #[test]
 fn test_debug_vision_omits_frame_without_embed_flag() {
-    let temp = TempDir::new().unwrap();
+    let temp = tempdir_0755();
     let service = setup_service(&temp, centered_face_detector());
     let output = temp.path().join("geometry-only.html");
 
@@ -231,7 +240,7 @@ fn test_debug_vision_omits_frame_without_embed_flag() {
 
 #[test]
 fn test_debug_vision_embeds_frame_only_with_explicit_flag() {
-    let temp = TempDir::new().unwrap();
+    let temp = tempdir_0755();
     let service = setup_service(&temp, centered_face_detector());
     let output = temp.path().join("with-frame.html");
 
@@ -258,7 +267,7 @@ fn test_debug_vision_embeds_frame_only_with_explicit_flag() {
 
 #[test]
 fn test_debug_vision_propagates_detector_error() {
-    let temp = TempDir::new().unwrap();
+    let temp = tempdir_0755();
     let detector = centered_face_detector();
     detector.set_fail_next(true);
     let service = setup_service(&temp, detector);
@@ -277,7 +286,7 @@ fn test_debug_vision_propagates_detector_error() {
 
 #[test]
 fn test_ensure_debug_report_dir_creates_0700_and_refuses_symlink() {
-    let temp = TempDir::new().unwrap();
+    let temp = tempdir_0755();
 
     let fresh = temp.path().join("debug");
     ensure_debug_report_dir(&fresh).expect("fresh directory must be created");

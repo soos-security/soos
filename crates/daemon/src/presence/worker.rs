@@ -47,13 +47,14 @@ use crate::pipeline::{
     current_unix_nanos, PipelineComponents, TemplateModelBinding, DECISION_BUDGET_MS,
 };
 use crate::proximity::ProximityGate;
+use crate::unlock_grants::UnlockGrants;
 use soos_biometric_store::BiometricTemplate;
 use soos_inference_ort::EyeStateEstimator;
 use soos_intent::{IntentGesture, IntentOutcome, RejectReason};
 use soos_policy::{
     AttentionConfig, AttentionRefusal, BackoffDecision, ConsensusDecision, FaceBackoffConfig,
 };
-use soos_protocol::types::ReasonClass;
+use soos_protocol::types::{ReasonClass, UnlockMethod};
 use soos_proximity::GatePath;
 
 pub use soos_presence_core::skip_reason::SkipReason;
@@ -134,7 +135,7 @@ struct Candidate {
     template: BiometricTemplate,
 }
 
-/// Releases the "account check in flight" flag when the blocking check ends.
+/// Releases an "in flight" flag when its blocking check ends.
 struct InFlight(Arc<AtomicBool>);
 
 impl Drop for InFlight {
@@ -191,6 +192,9 @@ async fn bounded<T>(
     }
 }
 
+/// Whether the machine has cameras but no usable colour one. Bounded, blocking device reads.
+pub type CameraRefusedCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// The presence auto-unlock worker.
 pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     config: PresenceConfig,
@@ -236,6 +240,8 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     /// the dispatcher: evaluated with both kill-switch checks, a presence unlock restarts its
     /// countdown. `None` (the default) disables it.
     dead_man: Option<Arc<DeadManRule>>,
+    /// Where an arrival unlock is noted (GitHub #921), information only.
+    unlock_grants: UnlockGrants,
     /// Presence face distance gate (`[presence] min_face_ratio`, GitHub #685).
     min_face_ratio: f32,
     /// Lock period `(session, epoch)` whose "face too far" refusal was last logged, so the
@@ -260,6 +266,13 @@ pub struct PresenceWorker<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> {
     /// Absence watch of the maximum security mode (GitHub #811, `[presence] absence_lock`):
     /// `None` (the default) never samples an unlocked session.
     absence: Option<soos_presence_core::absence_lock::AbsenceWatch>,
+    /// Whether the only camera of the machine is refused, asked until a camera has worked once
+    /// ([`Self::with_camera_refusal_check`]); `None` afterwards.
+    camera_refused: Option<CameraRefusedCheck>,
+    /// Set while a `camera_refused` check runs on the blocking pool.
+    camera_check_in_flight: Arc<AtomicBool>,
+    /// The absence watch is held because of it (logged once).
+    absence_held: bool,
     /// Experimental sonar of the absence watch (GitHub #819 PR 3, `[presence] sonar_enabled`):
     /// `None` (the default) leaves the absence watch camera-only.
     sonar: Option<sonar::SonarLink>,
@@ -332,6 +345,7 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             absence_armed: None,
             periods: PeriodLedger::default(),
             dead_man: None,
+            unlock_grants: UnlockGrants::default(),
             min_face_ratio: DEFAULT_PRESENCE_MIN_FACE_RATIO,
             last_too_far_notice: None,
             attention: None,
@@ -341,6 +355,9 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             last_intent_notice: None,
             proximity: None,
             absence: None,
+            camera_refused: None,
+            camera_check_in_flight: Arc::new(AtomicBool::new(false)),
+            absence_held: false,
             sonar: None,
             key_mode_allows_presence: true,
             key_mode_name: "off",
@@ -488,6 +505,13 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         self
     }
 
+    /// Shares the table of the last yes for each account with the dispatcher (GitHub #921).
+    #[must_use]
+    pub fn with_unlock_grants(mut self, grants: UnlockGrants) -> Self {
+        self.unlock_grants = grants;
+        self
+    }
+
     /// Wires the proximity gate (GitHub #683): a tick whose gate refuses is skipped before the
     /// lid check, the attempt and any camera wake ([`SkipReason::ProximityGate`]), and the gate
     /// is asked again right before `UnlockSession` ([`ScanOutcome::ProximityRefused`]).
@@ -508,6 +532,18 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         config: soos_presence_core::absence_lock::AbsenceLockConfig,
     ) -> Self {
         self.absence = config.watch();
+        self
+    }
+
+    /// Holds the absence lock while `refused` says that the machine has cameras but no usable
+    /// colour one (ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven"): there,
+    /// "camera unavailable" would lock the session again after every unlock. It is asked again at
+    /// every due sample, on a blocking thread, because a camera may appear after the start; a
+    /// camera that is merely missing, busy or unplugged keeps locking. Once a camera has worked
+    /// it is never asked again.
+    #[must_use]
+    pub fn with_camera_refusal_check(mut self, refused: CameraRefusedCheck) -> Self {
+        self.camera_refused = Some(refused);
         self
     }
 
@@ -835,6 +871,8 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
             self.tracker.clear();
             return self.skip(SkipReason::KillSwitch);
         }
+        // Also while the session is locked: a camera that worked once is never "refused" again.
+        self.note_working_camera();
         // 2. Reconnect backoff.
         if self
             .backoff_until
@@ -1477,6 +1515,8 @@ impl<L: PresenceLogind, D: DisplayProbe, A: AccountGuard> PresenceWorker<L, D, A
         match bounded(self.logind.unlock_session(&id)).await {
             Ok(()) => {
                 self.tracker.mark_unlock_requested(&id, unlock_ns);
+                self.unlock_grants
+                    .record(uid, UnlockMethod::Arrival, unlock_boot_ns);
                 if let Some(ref rule) = self.dead_man {
                     rule.record_success();
                 }

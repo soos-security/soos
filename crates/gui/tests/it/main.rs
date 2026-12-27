@@ -27,6 +27,7 @@ mod camera_mode_tests;
 mod camera_source_tests;
 mod camera_status_retry_tests;
 mod card_id_stability_tests;
+mod colour_camera_only_tests;
 mod daemon_pause_lifetime_tests;
 mod enrollment_target_tests;
 mod entry_point_tests;

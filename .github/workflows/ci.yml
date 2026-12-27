@@ -350,6 +350,13 @@ jobs:
           cargo test --locked --all-features -p soos-vision --test bench_tests -- --test-threads=1
           cargo test --locked --all-features -p soos-camera-v4l --test shutdown_tests -- --test-threads=1
 
+      # Every other step enables the developer feature `infrared-lab` through --all-features. The
+      # colour-only rule is tested once more as it is installed, without it (ADR 2026-12-26
+      # "Colour Cameras Only Until Infrared Is Proven"); the other suites select infrared nodes.
+      - name: Camera tests of the installed configuration (colour cameras only)
+        if: matrix.partition == 1
+        run: cargo test --locked -p soos-camera-v4l --lib --test colour_camera_only_tests
+
   # ---------------------------------------------------------------------------
   # Job 4: Dependency supply chain audit (also runs daily on schedule)
   # ---------------------------------------------------------------------------

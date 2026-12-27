@@ -123,19 +123,19 @@ fn test_dual_sensor_override_prefers_ir() {
 }
 
 #[test]
-fn test_default_sensor_preference_is_prefer_ir() {
+fn test_default_sensor_preference_is_colour_only() {
     use soos_camera_v4l::CameraConfig;
 
     assert_eq!(
         SensorPreference::default(),
-        SensorPreference::PreferIr,
-        "Default SensorPreference must be PreferIr to prioritize anti-spoofing IR hardware"
+        SensorPreference::RgbOnly,
+        "Default SensorPreference must be RgbOnly (owner decision 2026-12-26)"
     );
 
     assert_eq!(
         CameraConfig::default().sensor_preference,
-        SensorPreference::PreferIr,
-        "CameraConfig default sensor preference must be PreferIr"
+        SensorPreference::RgbOnly,
+        "CameraConfig default sensor preference must be RgbOnly"
     );
 
     let ir_device = CameraDeviceInfo {
@@ -154,10 +154,10 @@ fn test_default_sensor_preference_is_prefer_ir() {
     let selected =
         select_camera_device(&candidates, SensorPreference::default()).expect("Must select device");
     assert_eq!(
-        selected.path, ir_device.path,
-        "Default selection must prefer IR camera when present"
+        selected.path, rgb_device.path,
+        "Default selection must use the colour camera, never the IR one"
     );
-    assert_eq!(selected.sensor_type(), SensorType::Infrared);
+    assert_eq!(selected.sensor_type(), SensorType::Rgb);
 }
 
 #[test]

@@ -8,15 +8,86 @@ use std::path::{Path, PathBuf};
 pub use soos_frame::SensorType;
 
 /// Preference for selecting camera devices on multi-sensor hardware.
+///
+/// An installed build only ever applies [`SensorPreference::RgbOnly`] (see
+/// [`SensorPreference::enforced`]); the other values need the `infrared-lab` feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SensorPreference {
-    /// Prefer Infrared sensor; fallback to Unknown then RGB if Infrared is unavailable.
+    /// Colour cameras only, never a fallback (ADR 2026-12-26 "Colour Cameras Only Until
+    /// Infrared Is Proven").
     #[default]
+    RgbOnly,
+    /// Prefer Infrared sensor; fallback to Unknown then RGB if Infrared is unavailable.
     PreferIr,
     /// Prefer RGB color sensor; fallback to Unknown then Infrared if RGB is unavailable.
     PreferRgb,
     /// Select the first candidate without sensor-type filtering.
     Any,
+}
+
+impl SensorPreference {
+    /// The preference this build applies: `self` with the `infrared-lab` feature,
+    /// [`SensorPreference::RgbOnly`] without it, whatever the caller asked for.
+    #[must_use]
+    pub const fn enforced(self) -> Self {
+        self.enforced_in(cfg!(feature = "infrared-lab"))
+    }
+
+    /// [`SensorPreference::enforced`] for a build with (`lab`) or without the feature.
+    #[must_use]
+    pub const fn enforced_in(self, lab: bool) -> Self {
+        if lab {
+            self
+        } else {
+            Self::RgbOnly
+        }
+    }
+
+    /// Whether this build may use a camera that is not a colour one with this preference.
+    #[must_use]
+    pub const fn allows_infrared(self) -> bool {
+        !matches!(self.enforced(), Self::RgbOnly)
+    }
+}
+
+/// The preference to apply for the `[pipeline] sensor_preference` and `allow_infrared` settings:
+/// colour only, unless this is an `infrared-lab` build and the opt-in is set.
+#[must_use]
+pub fn applied_sensor_preference(
+    configured: Option<SensorPreference>,
+    allow_infrared: bool,
+) -> SensorPreference {
+    if allow_infrared {
+        configured.unwrap_or(SensorPreference::PreferIr).enforced()
+    } else {
+        SensorPreference::RgbOnly
+    }
+}
+
+/// Warning for settings that ask for infrared and are not applied (`None` when there are none).
+/// The same text is used by `soos-daemon`, `soos-enroll`, `soos-admin` and the soos app.
+#[must_use]
+pub fn ignored_infrared_settings(
+    configured: Option<SensorPreference>,
+    allow_infrared: bool,
+) -> Option<&'static str> {
+    if applied_sensor_preference(configured, allow_infrared).allows_infrared() {
+        return None;
+    }
+    if allow_infrared {
+        return Some(
+            "[pipeline] allow_infrared is ignored: this build uses colour cameras only, infrared \
+             cameras are not used for face unlock",
+        );
+    }
+    matches!(
+        configured,
+        Some(SensorPreference::PreferIr | SensorPreference::Any)
+    )
+    .then_some(
+        "[pipeline] sensor_preference is ignored: soos uses colour cameras only, infrared cameras \
+         are not used for face unlock",
+    )
 }
 
 /// Metadata describing an enumerated video capture device.
@@ -102,7 +173,7 @@ pub fn is_ir_frame_size_signature(frame_sizes: &[(u32, u32)]) -> bool {
             .all(|&(w, h)| w <= IR_SIGNATURE_MAX_WIDTH && h <= IR_SIGNATURE_MAX_HEIGHT)
 }
 
-fn has_colour_format(supported_formats: &[PixelFormat]) -> bool {
+pub(crate) fn has_colour_format(supported_formats: &[PixelFormat]) -> bool {
     supported_formats.iter().any(|f| {
         matches!(
             f,
@@ -214,6 +285,9 @@ where
     F: Fn(&CameraDeviceInfo) -> SensorType,
 {
     let wanted = match preference {
+        SensorPreference::RgbOnly => {
+            return devices.iter().find(|d| classify(d) == SensorType::Rgb);
+        }
         SensorPreference::Any => return devices.first(),
         SensorPreference::PreferRgb => SensorType::Rgb,
         SensorPreference::PreferIr => SensorType::Infrared,

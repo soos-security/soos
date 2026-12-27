@@ -78,6 +78,36 @@ fn test_dui38_the_program_reads_the_file_of_the_daemon() {
     assert_eq!(main.matches("VisionPipelineConfig::default()").count(), 1);
 }
 
+/// DUI120: the app judges a picture without colour as the daemon of the same build does, from the
+/// same file, and that rule is not a change of the thresholds.
+#[test]
+fn test_dui120_a_picture_without_colour_follows_the_rule_of_the_daemon() {
+    use soos_camera_v4l::{applied_sensor_preference, SensorPreference};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("daemon.toml");
+    for (text, asked) in [
+        ("", false),
+        ("[pipeline]\nsensor_preference = \"prefer_ir\"\n", false),
+        (
+            "[pipeline]\nsensor_preference = \"prefer_ir\"\nallow_infrared = true\n",
+            true,
+        ),
+    ] {
+        fs::write(&path, text).unwrap();
+        let (config, known) = daemon_pipeline_config(&path);
+        let rule = applied_sensor_preference(Some(SensorPreference::PreferIr), asked);
+        assert!(known, "{text}");
+        assert_eq!(config.allow_monochrome, rule.allows_infrared(), "{text}");
+        assert!(asked || !config.allow_monochrome, "{text}");
+        let lab = soos_vision::VisionPipelineConfig {
+            allow_monochrome: true,
+            ..config
+        };
+        let now = read_enrollment_thresholds(&path).unwrap().thresholds;
+        assert!(!thresholds_changed(&lab, Some(&now)), "{text}");
+    }
+}
+
 /// DUI115: the pipeline keeps the thresholds of the start. When the file changes meanwhile, the window
 /// says that it still judges with the ones from before.
 #[test]

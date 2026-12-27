@@ -170,7 +170,7 @@ fn run() -> Result<(), AdminCliError> {
                     let report = collect_list_report(
                         &env,
                         &probe,
-                        settings.sensor_preference,
+                        settings.applied_preference(),
                         settings.explicit_device.as_deref(),
                     );
                     let json = list.json || cli.format == OutputFormat::Json;

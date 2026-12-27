@@ -1,0 +1,49 @@
+name: Bug report
+description: Something in soos does not work as documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Is it a vulnerability?** Stop here and [report it privately](https://github.com/soos-security/soos/security/advisories/new).
+        Never attach passwords, passkeys, session cookies, face images, templates or keys.
+  - type: input
+    id: version
+    attributes:
+      label: soos version or commit
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, desktop and lock screen
+      placeholder: Ubuntu 24.04, GNOME 46, GDM
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What you expected and what happened
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log lines
+      description: For example from `journalctl -u soos-daemon`. Remove account names and secrets.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched the existing issues.
+          required: true
+        - label: This report describes no vulnerability and contains no secret or biometric data.
+          required: true

@@ -3,11 +3,11 @@
 # scripts/pr_checks_gate.sh — Merge decision over the checks of a pull request
 # =============================================================================
 # Used by scripts/pr_loop.sh (GitHub #367, ADR 2026-10-13 "macOS Port in a
-# Separate Repository"). `main` has no branch protection, so pr_loop.sh is the
-# only merge gate, and 'CI Success' alone is NOT sufficient: checks of other
-# workflows (for example "PR Title (Conventional Commits)" of pr-title.yml) are
-# outside it. This helper decides over every check of the PR, except the
-# advisory (non-required) checks listed below, whose state is only reported.
+# Separate Repository"). The ruleset on `main` requires only 'CI Success' and
+# "PR Title (Conventional Commits)"; the checks of other workflows (for example
+# the browser bench and the Android build) are outside it. This helper is
+# stricter: it decides over every check of the PR, except the advisory
+# (non-required) checks listed below, whose state is only reported.
 #
 # Usage: scripts/pr_checks_gate.sh <pr-number>
 #

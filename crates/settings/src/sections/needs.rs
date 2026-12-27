@@ -414,12 +414,6 @@ pub(super) const INTRUDER_PICTURES: Need = row(
     "Paused: Keep pictures of intruders is off",
 );
 
-pub(super) const CAMERA_AUTOMATIC: Need = row(
-    Condition::OneOf("pipeline.camera_device", &["auto"]),
-    "Used when Camera is Automatic.",
-    "Used when Camera is Automatic.",
-);
-
 pub(super) const CAMERA_MAY_SLEEP: Need = row(
     Condition::Off("presence.absence_lock"),
     "No effect while Lock when I leave the camera is on",

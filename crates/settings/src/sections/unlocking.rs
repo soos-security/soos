@@ -67,10 +67,12 @@ pub(super) const SECTION: Section = Section {
                 Entry {
                     name: "auth.elevation",
                     title: "Use my face for administrator actions",
-                    sentence: "For sudo and su, and on some systems for the administrator \
-                               password window. Your face is then enough to change every setting \
-                               of this page, and a program could use it while you simply sit \
-                               here. Off is safer.",
+                    sentence: "For sudo and su, for any other program that asks for your \
+                               password, and on some systems for the administrator password \
+                               window. Your face is then enough to change every setting of this \
+                               page, and a program could use it while you simply sit here. Off \
+                               is safer: only the logins and lock screens soos knows then accept \
+                               your face.",
                     store: Store::Daemon,
                     form: Form::Words {
                         on: "allow",

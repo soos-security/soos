@@ -37,7 +37,8 @@ Every "Verified" claim must point to a test that exists and passes. Shared facts
    committed (`--local-only` skips GitHub). `--auto` never ticks anything: `save.sh` mirrors the
    committed checkboxes to GitHub after the push. A failed GitHub call exits 2 with
    `GitHub sync failed` and leaves the backlog as it was; re-run it once `gh` works. Branches for
-   GitHub-only review findings are not in `BRANCH_TO_ISSUE`; they use `Closes #N` in the commit.
+   GitHub-only review findings are not in `BRANCH_TO_ISSUE`; they use `Closes #N` in the commit
+   (`Refs #N` if the issue is only partly resolved).
 4. **Technical docs** — update the affected `Docs/*.md` page (API signatures, constants with their
    location, behavior, matrix mapping). If a value changed (timeout, threshold, class index), grep
    `Docs/`, `AI/ARCHITECTURE.md` and `README.md` for the old value and fix or flag every occurrence.

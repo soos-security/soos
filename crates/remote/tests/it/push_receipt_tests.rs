@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::common::passkey::{own_uid, sha256};
+use crate::common::passkey::{own_uid, sha256, tempdir_0755};
 use crate::common::push::{decrypt_aes128gcm, ua_keys, UaFixture};
 
 use soos_push_protocol::PushEndpoint;
@@ -447,7 +447,7 @@ fn test_psq3_stamped_payloads_keep_one_body_length() {
 #[test]
 fn test_psq4_counter_and_key_persist_across_restarts() {
     let random = counter_random();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let store = store_in(dir.path());
     store.load_or_create(&random).unwrap();
     store.upsert(new_sub(APPLE, 1), &random).unwrap();
@@ -536,7 +536,7 @@ fn test_psq4_counter_and_key_persist_across_restarts() {
 #[test]
 fn test_psq4_store_bounds_and_failures() {
     let random = counter_random();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let store = store_in(dir.path());
     store.load_or_create(&random).unwrap();
     store.upsert(new_sub(APPLE, 1), &random).unwrap();
@@ -622,7 +622,7 @@ fn test_psq4_store_bounds_and_failures() {
 #[test]
 fn test_psq4_verify_receipt_accepts_only_issued_messages() {
     let random = counter_random();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let store = store_in(dir.path());
     store.load_or_create(&random).unwrap();
     store.upsert(new_sub(APPLE, 1), &random).unwrap();

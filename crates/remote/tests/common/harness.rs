@@ -749,6 +749,9 @@ pub struct Options {
     /// Device-bound credential policy applied with `ServerState::with_device_bound` (`None`:
     /// not applied, the policy stays off; GitHub #354).
     pub device_bound: Option<soos_remote::credentials::device_bound::DeviceBoundPolicy>,
+    /// The history applied with `ServerState::with_unlock_history` (`None`: the switch is off;
+    /// GitHub #921).
+    pub unlock_history: Option<soos_remote::unlock_history::HistoryWiring>,
 }
 
 impl Options {
@@ -798,7 +801,7 @@ impl Harness {
 
     pub async fn start_with(options: Options) -> Self {
         let frozen = FrozenClock::hold();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempdir_0755();
         let path = dir.path().join("remote.sock");
         let store_path = dir.path().join(CREDENTIALS_FILE_NAME);
         let owner = Authenticator::owner();
@@ -868,6 +871,9 @@ impl Harness {
         }
         if let Some(policy) = options.device_bound {
             state = state.with_device_bound(policy);
+        }
+        if let Some(wiring) = options.unlock_history {
+            state = state.with_unlock_history(wiring);
         }
         let listener = UnixListener::bind(&path).unwrap();
         let (tx, rx) = oneshot::channel::<()>();

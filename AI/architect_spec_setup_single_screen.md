@@ -6,7 +6,10 @@
   questions are fine as long as they stay in that screen; the start on a blank PC must stay fast, light and secure.
 - **Owner decision of 2026-12-23, after the first real run**: the setup never asks for a face, because soos is also a
   security companion for a PC without a camera. It ends by opening the soos app, where the face is added.
-- **Matrix**: SSC1–SSC34
+- **Owner decisions of 2026-12-26**: the logo is in pixels and does not move; a small padlock lives on the screen; the
+  opening is the one the owner chose for the lock screen ("Lames"); the progress must be more refined and logical than one
+  bar with a percentage.
+- **Matrix**: SSC1–SSC38
 
 ## 1. The screen on a blank PC
 
@@ -22,7 +25,8 @@ A Rust screen cannot run before Rust is installed. Options considered:
 ## 2. Structure
 
 - `setup.sh` (repository root, executable): the screen. It holds no installation logic.
-- `scripts/setup_logo.awk`: draws the logo. Without it, or without `awk`, the band is one line of text.
+- `scripts/setup_slats.awk`: draws the band and plays the opening. Without it, or without `awk`, the band is one line of
+  text and there is no opening.
 - `scripts/setup.sh`: the engine, unchanged in its phases, privilege split, rollback and exit codes. Additions:
   1. `--progress` (internal): the workspace build reports `done/total` without a terminal
      (`CARGO_TERM_PROGRESS_WHEN=always` and `CARGO_TERM_PROGRESS_WIDTH=80`, passed to that build only). The cargo
@@ -95,20 +99,44 @@ An existing `remote.toml` skips the questions: the companion is only brought up 
 
 Owner request of 2026-12-23: the screen must be on a par with the rest of soos. It takes the look of the desktop app.
 
-- **Colours** of `crates/gui/src/theme.rs`: a blue band with the wordmark and the pink star, a pale page, the chosen row of
-  a list as a blue button. True colour with `COLORTERM`, else the nearest of the 256 colours. `NO_COLOR`, no UTF-8 or a
-  Linux console: plain text in the terminal's own colours. Every state also has a sign and a text, never a colour alone.
-- **Logo**: `scripts/setup_logo.awk` draws the contours of `crates/brand-reveal/src/geometry.rs` for the size of the
-  window: 4 rows of 64 cells from 24 x 80, 6 of 96 from 36 x 116, 8 of 128 from 48 x 152. Each cell gets the block
-  character (eighths and quarters of a cell, present in every terminal font) nearest to the 8 x 24 points it covers, in
-  two plain colours: shades looked blurred. GNOME Terminal and its family (`VTE_VERSION` from 7600, `TERM` `xterm*`) draw
-  the characters cut by a slanted line themselves (U+1FB3C to U+1FB51, U+25E2, U+25E3). There the contour goes from cell to
-  cell through the ends of those lines (halves and thirds of the sides), so it is continuous and has no steps. No such
-  character is as flat as the long lines of the S: they alternate a slanted and a level cell. A smaller window gets a
-  one-line band.
-- **Motion** as in `Docs/UI_MOTION.md`: the star makes a quarter turn every 1.2 s only while something runs, and the
-  progress bar glides to its value. The logo writes itself once on the welcome page (0.4 s). Nothing moves at a question.
-- **Window size**: the page is as wide as the logo and its star, centred, with a third of the free rows above it, at most 4. A new
+- **Colours** of `crates/gui/src/theme.rs`: a pale page, the chosen row of a list as a blue button. True colour with
+  `COLORTERM`, else the nearest of the 256 colours. `NO_COLOR`, no UTF-8 or a Linux console: plain text in the terminal's
+  own colours. Every state also has a sign and a text, never a colour alone.
+- **Band**: the twelve slats that the owner chose for the soos lock screen (in development on `feat/gnome-lock-designs`), in three blues, each with its pink light at its foot, and the logo on
+  them in pixels: the wordmark in pale, the propeller of the brand in light pink. It never moves. A pixel is half a cell
+  (`▄`, in every terminal font), or two whole cells from 40 x 156 on. A window under 24 x 80 gets a one-line band.
+- **Opening**, once, on the first page (1.8 s): the slats cover the window and the logo writes itself; their light goes up;
+  they rise one after the other from the centre, 0.6 s each and 60 ms apart, with the logo, as on the lock screen. Here
+  they stop at the top and become the band. A row of the page comes once every slat is past it. A key or a new window size
+  ends it. Only what changed is written, 28 times a second.
+- **Progress**: a thin line under the step that runs. The build has a count, shown at the end of its row, so its line fills,
+  with a light at its head. No other step has one, so a light passes along its line. There is no percentage of the whole
+  on the page, as it would be a guess; the window title keeps one, to be read from afar. The time is on the title row.
+- **Padlock**: a mascot of 5 x 3 cells, drawn with quarters of a cell (`▘ ▝ ▖ ▗` and their kin), in the colours of
+  soos: a round blue body, two white eyes, a pink keyhole below them and a pink shackle. It has no legs, so it hops; its two
+  arms show only when it waves or jumps. A step takes 0.1 s, and it moves by whole cells, as a cell holds two colours only. It
+  plays short scenes: a scene is a list of drawings in `setup.sh`, each five signs long (shackle, eyes, arms, body, height).
+  - **The first time** it comes out of the ground: its shackle, its eyes that look left and right, a jump, then it waves.
+  - **While something runs** it stands on the progress line, in four rows kept free above it. When the line fills, it lets it
+    go ahead by four cells, hops after its end, then sits down and waits: it looks up at the count, at the user, along the
+    line, and nods. When only a light passes, it runs after it, is left behind, and goes back once it is at the end. A step
+    that ends makes it jump twice, arms up, with its shackle open.
+  - **At a question** it lives right below the page, not at the bottom of a high window. It hops and stretches to look at the page when a
+    key moves the choice; else it does something on the spot (looks at the page then at the user, waves, hops, looks around, sits
+    down), then takes a walk of 3 to 11 cells, in turn. It looks where it goes before it goes. It nods off after 26 s without a
+    key and sleeps after 30 s. It also sleeps on the progress line when the count does not move for 30 s.
+  - **At the password** it turns its back, with a longer keyhole, and stands still. It stands below the rows of
+    three tries. All that `sudo` writes, its lecture to a new user included, scrolls between the band and the padlock (a scroll
+    region of the terminal, removed once `sudo` ends).
+  - On a problem page it looks at the text, makes itself small, and its shackle rattles; it does not walk or sleep there. The last page starts
+    with its two jumps.
+  - It is not drawn without four free rows below a page, on a page where another program writes (Tailscale link, pairing
+    code), in plain text, nor when the login is at risk (C10). In plain text no row is kept free for it. Nothing is written
+    when it did not move. The whole drawing of the progress page took 0.2 to 0.5 s of processor time in 8 s (3 to 6 % of one
+    processor, measured at 24 x 80 on the development PC); the wait between two steps starts no process.
+- **Motion**: while something runs, a small sign turns before the step and its line moves. Only the padlock moves at a
+  question.
+- **Window size**: the page is as wide as the logo and its propeller, centred, with a third of the free rows above it, at most 4. A new
   size (`SIGWINCH`) draws every page again within about 0.2 s, in one write. While `sudo` reads the password, a background
   process does it. The pairing page gets a new code, once the window is still. The Tailscale link is on the terminal only
   (C2), so its page keeps its place and only the new area is coloured. Under 20 x 60 the screen says "Make this window
@@ -116,6 +144,7 @@ Owner request of 2026-12-23: the screen must be on a par with the rest of soos. 
   terminal that forgets what a smaller window hides loses the Tailscale link; Ctrl-C, then Try again, gives a new one.
 - **Comfort**: the window title shows the percentage; the terminal rings when a step of 30 s or more ends; the last page
   lists what is ready and what is not.
+- **Keys**: a key is read only once it is there. bash can swallow a key that comes just when a timed `read` ends.
 - **Limits**: nothing is written below the last row. When a page is too long, its last lines are left out, never its choices.
 - **Pairing code**: `soos-remote` draws its light modules, so its page is blue.
 - The `sudo` prompt holds cursor movements for the original `sudo` only; `sudo-rs` and `doas` get plain ones.

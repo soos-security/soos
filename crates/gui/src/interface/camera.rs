@@ -177,7 +177,14 @@ fn status_card(status: &CameraStatus) -> Card {
         .settings(),
         CameraErrorKind::DeviceNotFound => Card::new(
             "No camera found",
-            "Plug in a camera, or check that it is allowed in the BIOS of this PC.",
+            "Plug in a colour camera, or check that it is allowed in the BIOS of this PC. Infrared \
+             cameras are not used.",
+        )
+        .settings(),
+        CameraErrorKind::NotColour => Card::new(
+            "Not a colour camera",
+            "Infrared cameras are not used for face unlock. Pick a colour camera. Until then, your \
+             password works as usual.",
         )
         .settings(),
         CameraErrorKind::PermissionDenied => Card::new(

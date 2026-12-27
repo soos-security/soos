@@ -20,7 +20,6 @@ reserved_root_connections = 2
 [pipeline]
 camera_device = "auto"
 idle_timeout_secs = 10
-sensor_preference = "prefer_ir"
 [pipeline.evidence]
 daily_cap_per_uid = 10
 enabled = false
@@ -451,26 +450,6 @@ password_required_vetoes = 0
 ### accepted: pipeline.camera_device = "auto"
 [pipeline]
 camera_device = "auto"
-
-### accepted: pipeline.sensor_preference = "prefer_ir"
-[pipeline]
-camera_device = "auto"
-sensor_preference = "prefer_ir"
-
-### accepted: pipeline.sensor_preference = "prefer_rgb"
-[pipeline]
-camera_device = "auto"
-sensor_preference = "prefer_rgb"
-
-### accepted: pipeline.sensor_preference = "any"
-[pipeline]
-camera_device = "auto"
-sensor_preference = "any"
-
-### accepted: pipeline.sensor_preference = " ANY "
-[pipeline]
-camera_device = "auto"
-sensor_preference = " ANY "
 
 ### accepted: pipeline.idle_timeout_secs = 5
 [pipeline]

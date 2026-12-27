@@ -212,18 +212,6 @@ fn test_dui52_a_word_is_read_as_its_owner_reads_it() {
         word("[proximity]\ngate = \"PRESENCE_ONLY\"", "proximity.gate"),
         Value::Word("presence_only")
     );
-    for (text, value) in [
-        ("prefer_ir", "prefer_ir"),
-        (" IR ", "prefer_ir"),
-        ("Rgb", "prefer_rgb"),
-        ("any", "any"),
-    ] {
-        let text = format!("[pipeline]\nsensor_preference = \"{text}\"");
-        assert_eq!(
-            word(&text, "pipeline.sensor_preference"),
-            Value::Word(value)
-        );
-    }
     for automatic in [
         "",
         " ",

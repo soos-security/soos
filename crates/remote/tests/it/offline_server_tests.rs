@@ -227,7 +227,7 @@ impl Env {
     fn new() -> Self {
         let counter = Arc::new(AtomicU64::new(1));
         Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: tempdir_0755(),
             clock: TestClock::new(),
             random: Arc::new(move |buf: &mut [u8]| -> Result<(), RandomError> {
                 let n = counter.fetch_add(1, Ordering::SeqCst);
@@ -359,7 +359,7 @@ async fn start(
     }));
     settle().await;
     let h = Harness {
-        _dir: tempfile::tempdir().unwrap(),
+        _dir: tempdir_0755(),
         dir,
         path,
         store_path,

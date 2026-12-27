@@ -50,7 +50,9 @@ soos-hwkey-adapter = { workspace = true, features = ["mock"] }
 soos-hwkey = { workspace = true, features = ["test-support"] }
 # PSTKC-01 (GitHub #581): pins the `gdm` flag rule to `PamConfig::is_disabled`.
 soos-pam = { workspace = true }
-soos-camera-v4l = { workspace = true, features = ["mock-camera"] }
+# The tests that still cover the infrared path opt in to it (ADR 2026-12-26 "Colour Cameras Only
+# Until Infrared Is Proven"); a dev-dependency feature never reaches a normal build.
+soos-camera-v4l = { workspace = true, features = ["mock-camera", "infrared-lab"] }
 
 [lints]
 workspace = true

@@ -273,7 +273,7 @@ auth [success=done default=ignore] pam_soos.so key_pin timeout_ms=5000
 Add `key_pin` only where the application shows every PAM prompt to you: `sudo`, `login`, `su`,
 a greeter with a real conversation. **Never** on `swaylock` or `swaylock-plugin`: they answer
 every hidden prompt with the password you typed, which would reach the key as its PIN and spend
-its retries. For `sudo`, `su` and polkit, the daemon also needs `[auth] elevation = "allow"`:
+its retries. For `sudo`, `su`, `doas` and polkit, the daemon also needs `[auth] elevation = "allow"`:
 with the default `"deny"` it refuses those services before it tries the key, and you get the
 password prompt (read the trade-off in [Daemon Reference](DAEMON.md) `[auth]` first). See
 [PAM Module Specification](PAM_MODULE.md) and

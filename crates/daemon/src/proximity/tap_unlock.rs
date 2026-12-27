@@ -35,6 +35,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
+use soos_protocol::types::UnlockMethod;
 use soos_proximity::{
     ChallengeSignature, DeviceId, DevicePublicKey, IdentityAddress, PairedDevice, PcId,
     SignatureVerifier, TapContext, TapRefusal, TapUnlock, CHALLENGE_LEN,
@@ -49,12 +50,13 @@ use super::locker::LockFailure;
 use super::tap_notice::TapNoticeBoard;
 use super::unlock_arbiter::UnlockArbiterBoard;
 use crate::config::ProximitySettings;
-use crate::pipeline::current_monotonic_nanos;
+use crate::pipeline::{current_boot_nanos, current_monotonic_nanos};
 use crate::presence::account::{AccountGuard, AccountState, UserName};
 use crate::presence::logind::{
     LogindSessionState, PresenceLogind, PresenceLogindError, SessionId, ZbusLogind,
 };
 use crate::presence::{ACCOUNT_CHECK_TIMEOUT_MS, DBUS_CONNECT_TIMEOUT_MS};
+use crate::unlock_grants::UnlockGrants;
 
 /// Period of one tap step.
 pub const TAP_POLL_INTERVAL_MS: u64 = 1_000;
@@ -241,6 +243,8 @@ pub struct TapUnlockDriver<T, S> {
     last_issue_mono_ms: Option<u64>,
     /// Where an accepted tap unlock is recorded for the activity notice; `None` records nothing.
     notice: Option<TapNoticeBoard>,
+    /// Where an accepted tap unlock is noted as the last yes (GitHub #921), information only.
+    grants: UnlockGrants,
     /// The rate limit shared with the remote unlock; `None` shares nothing.
     arbiter: Option<UnlockArbiterBoard>,
 }
@@ -296,6 +300,7 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
             account_guard,
             last_issue_mono_ms: None,
             notice: None,
+            grants: UnlockGrants::default(),
             arbiter: None,
         })
     }
@@ -305,6 +310,13 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
     #[must_use]
     pub fn with_notice_board(mut self, board: TapNoticeBoard) -> Self {
         self.notice = Some(board);
+        self
+    }
+
+    /// Shares the table of the last yes for each account with the dispatcher (GitHub #921).
+    #[must_use]
+    pub fn with_unlock_grants(mut self, grants: UnlockGrants) -> Self {
+        self.grants = grants;
         self
     }
 
@@ -515,6 +527,7 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
             "Proximity tap unlock accepted: the paired phone signed a fresh challenge of this PC \
              while near; UnlockSession requested"
         );
+        let asked_at = current_boot_nanos();
         let outcome = bounded(
             TAP_LOGIND_TIMEOUT_MS,
             LockFailure::Timeout,
@@ -527,6 +540,9 @@ impl<T: TapTransport, S: TapSessions> TapUnlockDriver<T, S> {
         if matches!(outcome, Ok(()) | Err(LockFailure::Timeout)) {
             if let Some(board) = self.notice.as_ref() {
                 board.record(candidate.uid, phone, now_unix_ms);
+            }
+            if let Ok(at) = asked_at {
+                self.grants.record(candidate.uid, UnlockMethod::Tap, at);
             }
         }
         match outcome {

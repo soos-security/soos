@@ -91,6 +91,11 @@ pub struct VisionPipelineConfig {
     /// rejects every face. Faces below this floor are rejected with
     /// [`VisionError::FaceTooClose`].
     pub min_pad_context_scale: f32,
+    /// Accept frames without colour ([`PadInputModality::Monochrome`]) and judge them with the
+    /// uncalibrated infrared policy. `false` by default: such a frame is refused with
+    /// [`VisionError::NoColour`] before any liveness model. Set only from
+    /// `SensorPreference::allows_infrared`, which is `false` in every installed build.
+    pub allow_monochrome: bool,
 }
 
 impl Default for VisionPipelineConfig {
@@ -109,6 +114,7 @@ impl Default for VisionPipelineConfig {
             min_face_width_px: DEFAULT_MIN_FACE_WIDTH_PX,
             min_pad_crop_sharpness: DEFAULT_MIN_PAD_CROP_SHARPNESS,
             min_pad_context_scale: DEFAULT_MIN_PAD_CONTEXT_SCALE,
+            allow_monochrome: false,
         }
     }
 }
@@ -468,6 +474,9 @@ impl VisionPipeline {
         if crate::quality::check_landmarks_bind_box(&det.box_, landmarks).is_err() {
             return Some(FaceQualityRejection::InconsistentGeometry);
         }
+        let Ok(modality) = self.accepted_modality(frame, rgb) else {
+            return Some(FaceQualityRejection::NoColour);
+        };
 
         // The sharpness gate measures the primary PAD crop (upstream geometry, GitHub #213)
         // that the PAD model would score.
@@ -485,13 +494,7 @@ impl VisionPipeline {
                 return Some(FaceQualityRejection::Blurred);
             }
         }
-        *pad_result = self.analyze_pad(
-            rgb,
-            frame.width,
-            frame.height,
-            &det.box_,
-            PadInputModality::for_frame_content(frame, rgb),
-        );
+        *pad_result = self.analyze_pad(rgb, frame.width, frame.height, &det.box_, modality);
 
         if let Ok(aligned) = align_face_112(rgb, frame.width, frame.height, landmarks) {
             if let Ok(emb) = self.extractor.extract_embedding(
@@ -504,6 +507,21 @@ impl VisionPipeline {
             *aligned_crop = Some(Zeroizing::new(aligned));
         }
         None
+    }
+
+    /// The modality of a frame that may be judged: a frame without colour is refused unless
+    /// `allow_monochrome` is set. Runs after the detection, so an empty grey scene stays
+    /// [`VisionError::NoFaceDetected`].
+    fn accepted_modality(
+        &self,
+        frame: &Frame,
+        rgb: &[u8],
+    ) -> Result<PadInputModality, VisionError> {
+        let modality = PadInputModality::for_frame_content(frame, rgb);
+        if modality.is_monochrome() && !self.config.allow_monochrome {
+            return Err(VisionError::NoColour);
+        }
+        Ok(modality)
     }
 
     /// Pre-PAD face size gate (GitHub #218): the smaller bounding-box side must reach
@@ -583,7 +601,8 @@ impl VisionPipeline {
     ///    `Grey` frames and every frame from an `Infrared` sensor (whatever its pixel format)
     ///    first pass the fail-closed IR gate and are scored against the stricter IR threshold
     ///    (GitHub #169); they never take the colour PAD path. So do `Yuyv`, `Nv12` and `Mjpeg`
-    ///    frames whose content is achromatic, whatever their sensor stamp (GitHub #633).
+    ///    frames whose content is achromatic, whatever their sensor stamp (GitHub #633). All of
+    ///    these are refused first with [`VisionError::NoColour`] unless `allow_monochrome` is set.
     /// 6. Warps face to normalized 112x112 RGB crop using landmarks
     /// 7. Extracts L2-normalized biometric embedding
     pub fn process_frame(&self, frame: &Frame) -> Result<PipelineOutput, VisionError> {
@@ -646,16 +665,12 @@ impl VisionPipeline {
         // GitHub #508: PAD scores the box, the embedding the keypoints; both must be the
         // same face before either model runs.
         crate::quality::check_landmarks_bind_box(&detection.box_, &landmarks)?;
+        let modality = self.accepted_modality(frame, rgb)?;
 
         // Step 4: Presentation Attack Detection on upstream-geometry context crops (2.7x
         // primary, plus any additional multi-scale members), fused and thresholded.
-        let pad_result = self.evaluate_pad(
-            rgb,
-            frame.width,
-            frame.height,
-            &detection.box_,
-            PadInputModality::for_frame_content(frame, rgb),
-        )?;
+        let pad_result =
+            self.evaluate_pad(rgb, frame.width, frame.height, &detection.box_, modality)?;
 
         // Step 5: Affine alignment to 112x112 using landmarks for recognition embedding
         let mut aligned_crop_guard = AlignedCropGuard {

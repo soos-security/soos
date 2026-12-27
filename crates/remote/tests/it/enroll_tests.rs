@@ -20,7 +20,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
-use passkey::{code_file_line, code_hash, own_uid, sha256, write_file_mode};
+use passkey::{code_file_line, code_hash, own_uid, sha256, tempdir_0755, write_file_mode};
 use soos_remote::auth::{system_random, RandomError, RandomSource};
 use soos_remote::enroll::{
     encode_code_file, normalized_code_hash, parse_code_file, read_code_file, remove_code_file,
@@ -146,7 +146,7 @@ fn test_rmc_enroll_code_file_rules() {
         );
     }
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let uid = own_uid();
     let path = dir.path().join(ENROLL_CODE_FILE_NAME);
     assert!(
@@ -199,7 +199,7 @@ fn test_rmc_enroll_code_file_rules() {
 
     // Symlinks are never followed, neither by read, write nor remove.
     fs::remove_file(&path).unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = tempdir_0755();
     let target = elsewhere.path().join("target");
     write_file_mode(&target, line.as_bytes(), 0o600);
     std::os::unix::fs::symlink(&target, &path).unwrap();

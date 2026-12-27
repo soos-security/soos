@@ -22,7 +22,9 @@ use soos_daemon::lost_mode::{LostMode, LostModeArm, LostModeSign, LOST_MODE_STAT
 use soos_daemon::lost_mode_guard::{
     prepare_state_dir, spawn_lost_mode_lock, StateDirOutcome, LOST_MODE_POLL_INTERVAL_MS,
 };
-use soos_daemon::pipeline::{initialize_pipeline, warmed_inference_gate, EMBEDDING_MODEL_ID};
+use soos_daemon::pipeline::{
+    initialize_pipeline, pipeline_camera_refusal, warmed_inference_gate, EMBEDDING_MODEL_ID,
+};
 use soos_daemon::presence::absence_lock::AbsenceLockMode;
 use soos_daemon::presence::account::SystemAccountGuard;
 use soos_daemon::presence::display::SysfsDisplayProbe;
@@ -43,6 +45,7 @@ use soos_daemon::shutdown::{
 };
 use soos_daemon::socket::bind_socket;
 use soos_daemon::sonar_report::SonarBoard;
+use soos_daemon::unlock_grants::UnlockGrants;
 use soos_proximity::PROXIMITY_SERVICE_UUID;
 
 /// Poll interval of the camera health transition logger.
@@ -150,6 +153,26 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             return Err(err.into());
         }
     };
+
+    // Colour cameras only (ADR 2026-12-26): said once at start, with the reason.
+    if let Some(refusal) = pipeline_camera_refusal(
+        &config.pipeline,
+        &soos_camera_v4l::SystemCameraEnumerator::default(),
+    ) {
+        warn!("Face authentication is unavailable: {refusal}");
+    }
+    // A template that cannot be read is reported where it is used.
+    let templates_without_colour = components
+        .biometric_store
+        .uids_without_colour_camera()
+        .map_or(0, |uids| uids.len());
+    if templates_without_colour > 0 {
+        info!(
+            templates = templates_without_colour,
+            "Some enrolled faces were recorded before soos used colour cameras only; if one is not \
+             recognized, enrol it again"
+        );
+    }
 
     if config.preview.enabled {
         info!(
@@ -280,6 +303,8 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
     let sonar_board =
         (config.presence_sonar.enabled && config.presence.enabled && enforce_active_session)
             .then(SonarBoard::new);
+    // GitHub #921: how soos last opened each session, in memory only.
+    let unlock_grants = UnlockGrants::default();
     let mut dispatcher_builder =
         ConnectionDispatcher::with_pipeline(config.dispatcher, health.clone(), components)
             .with_inference_gate(inference_gate)
@@ -290,6 +315,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
             .with_camera_trust(Arc::clone(&camera_trust))
             .with_face_backoff_store(Arc::clone(&face_backoff))
             .with_lost_mode(lost_mode.clone())
+            .with_unlock_grants(unlock_grants.clone())
             .with_lost_mode_sign(LostModeSign::new(
                 config.lost_mode.lock_screen_sign,
                 config.lost_mode.lock_screen_contact.clone(),
@@ -463,6 +489,8 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                     (Some(driver), Some(board)) => Some(driver.with_notice_board(board)),
                     (driver, _) => driver,
                 };
+                let tap_driver =
+                    tap_driver.map(|driver| driver.with_unlock_grants(unlock_grants.clone()));
                 // The tap limiter is shared with the remote unlock through the same board.
                 let tap_driver = match (tap_driver, unlock_arbiter.as_ref()) {
                     (Some(driver), Some(board)) => Some(driver.with_unlock_arbiter(board.clone())),
@@ -590,6 +618,7 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         .with_lock_state_board(lock_state.clone())
         .with_camera_trust(Arc::clone(&camera_trust))
         .with_face_backoff_store(Arc::clone(&face_backoff))
+        .with_unlock_grants(unlock_grants.clone())
         // GitHub #685: a face too far from the screen never unlocks.
         .with_min_face_ratio(config.presence_face_distance.min_face_ratio)
         // GitHub #686: opt-in attention gate (`[presence] attention = "head"`).
@@ -602,6 +631,16 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
         .with_absence_arm()
         // GitHub #811: opt-in maximum security mode (`[presence] absence_lock = "on"`).
         .with_absence_lock(config.presence_absence_lock)
+        .with_camera_refusal_check({
+            let pipeline = config.pipeline.clone();
+            Arc::new(move || {
+                pipeline_camera_refusal(
+                    &pipeline,
+                    &soos_camera_v4l::SystemCameraEnumerator::default(),
+                )
+                .is_some()
+            })
+        })
         // GitHub #817: `key_only` and `key_and_face` require the key, which presence cannot
         // ask for: presence never unlocks then (the absence lock keeps locking).
         .with_key_mode(
@@ -628,6 +667,13 @@ async fn run(cli: Cli) -> Result<Duration, Box<dyn std::error::Error>> {
                 "Absence lock on: the camera samples the owner while the session is unlocked and \
                  the owner's seat sessions lock once the owner is not seen for the delay"
             );
+            if templates_without_colour > 0 {
+                warn!(
+                    "[presence] absence_lock is on and some faces were enrolled before soos used \
+                     colour cameras only: if yours is not recognized, the session locks again \
+                     after each unlock until you enrol it again"
+                );
+            }
         }
         let worker = match dead_man {
             Some(ref rule) => worker.with_dead_man_rule(Arc::clone(rule)),

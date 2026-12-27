@@ -193,7 +193,7 @@ fn test_dui50_every_row_has_a_name_a_title_a_sentence_and_words() {
             assert!(!words.contains("  "), "{words}");
         }
     }
-    assert_eq!(names.len(), 93);
+    assert_eq!(names.len(), 92);
 }
 
 /// DUI50: two rows of one group never share a title. One title comes twice on the page, in two

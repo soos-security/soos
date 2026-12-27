@@ -69,6 +69,7 @@ Requests and events share the socket and the framing. Since GitHub #204, every c
 | `RequestKind::TapUnlockNotice` | 7 |
 | `RequestKind::RemoteUnlockGate` | 8 |
 | `RequestKind::LostModeSign` | 9 |
+| `RequestKind::LastUnlock` | 10 |
 | `EventKind::PasswordFailed` | 0 |
 | `EventKind::PasswordSucceeded` | 1 |
 | `Verdict::Allow` | 0 |
@@ -112,7 +113,7 @@ Sent by the PAM module to the daemon to request facial verification (and by `soo
 - `request_id: RequestId`: 256-bit cryptographic random identifier (`[u8; 32]`) sourced via `getrandom`.
 - `uid_hint: u32`: Target UID whose face is verified. For an unprivileged peer the daemon requires the kernel `SO_PEERCRED` UID to equal it; for a root peer (`su`, `sudo`, polkit helper, display manager) it is the authoritative target UID, bounded only by the local session binding (ADR 2026-09-30 "Local Session Binding for Facial `Auth`"). `pam_soos.so` therefore sends the UID `PAM_USER` resolves to and returns `PAM_IGNORE` without sending anything when that resolution fails or a `uid=` argument disagrees with it; it never substitutes the caller's real UID (GitHub #300, #302).
 - `service: String`: PAM service name (`"sudo"`, `"su"`, `"gdm-password"`...). Bounded to 64 bytes.
-- `deadline_monotonic_ns: u64`: Absolute monotonic deadline in nanoseconds. If exceeded, daemon immediately returns `Verdict::Unavailable`. `0` or `u64::MAX` means no client deadline (`DECISION_BUDGET_MS` applies). The daemon stops its decision `RESPONSE_WRITE_MARGIN_MS` (50 ms) before the earlier of this deadline and its own `connection_timeout` (`DEFAULT_CONNECTION_TIMEOUT_MS` = 2500 ms, `crates/daemon/src/config.rs`; measured from the start of request processing), and never starts an inference that would not finish in time; the response is then `Unavailable`/`Timeout` (or the consensus reached so far), never a silent overrun.
+- `deadline_monotonic_ns: u64`: Absolute monotonic deadline in nanoseconds. If exceeded, daemon immediately returns `Verdict::Unavailable`. `0` or `u64::MAX` means no client deadline (`DECISION_BUDGET_MS` applies). The daemon stops its decision `RESPONSE_WRITE_MARGIN_MS` (50 ms) before the earlier of this deadline and its own `connection_timeout` (`DEFAULT_CONNECTION_TIMEOUT_MS` = 2500 ms, `crates/daemon/src/config.rs`; measured from the start of request processing), and never starts an inference that its latency estimate says would not finish in time; the response is then `Unavailable`/`Timeout` (or the consensus reached so far), never a silent overrun. An inference that overruns its estimate is cut off at that same instant and the response is `Deny`/`ScoreBelowThreshold`, whatever the captures before it showed (ADR 2026-12-26 "A Face Denial Never Waits for a Late Inference").
   Every client reads this value from `CLOCK_MONOTONIC` (never the wall clock): `pam_soos.so` from its clamped `timeout_ms`, and the `soos-admin test-pam` diagnostic from `--timeout-ms` clamped to the same `10..=5000` ms range, so the diagnostic reproduces the budget PAM applies (GitHub #231, ADR 2026-09-30 "Storage CLI Output and Overwrite Hygiene").
 
 ### `Response`
@@ -181,6 +182,8 @@ Non-biometric health snapshot returned for `RequestKind::Status` (bounded by `MA
 
 ### `PreviewResponse`
 Camera frame returned for an authorized `RequestKind::PreviewFrame` (bounded by `MAX_PREVIEW_MESSAGE_SIZE`, encoded with `encode_preview`, decoded with `decode_preview`; §9): `version: u8`, `sequence: u64`, `width: u32`, `height: u32`, `format: u8` (0 = RGB24, 1 = Grey, 2 = YUYV, 3 = NV12, 4 = MJPEG, 255 = no capture), `timestamp_monotonic_ns: u64`, `data: Vec<u8>`. The pixel buffer is biometric data: the struct zeroizes on drop (§ Memory Zeroization).
+
+The preview carries no nonce and no type tag, and about 1 in 290 `Response` payloads with a random nonce also decodes as a `PreviewResponse`. A client therefore decodes a reply of at most `MAX_MESSAGE_SIZE` bytes as a `Response` first, and a reply that decodes as one is never a frame: a nonce of another request or a stale stamp is a protocol error. No served preview is lost: the empty preview is shorter than any `Response` and a frame of 64 bytes or more is longer (63 bytes at most for a `Response`; a frame of 1 to 63 bytes could collide, but no camera has a picture that small).
 
 The daemon-side authorization of each kind and every `daemon.toml` key are specified in `Docs/DAEMON.md`.
 
@@ -307,7 +310,7 @@ The rate limit is shared by every preview client of one UID (GUI and companion).
 
 #### Preview frame size (GitHub #196, CAM-14)
 
-A raw capture can exceed `MAX_PREVIEW_MESSAGE_SIZE` (2 MiB; a 1920x1080 YUYV frame is 4,147,200 bytes). The daemon therefore prepares every frame with `soos_daemon::preview::preview_image_for_frame` before encoding:
+A raw capture can exceed `MAX_PREVIEW_MESSAGE_SIZE` (2 MiB; a 1920x1080 YUYV frame is 4,147,200 bytes). The daemon therefore prepares every frame with `soos_daemon::preview::preview_image_for_frame` (defined in `soos-vision`, `crates/vision/src/preview_image.rs`) before encoding:
 
 - a frame at most `MAX_PREVIEW_WIDTH` (640) pixels wide, or a compressed MJPEG frame of any width, whose payload fits `MAX_PREVIEW_PIXEL_BYTES` (`MAX_PREVIEW_MESSAGE_SIZE - 1024`) is forwarded unchanged (format, size and bytes);
 - a larger frame is downscaled by integer decimation to at most 640 pixels wide and within the budget: `Grey` stays `Grey` (format `1`), `Rgb24` / `YUYV` / `NV12` / `MJPEG` become RGB24 (format `0`; MJPEG is decoded with the bounded `soos_vision::convert_to_rgb`);
@@ -323,11 +326,11 @@ Format codes are defined once in `soos_protocol::types` (`PREVIEW_FORMAT_RGB24` 
 
 - One connection at most (`/run/soos/daemon.sock`, `CAMERA_DAEMON_SOCKET_PATH`), connect and peer check within 500 ms; a daemon peer that is not root is refused. Each exchange (write + read) is bounded by 3 s; replies are bounded by `MAX_PREVIEW_MESSAGE_SIZE` and allocated only after the length check.
 - The client reconnects before the daemon's caps (after 25 s, below `max_connection_lifetime_ms` = 30 000, and after 1000 requests, below `max_requests_per_connection` = 1024), half-closes the old connection and waits at most 200 ms for the daemon's EOF before connecting the next one; one immediate retry on a fresh connection follows an I/O error on an idle reused connection.
-- A refusal (`ProtocolError`/`Deny` other than `RateLimited`) ends the view; `RateLimited` backs off 250 ms; `Unavailable`, I/O and protocol errors back off 200..2000 ms (doubling). Only Grey, YUYV and RGB24 frames are accepted (at most 640x480); any other format ends the view (no image decoder). Since ADR 2026-10-12 the daemon converts frames for this client (see *Preview frame size*). Its retry path closes the failed connection gracefully (half-close, bounded drain) before reconnecting.
+- Any reply that decodes as a `Response` is a refusal, never a frame; one with another request's nonce or a stale stamp is a protocol error. A refusal (`ProtocolError`/`Deny` other than `RateLimited`) ends the view; `RateLimited` backs off 250 ms; `Unavailable`, I/O and protocol errors back off 200..2000 ms (doubling). Only Grey, YUYV and RGB24 frames are accepted (at most 640x480); any other format ends the view (no image decoder). Since ADR 2026-10-12 the daemon converts frames for this client (see *Preview frame size*). Its retry path closes the failed connection gracefully (half-close, bounded drain) before reconnecting.
 
 ### Client contract (`soos-gui` `IpcCameraManager`)
 
-- Each request carries a fresh 256-bit `request_id` (`getrandom`) and the caller's real UID as `uid_hint`; a refusal is recognised as a `Response` bounded by `MAX_MESSAGE_SIZE` whose `request_id` matches the nonce. Its CLOCK_MONOTONIC stamps must then pass `Response::check_freshness(now, MAX_RESPONSE_FUTURE_SKEW_NS)`; a stale, unstamped or future-dated refusal is `IpcPreviewError::Protocol` (reconnect), so the client never acts on a verdict the daemon no longer considers valid (GitHub #289).
+- Each request carries a fresh 256-bit `request_id` (`getrandom`) and the caller's real UID as `uid_hint`; any reply that decodes as a `Response` bounded by `MAX_MESSAGE_SIZE` is a refusal, never a frame. Its `request_id` must match the nonce and its CLOCK_MONOTONIC stamps must pass `Response::check_freshness(now, MAX_RESPONSE_FUTURE_SKEW_NS)`; a refusal of another request, or a stale, unstamped or future-dated one, is `IpcPreviewError::Protocol` (reconnect), so the client never acts on a verdict the daemon no longer considers valid (GitHub #289).
 - `IpcPreviewError::Unauthorized` stops the polling worker (no reconnect storm); `RateLimited` backs off 250 ms; `Unavailable` backs off 100 ms; `Protocol` / `Io` reconnect after 200 ms.
 - `frame_from_preview` validates every `PreviewResponse` (GitHub #314 S2): an unknown format code, `255` with data, a zero dimension with data or a payload whose length differs from the uncompressed size of the geometry is `IpcPreviewError::Protocol`. An empty preview before the first frame means "warming up"; after a frame it withdraws the frame, marks the source not ready and reports `Unavailable` (`SourceUnavailable`) until frames resume (GitHub #306).
 - `IpcCameraManager::probe_preview` performs one round-trip at GUI start-up. On refusal the GUI does **not** fall back to direct V4L2 access (GitHub #150): the daemon owns the camera, so the GUI shows an actionable "Camera unavailable" notice (`soos_gui::camera_mode::CameraBlockReason`) instead of fighting the daemon for the device with `EBUSY`.
@@ -449,9 +452,9 @@ The read path never records an authentication attempt, wakes the camera, runs an
 
 ADR 2026-12-20 "Face-in-View Signal for the Lock-Screen Eyes". The opt-in lock-screen eyes show their scan look only when a face is actually in front of the camera, so the bridge asks with `kind = LockStateFace` (wire 6) instead of `LockState`. The daemon serves it from exactly the read path above (same steps 1 to 6, same per-UID quota shared with `LockState`, same neutral answer) and answers a `LockStateFaceResponse`: the `LockStateResponse` fields plus `face_in_view`.
 
-**What the bit means.** The face detector saw a face during the current scan of `uid_hint`: any capture whose result is a face, whatever follows the detection (one face live or not, matching or not, several faces, a quality-gate rejection, a face too far, a presentation-attack refusal, an error of a later stage). No face, a face below the detector confidence, an input error before the detection and an inference error (stage unknown; it aborts the scan) are not hits. It never depends on the presentation-attack result, the match, a score or an identity.
+**What the bit means.** The face detector saw a face during the current scan of `uid_hint`: any capture whose result is a face, whatever follows the detection (one face live or not, matching or not, several faces, a quality-gate rejection, a face too far, a presentation-attack refusal, an error of a later stage). No face, a face below the detector confidence, an input error before the detection and an inference error (stage unknown; it aborts the scan) are not hits. A PAM capture whose inference is cut off by the request deadline (ADR 2026-12-26 "A Face Denial Never Waits for a Late Inference") counts as a hit whatever was in front of the camera: only a live face is slowed by the embedding step, so leaving the bit unset would say that it was not a spoof. The bit never depends on the presentation-attack result, the match, a score or an identity.
 
-**When it is visible.** Only the first hit of a scan counts (at most one rising edge per scan). It becomes visible at `max(inference start + FACE_IN_VIEW_REVEAL_DELAY_MS, result time)`, with `FACE_IN_VIEW_REVEAL_DELAY_MS` = 400 ms, so the shorter processing of a capture refused by presentation-attack detection (no embedding step) is not observable as long as one inference takes less than 400 ms; a longer inference shows its own duration (accepted in the ADR). It stays set until the scan's end is revealed by the reveal rule above (or the scan goes stale after `MAX_SCANNING_MS`), so an early veto and a full-length non-match have the same face timeline. Only the PAM `Auth` and presence scans produce it (`consensus::observe_faces`), never the absence-lock probe.
+**When it is visible.** Only the first hit of a scan counts (at most one rising edge per scan). It becomes visible at `max(inference start + FACE_IN_VIEW_REVEAL_DELAY_MS, result time)`, with `FACE_IN_VIEW_REVEAL_DELAY_MS` = 400 ms (for a capture cut off by the request deadline, that deadline replaces the result time), so the shorter processing of a capture refused by presentation-attack detection (no embedding step) is not observable as long as one inference takes less than 400 ms; a longer inference shows its own duration (accepted in the ADR). It stays set until the scan's end is revealed by the reveal rule above (or the scan goes stale after `MAX_SCANNING_MS`), so an early veto and a full-length non-match have the same face timeline. Only the PAM `Auth` and presence scans produce it (`consensus::observe_faces`), never the absence-lock probe.
 
 **Old daemons and readers.** A daemon older than this kind closes the connection on it; `soos-lockstatus` then asks the same poll with `LockState` (no signal) and does not send `LockStateFace` again for 30 s. `pam_soos.so`, `soos-lock-widget`, `soos-gui` and `soos-remote` never send it.
 
@@ -470,7 +473,10 @@ its own point and learn `LEFT(SHA-256(PIN), 16)`, which is PIN-equivalent toward
 is accepted, since root can read the PAM process memory anyway. The relay protects the PIN
 against a daemon that logs or keeps what it relays, and, with the `SO_PEERCRED` root check
 below, against a non-root impostor on the socket; it does not protect against a compromised
-root.
+root. The daemon forwards only the point of a device that first proved, with a verified silent
+assertion, that it holds an enrolled credential (GitHub #928). A device that can forward the
+probe to the genuine key (placed inline, for example) passes that proof and can still swap the
+point.
 
 **Opt-in prompt and retry floor** (review MAJOR-2). The module asks a PIN only on a stack whose
 `pam_soos.so` line carries the `key_pin` argument (off by default, `Docs/PAM_MODULE.md`); on any
@@ -678,3 +684,32 @@ change cannot decode index 9 and closes the connection: the lock screen shows no
 module never sends this kind. Evidence: `crates/protocol/tests/lost_mode_sign_tests.rs`,
 `crates/daemon/tests/it/lost_mode_sign_tests.rs`,
 `crates/lockstatus/tests/lockstatus_lost_mode_tests.rs` (matrix LMS1–LMS7).
+
+## 21. Last Way of Opening (`RequestKind::LastUnlock`, GitHub #921)
+
+ADR 2026-12-26 "Last Way of Opening, Kept in the Memory of the Daemon". `soos-remote` asks how
+soos last opened the session of its account, only with `unlock_history = true`: once per unlock, or one
+probe every 10 minutes while the daemon does not answer (`Docs/REMOTE_COMPANION.md` section 2s). One `Request` with `kind = LastUnlock` (wire index 10), its own UID in
+`uid_hint` and `service = "soos-remote"`. The daemon applies wire validation and the `SO_PEERCRED`
+rule of `Auth`, then the per-peer-UID lock-screen quota (`LOCK_STATE_MAX_REQUESTS_PER_SEC`, shared
+with §14 and §20; beyond it, or when the clock of the quota fails, `ProtocolError`/`RateLimited`), and
+answers one `LastUnlockResponse`:
+
+| Field | Meaning |
+|---|---|
+| `version`, `request_id` | as every answer |
+| `marker` | `LAST_UNLOCK_MARKER` = `0x4C55`. Its varint starts above `0x7F` where a `Response` carries its verdict, so neither decodes as the other. `LostModeSignResponse` has its own marker at the same place |
+| `grant` | absent, or `method` (`UnlockMethod`: `Face` 0, `Arrival` 1, `Tap` 2, `SecurityKey` 3, `UsbStick` 4) and `boot_ms` (`CLOCK_BOOTTIME` in milliseconds, read before the yes was given) |
+
+The payload is at most `LAST_UNLOCK_RESPONSE_MAX_PAYLOAD` (48) bytes. The answer has no `grant` when
+soos opened nothing for the account in the last 30 seconds, or when the boot clock fails. No method
+names a password, because soos never knows one for certain. The answer is **information, never an
+authorization**: it proves that a check passed, not that the session opened. It is never
+`Verdict::Allow` and does not say why there is no method. A client accepts it only when
+`is_current()` and `matches_request()` hold.
+
+**Compatibility**: `CURRENT_VERSION` stays 1. A daemon older than this change cannot decode index 10,
+closes the connection and writes a warning to its journal, so a client must not ask it at each unlock
+(section 5.3 of the spec). The PAM module never sends this kind. Evidence:
+`crates/protocol/tests/last_unlock_tests.rs`, `crates/daemon/tests/it/last_unlock_tests.rs` (matrix
+ACT6–ACT11).

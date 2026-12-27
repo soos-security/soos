@@ -252,7 +252,7 @@ pub async fn start_ring(options: Options) -> RingRig {
 
 pub async fn start_ring_with(options: Options, spec: RingSpec<'_>) -> RingRig {
     let frozen = FrozenClock::hold();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let path = dir.path().join("remote.sock");
     let store_path = dir.path().join(CREDENTIALS_FILE_NAME);
     let owner = Authenticator::owner();

@@ -1,17 +1,19 @@
 //! Intruder alarm vignette of the widget (GitHub #743 part 4, spec §4.3.3): the pure strobe
 //! state fed by the alarm read timer, and the precomputed red edge vignette painted over the
-//! background by row copies only.
+//! background, row by row.
 //!
 //! The colour rule is the one of `Docs/LOCKSCREEN_WIDGET.md` §12: for a band pixel at depths
 //! `(dx, dy)` from the nearest vertical and horizontal edges, `a_x = vignette_alpha(dx, band)`,
 //! `a_y = vignette_alpha(dy, band)`, `a = 1 - (1 - a_x)(1 - a_y)`, colour
 //! `mix(BACKGROUND, VIGNETTE_RGB, a)`. [`VignetteCache`] stores exactly these colours once per
-//! surface size, so [`paint_vignette`] does no float work per pixel and allocates nothing.
+//! surface size, so [`paint_vignette`] does no float work per pixel and allocates nothing. Under the
+//! curtain, which has no single colour behind it, the red is laid over the pixels already there.
 
+use soos_lock_eyes::design::Design;
 use soos_lockstatus::alarm::{vignette_alpha, vignette_band_px, StrobeCursor, VIGNETTE_RGB};
 
 use crate::layout::{buffer_len, Rect};
-use crate::palette::{mix, Rgb, BACKGROUND};
+use crate::palette::{ground, mix, Rgb, BACKGROUND};
 use crate::raster::Canvas;
 
 /// Upper bound of the vignette caches of every surface together (spec §4.3.4); a surface whose
@@ -67,6 +69,10 @@ pub struct VignetteCache {
     width: u32,
     height: u32,
     band: u32,
+    /// What lies behind the design (GitHub #1008): the colour the red is mixed with.
+    ground: Rgb,
+    /// Mixed with the pixels already there instead of `ground` (see [`Self::veil`]).
+    veil: bool,
     /// `band` ARGB pixels: column colour at depth d of the side bands (also the row colour of
     /// the top and bottom bands outside the corners).
     edge: Vec<[u8; 4]>,
@@ -100,10 +106,16 @@ fn argb(color: Rgb) -> [u8; 4] {
 }
 
 impl VignetteCache {
+    /// [`Self::over`] the brand background.
+    #[must_use]
+    pub fn for_size(width: u32, height: u32) -> Option<Self> {
+        Self::over(width, height, BACKGROUND)
+    }
+
     /// `None` when either side is 0, the band is 0, or the size is over the layout budgets
     /// (also when the cache would pass [`MAX_VIGNETTE_CACHE_BYTES`] or cannot be allocated).
     #[must_use]
-    pub fn for_size(width: u32, height: u32) -> Option<Self> {
+    pub fn over(width: u32, height: u32, ground: Rgb) -> Option<Self> {
         let bytes = vignette_cache_bytes(width, height)?;
         if bytes > MAX_VIGNETTE_CACHE_BYTES {
             return None;
@@ -122,7 +134,7 @@ impl VignetteCache {
         edge.extend(
             alphas
                 .iter()
-                .map(|&a| argb(mix(BACKGROUND, red, compose(a, 0.0)))),
+                .map(|&a| argb(mix(ground, red, compose(a, 0.0)))),
         );
 
         let mut corner: Vec<[u8; 4]> = Vec::new();
@@ -131,15 +143,38 @@ impl VignetteCache {
             corner.extend(
                 alphas
                     .iter()
-                    .map(|&a_x| argb(mix(BACKGROUND, red, compose(a_x, a_y)))),
+                    .map(|&a_x| argb(mix(ground, red, compose(a_x, a_y)))),
             );
         }
         Some(Self {
             width,
             height,
             band,
+            ground,
+            veil: false,
             edge,
             corner,
+        })
+    }
+
+    /// The cache `design` needs: a veil for the curtain, else the red mixed with the one colour
+    /// behind the design.
+    #[must_use]
+    pub fn for_design(design: Design, width: u32, height: u32) -> Option<Self> {
+        if design == Design::Curtain {
+            Self::veil(width, height)
+        } else {
+            Self::over(width, height, ground(design))
+        }
+    }
+
+    /// A vignette laid over the pixels already there (the curtain has no single colour behind it).
+    /// Over black each stored colour is pure red whose value is also its opacity.
+    #[must_use]
+    pub fn veil(width: u32, height: u32) -> Option<Self> {
+        Self::over(width, height, Rgb(0, 0, 0)).map(|cache| Self {
+            veil: true,
+            ..cache
         })
     }
 
@@ -198,7 +233,39 @@ enum Source<'a> {
     Reverse(&'a [[u8; 4]]),
 }
 
-/// Writes the pixels `[lo, hi) ∩ [clip_lo, clip_hi)` of row `y` from `source`. Copies only; a
+/// What one frame owes the bands when they should be `wanted`: whether the buffer in hand holds
+/// another state (`painted`) and must be painted, and whether the compositor must be told, which
+/// also depends on what the output shows (`shown`, maybe from the other buffer).
+#[must_use]
+pub fn vignette_work(painted: Option<bool>, shown: Option<bool>, wanted: bool) -> (bool, bool) {
+    let paint = painted != Some(wanted);
+    (paint, paint || shown != Some(wanted))
+}
+
+const _: () = assert!(VIGNETTE_RGB.0 == 255 && VIGNETTE_RGB.1 == 0 && VIGNETTE_RGB.2 == 0);
+
+/// Writes `px`, or lays it over the pixel already there: a veil is red on black, so its red is its
+/// opacity.
+fn put(dst: &mut [u8; 4], px: [u8; 4], veil: bool) {
+    if !veil {
+        *dst = px;
+        return;
+    }
+    let [blue, green, red, _] = *dst;
+    let [_, _, over, _] = px;
+    let keep = |c: u8| {
+        let part = u16::from(c).saturating_mul(u16::from(u8::MAX.saturating_sub(over)));
+        u8::try_from(part.saturating_add(127) / 255).unwrap_or(u8::MAX)
+    };
+    *dst = [
+        keep(blue),
+        keep(green),
+        keep(red).saturating_add(over),
+        0xFF,
+    ];
+}
+
+/// Writes the pixels `[lo, hi) ∩ [clip_lo, clip_hi)` of row `y` from `source`; a
 /// lookup outside the table or the canvas writes nothing.
 fn write_segment(
     canvas: &mut Canvas<'_>,
@@ -206,6 +273,7 @@ fn write_segment(
     (lo, hi): (u32, u32),
     (clip_lo, clip_hi): (u32, u32),
     source: Source<'_>,
+    veil: bool,
 ) {
     let x0 = lo.max(clip_lo);
     let x1 = hi.min(clip_hi);
@@ -219,7 +287,7 @@ fn write_segment(
     match source {
         Source::Fill(px) => {
             for dst in row.as_chunks_mut::<4>().0 {
-                *dst = px;
+                put(dst, px, veil);
             }
         }
         Source::Forward(table) => {
@@ -229,9 +297,8 @@ fn write_segment(
             let Some(colours) = table.get(start..end) else {
                 return;
             };
-            let src = colours.as_flattened();
-            if src.len() == row.len() {
-                row.copy_from_slice(src);
+            for (dst, px) in row.as_chunks_mut::<4>().0.iter_mut().zip(colours) {
+                put(dst, *px, veil);
             }
         }
         Source::Reverse(table) => {
@@ -251,7 +318,7 @@ fn write_segment(
                 .iter_mut()
                 .zip(colours.iter().rev())
             {
-                *dst = *px;
+                put(dst, *px, veil);
             }
         }
     }
@@ -268,17 +335,17 @@ fn band_row(cache: &VignetteCache, dy: u32) -> Option<(&[[u8; 4]], [u8; 4])> {
 }
 
 /// Writes the vignette (`on`) or the plain background (`!on`) into the band pixels inside
-/// `clip`. Row copies and fills only (`copy_from_slice`), no float maths per pixel; nothing
+/// `clip`. No float maths per pixel; nothing
 /// outside `clip` or the bands is written. A cache of another size writes nothing.
 pub fn paint_vignette(canvas: &mut Canvas<'_>, cache: &VignetteCache, on: bool, clip: Rect) {
     let (w, h, b) = (cache.width, cache.height, cache.band);
-    if canvas.width() != w || canvas.height() != h || b == 0 {
+    if canvas.width() != w || canvas.height() != h || b == 0 || (cache.veil && !on) {
         return;
     }
     let area = clip.intersect(&Rect { x: 0, y: 0, w, h });
     let span = (area.x, area.right());
     let right_band = w.saturating_sub(b);
-    let background = Source::Fill(argb(BACKGROUND));
+    let background = Source::Fill(argb(cache.ground));
     for y in area.y..area.bottom() {
         let dy = y.min(h.saturating_sub(1).saturating_sub(y));
         if dy < b {
@@ -295,9 +362,9 @@ pub fn paint_vignette(canvas: &mut Canvas<'_>, cache: &VignetteCache, on: bool, 
             } else {
                 (background, background, background)
             };
-            write_segment(canvas, y, (0, b), span, left);
-            write_segment(canvas, y, (b, right_band), span, middle);
-            write_segment(canvas, y, (right_band, w), span, right);
+            write_segment(canvas, y, (0, b), span, left, cache.veil);
+            write_segment(canvas, y, (b, right_band), span, middle, cache.veil);
+            write_segment(canvas, y, (right_band, w), span, right, cache.veil);
         } else {
             // Side bands only.
             let (left, right) = if on {
@@ -308,8 +375,8 @@ pub fn paint_vignette(canvas: &mut Canvas<'_>, cache: &VignetteCache, on: bool, 
             } else {
                 (background, background)
             };
-            write_segment(canvas, y, (0, b), span, left);
-            write_segment(canvas, y, (right_band, w), span, right);
+            write_segment(canvas, y, (0, b), span, left, cache.veil);
+            write_segment(canvas, y, (right_band, w), span, right, cache.veil);
         }
     }
 }

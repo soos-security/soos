@@ -561,6 +561,9 @@ fn test_rbs_s6_no_new_dependency() {
         // GitHub #679: locate the PC on request (ADR 2026-12-12 "Locate the PC on Request From
         // the Phone: a Narrow Exception to the No-Location Rule").
         "soos-locate",
+        // GitHub #921: the lock and unlock history (ADR 2026-12-26 "History of Locks and Unlocks in
+        // Memory").
+        "soos-activity",
         // GitHub #735 PR 3: the pairing QR code of `soos-remote phone` (spec §3.5 requires a
         // pure-Rust QR crate; contract migration by the tester phase, ATW6).
         "qrcodegen",

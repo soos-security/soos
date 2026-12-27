@@ -24,6 +24,11 @@ pub struct BiometricTemplate {
     /// AEAD-authenticated payload. `None` for a template written before the account binding
     /// (or by a library caller that does not bind it): see [`classify_account_binding`].
     pub account: Option<String>,
+    /// Enrolled from colour pictures by a soos that refuses any other (ADR 2026-12-26 "Colour
+    /// Cameras Only Until Infrared Is Proven"), stored inside the AEAD-authenticated payload.
+    /// `false`: not recorded, so possibly an infrared enrolment. Information for the owner only,
+    /// never an input of an authentication decision.
+    pub colour_camera: bool,
 }
 
 impl BiometricTemplate {
@@ -72,7 +77,15 @@ impl BiometricTemplate {
             embedding_dim,
             embedding,
             account: None,
+            colour_camera: false,
         })
+    }
+
+    /// Records whether the template was enrolled from colour pictures ([`Self::colour_camera`]).
+    #[must_use]
+    pub fn with_colour_camera(mut self, colour_camera: bool) -> Self {
+        self.colour_camera = colour_camera;
+        self
     }
 
     /// Binds the template to the account name it is enrolled for (GitHub #499, BSTO-01).
@@ -102,6 +115,7 @@ impl BiometricTemplate {
             embedding_dim: self.embedding_dim,
             embedding: (*self.embedding).clone(),
             account: self.account.clone(),
+            colour_camera: self.colour_camera,
         };
 
         let mut bytes = Zeroizing::new(Vec::new());
@@ -149,7 +163,8 @@ impl BiometricTemplate {
             wire.model_version,
             wire.enrollment_timestamp,
             Zeroizing::new(wire.embedding),
-        )?;
+        )?
+        .with_colour_camera(wire.colour_camera);
         match wire.account {
             Some(name) => template.with_account(name),
             None => Ok(template),
@@ -166,6 +181,7 @@ impl fmt::Debug for BiometricTemplate {
             .field("enrollment_timestamp", &self.enrollment_timestamp)
             .field("embedding_dim", &self.embedding_dim)
             .field("account", &self.account)
+            .field("colour_camera", &self.colour_camera)
             .field(
                 "embedding",
                 &format_args!("<redacted, dim: {}>", self.embedding_dim),
@@ -185,6 +201,7 @@ const CBOR_METADATA_OVERHEAD: usize = 256;
 ///
 /// `account` is serialized only when present, so a template without an account name keeps
 /// exactly the bytes written before GitHub #499, and such a template reads back unbound.
+/// `colour_camera` is serialized only when true, for the same reason.
 #[derive(Serialize, Deserialize)]
 struct TemplateWire {
     uid: u32,
@@ -195,6 +212,20 @@ struct TemplateWire {
     embedding: Vec<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     account: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    colour_camera: bool,
+}
+
+/// Reads [`BiometricTemplate::colour_camera`] from the CBOR form; the embedding is skipped.
+pub(crate) fn colour_camera_from_cbor(bytes: &[u8]) -> Result<bool, BiometricStoreError> {
+    #[derive(Deserialize)]
+    struct ColourWire {
+        #[serde(default)]
+        colour_camera: bool,
+    }
+    ciborium::from_reader::<ColourWire, _>(bytes)
+        .map(|wire| wire.colour_camera)
+        .map_err(|e| BiometricStoreError::Serialization(e.to_string()))
 }
 
 /// Upper bound of a recorded account name, in bytes (GitHub #499).
@@ -439,6 +470,7 @@ mod metadata_tests {
             embedding_dim,
             embedding,
             account: None,
+            colour_camera: false,
         };
         let mut out = Vec::new();
         ciborium::into_writer(&wire, &mut out).unwrap();

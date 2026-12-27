@@ -585,6 +585,7 @@ preview worker stops). A problem is drawn whole on the frame it arrives (GMO22).
 | `DeviceBusy` | Camera is busy | `soos-daemon` owns the device (`EBUSY`) |
 | `PermissionDenied` | Camera permission denied | User not in `video` group (`EACCES`) |
 | `UnsupportedDevice` | Camera format unsupported | No decodable capture format |
+| `NotColour` | Not a colour camera | `camera_device` names an infrared camera, or one of unknown type (ADR 2026-12-26) |
 | `Starved` | Camera stopped sending frames | Privacy shutter, cable |
 | `Io` | Camera I/O error | Other V4L2 failure |
 | `SourceUnreachable` | Daemon preview unreachable | Daemon paused or stopped |
@@ -602,7 +603,7 @@ preview worker stops). A problem is drawn whole on the frame it arrives (GMO22).
 | Empty preview (no data, `format = 255`) | `Starting` ("Connecting to camera"), keep polling | frame and overlays withdrawn, not ready, `SourceUnavailable` until frames resume |
 | Known format, payload length equal to the geometry (any non-empty length for MJPEG) | frame shown, `Ready` | frame shown, `Ready`, error cleared |
 | Unknown format code, `255` with data, zero dimension with data, length mismatch | `SourceProtocol`, reconnect | `SourceProtocol`, reconnect |
-| Greyscale (`format = 1`, how the daemon sends every infrared frame) | Monochrome PAD path (IR gate, IR threshold) | same |
+| Greyscale (`format = 1`, how a developer build sends an infrared frame) | shown, but no liveness verdict and no match (`FaceQualityRejection::NoColour`) | same |
 
 `soos-daemon` ends every connection after 30 s. `IpcCameraManager` then connects again at once and keeps the picture on
 screen: it says a failure only when the new connection fails too. A service that hangs instead of hanging up is a
@@ -713,7 +714,7 @@ privileged actions, the store tasks, the camera rules and the feature switches o
 | `interface::feed`, `interface::camera` | the picture of the camera, shared by Live and Enrollment, or the card that says why there is none |
 | `interface::{live, enrollment, profiles, settings, tour}`, `interface::head`, `interface::dialogs` | the pages, the avatar tile and the questions |
 | `theme` | colours, durations, easings, fonts and the egui style. Older tokens keep their value: the phone page and the lock screens are tested against this file |
-| `brand` | the "SOOS" wordmark and the star, rasterized once per size and colour (`paint_wordmark`, `paint_star`), and `window_icon` |
+| `brand` | the "SOOS" wordmark (one welded shape, view box 512 x 64; the source of every other copy, ADR 2026-12-26 "The SOOS Logo Is One Welded Shape") and the star, rasterized once per size and colour (`paint_wordmark`, `paint_star`), and `window_icon` |
 | `motion` | springs, tweens, fades and the reduced-motion preference; `motion::portal` reads the one of the desktop once |
 | `overlay` | box, liveness area and landmarks over the picture, from the painted frame only |
 | `reveal` | the start-up: the logo, then the opening of the interface |

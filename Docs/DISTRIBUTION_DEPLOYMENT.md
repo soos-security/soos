@@ -834,6 +834,9 @@ distributions ship equivalent chains (Debian/Ubuntu `@include common-auth`, Fedo
 auth include login
 ```
 
+The daemon accepts the face only from the lock screens it knows (GitHub #927). For another one, add
+its PAM service name to `[auth] extra_face_services` (`Docs/DAEMON.md`, `[auth]`).
+
 #### When Face Verification Runs
 - **`swaylock` calls `pam_authenticate` only when a password is submitted** (Enter). The PAM
   path does no background verification while the lock screen is displayed: locking, waiting or

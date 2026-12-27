@@ -28,6 +28,7 @@ mod camera_command_tests;
 mod camera_config_shared_reader_tests;
 mod camera_config_tests;
 mod cli_deadline_json_tests;
+mod colour_camera_only_tests;
 mod feature_switch_tests;
 mod gdm_commented_rule_tests;
 mod gdm_flag_path_tests;

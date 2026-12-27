@@ -532,6 +532,7 @@ fn test_dui82_each_feedback_has_the_words_that_help() {
         (FaceQualityRejection::TooSmall, "Come closer and hold still"),
         (FaceQualityRejection::Blurred, "Come closer and hold still"),
         (FaceQualityRejection::InconsistentGeometry, "Hold still"),
+        (FaceQualityRejection::NoColour, "Turn on more light"),
     ] {
         assert_eq!(
             enrollment::guidance(Frontal, Some(&unclear), true, Some(why)),

@@ -68,6 +68,8 @@ soos-ring = { workspace = true }
 soos-intruder = { workspace = true }
 # Locate the PC on request (GitHub #679): the redacted fix, the gate and the GeoClue2 adapter.
 soos-locate = { workspace = true }
+# Lock and unlock history (GitHub #921): the pure rules, in memory only; a leaf crate.
+soos-activity = { workspace = true }
 # Pairing QR code of `soos-remote phone` (GitHub #735 PR 3, spec §3.5): pure Rust, no dependency.
 qrcodegen = { workspace = true }
 

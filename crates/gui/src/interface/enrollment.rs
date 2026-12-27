@@ -393,6 +393,8 @@ pub fn guidance(
             Some(FaceQualityRejection::TooSmall | FaceQualityRejection::Blurred) => {
                 "Come closer and hold still"
             }
+            // A colour camera gives a grey picture when there is too little light.
+            Some(FaceQualityRejection::NoColour) => "Turn on more light",
             Some(FaceQualityRejection::InconsistentGeometry) | None => HOLD,
         },
         Feedback::PromptHoldStill

@@ -157,8 +157,9 @@ declare -rA FEATURE_QUESTION=(
 readonly CARRIED_KEYS=(allowed_hosts push_previews battery_status lock_screen_programs credentials_path intruder_alarm intruder_alarm_threshold)
 # Owner settings without a security effect, the push contact and the polling interval (GitHub
 # #597 RCFG-02, owner decision Q3): carried the same way, after CARRIED_KEYS; setup never adds
-# them. ALL_CARRIED_KEYS is the render order.
-readonly CARRIED_SETTING_KEYS=(vapid_subject poll_interval_ms)
+# them. unlock_history (GitHub #921) is the choice of the owner to keep a history of locks and
+# unlocks in memory: kept as it is, never turned on by setup. ALL_CARRIED_KEYS is the render order.
+readonly CARRIED_SETTING_KEYS=(vapid_subject poll_interval_ms unlock_history)
 readonly ALL_CARRIED_KEYS=("${CARRIED_KEYS[@]}" "${CARRIED_SETTING_KEYS[@]}")
 # soos-remote bounds of the carried values (crates/remote/src/lib.rs MAX_LOCK_SCREEN_PROGRAMS,
 # MAX_CREDENTIALS_PATH_LEN, MAX_VAPID_SUBJECT_LEN, MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS;
@@ -1110,6 +1111,8 @@ KDE_WALLPAPER_SRC="${WORKSPACE_ROOT}/packaging/kde/${KDE_WALLPAPER_ID}"
 KDE_WALLPAPER_DIR="${PREFIX}/share/plasma/wallpapers/${KDE_WALLPAPER_ID}"
 LOCK_EYES_SRC="${WORKSPACE_ROOT}/packaging/quickshell/SoosLockEyes"
 LOCK_EYES_DIR="${PREFIX}/share/soos/quickshell/SoosLockEyes"
+LOCK_DESIGNS_SRC="${WORKSPACE_ROOT}/packaging/quickshell/SoosLockDesigns"
+LOCK_DESIGNS_DIR="${PREFIX}/share/soos/quickshell/SoosLockDesigns"
 LOCK_WIDGET_BIN="${PREFIX}/bin/soos-lock-widget"
 KILL_SWITCH="${SYSCONFDIR}/soos/disabled"
 STATE_DIR="${LOCALSTATEDIR}/lib/soos/state"
@@ -1755,6 +1758,7 @@ system_up_to_date() {
     fi
     if [[ -f "${HYPRLOCK_SNIPPET_SRC}" ]]; then
         cmp -s -- "${HYPRLOCK_SNIPPET_SRC}" "${HYPRLOCK_SNIPPET}" || return 1
+        cmp -s -- "${HYPRLOCK_SNIPPET_SRC%/*}/soos-banner.png" "${HYPRLOCK_SNIPPET%/*}/soos-banner.png" || return 1
     fi
     # The KDE Plasma lock screen wallpaper: compared when this checkout has it.
     if kde_wallpaper_in_checkout; then
@@ -1769,6 +1773,12 @@ system_up_to_date() {
         done
         for name in "${LOCK_EYES_SRC}"/core/*.mjs; do
             cmp -s -- "${name}" "${LOCK_EYES_DIR}/core/${name##*/}" || return 1
+        done
+    fi
+    # The lock-screen designs of KDE Plasma and quickshell (GitHub #1008).
+    if [[ -d "${LOCK_DESIGNS_SRC}" ]]; then
+        for name in "${LOCK_DESIGNS_SRC}"/*; do
+            cmp -s -- "${name}" "${LOCK_DESIGNS_DIR}/${name##*/}" || return 1
         done
     fi
     cmp -s -- "${WORKSPACE_ROOT}/scripts/provision_master_key.sh" \
@@ -2349,7 +2359,7 @@ carried_value() {
             [[ "${value}" =~ ${re_previews} ]] || return 1
             printf '"%s"' "${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
             ;;
-        battery_status|intruder_alarm)
+        battery_status|intruder_alarm|unlock_history)
             [[ "${value}" =~ ${re_bool} ]] || return 1
             printf '%s' "${BASH_REMATCH[1]}"
             ;;
@@ -2507,7 +2517,7 @@ parse_user_remote_config() {
                     fail_safe_line "${line}" ""
                 fi
                 ;;
-            allowed_hosts|push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms)
+            allowed_hosts|push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms|unlock_history)
                 # Carried over only from one line of the strict grammar (GitHub #480 RCFG-02).
                 if [[ -z "${carried_seen[${key}]:-}" ]] && carried="$(carried_value "${key}" "${value}")"; then
                     FILE_CARRIED[${key}]="${carried}"
@@ -2689,7 +2699,7 @@ classify_remote_config() {
                     managed=false
                 fi
                 ;;
-            push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms)
+            push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms|unlock_history)
                 # The carried keys in their rendered spelling only (GitHub #480 RCFG-02).
                 carried=""
                 carried="$(carried_value "${key}" "${value}")" || carried=""

@@ -622,6 +622,7 @@ async fn dispatcher_with(gate: Option<ProximityGate>) -> Harness {
     )
     .with_auth_config(AuthConfig {
         elevation: ElevationPolicy::Allow,
+        ..AuthConfig::default()
     });
     if let Some(gate) = gate {
         dispatcher = dispatcher.with_proximity_gate(gate);

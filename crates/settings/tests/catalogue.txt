@@ -27,7 +27,7 @@ On the GNOME lock screen. Off: GNOME asks for the password; the other uses of yo
   more: After a restart the first sign-in always asks for the password, because face unlock needs an open session.
   found with: gdm login screen sign in greeter
 
-Use my face for administrator actions. For sudo and su, and on some systems for the administrator password window. Your face is then enough to change every setting of this page, and a program could use it while you simply sit here. Off is safer.
+Use my face for administrator actions. For sudo and su, for any other program that asks for your password, and on some systems for the administrator password window. Your face is then enough to change every setting of this page, and a program could use it while you simply sit here. Off is safer: only the logins and lock screens soos knows then accept your face.
   name: auth.elevation
   control: switch, Off
   stored: daemon.toml, auth.elevation = "allow" | "deny"
@@ -860,22 +860,12 @@ Which camera soos uses, and how strict it is.
 
 -- Device
 
-Camera. Automatic picks the best sensor of this PC.
+Camera. Automatic picks the colour camera of this PC. Infrared cameras are not used.
   name: pipeline.camera_device
   control: menu, Automatic, Automatic
-  buttons: Which one is infrared?
   stored: daemon.toml, pipeline.camera_device = "auto"
   kind: administrator, with Save
-  found with: webcam device video sensor
-
-Preferred sensor. Infrared can also work in low light, if your camera turns its own infrared light on. Used when Camera is Automatic.
-  name: pipeline.sensor_preference
-  control: segments, Infrared / Color / Any, Infrared
-  stored: daemon.toml, pipeline.sensor_preference = "prefer_ir" | "prefer_rgb" | "any"
-  kind: administrator, with Save
-  needs: pipeline.camera_device is auto
-  protects less: in this order: prefer_ir, any, prefer_rgb
-  found with: infrared ir rgb colour color camera dark
+  found with: webcam device video sensor infrared ir rgb colour color
 
 Turn the camera off after. Without any request.
   name: pipeline.idle_timeout_secs
@@ -909,7 +899,7 @@ Recognition. Higher refuses more look-alikes, and may refuse you more often.
   protects less: Lower
   found with: threshold score match face strict security
 
-Liveness. Higher refuses more photos and screens. With an infrared camera, soos never goes below 0.95.
+Liveness. Higher refuses more photos and screens.
   name: pipeline.thresholds.pad_threshold
   control: slider, 0.50 to 1.00, step 0.01, 0.85
   stored: daemon.toml, pipeline.thresholds.pad_threshold = 0.85

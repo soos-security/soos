@@ -352,12 +352,6 @@ fn test_dui51_the_numbers_in_the_sentences_are_true() {
             15_000.0,
         ),
         (
-            "With an infrared camera, soos never goes below 0.95.",
-            "crates/vision/src/ir_liveness.rs",
-            "DEFAULT_IR_PAD_THRESHOLD",
-            0.95,
-        ),
-        (
             "Then longer each time, up to 15 minutes.",
             "crates/policy/src/face_backoff.rs",
             "DEFAULT_MAX_COOLDOWN_NS",

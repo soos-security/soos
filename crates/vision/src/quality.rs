@@ -62,6 +62,8 @@ pub enum FaceQualityRejection {
     /// The keypoints do not belong to the detection box (GitHub #508): PAD and the embedding
     /// would score different faces.
     InconsistentGeometry,
+    /// The picture has no colour ([`crate::VisionError::NoColour`]).
+    NoColour,
 }
 
 /// Returns `true` when `size` passes `min` (fail-closed on any non-finite value).

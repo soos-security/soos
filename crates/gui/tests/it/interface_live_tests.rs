@@ -165,7 +165,7 @@ fn test_dui43_the_score_tile_says_what_this_frame_proves_and_nothing_else() {
         failed: true,
         ..frame(0)
     };
-    let nothing: [(Option<&LatestFrameData>, Comparison<'_>, &str, &str); 9] = [
+    let nothing: [(Option<&LatestFrameData>, Comparison<'_>, &str, &str); 10] = [
         (
             None,
             NOBODY,
@@ -201,6 +201,12 @@ fn test_dui43_the_score_tile_says_what_this_frame_proves_and_nothing_else() {
             NOBODY,
             "No reading",
             "Move back a little.",
+        ),
+        (
+            Some(&unsure(Some(FaceQualityRejection::NoColour))),
+            NOBODY,
+            "No reading",
+            "Turn on more light.",
         ),
         // The likeness of a photo is never shown, however high it is.
         (
@@ -696,7 +702,13 @@ fn test_dui46_the_picture_says_what_is_wrong_and_offers_the_way_out() {
         (
             error(CameraErrorKind::DeviceNotFound),
             "No camera found",
-            "Plug in a camera, or check that it is allowed in the BIOS of this PC. soos tries again by itself. 4 tries so far.",
+            "Plug in a colour camera, or check that it is allowed in the BIOS of this PC. Infrared cameras are not used. soos tries again by itself. 4 tries so far.",
+            vec![again.clone(), settings.clone()],
+        ),
+        (
+            error(CameraErrorKind::NotColour),
+            "Not a colour camera",
+            "Infrared cameras are not used for face unlock. Pick a colour camera. Until then, your password works as usual. soos tries again by itself. 4 tries so far.",
             vec![again.clone(), settings.clone()],
         ),
         (

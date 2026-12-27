@@ -80,7 +80,7 @@ fn write_config(dir: &Path, name: &str, body: &str) -> PathBuf {
 }
 
 /// Matrix CHT4: `camera_device = "default"` in `daemon.toml` is an auto-detection sentinel and
-/// resolves to the exact IR capture node alias (the hermetic form of the historical
+/// resolves to the exact colour capture node alias (the hermetic form of the historical
 /// `test_resolve_camera_device_default_resolution` cited by walkthrough 75).
 #[test]
 fn test_resolve_camera_device_default_resolution() {
@@ -91,7 +91,7 @@ fn test_resolve_camera_device_default_resolution() {
         "[pipeline]\ncamera_device = \"default\"\n",
     );
     let resolved = resolve_camera_device_from_config_with(None, Some(&cfg), &dual_sensor());
-    assert_eq!(resolved, PathBuf::from(IR_ALIAS));
+    assert_eq!(resolved, PathBuf::from(RGB_ALIAS));
 }
 
 /// Matrix CHT4: fixture table covering every precedence and fallback branch.
@@ -109,18 +109,18 @@ fn test_resolve_camera_device_fixture_table() {
         devices: vec![rgb()],
         aliases: aliases(),
     };
-    let ir_no_alias = Fixture {
+    let rgb_no_alias = Fixture {
         devices: vec![rgb(), ir()],
-        aliases: vec![(PathBuf::from(RGB_ALIAS), PathBuf::from(RGB_NODE))],
+        aliases: vec![(PathBuf::from(IR_ALIAS), PathBuf::from(IR_NODE))],
     };
 
     let cases = vec![
         Case {
-            name: "no config, dual sensor -> IR alias",
+            name: "no config, dual sensor -> RGB alias",
             cli: None,
             config: None,
             fixture: dual_sensor(),
-            expected: IR_ALIAS,
+            expected: RGB_ALIAS,
         },
         Case {
             name: "auto + prefer_rgb -> RGB alias",
@@ -139,32 +139,32 @@ fn test_resolve_camera_device_fixture_table() {
             expected: RGB_ALIAS,
         },
         Case {
-            name: "unknown sensor_preference keeps the IR default",
+            name: "unknown sensor_preference keeps the colour default",
             cli: None,
             config: Some("[pipeline]\nsensor_preference = \"thermal\"\n"),
             fixture: dual_sensor(),
-            expected: IR_ALIAS,
+            expected: RGB_ALIAS,
         },
         Case {
             name: "empty camera_device is a sentinel",
             cli: None,
             config: Some("[pipeline]\ncamera_device = \"\"\n"),
             fixture: dual_sensor(),
-            expected: IR_ALIAS,
+            expected: RGB_ALIAS,
         },
         Case {
-            name: "RGB-only host with IR preference falls back to RGB",
+            name: "RGB-only host -> RGB alias",
             cli: None,
             config: None,
             fixture: rgb_only,
             expected: RGB_ALIAS,
         },
         Case {
-            name: "IR node without by-id alias -> /dev/videoN",
+            name: "RGB node without by-id alias -> /dev/videoN",
             cli: None,
             config: None,
-            fixture: ir_no_alias,
-            expected: IR_NODE,
+            fixture: rgb_no_alias,
+            expected: RGB_NODE,
         },
         Case {
             name: "no capture node -> auto sentinel",
@@ -199,7 +199,7 @@ fn test_resolve_camera_device_fixture_table() {
             cli: None,
             config: Some("[pipeline\ncamera_device = /dev/video9\n"),
             fixture: dual_sensor(),
-            expected: IR_ALIAS,
+            expected: RGB_ALIAS,
         },
     ];
 
@@ -227,9 +227,9 @@ fn test_resolve_camera_device_fixture_table() {
 #[test]
 fn test_resolve_camera_device_never_returns_metadata_alias() {
     let fixture = Fixture {
-        devices: vec![ir()],
+        devices: vec![rgb()],
         aliases: vec![(PathBuf::from(META_ALIAS), PathBuf::from(META_NODE))],
     };
     let resolved = resolve_camera_device_from_config_with(None, None, &fixture);
-    assert_eq!(resolved, PathBuf::from(IR_NODE));
+    assert_eq!(resolved, PathBuf::from(RGB_NODE));
 }
