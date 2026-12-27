@@ -13,7 +13,9 @@
 use crate::crypto::{decrypt_template_payload, encrypt_template_payload, MasterKey, PayloadFormat};
 use crate::error::BiometricStoreError;
 use crate::keys::KeyLock;
-use crate::template::{BiometricTemplate, TemplateAccount, TemplateMetadata};
+use crate::template::{
+    colour_camera_from_cbor, BiometricTemplate, TemplateAccount, TemplateMetadata,
+};
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use std::fs::{DirBuilder, File, Metadata, OpenOptions};
@@ -502,6 +504,26 @@ impl BiometricStore {
         let account = TemplateAccount::from_cbor(&decrypted_bytes)?;
         check_uid(uid, account.uid)?;
         Ok(Some(account))
+    }
+
+    /// The enrolled UIDs, sorted, whose template does not record a colour enrolment
+    /// ([`BiometricTemplate::colour_camera`]): their owners are advised to enrol again.
+    ///
+    /// # Errors
+    ///
+    /// Every error of [`Self::get_metadata`] for one of the templates.
+    pub fn uids_without_colour_camera(&self) -> Result<Vec<u32>, BiometricStoreError> {
+        let mut uids = Vec::new();
+        for uid in self.list_enrolled()? {
+            let Some((decrypted_bytes, _format)) = self.read_decrypted(uid)? else {
+                continue;
+            };
+            check_uid(uid, TemplateMetadata::from_cbor(&decrypted_bytes)?.uid)?;
+            if !colour_camera_from_cbor(&decrypted_bytes)? {
+                uids.push(uid);
+            }
+        }
+        Ok(uids)
     }
 
     /// Reports the envelope format of a user's template (GitHub #266, STO-22).

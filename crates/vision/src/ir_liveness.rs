@@ -1,7 +1,7 @@
 //! Format-aware Presentation Attack Detection policy (review finding PAD-03, GitHub #169).
 //!
 //! MiniFASNetV2 is trained on colour captures. A `PixelFormat::Grey` frame (typically the
-//! near-infrared sensor of a dual-sensor laptop, which `CameraConfig` prefers by default) is
+//! near-infrared sensor of a dual-sensor laptop) is
 //! replicated into three identical channels by `convert_to_rgb`, which is out-of-distribution
 //! for the model: its scores on such input are uncalibrated. Until an IR-calibrated threshold
 //! (measured on captured frames, GitHub #172 / PAD-06) or an IR-trained PAD model exists, a
@@ -17,6 +17,10 @@
 //!    RGB-trained model is consulted.
 //! 2. **Stricter liveness threshold**: the MiniFASNet score must reach
 //!    `max(pad_threshold, ir_pad_threshold)`, never less than the RGB threshold.
+//!
+//! Since ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven" the pipeline refuses such a
+//! frame before this policy, unless `VisionPipelineConfig::allow_monochrome` is set (developer
+//! builds only).
 //!
 //! The gate constants below are **not calibrated measurements**: they are loose sanity
 //! bounds that only reject clearly degenerate crops. They never grant liveness on their own.

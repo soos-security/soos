@@ -95,6 +95,12 @@ fn harness(pad_result: PadResult, config: VisionPipelineConfig) -> Harness {
         called: AtomicBool::new(false),
         inner: MockEmbeddingExtractor::new(512),
     });
+    // These tests judge the infrared policy itself: they opt in, colour only being the default
+    // (ADR 2026-12-26).
+    let config = VisionPipelineConfig {
+        allow_monochrome: true,
+        ..config
+    };
     let pipeline = VisionPipeline::new(detector, pad.clone(), extractor.clone(), config);
     Harness {
         pipeline,

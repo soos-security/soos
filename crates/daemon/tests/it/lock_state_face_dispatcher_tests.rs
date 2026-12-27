@@ -403,13 +403,23 @@ fn detection(x0: f32, y0: f32, side: f32, score: f32) -> FaceDetection {
 /// Runs one interactive consensus over a mock camera with `detections` and `pad`, wrapped in
 /// `observe_faces` when `observed`, and returns whether the scan's face bit was set.
 async fn consensus_marks(detections: Vec<FaceDetection>, pad: PadResult, observed: bool) -> bool {
+    consensus_marks_in(PixelFormat::Rgb24, detections, pad, observed).await
+}
+
+/// [`consensus_marks`] with a mock camera that streams `format`.
+async fn consensus_marks_in(
+    format: PixelFormat,
+    detections: Vec<FaceDetection>,
+    pad: PadResult,
+    observed: bool,
+) -> bool {
     let camera = Arc::new(MockCameraManager::new(
         CameraConfigBuilder::new()
             .device_path("/dev/null")
             .resolution(W, H)
             .fps(30)
             .idle_timeout(Duration::from_secs(60))
-            .format(PixelFormat::Rgb24)
+            .format(format)
             .warmup_frames(0)
             .build(),
     ));
@@ -519,6 +529,21 @@ async fn test_lef4_a_quality_gate_rejection_is_a_hit() {
     assert!(
         consensus_marks(
             vec![detection(300.0, 220.0, 24.0, 0.95)],
+            PadResult::live(0.99),
+            true
+        )
+        .await
+    );
+}
+
+/// A picture without colour is refused after the detection (ADR 2026-12-26 "Colour Cameras Only
+/// Until Infrared Is Proven"): an unusable capture, still a face in view.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_cco11_a_face_without_colour_is_a_hit() {
+    assert!(
+        consensus_marks_in(
+            PixelFormat::Grey,
+            vec![detection(220.0, 120.0, 200.0, 0.95)],
             PadResult::live(0.99),
             true
         )

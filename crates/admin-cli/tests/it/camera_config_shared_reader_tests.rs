@@ -62,7 +62,7 @@ fn test_dgp_camera_list_fifo_config_falls_back_with_note() {
     assert!(status.success());
     let resolved = resolve_with_deadline(&fifo);
     assert_eq!(resolved.explicit_device, None);
-    assert_eq!(resolved.sensor_preference, SensorPreference::PreferIr);
+    assert_eq!(resolved.sensor_preference, SensorPreference::RgbOnly);
     assert_eq!(resolved.preference_origin, SettingOrigin::Default);
     let note = resolved.note();
     assert!(note.contains("is not a regular file"), "{note}");

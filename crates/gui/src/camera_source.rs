@@ -356,10 +356,14 @@ impl CameraSourceBackend for SystemCameraSourceBackend {
         }
         let device_path = choice.path;
         // `[pipeline] allow_virtual_camera` (GitHub #307): off unless the file says `true`.
-        let allow_virtual =
-            soos_camera_v4l::daemon_config::read_daemon_camera_config(&self.daemon_config)
-                .is_ok_and(|config| config.allow_virtual_camera);
+        let allow_virtual = choice.allow_virtual_camera;
+        // Colour cameras only (ADR 2026-12-26): the capture supervisor refuses any other camera
+        // and the status banner explains it.
+        if let Some(refusal) = choice.refusal {
+            tracing::warn!("{refusal}");
+        }
         let config = CameraConfigBuilder::new()
+            .sensor_preference(choice.sensor_preference)
             .device_path(device_path.clone())
             .warmup_frames(0)
             .idle_timeout(Duration::ZERO)

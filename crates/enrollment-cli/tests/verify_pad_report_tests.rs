@@ -93,6 +93,8 @@ fn setup_with_camera(
         VisionPipelineConfig {
             match_threshold: 0.50,
             pad_threshold: PAD_THRESHOLD,
+            // The infrared reports below need the opt-in (ADR 2026-12-26).
+            allow_monochrome: true,
             ..Default::default()
         },
     ));

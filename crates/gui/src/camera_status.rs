@@ -37,8 +37,8 @@ fn error_text(kind: CameraErrorKind) -> (&'static str, &'static str) {
     match kind {
         CameraErrorKind::DeviceNotFound => (
             "Camera not found",
-            "No video device exists at the configured path. Plug the camera in or set \
-             `camera_device` in /etc/soos/daemon.toml.",
+            "No colour camera was found. Plug one in, or check `camera_device` in \
+             /etc/soos/daemon.toml. Infrared cameras are not used for face unlock.",
         ),
         CameraErrorKind::DeviceBusy => (
             "Camera is busy",
@@ -54,6 +54,11 @@ fn error_text(kind: CameraErrorKind) -> (&'static str, &'static str) {
             "Camera format unsupported",
             "The device offers no capture format soos can decode (RGB24, YUYV, NV12, MJPEG, \
              GREY).",
+        ),
+        CameraErrorKind::NotColour => (
+            "Not a colour camera",
+            "Infrared cameras are not used for face unlock. Choose a colour camera with \
+             `camera_device` in /etc/soos/daemon.toml; until then, your password works as usual.",
         ),
         CameraErrorKind::Starved => (
             "Camera stopped sending frames",
@@ -79,7 +84,8 @@ fn error_text(kind: CameraErrorKind) -> (&'static str, &'static str) {
         ),
         CameraErrorKind::SourceUnavailable => (
             "Daemon camera unavailable",
-            "soos-daemon is running but cannot serve camera frames right now.",
+            "soos-daemon is running but cannot serve camera frames right now. It needs a colour \
+             camera: infrared cameras are not used for face unlock.",
         ),
         CameraErrorKind::SourceProtocol => (
             "Daemon preview protocol error",

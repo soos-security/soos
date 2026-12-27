@@ -149,7 +149,8 @@ fn judge(
             | VisionError::FaceBlurred { .. }
             | VisionError::FaceTooClose { .. }
             | VisionError::InconsistentFaceGeometry { .. }
-            | VisionError::FaceTooFar,
+            | VisionError::FaceTooFar
+            | VisionError::NoColour,
         ) => Judged::Frame(FaceCheck::NotMatched, UNREAD_EYES),
         Err(VisionError::Inference(err)) => {
             warn!(error = %err, "Vision neural inference failure during the intent burst");

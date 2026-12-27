@@ -71,6 +71,10 @@ pub enum EnrollmentCliError {
     )]
     CameraBusy,
 
+    /// The colour-only rule leaves no camera to use (ADR 2026-12-26); nothing was opened.
+    #[error("Camera error: {0}")]
+    NoColourCamera(soos_camera_v4l::CameraRefusal),
+
     #[error("Camera is not initialized; operation requires full service")]
     CameraNotInitialized,
 
