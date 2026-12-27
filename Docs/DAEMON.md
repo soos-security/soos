@@ -1264,8 +1264,9 @@ Source of truth: `crates/presence-core/src/sonar.rs` (`SonarScheduler`, pure),
   camera has the same name (the two halves of one module).
 - **Existing templates** stay valid. A template that does not record a colour enrolment is counted in one
   log line at start; `soos-enroll list` names it.
-- **Not proven.** The liveness of the colour path has never been measured on a real camera (matrix PH5,
-  PVA9). This rule does not make it stronger against a phone screen.
+- **Little measured.** One session on one PC (2026-12-27, matrix CCO20): no phone photo, phone video or
+  paper print passed, and about one real picture in six was judged as an attack. This is not a calibration
+  (matrix PH5, PVA9), and this rule does not change the liveness model or its threshold.
 
 ## 7. Lock-Screen State Snapshot (GitHub #380)
 

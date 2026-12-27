@@ -95,16 +95,38 @@ Merge with `main` of 2026-12-27: `main` now cuts off an inference that overruns 
 503). A picture without colour keeps its meaning there: neither a pass nor an attack, and a face in view for the
 lock-screen eyes. A cut-off inference is answered as a denial whether or not its picture had colours.
 
-## 8. Owner checks (the only ones that count for real use)
+## 8. Owner checks (one PC, 2026-12-26 and 2026-12-27)
 
-After installing the branch, `soos-admin camera list` must select the colour camera. Then enrol again and try the lock
-screen. `sudo` must still ask for the password: `[auth] elevation = "deny"` is the default and this change keeps it.
+- `soos-admin camera list` selects the colour camera of a module that also has an infrared one.
+- Enrolled again in colour. `sudo` still asks for the password: `[auth] elevation = "deny"` is the default and this
+  change keeps it.
+- Lock screen with the real face: 4 unlocks out of 9 tries. At least 3 refusals were real faces judged as attacks.
+- Lock screen with a photo on a phone: no unlock in 18 tries, but the daemon judged 4 of them at most. The others fell in
+  the cool-down that follows refused attacks.
+- Not tried: the message for an infrared `camera_device`.
 
-Attack session (CCO20): in normal room light, 20 attempts each with a photo on a phone, a video on a phone, an inkjet
-print and a laser print of the enrolled face. One acceptance is enough to propose limiting face unlock to the lock
-screen. Zero acceptances in 20 only shows that the true rate is below about 14 % (95 % confidence).
+Scores (CCO20): `soos-enroll verify`, daemon stopped, normal room light. Each run judges one picture, while an unlock needs
+three passing pictures in a row and none judged as an attack. The threshold is 0.85.
+
+| Presented | Pictures | No face found | Judged | Passed | Scores |
+|---|---|---|---|---|---|
+| Real face | 20 | 2 | 18 | 15 | 0.747 to 0.993 |
+| Photo on a phone | 20 | 3 | 17 | 0 | 0.000 to 0.003 |
+| Video on a phone (two series) | 40 | 11 | 29 | 0 | 0.000 to 0.024 |
+| Paper print (two series) | 40 | 3 | 37 | 0 | 0.006 to 0.563 |
+
+What this shows:
+
+- The real face is recognized with a wide margin: similarity 0.836 to 0.881 for a threshold of 0.50.
+- About one real picture in six is judged as an attack, which explains the refused unlocks.
+- With no pass, the true rate is below about 6 % for the phone (46 pictures) and 8 % for paper (37), at 95 % confidence and
+  for these presentations only.
+- Paper is the closest attack: two pictures of the first series reached 0.55 and 0.56. The second series, which tried to
+  repeat that position, stayed at 0.25 or below. The threshold must not be lowered.
 
 ## 9. Not proven
 
-The liveness of the colour path has never been measured on a real camera. This change removes the unproven infrared
-path; it does not make soos stronger against a phone screen.
+- One person, one camera, one phone, one light and one print, whose printer type was not recorded. The inkjet and laser
+  comparison is still open, and so are masks and cut-out prints.
+- The pictures were judged one at a time. The full lock screen path has seen 4 photo attacks at most.
+- This change removes the unproven infrared path. It does not change the liveness model or its threshold.

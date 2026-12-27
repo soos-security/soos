@@ -101,8 +101,9 @@ the daemon logs one count at start.
 
 ## 9. Not covered
 
-- The liveness of the colour path has never been measured on a real camera (matrix PH5, PVA9). This change does
-  not make it stronger against a phone screen, and must not be described as doing so.
+- The liveness of the colour path was measured in one session on one PC only (walkthrough 498 section 8), which is not a
+  calibration (matrix PH5, PVA9). This change does not touch the liveness model and must not be described as making it
+  stronger.
 - A colour-looking infrared picture with enough colour noise passes the content rule and is then judged by the
   colour liveness model.
 - The picture check does not look at the content of `Rgb24` frames (contract CRR18). A camera that streams `Rgb24` has
