@@ -377,8 +377,8 @@ A row whose need is not met stays closed and says what it needs: `soos-remote` r
 ### 11.2 Rules
 
 - **O1. One writer.** The app puts what the person asked in one queue. One worker takes everything that is
-  in it and writes it at once. Between two writes of `remote.toml` at least 2.5 s pass, so that systemd
-  never sees more than 5 starts in 10 s, the way back of O6 included.
+  in it and writes it at once. From the end of a write to the next one at least 3 s pass: with the way back of O6,
+  which lasts 2 s or more, systemd does not see more than 5 starts in 10 s.
 - **O2. A small edit.** The file is edited, not rendered: comments, order, unknown keys and the
   `[android]` table stay. A new key goes above the first table. The new text is parsed again and nothing is
   written unless exactly the asked keys have exactly the asked values and nothing else moved. Only a value that

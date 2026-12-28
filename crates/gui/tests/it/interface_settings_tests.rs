@@ -643,6 +643,17 @@ fn test_dui148_the_controls_of_a_value() {
     assert!(asked.len() >= 2, "{asked:?}");
     assert!(asked.is_sorted(), "{asked:?}");
 
+    // A number written by hand outside of the line stays: nothing is asked by itself.
+    for (number, busy) in [(90, false), (40, false), (90, true)] {
+        settings.busy = busy;
+        let known = &mut settings.reading.as_mut().unwrap().known;
+        known.values.insert(quality, Value::Number(number));
+        for _ in 0..3 {
+            assert_eq!(settings.draw(), None, "{number}");
+        }
+    }
+    settings.busy = false;
+
     settings.open("Lock screen");
     settings.bench.picture("dui148-lock-screen");
     settings.open("Phone");

@@ -98,6 +98,7 @@ pub(crate) static KEYS: [Entry; 10] = [
         form: Form::Bool,
         control: Control::Switch,
         default: OFF,
+        weaker: Weaker::Off,
         ..ROW
     },
     Entry {

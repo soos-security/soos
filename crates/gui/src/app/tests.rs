@@ -1147,6 +1147,27 @@ fn test_dui147_a_number_asks_once() {
     assert_eq!(window.app.own.on_its_way(name), Some(&to(140)));
 }
 
+/// DUI147: a question looks at the value on its way, not at the one that was read before it.
+#[test]
+fn test_dui147_a_question_starts_from_what_is_being_written() {
+    let (mut window, _) = with_phones(&[("3f9a61c2", 7, "synced")]);
+    let name = "remote.device_bound_actions";
+    let entry = soos_settings::entry(name).unwrap();
+    let choice = |at: usize| entry.choices().get(at).unwrap().value.clone();
+    let known = &mut window.app.reading.as_mut().unwrap().known;
+    known.values.insert(name, choice(0));
+    let both = crate::own_settings::Asked {
+        name,
+        from: Some(choice(0)),
+        to: choice(3),
+    };
+    let since = Instant::now();
+    window.app.own.ask([both], since);
+    window.app.own.take(since + Duration::from_secs(9)).unwrap();
+    window.app.set(name, choice(0), false);
+    assert!(window.app.dialog.is_some(), "it protects less again");
+}
+
 /// DUI147: a refusal is said, and the row shows what the file holds again.
 #[test]
 fn test_dui147_a_refusal_is_said() {
@@ -1196,6 +1217,16 @@ fn test_dui147_closing_waits_for_the_change() {
     }
     assert_eq!(saved(&given).len(), 1, "after the write");
     assert_eq!(turn(&mut window, true), [false, false], "nothing waits");
+
+    // A press in the frame where the wait ends goes on to the next question.
+    window.app.closing = Some(Instant::now());
+    let ctx = window.ctx.clone();
+    let mut goes_on = false;
+    let mut input = egui::RawInput::default();
+    let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    info.events.push(egui::ViewportEvent::Close);
+    let _ = ctx.run_ui(input, |ui| goes_on = !window.app.finishes_first(ui.ctx()));
+    assert!(goes_on);
 
     let (mut window, _) = with_phones(&[("3f9a61c2", 7, "synced")]);
     let worker = Given(Some("Nothing was changed."), Arc::default());

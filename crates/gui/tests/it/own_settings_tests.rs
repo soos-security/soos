@@ -319,6 +319,16 @@ fn test_dui143_what_is_never_written() {
     }
 }
 
+/// DUI143: a file that is only too large is not said to be someone else's.
+#[test]
+fn test_dui143_the_reason_is_the_right_one() {
+    let home = home(TEXT);
+    fs::write(&home.pc.config, "#".repeat(17_000)).unwrap();
+    let why = home.save(&[ring()]).unwrap_err();
+    assert!(why.contains("too large"), "{why}");
+    assert!(home.pc.calls().is_empty());
+}
+
 /// DUI143: a link at the place of the candidate file is replaced, never followed.
 #[test]
 fn test_dui143_the_candidate_is_never_a_link() {

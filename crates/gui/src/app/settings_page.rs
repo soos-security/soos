@@ -1,5 +1,6 @@
 //! What the window does for its Settings page and for its own preferences (GitHub #920).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,7 @@ use crate::phone_link::{Pace, PhoneLink, Step};
 use crate::preferences::{preferences_path, Preferences, PreferencesStore};
 use crate::proximity_status::{proximity_rows, ProximityView};
 use crate::reveal::RevealPhase;
-use crate::settings_state::{done, Sheet, Turn};
+use crate::settings_state::{done, Reading, Sheet, Turn};
 
 /// The public address of the phone page.
 const FUNNEL: &str = "remote.allow_funnel";
@@ -194,8 +195,11 @@ impl SoosApp {
         } else if self.own.is_empty() || now.saturating_duration_since(since) >= CLOSING {
             self.closing = None;
             self.own = Waiting::default();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return asked;
+            if !asked {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            // A press in this very frame goes on to the question about the paused service.
+            return false;
         }
         if asked {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -246,9 +250,20 @@ impl SoosApp {
         }
     }
 
+    /// What was read, with what the writer has taken: a change asked meanwhile starts from there.
+    fn reading_to_come(&self) -> Option<Cow<'_, Reading>> {
+        let mut reading = Cow::Borrowed(self.reading.as_ref()?);
+        for change in self.own.being_written() {
+            let values = &mut reading.to_mut().known.values;
+            values.insert(change.name, change.to.clone());
+        }
+        Some(reading)
+    }
+
     /// Shows the question of `to` for `entry`, when it has one.
     fn asks(&mut self, entry: &'static Entry, to: &Value) -> bool {
-        let question = self.reading.as_ref().and_then(|r| r.question_to(entry, to));
+        let reading = self.reading_to_come();
+        let question = reading.and_then(|reading| reading.question_to(entry, to));
         let Some((title, text)) = question else {
             return false;
         };
@@ -264,7 +279,8 @@ impl SoosApp {
     /// The person asked for this value of the row `name`, in a file of their own. `sure`: they
     /// answered its question.
     pub(super) fn set(&mut self, name: &'static str, to: Value, sure: bool) {
-        let (Some(reading), Some(entry)) = (&self.reading, soos_settings::entry(name)) else {
+        let (Some(reading), Some(entry)) = (self.reading_to_come(), soos_settings::entry(name))
+        else {
             return;
         };
         let asked = match reading.own(entry, to.clone()) {

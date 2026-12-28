@@ -567,6 +567,33 @@ fn test_dui62_questions() {
     );
 }
 
+/// DUI146: a click that turns another protection off with its row asks, and names all that goes off.
+#[test]
+fn test_dui146_a_question_names_what_goes_off_too() {
+    let pc = Pc::new();
+    let text = "rp_id = \"x\"\npassword_alerts = true\npush_notifications = true\nring = true\n";
+    pc.write("home/soos/remote.toml", text);
+    let ring = |pc: &Pc| pc.read().question(row("remote.ring"), false);
+    assert_eq!(ring(&pc), None, "nothing goes with it");
+    pc.write(
+        "home/soos/remote.toml",
+        &format!("{text}intruder_alarm = true\n"),
+    );
+    let (_, words) = ring(&pc).unwrap();
+    assert!(
+        words.ends_with("This also turns off: Intruder alarm."),
+        "{words}"
+    );
+    let (_, words) = pc
+        .read()
+        .question(row("remote.password_alerts"), false)
+        .unwrap();
+    assert!(
+        words.contains("Notify my phone") && words.contains("Intruder alarm"),
+        "{words}"
+    );
+}
+
 /// DUI62: every row with commands shows at least one, and none holds something of this PC.
 #[test]
 fn test_dui62_sheets() {

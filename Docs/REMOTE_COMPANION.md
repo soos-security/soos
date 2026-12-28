@@ -2593,7 +2593,9 @@ key's `--<feature> on` (security review 2026-11-10, GitHub #480; GitHub #678). I
 a `remote.toml` you wrote yourself is first saved as `remote.toml.bak-<UTC>`, mode 0600, and its
 explicit `false` values and the hardening keys `allowed_hosts`
 (written as `["<rp_id>"]`), `push_previews`, `battery_status`, `lock_screen_programs` and
-`credentials_path`, and the settings `vapid_subject`, `poll_interval_ms` (GitHub #597) and `unlock_history` (GitHub #921) are kept, but no table, not even an `[android]` override (section 2o); a file setup cannot read entirely keeps every feature off),
+`credentials_path`, and the settings `vapid_subject`, `poll_interval_ms` (GitHub #597), `unlock_history` (GitHub #921) and the other keys that the
+desktop app writes (`allow_lock`, `allow_lock_funnel`, `camera_view_unlocked`, `camera_max_view_s`, `camera_fps`, `camera_width`, `camera_quality`, `locate`, `locate_funnel`, `device_bound_actions`;
+GitHub #920.6) are kept, but no table, not even an `[android]` override (section 2o); a file setup cannot read entirely keeps every feature off),
 runs `scripts/install_remote.sh`, validates the file with `soos-remote passkeys list`, enables
 and starts the user units, creates the daemon `[preview]` section when `/etc/soos/daemon.toml`
 does not exist yet, and prints the steps below that need your Tailscale account (it runs no

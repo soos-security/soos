@@ -661,8 +661,8 @@ pub fn slider(
         let pressed = |key| i64::from(ui.input(|i| i.key_pressed(key)));
         to += pressed(egui::Key::ArrowRight) - pressed(egui::Key::ArrowLeft);
     }
-    let to = to.clamp(least, most);
-    (to != at).then_some(to)
+    // A number outside of the line, written by hand, stays until the person moves it.
+    (to != at).then(|| to.clamp(least, most))
 }
 
 fn widen(line: &std::ops::RangeInclusive<f32>) -> std::ops::RangeInclusive<f64> {

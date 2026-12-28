@@ -427,9 +427,10 @@ fn test_obt_camera_view_needs_the_daemon_remote_view() {
 }
 
 /// Migrated from `test_obt_turn_on_commands_name_their_prerequisites` (GitHub #920.6): what a key
-/// needs is no longer the text of a command but the needs of its row, which close it.
+/// needs is no longer the text of a command but the needs of its row. Those of its file close it; the
+/// others can be met later, and the row says that it waits.
 #[test]
-fn test_obt_what_a_phone_feature_needs_closes_its_row() {
+fn test_obt_what_a_phone_feature_needs_is_said_by_its_row() {
     for (name, needs) in [
         ("remote.allow_unlock", &["remote.rp_id"][..]),
         ("remote.allow_funnel", &["remote.rp_id"]),

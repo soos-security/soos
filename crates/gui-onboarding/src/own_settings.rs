@@ -10,21 +10,21 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use soos_companion_state::{check_parent_dir, try_lock_file, StoreLock};
+use soos_companion_state::{check_parent_dir, try_lock_file, StateFileError, StoreLock};
 use soos_settings::{edit, entry, read_lights, read_remote, Change, Store, Value, Values};
 
 use crate::feature_control::{
     companion_restart_command, companion_start_again_command, lights_restart_command, After,
     CompanionState, SystemFeatureExecutor, MAX_REMOTE_CONFIG_BYTES, USER_SYSTEMCTL_TIMEOUT,
 };
-use crate::onboarding::{read_user_file_bounded_if, write_atomically};
+use crate::onboarding::{read_user_file_bounded_if, write_atomically, UserFileError};
 use crate::phone_link::SystemCompanion;
 
 /// How long a change waits for the next one: a stepper is pressed several times.
 pub const REST: Duration = Duration::from_millis(700);
 /// The least time between the end of a write and the next one. systemd starts a unit at most five
 /// times in ten seconds, and a change that is put back takes two of them.
-pub const BETWEEN: Duration = Duration::from_millis(2500);
+pub const BETWEEN: Duration = Duration::from_secs(3);
 
 /// The file does not hold what the page showed.
 pub const CHANGED: &str =
@@ -38,6 +38,8 @@ const NOT_HERE: &str = "This cannot be changed here. Nothing was changed.";
 const NOT_SAFE: &str =
     "Nothing was changed: the settings file or its folder belongs to someone else, or others can \
      write it.";
+const NOT_OPENED: &str =
+    "Nothing was changed: the settings file could not be opened, or it is too large.";
 const NOT_WRITTEN: &str = "The settings file could not be written. Nothing was changed.";
 const NO_FILE: &str = "There is no remote.toml yet. Nothing was changed.";
 const BUSY: &str = "Another window of soos is saving. Nothing was changed: try again.";
@@ -110,6 +112,12 @@ impl Waiting {
             .map(|change| &change.to)
     }
 
+    /// The changes that the writer has taken: the file will hold them, or already does.
+    #[must_use]
+    pub fn being_written(&self) -> &[Asked] {
+        &self.writing
+    }
+
     /// Whether nothing is on its way.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -175,7 +183,11 @@ fn own_text(path: &Path, uid: u32) -> Result<Option<String>, &'static str> {
     use std::os::unix::fs::MetadataExt;
     let own = |file: &std::fs::Metadata| file.uid() == uid && file.mode() & 0o022 == 0;
     read_user_file_bounded_if(path, MAX_REMOTE_CONFIG_BYTES, own)
-        .map_err(|_| NOT_SAFE)?
+        .map_err(|e| match e {
+            UserFileError::NotARegularFile
+            | UserFileError::Unreadable(std::io::ErrorKind::PermissionDenied) => NOT_SAFE,
+            UserFileError::TooLarge | UserFileError::Unreadable(_) => NOT_OPENED,
+        })?
         .map(|bytes| String::from_utf8(bytes).map_err(|_| NOT_READABLE))
         .transpose()
 }
@@ -183,7 +195,10 @@ fn own_text(path: &Path, uid: u32) -> Result<Option<String>, &'static str> {
 /// The lock of the writers of `path`, whose folder must be the person's own.
 fn lock(path: &Path, uid: u32) -> Result<StoreLock, &'static str> {
     for _ in 0..20_u8 {
-        if let Some(lock) = try_lock_file(path, uid).map_err(|_| NOT_SAFE)? {
+        if let Some(lock) = try_lock_file(path, uid).map_err(|e| match e {
+            StateFileError::Insecure => NOT_SAFE,
+            _ => NOT_OPENED,
+        })? {
             return Ok(lock);
         }
         thread::sleep(Duration::from_millis(50));

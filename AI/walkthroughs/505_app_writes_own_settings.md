@@ -9,7 +9,8 @@ the Person". Spec and security audit: `AI/architect_spec_desktop_interface.md` s
   the app: a switch, a number with its steps, a line, a list. No terminal, no password.
 - The warning stays. What opens this PC more asks first; "No" is the answer that is ready. What closes something does not ask.
 - The row says "Turning on..." or "Saving..." until the companion runs with the new settings. When the companion does not
-  accept a change, or stops with it, nothing is changed and the app says so.
+  accept a change, nothing is changed; when it stops with it, the settings before come back, unless the change only
+  closed something. The app says which.
 - A change signs the phone page out and ends a running camera view. The page says it, and changes made close
   together are written once.
 - "Reach this PC from anywhere" still shows the commands of Tailscale, another program; the last button turns the row on.
@@ -25,6 +26,7 @@ What the administrator owns (`/etc/soos/daemon.toml`) is step 2: one Save, one p
 - `soos_gui_onboarding::own_settings`: `Waiting` groups the changes in the window, the writer runs on the thread of the
   features: lock, owner and mode, the value that was shown, the candidate, the check, the rename, the restart, the way back.
 - `settings_state`: `Turn::Own`, `Acts::Number`, `asked` (what goes off in the same write).
+- The question of a row names what goes off in the same write, and asks for that too (review F55).
 - `camera_mode`, `camera_source` and `ipc_camera` moved to `soos-gui-onboarding` unchanged: `crates/gui/src` was 700 lines
   under BL7.
 
@@ -59,6 +61,12 @@ answer accepted, the old file put back after a change that only closed, no way b
 allowed, the file of another program overwritten by the way back, no time between two writes, no question, a question at each
 step of a number, no wait at the close, the window closed after a failure. "Root" and "time between two writes" were not
 caught at first: another barrier hid them. Their tests now ask for the exact message, and for the time alone.
+
+The independent review then found two faults that no test looked at, and three smaller ones: a line whose number was
+written by hand outside of its ends asked for a change by itself, at each frame (F54); turning the ring off turned the
+intruder alarm off without a word (F55); a question compared with the value that was read, not with the one on its way
+(F56); a press on close in one exact frame passed the question about the paused service (F57); two pages did not name
+the ten keys that setup keeps (F58). Each fault of the code was put back, and its new test fails.
 
 ## 5. Not checked
 

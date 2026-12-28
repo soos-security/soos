@@ -876,17 +876,33 @@ impl Reading {
     #[must_use]
     pub fn question_to(&self, entry: &Entry, to: &Value) -> Option<(&'static str, String)> {
         let own = self.known.questions(entry, to);
-        if let Some(first) = own.first() {
-            let texts: Vec<&str> = own.iter().map(|question| question.text).collect();
-            return Some((first.title, texts.join(" ")));
-        }
         let changes = entry.kind == Kind::Administrator || writes(entry);
-        let lowers = changes && entry.lowers(self.known.value(entry.name).as_ref(), to);
-        lowers.then(|| {
+        let lowers = |change: &Asked| {
+            soos_settings::entry(change.name)
+                .is_some_and(|entry| entry.lowers(change.from.as_ref(), &change.to))
+        };
+        let all = self.asked(entry, to);
+        let (title, mut text) = if let Some(first) = own.first() {
+            let texts: Vec<&str> = own.iter().map(|question| question.text).collect();
+            (first.title, texts.join(" "))
+        } else if changes && all.iter().any(lowers) {
             let state = self.known.shown(entry, to);
             let change = format!("{}: {state}. {}", entry.title, entry.sentence);
             ("This lowers the protection of this PC", change)
-        })
+        } else {
+            return None;
+        };
+        // What goes off in the same write.
+        let with: Vec<&str> = all
+            .iter()
+            .skip(1)
+            .filter(|change| change.to == Value::Switch(false))
+            .filter_map(|change| Some(soos_settings::entry(change.name)?.title))
+            .collect();
+        if !with.is_empty() {
+            text.push_str(&format!(" This also turns off: {}.", with.join(", ")));
+        }
+        Some((title, text))
     }
 
     /// The commands of `entry`: to turn it on, to turn it off, or those that the row shows.
