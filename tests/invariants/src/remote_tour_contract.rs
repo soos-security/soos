@@ -105,7 +105,7 @@ const PAGES: [(&str, &str, &str); 4] = [
     (
         "locked",
         "You decide",
-        "A message when someone tries a password. Each function can be turned off on the PC, in Settings, Phone.",
+        "A message when someone tries a password. Each function can be turned off on the PC, in Settings.",
     ),
 ];
 
@@ -119,7 +119,7 @@ const STEPS: [(&str, &str, &[&str]); 9] = [
     (
         "Battery level",
         "status",
-        &["battery_status = false", "remote.toml", RESTART],
+        &[APP, "battery_status = false", "remote.toml", RESTART],
     ),
     (
         "Remote lock and unlock",
@@ -131,7 +131,7 @@ const STEPS: [(&str, &str, &[&str]); 9] = [
     (
         "Find my PC",
         "ring",
-        &["ring = false", "remote.toml", RESTART],
+        &[APP, "ring = false", "remote.toml", RESTART],
     ),
     (
         "Internet access",
@@ -149,6 +149,7 @@ const STEPS: [(&str, &str, &[&str]); 9] = [
         "Failed-password history",
         "alerts",
         &[
+            APP,
             "password_alerts = false",
             "push_notifications = false",
             "offline_alerts = false",

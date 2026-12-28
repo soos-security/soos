@@ -177,7 +177,7 @@
           <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
         </button></h2>
         <div class="fold-body">
-          <p class="detail off-here" hidden>Off on this PC. It can be turned on in soos on the PC, in Settings.</p>
+          <p class="detail off-here" hidden>Off on this PC. Settings, Protection, in soos on the PC says how to turn it on.</p>
           <div class="fold-on">
             <p class="banner banner-bad small intruder-banner is-empty" role="status"></p>
             <button class="intruder-stop primary danger" type="button" hidden>Stop the sound</button>
@@ -370,7 +370,7 @@
         <summary class="row"><span class="row-title">Battery level</span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
         <p>The PC tab shows the battery level of the PC, whether it is charging and whether it is plugged in. The PC reads it from its power supply information; nothing else about the hardware is sent.</p>
         <p class="detail">Off: the PC stops reading its battery and the line disappears from this page.</p>
-        <p class="banner small">On the PC: set battery_status = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service</p>
+        <p class="banner small">On the PC: Settings in the soos desktop app, or set battery_status = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service</p>
         <button type="button" data-show="status">Show it</button>
       </details>
       <details name="guide">
@@ -384,7 +384,7 @@
         <summary class="row"><span class="row-title">Find my PC</span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
         <p>The phone can make this PC play one loud alarm at the volume and for the time you choose, to find it. After a passkey check every time, the PC plays the alarm, keeps the volume up while it rings, and restores the previous volume when it ends. An unlock on the PC stops it, and so does the Stop button.</p>
         <p class="detail">Off: the phone can no longer make this PC ring; a ring in progress still ends on its own.</p>
-        <p class="banner small">On the PC: set ring = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service, or run setup.sh --ring off. A running ring stops with Stop the ring or when it times out.</p>
+        <p class="banner small">On the PC: Settings in the soos desktop app, or set ring = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service, or run setup.sh --ring off. A running ring stops with Stop the ring or when it times out.</p>
         <button type="button" data-show="ring">Show it</button>
       </details>
       <details name="guide">
@@ -398,7 +398,7 @@
         <summary class="row"><span class="row-title">Failed-password history</span><svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
         <p>This page lists failed password attempts on the PC, read from the system journal: the time, the source (lock screen, sudo, login), the account class and the count, never the typed text.</p>
         <p class="detail">Off: the PC stops reading the journal and the list disappears; push alerts and offline alerts depend on it and stop too.</p>
-        <p class="banner small">On the PC: set password_alerts = false, push_notifications = false and offline_alerts = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service</p>
+        <p class="banner small">On the PC: Settings in the soos desktop app, or set password_alerts = false, push_notifications = false and offline_alerts = false in ~/.config/soos/remote.toml, then run: systemctl --user restart soos-remote.service</p>
         <button type="button" data-show="alerts">Show it</button>
       </details>
       <details name="guide">

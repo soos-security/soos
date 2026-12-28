@@ -170,3 +170,10 @@ The owner agreed to Geist. The page has one font file, 400 to 600, that the PC s
   ring off comes right after who may ring, and the limits come before the tools: the section grew on both sides, and
   RNG-F6 asks for these sentences near its start.
 - `GET /api/activity` is in `main` and needs a web session. The page does not call it yet: that is #921.2.
+- Texts that an independent review found out of date with the desktop app of today: the tour sent people to "Settings,
+  Phone" for every function (now "in Settings", PTR-S5); the intruder alarm said that the app can turn it on, while
+  Settings, Protection gives the line to write (PHI7); three rows of the guide named only the file, although the app has
+  their switch. Each new sentence is held by a contract.
+- Left on purpose: after a long pause the page can show the state of before for up to a second, as the page of `main`
+  does. The correction touches the way a passkey check survives a hidden page, so it goes with #921.2. There too:
+  "Nothing was recorded lately" while the PC keeps a history of locks.

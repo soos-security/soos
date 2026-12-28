@@ -1113,7 +1113,8 @@ approved picture is `Docs/prototypes/phone_app_prototype.html`; the movements ar
   a sheet; `style.css` the presses and the colours; `app.js` only calls `document.startViewTransition`, for the full
   screen of the camera on phones without element fullscreen, when the browser has it. Under `prefers-reduced-motion`
   every movement is removed and the page changes at once.
-- **Weight.** A first load is at most 260,000 bytes, pinned by PHI4 (225 kB before the new interface).
+- **Weight.** A first load is at most 260,000 bytes without the font, pinned by PHI4 (225 kB before the new
+  interface). The font adds 19.7 kB once: the browser keeps it.
 - **Start-up** (matrix BRV8–BRV11). Every load plays the curtain of `Docs/UI_MOTION.md` 14.2: the bands of the locked
   PC light up and fall into the cascade, in about 3.5 s. A touch, a key or the wheel ends it, and that gesture reaches
   nothing under it. The real state is written under it from the first moment. Nothing is created with reduced motion, on

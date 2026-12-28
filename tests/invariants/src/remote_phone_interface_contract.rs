@@ -358,6 +358,16 @@ fn test_phi7_a_function_that_is_off_keeps_its_place() {
     assert!(
         code.contains("\"Off on this PC. It can be turned on in soos on the PC, in Settings.\"")
     );
+    // The desktop app never turns `intruder_alarm` on: Settings gives the line to write.
+    let alarm = html
+        .split_once("<section class=\"card intruder fold\">")
+        .and_then(|(_, rest)| rest.split_once("</section>"))
+        .unwrap()
+        .0;
+    assert!(alarm.contains(
+        "Off on this PC. Settings, Protection, in soos on the PC says how to turn it on."
+    ));
+    assert!(!alarm.contains("It can be turned on in soos"));
     for line in [
         "ringFeedback",
         "locateFeedback",

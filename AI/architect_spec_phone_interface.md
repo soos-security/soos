@@ -362,7 +362,7 @@ One row per function, one open at a time. Every row is there even when its funct
 - "Arm the alarm" (no passkey), "Disarm the alarm" and the number (passkey), "Stop the sound" (no passkey, leaves it armed).
 - Ringing: "Someone typed 3 wrong passwords on the lock screen. The PC rings at full volume." Flashing: "The sound is over. The lock screen flashes until you disarm the alarm or unlock the PC."
 - Off: "It rings for 30 seconds. A closed lid or a switched-off PC cannot ring." Armed: "Disarming stops the alarm. It never unlocks the PC."
-- Function off (`intruder_alarm = false`): "Off on this PC. It can be turned on in soos on the PC, in Settings."
+- Function off (`intruder_alarm = false`): "Off on this PC. Settings, Protection, in soos on the PC says how to turn it on."
 
 **Lost mode.** Before: "Locks the PC at once and refuses the face, the phone and the security key. It stays on after a restart. Only an administrator can end it, on the PC." / "Turn on lost mode". After: "Face, phone and security key no longer open this PC. The screen is locked." / "An administrator ends it on the PC. It cannot be ended from a phone, so a stolen phone cannot either."
 
@@ -442,7 +442,7 @@ Four pages, each with the monitor (locked, open, open, locked), four dots, "Next
 1. "Your PC, in your pocket" / "See if it is locked, and lock it with one tap. This guide changes no setting."
 2. "Unlock it from anywhere" / "Your passkey is asked every time. With a security key or lost mode on, the phone cannot unlock." When Funnel is off the title is "Unlock it from your phone".
 3. "Find it, protect it" / "Make it ring, ask where it is, arm the alarm, or turn on lost mode."
-4. "You decide" / "A message when someone tries a password. Each function can be turned off on the PC, in Settings, Phone."
+4. "You decide" / "A message when someone tries a password. Each function can be turned off on the PC, in Settings."
 
 ## A browser that lacks something
 

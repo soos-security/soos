@@ -4251,7 +4251,7 @@ const TOUR_STEPS = [
   {
     state: "locked",
     title: "You decide",
-    text: "A message when someone tries a password. Each function can be turned off on the PC, in Settings, Phone.",
+    text: "A message when someone tries a password. Each function can be turned off on the PC, in Settings.",
   },
 ];
 // The second page on a PC that the Internet cannot reach.
