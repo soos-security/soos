@@ -5,7 +5,6 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use soos_cli::elevate::{ask, find_sudo_in, forget, run, ticket, SUDO_PATHS};
-use soos_cli::forward::Tool;
 use soos_cli::input::Key;
 use soos_cli::menu::{Menu, MenuAction, Privilege, ENTRIES};
 
@@ -57,16 +56,6 @@ fn test_scm8_the_other_entries_never_ask_for_root() {
         on(&mut menu, privilege, 0);
         assert!(matches!(menu.handle(Key::Enter), MenuAction::Run { .. }));
     }
-    let mut menu = Menu::new(false);
-    menu.allow_sudo();
-    on(&mut menu, Privilege::User, 0);
-    assert!(matches!(
-        menu.handle(Key::Enter),
-        MenuAction::Run {
-            tool: Tool::Setup,
-            ..
-        }
-    ));
 }
 
 #[test]

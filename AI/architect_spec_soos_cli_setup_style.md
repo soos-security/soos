@@ -34,7 +34,8 @@ keeps its signature and draws it, so SCL5 is unchanged.
    scrolls. Rule lines (`====`) become blank lines and the heading that a report starts with is dropped, as the page has a title.
 2. **Live** (`enroll enroll`, `enroll verify`): the same, but standard input stays the terminal, for the question before a
    template is saved, and each piece of text is written below the band as it comes, in a scroll region.
-3. **Hand-over** (`setup`): `soos-setup` is itself a full-screen program. It gets the whole terminal, as before.
+
+The setup wizard was a third way, with the whole terminal; its entry was removed on the same day (walkthrough 512).
 
 The terminal is out of raw mode during a run, so a Ctrl-C reaches the program and not the menu. A Ctrl-Z stops both and gives
 the screen back until `fg`. SIGTERM ends a program of the user, then the menu; `sudo` and a program of root cannot be

@@ -171,8 +171,7 @@ pub fn render_menu(frame: &mut Frame<'_>, menu: &Menu, look: Look) -> u16 {
     for (i, entry) in ENTRIES.iter().enumerate().skip(first).take(visible) {
         let who = match entry.privilege {
             Privilege::Root => " (root)",
-            Privilege::User if menu.is_root() => " (your user, not root)",
-            Privilege::User | Privilege::AnyUser => "",
+            Privilege::AnyUser => "",
         };
         let chosen = i == menu.selected();
         let sign = if chosen { look.sign("›", ">") } else { " " };

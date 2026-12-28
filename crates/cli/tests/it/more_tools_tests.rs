@@ -1,7 +1,7 @@
 //! SCF1–SCF3 (GitHub #832 PR 3): `setup`, `lights` and `lockstatus` forward to `soos-setup`,
 //! `soos-lights` and `soos-lockstatus` on exactly the PR 2 rule (sibling of `/proc/self/exe`,
-//! raw arguments, 127/126); the menu gains only their user-facing modes, and the setup wizard
-//! never runs from a root menu.
+//! raw arguments, 127/126); the menu gains only the user-facing modes of the two
+//! last, and never offers the setup wizard (owner decision of 2026-12-28).
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -125,11 +125,6 @@ fn test_scf3_menu_has_only_the_user_facing_modes_of_the_new_tools() {
     for (tool, args, privilege) in [
         (Tool::Lockstatus, &["--once"][..], Privilege::AnyUser),
         (Tool::Lights, &["probe", "list"][..], Privilege::AnyUser),
-        (
-            Tool::Setup,
-            &["--setup-script", "scripts/setup.sh"][..],
-            Privilege::User,
-        ),
     ] {
         let entry = ENTRIES.get(index_of(tool, args)).expect("entry");
         assert_eq!(entry.privilege, privilege, "{args:?}");
@@ -179,27 +174,13 @@ fn test_scf3_new_any_user_entries_run_for_a_user_and_for_root() {
     }
 }
 
+/// No package installs `soos-setup`: its entry only ever failed on an installed soos.
 #[test]
-fn test_scf3_setup_wizard_runs_for_a_user_and_never_from_a_root_menu() {
-    let setup = index_of(Tool::Setup, &["--setup-script", "scripts/setup.sh"]);
-    let mut menu = Menu::new(false);
-    select(&mut menu, setup);
+fn test_scf3_the_setup_wizard_is_not_a_menu_entry() {
+    assert!(ENTRIES.iter().all(|e| e.tool != Tool::Setup));
+    // It is still a subcommand.
     assert_eq!(
-        menu.handle(Key::Enter),
-        MenuAction::Run {
-            tool: Tool::Setup,
-            args: vec!["--setup-script".to_string(), "scripts/setup.sh".to_string()]
-        }
+        Tool::from_subcommand(OsStr::new("setup")),
+        Some(Tool::Setup)
     );
-
-    let mut menu = Menu::new(true);
-    select(&mut menu, setup);
-    assert_eq!(menu.handle(Key::Enter), MenuAction::None);
-    let notice = menu.notice().expect("a notice").to_string();
-    assert!(notice.contains("not as root"), "{notice}");
-    assert!(
-        notice.contains("soos-cli setup --setup-script scripts/setup.sh"),
-        "{notice}"
-    );
-    assert!(!notice.contains("sudo"), "{notice}");
 }
