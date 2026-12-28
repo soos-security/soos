@@ -1,8 +1,9 @@
 //! Crate rules of `soos-settings` (GitHub #920, matrix DUI59; `AGENTS.md` "Crate Granularity").
 //!
 //! The crate holds the catalogue of the Settings page as data and pure functions: no I/O, no
-//! clock, no egui, no logging, `#![forbid(unsafe_code)]`, `soos-protocol`, `toml` and the `toml_edit` below it only. The
-//! desktop app reads it, and later `soos-admin`; nothing that decides about a face does.
+//! clock, no egui, no logging, `#![forbid(unsafe_code)]`, `soos-protocol` and `toml` only. The
+//! desktop app reads it, and later `soos-admin`; nothing that decides about a face does. With `toml`
+//! comes `toml_edit`, the crate below it, which changes a text (GitHub #920.6).
 
 #![allow(
     clippy::unwrap_used,
