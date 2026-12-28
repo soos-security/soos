@@ -1,110 +1,88 @@
 # Candid Review Report
 
 - **Date**: 2026-12-28
-- **Target Branch**: `fix/gui-password-window`
-- **Base (merge-base)**: `c2093f1f`
-- **Reviewed-Diff-Fingerprint**: `bb47d8137de94feb479e3f37fbf1caa0c206d8d740aaf12c8c6debd994298578`
-- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/509_gui_password_window.md`, `Docs/GUI_APPLICATION.md`, `Docs/GUI_ONBOARDING_CRATE.md`, `crates/gui-onboarding/src/feature_control.rs`, `crates/gui-onboarding/src/privileged.rs`, `crates/gui/src/app.rs`, `crates/gui/src/app/tests.rs`, `crates/gui/tests/it/main.rs`, `crates/gui/tests/it/password_window_tests.rs`
+- **Target Branch**: `feat/soos-cli-setup-style`
+- **Base (merge-base)**: `565c788d`
+- **Reviewed-Diff-Fingerprint**: `d8bac5b5ad167205397f28938d7955ecb23fce8872e101c78c22c122dcd53921`
+- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_soos_cli_setup_style.md`, `AI/walkthroughs/510_soos_cli_setup_style.md`, `Docs/SOOS_CLI_CRATE.md`, `crates/cli/src/{elevate,input,lib,menu,padlock,privilege,report,slats,style,terminal,ui}.rs`, `crates/cli/tests/it/{elevate,input,menu,report,screen,terminal}_tests.rs`, `crates/cli/tests/it/main.rs`, `tests/invariants/src/soos_cli_contract.rs`
 
 ## 1. Executive Summary
 
-Second review, of the amended commit `ca3f6852` (GitHub #1047). The first review approved `ee9d38a5` with three minor
-findings; the full delta between the two commits was read, and all three are corrected. The app starts every `pkexec`
-with `--disable-internal-agent`, reads the start of its standard error in a thread, and names a session without a
-password window. No call site is missed, and the argument vectors and program paths are unchanged. No critical, major or
-minor defect is open; two suggestions of the first review stay, and one on layout is new.
+Third review. The three findings of the second review (fingerprint `b8751b39…`) are corrected, and each correction was replayed. No critical or
+major defect is open. Two minor findings remain; both are limits that do not lose data or give a right.
 
-Run by the reviewer on this commit: the `soos-gui` library tests (7 passed), its `it` suite (628 passed, 1 failed:
-`test_dui160_the_input_reaches_the_program`, the known failure of this NixOS host, which has no `/usr/bin/cat`), the
-`app::` window tests, which need the `readme-capture` feature (35 passed), `cargo fmt --all -- --check` (clean) and `scripts/candid_review.sh` (passed).
-Not run: clippy (the coordinator reports it clean), the full workspace gate, a Nix build of the package, and `pkexec`
-with a program. The real refusal by `pkexec` was checked from its manual and binary, not observed.
+How it was checked: the difference between the two frozen patches was read in full with its surroundings, and the `Drop` of the
+ratatui-core 0.1.2 terminal. Run on this state: `cargo test --locked -p soos-cli` (64 passed), the 12 invariants whose name holds
+`soos_cli`, clippy with `-D warnings` on the crate, `cargo fmt --all -- --check`: all pass. The debug binary was run on a pseudo-terminal inside
+`bwrap`, with a stand-in mounted over `/usr/bin/sudo` and fake sibling programs.
+Not run by the reviewer: the full workspace gate, the real `sudo` and a real enrolment (SCM12, pending for the owner).
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
-
-| Change | Justification |
+| Second finding | State |
 |---|---|
-| `crates/gui/tests/it/password_window_tests.rs` added, five `test_dui164_*` tests | New contract, matrix row DUI164 |
-| `crates/gui/tests/it/main.rs`: one `mod` line added | Registers the new module |
-| `crates/gui/src/app/tests.rs`: `test_dui164_the_dialog_says_what_to_do_without_a_password_window` added at the end | New contract, matrix row DUI164 |
+| 1 Ctrl-Z during the setup wizard (MAJOR) | Corrected. Replayed from bash: the menu and the wizard stop, the shell answers, `fg` goes on with both, and the menu ends normally |
+| 2 SIGHUP sent by hand | Corrected. Replayed at the password: the menu stays until `sudo` ends, the next shell line goes to the shell, the echo is back |
+| 3 Full rewriting of the running page | Corrected. 3 s at 100 x 34: 33 KB instead of 266 KB; the cursor is shown once per second and hidden again before the page is written |
 
-The patch removes no assertion and no test attribute, adds no `#[ignore]`, `should_panic` or tolerance, and edits no
-existing test.
+## 2. Test Changes
+
+No assertion is removed, and there is no new `#[ignore]`, `should_panic` or tolerance, and no inline test module. No test changed
+since the second review.
+
+- `tests/invariants/src/soos_cli_contract.rs`, SCL11: relaxed on purpose, justified by item (3) of ADR 2026-12-28 (owner decision).
+  `elevate.rs` may hold one `Command::new` and the two absolute `sudo` paths; every ban still applies to it.
+- `crates/cli/tests/it/menu_tests.rs`: its header comment only.
+- `AI/VERIFICATION_MATRIX.md`: SCL4 is scoped to a menu without `sudo`; SCL15 (pending) moves its root part to SCM12 (pending).
+- New: `elevate_tests.rs`, `report_tests.rs`, `screen_tests.rs`, `terminal_tests.rs`, two cases in `input_tests.rs`.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Missed call sites: searched the whole repository. The only starts of `pkexec` are the profile list, `pkexec_status`,
-  the template import and `run_program`; all use `pkexec_command`. `draft.rs` and `feature_control.rs` name
-  `PKEXEC_PROGRAM` only as a runner program, which `program_command` turns into `pkexec_command`. The CLI, companion, setup wizard, admin CLI
-  and Quickshell files start none. PASS
-- Option: the manual and `--help` of polkit 127 document `--disable-internal-agent`. It is placed before the program,
-  so the vector after it, which selects the polkit action, is unchanged. PASS
-- Classification: the binary holds the exact text "Error executing command as another user: No authentication agent
-  found." and separate texts for "Not authorized" and "Request dismissed". The text is in none of the 25 translation
-  catalogues shipped with polkit 127. 126 stays "password not given"; any other 127 stays "not allowed". PASS
-- The refusal reaches `note_result` as the exact constant from all paths (`save_system`, `run_checked`, list, import,
-  status), so the dialog opens. The dialog and its
-  words are now tested. PASS
-- NixOS: `"/usr/bin/pkexec"` still occurs once, in `privileged.rs`, where `nix/package.nix` replaces it.
-  `program_command` compares with the same constant, so the redirection holds after the substitution. PASS
-- Walkthrough: the journal of the host shows four failures with "No session for cookie", and `polkitd` replaced about
-  0.1 s after the agent had registered. PASS
-- Advice for a desktop that starts no agent: the dialog now also says to start the polkit agent. PASS
+- `handed`: set only around `.status()`; the default action comes before the `stop` flag, which `back_to_keys` clears, so no old
+  Ctrl-Z acts on a later run: PASS. Without a shell: FINDING 1.
+- `terminal_is_gone`: a SIGHUP alone leaves the terminal writable, so the wait goes on; after a real hang-up the write fails: PASS (both replayed).
+- `watch` with a program as root and SIGTERM: the menu waits, the program keeps the keyboard and its question, then the menu ends: PASS (replayed).
+- `watch` with a program of the user and SIGTERM: the program is ended and waited for, the terminal is given back: PASS (replayed).
+- Tiny windows, resizing, `Report::rows`: unchanged since the second review: PASS.
 
 ### PAM Concurrency & Deadlines
 
-- `crates/pam` is untouched. PASS
-- Reader thread: it drains standard error to the end, so a program that writes much never blocks. It is joined only on
-  127, where `pkexec` normally ran nothing that could hold the pipe. A background child left after a success does not
-  delay the result (tested with `sleep 5 &`). PASS
-- Standard error is piped only by the paths that start `pkexec` (`run_asking` sets it itself); every other program gets
-  `/dev/null` as before this change, so no reader thread is started for `systemctl`. PASS
-- Oversized list and deadline: the child is still killed and reaped, `Complaint` is dropped without a join, and the
-  thread ends with the pipe. Every started child is waited for on each normal path, so no new zombie. PASS
+No PAM code is touched. PASS.
 
 ### Panic Safety & Fail-Closed
 
-- No `unwrap`, `expect` or indexing added in production code. A thread that cannot start or that panics gives the older
-  "not allowed" words. No failure becomes a success. PASS
+- Terminal closed (its other side is closed) on the menu, the running page, a live program as root, the password, the setup
+  wizard and a result: exit 129 each time, within 0.5 s, no process left and no panic text: PASS (replayed).
+- `repaint` shows the cursor on the old terminal first, so its `Drop` writes nothing; when that write fails, the error reaches
+  `drive` and `leave` does not drop it: PASS.
+- Ctrl-C at the password goes back to the menu and starts nothing: PASS (replayed).
 
 ### Test Integrity & Anti-Weakening
 
-- The new tests fail without the option, without the classification, or if the reader blocked. The new
-  `test_dui164_a_program_named_pkexec_gets_the_option` fails if `program_command` loses the redirection that Save and the
-  switches rely on. PASS
+PASS for the contracts. The signal paths have few automatic tests: FINDING 2.
 
 ### Memory, Bounds & Secrets
 
-- At most 512 bytes of standard error are kept, in the reader thread, and only a boolean leaves it. Nothing is shown or
-  logged. The template still goes through standard input only. PASS
-- `pkexec_status` no longer passes the standard error of the program to the terminal. PASS
+No change since the second review: the password is read by `sudo` only, the capture is bounded, its layout is linear. PASS.
 
 ### Supply Chain & Automation
 
-- No dependency, script or workflow change. PASS
+No dependency, workflow or script changes. PASS.
 
 ### English-Only Policy
 
-- Code, documents and commit message are in English. PASS
+PASS.
 
 ## 4. Detailed Findings & Action Items
 
-Corrected since the first review: the redirection of `PKEXEC_PROGRAM` and the dialog have tests, the dialog names both
-remedies, and standard error is piped for `pkexec` only, as the comment of `ProgramRunner::run` now says.
-
-- **[SUGGESTION]** `crates/gui-onboarding/src/privileged.rs:391` — if the app is killed while the password window is
-  open, the helper later writes to a pipe without a reader, and a Rust `eprintln!` then panics; `/dev/null` did not have
-  this effect. The action fails and nothing is reported as saved, so this is only worth knowing.
-- **[SUGGESTION]** `crates/gui/src/app.rs:1607` — the question before closing with a paused service shows the cause
-  without the advice that the other dialog gives.
-
-- **[SUGGESTION]** `crates/gui-onboarding/src/feature_control.rs:581`, `Docs/GUI_APPLICATION.md:258` — the two edited
-  lines are much longer than the text around them; wrap them.
+1. **[MINOR]** `crates/cli/src/terminal.rs:616` (`hand_over`) — when no shell started the menu (a terminal window that runs `soos-cli` itself), a
+   Ctrl-Z during the setup wizard stops the menu for good, since its handler sends SIGSTOP, while the kernel stops nothing else. The wizard goes on,
+   but at its end the window answers no more and must be closed. Read, not replayed. The code records this limit with its upgrade path, but
+   `Docs/SOOS_CLI_CRATE.md` section 3.1 does not. Not blocking: no package installs `soos-setup`, and closing the window ends the menu.
+2. **[MINOR]** `crates/cli/tests/it/terminal_tests.rs` — Ctrl-Z, a hang-up and SIGTERM during a run have no automatic test, although three rounds
+   of review found defects there. They do not need `sudo`: the test bench on a pseudo-terminal can already send signals. A closed terminal
+   and SIGTERM during a run would be the two cheapest. Not blocking.
 
 ## 5. Final Verdict
-
-No critical, major or minor finding.
 
 **VERDICT: APPROVED**

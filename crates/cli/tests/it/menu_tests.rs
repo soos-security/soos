@@ -1,6 +1,6 @@
 //! SCL3–SCL4: the menu model. Every entry is a subcommand of `soos-admin` or `soos-enroll` run
 //! through the forwarding rule; an entry that needs root is run only when the menu runs as
-//! root, otherwise its exact command is shown and nothing runs (the menu never calls `sudo`).
+//! root, or through `sudo` (SCM8); without it the exact command is shown and nothing runs.
 
 use soos_cli::forward::Tool;
 use soos_cli::input::Key;
