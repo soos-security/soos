@@ -252,7 +252,15 @@ every `pkexec systemctl`. Under an install prefix other than `/usr` the policy i
 installed (polkit reads only `/usr/share/polkit-1/actions`, and the binaries are not at the
 annotated paths): the GUI then keeps the generic dialog.
 
-Verification: `crates/gui/tests/it/profiles_lazy_load_tests.rs` (rows GLP1–GLP6).
+**The password is asked for in a window, never in a terminal** (GitHub #1047, matrix DUI164). Every `pkexec` starts with
+`--disable-internal-agent` (`privileged::pkexec_command`): without a polkit agent it would ask in the terminal that the
+app was started from. The app then says "The window that asks for the administrator password is not available in this
+session" (`NO_PASSWORD_WINDOW`) and to log out and in again or to start a polkit agent. The cause is read from the standard error of `pkexec`, of
+which only the first 512 bytes are looked at; nothing of it is shown or logged. Two reasons for a missing window: the
+desktop starts no agent (Hyprland and Sway start none by themselves), or polkit was restarted after the agent had
+registered, as a system update can do; restarting the agent is then enough.
+
+Verification: `crates/gui/tests/it/profiles_lazy_load_tests.rs` (rows GLP1–GLP6) and `password_window_tests.rs` (DUI164).
 
 ## 1c. Guided Enrollment Liveness (GitHub #217 / #218)
 
