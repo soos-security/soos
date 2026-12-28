@@ -47,6 +47,10 @@ Scope {
             root.off();
             return;
         }
+        // The end of a scan is judged with the face of that scan: the face changes after the state,
+        // but for the first line, which has no face before it (GitHub #1049).
+        if (root.face === null)
+            root.face = face;
         root.state = parsed.state;
         root.remoteView = parsed.remoteView;
         root.alarm = parsed.alarm;

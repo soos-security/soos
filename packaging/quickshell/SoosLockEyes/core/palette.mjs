@@ -1,5 +1,5 @@
 // Colours of the bar (GitHub #1045). A palette holds one ink per look: `calm`, `scan`, `miss`
-// (face not recognised, wrong password), `ok` (unlocked) and `alarm`. Without a palette the
+// (refused: a face or a password), `ok` (unlocked) and `alarm`. Without a palette the
 // painter uses CLASSIC, the colours of the reference render. BRAND is the soos design (the
 // values of crates/gui/src/theme.rs); systemPalette() builds one from the desktop's colours.
 
@@ -8,7 +8,8 @@ import { COLOURS } from "./constants.mjs";
 const PALE = "#EDF1FF";
 const BLUE = "#0047BB";
 const WINE = "#93243F";
-const AMBER = "#F5B547";
+/// A refusal: the first one that is readable on the bar.
+const REDS = ["#FF4D5E", "#FF8A8F", "#C4122F"];
 const MINT = "#7FE0A8";
 const PINK = "#E59BDC";
 /// Least WCAG contrast of the eyes against the bar.
@@ -86,15 +87,20 @@ export const CLASSIC = Object.freeze({
   alarm: classicInk("a", COLOURS.alarm, COLOURS.haloAlarm),
 });
 
-/// A palette of one bar colour and one eye colour; amber, mint and pink only where they are
+/// A palette of one bar colour and one eye colour; red, mint and pink only where they are
 /// readable on the bar. The alarm always looks the same.
 function build(name, module, lit) {
   const readable = (hex) => (contrast(hex, module) >= MIN_CONTRAST ? hex : lit);
+  let red = lit;
+  for (let i = REDS.length - 1; i >= 0; i--) {
+    // bound: three candidates, the first one wins
+    if (contrast(REDS[i], module) >= MIN_CONTRAST) red = REDS[i];
+  }
   const heart = readable(PINK);
   return Object.freeze({
     calm: ink(`${name}-n`, module, lit, heart, 0.16),
     scan: ink(`${name}-s`, module, lit, heart, 0.22),
-    miss: ink(`${name}-m`, module, readable(AMBER), heart, 0.16),
+    miss: ink(`${name}-m`, module, red, heart, 0.16),
     ok: ink(`${name}-o`, module, readable(MINT), heart, 0.16),
     alarm: ink(`${name}-a`, WINE, PALE, PINK, 0.2),
   });
