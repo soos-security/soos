@@ -2,30 +2,28 @@
 // `soos-remote phone` opens `/#enroll=<code>`. The page pre-fills the enrollment code, drops the
 // fragment with history.replaceState, never offers the feature tour on that landing, and shows
 // an "Open in the soos app" intent link naming the package, carrying the origin and no code,
-// with the APK download as the browser fallback. Over Funnel without a session the page shows
-// the sign-in screen with the hint to connect Tailscale. The auth state is a synthetic body
-// fulfilled in the browser.
+// with the APK download as the browser fallback. Every landing opens "Link this phone" (GitHub
+// #921); over Funnel it says to connect Tailscale in place of the code. The auth state is a
+// synthetic body fulfilled in the browser.
 import {
   test,
   expect,
   openApp,
+  openTab,
   fulfillJson,
   ensureWebAuthnSurface,
   SIGN_IN_AUTH_STATE,
+  TAILNET_AUTH_STATE,
+  NO_SESSION_AUTH_STATE,
   appText,
 } from "../fixtures.mjs";
 
-// A tailnet visit where enrollment is open (the shape of AuthStateView).
-const TAILNET_ENROLL_STATE = {
-  mode: "tailnet",
-  authenticated: true,
-  passkeys: true,
-  unlock_enabled: true,
-  enrollment: true,
-};
+// A tailnet visit of a new phone where enrollment is open (the shape of AuthStateView).
+const TAILNET_ENROLL_STATE = { ...NO_SESSION_AUTH_STATE, enrollment: true };
 const CODE = "ABCDE-FGHJK";
 const OPEN_IN_APP_TEXT = "Open in the soos app";
-const FUNNEL_HINT_TEXT = "Connect Tailscale on this phone, then scan again";
+const FUNNEL_HINT_TEXT =
+  "This page came over the Internet. To link this phone, connect Tailscale on it, with Tailscale DNS on, then scan the code again.";
 
 // The intent link of spec §3.1 step 3 for the page's own origin.
 function intentLink(origin) {
@@ -70,7 +68,7 @@ test("an enroll link pre-fills the code, drops the fragment and offers no tour",
   const history = await page.evaluate(() => window.soosHistoryRecord);
   expect(history.push).toBe(0);
   expect(history.replace).toBeGreaterThanOrEqual(1);
-  await expect(page.locator("section.tour")).toBeHidden();
+  await expect(page.locator("dialog.tour")).toBeHidden();
   // The tour is not marked as seen either: it is only not offered on this landing.
   expect(await page.evaluate(() => Object.keys(window.localStorage))).toEqual([]);
 });
@@ -94,24 +92,49 @@ test("an enroll link shows the Open in the soos app intent link", async ({ page,
 
 test("without an enroll link no intent link is shown", async ({ page, app }) => {
   await ensureWebAuthnSurface(page);
-  await fulfillJson(page, "/api/auth/state", TAILNET_ENROLL_STATE);
+  await fulfillJson(page, "/api/auth/state", { ...TAILNET_AUTH_STATE, enrollment: true });
   await openApp(page, app);
+  // The page opens on the PC; "Link this phone" is one tap away, in Settings.
+  await expect(page.locator("#state")).toHaveText("Unlocked");
+  await expect(page.locator("#enroll")).toBeHidden();
+  await openTab(page, "settings");
+  await page.getByRole("button", { name: "Add a passkey" }).click();
   await expect(page.locator("#enroll")).toBeVisible();
   await expect(page.locator("#enroll-code")).toHaveValue("");
   await expect(page.getByRole("link", { name: OPEN_IN_APP_TEXT })).toHaveCount(0);
-  await expect(page.getByText(FUNNEL_HINT_TEXT)).toHaveCount(0);
+  await expect(page.locator("p.pairing")).toBeHidden();
+  await expect(page.getByText(FUNNEL_HINT_TEXT)).toBeHidden();
 });
 
-test("an enroll link over Funnel shows the sign-in screen with the Tailscale hint", async ({ page, app }) => {
+test("an enroll link over Funnel says to connect Tailscale and scan again", async ({ page, app }) => {
   await ensureWebAuthnSurface(page);
   await fulfillJson(page, "/api/auth/state", SIGN_IN_AUTH_STATE);
   await openApp(page, app, { tourSeen: false, hash: `#enroll=${CODE}` });
-  await expect(page.locator("#login")).toBeVisible();
+  await expect(page.locator("#enroll")).toBeVisible();
   await expect(page.getByText(FUNNEL_HINT_TEXT)).toBeVisible();
+  // The code is refused there: no field and no button for it, and a way to sign in instead.
+  await expect(page.locator("#enroll-code")).toBeHidden();
+  await expect(page.locator("#enroll-button")).toBeHidden();
+  await expect(page.getByRole("link", { name: OPEN_IN_APP_TEXT })).toBeVisible();
   await expect.poll(() => page.evaluate(() => window.location.hash)).toBe("");
   expect(page.url()).not.toContain(CODE);
-  await expect(page.locator("#enroll")).toBeHidden();
-  await expect(page.locator("section.tour")).toBeHidden();
+  await expect(page.locator("#login")).toBeHidden();
+  await expect(page.locator("dialog.tour")).toBeHidden();
+  await page.locator(".enroll-sign-in").click();
+  await expect(page.locator("#login")).toBeVisible();
+});
+
+test("a signed-in phone that opens a pairing link reaches its screen", async ({ page, app }) => {
+  await ensureWebAuthnSurface(page);
+  await fulfillJson(page, "/api/auth/state", { ...SIGN_IN_AUTH_STATE, authenticated: true, session: true });
+  await openApp(page, app, { hash: `#enroll=${CODE}` });
+  await expect(page.locator("#enroll")).toBeVisible();
+  await expect(page.getByRole("link", { name: OPEN_IN_APP_TEXT })).toBeVisible();
+  await expect(page.getByText(FUNNEL_HINT_TEXT)).toBeVisible();
+  await expect(page.locator("#enroll-code")).toBeHidden();
+  await expect(page.locator(".enroll-sign-in")).toBeHidden();
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(page.locator("#state")).toBeVisible();
 });
 
 // Records every request of the page: method, URL and body.
@@ -176,7 +199,7 @@ test("an enroll landing sends no request with the code and stores nothing", asyn
   await fulfillJson(funnel, "/api/auth/state", SIGN_IN_AUTH_STATE);
   const funnelRequests = recordRequests(funnel);
   await openApp(funnel, app, { tourSeen: false, hash: `#enroll=${CODE}` });
-  await expect(funnel.locator("#login")).toBeVisible();
+  await expect(funnel.locator("#enroll")).toBeVisible();
   await expect.poll(() => funnel.evaluate(() => window.location.hash)).toBe("");
   const history = await funnel.evaluate(() => window.soosHistoryRecord);
   expect(history.push).toBe(0);

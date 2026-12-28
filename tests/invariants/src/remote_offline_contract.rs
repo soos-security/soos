@@ -492,13 +492,20 @@ fn test_roa_s3_no_network_identifiers_and_notice_fields() {
 /// Test 34 (ROA9, ROA-S4): the page's "Offline history" card is built at run time (no markup
 /// id, RMC-S50) and filled with fixed strings through `setText`, fetched from `/api/offline`; the service worker shows a
 /// back-online notice under its own tag.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: a card
+/// "Offline history" built at run time, its own list, "Sleep", "Shutdown or crash", "No offline
+/// period recorded". Now: the periods are lines of the thread of the day, "Asleep", "Shut down or
+/// crashed", and "Nothing was recorded lately" only when both histories were read and are empty. The
+/// thread still erases itself when the person signs out.
 #[test]
 fn test_roa_s4_page_card_and_service_worker() {
-    // The page id set is pinned by RMC-S50: the card is built at run time, with no markup id.
+    // The page id set is pinned by RMC-S50: the thread has no id. Only the guide names the function.
     let index = read(INDEX);
+    assert!(!index.contains("id=\"offline"), "no offline id");
     assert!(
-        !index.contains("offline"),
-        "index.html is unchanged (no offline markup)"
+        index.contains("<section class=\"card thread\">"),
+        "the thread of the day"
     );
     let app = read(APP_JS);
     for needle in [
@@ -508,13 +515,12 @@ fn test_roa_s4_page_card_and_service_worker() {
         "function renderOffline(view)",
         "network_lost: \"Network lost\"",
         "wifi_disabled: \"Wi-Fi turned off\"",
-        "sleep: \"Sleep\"",
-        "shutdown_or_crash: \"Shutdown or crash\"",
-        "No offline period recorded",
-        "offlineSection.className = \"card offline\";",
-        "offlineSection.hidden = true;",
-        "setText(offlineTitle, \"Offline history\");",
-        "pushSection.parentNode.insertBefore(offlineSection, pushSection);",
+        "sleep: \"Asleep\"",
+        "shutdown_or_crash: \"Shut down or crashed\"",
+        "lines.length === 0 && alertsView !== null && offlineView !== null ? \"Nothing was recorded lately.\" : \"\";",
+        ".concat(offlineLines())",
+        "rows.slice(0, OFFLINE_HISTORY_SHOWN)",
+        "The times this PC was offline are not recorded on this PC.",
         "Offline alerts unavailable: the history file on the PC was refused",
         "Network changes are not monitored on this PC (NetworkManager not found); sleep and shutdown are",
     ] {
@@ -524,16 +530,34 @@ fn test_roa_s4_page_card_and_service_worker() {
     let render_end = render_at + app[render_at..].find("\n}\n").unwrap();
     let render = &app[render_at..render_end];
     assert!(
-        render.contains("setText("),
-        "renderOffline writes through setText"
+        render.contains("renderThread();"),
+        "renderOffline draws the thread"
     );
-    for forbidden in [
-        "innerHTML",
-        "insertAdjacentHTML",
-        "outerHTML",
-        ".textContent =",
+    let function = |name: &str| {
+        let at = app
+            .find(&format!("function {name}("))
+            .unwrap_or_else(|| panic!("function {name}"));
+        &app[at..at + app[at..].find("\n}\n").unwrap()]
+    };
+    assert_eq!(
+        function("threadLine").matches("setText(").count(),
+        4,
+        "a line writes its time, title, detail and number through setText"
+    );
+    for name in [
+        "renderOffline",
+        "renderThread",
+        "threadLine",
+        "offlineLines",
     ] {
-        assert!(!render.contains(forbidden), "renderOffline: {forbidden}");
+        for forbidden in [
+            "innerHTML",
+            "insertAdjacentHTML",
+            "outerHTML",
+            ".textContent = ",
+        ] {
+            assert!(!function(name).contains(forbidden), "{name}: {forbidden}");
+        }
     }
     let fetch_status_at = app.find("function fetchStatus(").unwrap();
     let fetch_status_end = fetch_status_at + app[fetch_status_at..].find("\n}\n").unwrap();
@@ -549,8 +573,10 @@ fn test_roa_s4_page_card_and_service_worker() {
     let login_end = login_at + app[login_at..].find("\n}\n").unwrap();
     let login = &app[login_at..login_end];
     assert!(
-        login.contains("offlineSection.hidden = true") && login.contains("offlineHistory"),
-        "showLogin hides the offline card and clears its list"
+        login.contains("forgetAnswers();")
+            && function("forgetAnswers").contains("offlineView = null;")
+            && function("forgetAnswers").contains("clearChildren(day.querySelector(\"ol\"));"),
+        "showLogin forgets the offline periods and clears the thread"
     );
     let sw = read(SW_JS);
     assert!(
@@ -563,8 +589,8 @@ fn test_roa_s4_page_card_and_service_worker() {
     );
     let css = read(STYLE);
     assert!(
-        css.contains(".offline-history"),
-        "style.css styles the list"
+        css.contains(".line[data-kind=\"off\"] .line-mark::before"),
+        "style.css styles an offline period"
     );
 }
 

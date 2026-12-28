@@ -610,6 +610,12 @@ fn test_rmc_s37_push_modules_never_log_and_types_are_redacted() {
 /// Test 48 (RMC-S38, RMC73, W-11, §9): the worker always shows a notification and does
 /// nothing else; the page registers it, asks permission from a user gesture before
 /// subscribing, and offers the three buttons.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: the words
+/// of the three buttons were set by the script, "Enable notifications", "Send test notification",
+/// "Disable notifications", and "Push sender not running on the PC". Now: they are in the markup, all
+/// three hidden until the page knows what applies: "Turn on notifications", "Send a test", "Turn
+/// off", and "The push sender is not running on the PC".
 #[test]
 fn test_rmc_s38_page_and_service_worker() {
     let sw = read("crates/remote/assets/sw.js");
@@ -656,12 +662,9 @@ fn test_rmc_s38_page_and_service_worker() {
         "push-subscribe",
         "push-unsubscribe",
         "push-test",
-        "Enable notifications",
-        "Send test notification",
-        "Disable notifications",
         "On iPhone, notifications need the home-screen app (iOS 16.4 or later); this browser does not support them",
         "Notifications must be re-enabled on this phone",
-        "Push sender not running on the PC",
+        "The push sender is not running on the PC",
         "soos-remote push reset",
     ] {
         assert!(app.contains(needle), "app.js must contain {needle}");
@@ -686,6 +689,13 @@ fn test_rmc_s38_page_and_service_worker() {
         index.contains("id=\"push\""),
         "index.html has the push card"
     );
+    for button in [
+        "<button id=\"push-enable\" type=\"button\" class=\"primary\" hidden><svg class=\"icon\" aria-hidden=\"true\"><use href=\"#i-bell\"/></svg>Turn on notifications</button>",
+        "<button id=\"push-test\" type=\"button\" hidden>Send a test</button>",
+        "<button id=\"push-disable\" type=\"button\" hidden>Turn off</button>",
+    ] {
+        assert!(index.contains(button), "index.html has {button}");
+    }
 }
 
 // ---------------------------------------------------------------------------------------

@@ -49,6 +49,10 @@ fn test_rja11_production_follower_uses_the_scoped_argv() {
 }
 
 /// RJA11 (#587, #588): documentation, setup hint and page text.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): the state
+/// `starting` still has a sentence of its own. Before: "Password alerts catching up with the system
+/// journal". Now: "The PC is still reading its journal".
 #[test]
 fn test_rja11_documentation_setup_hint_and_page_text() {
     let doc = read(REMOTE_DOC);
@@ -69,7 +73,9 @@ fn test_rja11_documentation_setup_hint_and_page_text() {
         "{SETUP_SH} linger hint"
     );
     let js = read(APP_JS);
-    assert!(js.contains("\"Password alerts catching up with the system journal\""));
+    assert!(js.contains(
+        "return [\"The PC is still reading its journal\", \"The attempts come when it is done\"];"
+    ));
     assert!(!js.contains("\"Password alerts starting\""));
 }
 

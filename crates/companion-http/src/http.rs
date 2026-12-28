@@ -273,6 +273,10 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
+/// `Content-Type` of the one file that a browser may keep: the font of the page, whose name carries
+/// the hash of its bytes (GitHub #921 section 9).
+pub const FONT_CONTENT_TYPE: &str = "font/woff2";
+
 /// The §2.8 headers carried by every response, streams included.
 const MANDATORY_HEADERS: &str = "Cache-Control: no-store\r\n\
     Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; \
@@ -304,6 +308,9 @@ pub fn encode_response_head(response: &Response) -> Vec<u8> {
         response.content_type,
         response.body.len()
     );
+    if response.status == 200 && response.content_type == FONT_CONTENT_TYPE {
+        out = out.replacen("no-store", "private, max-age=31536000, immutable", 1);
+    }
     for (name, value) in &response.extra_headers {
         out.push_str(name);
         out.push_str(": ");

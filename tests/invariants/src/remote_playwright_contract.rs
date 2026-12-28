@@ -60,6 +60,13 @@ const IMAGE_PREFIX: &str = "readonly PLAYWRIGHT_IMAGE=\"mcr.microsoft.com/playwr
 
 /// `(spec file, test titles it must define)`: the RXB behaviours of the owner decision, plus the
 /// web start-up brand reveal (GitHub #709 PR 3, architect spec 3.8, N6; recorded migration 3.7).
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12): each spec file states the
+/// words, the tabs and the start-up of the new page, with every check of before. Titles that named
+/// what is gone: "an enroll link over Funnel shows the sign-in screen with the Tailscale hint", "the
+/// state numeral animates and the buttons transition", "without Path2D the reveal adds nothing" and
+/// "the contour paths are parsed once" have the four new ones below in their place. New: the pages of
+/// the tour, the guide, and the lock that needs a session.
 const SPECS: [(&str, &[&str]); 7] = [
     (
         "tests/browser/specs/signin.spec.mjs",
@@ -73,6 +80,8 @@ const SPECS: [(&str, &[&str]); 7] = [
             "alerts card lists the failed passwords",
             "offline history card lists both periods, newest first",
             "status, battery, alerts and offline cards",
+            "a hidden page closes the question and sends nothing",
+            "the lock is asked for once from another tab",
         ],
     ),
     // The `#enroll=` landing of the pairing QR code (GitHub #735, spec
@@ -83,7 +92,8 @@ const SPECS: [(&str, &[&str]); 7] = [
             "an enroll link pre-fills the code, drops the fragment and offers no tour",
             "an enroll link shows the Open in the soos app intent link",
             "without an enroll link no intent link is shown",
-            "an enroll link over Funnel shows the sign-in screen with the Tailscale hint",
+            "an enroll link over Funnel says to connect Tailscale and scan again",
+            "a signed-in phone that opens a pairing link reaches its screen",
             "a malformed enroll fragment is dropped and never pre-filled",
             "an enroll landing sends no request with the code and stores nothing",
         ],
@@ -93,13 +103,16 @@ const SPECS: [(&str, &[&str]); 7] = [
         &[
             "the tour shows once, then is remembered",
             "with a blocked storage the tour shows again after a reload",
+            "the four pages end with Start, and Escape leaves at any time",
+            "the guide says what each function does and leads to it",
         ],
     ),
     (
         "tests/browser/specs/motion.spec.mjs",
         &[
             "no element animates or transitions",
-            "the state numeral animates and the buttons transition",
+            "the buttons transition and nothing moves by itself",
+            "a row that leads to another tab moves the focus and shows the place",
         ],
     ),
     (
@@ -108,6 +121,7 @@ const SPECS: [(&str, &[&str]); 7] = [
             "sign-in is disabled with the fixed sentence",
             "unlock is disabled with the fixed sentence, status still works",
             "lock keeps working on an unlocked PC",
+            "lock is off where it needs a session that this browser cannot open",
             "with WebAuthn no passkey sentence is shown",
             "the status is polled every STATUS_POLL_MS instead",
             "the push card names the missing feature and hides its buttons",
@@ -127,7 +141,7 @@ const SPECS: [(&str, &[&str]); 7] = [
             "a modifier combination skips without losing its default action",
             "a hidden page skips the reveal",
             "with reduced motion the reveal adds nothing",
-            "without Path2D the reveal adds nothing",
+            "without the animation interface the reveal adds nothing",
             "an exception in a frame tears the overlay down at once",
             "a stalled frame loop is ended by the hard cap",
             "no inline style is left on the cards after the end",
@@ -143,7 +157,7 @@ const SPECS: [(&str, &[&str]); 7] = [
             "Lock now works once the reveal has ended",
             "an exception during setup leaves no overlay and no listener",
             "the frame loop stops after the reveal",
-            "the contour paths are parsed once",
+            "the start-up creates nothing while it runs",
         ],
     ),
 ];
