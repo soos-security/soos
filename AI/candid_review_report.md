@@ -1,100 +1,110 @@
 # Candid Review Report
 
 - **Date**: 2026-12-28
-- **Target Branch**: `feat/lock-eyes-fixed-bar`
-- **Base (merge-base)**: `dd2839b9`
-- **Reviewed-Diff-Fingerprint**: `caf2e1b829566e61dc24311b5a8b701c5a6523cbb9ba3400febfa991f68022f9`
-- **Audited Files**: `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_lock_eyes_mascot.md`, `AI/walkthroughs/508_lock_eyes_fixed_bar.md`, `Docs/LOCKSCREEN_WIDGET.md`, `packaging/quickshell/SoosLockDesigns/Eyes.qml`, `packaging/quickshell/SoosLockEyes/LockEyesEyes.qml`, `packaging/quickshell/SoosLockEyes/core/brain.mjs`, `packaging/quickshell/SoosLockEyes/core/constants.mjs`, `packaging/quickshell/SoosLockEyes/core/gesture.mjs`, `packaging/quickshell/SoosLockEyes/core/giant.mjs`, `packaging/quickshell/SoosLockEyes/core/index.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_canvas.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_eyes.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_fast.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_plan.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_texture.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_walker.mjs`, `packaging/quickshell/SoosLockEyes/core/moods.mjs`, `packaging/quickshell/SoosLockEyes/core/padlock.mjs`, `packaging/quickshell/SoosLockEyes/core/painter.mjs`, `packaging/quickshell/SoosLockEyes/core/palette.mjs`, `packaging/quickshell/SoosLockEyes/core/pointer.mjs`, `packaging/quickshell/SoosLockEyes/core/shape.mjs`, `packaging/quickshell/SoosLockEyes/core/stage.mjs`, `packaging/quickshell/SoosLockEyes/core/stagepaint.mjs`, `packaging/quickshell/SoosLockEyes/core/swipe.mjs`, `packaging/quickshell/SoosLockEyes/core/tap.mjs`, `packaging/quickshell/SoosLockEyes/core/walker.mjs`, `packaging/quickshell/SoosLockEyes/core/wall.mjs`, `save.sh`, `scripts/install.sh`, `scripts/lock_eyes_hover_check.sh`, `scripts/lock_eyes_mascot_qml_check.sh`, `scripts/lock_eyes_paint_bench.sh`, `scripts/uninstall.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/lock_eyes_mascot_contract.rs`, `tests/lock-eyes/face_signal.test.mjs`, `tests/lock-eyes/fixed_bar.test.mjs`, `tests/lock-eyes/giant_brain.test.mjs`, `tests/lock-eyes/giant_entry.test.mjs`, `tests/lock-eyes/giant_exit.test.mjs`, `tests/lock-eyes/giant_helpers.mjs`, `tests/lock-eyes/giant_static.test.mjs`, `tests/lock-eyes/giant_wall.test.mjs`, `tests/lock-eyes/hover_passthrough.test.mjs`, `tests/lock-eyes/mascot_canvas.test.mjs`, `tests/lock-eyes/mascot_feel.test.mjs`, `tests/lock-eyes/mascot_flash.test.mjs`, `tests/lock-eyes/mascot_games.test.mjs`, `tests/lock-eyes/mascot_gesture.test.mjs`, `tests/lock-eyes/mascot_helpers.mjs`, `tests/lock-eyes/mascot_hidpi.test.mjs`, `tests/lock-eyes/mascot_keepout.test.mjs`, `tests/lock-eyes/mascot_paint.test.mjs`, `tests/lock-eyes/mascot_paint_helpers.mjs`, `tests/lock-eyes/mascot_port.test.mjs`, `tests/lock-eyes/mascot_shape.test.mjs`, `tests/lock-eyes/mascot_stage.test.mjs`, `tests/lock-eyes/mascot_static.test.mjs`, `tests/lock-eyes/qml/tst_lock_eyes_hover.qml`, `tests/lock-eyes/review_minors_giant.test.mjs`, `tests/lock-eyes/scan_cooldown_giant.test.mjs`
+- **Target Branch**: `fix/gui-password-window`
+- **Base (merge-base)**: `c2093f1f`
+- **Reviewed-Diff-Fingerprint**: `bb47d8137de94feb479e3f37fbf1caa0c206d8d740aaf12c8c6debd994298578`
+- **Audited Files**: `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/509_gui_password_window.md`, `Docs/GUI_APPLICATION.md`, `Docs/GUI_ONBOARDING_CRATE.md`, `crates/gui-onboarding/src/feature_control.rs`, `crates/gui-onboarding/src/privileged.rs`, `crates/gui/src/app.rs`, `crates/gui/src/app/tests.rs`, `crates/gui/tests/it/main.rs`, `crates/gui/tests/it/password_window_tests.rs`
 
 ## 1. Executive Summary
 
-Third review, of the merge commit `61ff3d30`, which brings `main` (`dd2839b9`, GitHub #1044, exit of the GNOME lock
-screen) into the branch. The first review requested changes (`scripts/uninstall.sh` left the 18 retired core modules on
-an upgraded host); the second one approved `027da759`, where that was fixed. The merge changes nothing in the reviewed
-work: against the new base, every added and removed line is the one approved, and only line numbers and blob ids moved.
-No blocking finding.
+Second review, of the amended commit `ca3f6852` (GitHub #1047). The first review approved `ee9d38a5` with three minor
+findings; the full delta between the two commits was read, and all three are corrected. The app starts every `pkexec`
+with `--disable-internal-agent`, reads the start of its standard error in a thread, and names a session without a
+password window. No call site is missed, and the argument vectors and program paths are unchanged. No critical, major or
+minor defect is open; two suggestions of the first review stay, and one on layout is new.
 
-Run again on the merged tree: `scripts/lock_eyes_tests.sh` (161 passed, 0 failed), `scripts/candid_review.sh` (passed),
-the comparison of the old and new core, and the export check. Run in the second review on the same module and scripts,
-unchanged since: the hover check (7 passed), the QML probe (ready), and the real `install.sh` and `uninstall.sh` in
-staging directories. Not run by the reviewer: cargo (the coordinator reports fmt and clippy clean and `soos-invariants`
-with 1660 passed and the 164 known environment failures), and the GNOME, KDE and lock-designs offscreen checks.
+Run by the reviewer on this commit: the `soos-gui` library tests (7 passed), its `it` suite (628 passed, 1 failed:
+`test_dui160_the_input_reaches_the_program`, the known failure of this NixOS host, which has no `/usr/bin/cat`), the
+`app::` window tests, which need the `readme-capture` feature (35 passed), `cargo fmt --all -- --check` (clean) and `scripts/candid_review.sh` (passed).
+Not run: clippy (the coordinator reports it clean), the full workspace gate, a Nix build of the package, and `pkexec`
+with a program. The real refusal by `pkexec` was checked from its manual and binary, not observed.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-The patch removes 729 lines that hold an assertion or a test attribute, the same as in the earlier reviews. No new
-`#[ignore]`, disabled `cfg`, `should_panic` or tolerance, and no inline `mod tests` change.
-
 | Change | Justification |
 |---|---|
-| `mascot_*.test.mjs`, `giant_*.test.mjs`, `review_minors_giant.test.mjs`, `scan_cooldown_giant.test.mjs` and their helpers deleted | They cover the companion, stage, gesture queue, giant wall and paw, all removed |
-| `face_signal.test.mjs`: two `LEF9` giant tests removed (17 to 15) | Giant only; the QML wiring tests of `LEF9` stay |
-| `hover_passthrough.test.mjs`: `debugGiant` and `debugFall` dropped from the coverage list | Both entry points are gone; the other assertions are unchanged |
-| `qml/tst_lock_eyes_hover.qml`: giant and companion cases replaced by 12 clicks plus a drag, and the cut corner | The band and outside-press cases stay |
-| `lock_eyes_mascot_contract.rs`: core file list, keystroke backstop, probe entry points, probe script and `keepOut` snippet removed | Removed behaviour |
-| `lock_eyes_mascot_contract.rs`: pointer fail-safe now names `Core.tapAccepts` and `root.ctrl`; the hook contract no longer asks for `step(0)` in `keystroke()` | Same strength for the fail-safe; the immediate step only served to close the wall |
-| `fixed_bar.test.mjs`, `test_leb2_nothing_moves_the_bar`, `test_leb6_retired_core_files_are_removed` added | New contracts |
+| `crates/gui/tests/it/password_window_tests.rs` added, five `test_dui164_*` tests | New contract, matrix row DUI164 |
+| `crates/gui/tests/it/main.rs`: one `mod` line added | Registers the new module |
+| `crates/gui/src/app/tests.rs`: `test_dui164_the_dialog_says_what_to_do_without_a_password_window` added at the end | New contract, matrix row DUI164 |
 
-All other tests of the bar and of the eyes are byte-identical to `origin/main`. No test weakening found.
+The patch removes no assertion and no test attribute, adds no `#[ignore]`, `should_panic` or tolerance, and edits no
+existing test.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Merge: apart from this report, what `61ff3d30` adds to the branch is exactly the change of #1044. No conflict marker
-  is left. PASS
-- The merged GNOME `extension.js` uses `createController`, `tick`, `frame`, `paintBand`, `reportFrameCost`, `faulted`,
-  `frameInterval` and `CLASS`, and reads `count`, `xs`, `ys`, `cls` and `glow` of a frame: all present. It copies the
-  frame with its null palette, so it keeps the reference colours. #1044 changes only the exit, not the use of the core.
-  PASS
-- Old and new core side by side without a palette (two densities, reduced motion on and off, 16,000 steps): 6,412
-  paints, zero difference in the recorded canvas calls. The `eyes` design of the other lockers looks the same. PASS
-- Every export used by the GNOME `extension.js` and by `SoosLockDesigns/Eyes.qml` still exists; the three functions made
-  private in `core/moods.mjs` have no other user. PASS
-- `keepOut`, `lockerHooks` and the three hooks stay accepted. PASS
+- Missed call sites: searched the whole repository. The only starts of `pkexec` are the profile list, `pkexec_status`,
+  the template import and `run_program`; all use `pkexec_command`. `draft.rs` and `feature_control.rs` name
+  `PKEXEC_PROGRAM` only as a runner program, which `program_command` turns into `pkexec_command`. The CLI, companion, setup wizard, admin CLI
+  and Quickshell files start none. PASS
+- Option: the manual and `--help` of polkit 127 document `--disable-internal-agent`. It is placed before the program,
+  so the vector after it, which selects the polkit action, is unchanged. PASS
+- Classification: the binary holds the exact text "Error executing command as another user: No authentication agent
+  found." and separate texts for "Not authorized" and "Request dismissed". The text is in none of the 25 translation
+  catalogues shipped with polkit 127. 126 stays "password not given"; any other 127 stays "not allowed". PASS
+- The refusal reaches `note_result` as the exact constant from all paths (`save_system`, `run_checked`, list, import,
+  status), so the dialog opens. The dialog and its
+  words are now tested. PASS
+- NixOS: `"/usr/bin/pkexec"` still occurs once, in `privileged.rs`, where `nix/package.nix` replaces it.
+  `program_command` compares with the same constant, so the redirection holds after the substitution. PASS
+- Walkthrough: the journal of the host shows four failures with "No session for cookie", and `polkitd` replaced about
+  0.1 s after the agent had registered. PASS
+- Advice for a desktop that starts no agent: the dialog now also says to start the polkit agent. PASS
 
 ### PAM Concurrency & Deadlines
 
 - `crates/pam` is untouched. PASS
+- Reader thread: it drains standard error to the end, so a program that writes much never blocks. It is joined only on
+  127, where `pkexec` normally ran nothing that could hold the pipe. A background child left after a success does not
+  delay the result (tested with `sleep 5 &`). PASS
+- Standard error is piped only by the paths that start `pkexec` (`run_asking` sets it itself); every other program gets
+  `/dev/null` as before this change, so no reader thread is started for `systemctl`. PASS
+- Oversized list and deadline: the child is still killed and reaped, `Complaint` is dropped without a join, and the
+  thread ends with the pipe. Every started child is waited for on each normal path, so no new zombie. PASS
 
 ### Panic Safety & Fail-Closed
 
-- A throw in the core, painter or a pointer handler hides the canvas, stops the timers and gives presses back to the
-  locker; `step()` runs two passes at most. PASS
-- Presses outside the slanted outline reach the locker; no keyboard focus or key handler. PASS
+- No `unwrap`, `expect` or indexing added in production code. A thread that cannot start or that panics gives the older
+  "not allowed" words. No failure becomes a success. PASS
 
 ### Test Integrity & Anti-Weakening
 
-- Four wrong mappings in `inkOf` (bad, miss, ok and scan painted with another look) were tried on a copy: the new LEB3
-  test fails on each. PASS
+- The new tests fail without the option, without the classification, or if the reader blocked. The new
+  `test_dui164_a_program_named_pkexec_gets_the_option` fails if `program_command` loses the redirection that Save and the
+  switches rely on. PASS
 
 ### Memory, Bounds & Secrets
 
-- Poke, key and rejected-password counters are capped; no key value, network, file write or process in the module. PASS
+- At most 512 bytes of standard error are kept, in the reader thread, and only a boolean leaves it. Nothing is shown or
+  logged. The template still goes through standard input only. PASS
+- `pkexec_status` no longer passes the standard error of the program to the terminal. PASS
 
 ### Supply Chain & Automation
 
-- Upgrade: `install.sh` of `origin/main` (29 core files), then this branch's over it: the installed module is exactly the
-  new file set. A second run changes nothing. PASS
-- Rollback: the same upgrade made to fail after the eyes step (a symbolic link in place of the polkit directory): exit 1,
-  and the tree is identical to the one before in names, types, modes, links and contents. The extracted block gave the
-  same result for a failure and for an interrupt, with a retired name replaced by a symbolic link (saved and restored as
-  a link) and by a directory (left alone), and with a file of the user (kept). PASS
-- Uninstall after the upgrade, and directly over an `origin/main` install: `share/soos` is gone, no false warning. PASS
-- `tracked_remove` saves and journals before it removes, so no interruption loses a file. The two retired lists are
-  identical and equal the 18 core files deleted by the patch. PASS
+- No dependency, script or workflow change. PASS
 
 ### English-Only Policy
 
-- PASS
+- Code, documents and commit message are in English. PASS
 
 ## 4. Detailed Findings & Action Items
 
-- **[SUGGESTION]** `tests/invariants/src/lock_eyes_mascot_contract.rs:501`: LEB6 compares the text of the scripts. A
-  staged upgrade in `lockscreen_installer_contract.rs`, which already runs both scripts, would test the behaviour.
-- **[SUGGESTION]** `crates/settings/src/sections/lock_screen.rs:84`: the search words still say "mascot companion". Kept
-  on purpose: the pinned catalogue is outside the test changes the owner authorized.
+Corrected since the first review: the redirection of `PKEXEC_PROGRAM` and the dialog have tests, the dialog names both
+remedies, and standard error is piped for `pkexec` only, as the comment of `ProgramRunner::run` now says.
+
+- **[SUGGESTION]** `crates/gui-onboarding/src/privileged.rs:391` — if the app is killed while the password window is
+  open, the helper later writes to a pipe without a reader, and a Rust `eprintln!` then panics; `/dev/null` did not have
+  this effect. The action fails and nothing is reported as saved, so this is only worth knowing.
+- **[SUGGESTION]** `crates/gui/src/app.rs:1607` — the question before closing with a paused service shows the cause
+  without the advice that the other dialog gives.
+
+- **[SUGGESTION]** `crates/gui-onboarding/src/feature_control.rs:581`, `Docs/GUI_APPLICATION.md:258` — the two edited
+  lines are much longer than the text around them; wrap them.
 
 ## 5. Final Verdict
+
+No critical, major or minor finding.
 
 **VERDICT: APPROVED**
