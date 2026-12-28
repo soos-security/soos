@@ -1619,7 +1619,8 @@ The designs of the GNOME lock screen (§11 describes them) are drawn by every lo
 | plain swaylock, i3lock, xscreensaver | no extension point | — | — | — |
 
 **One setting.** `~/.config/soos/lock-screen.toml`, one line, described in §11, applies to all of them
-from the next lock. `soos-lockstatus --design` prints the word that applies (`curtain`, `banner`,
+from the next lock. The app writes it: Settings, Lock screen, "Lock screen design" (Curtain, Banner, Eyes, None).
+`soos-lockstatus --design` prints the word that applies (`curtain`, `banner`,
 `eyes` or `off`) without a newline and exits 0. It asks no daemon, and prints `banner` whenever the
 file is missing, not valid or not trusted. It combines with no other mode (`--once`, `--watch`…).
 

@@ -1769,8 +1769,8 @@ A short tour explains every feature of the phone page, what it exposes and where
 - **Steps.** An introduction, then one step per feature: Phone companion, Battery level, Remote
   lock and unlock, Find my PC, Internet access, Failed-password history, Push alerts, Live camera
   view, Offline alerts. The six features the PC tour also covers keep its exact titles, explanations
-  and "Off:" lines (`crates/gui/src/onboarding.rs`). Each step says where to turn the feature
-  off: **Features** in the soos desktop app where it has a switch, otherwise the exact `remote.toml` key,
+  and "Off:" lines (`crates/gui-onboarding/src/onboarding.rs`). Each step says where to turn the feature
+  off: **Settings** in the soos desktop app where it has a switch, otherwise the exact `remote.toml` key,
   always with the keys that depend on it (for example `push_notifications = false` together
   with `offline_alerts = false`, `allow_funnel = false` together with `camera_view_funnel =
   false`), because `soos-remote` refuses a file that leaves a dependent
@@ -1799,7 +1799,7 @@ What each lever stops (the `soos-remote` commands run on the PC as yourself, nev
 | Lever | Stops | Does not stop |
 |---|---|---|
 | `soos-remote sessions revoke-all` | every Funnel web session (a stolen session cookie included) at its next request or keep-alive; the passkeys stay registered, so you sign in again with yours | a thief who also holds a passkey (remove it with `passkeys remove N`); tailnet callers |
-| `soos-remote passkeys remove N` | unlock and camera view with that passkey on every path, and the Funnel sessions it opened | tailnet status, events and lock of a phone still on the tailnet |
+| `soos-remote passkeys remove N` | unlock and camera view with that passkey on every path, and the Funnel sessions it opened | tailnet status and events of a phone still on the tailnet (locking needs a web session there, which a passkey opens, GitHub #751) |
 | `allow_unlock = false`, then `systemctl --user restart soos-remote` | every remote unlock | Funnel sign-in, status, lock and the camera view |
 | `allow_funnel = false` (with `camera_view_funnel = false`), then a restart | every Funnel request (`403`) | tailnet callers |
 | `systemctl --user disable --now soos-remote` | everything the companion serves | nothing of the companion keeps running |
@@ -2185,8 +2185,8 @@ PC is unreachable, and the Bluetooth proximity token (below). Its application id
 
 1. On the PC, run `scripts/setup.sh` (Tailscale login and Funnel, as for the web app).
 2. On the phone, install Tailscale and sign in to the same tailnet.
-3. On the PC, show the pairing QR code (today: run `soos-remote phone` in a terminal; the `soos`
-   desktop app will show it once its rework lands) and scan it with the phone camera. Chrome
+3. On the PC, show the pairing QR code (in the `soos` desktop app: Settings, Phone, **Show the
+   code**; in a terminal: `~/.local/bin/soos-remote phone`) and scan it with the phone camera. Chrome
    opens the companion page with the one-time enrollment code filled in: create the passkey,
    then tap **Open in the soos app**. The first time, this downloads `soos-android.apk` from the
    latest GitHub release; open it, allow the install, then tap the link again. The app shows the
@@ -3199,8 +3199,9 @@ reason classes.
     server cannot tell the copies apart. Do not share it; the `credential` fingerprint of the
     audit lines and the activity notices of section 2d make such use visible, not impossible.
   - **soos never shows a QR code** to sign in, unlock or open the camera. The only QR code is
-    the pairing code that `soos-remote phone` prints in your own terminal; it opens the soos
-    address itself to register a passkey over the tailnet. A cross-device sign-in (the "use a phone" QR code
+    the pairing code that `soos-remote phone` prints in your own terminal, or that the desktop
+    app shows after a click on **Show the code**; it opens the soos address itself to register
+    a passkey over the tailnet. A cross-device sign-in (the "use a phone" QR code
     of a browser on another computer, then Bluetooth proximity) lets that other computer ask
     your phone to approve a soos prompt on the real soos address: approving it there hands
     that screen the sign-in, the unlock or the camera view. The page names the action before

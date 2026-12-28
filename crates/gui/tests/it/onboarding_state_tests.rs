@@ -30,9 +30,9 @@ use soos_gui::onboarding::{
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn test_obt_page_count_is_intro_features_and_overview() {
+fn test_obt_page_count_is_four_whatever_the_number_of_features() {
     assert_eq!(FEATURES.len(), 9);
-    assert_eq!(TOUR_PAGE_COUNT, FEATURES.len() + 2);
+    assert_eq!(TOUR_PAGE_COUNT, 4);
 }
 
 #[test]
@@ -42,47 +42,42 @@ fn test_obt_closed_tour_is_not_open() {
 }
 
 #[test]
-fn test_obt_first_run_opens_on_intro_and_walks_every_feature_in_order() {
+fn test_obt_first_run_opens_on_the_first_page_and_walks_the_four_pages_in_order() {
     let mut tour = Tour::first_run();
     assert!(tour.is_open());
     assert_eq!(tour.index(), 0);
-    assert_eq!(tour.page(), TourPage::Intro);
-    for feature in FEATURES {
+    assert_eq!(tour.page(), TourPage::Welcome);
+    for page in [TourPage::Switches, TourPage::Enroll, TourPage::Phone] {
         tour.next();
-        assert_eq!(tour.page(), TourPage::Feature(feature));
+        assert_eq!(tour.page(), page);
     }
-    tour.next();
-    assert_eq!(tour.page(), TourPage::Overview);
     assert_eq!(tour.index(), TOUR_PAGE_COUNT - 1);
-    // Saturates at the overview.
+    // Saturates at the last page.
     tour.next();
-    assert_eq!(tour.page(), TourPage::Overview);
+    assert_eq!(tour.page(), TourPage::Phone);
     assert_eq!(tour.index(), TOUR_PAGE_COUNT - 1);
 }
 
 #[test]
-fn test_obt_back_saturates_at_intro() {
+fn test_obt_back_saturates_at_the_first_page() {
     let mut tour = Tour::first_run();
     tour.back();
-    assert_eq!(tour.page(), TourPage::Intro);
+    assert_eq!(tour.page(), TourPage::Welcome);
     tour.next();
     tour.next();
     tour.back();
-    assert_eq!(tour.page(), TourPage::Feature(FEATURES[0]));
+    assert_eq!(tour.page(), TourPage::Switches);
 }
 
 #[test]
-fn test_obt_close_restart_and_overview() {
+fn test_obt_close_and_restart() {
     let mut tour = Tour::first_run();
     tour.next();
     tour.close();
     assert!(!tour.is_open());
-    tour.open_overview();
-    assert!(tour.is_open());
-    assert_eq!(tour.page(), TourPage::Overview);
     tour.restart();
     assert!(tour.is_open());
-    assert_eq!(tour.page(), TourPage::Intro);
+    assert_eq!(tour.page(), TourPage::Welcome);
 }
 
 #[test]
@@ -100,8 +95,6 @@ fn test_obt_generation_changes_on_every_page_or_visibility_change() {
     expect_change(&tour, "back");
     tour.close();
     expect_change(&tour, "close");
-    tour.open_overview();
-    expect_change(&tour, "open_overview");
     tour.restart();
     expect_change(&tour, "restart");
 }

@@ -23,8 +23,7 @@ use crate::privileged::Notify;
 
 /// User-facing message for a store that stayed locked by another soos process (an
 /// `enroll`, `import`, `delete` or `migrate` of `soos-enroll`) for the whole lock timeout.
-pub const STORE_BUSY_MESSAGE: &str =
-    "another soos operation is using the template store; try again";
+pub const STORE_BUSY_MESSAGE: &str = "Another soos operation is using the profiles. Try again.";
 
 /// A store mutation requested by the UI.
 pub enum StoreTask {

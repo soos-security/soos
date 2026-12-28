@@ -16,6 +16,7 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
+use crate::common::sources::{sources, APP};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -502,17 +503,6 @@ fn test_obt_restart_check_for_desktop_confirms_the_restart() {
     );
 }
 
-fn rust_sources(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            rust_sources(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
-
 #[test]
 fn test_obt_restart_check_app_builds_the_desktop_executor() {
     let app = include_str!("../../src/app.rs");
@@ -521,18 +511,12 @@ fn test_obt_restart_check_app_builds_the_desktop_executor() {
         1
     );
     // No production source builds the executor without the restart check.
-    let mut sources = Vec::new();
-    rust_sources(
-        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut sources,
-    );
+    let sources = sources(&APP);
     assert!(sources.len() > 5, "{sources:?}");
-    for path in sources {
-        let text = std::fs::read_to_string(&path).unwrap();
+    for (path, text) in sources {
         assert!(
             !text.contains("SystemFeatureExecutor::new("),
-            "{} must build the executor with SystemFeatureExecutor::for_desktop",
-            path.display()
+            "{path} must build the executor with SystemFeatureExecutor::for_desktop"
         );
     }
 }

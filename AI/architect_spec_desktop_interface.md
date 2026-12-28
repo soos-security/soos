@@ -1,0 +1,356 @@
+# Architect Spec — New Interface of the soos App (`feat/gui-interface-rework`)
+
+Phase 1 document, revision 2. GitHub #920 (umbrella #904) is the product contract (screens, texts, settings, budgets);
+this file fixes the code: crates, modules, types, rules, test plan and the order of the work. ADR "[2026-12-25] New
+Interface of the soos App". Normative look: `Docs/UI_DESIGN.md`. Normative motion: `Docs/UI_MOTION.md` section 13.
+Matrix prefix: `DUI`.
+
+## 1. What decides the architecture
+
+1. `crates/gui` holds 17,037 of 20,000 lines (BL7). The drawings are pure arithmetic and go to their own crate.
+2. No custom shader and no paint callback: the README pictures are made by a CPU rasteriser that only knows egui
+   meshes, and `soos-gui` forbids `unsafe`. Everything is triangles with a colour per corner, or a small texture.
+3. About fifteen contracts read the text of `crates/gui/src/app.rs`. The wiring stays there (constructor,
+   `submit_task`, task outcomes, save paths, notices); drawing leaves it.
+4. Truth first: a drawing never decides anything. It receives readings and states, and it shows them.
+
+## 2. Crate `soos-scene` (`crates/scene`)
+
+The pure drawings of the desktop interface: cascade, glass, opening, organ pipes, score relief, avatar head.
+
+- `std` only, no dependency of any kind, `#![forbid(unsafe_code)]`, workspace lints, no clock, no I/O, no egui, no
+  logging. Time and readings come from the caller. Only `soos-gui` depends on it.
+- Reference: the prototype approved by the owner. Where this file and the prototype differ, this file wins.
+- **Total**: every public function accepts any `f32` (NaN, infinities, negative sizes) and returns finite numbers.
+- **No allocation after the first frame** for the functions marked *per frame*: buffers are kept and refilled.
+- Colours are gamma-encoded sRGB in `0.0..=1.0` inside the crate and four 8-bit values **premultiplied by alpha** at
+  its border, which is what egui paints.
+
+### 2.1 `paint.rs`
+
+```rust
+/// One corner of a triangle. `x`, `y` in points, `u`, `v` in the light table (0 when there is no texture).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vertex { pub x: f32, pub y: f32, pub u: f32, pub v: f32, pub color: [u8; 4] }
+
+/// Triangles in painting order. Kept from one frame to the next, so a frame allocates nothing.
+#[derive(Clone, Debug, Default)]
+pub struct Mesh { pub vertices: Vec<Vertex>, pub indices: Vec<u32> }
+```
+
+`Mesh::clear` keeps the capacity. The module also holds what every drawing shares, `pub(crate)`: `clamp01`, `mix`,
+`mix3`, `seg`, `smooth`, `sm`, `heavy`, `glide`, `note`, `flick`, `Spring` (value, speed, `step(to, stiffness,
+damping, dt)` with `dt` split so that it stays stable up to 0.1 s), `rgba(rgb, alpha) -> [u8; 4]`.
+
+### 2.2 `bands.rs`: the cascade at rest
+
+```rust
+pub const FRAME: [f32; 2] = [2559.0, 1449.0];           // the design frame, in frame pixels
+
+/// Where the design frame lands in the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit { pub scale: f32, pub x: f32, pub y: f32 }
+impl Fit {
+    pub fn cover(width: f32, height: f32) -> Self;      // fills the window, centred, never distorted
+    pub fn to_window(self, p: [f32; 2]) -> [f32; 2];
+    pub fn to_frame(self, p: [f32; 2]) -> [f32; 2];
+}
+
+pub struct Bands { /* mesh, per-vertex constants, light of each step */ }
+impl Bands {
+    pub fn new() -> Self;
+    pub fn place(&mut self, fit: Fit, pixel: f32);       // positions; `pixel` = one physical pixel in points
+    pub fn rest(&mut self, t: f64);                      // per frame: colours at rest
+    pub fn mesh(&self) -> &Mesh;
+}
+```
+
+Geometry, gradient and light are those of the ticket, section 3. The outer edge of each band gets one more column,
+one physical pixel wide, whose alpha falls to 0: egui does not smooth the edges of a raw mesh. `t` is `f64` and is
+reduced to one period before any `f32` arithmetic, so the light is as smooth after a week as after a second.
+
+### 2.3 `glass.rs`: the fill of the tiles
+
+```rust
+pub const GLASS_SIZE: [usize; 2] = [96, 54];
+pub const GLASS_PALE: f32 = 0.75;                        // share of the pale in the mix
+pub struct Glass { /* texels -> triangle and weights, blurred picture */ }
+impl Glass {
+    pub fn new(bands: &Bands) -> Self;
+    pub fn of_opening(opening: &Opening) -> Self;        // the glass of the tiles that arrive
+    pub fn update(&mut self, bands: &Bands);             // per frame, at rest: mixed with the pale
+    pub fn follow(&mut self, opening: &Opening);         // per frame, during the opening: without the pale
+    pub fn pixels(&self) -> &[[u8; 4]];                  // opaque, row by row from the top
+    pub fn uv(fit: Fit, p: [f32; 2]) -> [f32; 2];        // window point -> picture, 0..=1
+    pub fn bounds() -> ([u8; 3], [u8; 3]);               // darkest and brightest value at rest (after `update`)
+}
+```
+
+The picture is built from the colours the bands hold at that moment (three corners and three weights per texel, found
+once), blurred with the prototype's kernel (`exp(-f² / 22)`, 15 taps at 160 x 90) and mixed with the pale. `bounds`
+feeds the contrast tests: the text of the app must stay readable on both ends.
+
+### 2.4 `opening.rs`: the start-up "Orgue"
+
+```rust
+pub const OPENING_START_S: f32 = 6.5;                    // clock of the start-up: V17 plays before and behind it
+pub const OPENING_END_S: f32 = 10.0;
+pub const BAR_AT_S: f32 = 8.6;
+pub const STATUS_AT_S: f32 = 9.4;
+
+pub struct Arrival { pub glass: f32, pub text: f32, pub rise: f32, pub scale: f32 }
+impl Arrival {
+    pub fn layers(self) -> (f32, [u8; 4]);               // opacity of the picture, colour laid over it
+    pub fn edge_light(self, light: f32, p: [f32; 2], out: [f32; 2], deep: f32) -> [u8; 4];
+}
+pub fn tile_light(at: f32) -> f32;                       // light the opening throws on the edges of the tiles
+pub fn tile(at: f32, centre_x: f32) -> Arrival;          // `centre_x` in frame pixels
+pub fn bar(at: f32) -> Arrival;
+pub fn status_line(at: f32) -> f32;                      // 0.0..=1.0 of its length
+
+pub struct Opening { /* small sky, mesh */ }
+impl Opening {
+    pub fn new() -> Self;
+    pub fn place(&mut self, fit: Fit, pixel: f32);
+    pub fn light(&mut self, at: f32, t: f64);            // per frame
+    pub fn mesh(&self) -> &Mesh;
+}
+```
+
+The sky (night, flame field, final gradient) is evaluated on a grid of 64 x 36 and the bands refract it corner by
+corner, as the prototype's glass material does. At `OPENING_END_S` the picture is the one of `Bands::rest` at the same
+`t`, within one step of 255 on every corner: nothing jumps when the drawing changes hands.
+
+### 2.5 `pipes.rs`: the organ pipes
+
+```rust
+pub const PIPES: usize = 16;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage { Idle, Running { taken: u8 }, Refused, Done }
+
+pub struct Pipes { /* springs, light, sheet, mesh */ }
+impl Pipes {
+    pub fn new() -> Self;
+    /// `yaw` in degrees leans the highlight. `still` = reduced motion: the final state at once.
+    pub fn step(&mut self, stage: Stage, yaw: f32, dt: f32, still: bool) -> bool;   // per frame; true = still moving
+    pub fn draw(&mut self, width: f32, height: f32, pixel: f32) -> &Mesh;           // per frame; 0,0 = top left
+    pub fn heights(&self) -> &[f32; PIPES];                                         // share of the picture height
+}
+
+/// One pipe of the Profiles page.
+pub struct Tube { pub left: f32, pub right: f32, pub top: f32, pub bottom: f32, pub chosen: f32, pub old: bool }
+pub fn tube(mesh: &mut Mesh, tube: &Tube, pixel: f32);
+```
+
+The drawing also darkens the two sides of the picture under the pipes and sends one sheet of light across it for each
+sample or burst of samples, as in the prototype. `taken` is the number of samples the session really holds. The pipes follow it with their own clock, because four
+samples can arrive within 0.13 s, and they never show more light than samples: `taken` pipes at most stand up.
+
+### 2.6 `horizon.rs`: the relief of the score
+
+```rust
+pub struct Horizon { /* ring of 64 readings, spring, held figure, mesh */ }
+impl Horizon {
+    pub fn new() -> Self;
+    /// Radius of the bottom right corner, in points; square until then.
+    pub fn round(&mut self, radius: f32);
+    /// One new reading of the analysis. `None`: there is nothing to compare; the relief empties at once.
+    pub fn read(&mut self, reading: Option<Reading>);
+    pub fn step(&mut self, dt: f32, still: bool) -> bool;                            // per frame; true = still moving
+    pub fn draw(&mut self, width: f32, height: f32, pixel: f32) -> &Mesh;            // per frame
+    pub fn figure(&self) -> Option<u8>;                                              // percent on screen
+}
+pub struct Reading { pub score: f32, pub threshold: f32, pub accepted: bool }
+```
+
+- The figure is always a real reading, rounded, at most 330 ms old, held while the reading moves by less than 0.8
+  point. It is never an average and never the value of the spring.
+- `accepted` comes from the pipeline. The crate never compares a score with a threshold.
+- No reading: no relief, no figure, no trace of the previous person.
+- No new reading for one second, or no painted frame for one second: what is on screen is no longer the last twelve
+  seconds, so it goes too. The caller gives each reading once and keeps calling `step` while the analysis is silent.
+
+### 2.7 `avatar.rs`: the head
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose { pub yaw: f32, pub pitch: f32, pub roll: f32 }                      // degrees, as the analysis gives them
+pub struct View { pub x: f32, pub y: f32, pub scale: f32, pub pixel: f32, pub built: f32 }
+
+pub const LIGHT_SIZE: [usize; 2];                                                    // the table of lights
+pub fn light_table() -> Vec<[u8; 4]>;                                                // opaque, made once
+pub struct Avatar { /* mesh, smoothing, sorted triangles */ }
+impl Avatar {
+    pub fn new() -> Self;
+    pub fn aim(&mut self, pose: Option<Pose>);                                       // None: nobody, faces front
+    pub fn step(&mut self, dt: f32, still: bool) -> bool;                            // per frame; true = still moving
+    pub fn draw(&mut self, view: &View) -> &Mesh;                                    // per frame; uses `u`, `v`
+    pub fn pose(&self) -> Pose;                                                      // what is drawn
+}
+```
+
+- The head comes from `assets/head.bin`, made by `tools/head.mjs` from signed distance functions; both are in the
+  repository. The file is embedded, read with bounded, checked arithmetic, and a test proves it is well formed: every
+  index in range, unit normals, closed parts, at most 5,000 corners and 9,000 triangles, at most 160 KiB.
+- Shading: the light depends on the material and on the turned normal only, so it is computed once into a table of
+  small spheres and each corner looks it up. Occlusion, cheeks and the shade of the hair go through the corner's colour.
+- Back faces are dropped, triangles are sorted by depth, and each edge between a front and a back face gets a strip of
+  one physical pixel that fades out, so the outline is smooth without multisampling.
+- `built` (0 to 1) raises the head level by level during an enrolment; 1 draws it whole. Above the level only thin
+  horizontal lines of the head show, and the level itself is a thin bright band.
+- The instrument round the head is part of the drawing: a ring round the neck for the yaw, an arc on the right for the
+  pitch, an arc over the head for the roll. Each is pale; the part between zero and the angle drawn is blue and ends
+  with a tick. The far half of the ring passes behind the head.
+- The eyes stay open and still: the app does not read them, so a blink would be a movement without a reading.
+
+## 3. Crate `soos-settings` (`crates/settings`)
+
+The catalogue of the Settings page and the list of changes that `soos-admin settings apply` accepts. Specified in its
+own section of this file before the settings step starts (section 9), after the security audit of the write path.
+
+## 4. `soos-gui`
+
+| File | Contents |
+|---|---|
+| `app.rs` | wiring only: constructor, worker, tasks, outcomes, notices, save paths, which page is open |
+| `theme.rs` | the new tokens beside the old ones; no old value changes |
+| `interface/grid.rs` | the grid of the ticket for any window: `u`, tab pills, notch, tiles of each page (pure) |
+| `interface/stage.rs` | textures and meshes of `soos-scene`, repaint rate, pause when hidden, reduced motion |
+| `interface/glass.rs` | one tile: shadow, fill, rim |
+| `interface/controls.rs` | button, switch, segments, stepper, menu, slider, field, tag, row: one look, one focus mark, one name each |
+| `interface/icons.rs` | the line icons, as polylines |
+| `interface/shell.rs` | background, bar, tabs, notch, status line, service menu, notices, messages, dialogs, Fondu |
+| `interface/camera.rs` | why there is no picture: title, sentence, buttons, details, for every camera state |
+| `interface/feed.rs` | the picture with its layers, the sentences over it, the card that replaces it |
+| `interface/head.rs` | the avatar tile, shared by Live and Enrollment |
+| `interface/dialogs.rs` | the question, the wait for the administrator password |
+| `interface/live.rs`, `enrollment.rs`, `profiles.rs`, `settings.rs`, `tour.rs` | one file per page |
+| `thresholds.rs` | the thresholds of the daemon for the preview |
+
+Rules:
+
+1. A page is a function of the state: it returns what the person asked for (`Vec`-free enum of requests) and `app.rs`
+   carries it out. No page submits a task, reads a file or starts a thread.
+2. The tile content keeps its size in the worst state of its own page: nothing moves when a state changes.
+3. Warnings are painted at full strength on the first frame of a page, Fondu included.
+4. `App::logic` drains the outcomes and asks the question before closing, so a hidden window still answers; a close
+   request received while hidden is cancelled there and the window comes back with the question.
+5. The camera only matters to Live and Enrollment. Profiles and Settings open without a frame.
+6. Repaint: Live and Enrollment at the rate of the frames; the cascade alone at 20 per second at most with
+   `request_repaint_after`; nothing when the window has not the focus (Wayland tells neither "minimised" nor "covered",
+   but both take the focus away), or when motion is reduced. The score goes one second after the last new picture, and
+   its tile says "No reading".
+7. The picture uses one texture for its whole life (`TextureHandle::set`).
+8. A warning that is known ends the start-up at once: remote camera view, alarm that went off, developer store, failed
+   action, camera problem. A camera view that this account does not have is the usual case, not a problem. A stopped
+   service does not end it: its sentence stands whole over the picture. The tour waits for the end of the start-up.
+9. On Profiles and Settings the vision worker neither analyses nor asks for a picture (`WorkerSharedInput::camera_idle`), and the camera goes to standby in both modes (DUI111).
+10. The preview judges with the thresholds of `daemon.toml` (`soos_enrollment_cli::read_enrollment_thresholds`, the
+    reader of `soos-enroll`). When the file cannot be used, the built-in ones stand in and the analysis says so.
+11. A normal user is never given a match score or word: the template is readable by root or in the developer store
+    only. The score tile then shows the liveness, and "Compare with" says why (decision A of the ticket).
+
+## 5. Security and truth invariants touched
+
+| Invariant | How it is kept |
+|---|---|
+| One administrator prompt at a time | `submit_task` stays the only caller of `self.tasks.submit(` |
+| Fail-closed camera rules | the decisions of `camera_mode` and `ipc_camera` are not edited; `camera_source` only gains "Try again", which asks the same question again and never changes its answer (DUI35, DUI36) |
+| Remote camera view notice first on every page | `render_notices` stays in `app.rs` and calls `remote_view_notice(` first |
+| Unknown daemon never looks active | `DaemonSwitch::present` is reused; the opening draws the status line from the same value |
+| No new information leaves the daemon | the match score of a normal user is not added here (owner decision A of the ticket) |
+| No biometric data kept longer | the new drawings receive numbers (score, pose), never a frame, a crop or an embedding; the last score and the last aligned face leave with their frame |
+| A warning is never delayed | `Page::warning` paints without veil nor arrival; rule 8 of section 4; tests DUI72, DUI74 |
+| Opening a page never asks for a password | the list of profiles is asked by "Show profiles" only |
+| Nothing new runs as root | the settings writer is a separate pull request with its own audit |
+
+## 6. Performance
+
+Budget: section 9 of the ticket. Measured before the first change on `309fc5b8` (release-fast, private headless
+display, window 2360 x 1500 points, simulated camera): interface thread 27 % of one core on Live and on Profiles, 150 MB
+resident (54 MB private), first window 70 to 76 ms, program 38.5 MB.
+
+## 7. Test plan
+
+| Rows | What they prove |
+|---|---|
+| DUI1 to DUI9 | `soos-scene`: finite for any input, no allocation after the first frame, geometry and light equal to the reference formulas, opening ends on the state at rest, light period, bounds of the glass |
+| DUI10 to DUI19 | pipes, relief and avatar: never more pipes than samples, the figure is a real reading, nothing left of the previous person, asset well formed, outline and depth order |
+| DUI20 to DUI29 | crate rules: `std` only, forbids `unsafe`, registered, documented, only `soos-gui` depends on it |
+| DUI30 to DUI49 | shell and pages: grid, contrast on both ends of the glass, focus, names, texts, states, Fondu, repaint policy, no camera needed for Profiles and Settings |
+| DUI50 to DUI69 | settings: one row per catalogue entry, state read and not asked, search, every text and command of the old tour still present |
+| DUI70 to DUI79 | opening: input held back, skip, reduced motion, hard cap, truth of the status line |
+
+Each row has a test that fails before its code exists. Migrated contracts keep their old name when they can, and the
+pull request lists the old and the new assertion side by side.
+
+## 8. Order of the work
+
+1. ADR, `Docs/UI_DESIGN.md`, `Docs/UI_MOTION.md`, this spec, its evaluation.
+2. `soos-scene` and its contract.
+3. Shell and Live, then Enrollment and Profiles, then Settings and tour, then the opening.
+4. `soos-admin settings apply` and the checks of `soos-remote`, in their own pull request.
+5. Phone tile, README pictures, measures, removal of the unused drawing code.
+
+## 9. The code that links a phone (first part of #920.7)
+
+Owner trial of 2026-12-27: the page sent people to "Settings, Phone", where nothing could link a phone. Owner choice of
+the same day: the code is shown in the app, in this pull request. The drawn phone and the list came next (section 10).
+
+**Path.** "Link another phone", button "Show the code" → a thread runs `soos-remote passkeys list`, then
+`soos-remote phone`, reads the symbol and hands it to the window. Every two seconds it lists the passkeys again: a new
+one means that the phone is linked. `soos-remote` is not changed: who may link a phone, the tailnet rule of the
+registration, the five minutes and the three wrong tries are its own.
+
+| | Rule | Test |
+|---|---|---|
+| L1 | Nothing runs before the click. The code is asked once per click, on a thread of its own | DUI127 |
+| L2 | The code travels through the standard output of the child only: never an argument, the environment, a file, a log, the clipboard, a text on screen or the name of a control | DUI125, DUI127 |
+| L3 | Output of at most 16 KiB, read into memory reserved beforehand (no copy is left behind by a buffer that grows) and wiped, as are the modules of the symbol. Their `Debug` says nothing | DUI125 |
+| L4 | Only a whole symbol is drawn: square, odd side from 29 to 185, four light modules around it, the four half blocks only, followed by the address. Anything else is "could not be made" | DUI125 |
+| L5 | The program is `<home of the account>/.local/bin/soos-remote`, the one of the user unit, with the home of the password database and not of `HOME`; never through a shell nor `PATH`. An app that runs as root never runs it | DUI126 |
+| L6 | The picture leaves when the dialog closes, on a change of page, when a phone is linked and after five minutes, by the clock that never goes back and by the one of the wall, whichever comes first (a suspended PC), also while the window is not drawn | DUI126, DUI127 |
+| L7 | Each run ends within ten seconds or is killed and reaped. The thread ends with the dialog, and a dialog that is closed before the code is asked has none made. Codes are made one after the other, so the one on screen is the last one, which is the one that the companion keeps | DUI126 |
+| L8 | With four passkeys no code is asked: the companion would refuse the fifth | DUI126 |
+
+**Accepted.** A dialog that is closed while the code is being made leaves a code that nobody saw: it ends by itself, and
+only its hash is in a file. The window cannot know that a code was refused three times or replaced from a terminal, so it
+says "at most" beside the time that is left. Closing the dialog does not take the code back: the phone may be making its passkey at that moment. It
+stays usable until its five minutes are over, once, from the tailnet. What the graphics library copied of the symbol is
+not wiped: the same lasts for any text on screen.
+
+**Phone nearby.** "Bluetooth pairing" is on the page with its commands (decision D: `soos-admin proximity pair` needs the
+administrator and a comparison of two screens). It says what `/run/soos/proximity-status` says, or "Unknown" (DUI128).
+
+## 10. The list of the phones, the drawn phone, and what `main` gained meanwhile (#920.7 without the battery)
+
+Owner request of 2026-12-27: see the devices that are linked and manage their access, or allow one at a time; bring back
+the small phone of the approved prototype; and check that everything merged since the prototype has its place. The list
+with removal is built: one phone only is obtained by unlinking the others, and a new phone can be linked before the old
+one leaves.
+
+**Path.** While the companion runs, the reader of the settings runs `soos-remote passkeys list` and `push list`.
+`FeatureAction::Phone` runs `passkeys remove N`, `push remove N` or `sessions revoke-all` on the worker of the features.
+`soos-remote` is not changed. Removing a passkey already ends the sessions that it opened.
+
+| | Rule | Test |
+|---|---|---|
+| P1 | A list is read whole or it is not known: one line that is not understood hides the whole list, never one phone | DUI129 |
+| P2 | A phone is known by the fingerprint that the companion prints, a device by its date. The number is looked up again just before the removal; none: nothing is removed; two: refused | DUI130 |
+| P3 | Success is said only when the list, read again, no longer has it | DUI130 |
+| P4 | Same program as L5, never by root, at most 3 s per run (10 s for the code) and 16 KiB. Nothing runs while the companion is off | DUI131 |
+| P5 | Unlinking asks first, and says what a phone can still do from the tailnet. With several phones the question names the fingerprint | DUI130 |
+| P6 | The drawn phone says only what was read, makes its changes through the same `Ask` and the same questions as Settings, and answers nothing under a dialog, during a change or while it leaves | DUI132 |
+| P7 | A code on the drawn phone leaves with it. Modules smaller than four pixels: the dialog shows it | DUI133 |
+
+**Accepted.** Between the look-up of P2 and the removal, some milliseconds, a removal made in a terminal could shift the
+numbers. P3 then says that the phone is still there. A passkey in a cloud account belongs to every device of that account:
+unlinking removes it for all of them.
+
+**Rows shown now, as commands to copy** (no new privileged code): "Lost mode" with the state of its two latch files,
+"Your security keys", "Configuration file". "Use my face for administrator actions" names
+`[auth] extra_face_services`. Still absent, because nothing behind them exists yet: "Restore the recommended thresholds"
+and "Diagnostic report". `unlock_history` waits for the phone page that shows it.
+
+**Lock screen design.** The row works on every desktop (LKD13): GNOME and KDE while Scan status is on, quickshell and
+swaylock-plugin always; hyprlock keeps its still island.

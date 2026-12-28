@@ -649,7 +649,7 @@ the boot clock of the dispatcher, paused Tokio time.
 | S4b | RPW-S3 | the new browser file and its titles |
 | S4b | README fixtures (`readme_fixture_tests.rs`, `readme_capture_locale_tests.rs`, `readme_fixed_clock_tests.rs`) | the route, answering `disabled` in the two existing scenes, so the present checks and pictures keep their subject |
 | S5 | `crates/settings/tests/catalogue.txt`, `crates/settings/tests/parsers/remote.txt` | the row, its accepted values, its line in "every default" |
-| S5 | `crates/settings/tests/it/catalogue_tests.rs` | 93 rows become 94 |
+| S5 | `crates/settings/tests/it/catalogue_tests.rs` | 92 rows become 93 |
 
 The S5 lines were read on the branch of #922. They are checked again once it is merged.
 

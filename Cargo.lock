@@ -4202,13 +4202,14 @@ dependencies = [
  "soos-camera-v4l",
  "soos-enrollment-cli",
  "soos-frame",
+ "soos-gui-onboarding",
  "soos-inference-ort",
- "soos-intruder",
  "soos-lock-eyes",
  "soos-lockstatus",
  "soos-policy",
  "soos-protocol",
- "soos-proximity",
+ "soos-scene",
+ "soos-settings",
  "soos-test-fixtures",
  "soos-vision",
  "tempfile",
@@ -4218,6 +4219,26 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zbus",
+ "zeroize",
+]
+
+[[package]]
+name = "soos-gui-onboarding"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "nix",
+ "serde_json",
+ "soos-camera-v4l",
+ "soos-enrollment-cli",
+ "soos-intruder",
+ "soos-lock-eyes",
+ "soos-proximity",
+ "soos-settings",
+ "tempfile",
+ "thiserror 2.0.20",
+ "toml",
+ "tracing",
  "zeroize",
 ]
 
@@ -4562,6 +4583,18 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tracing",
+]
+
+[[package]]
+name = "soos-scene"
+version = "0.1.0"
+
+[[package]]
+name = "soos-settings"
+version = "0.1.0"
+dependencies = [
+ "soos-protocol",
+ "toml",
 ]
 
 [[package]]

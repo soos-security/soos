@@ -189,11 +189,12 @@ stalled one closes it until it answers again; both are logged once and written t
 prints a `Proximity Gate:` line, for example
 `IGNORED (Bluetooth off: face and presence work without the phone) [pairing paired, gate
 face_and_presence, ...]`; users outside the socket group see "unknown (permission denied; run as
-root)". `soos-gui` shows two rows in the Live Inspection telemetry card while the file exists:
-`Proximity Phone:` (`paired, near (Bluetooth working)`, `not paired`, `INVALID pairing`) and
-`Proximity Gate:` (`open`, `IGNORED: Bluetooth off`, `closed: phone away`, ...), reread at most
-every 2 s. The labels are `soos_proximity::{gate_view, gate_effect, pairing_label, phone_label,
-bluetooth_label}`: fixed texts, never an address, a key or a signal value.
+root)", from `soos_proximity::{gate_view, gate_effect, pairing_label, phone_label,
+bluetooth_label}`. `soos-gui` shows two rows in the analysis tile of Live while the file exists,
+"Nearby phone" (`Near`, `Not paired`, `Pairing not valid`, ...) and "Phone needed to unlock" (`Yes,
+phone near`, `Ignored: Bluetooth is off`, `Yes, phone away`, ...), reread at most every 2 s, with
+words of its own from the same `gate_view` (they were `Proximity Phone:` and `Proximity Gate:` before
+GitHub #920). Both are fixed texts, never an address, a key or a signal value.
 
 The monitor finds the phone's BlueZ object by its `Address` / `AddressType` with the pairing
 side's rule (one match, or the single bonded one among several; anything else is ambiguous and

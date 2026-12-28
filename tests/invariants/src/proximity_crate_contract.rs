@@ -31,7 +31,8 @@ const ADR_TITLE: &str = "BLE Proximity Token Foundation";
 const ALLOWED_CONSUMERS: [&str; 3] = [
     "crates/daemon/Cargo.toml",
     "crates/admin-cli/Cargo.toml",
-    "crates/gui/Cargo.toml",
+    // The reader of the desktop app, out of `crates/gui` since GitHub #920.
+    "crates/gui-onboarding/Cargo.toml",
 ];
 
 fn workspace_root() -> PathBuf {
@@ -165,8 +166,9 @@ fn test_pxy13_std_only_no_io_no_logging() {
     }
 }
 
-/// PXY14: only `soos-daemon`, `soos-admin-cli` and `soos-gui` depend on `soos-proximity` (second
-/// slice of #682: the first slice had no consumer; `soos-gui` joined with the last code slice); `crates/pam` never names it, a D-Bus crate or a
+/// PXY14: only `soos-daemon`, `soos-admin-cli` and `soos-gui-onboarding` depend on `soos-proximity`
+/// (second slice of #682: the first slice had no consumer; the desktop app joined with the last code
+/// slice); `crates/pam` never names it, a D-Bus crate or a
 /// Bluetooth crate (the resolved graph is checked by
 /// `lexing_contract::test_fil_pam_dependency_graph_has_no_async_runtime`).
 #[test]
