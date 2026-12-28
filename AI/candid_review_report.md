@@ -1,79 +1,80 @@
 # Candid Review Report
 
 - **Date**: 2026-12-28
-- **Target Branch**: `feat/soos-cli-setup-style`
-- **Base (merge-base)**: `565c788d` (the merge of `origin/main` `0f5cf1a7` is prepared, not committed)
-- **Reviewed-Diff-Fingerprint**: `2ec8476e76aeecb4619e33b75aee4452790687320876a3a24007eb5228f1e317`
-- **Fingerprint of the same tree once the merge is committed** (base `0f5cf1a7`): `2ec8476e76aeecb4619e33b75aee4452790687320876a3a24007eb5228f1e317`
-- **Audited Files**: own files of the branch: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_soos_cli_setup_style.md`, `AI/walkthroughs/511_soos_cli_setup_style.md`, `Docs/SOOS_CLI_CRATE.md`, `crates/cli/src/{elevate,input,lib,menu,padlock,privilege,report,slats,style,terminal,ui}.rs`, `crates/cli/tests/it/{elevate,input,menu,report,screen,terminal}_tests.rs`, `crates/cli/tests/it/main.rs`, `tests/invariants/src/soos_cli_contract.rs`; the files that come from `origin/main` were compared with it, not reviewed again
+- **Target Branch**: `fix/soos-cli-setup-entry`
+- **Base (merge-base)**: `fdcc52d4`
+- **Reviewed-Diff-Fingerprint**: `9ab3046fceb255a72b0a7c114b5d60e52a4812fdd0036b8229e91a88dfeec655`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_soos_cli_setup_style.md`, `AI/walkthroughs/512_soos_cli_without_setup_entry.md`, `Docs/SOOS_CLI_CRATE.md`, `crates/cli/src/{menu,terminal,ui}.rs`, `crates/cli/tests/it/{elevate,more_tools,screen}_tests.rs`, `tests/invariants/src/{soos_cli_contract,soos_cli_forward_contract}.rs`
 
 ## 1. Executive Summary
 
-Fourth review, of the merge of `origin/main` and the corrections of the last two minor findings. No finding is open.
+The change removes the "Setup wizard" entry from the `soos-cli` menu and the code that only this entry used
+(`Privilege::User`, `Session::hand_over`, the `handed` signal flag). `soos-cli setup` stays a subcommand.
+No CRITICAL, MAJOR or MINOR finding is open.
 
-- **No production code changed**: `crates/cli/src` is identical to commit `eb829f1e`, whose code was approved in the third review
-  (fingerprint `d8bac5b5…`). Since that commit, the branch itself changes only `terminal_tests.rs`, `Docs/SOOS_CLI_CRATE.md`,
-  the two registers, and the number of the walkthrough.
-- **Nothing of `origin/main` is lost**: of the 68 files that its two commits (#923, #1050) change, 65 are identical to it. The other three are
-  the two registers and this report. In the registers, every line of `origin/main` is present, except the rows SCL4, SCL11 and SCL15, which
-  this branch rewrites on purpose. The lines of the branch that are missing are rows that #923 rewrote, and rows with the new walkthrough number.
-- No conflict marker is left, and walkthrough 510 is the one of `origin/main`.
+Second review. The first one (fingerprint `eec7ba41…`) approved the change with two MINOR findings and three SUGGESTIONS. The two
+patches were compared line by line: only `soos_cli_forward_contract.rs`, `Docs/SOOS_CLI_CRATE.md`, `AI/DECISIONS.md`, the spec and
+walkthrough 512 differ. `crates/cli` and `soos_cli_contract.rs` are identical to the state reviewed first.
 
-Run by the reviewer on this tree: `cargo test --locked -p soos-cli` (66 passed, three times), all of `soos-invariants` (1849 passed),
-clippy with `-D warnings` on `soos-cli`, `cargo fmt --all -- --check`. Not run: the full workspace gate, the real `sudo` and a real
-enrolment (SCM12, pending for the owner).
+This review is static. No cargo command was run, because another build used the machine: compilation, clippy and the
+tests are not confirmed here. `rustfmt --check` passes on `crates/cli` and on the two contract files.
 
-## 2. Test Changes
+## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- `crates/cli/tests/it/terminal_tests.rs`: two new tests, `test_scm11_a_signal_during_a_run_ends_both` and
-  `test_scm11_a_closed_terminal_ends_the_menu` (exit 129 on the menu and during a run, where a panic would give 101). In
-  `test_scm11_a_signal_at_the_result_ends_the_menu` the `kill` moved to a helper with the same assertion; nothing is weaker.
-- `tests/invariants/src/soos_cli_contract.rs`, SCL11: unchanged since the first review; relaxed by item (3) of ADR 2026-12-28 (owner decision),
-  every other ban still applies.
-- `AI/VERIFICATION_MATRIX.md`: SCL4 and SCL15 as reviewed before; SCM11 names the two new cases.
-- The removed and changed assertions of the frozen patch in `crates/remote`, `tests/browser` and the `remote_*` contracts are those of `origin/main`,
-  byte for byte, and were merged there.
+The authority for every row is the owner decision of 2026-12-28, recorded in the last ADR of `AI/DECISIONS.md`.
+
+| Test | Change | Judgement |
+|---|---|---|
+| SCF3 `test_scf3_menu_has_only_the_user_facing_modes_of_the_new_tools` | The expected `Setup` entry is removed | Justified: the entry is gone. The checks on service and locker modes are intact |
+| SCF3 `test_scf3_setup_wizard_runs_for_a_user_and_never_from_a_root_menu` | Replaced by `test_scf3_the_setup_wizard_is_not_a_menu_entry` | Justified: the old behaviour cannot exist. The new test fails if the entry returns or if the subcommand is lost |
+| SCM8 `test_scm8_the_other_entries_never_ask_for_root` | The `Privilege::User` case is removed | Justified: the variant is gone. The any-user case and the root menu case stay |
+| SCM3 `test_scm3_the_selected_entry_is_drawn_in_every_window` | Index 12 becomes 11, twice | Justified: 11 is the new last entry, so the boundary is still tested |
+| SCL11 | `command(&path, tool, &os_args).status()` becomes `command(&path, tool, &os_args)` | Justified: `.status()` belonged to `hand_over`. The ban on any `Command::new` in `terminal.rs` is unchanged, so every run still goes through `forward::command` or `elevate` |
+| SCF6 | 13 becomes 12 entries; "every tool has an entry" becomes "every tool but `Setup`" as an equality | Justified, and stricter for `Setup`: an entry of it now fails. The accepted form `--setup-script scripts/setup.sh` of `soos-setup` is added to the list that must resolve, so its resolver proves something again |
+
+No `#[ignore]`, no tolerance, no inline test module is touched.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-
-PASS. Production code unchanged since the third review.
+PASS.
+- *A path still needs the hand-over*: no entry is a full-screen program. `enroll enroll` and `enroll verify` use the live page, the others the report page.
+- *Ctrl-Z after the removal of `register_conditional_default`*: `handed` was false except during the hand-over, so the remaining flag and `pause` behave as before.
+- *Root menu*: every entry is now `AnyUser` or `Root`; both run when the menu is root. No entry needs a normal user any more.
+- *List arithmetic with 12 entries*: `ENTRIES.len()` is used everywhere. At 80 x 24 the page ends one row higher, one free row, still below the four rows the padlock needs, so SCM5 is unaffected.
+- *`soos-cli setup`*: `args.rs`, `forward.rs`, the usage and the missing-program hint are unchanged.
+- *Dead code*: no reference to `Privilege::User`, `hand_over` or `handed` is left; every import of `terminal.rs` is still used. See section 4 for one accessor.
 
 ### PAM Concurrency & Deadlines
-
-No PAM code is touched by the branch. PASS.
+PASS. No PAM code is touched.
 
 ### Panic Safety & Fail-Closed
-
-PASS. The hang-up without a panic is now a test.
+PASS. No new `unwrap`, `expect` or indexing. A missing sibling is still reported before a password is asked for.
 
 ### Test Integrity & Anti-Weakening
-
-PASS. The two last minor findings are corrected: the limit of Ctrl-Z during the setup wizard is in `Docs/SOOS_CLI_CRATE.md` section 3.1,
-and SIGTERM during a run and a closed terminal have a test. Ctrl-Z has none, which is accepted.
+PASS. *`soos-setup` renames `--setup-script` or its default*: SCF6 now fails, by the accepted form. The migrations do not go beyond the owner decision. SCF7 and SCF8 read texts of the crate page and of the ADR of PR 3;
+those texts are still there ("source checkout", "soos-cli setup", "not as root").
 
 ### Memory, Bounds & Secrets
-
-PASS. Unchanged.
+PASS. The password path and the bounds of the captured text are unchanged.
 
 ### Supply Chain & Automation
-
-The branch changes no dependency, workflow or script. PASS.
+PASS. No manifest, script or workflow is touched. That no package installs `soos-setup` is pinned by SCF7.
 
 ### English-Only Policy
-
 PASS.
 
 ## 4. Detailed Findings & Action Items
 
-None. Two notes for the commit, not defects of the change:
+No finding is open. The five of the first review:
 
-- `AI/VERIFICATION_MATRIX.md`, `Docs/SOOS_CLI_CRATE.md` and `terminal_tests.rs` have changes that are not staged. They belong to the reviewed tree
-  and must be in the commit.
-- Committing the merge moves the merge-base to `0f5cf1a7`, so the gate will then expect the second fingerprint of the header for this same
-  tree. The reviewer computed it with the options of `scripts/candid_subagent.sh` and reviewed that diff too: it is the branch
-  against `origin/main`.
+1. **[MINOR] Corrected** `tests/invariants/src/soos_cli_forward_contract.rs` — The resolver of `soos-setup` was only asked to refuse. It now
+   also has to accept the real form, and the comments no longer speak of a menu entry.
+2. **[MINOR] Corrected** `Docs/SOOS_CLI_CRATE.md` (section 4.1) — SCF6 is described with the parser of `soos-lights` only, as in the matrix.
+3. **[SUGGESTION] Corrected** `AI/DECISIONS.md` (last ADR) and walkthrough 512 — SCL11 is listed.
+4. **[SUGGESTION] Kept as it is** `crates/cli/src/menu.rs` (`Menu::is_root`) — Only a test calls it now, but that test is the contract SCL4
+   (`test_scl4_root_entry_runs_as_root`), which this decision does not cover. Keeping it is right.
+5. **[SUGGESTION] Corrected** `AI/architect_spec_soos_cli_setup_style.md` (section 3) — The sentence on the third way comes after the two others.
 
 ## 5. Final Verdict
 

@@ -239,7 +239,7 @@ fn test_scl11_forwarding_rule_in_the_source() {
     assert!(main.contains("let (code, message) = exec(tool, &args);"));
     let terminal = read(&format!("{CRATE_DIR}/src/terminal.rs"));
     assert!(terminal.contains("resolve_sibling(tool)"));
-    assert!(terminal.contains("command(&path, tool, &os_args).status()"));
+    assert!(terminal.contains("command(&path, tool, &os_args)"));
 }
 
 /// Staged install with the fixture artifacts and a `soos-cli` artifact; returns the stage.

@@ -111,7 +111,7 @@ fn test_scm3_a_usual_terminal_shows_every_entry() {
 fn test_scm3_the_selected_entry_is_drawn_in_every_window() {
     for look in [Look::Plain, Look::Rgb] {
         for rows in 1..=26 {
-            for (cols, at) in [(80, 0), (80, 6), (80, 12), (40, 9), (40, 12)] {
+            for (cols, at) in [(80, 0), (80, 6), (80, 11), (40, 9), (40, 11)] {
                 let shown = text(&menu_at(cols, rows, &menu_on(at), look));
                 let title = ENTRIES[at].title;
                 let line = shown.lines().find(|l| l.contains(title));

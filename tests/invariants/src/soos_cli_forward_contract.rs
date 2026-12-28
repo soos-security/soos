@@ -4,8 +4,9 @@
 //! Every forwarded subcommand names a real program (a `[[bin]]` of its crate), and every menu
 //! entry is resolved against the real command line of the program it runs: the clap
 //! subcommands and long flags of `soos-admin`, `soos-enroll` and `soos-lockstatus`, read from
-//! their `args.rs`, and the hand-written parsers of `soos-lights` and `soos-setup`. A rename in
-//! one of those programs fails here instead of leaving a menu entry that exits 2.
+//! their `args.rs`, and the hand-written parser of `soos-lights`. A rename in one of those programs
+//! fails here instead of leaving a menu entry that exits 2. `soos-setup` has no entry; the command
+//! line that its documents name is resolved too.
 
 #![allow(
     clippy::expect_used,
@@ -283,8 +284,8 @@ fn resolve_lights(args: &[String]) -> Result<(), String> {
 }
 
 /// Resolves a `soos-setup` argument list against its hand-written parser
-/// (`crates/setup-tui/src/main.rs`): only `--setup-script <its default>` is a menu form, so
-/// the entry runs exactly what `soos-setup` alone runs.
+/// (`crates/setup-tui/src/main.rs`): only `--setup-script <its default>` is accepted here,
+/// which is exactly what `soos-setup` alone runs.
 fn resolve_setup(args: &[String]) -> Result<(), String> {
     let main = read("crates/setup-tui/src/main.rs");
     match args {
@@ -359,20 +360,22 @@ fn test_scf5_forwarded_subcommands_name_real_programs() {
 
 /// SCF6: every menu entry resolves against the real command line of the program it runs (clap
 /// subcommands and long flags of `soos-admin`, `soos-enroll`, `soos-lockstatus`; the
-/// hand-written parsers of `soos-lights` and `soos-setup`). The resolver itself rejects a
+/// hand-written parser of `soos-lights`), and `soos-setup` has none. The resolver itself rejects a
 /// renamed subcommand or flag.
 #[test]
 fn test_scf6_menu_entries_resolve_against_the_real_programs() {
     let entries = menu_entries();
-    assert!(entries.len() >= 13, "every menu entry is read: {entries:?}");
+    assert!(entries.len() >= 12, "every menu entry is read: {entries:?}");
     for entry in &entries {
         if let Err(e) = resolve(&entry.tool, &entry.args) {
             panic!("menu entry {} {:?}: {e}", entry.tool, entry.args);
         }
     }
     for (tool, _, _, _) in TOOLS {
-        assert!(
+        // No package installs soos-setup: it is a subcommand only (owner decision of 2026-12-28).
+        assert_eq!(
             entries.iter().any(|e| e.tool == tool),
+            tool != "Setup",
             "the menu has an entry of {tool}"
         );
     }
@@ -398,6 +401,7 @@ fn test_scf6_menu_entries_resolve_against_the_real_programs() {
         ("Enroll", owned(&["presence", "status"])),
         ("Lockstatus", owned(&["--watch", "--eyes"])),
         ("Lights", owned(&["probe", "kbd-list"])),
+        ("Setup", owned(&["--setup-script", "scripts/setup.sh"])),
     ] {
         assert!(resolve(tool, &args).is_ok(), "{tool} {args:?} resolves");
     }

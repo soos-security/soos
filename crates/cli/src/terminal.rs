@@ -3,8 +3,7 @@
 //! The state, the drawing and the `sudo` commands live in the library.
 //!
 //! The full screen is opened once and left once. During a run the terminal is out of raw mode, so
-//! that a Ctrl-C reaches the program; it only sets a flag here. `soos-setup` alone, a full-screen
-//! program, gets the whole terminal.
+//! that a Ctrl-C reaches the program; it only sets a flag here.
 
 use std::io::{self, PipeReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -66,8 +65,6 @@ pub struct Signals {
     terminate: Arc<AtomicBool>,
     hangup: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
-    /// A program has the whole terminal: a Ctrl-Z stops the menu like any program.
-    handed: Arc<AtomicBool>,
 }
 
 impl Signals {
@@ -77,7 +74,6 @@ impl Signals {
         let terminate = Arc::new(AtomicBool::new(false));
         let hangup = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
-        let handed = Arc::new(AtomicBool::new(false));
         for sig in [SIGINT, SIGQUIT] {
             signal_hook::flag::register(sig, Arc::clone(&interrupt))?;
         }
@@ -85,14 +81,12 @@ impl Signals {
             signal_hook::flag::register(sig, Arc::clone(&terminate))?;
         }
         signal_hook::flag::register(SIGHUP, Arc::clone(&hangup))?;
-        signal_hook::flag::register_conditional_default(SIGTSTP, Arc::clone(&handed))?;
         signal_hook::flag::register(SIGTSTP, Arc::clone(&stop))?;
         Ok(Self {
             interrupt,
             terminate,
             hangup,
             stop,
-            handed,
         })
     }
 
@@ -373,12 +367,9 @@ impl Session<'_> {
             });
         };
         self.signals.stop.store(false, Ordering::SeqCst);
-        // Before a password is asked for, and before the screen is given away.
+        // Before a password is asked for.
         if let Err(e) = path.metadata() {
             return self.finish(cannot_run(tool, &path, &e));
-        }
-        if tool == Tool::Setup {
-            return self.hand_over(tool, path, args);
         }
         let os_args: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
         let started = match (as_root, self.sudo.clone()) {
@@ -605,30 +596,6 @@ impl Session<'_> {
                 }
             }
         }
-    }
-
-    /// Gives the whole terminal to a full-screen program.
-    fn hand_over(&mut self, tool: Tool, path: PathBuf, args: &[String]) -> io::Result<Next> {
-        let os_args: Vec<std::ffi::OsString> = args.iter().map(std::ffi::OsString::from).collect();
-        restore_terminal();
-        // shortcut: without a shell a Ctrl-Z here stops the menu for good (closing the window ends it);
-        // to watch the program as `pause` does when the packages install `soos-setup`.
-        self.signals.handed.store(true, Ordering::SeqCst);
-        let status = command(&path, tool, &os_args).status();
-        self.signals.handed.store(false, Ordering::SeqCst);
-        enable_raw_mode()?;
-        execute!(io::stdout(), EnterAlternateScreen, cursor::Hide)?;
-        self.back_to_keys()?;
-        if self.signals.terminate.load(Ordering::SeqCst) {
-            return Ok(Next::Leave(self.signals.exit_code()));
-        }
-        self.finish(match status {
-            Ok(status) => Ending {
-                code: status.code(),
-                text: "It had the whole screen.".to_string(),
-            },
-            Err(e) => cannot_run(tool, &path, &e),
-        })
     }
 
     /// True when `sudo` runs a command without a question. Else the notice of the menu says why,

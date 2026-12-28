@@ -81,7 +81,6 @@ does not depend on the `soos-setup-tui` crate, which must stay without dependent
 | Enrol my face | `soos-cli enroll enroll` | root |
 | Verify my face | `soos-cli enroll verify` | root |
 | Enrolled users | `soos-cli enroll list` | root |
-| Setup wizard | `soos-cli setup --setup-script scripts/setup.sh` | your user, not root |
 
 ### 3.1 One run
 
@@ -93,8 +92,6 @@ goes back to the shell before the user quits.
   at most 256 KiB are kept. The rule lines of a report are drawn as blank lines.
 - `enroll enroll` and `enroll verify` talk with the user: their text is also shown as it comes, and they keep the
   keyboard for the question before a template is saved.
-- `setup` runs a full-screen program, which gets the whole terminal. There, in a window that runs `soos-cli` without a shell,
-  a Ctrl-Z stops the menu for good: close the window.
 - Ctrl-C while a program runs is for that program. Ctrl-Z stops both and gives the screen back until `fg`.
 
 Typing `soos-cli admin status` in a shell is not touched by any of this: it is still an `exec` (section 2).
@@ -114,8 +111,7 @@ Without `sudo`, after a refused password, or on a PC where `sudo` keeps no ticke
 `sudo soos-cli enroll list`. The menu does not use `doas` or `pkexec`. The program that runs as root is the sibling of the running
 `soos-cli`, so the rule of section 2 about a user-writable directory holds here too: use the installed `soos-cli`.
 
-An entry for the user's own account (the setup wizard, which refuses root) does not run from a menu that runs as root: the
-menu shows the command to type as the normal user instead. `soos-enroll` targets the user behind `sudo` by default, so
+`soos-enroll` targets the user behind `sudo` by default, so
 "Enrol my face" enrols the user of the menu. Keys: Up/Down (and Tab/Shift-Tab) move, Enter runs, `q`, Esc,
 Ctrl-C or Ctrl-D quit (exit 0). A signal ends the menu with 130 (129 after a hang-up), also while it shows a result; while
 `sudo` asks for the password or a program runs as root, SIGTERM ends the menu only after them. In a
@@ -161,14 +157,13 @@ window that is too small for the list, the list scrolls and the chosen entry sta
   `ExecStart=<prefix>/bin/soos-lights` and the lockers keep calling `soos-lockstatus` directly.
   Only the user-facing, read-only modes are menu entries: `lockstatus --once` (the scan state
   once) and `lights probe list` (the OpenRGB devices; it writes nothing and takes no lock).
-- **The setup wizard is a menu entry for the normal user.** It runs as
-  `soos-setup --setup-script scripts/setup.sh` (its own default, relative to the current
-  directory, shown in full so the menu says which script runs). `soos-setup` refuses root, so
-  a root menu does not run it and shows the command to type instead (`Privilege::User`).
+- **The setup wizard is not a menu entry** (owner decision of 2026-12-28, which replaces the entry of PR 3). No package
+  installs `soos-setup`, so on an installed soos its entry only showed an error; a source install is `./setup.sh`.
+  `soos-cli setup` stays, for a source checkout.
 - **Menu entries are pinned to the real programs.** The contract SCF6 reads `menu.rs` and
   resolves every entry against the clap subcommands and long flags of `soos-admin`,
-  `soos-enroll` and `soos-lockstatus` (their `args.rs`) and the hand-written parsers of
-  `soos-lights` and `soos-setup`; SCF5 pins each forwarded program to a `[[bin]]` of its crate.
+  `soos-enroll` and `soos-lockstatus` (their `args.rs`) and the hand-written parser of
+  `soos-lights`; SCF5 pins each forwarded program to a `[[bin]]` of its crate.
   A rename in one of those programs fails in CI.
 
 ## 5. Packaging
@@ -207,8 +202,7 @@ SCL2 forwarding functions, SCL3–SCL4 menu model, SCL5 keys and screen, SCL6 ef
 SCL7 the forwarding contract on the real binary (a hard link of `soos-cli` next to fake siblings,
 with decoys first on `PATH`: argv unchanged, exit code propagated, 127 without a sibling, 126 for
 a sibling that cannot run), SCL8 usage and exit 2 without a terminal; PR 3: SCF1 the three new
-subcommands, SCF2 the missing-program hint, SCF3 the new menu entries and the root-menu rule of
-the setup wizard, SCF4 the new subcommands on the real binary; the look of `./setup.sh` and `sudo`: SCM1–SCM5 the pages on
+subcommands, SCF2 the missing-program hint, SCF3 the new menu entries, SCF4 the new subcommands on the real binary; the look of `./setup.sh` and `sudo`: SCM1–SCM5 the pages on
 ratatui's `TestBackend`, SCM6–SCM7 the text of a program, SCM8–SCM9 the root entries and the `sudo` commands, SCM10 an
 arrow key cut in pieces, SCM11 the real binary on a pseudo-terminal (`script` of util-linux). The repository contracts
 SCL9–SCL14 live in `tests/invariants/src/soos_cli_contract.rs`, SCF5–SCF8 in

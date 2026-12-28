@@ -1,13 +1,12 @@
 //! The menu model (pure): a fixed list of subcommands of the forwarded programs (`soos-admin`,
-//! `soos-enroll`, `soos-setup`, `soos-lights`, `soos-lockstatus`), the selection, and what Enter
+//! `soos-enroll`, `soos-lights`, `soos-lockstatus`), the selection, and what Enter
 //! does. An entry that any user may run is run through the forwarding rule. An entry that needs
 //! root is run as it is when the menu itself runs as root, and through `sudo` when the PC has it
 //! ([`Menu::allow_sudo`], owner decision of 2026-12-28); otherwise the menu shows the exact
-//! command to type (`sudo soos-cli …`) and runs nothing. An entry for the user's own account (the setup wizard) is not run
-//! when the menu runs as root: the menu shows the command to type as the normal user instead.
+//! command to type (`sudo soos-cli …`) and runs nothing.
 //!
-//! Only user-facing modes are entries: read-only checks and the setup wizard. Service and
-//! locker modes (`soos-lights` without arguments, `soos-lockstatus --watch`, `--alarm-frame`)
+//! Only user-facing modes are entries: read-only checks and enrolment. `soos-setup` is not one: no
+//! package installs it. Service and locker modes (`soos-lights` without arguments, `soos-lockstatus --watch`, `--alarm-frame`)
 //! stay reachable by `soos-cli lights …` / `soos-cli lockstatus …` and by the programs
 //! themselves, never from the menu.
 
@@ -21,9 +20,6 @@ pub enum Privilege {
     AnyUser,
     /// Root only: run through `sudo` unless the menu runs as root; shown as a command without it.
     Root,
-    /// The user's own account only, never root (the program refuses root): shown as a command
-    /// to type as the normal user when the menu runs as root.
-    User,
 }
 
 /// One menu entry: a subcommand of a forwarded tool with fixed arguments.
@@ -39,9 +35,8 @@ pub struct Entry {
     pub privilege: Privilege,
 }
 
-/// The menu, in display order: read-only checks first, then the root actions, then the setup
-/// wizard.
-pub const ENTRIES: [Entry; 13] = [
+/// The menu, in display order: read-only checks first, then the root actions.
+pub const ENTRIES: [Entry; 12] = [
     Entry {
         title: "Daemon status",
         tool: Tool::Admin,
@@ -113,12 +108,6 @@ pub const ENTRIES: [Entry; 13] = [
         tool: Tool::Enroll,
         args: &["list"],
         privilege: Privilege::Root,
-    },
-    Entry {
-        title: "Setup wizard",
-        tool: Tool::Setup,
-        args: &["--setup-script", "scripts/setup.sh"],
-        privilege: Privilege::User,
     },
 ];
 
@@ -247,13 +236,6 @@ impl Menu {
                     }
                     self.notice = Some(format!(
                         "Needs root. Run it yourself in a terminal: sudo {}",
-                        command_line(entry)
-                    ));
-                    return MenuAction::None;
-                }
-                if entry.privilege == Privilege::User && self.is_root {
-                    self.notice = Some(format!(
-                        "Runs as your normal user, not as root. Leave this root menu and run: {}",
                         command_line(entry)
                     ));
                     return MenuAction::None;
