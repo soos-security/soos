@@ -3,8 +3,9 @@
 # 2026-12-16, Docs/LOCKSCREEN_WIDGET.md section 14.10): runs
 # tests/lock-eyes/qml/tst_lock_eyes_hover.qml with qmltestrunner on the offscreen platform.
 # The test loads LockEyesEyes.qml above a hover-enabled MouseArea that stands for the locker's
-# Face and asserts that, in band, giant and companion modes, hover moves and presses outside
-# the module's accepted shapes still reach that underlay while the module senses the pointer.
+# Face and asserts that hover moves everywhere and presses outside
+# the bar still reach that underlay while the module senses the pointer, and that no number of
+# clicks and no drag moves the bar (GitHub #1045).
 #
 # qmltestrunner has no Quickshell runtime, so the module is copied into a temporary directory
 # with its `import Quickshell` line removed and `Quickshell.env("SOOS_REDUCE_MOTION")` read as

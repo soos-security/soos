@@ -887,12 +887,14 @@ LOCK_EYES_DIR="${SOOS_SHARE_DIR}/quickshell/SoosLockEyes"
 # left alone.
 LOCK_DESIGNS_DIR="${SOOS_SHARE_DIR}/quickshell/SoosLockDesigns"
 LOCK_DESIGNS_FILES=(SoosDesigns.qml Curtain.qml Banner.qml Eyes.qml DesignsFeed.qml designs.js)
-LOCK_EYES_CORE_FILES=(brain.mjs constants.mjs eyes.mjs feed.mjs fx.mjs geometry.mjs gesture.mjs giant.mjs index.mjs mascot.mjs mascot_canvas.mjs mascot_eyes.mjs mascot_fast.mjs mascot_plan.mjs mascot_texture.mjs mascot_walker.mjs math.mjs moods.mjs pacing.mjs padlock.mjs painter.mjs pointer.mjs rng.mjs shape.mjs stage.mjs stagepaint.mjs swipe.mjs walker.mjs wall.mjs)
+LOCK_EYES_CORE_FILES=(constants.mjs eyes.mjs feed.mjs fx.mjs geometry.mjs index.mjs math.mjs moods.mjs pacing.mjs painter.mjs palette.mjs rng.mjs tap.mjs)
+# Core files of versions before GitHub #1045; the same list as scripts/install.sh.
+LOCK_EYES_RETIRED_FILES=(brain.mjs gesture.mjs giant.mjs mascot.mjs mascot_canvas.mjs mascot_eyes.mjs mascot_fast.mjs mascot_plan.mjs mascot_texture.mjs mascot_walker.mjs padlock.mjs pointer.mjs shape.mjs stage.mjs stagepaint.mjs swipe.mjs walker.mjs wall.mjs)
 if [[ "${SOOS_SHARE_LINKED}" == false ]]; then
     if [[ -L "${QUICKSHELL_SHARE_DIR}" || -L "${LOCK_EYES_DIR}" || -L "${LOCK_EYES_DIR}/core" ]]; then
         warn "${LOCK_EYES_DIR} goes through a symbolic link: not followed, left in place."
     elif [[ -d "${LOCK_EYES_DIR}" ]]; then
-        for lock_eyes_core in "${LOCK_EYES_CORE_FILES[@]}"; do
+        for lock_eyes_core in "${LOCK_EYES_CORE_FILES[@]}" "${LOCK_EYES_RETIRED_FILES[@]}"; do
             rm -f "${LOCK_EYES_DIR}/core/${lock_eyes_core}"
         done
         rm -f "${LOCK_EYES_DIR}/LockEyesFeed.qml" "${LOCK_EYES_DIR}/LockEyesEyes.qml"

@@ -1015,6 +1015,19 @@ tracked_install() {
     mv -f -- "${tmp}" "${dst}"
 }
 
+# Removes the file or link DST, saving it first so that rollback can restore it.
+tracked_remove() {
+    local dst="$1" backup
+    if [[ -d "${dst}" && ! -L "${dst}" ]] || [[ ! -e "${dst}" && ! -L "${dst}" ]]; then
+        return 0
+    fi
+    backup="${BACKUP_DIR}/${#JOURNAL_BACKUP_ORIG[@]}"
+    cp -a -- "${dst}" "${backup}"
+    JOURNAL_BACKUP_ORIG+=("${dst}")
+    JOURNAL_BACKUP_COPY+=("${backup}")
+    rm -f -- "${dst}"
+}
+
 # Points the symbolic link DST at TARGET atomically (temp link + rename in the same
 # directory), saving any previous DST (file or link) so that rollback can restore it.
 tracked_symlink() {
@@ -1263,6 +1276,11 @@ if [[ -d "${LOCK_EYES_SRC}" ]]; then
     done
     for lock_eyes_core in "${LOCK_EYES_SRC}"/core/*.mjs; do
         tracked_install 0644 "${lock_eyes_core}" "${TARGET_LOCK_EYES_DIR}/core/$(basename "${lock_eyes_core}")"
+    done
+    # Core files of versions before GitHub #1045; the same list as scripts/uninstall.sh.
+    LOCK_EYES_RETIRED_FILES=(brain.mjs gesture.mjs giant.mjs mascot.mjs mascot_canvas.mjs mascot_eyes.mjs mascot_fast.mjs mascot_plan.mjs mascot_texture.mjs mascot_walker.mjs padlock.mjs pointer.mjs shape.mjs stage.mjs stagepaint.mjs swipe.mjs walker.mjs wall.mjs)
+    for lock_eyes_core in "${LOCK_EYES_RETIRED_FILES[@]}"; do
+        tracked_remove "${TARGET_LOCK_EYES_DIR}/core/${lock_eyes_core}"
     done
     success "Installed the quickshell lock-screen eyes ${TARGET_LOCK_EYES_DIR}"
 fi

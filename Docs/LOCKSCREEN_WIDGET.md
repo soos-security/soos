@@ -30,7 +30,7 @@ adapter that reads it:
 | hyprlock (`label` with `cmd[update:N]`) | `soos-lockstatus --once` and `packaging/lockscreen/hyprlock-soos.conf` | a still island at the top edge, a glyph and words per poll |
 | GNOME Shell 45 or later (lock screen and unlock dialog) | system extension `soos-lockscreen@soos` (`packaging/gnome-shell/`), through `soos-lockstatus --watch --remote-view` (§11) | full: three designs to choose from, words |
 | quickshell (a QML locker) | the three designs `packaging/quickshell/SoosLockDesigns/`, through `soos-lockstatus --watch --remote-view` (§17) | full: three designs to choose from, words |
-| quickshell (opt-in companion) | the lock-screen eyes `packaging/quickshell/SoosLockEyes/`, through `soos-lockstatus --watch --remote-view --alarm --eyes` (§14) | full: LED-dot eyes reacting to the soos states |
+| quickshell (opt-in eyes) | the lock-screen eyes `packaging/quickshell/SoosLockEyes/`, through `soos-lockstatus --watch --remote-view --alarm --eyes` (§14) | full: LED-dot eyes reacting to the soos states |
 | KDE Plasma 6 | lock screen wallpaper `org.soos.lockscreen` (`packaging/kde/`), picked in System Settings, through `soos-lockstatus --once --format text` (§15) | full: three designs to choose from (§17), words (blurred while the password prompt is shown) |
 | plain swaylock, i3lock, xscreensaver | none (no extension point); use swaylock-plugin | — |
 
@@ -959,16 +959,17 @@ One table for all lockers.
 ## 14. Lock-screen eyes (quickshell, opt-in)
 
 GitHub #840, ADR 2026-12-14 "Opt-In Lock-Screen Eyes Companion", spec
-`AI/architect_spec_lock_eyes.md`, matrix LEY0 to LEY19. A band of LED dots flush with the top edge
+`AI/architect_spec_lock_eyes.md`, matrix LEY0 to LEY19; since GitHub #1045 (ADR 2026-12-28 "The
+Lock-Screen Eyes Are a Fixed Bar", matrix LEB1 to LEB6) a **fixed bar** and nothing else. A band of LED dots flush with the top edge
 of the main monitor (an inverted trapezoid: flat wide top, slanted sides, a narrower rounded
 bottom) with two upright capsule eyes. The eyes look around, blink, fall asleep when nothing
 happens, and react to what the lock screen already shows: the soos scan (wide eyes, a laser sweep,
 sonar rings and sparkles drawn only on the background dots, never on the eyes), the presence
 intent prompt (a slow double blink), a face that was not recognised, the intruder alarm vignette
-(steady red eyes), the remote camera view line (a glance up at the camera), the locker's own wrong
-password and unlock, and the clock (night owl lids, a few date eggs). Poking the band makes it
-wobble, then dizzy, then squeeze its eyes shut; the fifth poke peels it off into a small padlock
-companion that lives at the bottom of the screen until it climbs back (§14.7). **Off by default.**
+(wide pale eyes on a steady wine bar), the remote camera view line (a glance up at the camera), the locker's own wrong
+password and unlock, and the clock (night owl lids, a few date eggs). They follow the pointer, and
+clicks make them wobble, then dizzy, then squeeze shut (§14.8). The bar itself never moves, falls or
+grows. Its colours are the soos design or the desktop's own (§14.7). **Off by default.**
 
 ### 14.1 Turning it on and off
 
@@ -1076,10 +1077,9 @@ The first one goes in the locker's failed-password handler, the second in its un
 third at the top of its key handler (every key, before any early return). Inside the module each
 hook body is itself a single `try` block that only sets a bounded counter. The module takes no
 keyboard focus, has no key handler and no text input: its only input items are a passive
-`HoverHandler` (the eyes follow the pointer) and one `MouseArea` over the band (pokes) and, once
-the band has fallen off, over the padlock companion (§14.7). It accepts only a press on the band's
-outline or on the companion; every other pointer event reaches the locker unchanged, and the
-password field keeps the keyboard focus.
+`HoverHandler` (the eyes follow the pointer) and one `MouseArea` over the bar (clicks). It accepts
+only a press inside the bar's outline; every other pointer event reaches the locker unchanged, and
+the password field keeps the keyboard focus.
 
 **The owner's `mono-lock` scene**: part A inside `ShellRoot { id: root`, next to the part A of the
 §12 vignette; part B inside `WlSessionLockSurface { id: surf`, after the §12 part C; rebuild, then
@@ -1096,31 +1096,27 @@ mkdir -p ~/.config/soos && printf 'enabled = true\n' > ~/.config/soos/lock-eyes.
 ### 14.4 Motion, light and sound
 
 - **Reduced motion** (`SOOS_REDUCE_MOTION=1` in the locker's environment, as §8): slow gaze, no
-  stretch, shake, hop, jelly, sweep, ripples, sparks, darting or jitter; longer blinks; the band
-  never falls off (no companion, pokes still poke).
+  stretch, shake, hop, jelly, sweep, ripples, sparks, darting or jitter; longer blinks.
 - **Photosensitivity**: nothing flashes. A blink is 190 ms (420 ms reduced) and at most two
-  happen per second; the alarm red is steady and its halo breathes once every 2.4 s; the scan
+  happen per second; the wine of the alarm is steady and its halo breathes once every 2.4 s; the scan
   effects only touch background dots. The Node suite checks every mood against the WCAG 2.3.1
   general and red flash thresholds and a stricter band-local rule (no change of the band's mean
-  brightness faster than 3 per second), and runs the same checks on every frame of the companion
-  (peel off, fall, throw, flight home, alarm and wrong-password reactions).
+  brightness faster than 3 per second), and the same thresholds with every palette of §14.7.
 - **Scanning**: soos reports `scanning` for as long as the camera looks, often the whole lock.
-  The scan look (the band's sweep, ripples and sparkles, the companion's look up, the giant's
-  scan look) lasts 5.5 s after each switch into `scanning` (`T.scanLook`); then the eyes behave
+  The scan look (the band's sweep, ripples and sparkles) lasts 5.5 s after each switch into `scanning` (`T.scanLook`); then the eyes behave
   as when idle (and fall asleep) until the state leaves `scanning` and enters it again.
   A host that restarts its scan in cycles would replay the look in a loop, so a new look waits
   for a cooldown (owner ruling of 2026-12-17): 12 s from the start of the previous look
   (`T.scanCooldown`), doubled at each look while the scan keeps cycling, up to 5 minutes
   (`T.scanCooldownMax`), and back to 12 s once the feed stays out of `scanning` for 60 s
-  (`T.scanCooldownReset`). A scan restart inside the cooldown is not a new feed state for the
-  giant either, so it does not shrink the wall.
+  (`T.scanCooldownReset`).
   **With the face-in-view signal** (§14.2, a daemon with GitHub #840) a scan look starts only when a
   face is in view: on the switch into `scanning` with a face, or when a face appears while the
   state stays `scanning`. It lasts `T.scanLook`, or as long as the face stays (a face missing for
   less than `T.faceGap`, 1.5 s, between two back-to-back host scans keeps it), at most
   `T.faceLookMax` (15 s) from its start, then the eyes rest. The cooldown above still caps the
   looks; its 60 s reset counts from the last face seen while scanning. Scanning without a face
-  shows no look and does not shrink the giant.
+  shows no look.
 - **Sound**: none, ever. The module has no sound element and runs no audio program.
 
 ### 14.5 Cost and fail-safe
@@ -1150,242 +1146,61 @@ band drops to 10 fps, and five more remove it, with no further frame or repaint)
   exit animation; most lockers drop the surface at once.
 - Host checks pending on the owner's machine: the offscreen load probe and a deliberately broken
   module (E-LEY0), the look and reactions (E-LEY1), focus kept after pokes (E-LEY2), the CPU cost
-  measured on quickshell (E-LEY3) and the switch while a preview runs (E-LEY4); for the companion,
-  its look and feel (E-LEY5) and its CPU budgets (E-LEY6, §14.7).
+  measured on quickshell (E-LEY3) and the switch while a preview runs (E-LEY4).
 
-### 14.7 The padlock companion
+### 14.7 Colours
 
-Spec `AI/architect_spec_lock_eyes_mascot.md` (PR B1a), matrix LEY20–LEY33 and LEY58. The fifth
-poke within 4 s peels the band off: the notch wobbles, falls while it shrinks into a small
-"Classic" padlock (a square body with the two eyes, no mouth, a plain white shackle that grows out
-on the way down), lands dazed under orbiting stars, grows dotted legs and arms, and lives at the
-bottom of the screen as a companion. It is the owner-approved mockup's own code
-(`AI/reference/lock_eyes_mascot_v27.html`, its `Walker` class and the eye model it uses, ported to
-`core/mascot_walker.mjs` and `core/mascot_eyes.mjs` with the mockup's constants, timings and
-weights): a small brain (energy, annoyance, dizziness) picks each next move from the whole library
-(resting, fidgets, walks and runs, tricks, a dozen props pulled from behind its back, music,
-skateboard, climbing onto the clock, leaning on the field), limbs on springs and inverse
-kinematics with the arm rule (hands beside the body in everyday poses, over it only for the
-gestures that need its front), legs always behind, at most two limbs on the floor when it lies;
-the shackle springs open on joy. It reacts to soos: scanning (it looks up and points, for at most
-2.8 s even when the host reports `scanning` for minutes; only a new scan starts another), an unlock
-(cheers, runs home), a wrong password or a missed face (facepalm or stomp), the intruder alarm
-(panics), each new minute (points at the clock); its eyes follow a pointer seen in the last
-1.2 s and it may walk over, wave or offer a high five. Drag it to carry it; shake it and it gets
-dizzy; let it go while moving and it is thrown (it spins, bounces off the edges and lands on its
-feet, its bottom or its back); drop it in the top third of the screen and it packs its limbs and
-shackle, jumps up and spreads back into the band. After 40 s on the floor it may also go home by
-itself. It also plays with the pointer (§14.8), and the notch can be pulled down into a giant LED
-wall (§14.9).
+The bar wears the soos design (`BRAND` of `core/palette.mjs`, the values of the desktop app):
 
-- **Cosmetic only.** The companion is not in the authentication path and needs no key to leave;
-  presses outside it (and outside the band) reach the locker unchanged, the password field keeps
-  the keyboard focus, and every failure removes it with the rest of the module (§14.5).
-- **Keep-out rectangles.** The companion keeps the field, the status line, the clock and the
-  locker's buttons clear. A locker passes at most 4 rectangles in surface coordinates,
-  `{ x, y, w, h, kind }`, with an optional `Binding`; `kind` is `"field"` or `"clock"` (any other
-  value, or none, is a plain rectangle; the companion climbs onto the `"clock"` (feet above it)
-  and leans next to the `"field"`); an entry with a
-  non-finite, zero or negative size is dropped, and when no entry is valid the central 50 % × 50 %
-  of the screen is kept clear. A companion that lands in a rectangle (grown by one dot pitch) walks
-  off it (it runs when the free floor is far), it never picks a walk across one, and when no free
-  floor is left it goes home. The rectangles shape where it walks, not what is drawn: on the lock
-  screen the companion is always drawn whole, over everything (owner ruling of 2026-12-16; its
-  layer sits above every other item of the module). It takes no input, so a press next to it
-  still reaches the field. The core keeps the older cut as an option (`clipKeepOut: true`, the
-  default of `createMascot`, used by the Node suite), which the module turns off with its
-  `clipKeepOut: false` property.
+| Look | Bar | Eyes |
+|---|---|---|
+| calm, scan | brand blue `#0047BB` | pale `#EDF1FF` |
+| face not recognised, wrong password | the same | amber `#F5B547` |
+| unlocked | the same | mint `#7FE0A8` |
+| intruder alarm | wine `#93243F` | pale `#EDF1FF` |
+
+**The colours of the desktop.** A locker that sets `systemColours` to true gets the bar in the window
+colour of the Qt palette and the eyes in its accent colour, else its text colour, white or black: the
+first with a contrast of at least 3:1. Amber, mint and pink stay where they are readable on that bar,
+and the alarm never changes. The palette comes from the Qt platform theme of the locker's process
+(`QT_QPA_PLATFORMTHEME`: KDE's colour scheme with `kde`); without one, Qt gives its default colours. A
+theme change repaints the bar once.
 
 ```qml
-// Optional (Docs/LOCKSCREEN_WIDGET.md section 14.7): rectangles the companion keeps clear.
+// soos lock-screen eyes: the colours of the desktop in place of the soos design (section 14.7).
 Binding {
     target: soosEyesLoader.item
     when: soosEyesLoader.item !== null
-    property: "keepOut"
-    value: root.soosKeepOutRects()
-}
-```
-
-  `soosKeepOutRects()` is a locker function that never throws, for example:
-
-```js
-function soosKeepOutRects() {
-    try {
-        const p = field.mapToItem(null, 0, 0);
-        return [{ x: p.x, y: p.y, w: field.width, h: field.height, kind: "field" }];
-    } catch (e) {
-        return [];
-    }
-}
-```
-
-  (`mapToItem(null, …)` gives surface coordinates when the eyes fill the lock surface, as part B
-  does; the value refreshes only when a property it reads changes.)
-- **Hooks.** The three hooks of §14.3 keep their guarded form. A locker that wires all three
-  declares it with the `lockerHooks` property (§14.9); only then can the giant mode be pulled.
-- **Reduced motion**: the band never falls off; there is no companion at all.
-- **Renderer.** The band stays the single `Canvas` of §14.5. The companion is not painted on it:
-  its drawing code (the mockup's, unchanged) runs against a recording context
-  (`core/mascot_canvas.mjs`) where every arc becomes a dot record, and a GPU dot renderer shows
-  the records (`core/mascot_plan.mjs`): one pooled QtQuick `Image` per dot sharing a small disc
-  texture generated once as a PNG `data:` URL (`core/mascot_texture.mjs`; no file, no second
-  Canvas), the body plate a `Shape`, the sleepy "z" a `Text`. The dots of the limbs and the shadow
-  sit in a frame at the walker's grid origin and the body's dots in an offscreen picture of the
-  body, so a companion that walks moves a few items, not every dot; a dot that stays where it is
-  keeps its item and only changed properties are written. The translucent glows around the lit
-  dots are rendered offscreen and composited with their alpha, so overlapping glows are lit once,
-  as a canvas fill does. The pools are capped (a dot past a pool's cap is dropped, never an
-  error). The mockup's two per-dot rasterisers run as faster twins (`core/mascot_fast.mjs`) that
-  the Node suite compares with the mockup's own, frame after frame.
-- **Pacing and watchdog.** While it moves (walking, a trick, flying, held) a `FrameAnimation`
-  steps it on every display frame (vsync, 60 Hz on the owner's host) with the real frame time,
-  clamped to 100 ms; the mockup's simulation takes any time step (sub-stepped by 50 ms at most),
-  so every display frame shows a new pose. Before, a 33 ms timer stepped it, so it moved at
-  30 fps at best. 20 fps on the frame timer in a resting behaviour (standing,
-  sitting, looking around, sighing, meditating, sleeping, leaning) with nothing flying around.
-  At rest (standing, a dozing or sulking sit, asleep on its side) the simulation still runs every
-  step with the mockup's timings, but a step is drawn only when its eyes or behaviour change (a
-  glance, a blink, a lid, a mood), and its slow drifts (breathing, settling limbs, under half a
-  device pixel per step) every 200 ms: about 6 drawn frames a second instead of 20. Five steps in
-  a row over 50 ms cap it at 15 fps, five more send it home at once; an exception removes the
-  module for the rest of the lock.
-- **Cost.** On the owner's host (`scripts/lock_eyes_paint_bench.sh --window`, Hyprland at scale
-  1.6, quickshell 0.3.1, Qt 6.11, a 1600 × 1000 floating window, a field keep-out rectangle,
-  measured unlocked, 40 s a mode, one core), and the budgets the owner set on 2026-12-16 from it
-  (the B1a budgets, 1.5 % resting and 15 % walking and airborne, were for a limbless body):
-
-  | Mode | Measured (`46531398`) | Budget |
-  |---|---|---|
-  | eyes off | 0.3 % | — |
-  | band only | 3.6 % | (PR A) |
-  | companion resting | 18.4 % (every step drawn) | ≈ 5 % |
-  | companion walking | 25.4 % | ≤ 27 % |
-  | companion airborne | 32.3 % | ≤ 34 % (transient) |
-  | free run | 25.9 % | ≤ 28 % |
-
-  The ported companion runs the mockup's full simulation and drawing in the locker's JavaScript
-  engine (about twenty times slower than a browser's on this code); most of the cost is that
-  JavaScript, not the rendering. The owner accepted the walking, airborne and free-run figures
-  to keep the mockup's quality; resting is cut by drawing only visible changes (above): offscreen,
-  the companion's JavaScript at rest went from 3.7 ms a step at 20 drawn frames a second to
-  1.7 ms a step at about 6 (the host figure is pending). Stepping it at the display rate
-  (walkthrough 427) roughly doubles the frames while it moves; offscreen (software scene graph,
-  one core) walking went from 30 to about 52 drawn frames a second and from 63 % to 96 % of a
-  core, so the walking and free-run figures above will rise on the host (the owner prefers the
-  smoothness; the host figure is pending).
-- **If a locker ever dies while the session is locked**: switch to a text console, roll the system
-  back to the previous generation (on NixOS `sudo nixos-rebuild switch --rollback`), restart the
-  locker's user service, and unlock with the password. `loginctl unlock-session` only helps while
-  the locker still runs.
-
-
-### 14.8 Pointer games and the notch paw
-
-Spec `AI/architect_spec_lock_eyes_mascot.md` §6, matrix LEY42–LEY45 (PR B3). The companion plays
-the mockup's own pointer games (`Walker.pointerPlay`), picked by its brain with a cooldown each,
-at least 2.5 s between any two, the last two rarely repeated, gated by its mood:
-
-| Game | Trigger | What it does | Cooldown |
-|---|---|---|---|
-| catch | the pointer resting low on the screen or near it (one roll per resting pointer) | notices, crouches and wiggles, stalks, leaps; caught: holds up a dotted copy of the arrow (the trophy); missed: looks around and grumbles; too high: a few jumps, then a shrug | 14 s |
-| pet | slow strokes over its head | leans in with happy eyes, then follows a little | 8 s |
-| tickle | fast wiggles over its body | squirms and giggles, pushes the pointer away; annoyed: stomps instead | 9 s |
-| flinch | the pointer rushing at it | ducks and covers; twice within 20 s: a suspicious stare | 4 s |
-| inspect | the pointer resting far away for 2.5 s | looks, sometimes walks over to study the spot | 16 s |
-| peekaboo | the pointer leaves the screen while it watched | searches with a hand over its eyes, waves when it comes back | 9 s |
-| cuddle | the pointer resting on it for 1.8–5 s, not annoyed | hugs it and dozes; any move wakes it | 25 s |
-
-A game never takes it off the free floor it started from (keep-out, §14.7): a stalk or an
-inspection stops at the edge of a blocked floor. The real pointer is never moved, hidden or
-reshaped: the trophy is dots, and the module has no cursor property.
-
-**The notch paw.** Rarely, a pointer resting 0.7–6 s just below the notch (0.2 to 2.6 band
-heights below it, within 30 % of the band's width of its centre) gets a little dotted paw with
-toe beans reaching down at it and swatting (1 s; one roll per resting pointer, 55 %, then 12 s of
-cooldown), while the eyes look at it. The notch only (not while the companion is out, the wall
-is shown or a pull is held), never with reduced motion. It takes no input.
-
-### 14.9 Giant mode
-
-Spec `AI/architect_spec_lock_eyes_mascot.md` §7 and owner ruling M10, matrix LEY46–LEY57 (PR C).
-The mockup's giant mode (`startGiant`, `giantState`, `giantBrain`, `giantOverlay`, `renderGiant`,
-`pullView`), ported to `core/giant.mjs` with its constants, timings and weights.
-
-- **Entry, only by a pull.** Press on the notch and drag down: the notch is pulled like a blind,
-  its bottom edge following the pointer with a rubber band and the eyes growing with it. Let go
-  past 35 % of the screen height, or flick down (faster than 2.2 heights a second over the last
-  120 ms, with at least 5 % of travel), and it opens into a full-screen LED wall; let go earlier
-  and it springs back into the notch with a small wobble. A press that moves 6 px or less is still
-  a poke. It never starts by itself, never from the companion on the floor, and only when every
-  gate holds: the locker declared its hooks (`lockerHooks`, below), no reduced motion, the band
-  idle or asleep, no wrong password, no new face scan, no intruder alarm, no remote view, and at
-  least 1 s since the last giant ended.
-- **The wall.** The eyes fill the screen on a pinned LED wall (one dot every `max(6, width/112)`
-  px, at most 12,000 dots), dark `#111113` over a 90 % black dim. **It covers the whole lock
-  screen, the password field included** (owner ruling M10); keyboard focus never leaves the
-  field. It never ends by itself and has its own resting-heavy brain: a long search for you
-  beyond the glass, slow blinks, a doze with slow breathing in the dot brightness, a wink, rolling
-  eyes, a yawn with a soft ripple, a glance at the clock (with a `"clock"` keep-out rectangle), a
-  dotted fist knocking on the glass, the eyes becoming two padlocks, a heart on 14 February. With
-  the pointer it follows it with huge eyes, squints when it comes close, widens when it moves
-  fast, flinches when it rushes at an eye, and goes cross-eyed when it rests between them. A tap
-  sends a ring of brighter dim dots from the tap (at most one new ring every 0.45 s). After 300 s
-  without input its eyes close and its timer stops.
-- **Exits.** Push the wall up (press anywhere on it, drag up past 35 % or flick up; short of it
-  the wall falls back) or double-tap it (two taps within 400 ms and 12 px): it shrinks back into
-  the notch in 2 s. **Any key** (Escape included) starts a 400 ms shrink in the same step, and the
-  key still reaches the password field: the module never sees it, the locker's own `keystroke()`
-  call tells it. A wrong password, a new feed state other than idle (a new face scan, a missed
-  face, an intent request) and the remote view shrink it the same way; unlocking removes it in
-  the same step, with no animation. The intruder alarm does not: the eyes turn steady red and
-  dart, and the wall stays until a key or an exit gesture (the §12 vignette stays above it).
-  If the locker stops declaring its hooks, it shrinks. A scan the host keeps reporting for minutes
-  is a reaction of a few seconds, not a reason to stay shrunk.
-- **Safeguards.** It is cosmetic: not in the authentication path, no hook is awaited, every hook
-  is a single `try` block, and any exception, a watchdog fault or the feed going away removes the
-  wall at once. A wall still up 1 s after a key removes the whole module for this lock.
-- **Locker requirement.** Giant mode exists only for a locker that calls `keystroke()` on every
-  key press, Escape included (the first statement of its key handler, §14.3), `passwordRejected()`
-  and `unlocking()`, and declares it:
-
-```qml
-// Required for giant mode (Docs/LOCKSCREEN_WIDGET.md section 14.9): this locker calls
-// keystroke() on every key press (Escape included), passwordRejected() and unlocking().
-Binding {
-    target: soosEyesLoader.item
-    when: soosEyesLoader.item !== null
-    property: "lockerHooks"
+    property: "systemColours"
     value: true
 }
 ```
 
-  `lockerHooks` is the author's declaration: declaring it without the `keystroke()` call breaks
-  the first-key exit. Without it, a pull springs back and giant mode never opens.
-- **Renderer.** The wall uses the companion's GPU dot renderer (`core/wall.mjs`): every dot of the
-  lattice is one pooled `Image` in a lattice item that moves and scales with the wall while it
-  grows, shrinks or is pulled, so those frames move one item; a pinned live wall writes only the
-  dots whose class changes (the eyes, the ripples), and only the dots of the eyes' boxes are
-  classified. The dim is a `Rectangle`, the outline a `Shape`.
-- **Pacing.** While it animates (the pull, the grow and the shrink, a live pointer, ripples, an
-  activity) it is stepped on every display frame like the moving companion; resting at 15 fps,
-  dozing at 10 fps, and no timer in its deep sleep. Watchdog: five steps over 50 ms raise the
-  pitch 1.5 times, five more cap it at 15 fps, five more or a single step over 250 ms remove it.
-- **Cost** (offscreen, quickshell's engine, the core plus the item updates per step, scale 1.6,
-  1600 × 1000): pull about 1.9 ms, grow and shrink about 5–6 ms, live with a pointer about 3.2 ms,
-  live resting about 1.5 ms, dozing about 1.8 ms, the knock about 4.5 ms. Host budgets (owner
-  check E-LEY10, pending): giant idle ≤ 10 %, giant active ≤ 30 % of one core.
-- **OLED.** A giant wall left asleep is static: an OLED screen should still blank (DPMS).
+It is a property that the locker sets, not a key of `lock-eyes.toml`; the desktop app has no row for
+it. The `eyes` design of §11 and §17 keeps the colours of the reference render (`CLASSIC`).
+
+### 14.8 Clicks
+
+A click is a press inside the outline released within 6 px (`TAP_PX`, `core/tap.mjs`). Within 4 s, one
+or two make the eyes wobble, the third makes them dizzy, the fourth and the fifth squeeze them shut,
+then the count starts again. A drag does nothing.
+
+### 14.9 Lockers written for the companion
+
+Until GitHub #1045 the fifth click peeled the bar off into a padlock that walked at the bottom of the
+screen, and pulling the bar opened a giant wall. Both are gone. A locker that still sets `keepOut` or
+`lockerHooks` keeps working: the module accepts the two properties and ignores them. The three hooks
+of §14.3 still make the eyes react.
 
 ### 14.10 Hover stays the locker's
 
-The module never takes hover or pointer moves from the locker under it, in every mode (band,
-companion out, held, pull, giant): only presses it accepts on the notch, the companion or the
-wall are its own. Qt Quick delivers hover along one parent chain only, so a `HoverHandler` on the
+The module never takes hover or pointer moves from the locker under it: only presses inside
+the outline of the bar are its own. Qt Quick delivers hover along one parent chain only, so a `HoverHandler` on the
 module's own item, `blocking` or not, hid every hover from the locker's items below it (the
 owner's dot field that follows the pointer only reacted to clicks). The module's one passive
 `HoverHandler` (`acceptedButtons: Qt.NoButton`, `blocking: false`) therefore sits on the window's
 content item, the common ancestor of the module and the locker, maps its point back into the
-module for the pointer games, and goes back under the module when the module is destroyed.
+module for the gaze, and goes back under the module when the module is destroyed.
 `scripts/lock_eyes_hover_check.sh` reproduces it offscreen with `qmltestrunner` (set
 `QMLTESTRUNNER`, and on NixOS a `QT_PLUGIN_PATH` holding the qtbase plugins); without
 `qmltestrunner` it warns and exits 0.

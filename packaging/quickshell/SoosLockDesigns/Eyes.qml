@@ -1,7 +1,7 @@
 /*
  * The LED eyes of GitHub 840 at the top of the screen, simulated and painted by their own core
- * (../SoosLockEyes/core), without the pointer games and the padlock companion: a lock-screen
- * design takes no input (GitHub 1008).
+ * (../SoosLockEyes/core), without the pointer and the clicks: a lock-screen design
+ * takes no input (GitHub 1008).
  */
 
 import QtQuick

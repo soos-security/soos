@@ -5,18 +5,11 @@
 // dim, five glow levels, halo, lit, heart, and at most six dotted "z" glyphs while asleep.
 // Every dot is drawn once (one arc) and each lit dot gets one halo arc.
 
-import { CLASS, COLOURS, T } from "./constants.mjs";
+import { CLASS, T } from "./constants.mjs";
 import { insideModule, moduleShape } from "./geometry.mjs";
+import { inkOf } from "./palette.mjs";
 
 const TAU = Math.PI * 2;
-const GLOW_STYLES = [
-  "",
-  "rgba(255,255,255,0.16)",
-  "rgba(255,255,255,0.25)",
-  "rgba(255,255,255,0.34)",
-  "rgba(255,255,255,0.43)",
-  "rgba(255,255,255,0.52)",
-];
 // The 3 x 5 dot glyph of the sleeping "z" (reference GLYPHS.Z), row by row.
 const GLYPH_Z = "111001010100111";
 const BUCKET_LIT = 6;
@@ -73,12 +66,13 @@ export function paintBand(ctx, fr) {
   const H = fr.H;
   const n = fr.count;
   const r = fr.dotR;
+  const ink = inkOf(fr);
   ctx.globalAlpha = 1;
   ctx.clearRect(0, 0, W, H);
   modulePath(ctx, W, H);
-  ctx.fillStyle = COLOURS.module;
+  ctx.fillStyle = ink.module;
   ctx.fill();
-  ctx.strokeStyle = COLOURS.outline;
+  ctx.strokeStyle = ink.outline;
   ctx.lineWidth = 1;
   ctx.stroke();
 
@@ -93,19 +87,18 @@ export function paintBand(ctx, fr) {
     else if (c === CLASS.OFF && fr.glow[i] > 0.05) bucket[i] = Math.min(5, Math.ceil(fr.glow[i] * 5));
     else bucket[i] = 0;
   }
-  fillBucket(ctx, fr, bucket, 0, r, COLOURS.dim);
-  for (let l = 1; l <= 5; l++) fillBucket(ctx, fr, bucket, l, r, GLOW_STYLES[l]);
-  const halo = fr.alarm ? COLOURS.haloAlarm : fr.mood === "scan" ? COLOURS.haloScan : COLOURS.halo;
-  fillBucket(ctx, fr, bucket, -1, r * 1.9, halo);
-  fillBucket(ctx, fr, bucket, BUCKET_LIT, r, fr.alarm ? COLOURS.alarm : COLOURS.lit);
-  fillBucket(ctx, fr, bucket, BUCKET_HEART, r, COLOURS.heart);
+  fillBucket(ctx, fr, bucket, 0, r, ink.dim);
+  for (let l = 1; l <= 5; l++) fillBucket(ctx, fr, bucket, l, r, ink.glow[l - 1]);
+  fillBucket(ctx, fr, bucket, -1, r * 1.9, ink.halo);
+  fillBucket(ctx, fr, bucket, BUCKET_LIT, r, ink.lit);
+  fillBucket(ctx, fr, bucket, BUCKET_HEART, r, ink.heart);
 
   if (fr.mood === "sleep" && !fr.alarm) {
     if (fr.reduced) {
       // Reduced motion: two static glyphs.
       const size = H * 0.18;
-      glyphZ(ctx, W * 0.78, H * 0.4, size, Math.min(2 * r, 0.42 * (size / 5)), 0.7, COLOURS.lit);
-      glyphZ(ctx, W * 0.78 + size, H * 0.4, size, Math.min(2 * r, 0.42 * (size / 5)), 0.7, COLOURS.lit);
+      glyphZ(ctx, W * 0.78, H * 0.4, size, Math.min(2 * r, 0.42 * (size / 5)), 0.7, ink.lit);
+      glyphZ(ctx, W * 0.78 + size, H * 0.4, size, Math.min(2 * r, 0.42 * (size / 5)), 0.7, ink.lit);
     } else {
       const zs = Array.isArray(fr.zs) ? fr.zs : [];
       for (let k = 0; k < zs.length && k < 6; k++) {
@@ -113,7 +106,7 @@ export function paintBand(ctx, fr) {
         if (!(a >= 0 && a < 1)) continue;
         const size = H * 0.18 * (0.7 + a * 0.7);
         const alpha = Math.min(1, a * 6) * (1 - a) * 0.9;
-        glyphZ(ctx, W * (0.78 + a * 0.08), H * (0.66 - a * 0.45), size, Math.min(2 * r, 0.42 * (size / 5)), alpha, COLOURS.lit);
+        glyphZ(ctx, W * (0.78 + a * 0.08), H * (0.66 - a * 0.45), size, Math.min(2 * r, 0.42 * (size / 5)), alpha, ink.lit);
       }
     }
   }
@@ -149,9 +142,8 @@ function bucketOf(fr, i) {
 
 /// The look of a frame that is not per dot: any change needs a full paint.
 function lookKey(fr) {
-  const halo = fr.alarm ? "a" : fr.mood === "scan" ? "s" : "n";
   const z = fr.mood === "sleep" && !fr.alarm ? (fr.reduced ? "r" : "z") : "-";
-  return `${fr.W}|${fr.H}|${fr.count}|${halo}|${fr.alarm ? 1 : 0}|${z}`;
+  return `${fr.W}|${fr.H}|${fr.count}|${inkOf(fr).id}|${fr.alarm ? 1 : 0}|${z}`;
 }
 
 /// The "z" ages shown at `simT` (quantised to Z_STEP_MS); also written into the frame.
@@ -381,19 +373,20 @@ export function paintPartial(ctx, fr, plan) {
   const rects = Array.isArray(plan.rects) ? plan.rects : [];
   const n = fr.count;
   const r = fr.dotR;
+  const ink = inkOf(fr);
   ctx.globalAlpha = 1;
   for (let k = 0; k < rects.length; k++) {
     const q = rects[k];
     const cy1 = typeof q.cy1 === "number" ? q.cy1 : q.y1;
     ctx.clearRect(q.x0, q.y0, q.x1 - q.x0, cy1 - q.y0);
-    ctx.fillStyle = COLOURS.module;
+    ctx.fillStyle = ink.module;
     ctx.fillRect(q.x0, q.y0, q.x1 - q.x0, q.y1 - q.y0);
     if (q.y0 <= 0) {
       // The top edge of the module outline, as paintBand strokes it.
       ctx.beginPath();
       ctx.moveTo(q.x0, 0);
       ctx.lineTo(q.x1, 0);
-      ctx.strokeStyle = COLOURS.outline;
+      ctx.strokeStyle = ink.outline;
       ctx.lineWidth = 1;
       ctx.stroke();
     }
@@ -404,11 +397,10 @@ export function paintPartial(ctx, fr, plan) {
     // 255: outside every strip (never drawn).
     bucket[i] = inRects(fr.xs[i], fr.ys[i], rects) ? bucketOf(fr, i) : 255;
   }
-  fillBucket(ctx, fr, bucket, 0, r, COLOURS.dim);
-  const halo = fr.alarm ? COLOURS.haloAlarm : fr.mood === "scan" ? COLOURS.haloScan : COLOURS.halo;
-  fillHalo(ctx, fr, bucket, r * 1.9, halo);
-  fillBucket(ctx, fr, bucket, BUCKET_LIT, r, fr.alarm ? COLOURS.alarm : COLOURS.lit);
-  fillBucket(ctx, fr, bucket, BUCKET_HEART, r, COLOURS.heart);
+  fillBucket(ctx, fr, bucket, 0, r, ink.dim);
+  fillHalo(ctx, fr, bucket, r * 1.9, ink.halo);
+  fillBucket(ctx, fr, bucket, BUCKET_LIT, r, ink.lit);
+  fillBucket(ctx, fr, bucket, BUCKET_HEART, r, ink.heart);
   // The "z" glyphs only when their rectangle was cleared (never drawn twice over the canvas).
   if (plan.z === true && fr.mood === "sleep" && !fr.alarm && !fr.reduced) {
     const W = fr.W;
@@ -419,7 +411,7 @@ export function paintPartial(ctx, fr, plan) {
       if (!(a >= 0 && a < 1)) continue;
       const size = H * 0.18 * (0.7 + a * 0.7);
       const alpha = Math.min(1, a * 6) * (1 - a) * 0.9;
-      glyphZ(ctx, W * (0.78 + a * 0.08), H * (0.66 - a * 0.45), size, Math.min(2 * r, 0.42 * (size / 5)), alpha, COLOURS.lit);
+      glyphZ(ctx, W * (0.78 + a * 0.08), H * (0.66 - a * 0.45), size, Math.min(2 * r, 0.42 * (size / 5)), alpha, ink.lit);
     }
   }
 }

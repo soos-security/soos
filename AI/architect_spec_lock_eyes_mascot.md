@@ -1,5 +1,8 @@
 ## Architect Spec — Lock-Screen Mascot: Fallen Companion and Giant Mode (GitHub #840, Linear SOOS-63), revision 4
 
+> **Superseded** by ADR 2026-12-28 "The Lock-Screen Eyes Are a Fixed Bar" (GitHub #1045): the companion, the giant
+> mode and the paw are removed. Kept as history; the hook and pointer fail-safe rules of sections 3.2 and 3.6 stay.
+
 Branch `feat/lock-eyes-mascot`, based on `feat/lock-eyes-companion` (PR A, PR #842, not merged yet:
 it waits on the owner host checks E-LEY0 to E-LEY4). Phase 1 output for the plan-evaluator,
 tester, auditor and developer agents of the PRs after PR A. English only. Revision 3 (§15)

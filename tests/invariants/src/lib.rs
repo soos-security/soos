@@ -4839,10 +4839,9 @@ mod lock_eyes_contract;
 #[cfg(test)]
 mod lock_eyes_face_contract;
 
-/// Lock-screen mascot, PRs B0 and B1a (GitHub #840, spec `AI/architect_spec_lock_eyes_mascot.md`
-/// §11.2; rows LEY28, LEY29, LEY32, LEY55): trimmed reference mockups, the pointer fail-safe,
-/// hooks that never throw and their guarded locker calls, the keystroke backstop timer, the
-/// gated probe entry point and probe script, and the documented keep-out `Binding`.
+/// Input and locker hooks of the lock-screen eyes (GitHub #840 and #1045; rows LEY29, LEY32,
+/// LEY55, LEB2): the pointer fail-safe, hooks that never throw and their guarded locker calls, the
+/// companion and the giant wall gone, the uninstall list, the trimmed reference mockups.
 #[cfg(test)]
 mod lock_eyes_mascot_contract;
 

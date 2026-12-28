@@ -104,6 +104,6 @@ test("hover: the offscreen reproduction ships with the module", () => {
   assert.match(s, /QT_QPA_PLATFORM=offscreen/, "offscreen only");
   assert.match(s, /-u WAYLAND_DISPLAY/, "never reaches the session");
   const t = read(qml);
-  for (const mode of ["debugGiant", "debugFall", "under.containsMouse", "mousePress"])
+  for (const mode of ["under.containsMouse", "mousePress"])
     assert.ok(t.includes(mode), `the QML test covers ${mode}`);
 });

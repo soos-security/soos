@@ -5,9 +5,8 @@
 //
 // The underlay stands for the locker's Face: a full-surface MouseArea with hoverEnabled, whose
 // hover position drives the locker's dot field. The module is loaded above it, last, like the
-// locker's Loader. In every stage mode (band, companion out, giant wall) hover moves and
-// presses outside the module's accepted shapes must reach the underlay, while the module still
-// senses the pointer.
+// locker's Loader. Hover moves everywhere and presses outside the bar must reach the underlay,
+// while the module still senses the pointer. A click on the bar pokes the eyes and moves nothing.
 
 import QtQuick
 import QtTest
@@ -46,7 +45,6 @@ Item {
         source: "mod/LockEyesEyes.qml"
         onLoaded: {
             item.feed = fakeFeed;
-            item.probe = true;
             item.lockerHooks = true;
         }
     }
@@ -88,25 +86,37 @@ Item {
             sweep("band", common().concat([hitCentre()]));
         }
 
-        function test_2_giant() {
-            probe.item.debugGiant();
-            tryVerify(() => probe.item.stageMode === "giant" && probe.item.wallOn, 5000, "the giant wall is up");
-            sweep("giant", common());
-            probe.item.keystroke();
-            tryVerify(() => probe.item.stageMode === "notch" && !probe.item.wallOn, 2000, "the wall shrank");
+        // GitHub #1045: far more clicks than the five that once knocked the bar off, then a drag.
+        function test_2_the_bar_never_moves() {
+            const it = probe.item;
+            const rect = () => [it.hitX, it.hitY, it.hitW, it.hitH].join(" ");
+            const before = rect();
+            const at = hitCentre();
+            for (let i = 0; i < 12; i++) {
+                const seen = it.paints;
+                mouseClick(top, at[0], at[1]);
+                verify(!under.pressed, "a click on the bar is the bar's");
+                tryVerify(() => it.paints > seen, 2000, "click " + i + " moves the eyes");
+            }
+            mousePress(top, at[0], at[1]);
+            for (let i = 1; i <= 10; i++)
+                mouseMove(top, at[0], at[1] + i * 40, -1, Qt.LeftButton);
+            mouseRelease(top, at[0], at[1] + 400);
+            wait(300);
+            compare(rect(), before, "the bar did not move");
+            verify(!it.faulted);
         }
 
-        function test_3_companion() {
-            wait(1300);
-            probe.item.debugFall();
-            tryVerify(() => probe.item.stageMode === "companion" && probe.item.portOut, 8000, "the companion is out");
-            wait(500);
-            sweep("companion", common().concat([hitCentre()]));
+        // The corner of the rectangle is outside the slanted outline: the locker's press.
+        function test_3_the_corner_is_the_lockers() {
+            mousePress(top, Math.ceil(probe.item.hitX) + 2, Math.floor(probe.item.hitH) - 2);
+            verify(under.pressed);
+            mouseRelease(top, Math.ceil(probe.item.hitX) + 2, Math.floor(probe.item.hitH) - 2);
         }
 
         function test_4_press_outside_then_drag() {
             mousePress(top, 100, 600);
-            verify(under.pressed, "a press outside the companion reaches the underlay");
+            verify(under.pressed, "a press outside the bar reaches the underlay");
             const before = top.moves;
             for (let i = 1; i <= 5; i++)
                 mouseMove(top, 100 + i * 20, 600, -1, Qt.LeftButton);
