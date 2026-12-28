@@ -601,7 +601,10 @@ fn test_obt_probe_reads_flags_rule_unit_and_config_without_writing() {
     std::fs::write(&fx.config, "allow_unlock = true\n").unwrap();
     std::fs::write(
         &fx.paths.daemon_config,
-        "[presence]\nenabled = false\n[preview]\nenabled = true\nremote_view = true\nallowed_uids = [1000]\n",
+        format!(
+            "[presence]\nenabled = false\n[preview]\nenabled = true\nremote_view = true\nallowed_uids = [{}]\n",
+            fx.paths.uid
+        ),
     )
     .unwrap();
     let runner = RecordingRunner {
