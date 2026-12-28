@@ -25,6 +25,7 @@ import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import St from 'gi://St';
 import Clutter from 'gi://Clutter';
+import Meta from 'gi://Meta';
 
 import * as Layout from 'resource:///org/gnome/shell/ui/layout.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -771,6 +772,8 @@ class BannerDesign {
     leave(ms) {
         if (ms === 0) {
             this._say('', false);
+            this._label.remove_all_transitions();
+            this._label.opacity = 0;
             this._place(this._second, 0, 0, '');
             this._place(this._first, 0, LINE_WIDTH, 'soos-line-good');
         }
@@ -1234,8 +1237,10 @@ export default class SoosLockscreenExtension extends Extension {
     _onAnimationsChanged() {
         try {
             this._applyMotionClass();
-            if (this._reducedMotion())
+            if (this._reducedMotion()) {
                 this._stopBeat();
+                this._endLeave();
+            }
         } catch {
             console.warn('soos-lockscreen: animation setting update failed');
         }
@@ -1357,6 +1362,8 @@ export default class SoosLockscreenExtension extends Extension {
         const frame = new St.Widget({
             ...INERT,
             layout_manager: new Clutter.BinLayout(),
+            /* The exit slides out of this monitor, not over the one above it. */
+            clip_to_allocation: true,
             constraints: new Layout.MonitorConstraint({primary: true}),
         });
         const column = new St.Widget({
@@ -1618,10 +1625,26 @@ export default class SoosLockscreenExtension extends Extension {
             }
         };
         move();
+        if (this._leaveId === 0)
+            return;
+        this._compose(true);
         /* It only asks for frames, longer than any exit: the time and the limit are counted above. */
         this._exit = new Clutter.Timeline({actor: Main.layoutManager.uiGroup, duration: 60000});
         this._exit.connect('new-frame', move);
         this._exit.start();
+    }
+
+    /* A full-screen window may be shown past the shell, which would then hide the exit. */
+    _compose(always) {
+        if (always === Boolean(this._composed))
+            return;
+        this._composed = always;
+        const word = always ? 'disable' : 'enable';
+        /* GNOME 48 moved the two calls to the compositor. */
+        if (global.compositor?.disable_unredirect)
+            global.compositor[`${word}_unredirect`]();
+        else
+            Meta[`${word}_unredirect_for_display`](global.display);
     }
 
     _endLeave() {
@@ -1800,6 +1823,11 @@ export default class SoosLockscreenExtension extends Extension {
     _removeSources() {
         this._exit?.stop();
         this._exit = null;
+        try {
+            this._compose(false);
+        } catch {
+            console.warn('soos-lockscreen: ending the exit failed');
+        }
         for (const key of ['_beatId', '_respawnId', '_leaveId']) {
             try {
                 if (this[key])

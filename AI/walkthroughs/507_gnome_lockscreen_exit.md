@@ -29,6 +29,13 @@ two monitors, every design is seen on its way. With the extensions of Ubuntu the
 centre. Each of these faults, put back, makes the isolated check fail: a long frame that counts whole, the limit on the
 clock of the machine, the frame left in the shield, the word of a scan over the desktop.
 
+The independent review then found five points, all corrected. An exit that failed in its first step left its clock
+running for a minute, and that clock moved the design of the next lock, with the notice of the remote view: seen in the
+isolated shell with a design made to fail. A full-screen window could hide the end of the exit. The banner still showed
+"Scanning" for a moment over the desktop, and the check looked at the eyes only. On a monitor below another one the
+banner slid over the upper one. Reduced motion turned on during an exit did not end it, although the spec says so. The
+check now covers each of them but the full-screen window and the second monitor, which need a real screen.
+
 ## Limits
 
 - Not run on GNOME 45 and 47 to 51 (GitHub #1018), nor on a real lock screen: the trial of the owner.

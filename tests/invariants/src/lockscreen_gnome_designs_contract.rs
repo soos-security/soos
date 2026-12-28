@@ -439,6 +439,16 @@ fn test_lkd15_the_exit_waits_while_the_shell_stands_still() {
         end.contains("this._exit?.stop()"),
         "nothing moves after the end"
     );
+    // An exit that ends in its first step starts no clock: nothing would stop it.
+    let (first, clock) = leave.split_once("move();").unwrap();
+    assert!(first.contains("const move = ") && clock.contains("new Clutter.Timeline("));
+    assert!(clock
+        .trim_start()
+        .starts_with("if (this._leaveId === 0)\n            return;"));
+    // A full-screen window goes through the compositor during the exit, and only then.
+    assert!(leave.contains("this._compose(true)") && end.contains("this._compose(false)"));
+    // Reduced motion, turned on during the exit, ends it.
+    assert!(method_body(&code, "_onAnimationsChanged").contains("this._endLeave()"));
 }
 
 /// LKD10: with reduced motion there is no beat and no exit; the beat stops by itself.

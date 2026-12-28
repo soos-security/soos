@@ -105,7 +105,9 @@ them over. So the exit counts its own time: each frame of the shell adds the tim
 50 ms at most (`LEAVE_STEP_MS`). It waits while nothing is drawn, then plays whole. `LEAVE_MAX_MS` counts the
 same way, in ticks of 100 ms of the main loop: a stop of a second is one tick, and a screen that draws
 nothing still ends after twelve. The frame with the banner or the eyes moves to `uiGroup` too, because the
-shell hides its shield in that same pause. The word of a scan is not shown over the desktop.
+shell hides its shield in that same pause; it is clipped to its monitor. The word of a scan is not shown over
+the desktop. A full-screen window goes through the compositor for the time of the exit, or the shell could hide
+the end of it (`_compose`: GNOME 48 moved the two calls). An exit that fails in its first step starts no clock.
 
 ## 6. Security invariants
 
