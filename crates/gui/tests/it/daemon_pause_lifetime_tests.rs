@@ -1,5 +1,5 @@
 //! Contract (GitHub #550, security review finding GUI-05, matrix GDP1-GDP7): a daemon pause made
-//! from the `soos-gui` header no longer outlives the window silently, and the Features tour no
+//! from the `soos-gui` window no longer outlives the window silently, and the Features tour no
 //! longer shows a daemon-backed feature as "On" while `soos-daemon` is stopped.
 //!
 //! - `FeatureSnapshot` carries the daemon run state (`daemon_running`, fed from the
@@ -28,19 +28,20 @@
 )]
 
 use crate::common;
+use crate::common::page_bench::Bench;
 
 use std::sync::{Arc, Mutex};
-
-use eframe::egui;
 
 use soos_gui::daemon_control::DaemonState;
 use soos_gui::daemon_pause::{CloseChoice, CloseStep, DaemonPauseGuard};
 use soos_gui::feature_control::{FeatureAction, SystemFlag};
+use soos_gui::interface::grid::Unit;
+use soos_gui::interface::tour::{show_tour, TourView};
+use soos_gui::motion::MotionPrefs;
 use soos_gui::onboarding::{
     toggle_route, Feature, FeatureSnapshot, FeatureState, RemoteConfigState, RemoteKeys,
     ToggleRoute, Tour, UnitState, FEATURES, TOUR_PAGE_COUNT,
 };
-use soos_gui::onboarding_view::{show_tour, TourView, PAUSED_NOTE};
 use soos_gui::privileged::{PrivilegedAction, PrivilegedExecutor, PrivilegedOutcome, TaskRunner};
 
 fn all_on(daemon_running: Option<bool>) -> FeatureSnapshot {
@@ -65,6 +66,9 @@ fn all_on(daemon_running: Option<bool>) -> FeatureSnapshot {
         running_as_root: false,
     }
 }
+
+/// What a row says when it is on and `soos-daemon` is stopped.
+const PAUSED_NOTE: &str = "Paused: the service is paused";
 
 /// The features `soos-daemon` provides.
 const DAEMON_FEATURES: [Feature; 3] = [
@@ -196,38 +200,52 @@ fn test_550_a_paused_feature_is_still_configured_on_and_its_switch_turns_it_off(
     );
 }
 
+/// The tour says, for each feature that needs the daemon, that it is paused, and never that it is
+/// off; the words are those of the Settings page, which has the way back ("Resume").
 #[test]
 fn test_550_every_tour_page_renders_a_paused_snapshot_headless_without_events() {
-    let snapshot = all_on(Some(false));
-    let ctx = egui::Context::default();
+    let remote = "rp_id = \"x\"\nallow_unlock = true\npassword_alerts = true\n\
+                  push_notifications = true\ncamera_view = true\noffline_alerts = true\n";
+    let mut found = common::reading::reading(
+        "[preview]\nenabled = true\nremote_view = true\nallowed_uids = [1000]\n",
+        remote,
+    );
+    let features = found.features.with_daemon_state(DaemonState::Inactive);
+    found.observe(features);
+    let mut bench = Bench::new([1120.0, 780.0], MotionPrefs::REDUCED);
     let view = TourView {
-        snapshot: &snapshot,
-        loaded: true,
+        reading: Some(&found),
         busy: false,
-        message: None,
+        failure: None,
     };
     let mut tour = Tour::first_run();
-    for _ in 0..TOUR_PAGE_COUNT {
+    for index in 0..TOUR_PAGE_COUNT {
         // Two frames per page: the modal lays out on the first one.
         for _ in 0..2 {
             let mut events = Vec::new();
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1120.0, 780.0),
-                )),
-                ..Default::default()
-            };
-            let _ = ctx.run_ui(input, |ui| {
-                events = show_tour(ui.ctx(), &tour, &view);
+            bench.run(|ui| {
+                let unit = Unit::new(ui.ctx().content_rect().size());
+                events.extend(show_tour(ui.ctx(), unit, &tour, &view));
             });
             assert!(events.is_empty(), "no input, no event: {events:?}");
+        }
+        if index == 1 {
+            let words = bench.words();
+            for title in ["Face unlock", "Unlock from my phone", "Live camera view"] {
+                let row = words.iter().position(|(text, _)| text == title).unwrap();
+                assert_eq!(words[row + 1].0, PAUSED_NOTE, "{title}: {}", bench.said());
+            }
+            // Nothing is said to be on while it is not known.
+            let arrival = words
+                .iter()
+                .position(|(text, _)| text == "Unlock when I arrive");
+            assert_eq!(words[arrival.unwrap() + 1].0, "Not known for your account");
         }
         tour.next();
     }
     assert!(
-        PAUSED_NOTE.contains("header"),
-        "the note names the way back"
+        PAUSED_NOTE.contains("the service"),
+        "the note names what Settings resumes"
     );
 }
 
@@ -368,6 +386,19 @@ fn test_550_a_failed_header_resume_while_asking_keeps_asking() {
     assert!(guard.paused_by_session());
     assert!(guard.is_asking());
     assert!(!guard.take_close());
+}
+
+/// DUI37: Resume was asked for before the window was closed and fails while the question is shown: the
+/// question says why, as for a Resume of its own.
+#[test]
+fn test_dui37_the_question_tells_why_an_earlier_resume_failed() {
+    let mut guard = paused_guard();
+    assert_eq!(guard.close_requested(DaemonState::Inactive), CloseStep::Ask);
+    assert!(guard.error().is_none());
+    guard.record(&PrivilegedOutcome::DaemonResumed(Err("denied".to_string())));
+    assert_eq!(guard.error(), Some("denied"));
+    assert!(guard.choose(CloseChoice::Cancel).is_none());
+    assert!(guard.error().is_none());
 }
 
 #[test]

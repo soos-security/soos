@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 
 const PORTAL: &str = "crates/gui/src/motion/portal.rs";
 const GUI_SRC: &str = "crates/gui/src";
+/// The part of the app that draws nothing (GitHub #920).
+const ONBOARDING_SRC: &str = "crates/gui-onboarding/src";
 const GUI_MANIFEST: &str = "crates/gui/Cargo.toml";
 const GUIDELINES: &str = "Docs/SECURITY_AND_QUALITY_GUIDELINES.md";
 
@@ -162,7 +164,8 @@ fn test_gmo_helper_self_test() {
 /// interface on `org.freedesktop.portal.Desktop`, one session connection, nothing served.
 #[test]
 fn test_gmo15_zbus_is_confined_to_the_portal_settings_reader() {
-    let files = rust_files(GUI_SRC);
+    let mut files = rust_files(GUI_SRC);
+    files.extend(rust_files(ONBOARDING_SRC));
     assert!(files.len() > 10, "gui sources found: {}", files.len());
     for (rel, content) in &files {
         if rel != PORTAL {
@@ -241,7 +244,7 @@ fn test_gmo15_zbus_is_confined_to_the_portal_settings_reader() {
 /// `std::thread::Builder` thread; nothing else in `crates/gui/src` names Tokio.
 #[test]
 fn test_gmo16_tokio_runtime_only_on_the_reader_thread() {
-    for (rel, content) in rust_files(GUI_SRC) {
+    for (rel, content) in [GUI_SRC, ONBOARDING_SRC].into_iter().flat_map(rust_files) {
         if rel != PORTAL {
             assert!(
                 !code(&content).contains("tokio"),

@@ -133,7 +133,7 @@ fn test_import_does_not_hang_when_helper_ignores_stdin() {
 
 #[test]
 fn test_import_and_store_code_never_use_temp_dir() {
-    let privileged = include_str!("../../src/privileged.rs");
+    let privileged = include_str!("../../../gui-onboarding/src/privileged.rs");
     assert!(
         !privileged.contains("temp_dir"),
         "privileged.rs must not stage the embedding under temp_dir"
@@ -238,4 +238,22 @@ fn test_gui_args_accept_dev_store() {
     assert_eq!(args.dev_store, Some(PathBuf::from("/home/u/soos-dev")));
     let args = GuiArgs::try_parse_from(["soos-gui"]).unwrap();
     assert_eq!(args.dev_store, None, "developer mode must be opt-in");
+}
+
+/// GitHub #920 (matrix DUI39): the window says all the time where a developer store is and that it
+/// unlocks nothing; the other stores have nothing to say.
+#[test]
+fn test_dui39_the_window_names_the_developer_store() {
+    let dir = tempdir().unwrap();
+    let dev = dir.path().join("dev");
+    let none = Path::new("/proc/x");
+    let store = resolve_gui_store(none, none, Some(&dev)).unwrap();
+    assert_eq!(
+        store.notice(),
+        Some(format!(
+            "Developer store: profiles are saved in {} and do not unlock this PC.",
+            dev.display()
+        ))
+    );
+    assert_eq!(GuiStore::Polkit.notice(), None);
 }

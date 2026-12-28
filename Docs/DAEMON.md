@@ -486,6 +486,26 @@ sudo /usr/libexec/soos/soos-daemon --check-config            # /etc/soos/daemon.
 `scripts/setup.sh` runs `soos-daemon --check-config --config /etc/soos/daemon.toml` on the file it
 has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONING.md` §3.0).
 
+### 1.10 Changes saved from the app: `soos-admin settings apply` (GitHub #920.6)
+
+The Settings page of soos gives its changes to `pkexec soos-admin settings apply [--lower-protection]`, as a list on standard
+input (`Docs/SETTINGS_CRATE.md` section 2.6). The command is hidden from the help; the commands of this page stay the way of the
+terminal. It runs as root and, under the lock `/run/soos-settings.lock`:
+
+1. takes the account from `PKEXEC_UID` (or `SUDO_UID`), never from the list and never root;
+2. compares each value shown with this PC, and refuses the whole list when one differs;
+3. refuses a change that protects less without `--lower-protection`, and a mode of the security key without a registered key;
+4. edits `daemon.toml`: comments and unknown keys stay, the marked blocks go through the functions of `absence-lock`, `sonar`
+   and `key-unlock`, and a key written by hand beside a block refuses the list;
+5. asks `soos-daemon --check-config` about the new file before it takes the place of the old one;
+6. does what protects more first, then the file with one restart, then, once the service runs, what protects less;
+7. puts everything back in reverse when a step fails or the service is not active after its restart.
+
+It prints one line, `soos-settings: saved` or what kept it from saving, and ends with 0 only when everything is saved. A
+service that does not run is not started. The journal gets one line for each change: the row, both values and the account; for
+the contact of lost mode only "changed". `/etc/soos` and `daemon.toml` must belong to root, not be writable by others, and
+not be a link: on NixOS the module owns the file and nothing is saved.
+
 ## 2. Connection Model
 
 - One Tokio task per accepted connection, tracked in `soos_daemon::shutdown::ConnectionTasks`
@@ -1220,7 +1240,7 @@ Source of truth: `crates/presence-core/src/sonar.rs` (`SonarScheduler`, pure),
   `sonar_enabled = true` without the absence lock); it reads `daemon.toml` only, never anything of
   the owner's session (`systemctl --user status soos-sonar-helper` as the owner shows the helper,
   whose calibration refusals are printed by `soos-sonar-helper --calibrate` and in the user
-  journal). The GUI telemetry card shows a read-only `Sonar:` row while it is on.
+  journal). The analysis tile of Live in the app shows a read-only "Ultrasonic sensing" row while it is on.
 - **Turning it on (GitHub #819 PR 4).** Experimental, off by default; some young people and most
   pets can hear the 18-21 kHz tones. `sudo soos-admin sonar on [--max-unconfirmed-s N]` (refused
   unless `absence_lock = "on"`, the startup rule; the bound is checked against `10..=300`, the

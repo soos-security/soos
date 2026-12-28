@@ -21,6 +21,7 @@
 )]
 
 use crate::common;
+use crate::common::sources::{sources, APP};
 
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
@@ -29,19 +30,23 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::common::own_edit::{accepts, RemoteSwitch};
 use common::{wait_until, SETTLE_TIMEOUT};
 use soos_gui::feature_control::{
-    companion_command, companion_restart_command, disable_remote_keys, network_lock_command,
-    parse_daemon_keys, parse_remote_keys, parse_unit_show, probe_snapshot, read_remote_config,
-    remote_config_path, system_flag_command, unit_show_command, write_user_file_atomically,
-    FeatureAction, FeatureExecutor, FeatureOutcome, FeaturePaths, FeatureRunner,
-    FeatureRunnerError, ProgramOutput, ProgramRunner, RemoteEditError, RemoteSwitch,
-    SystemFeatureExecutor, SystemFlag, DAEMON_CONFIG_PATH, GLOBAL_DISABLE_FLAG,
-    MAX_REMOTE_CONFIG_BYTES, NETWORK_LOCK_RFKILL_PATH, NETWORK_LOCK_RULE_PATH,
+    companion_command, companion_restart_command, network_lock_command, parse_daemon_keys,
+    parse_remote_keys, parse_unit_show, probe_snapshot, read_remote_config, remote_config_path,
+    system_flag_command, unit_show_command, write_user_file_atomically, FeatureAction,
+    FeatureExecutor, FeatureOutcome, FeaturePaths, FeatureRunner, FeatureRunnerError,
+    ProgramOutput, ProgramRunner, SystemFeatureExecutor, SystemFlag, DAEMON_CONFIG_PATH,
+    GLOBAL_DISABLE_FLAG, MAX_REMOTE_CONFIG_BYTES, NETWORK_LOCK_RFKILL_PATH, NETWORK_LOCK_RULE_PATH,
     PRESENCE_DISABLE_FLAG, REMOTE_UNIT, SOOS_ETC_DIR, USER_SYSTEMCTL_TIMEOUT,
 };
 use soos_gui::onboarding::{RemoteConfigState, RemoteKeys, UnitState};
-use soos_gui::privileged::{PKEXEC_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM};
+use soos_gui::own_settings::NOT_READABLE;
+use soos_gui::privileged::{
+    refusal, NOT_ALLOWED, PASSWORD_NOT_GIVEN, PKEXEC_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM,
+};
+use soos_settings::Value;
 
 fn workspace_file(relative: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -57,7 +62,7 @@ fn workspace_file(relative: &str) -> String {
 #[test]
 fn test_obt_programs_are_absolute() {
     // GitHub #758 (GPA6): the flag switches no longer run coreutils under pkexec.
-    let privileged = workspace_file("crates/gui/src/privileged.rs");
+    let privileged = workspace_file("crates/gui-onboarding/src/privileged.rs");
     assert!(!privileged.contains("/usr/bin/touch"));
     assert!(!privileged.contains("/usr/bin/rm"));
     let expected_admin = match option_env!("SOOS_BINDIR") {
@@ -65,7 +70,7 @@ fn test_obt_programs_are_absolute() {
         Some(dir) => format!("{dir}/soos-admin"),
     };
     assert_eq!(SOOS_ADMIN_PROGRAM, expected_admin);
-    let privileged = workspace_file("crates/gui/src/privileged.rs");
+    let privileged = workspace_file("crates/gui-onboarding/src/privileged.rs");
     assert!(privileged.contains("pub const SOOS_ADMIN_PROGRAM: &str = \"/usr/bin/soos-admin\";"));
     assert!(privileged.contains(
         "pub const SOOS_ADMIN_PROGRAM: &str = concat!(env!(\"SOOS_BINDIR\"), \"/soos-admin\");"
@@ -113,33 +118,18 @@ fn test_obt_system_flag_commands_are_fixed_pkexec_vectors() {
 /// `pkexec` argument vector names a soos program.
 #[test]
 fn test_gpa6_no_gui_path_runs_coreutils_under_pkexec() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = vec![src];
-    let mut scanned = 0;
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.extension() == Some(OsStr::new("rs")) {
-                let text = std::fs::read_to_string(&path).unwrap();
-                scanned += 1;
-                for needle in [
-                    "/usr/bin/touch",
-                    "/usr/bin/rm",
-                    "TOUCH_PROGRAM",
-                    "RM_PROGRAM",
-                ] {
-                    assert!(
-                        !text.contains(needle),
-                        "{} still names {needle}",
-                        path.display()
-                    );
-                }
-            }
+    let sources = sources(&APP);
+    assert!(sources.len() > 10, "the GUI sources were scanned");
+    for (path, text) in &sources {
+        for needle in [
+            "/usr/bin/touch",
+            "/usr/bin/rm",
+            "TOUCH_PROGRAM",
+            "RM_PROGRAM",
+        ] {
+            assert!(!text.contains(needle), "{path} still names {needle}");
         }
     }
-    assert!(scanned > 10, "the GUI sources were scanned");
     for flag in [SystemFlag::Global, SystemFlag::Presence] {
         for present in [true, false] {
             let (program, args) = system_flag_command(flag, present);
@@ -246,7 +236,7 @@ fn test_obt_companion_commands_use_the_user_manager() {
 
 #[test]
 fn test_obt_feature_control_runs_no_shell_and_no_relative_program() {
-    let source = workspace_file("crates/gui/src/feature_control.rs");
+    let source = workspace_file("crates/gui-onboarding/src/feature_control.rs");
     for forbidden in [
         "\"sh\"",
         "\"bash\"",
@@ -372,15 +362,13 @@ camera_view_funnel = true\n";
 
 #[test]
 fn test_obt_disable_unlock_changes_exactly_one_line() {
-    let out = disable_remote_keys(SAMPLE, RemoteSwitch::Unlock.keys_to_clear())
-        .unwrap()
-        .unwrap();
+    let out = RemoteSwitch::Unlock.off_in(SAMPLE).unwrap().unwrap();
     let before: Vec<&str> = SAMPLE.lines().collect();
     let after: Vec<&str> = out.lines().collect();
     assert_eq!(before.len(), after.len());
     for (i, (b, a)) in before.iter().zip(&after).enumerate() {
         if b.contains("allow_unlock") {
-            assert_eq!(*a, "  allow_unlock = false", "line {i}");
+            assert_eq!(*a, "  allow_unlock=false", "line {i}: only the value moves");
         } else {
             assert_eq!(b, a, "line {i} must be unchanged");
         }
@@ -394,9 +382,7 @@ fn test_obt_disable_unlock_changes_exactly_one_line() {
 
 #[test]
 fn test_obt_disable_keeps_the_trailing_comment() {
-    let out = disable_remote_keys(SAMPLE, RemoteSwitch::Funnel.keys_to_clear())
-        .unwrap()
-        .unwrap();
+    let out = RemoteSwitch::Funnel.off_in(SAMPLE).unwrap().unwrap();
     assert!(out.contains("allow_funnel = false   # internet\n"), "{out}");
     // Dependent key cleared too: soos-remote refuses camera_view_funnel without allow_funnel.
     assert!(out.contains("camera_view_funnel = false\n"), "{out}");
@@ -407,26 +393,10 @@ fn test_obt_disable_keeps_the_trailing_comment() {
     assert!(out.contains("\ncamera_view = true\n"));
 }
 
+/// The dependent keys go off with a row, as `soos-remote` asks: it refuses `offline_alerts` without
+/// `push_notifications`, and `camera_view_funnel` without the two others (exit 78).
 #[test]
 fn test_obt_keys_to_clear_cascade_dependent_keys() {
-    assert_eq!(RemoteSwitch::Unlock.keys_to_clear(), ["allow_unlock"]);
-    assert_eq!(
-        RemoteSwitch::Funnel.keys_to_clear(),
-        ["allow_funnel", "camera_view_funnel"]
-    );
-    // soos-remote refuses `offline_alerts` without `push_notifications` (exit 78).
-    assert_eq!(
-        RemoteSwitch::Push.keys_to_clear(),
-        ["push_notifications", "offline_alerts"]
-    );
-    assert_eq!(
-        RemoteSwitch::OfflineAlerts.keys_to_clear(),
-        ["offline_alerts"]
-    );
-    assert_eq!(
-        RemoteSwitch::CameraView.keys_to_clear(),
-        ["camera_view", "camera_view_funnel"]
-    );
     for switch in [
         RemoteSwitch::Unlock,
         RemoteSwitch::Funnel,
@@ -434,15 +404,20 @@ fn test_obt_keys_to_clear_cascade_dependent_keys() {
         RemoteSwitch::CameraView,
         RemoteSwitch::OfflineAlerts,
     ] {
-        assert_eq!(switch.keys_to_clear()[0], switch.key());
+        let (row, rest) = switch.rows().split_first().unwrap();
+        let row = soos_settings::entry(row).unwrap();
+        let known = soos_settings::Known::default();
+        let follows = known.follows(row, &Value::Switch(false));
+        let names: Vec<&str> = follows.iter().map(|change| change.name).collect();
+        for name in rest {
+            assert!(names.contains(name), "{switch:?}: {names:?}");
+        }
     }
 }
 
 #[test]
 fn test_obt_disable_camera_view_clears_camera_view_funnel() {
-    let out = disable_remote_keys(SAMPLE, RemoteSwitch::CameraView.keys_to_clear())
-        .unwrap()
-        .unwrap();
+    let out = RemoteSwitch::CameraView.off_in(SAMPLE).unwrap().unwrap();
     let RemoteConfigState::Keys(keys) = parse_remote_keys(&out) else {
         panic!("edited file must parse");
     };
@@ -453,12 +428,9 @@ fn test_obt_disable_camera_view_clears_camera_view_funnel() {
 #[test]
 fn test_obt_disable_absent_or_already_false_key_writes_nothing() {
     let text = "allowed_logins = [\"me@example.com\"]\nallow_unlock = false\n";
+    assert_eq!(RemoteSwitch::Unlock.off_in(text), Ok(None));
     assert_eq!(
-        disable_remote_keys(text, RemoteSwitch::Unlock.keys_to_clear()),
-        Ok(None)
-    );
-    assert_eq!(
-        disable_remote_keys(text, RemoteSwitch::Push.keys_to_clear()),
+        RemoteSwitch::Push.off_in(text),
         Ok(None),
         "an absent key is already off and is never added"
     );
@@ -466,32 +438,22 @@ fn test_obt_disable_absent_or_already_false_key_writes_nothing() {
 
 #[test]
 fn test_obt_disable_refuses_unsupported_layouts() {
+    // A table is left as it is; `soos-remote check-config` says whether it accepts the file.
     assert_eq!(
-        disable_remote_keys(
-            "allow_unlock = true\n[extra]\nx = 1\n",
-            RemoteSwitch::Unlock.keys_to_clear()
-        ),
-        Err(RemoteEditError::UnsupportedLayout)
+        RemoteSwitch::Unlock.off_in("allow_unlock = true\n[extra]\nx = 1\n"),
+        Ok(Some("allow_unlock = false\n[extra]\nx = 1\n".to_owned()))
     );
-    assert_eq!(
-        disable_remote_keys(
-            "allow_unlock = \"true\"\n",
-            RemoteSwitch::Unlock.keys_to_clear()
-        ),
-        Err(RemoteEditError::UnsupportedValue("allow_unlock"))
-    );
-    assert_eq!(
-        disable_remote_keys(
+    for (text, why) in [
+        ("allow_unlock = \"true\"\n", "another type"),
+        (
             "allow_unlock = true\nallow_unlock = true\n",
-            RemoteSwitch::Unlock.keys_to_clear()
+            "twice the key",
         ),
-        Err(RemoteEditError::Invalid),
-        "a duplicate key is invalid TOML and is refused before any edit"
-    );
-    assert_eq!(
-        disable_remote_keys("allow_unlock = [", RemoteSwitch::Unlock.keys_to_clear()),
-        Err(RemoteEditError::Invalid)
-    );
+        ("allow_unlock = [", "not TOML"),
+    ] {
+        let said = RemoteSwitch::Unlock.off_in(text);
+        assert_eq!(said, Err(NOT_READABLE), "{why}");
+    }
 }
 
 #[test]
@@ -499,7 +461,7 @@ fn test_obt_disable_refuses_a_value_hidden_in_a_multiline_string() {
     // The only line that looks like the key is inside a multi-line string: the verification
     // step (or the layout check) must refuse rather than corrupt the string.
     let text = "allowed_logins = [\"me@example.com\"]\nvapid_subject = \"\"\"\nallow_unlock = true\n\"\"\"\n";
-    let result = disable_remote_keys(text, RemoteSwitch::Unlock.keys_to_clear());
+    let result = RemoteSwitch::Unlock.off_in(text);
     assert!(
         matches!(result, Ok(None) | Err(_)),
         "must never rewrite text inside a string: {result:?}"
@@ -587,6 +549,9 @@ impl ProgramRunner for RecordingRunner {
         deadline: Option<Duration>,
         _max_stdout: usize,
     ) -> Result<ProgramOutput, String> {
+        if let Some(accepted) = accepts(args) {
+            return Ok(accepted);
+        }
         self.calls
             .lock()
             .unwrap()
@@ -610,7 +575,7 @@ fn fixture(running_as_root: bool) -> Fixture {
     let etc = dir.path().join("etc-soos");
     std::fs::create_dir(&etc).unwrap();
     let cfg_dir = dir.path().join("cfg");
-    std::fs::create_dir(&cfg_dir).unwrap();
+    crate::own_folder(&cfg_dir);
     let config = cfg_dir.join("remote.toml");
     let paths = FeaturePaths {
         daemon_config: etc.join("daemon.toml"),
@@ -619,7 +584,7 @@ fn fixture(running_as_root: bool) -> Fixture {
         network_lock_rfkill: dir.path().join("72-soos-network-lock-rfkill.rules"),
         remote_config: Some(config.clone()),
         running_as_root,
-        uid: 1000,
+        uid: nix::unistd::getuid().as_raw(),
     };
     Fixture {
         _dir: dir,
@@ -633,10 +598,13 @@ fn test_obt_probe_reads_flags_rule_unit_and_config_without_writing() {
     let fx = fixture(false);
     std::fs::write(fx.paths.etc_dir.join("presence.disable"), "").unwrap();
     std::fs::write(&fx.paths.network_lock_rule, "rule").unwrap();
-    std::fs::write(&fx.config, "allow_unlock = true\n").unwrap();
+    crate::write_own(&fx.config, "allow_unlock = true\n");
     std::fs::write(
         &fx.paths.daemon_config,
-        "[presence]\nenabled = false\n[preview]\nenabled = true\nremote_view = true\nallowed_uids = [1000]\n",
+        format!(
+            "[presence]\nenabled = false\n[preview]\nenabled = true\nremote_view = true\nallowed_uids = [{}]\n",
+            fx.paths.uid
+        ),
     )
     .unwrap();
     let runner = RecordingRunner {
@@ -761,6 +729,43 @@ fn test_obt_executor_reports_denied_authorization() {
     assert!(result.is_err());
 }
 
+/// A program that ends with this code.
+struct Ends(i32);
+
+impl ProgramRunner for Ends {
+    fn run(
+        &self,
+        _: &str,
+        _: &[String],
+        _: Option<Duration>,
+        _: usize,
+    ) -> Result<ProgramOutput, String> {
+        Ok(ProgramOutput {
+            success: self.0 == 0,
+            code: Some(self.0),
+            stdout: Vec::new(),
+        })
+    }
+}
+
+/// DUI37: `pkexec` ends with 126 when the person closed the question, and with 127 when it was not
+/// allowed for any other reason, a PC that cannot ask included. Only the first one says "password".
+#[test]
+fn test_dui37_a_refusal_says_what_is_known_of_it() {
+    let change = |code| {
+        let executor = SystemFeatureExecutor::new(fixture(false).paths, Arc::new(Ends(code)));
+        applied(executor.execute(FeatureAction::SetNetworkLock { installed: true })).unwrap_err()
+    };
+    assert_eq!(change(126), PASSWORD_NOT_GIVEN);
+    assert_eq!(change(127), NOT_ALLOWED);
+    assert!(!NOT_ALLOWED.contains("password"));
+    for other in [1, 2] {
+        assert_eq!(refusal(Some(other)), None);
+        assert!(change(other).starts_with("Failed to"), "{}", change(other));
+    }
+    assert_eq!(refusal(None), None);
+}
+
 #[test]
 fn test_obt_executor_network_lock_runs_the_admin_cli() {
     let fx = fixture(true);
@@ -795,12 +800,12 @@ fn test_obt_executor_companion_uses_the_user_manager_with_a_deadline() {
 #[test]
 fn test_obt_executor_refuses_user_level_changes_as_root() {
     let fx = fixture(true);
-    std::fs::write(&fx.config, "allow_unlock = true\n").unwrap();
+    crate::write_own(&fx.config, "allow_unlock = true\n");
     let config = fx.config.clone();
     let runner = Arc::new(RecordingRunner::default());
     let executor = SystemFeatureExecutor::new(fx.paths, runner.clone());
     assert!(applied(executor.execute(FeatureAction::SetCompanion { enabled: true })).is_err());
-    assert!(applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock))).is_err());
+    assert!(applied(executor.execute(RemoteSwitch::Unlock.off())).is_err());
     assert!(runner.calls.lock().unwrap().is_empty());
     assert_eq!(
         std::fs::read_to_string(config).unwrap(),
@@ -811,14 +816,11 @@ fn test_obt_executor_refuses_user_level_changes_as_root() {
 #[test]
 fn test_obt_executor_disable_remote_edits_then_restarts() {
     let fx = fixture(false);
-    std::fs::write(&fx.config, SAMPLE).unwrap();
+    crate::write_own(&fx.config, SAMPLE);
     let config = fx.config.clone();
     let runner = Arc::new(RecordingRunner::default());
     let executor = SystemFeatureExecutor::new(fx.paths, runner.clone());
-    assert_eq!(
-        applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Push))),
-        Ok(())
-    );
+    assert_eq!(applied(executor.execute(RemoteSwitch::Push.off())), Ok(()));
     let text = std::fs::read_to_string(&config).unwrap();
     assert!(text.contains("\npush_notifications = false\n"), "{text}");
     assert_eq!(
@@ -836,13 +838,13 @@ fn test_obt_executor_disable_remote_edits_then_restarts() {
 #[test]
 fn test_obt_executor_disable_remote_noop_writes_and_restarts_nothing() {
     let fx = fixture(false);
-    std::fs::write(&fx.config, "allow_unlock = false\n").unwrap();
+    crate::write_own(&fx.config, "allow_unlock = false\n");
     let config = fx.config.clone();
     let before = std::fs::metadata(&config).unwrap().modified().unwrap();
     let runner = Arc::new(RecordingRunner::default());
     let executor = SystemFeatureExecutor::new(fx.paths, runner.clone());
     assert_eq!(
-        applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock))),
+        applied(executor.execute(RemoteSwitch::Unlock.off())),
         Ok(())
     );
     assert!(runner.calls.lock().unwrap().is_empty());
@@ -860,7 +862,7 @@ fn test_obt_executor_disable_remote_refuses_symlinked_config() {
     std::os::unix::fs::symlink(&target, &fx.config).unwrap();
     let runner = Arc::new(RecordingRunner::default());
     let executor = SystemFeatureExecutor::new(fx.paths, runner.clone());
-    assert!(applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock))).is_err());
+    assert!(applied(executor.execute(RemoteSwitch::Unlock.off())).is_err());
     assert_eq!(
         std::fs::read_to_string(&target).unwrap(),
         "allow_unlock = true\n"
@@ -871,14 +873,14 @@ fn test_obt_executor_disable_remote_refuses_symlinked_config() {
 #[test]
 fn test_obt_executor_restart_failure_is_reported_after_saving() {
     let fx = fixture(false);
-    std::fs::write(&fx.config, "allow_unlock = true\n").unwrap();
+    crate::write_own(&fx.config, "allow_unlock = true\n");
     let config = fx.config.clone();
     let runner = Arc::new(RecordingRunner {
         fail: true,
         ..RecordingRunner::default()
     });
     let executor = SystemFeatureExecutor::new(fx.paths, runner);
-    let result = applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock)));
+    let result = applied(executor.execute(RemoteSwitch::Unlock.off()));
     let err = result.unwrap_err();
     assert!(err.starts_with("Saved"), "{err}");
     assert_eq!(
@@ -901,7 +903,7 @@ fn test_obt_executor_refresh_returns_a_snapshot() {
 fn test_obt_action_privilege_classification() {
     assert!(!FeatureAction::Refresh.is_privileged());
     assert!(!FeatureAction::SetCompanion { enabled: true }.is_privileged());
-    assert!(!FeatureAction::DisableRemote(RemoteSwitch::Funnel).is_privileged());
+    assert!(!RemoteSwitch::Funnel.off().is_privileged());
     assert!(FeatureAction::SetNetworkLock { installed: true }.is_privileged());
     assert!(FeatureAction::SetSystemFlag {
         flag: SystemFlag::Global,
@@ -940,7 +942,7 @@ fn test_obt_runner_is_one_at_a_time_and_never_blocks() {
         flag: SystemFlag::Presence,
         present: true,
     };
-    runner.submit(action).unwrap();
+    runner.submit(action.clone()).unwrap();
     assert!(runner.is_busy());
     assert!(runner.privileged_in_flight());
     assert!(runner.poll().is_empty(), "poll never blocks");
@@ -1003,16 +1005,12 @@ fn test_obt_disable_push_also_clears_offline_alerts() {
     // A remote.toml with offline alerts on: turning push off must not leave a file that
     // soos-remote refuses (`offline_alerts` requires `push_notifications`, exit 78).
     let text = format!("{SAMPLE}offline_alerts = true\n");
-    let out = disable_remote_keys(&text, RemoteSwitch::Push.keys_to_clear())
-        .unwrap()
-        .unwrap();
+    let out = RemoteSwitch::Push.off_in(&text).unwrap().unwrap();
     assert!(out.contains("\npush_notifications = false\n"), "{out}");
     assert!(out.contains("\noffline_alerts = false\n"), "{out}");
     assert_eq!(text.lines().count(), out.lines().count());
     // Without the key, nothing is added.
-    let out = disable_remote_keys(SAMPLE, RemoteSwitch::Push.keys_to_clear())
-        .unwrap()
-        .unwrap();
+    let out = RemoteSwitch::Push.off_in(SAMPLE).unwrap().unwrap();
     assert!(!out.contains("offline_alerts"), "{out}");
 }
 

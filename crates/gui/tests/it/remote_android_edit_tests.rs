@@ -10,7 +10,8 @@
 //!   Activity Shell With a One-QR Install", GitHub #735, matrix ATW5; contract migration of
 //!   GAK3, GAK5 and GAK6, which pinned the retired `FunnelRequiredByAndroid` refusal).
 //! - Any other table, an array of tables, a sub-table, or a target key inside a table is
-//!   refused (`RemoteEditError::UnsupportedLayout`), as before.
+//!   left as it is: only the asked top-level keys move, and `soos-remote check-config` says
+//!   whether it accepts the file (contract migration of GAK4, GitHub #920.6).
 
 #![allow(
     clippy::unwrap_used,
@@ -26,9 +27,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::common::own_edit::{accepts, RemoteSwitch};
 use soos_gui::feature_control::{
-    disable_remote_keys, parse_remote_keys, FeatureAction, FeatureExecutor, FeatureOutcome,
-    FeaturePaths, ProgramOutput, ProgramRunner, RemoteEditError, RemoteSwitch,
+    parse_remote_keys, FeatureExecutor, FeatureOutcome, FeaturePaths, ProgramOutput, ProgramRunner,
     SystemFeatureExecutor,
 };
 use soos_gui::onboarding::{
@@ -195,8 +196,8 @@ fn test_gak2_safe_switches_edit_keys_above_android() {
         RemoteSwitch::OfflineAlerts,
         RemoteSwitch::CameraView,
     ] {
-        let keys = switch.keys_to_clear();
-        let out = disable_remote_keys(&original, keys)
+        let out = switch
+            .off_in(&original)
             .unwrap_or_else(|e| panic!("{switch:?}: {e}"))
             .unwrap_or_else(|| panic!("{switch:?}: the key was on, the file must change"));
 
@@ -212,7 +213,7 @@ fn test_gak2_safe_switches_edit_keys_above_android() {
         assert_eq!(before.len(), after.len(), "{switch:?}");
         for (b, a) in before.iter().zip(&after) {
             let key = b.split('=').next().unwrap_or("").trim();
-            if keys.contains(&key) && b.contains("true") {
+            if switch.rows().contains(&&*format!("remote.{key}")) && b.contains("true") {
                 assert_eq!(*a, b.replacen("true", "false", 1), "{switch:?}");
             } else {
                 assert_eq!(b, a, "{switch:?}: unrelated line changed");
@@ -247,17 +248,14 @@ fn test_gak2_safe_switches_edit_keys_above_android() {
 #[test]
 fn test_gak2_already_off_above_android_writes_nothing() {
     let text = sample().replace("allow_unlock = true", "allow_unlock = false");
-    assert_eq!(
-        disable_remote_keys(&text, RemoteSwitch::Unlock.keys_to_clear()),
-        Ok(None)
-    );
+    assert_eq!(RemoteSwitch::Unlock.off_in(&text), Ok(None));
     let text = format!(
         "allowed_logins = [\"me@example.com\"]\nrp_id = \"pc.tail1234.ts.net\"\n\
          allow_funnel = true\n{}",
         android_table()
     );
     assert_eq!(
-        disable_remote_keys(&text, RemoteSwitch::CameraView.keys_to_clear()),
+        RemoteSwitch::CameraView.off_in(&text),
         Ok(None),
         "an absent key is already off and is never added"
     );
@@ -270,7 +268,8 @@ fn test_gak2_already_off_above_android_writes_nothing() {
 #[test]
 fn test_gak3_funnel_turns_off_above_android() {
     let original = sample();
-    let out = disable_remote_keys(&original, RemoteSwitch::Funnel.keys_to_clear())
+    let out = RemoteSwitch::Funnel
+        .off_in(&original)
         .expect("Funnel is no longer refused with [android]")
         .expect("allow_funnel was on, the file must change");
     assert!(out.ends_with(&android_table()), "[android] changed:\n{out}");
@@ -295,44 +294,34 @@ fn test_gak3_funnel_turns_off_above_android() {
         }
     }
     // Already off: nothing to write.
-    assert_eq!(
-        disable_remote_keys(&out, RemoteSwitch::Funnel.keys_to_clear()),
-        Ok(None)
-    );
+    assert_eq!(RemoteSwitch::Funnel.off_in(&out), Ok(None));
     // Without `[android]`, Funnel is still turned off as before.
-    let out = disable_remote_keys(TOP, RemoteSwitch::Funnel.keys_to_clear())
-        .unwrap()
-        .unwrap();
+    let out = RemoteSwitch::Funnel.off_in(TOP).unwrap().unwrap();
     assert!(out.contains("\nallow_funnel = false\n"), "{out}");
 }
 
+/// Migrated from `test_gak4_other_tables_and_keys_inside_tables_are_refused` (GitHub #920.6): the
+/// edit works on the TOML and not on lines, so another table is no reason to refuse; nothing but
+/// the asked top-level key moves, a key of the same name in a table included.
 #[test]
-fn test_gak4_other_tables_and_keys_inside_tables_are_refused() {
+fn test_gak4_other_tables_and_keys_inside_tables_do_not_move() {
     let table = android_table();
-    let refused = [
+    for text in [
         // Another table, after or before `[android]`.
         format!("{TOP}{table}\n[extra]\nx = 1\n"),
         format!("{TOP}[extra]\nx = 1\n{table}"),
         // A sub-table of `android`, or an array of tables.
         format!("{TOP}{table}\n[android.extra]\nx = 1\n"),
         format!("{TOP}\n[[extra]]\nx = 1\n"),
-        // A target key inside `[android]` (on or off), even with the top-level key on.
+        // The same key inside `[android]`, on or off.
         format!("{TOP}{table}allow_unlock = true\n"),
         format!("{TOP}{table}allow_unlock = false\n"),
-    ];
-    for text in &refused {
-        assert_eq!(
-            disable_remote_keys(text, RemoteSwitch::Unlock.keys_to_clear()),
-            Err(RemoteEditError::UnsupportedLayout),
-            "{text}"
-        );
+        // A quoted header names the same table.
+        format!("{TOP}\n[\"android\"]\npackage = \"org.soos.remote\"\n"),
+    ] {
+        let wanted = text.replacen("allow_unlock = true", "allow_unlock = false", 1);
+        assert_eq!(RemoteSwitch::Unlock.off_in(&text), Ok(Some(wanted)));
     }
-    // The same rule for every switch whose key sits in the table.
-    let text = format!("{TOP}{table}camera_view = true\n");
-    assert_eq!(
-        disable_remote_keys(&text, RemoteSwitch::CameraView.keys_to_clear()),
-        Err(RemoteEditError::UnsupportedLayout)
-    );
 }
 
 #[test]
@@ -343,18 +332,13 @@ fn test_gak4_android_header_spelling_variants() {
     );
     for header in ["[android]", "[ android ]", "  [android]\t# app"] {
         let text = format!("{TOP}\n{header}\n{body}");
-        let out = disable_remote_keys(&text, RemoteSwitch::Unlock.keys_to_clear())
+        let out = RemoteSwitch::Unlock
+            .off_in(&text)
             .unwrap_or_else(|e| panic!("{header:?}: {e}"))
             .unwrap();
         assert!(out.ends_with(&format!("\n{header}\n{body}")), "{header:?}");
         assert!(load(&out).unwrap().android.is_some());
     }
-    // A quoted header names the same table, but the GUI does not edit that spelling.
-    let text = format!("{TOP}\n[\"android\"]\n{body}");
-    assert_eq!(
-        disable_remote_keys(&text, RemoteSwitch::Unlock.keys_to_clear()),
-        Err(RemoteEditError::UnsupportedLayout)
-    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -376,6 +360,9 @@ impl ProgramRunner for RecordingRunner {
         deadline: Option<Duration>,
         _max_stdout: usize,
     ) -> Result<ProgramOutput, String> {
+        if let Some(accepted) = accepts(args) {
+            return Ok(accepted);
+        }
         self.calls
             .lock()
             .unwrap()
@@ -391,7 +378,8 @@ impl ProgramRunner for RecordingRunner {
 fn executor(dir: &tempfile::TempDir) -> (SystemFeatureExecutor, PathBuf, Arc<RecordingRunner>) {
     let etc = dir.path().join("etc-soos");
     std::fs::create_dir(&etc).unwrap();
-    let config = dir.path().join("remote.toml");
+    crate::own_folder(&dir.path().join("cfg"));
+    let config = dir.path().join("cfg/remote.toml");
     let paths = FeaturePaths {
         daemon_config: etc.join("daemon.toml"),
         etc_dir: etc,
@@ -399,7 +387,7 @@ fn executor(dir: &tempfile::TempDir) -> (SystemFeatureExecutor, PathBuf, Arc<Rec
         network_lock_rfkill: dir.path().join("72-soos-network-lock-rfkill.rules"),
         remote_config: Some(config.clone()),
         running_as_root: false,
-        uid: 1000,
+        uid: nix::unistd::getuid().as_raw(),
     };
     let runner = Arc::new(RecordingRunner::default());
     (
@@ -423,10 +411,10 @@ fn applied(outcome: FeatureOutcome) -> Result<(), String> {
 fn test_gak5_executor_edits_above_android_including_funnel() {
     let dir = tempfile::tempdir().unwrap();
     let (executor, config, runner) = executor(&dir);
-    std::fs::write(&config, sample()).unwrap();
+    crate::write_own(&config, sample());
 
     assert_eq!(
-        applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock))),
+        applied(executor.execute(RemoteSwitch::Unlock.off())),
         Ok(())
     );
     let text = std::fs::read_to_string(&config).unwrap();
@@ -443,7 +431,7 @@ fn test_gak5_executor_edits_above_android_including_funnel() {
     assert_eq!(runner.calls.lock().unwrap().len(), 1, "one try-restart");
 
     assert_eq!(
-        applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Funnel))),
+        applied(executor.execute(RemoteSwitch::Funnel.off())),
         Ok(())
     );
     let text = std::fs::read_to_string(&config).unwrap();
@@ -458,23 +446,17 @@ fn test_gak5_executor_edits_above_android_including_funnel() {
     );
 }
 
-/// Migrated from `test_gak6_funnel_off_command_names_the_android_requirement`
-/// (ADR 2026-12-11): the Internet access off command no longer mentions `[android]`.
+/// Migrated from `test_gak6_funnel_off_command_has_no_android_note` (GitHub #920.6): there is no
+/// command left to turn a key off, with or without `[android]`; the app writes it.
 #[test]
-fn test_gak6_funnel_off_command_has_no_android_note() {
+fn test_gak6_a_key_is_written_by_the_app() {
     let snapshot = FeatureSnapshot {
         remote_unit: UnitState::Active,
         remote_config: RemoteConfigState::Missing,
         running_as_root: true,
         ..FeatureSnapshot::unknown()
     };
-    let ToggleRoute::Command(text) = toggle_route(&snapshot, Feature::InternetAccess, false) else {
-        panic!("expected a command");
-    };
-    assert!(text.contains("allow_funnel = false"), "{text}");
-    assert!(!text.contains("[android]"), "{text}");
-    let ToggleRoute::Command(text) = toggle_route(&snapshot, Feature::RemoteUnlock, false) else {
-        panic!("expected a command");
-    };
-    assert!(!text.contains("[android]"), "{text}");
+    for feature in [Feature::InternetAccess, Feature::RemoteUnlock] {
+        assert_eq!(toggle_route(&snapshot, feature, false), ToggleRoute::Own);
+    }
 }

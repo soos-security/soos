@@ -86,6 +86,14 @@ pub enum AdminCliError {
     #[error("key unlock: {0}")]
     KeyUnlock(String),
 
+    /// A file of `settings apply` (GitHub #920.6), in words that name the file only.
+    #[error("{0}")]
+    SettingsFile(String),
+
+    /// `settings apply` saved nothing (GitHub #920.6); the line on standard output says why.
+    #[error("the settings were not saved")]
+    Settings,
+
     /// `soos-admin key` failure (GitHub #817); carries no credential material.
     #[error("key: {0}")]
     Key(#[from] crate::hwkey::KeyCommandError),

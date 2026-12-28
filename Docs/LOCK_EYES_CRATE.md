@@ -46,7 +46,7 @@ than `MAX_SETTING_BYTES` (512), unreadable or insecure: **off**.
 | `setting_path(xdg_config_home, home)` | an absolute non-empty `XDG_CONFIG_HOME`, else an absolute `HOME` + `.config`; else `None` |
 | `read_setting(path, uid)` | one bounded owner-checked read (§4) and its stamp |
 | `SettingWatcher::{new, poll, content_reads}` | one `open` + `fstat` per poll; the owner, mode and size rules on every poll; the content re-read only when the stamp (dev, ino, len, mtime, ctime with nanoseconds, mode, uid) changed or the file appeared |
-| `set_enabled(path, uid, enabled, random)` and `WriteError` | the only writer (§5) |
+| `set_enabled(path, uid, enabled, random)`, `set_density(path, uid, density, random)` and `WriteError` | the only writers (§5) |
 
 The path rule equals the one of `soos-gui`'s `remote.toml` (`onboarding::soos_config_file`): the
 GUI uses the directory of `remote.toml`, so both programs resolve the same file. The two rules
@@ -76,6 +76,8 @@ file that grew after `fstat` is `TooLarge` too.
    untrusted or invalid file gives 124;
 6. `write_atomic` writes the fixed text with mode 0600 (temp file, `fsync`, `rename`, directory
    `fsync`); a symbolic link at the path is replaced, never followed. Its errors are `Io`.
+
+`set_density` follows the same steps and keeps whether the eyes are on; an untrusted or invalid file is off.
 
 Nothing in the crate logs, and no error carries a path or OS text.
 

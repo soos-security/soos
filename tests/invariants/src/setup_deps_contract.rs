@@ -3063,6 +3063,78 @@ fn test_srd_ia4_alarm_values_outside_the_grammar_are_dropped() {
     );
 }
 
+/// SRD12 (GitHub #920): the choices that the desktop app writes are carried in their rendered
+/// spelling (`tests/fixtures/setup/remote_carried_app.toml`, which `soos-remote` parses), the file
+/// stays managed, and a managed file that the app changed is kept too. The position over the
+/// Internet goes off with what it needs.
+#[test]
+fn test_srd12_the_choices_of_the_app_are_kept() {
+    let fixture = read_repo("tests/fixtures/setup/remote_carried_app.toml");
+    let (_, lines) = fixture.split_once("ring = true\n").unwrap();
+    let head = format!("allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\n");
+    let h = Harness::new("srd12");
+    // The same values as a person writes them.
+    let by_hand = lines
+        .replace("\"on_request\"", "'on_request'  # mine")
+        .replace("[\"unlock\", \"camera\"]", "[ 'unlock',\"camera\", ]");
+    h.user_file(&format!("{head}{by_hand}"));
+    let out = h.run_companion(&[]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    let written = fs::read_to_string(h.remote_toml()).unwrap();
+    assert_eq!(written, managed_carried(SRD_DEFAULT, lines));
+    let login = format!("\"{LOGIN}\"");
+    assert_eq!(
+        written.replace(&login, "\"owner.login@example.com\""),
+        fixture
+    );
+    assert!(dropped_names(&config_plan_line(&t)).is_empty(), "{t}");
+
+    let before = h.snapshot();
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(text(&out).contains("[PLAN] companion config: already done"));
+    assert_eq!(before, h.snapshot());
+
+    let out = h.run_companion(&["--funnel", "off"]);
+    let t = text(&out);
+    assert_eq!(code(&out), 0, "{t}");
+    let written = fs::read_to_string(h.remote_toml()).unwrap();
+    assert!(written.contains("\nlocate_funnel = false\n"), "{written}");
+    assert!(written.contains("\nlocate = \"on_request\"\n"), "{written}");
+    assert!(t.contains("locate_funnel: off (needs locate and allow_funnel)"));
+
+    // Outside the grammar: dropped and named, the value never printed.
+    for (tag, key, value) in [
+        ("srd12lock", "allow_lock", "\"true\""),
+        ("srd12view", "camera_max_view_s", "9"),
+        ("srd12long", "camera_max_view_s", "301"),
+        ("srd12fps", "camera_fps", "11"),
+        ("srd12size", "camera_width", "480"),
+        ("srd12low", "camera_quality", "49"),
+        ("srd12high", "camera_quality", "86"),
+        ("srd12where", "locate", "\"always\""),
+        (
+            "srd12twice",
+            "device_bound_actions",
+            "[\"unlock\", \"unlock\"]",
+        ),
+        ("srd12other", "device_bound_actions", "[\"lock\"]"),
+    ] {
+        let h = Harness::new(tag);
+        h.user_file(&format!("{head}{key} = {value}\n"));
+        let out = h.run_companion(&[]);
+        let t = text(&out);
+        assert_eq!(code(&out), 0, "{tag}: {t}");
+        assert_eq!(
+            fs::read_to_string(h.remote_toml()).unwrap(),
+            managed(LOGIN, SRD_DEFAULT),
+            "{tag}"
+        );
+        assert_eq!(dropped_names(&config_plan_line(&t)), [key], "{tag}");
+    }
+}
+
 /// The keys named by the "not carried over" note of the config plan line.
 fn dropped_names(line: &str) -> Vec<String> {
     line.split("not carried over (names only, see the backup): ")

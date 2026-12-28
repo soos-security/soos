@@ -1,8 +1,9 @@
-//! GitHub #553 (GUI-08), part A: soos-gui never asks for the administrator password at
-//! start-up. In Polkit mode the enrolled profiles are listed through `pkexec soos-enroll list`
-//! the first time the Profiles tab is opened, not in the constructor. Until a list is known,
-//! a Save in the guided enrollment asks for an explicit confirmation, so the GitHub #547
-//! replacement check is never skipped because the list was not loaded.
+//! GitHub #553 (GUI-08), part A: soos-gui never asks for the administrator password by itself. In
+//! Polkit mode the enrolled profiles are listed through `pkexec soos-enroll list` only when the
+//! person clicks "Show profiles" or "Refresh" (GitHub #920), neither in the constructor nor when
+//! the page opens. Until a list is known, a Save in the guided enrollment asks for an explicit
+//! confirmation, so the GitHub #547 replacement check is never skipped because the list was not
+//! loaded.
 
 #![allow(
     clippy::unwrap_used,
@@ -12,6 +13,7 @@
     reason = "Contractual test suite utilizes direct assertions"
 )]
 
+use crate::common::sources::{sources, INTERFACE_THREAD};
 use soos_gui::profiles_load::{save_needs_confirmation, ProfilesLoadGate};
 
 /// Text of `SoosApp::new`, from its signature to the next method.
@@ -42,38 +44,59 @@ fn test_glp1_gate_requests_nothing_before_the_profiles_tab_opens() {
 #[test]
 fn test_glp2_gate_loads_exactly_once_on_the_first_open() {
     let mut gate = ProfilesLoadGate::new();
-    assert!(
-        gate.take_first_open(true),
-        "first open of the Profiles tab loads"
-    );
     for _ in 0..100 {
         assert!(
-            !gate.take_first_open(true),
-            "later frames on the tab never re-submit (a dismissed prompt is not repeated)"
+            !gate.take_first_open(false),
+            "the open page asks for nothing before a click"
         );
     }
-    assert!(!gate.take_first_open(false));
-    assert!(
-        !gate.take_first_open(true),
-        "re-opening the tab does not reload"
-    );
+    assert!(gate.take_first_open(true), "the click asks");
+    for _ in 0..100 {
+        assert!(
+            !gate.take_first_open(true) && !gate.take_first_open(false),
+            "one password question per click: nothing more is asked while it is open"
+        );
+    }
+
+    // The person closed the question.
+    gate.note_answered();
+    assert!(!gate.is_listed(), "a closed question gives no list");
+    for _ in 0..100 {
+        assert!(
+            !gate.take_first_open(false),
+            "a question that was closed does not come back by itself"
+        );
+    }
+    assert!(gate.take_first_open(true), "only the next click asks again");
+    assert!(!gate.take_first_open(true), "and it asks once too");
 }
 
 #[test]
 fn test_glp3_an_earlier_request_or_list_cancels_the_automatic_load() {
     let mut requested = ProfilesLoadGate::new();
-    requested.note_requested();
+    assert!(requested.take_first_open(true));
     assert!(
         !requested.take_first_open(true),
-        "a load already requested (Refresh, enrollment) is not repeated on the first open"
+        "a load already requested is not repeated by a second click"
     );
 
     let mut listed = ProfilesLoadGate::new();
     listed.note_listed();
     assert!(listed.is_listed());
+    for _ in 0..100 {
+        assert!(
+            !listed.take_first_open(false),
+            "a list already known is not reloaded by itself"
+        );
+    }
     assert!(
-        !listed.take_first_open(true),
-        "a list already known (local store) is not reloaded"
+        listed.take_first_open(true),
+        "Refresh reads a known list again"
+    );
+    listed.note_answered();
+    assert!(
+        listed.is_listed() && !listed.take_first_open(false),
+        "a refresh that was closed keeps the list and asks nothing more"
     );
 }
 
@@ -110,14 +133,51 @@ fn test_glp5_constructor_submits_no_privileged_action() {
 #[test]
 fn test_glp6_app_wires_the_gate_and_the_unknown_list_confirmation() {
     let app = include_str!("../../src/app.rs");
+    let method = |name: &str| {
+        let start = app
+            .find(name)
+            .unwrap_or_else(|| panic!("{name} is present"));
+        let end = app[start..].find("\n    }\n").expect("the method ends");
+        &app[start..start + end]
+    };
+    let refresh = method("    pub fn refresh_profiles(&mut self)");
+    let gate = refresh.find("if self.profiles_load.take_first_open(true)");
+    let ask = refresh.find("self.submit_privileged(PrivilegedAction::ListProfiles)");
     assert!(
-        app.contains("let profiles_shown = self.current_tab == AppTab::Profiles;")
-            && app.contains("self.profiles_load.take_first_open(profiles_shown)"),
-        "the first open of the Profiles tab triggers the load"
+        gate.is_some() && gate < ask,
+        "the password question passes the gate first"
+    );
+    assert_eq!(
+        app.matches("PrivilegedAction::ListProfiles").count(),
+        1,
+        "nothing else asks for the list"
+    );
+    let asked: usize = sources(&INTERFACE_THREAD)
+        .iter()
+        .map(|(_, text)| text.matches("PrivilegedAction::ListProfiles").count())
+        .sum();
+    assert_eq!(asked, 1, "no page either");
+    assert!(
+        method("    fn carry_out(&mut self")
+            .contains("Ask::ListProfiles => self.refresh_profiles()"),
+        "the list is read when the person asked for it"
+    );
+    assert_eq!(
+        app.matches("refresh_profiles()").count(),
+        1,
+        "and at no other moment: not when the page opens, not in a frame, not at start-up"
+    );
+    assert_eq!(
+        app.matches("Ask::ListProfiles").count(),
+        method("    fn carry_out(&mut self")
+            .matches("Ask::ListProfiles")
+            .count(),
+        "the app never makes that request itself"
     );
     assert!(
-        app.contains("self.profiles_load.note_requested()"),
-        "refresh_profiles records the request"
+        method("    fn handle_task_outcomes(&mut self)")
+            .contains("self.profiles_load.note_answered()"),
+        "the end of the question is recorded, whatever the answer"
     );
     assert!(
         app.contains("self.profiles_load.note_listed()"),

@@ -76,7 +76,7 @@ that exact path, so the name is never resolved through a search path.
 
 ### 2.4 `soos-gui` calls its helpers through absolute `/usr/bin` paths
 
-`crates/gui/src/privileged.rs` deliberately uses fixed absolute paths (the vector runs as
+`crates/gui-onboarding/src/privileged.rs` deliberately uses fixed absolute paths (the vector runs as
 root, so no `PATH` lookup). None of them exists on NixOS. `postPatch` substitutes them with
 `substituteInPlace --replace-fail`, which *fails the build* if upstream renames or drops a
 path instead of silently producing a broken binary:
@@ -91,7 +91,7 @@ follow the activated system generation, not the generation that built the packag
 
 ### 2.5 `soos-gui` resolves its own helpers at build time
 
-`crates/gui/build.rs` reads `SOOS_BINDIR` to know where `soos-enroll` and `soos-admin` live.
+`crates/gui-onboarding/build.rs` reads `SOOS_BINDIR` to know where `soos-enroll` and `soos-admin` live.
 `env.SOOS_BINDIR = "${placeholder "out"}/bin"` points it at the package's own `bin`
 directory, so `pkexec` is handed an absolute path inside the store.
 

@@ -70,7 +70,7 @@ fn test_dgp_test_pam_binds_the_response_to_its_nonce() {
 /// DGP2: the GUI applies the shared staleness rule to the `Response` frames it consumes.
 #[test]
 fn test_dgp_gui_applies_the_shared_freshness_rule() {
-    let gui = production_code(&read("crates/gui/src/ipc_camera.rs"));
+    let gui = production_code(&read("crates/gui-onboarding/src/ipc_camera.rs"));
     assert!(
         gui.contains("check_freshness("),
         "soos-gui must call Response::check_freshness"
@@ -102,7 +102,7 @@ fn test_dgp_single_daemon_config_reader() {
         "crates/admin-cli/src/daemon_config.rs",
         "crates/admin-cli/src/camera.rs",
         "crates/enrollment-cli/src/service.rs",
-        "crates/gui/src/camera_source.rs",
+        "crates/gui-onboarding/src/camera_source.rs",
     ] {
         let code = production_code(&read(rel));
         for parser in [
@@ -122,7 +122,7 @@ fn test_dgp_single_daemon_config_reader() {
     let enroll = production_code(&read("crates/enrollment-cli/src/service.rs"));
     assert!(enroll.contains("read_daemon_camera_config("));
     // The GUI goes through the enrollment resolver, which reports the reader's notes.
-    let gui = production_code(&read("crates/gui/src/camera_source.rs"));
+    let gui = production_code(&read("crates/gui-onboarding/src/camera_source.rs"));
     assert!(gui.contains("resolve_camera_device_from_config_reported("));
 }
 

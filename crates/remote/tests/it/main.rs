@@ -83,6 +83,7 @@ mod self_origin_tests;
 mod server_tests;
 mod session_cap_tests;
 mod session_tests;
+mod settings_catalogue_tests;
 mod setup_render_tests;
 mod socket_tests;
 mod tailnet_caller_tests;

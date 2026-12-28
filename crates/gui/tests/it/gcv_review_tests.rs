@@ -26,9 +26,10 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use soos_camera_v4l::{CameraErrorKind, CameraManager, CameraStatus, Frame, PixelFormat};
-use soos_enrollment_cli::guided_enrollment::DEFAULT_MIN_CONSECUTIVE_LIVE_FRAMES;
+use soos_enrollment_cli::guided_enrollment::{EnrollmentStep, DEFAULT_MIN_CONSECUTIVE_LIVE_FRAMES};
 use soos_gui::args::GuiArgs;
 use soos_gui::daemon_control::active_state_means_running;
+use soos_gui::interface::enrollment::guidance;
 use soos_gui::ipc_camera::frame_from_preview;
 use soos_gui::state::LatestFrameData;
 use soos_gui::worker::{
@@ -119,10 +120,15 @@ fn test_gcv_gui_feedback_reports_one_face_only() {
         guided_enrollment_feedback(&mut session, &two, W, H, PAD_THRESHOLD),
         Some(GuiEnrollmentFeedback::OneFaceOnly)
     );
-    assert!(GuiEnrollmentFeedback::OneFaceOnly
-        .message()
-        .to_ascii_lowercase()
-        .contains("one face"));
+    assert_eq!(
+        guidance(
+            EnrollmentStep::Frontal,
+            Some(&GuiEnrollmentFeedback::OneFaceOnly),
+            true,
+            None
+        ),
+        "Only one person at a time"
+    );
     let one = analysis_with(vec![detection(220.0)]);
     assert!(matches!(
         guided_enrollment_feedback(&mut session, &one, W, H, PAD_THRESHOLD),
@@ -352,6 +358,42 @@ fn test_gcv_empty_preview_before_first_frame_is_not_an_error() {
     server.join().unwrap();
 }
 
+/// DUI121: a service that answers without a picture for longer than a camera needs to start has no
+/// camera to use, and the app says it instead of "Connecting" for ever.
+#[test]
+fn test_dui121_a_camera_that_never_gives_a_picture_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("daemon.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        while read_request(&mut stream).is_some() {
+            if stream
+                .write_all(&encoded(&preview(0, 0, 255, Vec::new())))
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let manager = IpcCameraManager::spawn(&sock);
+    let said = || {
+        manager.notify_activity();
+        manager.last_error() == Some(IpcPreviewError::Unavailable)
+    };
+    assert!(!wait_until(Duration::from_secs(3), said), "too early");
+    assert!(wait_until(Duration::from_secs(10), said));
+    assert!(matches!(
+        manager.status(),
+        CameraStatus::Error {
+            kind: CameraErrorKind::SourceUnavailable,
+            ..
+        }
+    ));
+    drop(manager);
+    server.join().unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // GCV15 / GCV16 / GCV17 — #314
 // ---------------------------------------------------------------------------
@@ -377,12 +419,13 @@ fn test_gcv_latest_frame_buffers_are_zeroizing_and_redacted() {
         detections: Vec::new(),
         pad_result: None,
         pad_live: false,
+        pad_threshold: 0.0,
         pose: None,
         aligned_crop: Some(Zeroizing::new(vec![203u8; 12])),
-        pipeline_latency_ms: 0.0,
-        det_latency_ms: 0.0,
-        pad_latency_ms: 0.0,
-        fps: 0.0,
+        quality_rejection: None,
+        failed: false,
+        pipeline_latency_ms: Some(0.0),
+        fps: Some(0.0),
         sequence: 1,
     };
     let rgb: &Zeroizing<Vec<u8>> = &data.rgb;

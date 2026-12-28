@@ -14,7 +14,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use soos_gui::lock_eyes_switch::{quickshell_on_path, NO_QUICKSHELL_NOTE};
+use soos_gui::lock_eyes_switch::quickshell_on_path;
+use soos_gui::settings_state::{Acts, Says};
+use soos_settings::{Fact, Value};
+
+use crate::common::reading::reading;
 
 fn exe(dir: &std::path::Path, name: &str, mode: u32) {
     let path = dir.join(name);
@@ -58,11 +62,24 @@ fn test_review6_quickshell_missing_or_not_executable() {
     assert!(!quickshell_on_path(Some(std::ffi::OsStr::new(""))));
 }
 
+/// The row of the page Settings (GitHub #920): without quickshell the switch still turns the eyes
+/// on and off, and eyes that are on say why they do not show.
 #[test]
 fn test_review6_note_is_fixed_text() {
-    assert_eq!(
-        NO_QUICKSHELL_NOTE,
-        "quickshell was not found: the eyes only show on a quickshell lock screen."
-    );
-    assert!(NO_QUICKSHELL_NOTE.is_ascii() && !NO_QUICKSHELL_NOTE.contains('/'));
+    let note = "quickshell was not found. The eyes show only on a quickshell lock screen.";
+    assert!(note.is_ascii() && !note.contains('/'));
+    let row = soos_settings::entry("lock-eyes.enabled").unwrap();
+    assert!(row.sentence.contains("Only on a quickshell lock screen."));
+    let mut pc = reading("", "");
+    for (found, on, says) in [
+        (false, true, Says::Note(note.to_owned())),
+        (false, false, Says::Nothing),
+        (true, true, Says::Nothing),
+    ] {
+        pc.known.facts.insert(Fact::Quickshell, found);
+        pc.known.values.insert(row.name, Value::Switch(on));
+        let shown = pc.row(row);
+        assert_eq!(shown.says, says, "found {found}, on {on}");
+        assert_eq!(shown.acts, Acts::Switch { on, open: true });
+    }
 }

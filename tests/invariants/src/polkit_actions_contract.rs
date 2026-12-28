@@ -309,7 +309,7 @@ fn test_gpa9_exec_path_names_only_soos_binaries() {
         let name = Path::new(program).file_name().unwrap().to_str().unwrap();
         assert!(name.starts_with("soos-"), "{program}");
     }
-    let privileged = read_repo("crates/gui/src/privileged.rs");
+    let privileged = read_repo("crates/gui-onboarding/src/privileged.rs");
     for (_, program) in ACTIONS {
         let name = Path::new(program).file_name().unwrap().to_str().unwrap();
         assert!(
