@@ -27,7 +27,7 @@ change is the candid review.
 | `cron` flags | `cron` of Ubuntu 24.04 | `0x8002`, then `0x8008`, no `pam_authenticate` import | yes |
 | polkit | `polkit-agent-helper-1` 124 | no `pam_setcred` import | yes |
 | GDM | `gdm-session-worker` 46.2 | `0x2` or `0x8`, from one internal bit | the meaning of the bit is inferred (F2) |
-| `event=` line runs only after a failure | `packaging/pam/` | last line, jumped over by every success | yes |
+| `event=` line runs only after a failure | `packaging/pam/`; `nix/module.nix` with `pam.nix` of the pinned nixpkgs | true for the packages; on NixOS `ldap`, `kanidm`, `sss` and `krb5` come after it | corrected (F3) |
 | Size of `crates/daemon/src` | `wc -l` | about 19,690 | yes |
 
 ## 3. Pillar Analysis
@@ -43,6 +43,9 @@ change is the candid review.
 - **[MAJOR, resolved] F1** The PAM matrix talks to `mock_daemon.py`, which keeps no back-off. The real programs run in the
   systemd harness, with the real daemon, like the `doas` case of GitHub #927.
 - **[MINOR] F2** The GNOME unlock is read from machine code only. It stays pending in the matrix (FBO21).
+
+- **[MAJOR, resolved] F3** Found by the second reader of the candid review: the event line dropped the pending report, so a
+  network account on NixOS never reported its password. The event line now keeps it.
 
 ## 5. Verdict
 VALIDATION_VERDICT: APPROVED

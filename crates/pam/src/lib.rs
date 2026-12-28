@@ -428,9 +428,12 @@ impl SoosPam {
             // the argument parser; `service=` never changes it.
             let auth_deadline = ipc::ExchangeDeadline::start(config.timeout_ms);
 
-            // A new attempt: what an earlier one on this handle left no longer counts. On the
-            // `event=password-failed` line, every credential of the stack has just failed.
-            let _ = feedback.take_pending_report();
+            // A new attempt: what an earlier one on this handle left no longer counts. The
+            // event line keeps it: a later module of the stack may still accept (NixOS runs it
+            // between `pam_unix` and `pam_sss`).
+            if config.event.is_none() {
+                let _ = feedback.take_pending_report();
+            }
 
             let silent = is_silent(flags);
             let resolved = with_pam_service(feedback, config);

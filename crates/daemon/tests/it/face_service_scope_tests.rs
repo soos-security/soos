@@ -733,7 +733,7 @@ async fn test_dmr15_only_a_root_password_success_restarts_the_countdown() {
 }
 
 /// DMR18 (GitHub #925, #926): the password of an enrolled account restarts the countdown,
-/// through `sudo` too; an account without a face template does not.
+/// through `sudo` too; an account without a face template or with a failed lookup does not.
 #[tokio::test]
 async fn test_dmr18_only_an_enrolled_account_restarts_the_countdown_by_password() {
     use soos_protocol::types::{Event, EventKind};
@@ -768,6 +768,17 @@ async fn test_dmr18_only_an_enrolled_account_restarts_the_countdown_by_password(
         .apply_password_succeeded(0, &not_enrolled)
         .await;
     assert_eq!(dead_man.last_success_ns(), HOUR_NS, "not enrolled");
+
+    // The store refuses a template that is a symbolic link: the lookup fails (fail closed).
+    let store = fx._temp.path().join("biometrics");
+    let link = store.join(format!("{}.cbor.enc", fx.uid.wrapping_add(2)));
+    std::os::unix::fs::symlink(store.join(format!("{}.cbor.enc", fx.uid)), link).unwrap();
+    let failed_lookup = password(fx.uid.wrapping_add(2), "login");
+    let _ = fx
+        .dispatcher
+        .apply_password_succeeded(0, &failed_lookup)
+        .await;
+    assert_eq!(dead_man.last_success_ns(), HOUR_NS, "failed lookup");
 
     let sudo = password(fx.uid, "sudo");
     let _ = fx.dispatcher.apply_password_succeeded(0, &sudo).await;

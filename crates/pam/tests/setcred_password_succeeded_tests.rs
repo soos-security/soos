@@ -244,10 +244,10 @@ fn test_an_event_line_never_reports() {
     assert_never_contacted(&listener, "event=password-failed line");
 }
 
-/// The `event=password-failed` line runs only after every credential of the stack failed: a host
-/// that calls `pam_setcred` anyway reports no success.
+/// The `event=password-failed` line runs before other credentials on some stacks (NixOS puts it
+/// between `pam_unix` and `pam_sss`): it must not lose the report of the one that succeeds.
 #[test]
-fn test_a_failed_password_forgets_the_pending_report() {
+fn test_the_event_line_keeps_the_pending_report() {
     let tmp = tempdir().unwrap();
     let sock = tmp.path().join("daemon.sock");
     let config = config(&sock, tmp.path());
@@ -260,7 +260,7 @@ fn test_a_failed_password_forgets_the_pending_report() {
     let _ = SoosPam::authenticate_with_feedback(&mut pam, &event_line, 0);
     let listener = silent_listener(&sock);
     let _ = SoosPam::setcred_with_feedback(&mut pam, &config, ESTABLISH);
-    assert_never_contacted(&listener, "failed password");
+    assert_eq!(events_received(&listener).len(), 1);
 }
 
 #[test]

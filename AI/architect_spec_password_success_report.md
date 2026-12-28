@@ -51,7 +51,8 @@ The default methods store nothing, so a caller without a handle never reports (f
 
 | Step | Rule |
 |---|---|
-| Every `pam_sm_authenticate` of the module | Forgets a pending report first, on the `event=` line too: that line runs only after every credential failed |
+| Face line, start of every `pam_sm_authenticate` | Forgets a pending report first |
+| `event=` line | Keeps it: on NixOS it runs between `pam_unix` and the `ldap`, `kanidm`, `sss` and `krb5` modules, which may still accept |
 | Face line, target UID resolved, no `Allow` | Remembers the UID, also when the daemon is absent or the lookup spent the budget |
 | Face line, `Allow` (face or key) | Remembers nothing |
 | Disabled, remote client, unresolved user, `uid=` mismatch, panic | Remembers nothing |
@@ -92,16 +93,18 @@ an authenticate first, otherwise they would pass without testing anything.
 
 ## 7. Which hosts report
 
+Every "yes" needs the soos face line in the PAM stack of that program, and no disable file.
+
 | Host | Reports |
 |---|---|
 | `sudo` that asks for the password and runs a command, console `login`, `su` where its PAM file includes the shared stack, GDM login | yes |
 | GNOME unlock through GDM | expected yes, to confirm on a real PC |
-| Other display managers | yes when they pass one of the two flags; not checked one by one |
+| Other display managers, `doas` | yes when they pass one of the two flags; not checked one by one |
 | `sudo -v` and `sudo -l` (no `pam_setcred`), so the password asked by `soos-cli` too | no |
 | `sudo` without a password prompt, `cron`, key-based SSH, remote clients | no |
 | polkit (its helper never calls `pam_setcred`), `su` on Arch Linux (own PAM lines) | no |
 | Lock screens that run as the user (`hyprlock`, `swaylock`) | no (not a root peer) |
 
-Residual, unchanged: any credential accepted after soos counts, a fingerprint included. A refused password is
-forgotten by the `event=password-failed` line; on a stack without that line, a host that goes on to another
-credential on the same handle (a key on a loopback `sshd`) would still report.
+Residual, unchanged: any credential accepted after soos counts, a fingerprint included. A host that calls
+`pam_setcred` after every credential of the stack failed would report; the case known is a refused password followed by a
+key on the same loopback `sshd` handle.

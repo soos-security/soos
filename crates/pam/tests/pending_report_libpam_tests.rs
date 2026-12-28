@@ -80,16 +80,30 @@ struct Transaction {
 
 impl Transaction {
     fn start() -> Self {
+        Self::start_with_event_line(false)
+    }
+
+    /// `event_line` puts `event=password-failed` between the face line and the accepting module,
+    /// as NixOS does with a network account.
+    fn start_with_event_line(event_line: bool) -> Self {
         let dir = tempdir().unwrap();
         let module = built_module();
+        let line = format!(
+            "{} socket={} daemon_uid={}",
+            module.display(),
+            dir.path().join("daemon.sock").display(),
+            common::fixture_daemon_uid(),
+        );
+        let event = if event_line {
+            format!("auth optional {line} event=password-failed timeout_ms=20\n")
+        } else {
+            String::new()
+        };
         std::fs::write(
             dir.path().join("soos-contract"),
             format!(
-                "auth [success=done default=ignore] {} socket={} timeout_ms=1000 daemon_uid={}\n\
-                 auth required pam_permit.so\n",
-                module.display(),
-                dir.path().join("daemon.sock").display(),
-                common::fixture_daemon_uid(),
+                "auth [success=done default=ignore] {line} timeout_ms=1000\n\
+                 {event}auth required pam_permit.so\n"
             ),
         )
         .unwrap();
@@ -246,6 +260,14 @@ fn test_a_remote_client_reports_nothing() {
     late.authenticate(Verdict::Deny, ReasonClass::ScoreBelowThreshold);
     late.set_item(PAM_RHOST, c"203.0.113.7");
     assert_eq!(late.setcred(PAM_ESTABLISH_CRED), vec![]);
+}
+
+/// NixOS: `pam_unix` refuses a network account, the event line runs, then `pam_sss` accepts.
+#[test]
+fn test_a_credential_accepted_after_the_event_line_reports() {
+    let mut login = Transaction::start_with_event_line(true);
+    login.authenticate(Verdict::Deny, ReasonClass::ScoreBelowThreshold);
+    assert_eq!(login.setcred(PAM_ESTABLISH_CRED), password_success());
 }
 
 /// The report belongs to one handle: another transaction of the same process sends nothing.

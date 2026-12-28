@@ -591,8 +591,8 @@ impl ConnectionDispatcher {
 
     /// Wires the opt-in dead-man rule (PPHY-02 / GitHub #570, batch 9 / #486): every `Auth`
     /// first evaluates it (an expired window arms its latch and refuses, step 6e), a face
-    /// `Allow` and a root peer's `PasswordSucceeded` restart its countdown. Share the rule
-    /// with the presence worker so both paths count the same successes.
+    /// `Allow` and a root peer's `PasswordSucceeded` for an enrolled face restart its countdown.
+    /// Share the rule with the presence worker so both paths count the same successes.
     #[must_use]
     pub fn with_dead_man_rule(mut self, dead_man: Arc<DeadManRule>) -> Self {
         self.dead_man = Some(dead_man);

@@ -25,7 +25,7 @@ no back-off, so the real programs run in the systemd harness.
 ## 4. Tester Contract
 
 libpam refuses `pam_set_data` outside a module call, so `pending_report_libpam_tests.rs` lets the real libpam load the
-`pam_soos.so` of the build from a private service directory. On the old code four of its eight tests fail when they run one
+`pam_soos.so` of the build from a private service directory. On the old code four of its first eight tests fail when they run one
 at a time, and more when they run together. That difference showed a defect that the issues do not name: the list of face
 grants was global to the process, so two transactions of one user at the same time could report a face grant as a password.
 
@@ -61,8 +61,13 @@ Clearance: CLEARED.
 Done by a separate agent without the context of this change. The first review found no defect in the code and asked for one
 correction: the documents promised a report from every `sudo` that asks for the password, but `sudo -v`, which `soos-cli` uses,
 never calls `pam_setcred`. It also led to a test of the spent lookup budget and to retries of the first `ssh` connection in
-part 8. The final diff has two readers who do not know what the other found (walkthrough 513). See
-`AI/candid_review_report.md`.
+part 8.
+
+The final diff has two readers who do not know what the other found (walkthrough 513). In their first round one approved and the
+other found a defect in the code: the `event=password-failed` line dropped the pending report, but on NixOS that line runs
+before the `ldap`, `kanidm`, `sss` and `krb5` modules, so the password of a network account was never reported. The line now
+keeps the report, with a test through the real libpam that failed before. They also led to the case of a failed enrolment
+lookup in DMR18 and to a more exact host table. See `AI/candid_review_report.md`.
 
 Two sentences of the settings page are left as they are, because DUI50 pins them with words that the owner approved: the
 dead-man row does not say that an account without a face does not count, and the back-off row says "a login or sudo prompt"
@@ -77,4 +82,6 @@ The results of the full gate are in the pull request.
 - Part 8 runs in CI only: the development PC has no Docker. It passed in CI run 52404554195, 2026-12-28 (FBO19).
 - The GNOME unlock was read in the machine code of GDM 46.2. On real hardware, before the fix, a login reset the state and an
   unlock with the password did not. The check with the fix is pending (FBO21).
+- On NixOS the event line itself reports a failed password each time a network account types the right one, because it runs
+  before the module that accepts. This is older than this change and is not corrected here.
 - `at` jobs and `login -f` were not tried. Neither can report without an authenticate on the handle.

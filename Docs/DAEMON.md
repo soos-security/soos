@@ -174,23 +174,25 @@ honours **only from a root peer** (`SO_PEERCRED` UID 0) and only for the UID it 
 unprivileged peer, even one naming its own UID, resets nothing, because a reset any peer can send
 is forgeable (`G202-01`). `pam_soos.so` sends it from `pam_sm_setcred` when the face line of the
 same PAM transaction was asked and did not grant, so another credential did (GitHub #925, #926,
-`Docs/PAM_MODULE.md` §6).
+`Docs/PAM_MODULE.md` §6). Every "yes" below needs the soos face line in the PAM stack of that program:
+it is missing from `sudo` when soos is active for GDM only, and `/etc/soos/<service>.disable` turns it off.
 
 | Host | A password typed there resets the state |
 |---|---|
 | `sudo` that asks for the password and runs a command (it names the user who typed it, not the target user) | yes |
 | `sudo -v` and `sudo -l`, also the password that `soos-cli` and `./setup.sh` ask for (they use `sudo -v`) | no: `sudo` calls `pam_setcred` only when it prepares a command, and the command that follows runs on the ticket, without a password |
 | Console `login`, GDM login | yes |
-| `su` | only where its PAM file includes the shared auth stack (for example Ubuntu); not on Arch Linux, whose `su` has its own `pam_unix` line |
+| `su` | for the account it switches to, whose password it asks for, and only where its PAM file includes the shared auth stack (for example Ubuntu); not on Arch Linux, whose `su` has its own `pam_unix` line |
 | GNOME unlock, which goes through GDM | expected, not confirmed on real hardware yet |
-| Other display managers | when they call `pam_setcred` with `PAM_ESTABLISH_CRED` or `PAM_REINITIALIZE_CRED`; not checked one by one |
+| Other display managers, `doas` | when they call `pam_setcred` with `PAM_ESTABLISH_CRED` or `PAM_REINITIALIZE_CRED`; not checked one by one |
 | polkit | no: `polkit-agent-helper-1` never calls `pam_setcred` |
 | A lock screen that runs as the user (`hyprlock`, `swaylock`) | no: not a root peer (accepted by the ruling) |
 
 A login without a password resets nothing: a key-based SSH login, a cron job, `sudo` with
 `NOPASSWD` or within its timestamp. Where the password does not reset the state, run
-`sudo -k true` and type the password (`-k` makes `sudo` ask again), or log in again; until then the
-face stays refused, which is what "password required" means. Setting `password_required_vetoes` very high keeps the time-bounded ladder only.
+`sudo -k true` and type the password (`-k` makes `sudo` ask again; soos must be active for `sudo`),
+or log in again; until then the face stays refused, which is what "password required" means. Setting
+`password_required_vetoes` very high keeps the time-bounded ladder only.
 
 **Per-lock-period cap and summary on the presence path (GitHub #515, owner ruling of
 2026-12-03).** Independently of the persisted state, presence stops scanning a lock period after
