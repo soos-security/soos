@@ -2,25 +2,27 @@
 
 - **Date**: 2026-12-28
 - **Target Branch**: `feat/lock-eyes-fixed-bar`
-- **Base (merge-base)**: `c4a28421`
-- **Reviewed-Diff-Fingerprint**: `b0a72ec31b049d8d31cf8e499d6abc4661059156ef8d1fe3be26d987a6be9c25`
+- **Base (merge-base)**: `dd2839b9`
+- **Reviewed-Diff-Fingerprint**: `caf2e1b829566e61dc24311b5a8b701c5a6523cbb9ba3400febfa991f68022f9`
 - **Audited Files**: `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_lock_eyes_mascot.md`, `AI/walkthroughs/508_lock_eyes_fixed_bar.md`, `Docs/LOCKSCREEN_WIDGET.md`, `packaging/quickshell/SoosLockDesigns/Eyes.qml`, `packaging/quickshell/SoosLockEyes/LockEyesEyes.qml`, `packaging/quickshell/SoosLockEyes/core/brain.mjs`, `packaging/quickshell/SoosLockEyes/core/constants.mjs`, `packaging/quickshell/SoosLockEyes/core/gesture.mjs`, `packaging/quickshell/SoosLockEyes/core/giant.mjs`, `packaging/quickshell/SoosLockEyes/core/index.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_canvas.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_eyes.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_fast.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_plan.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_texture.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_walker.mjs`, `packaging/quickshell/SoosLockEyes/core/moods.mjs`, `packaging/quickshell/SoosLockEyes/core/padlock.mjs`, `packaging/quickshell/SoosLockEyes/core/painter.mjs`, `packaging/quickshell/SoosLockEyes/core/palette.mjs`, `packaging/quickshell/SoosLockEyes/core/pointer.mjs`, `packaging/quickshell/SoosLockEyes/core/shape.mjs`, `packaging/quickshell/SoosLockEyes/core/stage.mjs`, `packaging/quickshell/SoosLockEyes/core/stagepaint.mjs`, `packaging/quickshell/SoosLockEyes/core/swipe.mjs`, `packaging/quickshell/SoosLockEyes/core/tap.mjs`, `packaging/quickshell/SoosLockEyes/core/walker.mjs`, `packaging/quickshell/SoosLockEyes/core/wall.mjs`, `save.sh`, `scripts/install.sh`, `scripts/lock_eyes_hover_check.sh`, `scripts/lock_eyes_mascot_qml_check.sh`, `scripts/lock_eyes_paint_bench.sh`, `scripts/uninstall.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/lock_eyes_mascot_contract.rs`, `tests/lock-eyes/face_signal.test.mjs`, `tests/lock-eyes/fixed_bar.test.mjs`, `tests/lock-eyes/giant_brain.test.mjs`, `tests/lock-eyes/giant_entry.test.mjs`, `tests/lock-eyes/giant_exit.test.mjs`, `tests/lock-eyes/giant_helpers.mjs`, `tests/lock-eyes/giant_static.test.mjs`, `tests/lock-eyes/giant_wall.test.mjs`, `tests/lock-eyes/hover_passthrough.test.mjs`, `tests/lock-eyes/mascot_canvas.test.mjs`, `tests/lock-eyes/mascot_feel.test.mjs`, `tests/lock-eyes/mascot_flash.test.mjs`, `tests/lock-eyes/mascot_games.test.mjs`, `tests/lock-eyes/mascot_gesture.test.mjs`, `tests/lock-eyes/mascot_helpers.mjs`, `tests/lock-eyes/mascot_hidpi.test.mjs`, `tests/lock-eyes/mascot_keepout.test.mjs`, `tests/lock-eyes/mascot_paint.test.mjs`, `tests/lock-eyes/mascot_paint_helpers.mjs`, `tests/lock-eyes/mascot_port.test.mjs`, `tests/lock-eyes/mascot_shape.test.mjs`, `tests/lock-eyes/mascot_stage.test.mjs`, `tests/lock-eyes/mascot_static.test.mjs`, `tests/lock-eyes/qml/tst_lock_eyes_hover.qml`, `tests/lock-eyes/review_minors_giant.test.mjs`, `tests/lock-eyes/scan_cooldown_giant.test.mjs`
 
 ## 1. Executive Summary
 
-Second review, of the amended commit `027da759`. The first one requested changes: `scripts/uninstall.sh` left the 18
-retired core modules behind on an upgraded host. That defect and the four minor findings are fixed, and one part of the
-suggestion is declined for a stated reason. No blocking finding remains.
+Third review, of the merge commit `61ff3d30`, which brings `main` (`dd2839b9`, GitHub #1044, exit of the GNOME lock
+screen) into the branch. The first review requested changes (`scripts/uninstall.sh` left the 18 retired core modules on
+an upgraded host); the second one approved `027da759`, where that was fixed. The merge changes nothing in the reviewed
+work: against the new base, every added and removed line is the one approved, and only line numbers and blob ids moved.
+No blocking finding.
 
-Checks run by the reviewer: `scripts/lock_eyes_tests.sh` (161 passed, 0 failed), `scripts/lock_eyes_hover_check.sh`
-(7 passed, offscreen, Qt 6.11.1), `scripts/lock_eyes_qml_check.sh` (ready, offscreen), `scripts/candid_review.sh`
-(passed), and the real `install.sh` and `uninstall.sh` in temporary staging directories. Not run: cargo (excluded for
-this review), so the Rust contracts were read, not executed; the GNOME, KDE and lock-designs offscreen checks were not
-run either.
+Run again on the merged tree: `scripts/lock_eyes_tests.sh` (161 passed, 0 failed), `scripts/candid_review.sh` (passed),
+the comparison of the old and new core, and the export check. Run in the second review on the same module and scripts,
+unchanged since: the hover check (7 passed), the QML probe (ready), and the real `install.sh` and `uninstall.sh` in
+staging directories. Not run by the reviewer: cargo (the coordinator reports fmt and clippy clean and `soos-invariants`
+with 1660 passed and the 164 known environment failures), and the GNOME, KDE and lock-designs offscreen checks.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-The patch removes 729 lines that hold an assertion or a test attribute, the same as in the first review. No new
+The patch removes 729 lines that hold an assertion or a test attribute, the same as in the earlier reviews. No new
 `#[ignore]`, disabled `cfg`, `should_panic` or tolerance, and no inline `mod tests` change.
 
 | Change | Justification |
@@ -39,6 +41,12 @@ All other tests of the bar and of the eyes are byte-identical to `origin/main`. 
 
 ### Logic & Architecture
 
+- Merge: apart from this report, what `61ff3d30` adds to the branch is exactly the change of #1044. No conflict marker
+  is left. PASS
+- The merged GNOME `extension.js` uses `createController`, `tick`, `frame`, `paintBand`, `reportFrameCost`, `faulted`,
+  `frameInterval` and `CLASS`, and reads `count`, `xs`, `ys`, `cls` and `glow` of a frame: all present. It copies the
+  frame with its null palette, so it keeps the reference colours. #1044 changes only the exit, not the use of the core.
+  PASS
 - Old and new core side by side without a palette (two densities, reduced motion on and off, 16,000 steps): 6,412
   paints, zero difference in the recorded canvas calls. The `eyes` design of the other lockers looks the same. PASS
 - Every export used by the GNOME `extension.js` and by `SoosLockDesigns/Eyes.qml` still exists; the three functions made
