@@ -1,6 +1,6 @@
 //! The three GNOME lock-screen designs and their setting (GitHub #924; ADR 2026-12-26 "Three
-//! Lock-Screen Designs on GNOME"; spec `AI/architect_spec_gnome_lock_designs.md`; rows LKD1 and
-//! LKD3-LKD10). Static checks, as CI has no gnome-shell; the parser and the reader of the setting
+//! Lock-Screen Designs on GNOME"; spec `AI/architect_spec_gnome_lock_designs.md`; rows LKD1,
+//! LKD3-LKD10 and LKD14). Static checks, as CI has no gnome-shell; the parser and the reader of the setting
 //! run under `node` when it is installed. LKD11 is `scripts/gnome_lockscreen_check.sh`.
 
 #![allow(
@@ -286,7 +286,15 @@ fn test_lkd8_the_eyes_core_is_trusted_or_not_loaded() {
         "constEYES_CORE_DIRS=['/usr/share/soos/quickshell/SoosLockEyes/core',\
          '/usr/local/share/soos/quickshell/SoosLockEyes/core'];"
     ));
-    assert_eq!(code.matches("import(").count(), 1, "one dynamic import");
+    assert_eq!(
+        code.matches("import(").count(),
+        2,
+        "the eyes core and, since LKD14, this file itself after an update"
+    );
+    assert_eq!(
+        method_body(&code, "_loadEyes").matches("import(").count(),
+        1
+    );
     let find = block(&code, "function findEyesCore(");
     assert!(find.contains("of EYES_CORE_DIRS"));
     assert_eq!(
@@ -308,6 +316,73 @@ fn test_lkd8_the_eyes_core_is_trusted_or_not_loaded() {
         code.matches("this._useBanner()").count() >= 3,
         "missing, broken, faulted"
     );
+}
+
+/// LKD14: after an update of soos, the next lock shows the new version without a new login. Only the
+/// file that the shell itself loads at login is read again, under the ownership rule of LKD8.
+#[test]
+fn test_lkd14_an_update_is_taken_over_without_a_new_login() {
+    let code = js_code();
+    assert!(code.contains("const OWN_PATH = GLib.filename_from_uri(import.meta.url)[0];"));
+    let stamp = block(&code, "function stampOf(");
+    assert_eq!(
+        stamp.matches("isRootOwned(").count(),
+        2,
+        "directory and file"
+    );
+    assert!(stamp.contains("'unix::inode,time::changed,time::changed-usec'"));
+    let look = method_body(&code, "_lookForNewer");
+    assert!(look.contains("stampOf(OWN_PATH)"));
+    assert!(look.contains("stamp === null || stamp === lastStamp"));
+    // One try for each file, before the import: a broken file is not tried at every lock.
+    assert!(look.find("lastStamp = stamp;").unwrap() < look.find("import(").unwrap());
+    assert_eq!(look.matches("import(").count(), 1);
+    assert!(look.contains("nextPath = `/proc/self/root${nextPath}`;"));
+    assert_eq!(
+        code.matches("nextPath =").count(),
+        2,
+        "OWN_PATH, then the line above"
+    );
+    // The lock is complete before the look: the notice of the remote view does not wait for an update.
+    let sync = method_body(&code, "_sync");
+    assert!(
+        sync.find("this._startBridge();").unwrap() < sync.find("this._lookForNewer();").unwrap()
+    );
+    assert_eq!(code.matches("this._lookForNewer()").count(), 1);
+    // Only the last import counts, and none while the shell has the extension off or the session is
+    // unlocked: a version could then not show that it starts.
+    assert!(look.contains("if (path !== nextPath || this._next)"));
+    let off = look
+        .find("if (!this._settings || !Main.sessionMode.isLocked) {")
+        .unwrap();
+    assert!(off < look.find("this._handOver(module.default, stamp);").unwrap());
+    // The old copy is gone before the new one starts, and the shell's own calls reach the new one.
+    let hand = method_body(&code, "_handOver");
+    let new = hand.find("new Newer(this.metadata)").unwrap();
+    let off = hand.find("this.disable();").unwrap();
+    let on = hand
+        .find("if (next.takeOver(view, stamp) !== true)")
+        .unwrap();
+    assert!(new < off && off < on);
+    // A version that does not start gives the lock back, with the notice it showed.
+    let back = &hand[hand.find("} catch (error) {").unwrap()..];
+    let dropped = back.find("this._next = null;").unwrap();
+    let again = back.find("this.enable();").unwrap();
+    assert!(dropped < again && again < back.find("this._applyView(view);").unwrap());
+    let take = method_body(&code, "takeOver");
+    assert!(take.contains("this._applyView(view);"));
+    assert!(take.contains("(this._frame !== null || !wanted)"));
+    // The style sheet of the shell's own address, tried first, and never a reason to go back.
+    assert!(hand.find("this._reloadStyle();").unwrap() > hand.find("throw error;").unwrap());
+    let style = method_body(&code, "_reloadStyle");
+    assert!(style.contains("this.dir.get_child('stylesheet.css')"));
+    assert!(style.contains("theme.load_stylesheet(trial);"));
+    assert!(!style.contains("OWN_PATH"));
+    // The eyes come with the version that shows them.
+    assert!(method_body(&code, "_loadEyes")
+        .contains("import(GLib.filename_to_uri(`${OWN_ROOT}${entry}`, null))"));
+    assert!(method_body(&code, "enable").contains("this._next.enable();"));
+    assert!(method_body(&code, "disable").contains("this._next.disable();"));
 }
 
 /// LKD9: the exit needs an unlocked session, has a timer, and a new lock ends it first.

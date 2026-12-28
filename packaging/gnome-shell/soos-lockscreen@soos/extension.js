@@ -236,6 +236,39 @@ function isRootOwned(path, type) {
 }
 
 /**
+ * What tells one version of a file from the next; null unless only root can write it and its folder.
+ *
+ * @param {string} path - absolute path
+ * @returns {string|null} the mark of the file that is there now
+ */
+function stampOf(path) {
+    if (!isRootOwned(GLib.path_get_dirname(path), Gio.FileType.DIRECTORY) ||
+        !isRootOwned(path, Gio.FileType.REGULAR))
+        return null;
+    try {
+        const info = Gio.File.new_for_path(path).query_info(
+            'unix::inode,time::changed,time::changed-usec', Gio.FileQueryInfoFlags.NONE, null);
+        return ['unix::inode', 'time::changed', 'time::changed-usec'].map(function (name) {
+            return info.get_attribute_as_string(name);
+        }).join(' ');
+    } catch {
+        return null;
+    }
+}
+
+/*
+ * This file, the version of it that was tried last, and the path of the next try. GNOME Shell reads an
+ * extension only at login, and GJS keeps one module for each path: `/proc/self/root` is the same root
+ * folder under another name.
+ * shortcut: the kernel follows 40 links, so about 19 updates in one login; then the version stays.
+ */
+const OWN_PATH = GLib.filename_from_uri(import.meta.url)[0];
+/** The `/proc/self/root` in front of it, one for each update of this login. */
+const OWN_ROOT = /^(?:\/proc\/self\/root)*/.exec(OWN_PATH)[0];
+let nextPath = OWN_PATH;
+let lastStamp = stampOf(OWN_PATH);
+
+/**
  * The entry of the eyes core in the first trusted directory; null when none is.
  *
  * @returns {string|null} absolute path of index.mjs
@@ -1095,6 +1128,10 @@ class EyesDesign {
 export default class SoosLockscreenExtension extends Extension {
     enable() {
         try {
+            if (this._next) {
+                this._next.enable();
+                return;
+            }
             this._view = IDLE_VIEW;
             this._frame = null;
             this._column = null;
@@ -1141,6 +1178,10 @@ export default class SoosLockscreenExtension extends Extension {
         // stay enabled while the session is locked. It cannot unlock and connects no input
         // signal. Everything it created is removed here: the bridge process and its cancellable,
         // every GLib source, both signal handlers and every actor, also in the middle of an exit.
+        if (this._next) {
+            this._next.disable();
+            return;
+        }
         try {
             if (this._sessionId)
                 Main.sessionMode.disconnect(this._sessionId);
@@ -1192,12 +1233,95 @@ export default class SoosLockscreenExtension extends Extension {
                 this._buildFrame();
                 this._tryDesign(readDesign());
                 this._startBridge();
+                this._lookForNewer();
             } else if (!wanted && this._frame !== null && this._leaveId === 0) {
                 this._leave();
             }
         } catch {
             console.warn('soos-lockscreen: showing the design failed');
             this._stopAll();
+        }
+    }
+
+    /* soos was updated since this file was loaded: the new version takes this lock over. */
+    _lookForNewer() {
+        const stamp = stampOf(OWN_PATH);
+        if (stamp === null || stamp === lastStamp)
+            return;
+        lastStamp = stamp;
+        nextPath = `/proc/self/root${nextPath}`;
+        const path = nextPath;
+        import(GLib.filename_to_uri(path, null)).then(module => {
+            try {
+                /* Another version was tried since, or runs already. */
+                if (path !== nextPath || this._next)
+                    return;
+                /* The shell has this extension off for a moment, or nothing is locked any more, so that a
+                 * version could not show that it starts: the next look tries again. */
+                if (!this._settings || !Main.sessionMode.isLocked) {
+                    lastStamp = null;
+                    return;
+                }
+                this._handOver(module.default, stamp);
+            } catch {
+                console.warn('soos-lockscreen: starting the new version failed');
+            }
+        }, () => {
+            try {
+                console.warn('soos-lockscreen: loading the new version failed');
+            } catch {
+                /* Nothing to undo: this version stays. */
+            }
+        });
+    }
+
+    /* From here on the shell's calls go to the new version, see enable() and disable(). One that does
+     * not start is dropped, and this version comes back with what it showed. */
+    _handOver(Newer, stamp) {
+        const next = new Newer(this.metadata);
+        const view = this._view;
+        this.disable();
+        this._next = next;
+        try {
+            if (next.takeOver(view, stamp) !== true)
+                throw new Error('not shown');
+        } catch (error) {
+            this._next = null;
+            try {
+                next.disable();
+            } catch {
+                console.warn('soos-lockscreen: stopping the new version failed');
+            }
+            this.enable();
+            this._applyView(view);
+            throw error;
+        }
+        this._reloadStyle();
+    }
+
+    /* Called by the version before, with what it showed and the mark of this file. Returns whether the
+     * lock shows what it must: enable() keeps its own errors. */
+    takeOver(view, stamp) {
+        lastStamp = stamp;
+        this.enable();
+        this._applyView(view);
+        const wanted = Main.sessionMode.isLocked && !this._killSwitchSet();
+        return this._settings !== null && (this._frame !== null || !wanted);
+    }
+
+    /* The style sheet of the new version. One that cannot be read leaves the one before. */
+    _reloadStyle() {
+        try {
+            /* The address that the shell itself loaded, and will unload. */
+            const style = this.dir.get_child('stylesheet.css');
+            const theme = St.ThemeContext.get_for_stage(global.stage).get_theme();
+            const trial = Gio.File.new_for_path(`/proc/self/root${style.get_path()}`);
+            theme.load_stylesheet(trial);
+            theme.unload_stylesheet(trial);
+            theme.unload_stylesheet(style);
+            theme.load_stylesheet(style);
+        } catch {
+            console.warn('soos-lockscreen: loading the new style failed');
         }
     }
 
@@ -1332,7 +1456,8 @@ export default class SoosLockscreenExtension extends Extension {
             return;
         }
         const build = this._build;
-        import(GLib.filename_to_uri(entry, null)).then(core => {
+        /* Under the root of this version: an update brings its own eyes. */
+        import(GLib.filename_to_uri(`${OWN_ROOT}${entry}`, null)).then(core => {
             try {
                 /* Unlocked, locked again or built again while the core was loading. */
                 if (this._build !== build || this._frame === null || this._leaveId !== 0)
