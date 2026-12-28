@@ -1,31 +1,36 @@
-//! Static contract of the web start-up brand reveal `crates/remote/assets/reveal.js` (GitHub #709
-//! PR 3; ADR 2026-12-07 "Start-Up Brand Reveal (V17 "Pinwheel Exit") in soos-gui and the
-//! soos-remote Web App"; `Docs/UI_MOTION.md` section 12; architect spec
-//! `AI/architect_spec_brand_reveal.md` section 3, revision 2, and the binding notes N1–N7 of the
-//! round 2 section of `AI/plan_evaluator_report.md`; matrix BRV8–BRV11; tester contract
-//! `AI/tester_contract_brand_reveal_web.md`).
+//! Static contract of the start-up of the phone page: the curtain, first marked part of
+//! `crates/remote/assets/scene.js` (GitHub #921 section 6; ADR 2026-12-25 "New Interface of the
+//! Phone Page"; `Docs/UI_MOTION.md` section 14; matrix BRV8 to BRV11), and of its second part, the
+//! drawings and the movements.
 //!
-//! - RBR-S1 served and embedded: `AssetId::RevealJs`, `GET /reveal.js`, JavaScript content type;
-//!   `style.css` and `index.html` gain nothing but the script tag (BRV8);
-//! - RBR-S2 the V17 contours of `crates/brand-reveal` appear verbatim (N7) (owner decision 4);
-//! - RBR-S3 the timeline and geometry constants of `crates/brand-reveal` and the hard cap of
-//!   `soos-gui` appear as `const NAME = value;` with the same normalised value (N7);
+//! Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Until then this file pinned
+//! `reveal.js`, the "Pinwheel Exit" of ADR 2026-12-07, which the owner replaced by the curtain.
+//! The desktop app keeps that reveal and its own contracts. What each test checked before, and
+//! what it checks now:
+//!
+//! - RBR-S1 served and embedded: the same, for `scene.js`;
+//! - RBR-S2 the logo: before, the contours of `crates/brand-reveal` verbatim; now, no logo of its
+//!   own at all, the one of the header (pinned by RMC-S51) is moved, so nothing can differ;
+//! - RBR-S3 the timeline: before, the constants of the pinwheel; now, those of the curtain, and
+//!   the length of the whole start-up;
 //! - RBR-S4 classic script, one IIFE; feature detection, reduced motion and a hidden page are
-//!   checked before the overlay is attached; setup and every frame run inside `try` (BRV9, N4);
-//! - RBR-S5 one canvas only, class `brand-reveal`, `aria-hidden`, no id, CSSOM-only styling,
-//!   fixed above the camera stage, splash colours of the theme, DPR and backing-store caps (BRV11);
+//!   checked before anything is changed; setup and every frame run inside `try` (BRV9): the same;
+//! - RBR-S5 before, one canvas added over the page; now, nothing is added, the decorative canvas
+//!   of the markup is used; the caps of the resolution and of the backing store are the same;
 //! - RBR-S6 bans: HTML injection, eval, `Date`, network, storage, cookies, inline style
-//!   attributes, element ids, app-state access (BRV8, BRV11, migrations 3.7 RMC-S8 and PTR-S4);
+//!   attributes, element ids, text, app state (BRV8, BRV11): the same for the curtain, and the
+//!   same for the drawings but for one exact list of what they read and write;
 //! - RBR-S7 input: window capture listeners `{ capture: true, passive: false }` for every skip
-//!   event, `pointercancel` ends the swallow, modifier combinations keep their default (BRV10, N2, N3);
+//!   event, `pointercancel` ends the swallow, modifier combinations keep their default (BRV10):
+//!   the same;
 //! - RBR-S8 lifetime: 12 s `setTimeout` hard cap, `MAX_STEP_S` clamp, page hide and reduce-change
-//!   skip, full teardown (BRV10, N3, N4);
-//! - RBR-S9 step 12 per-block perspective about the viewport centre on the exact N1 block list,
-//!   no ancestor perspective; step 13 drawn from live rectangles (BRV11, N1);
-//! - RBR-S10 the README web captures force reduced motion (3.6, N6);
-//! - RBR-S11 (auditor W14, W15, W17, W19) bfcache-safe life cycle (no `unload`), the canvas is
-//!   never focusable or editable, the app is never made inert, the canvas draws no text (it can
-//!   never spoof a state) and stays the hit target until it is removed (no `pointer-events`).
+//!   end it, full teardown (BRV10): the same;
+//! - RBR-S9 before, the tilt of the tiles; now, the exact list of what moves, by opacity and
+//!   transform only;
+//! - RBR-S10 the README web captures force reduced motion: untouched;
+//! - RBR-S11 bfcache-safe life cycle (no `unload`), nothing focusable, the app never inert, no
+//!   text drawn (a drawing can never spoof a state), no control pressed under the curtain: the
+//!   same.
 
 #![allow(
     clippy::unwrap_used,
@@ -39,43 +44,42 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const REVEAL_JS: &str = "crates/remote/assets/reveal.js";
+const SCENE_JS: &str = "crates/remote/assets/scene.js";
 const INDEX: &str = "crates/remote/assets/index.html";
 const STYLE: &str = "crates/remote/assets/style.css";
 const ASSETS_RS: &str = "crates/remote/src/assets.rs";
 const ROUTES_RS: &str = "crates/remote/src/routes.rs";
-const GEOMETRY_RS: &str = "crates/brand-reveal/src/geometry.rs";
-const TIMELINE_RS: &str = "crates/brand-reveal/src/timeline.rs";
 const GUI_REVEAL_RS: &str = "crates/gui/src/reveal.rs";
 const CAPTURE_SCRIPT: &str = "scripts/capture_readme_web.sh";
 const README_ASSETS_DOC: &str = "Docs/README_ASSETS.md";
 
-/// Constants of `crates/brand-reveal/src/timeline.rs` that `reveal.js` carries verbatim.
-const TIMELINE_CONSTANTS: [&str; 13] = [
-    "REVEAL_TOTAL_S",
-    "INTRO_SPEED",
-    "EXIT_START_S",
-    "LOGO_SIDE_FRACTION",
-    "WORDMARK_WIDTH_FRACTION",
-    "INTRO_ZOOM_FROM",
-    "BLOCK_DEPTH_PX",
-    "PERSPECTIVE_PX",
-    "ZOOM_MAX",
-    "TRAIL_SAMPLES",
-    "MAX_STEP_S",
-    "CENTRE_GLOW_RADIUS_PX",
-    "BLOCK_DISTANCE_SCALE",
+/// The constants of the curtain, in seconds but for the last three (GitHub #921 section 6 and
+/// annex B section 7). A pair is `[start, length]`.
+const CURTAIN_CONSTANTS: [(&str, &str); 15] = [
+    ("MAX_STEP_S", "0.12"),
+    ("LOGO_IN", "[0.15,0.45]"),
+    ("LOGO_FLIGHT", "[1.1,1.15]"),
+    ("LINE_DRAWN", "[2.4,0.6]"),
+    ("LIGHT_UP", "[0.2,0.95]"),
+    ("LIGHT_STEP_S", "0.06"),
+    ("BANDS_FALL", "[1.05,1.55]"),
+    ("TILES_FROM_S", "1.85"),
+    ("TILE_STEP_S", "0.15"),
+    ("TEXT_LATER_S", "0.22"),
+    ("FADE_S", "1.05"),
+    ("REVEAL_HARD_CAP_S", "12"),
+    ("LOGO_HEIGHT", "0.42"),
+    ("LOGO_SCALE", "1.58"),
+    ("GESTURE_END_MS", "600"),
 ];
 
-/// Constants of `crates/brand-reveal/src/geometry.rs` that `reveal.js` carries verbatim.
-const GEOMETRY_CONSTANTS: [&str; 7] = [
-    "WORDMARK_SIZE",
-    "WORDMARK_CENTRE",
-    "STAR_SIDE",
-    "WORDMARK_UNROLL_END_POINTS",
-    "LASER_CONTOURS",
-    "WORD_TRAIL_STEP",
-    "STAR_TRAIL_STEP",
+/// The geometry of the cascade, the background of the desktop window cut to a phone.
+const CASCADE_CONSTANTS: [(&str, &str); 5] = [
+    ("VIEW_W", "1199"),
+    ("VIEW_H", "1449"),
+    ("STRIPS", "6"),
+    ("STEPS", "24"),
+    ("CENTRE_H", "2050"),
 ];
 
 /// Every event the overlay swallows at window capture while it exists (spec 3.2, N3).
@@ -91,16 +95,26 @@ const SWALLOWED_EVENTS: [&str; 9] = [
     "wheel",
 ];
 
-/// The exact step 12 block list of N1.
-const BLOCK_SELECTORS: [&str; 4] = [
-    "section.status > .stat-tile",
-    "section.status > .card",
-    "main.page > .card:not([hidden])",
-    ".tour:not([hidden])",
+/// Everything the curtain takes from the page, by class and never by id.
+const CURTAIN_SELECTORS: [&str; 5] = [
+    ".cascade",
+    ".brand",
+    ".link-line",
+    ".panel.is-open > .card",
+    ".tabs",
 ];
 
-/// Calls that attach to or change the live document; the first attach must come after every
-/// early-return check (spec 3.1, N4).
+/// The attributes that the drawings read, each written by `app.js` on the element drawn.
+const DRAWING_ATTRIBUTES: [&str; 6] = [
+    "data-state",
+    "data-attempts",
+    "data-volume",
+    "data-ringing",
+    "data-level",
+    "data-minutes",
+];
+
+/// Calls that would add to or change the live document.
 const ATTACH_CALLS: [&str; 6] = [
     "appendChild(",
     "insertBefore(",
@@ -126,10 +140,60 @@ fn read(rel: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {rel}: {e}"))
 }
 
-/// `reveal.js` without its comments (strings kept), so a comment can neither satisfy nor break a
+/// `scene.js` without its comments (strings kept), so a comment can neither satisfy nor break a
 /// rule.
 fn code() -> String {
-    strip_js_comments(&read(REVEAL_JS))
+    strip_js_comments(&read(SCENE_JS))
+}
+
+/// The two marked parts of `scene.js`, each without its comments. Together with the few helpers
+/// above the first mark and the last call, they are the whole file.
+fn parts() -> (String, String) {
+    let js = read(SCENE_JS);
+    let marks = [
+        "// --- the curtain ---",
+        "// --- end of the curtain ---",
+        "// --- the drawings ---",
+        "// --- end of the drawings ---",
+    ];
+    let at: Vec<usize> = marks
+        .iter()
+        .map(|mark| {
+            assert_eq!(js.matches(mark).count(), 1, "one mark `{mark}`");
+            js.find(mark).unwrap()
+        })
+        .collect();
+    assert!(at.windows(2).all(|w| w[0] < w[1]), "the marks are in order");
+    assert!(
+        strip_js_comments(&js[at[1]..at[2]]).trim().is_empty(),
+        "nothing between the two parts"
+    );
+    assert_eq!(
+        strip_js_comments(&js[at[3]..])
+            .split_whitespace()
+            .collect::<String>(),
+        "startCurtain();})();",
+        "after the drawings the curtain starts, and nothing else"
+    );
+    (
+        strip_js_comments(&js[at[0]..at[1]]),
+        strip_js_comments(&js[at[2]..at[3]]),
+    )
+}
+
+/// The first string of every call of `name(` in `code`, for example the attribute names of
+/// `getAttribute(`.
+fn first_arguments(code: &str, name: &str) -> Vec<String> {
+    code.match_indices(name)
+        .map(|(at, _)| {
+            let open = at + name.len() - 1;
+            let close = matching(code, open);
+            js_string_literals(&code[open..close])
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| panic!("a literal name in `{}`", &code[at..close]))
+        })
+        .collect()
 }
 
 /// The text of `code` without `//` and `/* */` comments (strings kept).
@@ -359,79 +423,20 @@ fn js_const_values(code: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// The single JavaScript `const NAME = value;` of `reveal.js`, normalised.
+/// The single JavaScript `const NAME = value;` of `scene.js`, normalised.
 fn js_const(code: &str, name: &str) -> String {
     let values = js_const_values(code, name);
     assert_eq!(
         values.len(),
         1,
-        "reveal.js declares `const {name} = ...;` exactly once"
+        "scene.js declares `const {name} = ...;` exactly once"
     );
     normalise_value(&values[0])
 }
 
-/// The string literals of `pub const NAME: [&str; N] = [ ... ];` with Rust string
-/// continuations (`\` + newline + leading whitespace) removed (N7).
-fn rust_string_array(src: &str, name: &str) -> Vec<String> {
-    let at = src
-        .find(&format!("pub const {name}:"))
-        .unwrap_or_else(|| panic!("Rust source declares `{name}`"));
-    let eq = at + src[at..].find('=').unwrap();
-    let open = eq + src[eq..].find('[').unwrap();
-    let close = matching(src, open);
-    let body = &src[open..=close];
-    let mut out = Vec::new();
-    let bytes = body.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'"' {
-            let mut s = String::new();
-            i += 1;
-            while i < bytes.len() && bytes[i] != b'"' {
-                if bytes[i] == b'\\' && bytes.get(i + 1) == Some(&b'\n') {
-                    i += 2;
-                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                        i += 1;
-                    }
-                    continue;
-                }
-                s.push(bytes[i] as char);
-                i += 1;
-            }
-            out.push(s);
-        }
-        i += 1;
-    }
-    out
-}
-
-/// The value of every CSSOM write of `prop` (camelCase `el.style.prop = value` or kebab-case
-/// `setProperty("prop-kebab", value)`), as written (quotes kept).
-fn css_writes(code: &str, camel: &str, kebab: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let dotted = format!(".{camel} = ");
-    for (at, _) in code.match_indices(&dotted) {
-        let rest = &code[at + dotted.len()..];
-        let end = rest.find(';').unwrap_or(rest.len());
-        out.push(rest[..end].trim().to_string());
-    }
-    for quote in ['"', '\'', '`'] {
-        let call = format!("setProperty({quote}{kebab}{quote},");
-        for (at, _) in code.match_indices(&call) {
-            let open = at + "setProperty".len();
-            let close = matching(code, open);
-            out.push(code[at + call.len()..close].trim().to_string());
-        }
-    }
-    out
-}
-
-/// Whether some CSSOM write of `prop` writes the literal `value` (any quote style).
-fn css_writes_literal(code: &str, camel: &str, kebab: &str, value: &str) -> bool {
-    css_writes(code, camel, kebab).iter().any(|w| {
-        let w = w.trim_matches(|c| c == '"' || c == '\'' || c == '`');
-        w == value
-    })
+/// The code with every run of white space as one space.
+fn flat(code: &str) -> String {
+    code.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Whether `code` reads or writes the member `.name` (whole identifier after the dot).
@@ -442,15 +447,6 @@ fn has_member(code: &str, name: &str) -> bool {
         let end = at + dotted.len();
         end >= bytes.len() || !is_ident(bytes[end])
     })
-}
-
-/// Byte offset of the first call that attaches something to the live document.
-fn first_attach(code: &str) -> usize {
-    ATTACH_CALLS
-        .iter()
-        .filter_map(|c| code.find(c))
-        .min()
-        .expect("reveal.js attaches its overlay to the document")
 }
 
 /// Evaluates a JavaScript numeric expression made of literals, `_` separators and `*` only.
@@ -471,135 +467,129 @@ fn eval_product(expr: &str) -> f64 {
 // RBR-S1 — served and embedded
 // ---------------------------------------------------------------------------------------------
 
-/// RBR-S1 (BRV8, spec 3.1 and 3.5): `reveal.js` is embedded as `AssetId::RevealJs` with the
-/// JavaScript content type and routed as `GET /reveal.js`; `index.html` gains only the script tag
-/// and `style.css` gains nothing for the overlay (styling is CSSOM-only).
+/// RBR-S1 (BRV8): `scene.js` is embedded as `AssetId::SceneJs` with the JavaScript content type
+/// and routed as `GET /scene.js`; `index.html` names it only in its script tag, and `reveal.js`
+/// is gone from the assets, the routes and the page.
 #[test]
-fn test_rbr_s1_reveal_js_is_served_and_embedded() {
-    let js = read(REVEAL_JS);
-    assert!(!js.trim().is_empty(), "reveal.js is not empty");
+fn test_rbr_s1_scene_js_is_served_and_embedded() {
+    let js = read(SCENE_JS);
+    assert!(!js.trim().is_empty(), "scene.js is not empty");
     let assets = read(ASSETS_RS);
     let arm = assets
-        .find("AssetId::RevealJs => Asset {")
-        .expect("assets.rs maps AssetId::RevealJs");
+        .find("AssetId::SceneJs => Asset {")
+        .expect("assets.rs maps AssetId::SceneJs");
     let arm_end = arm + assets[arm..].find('}').expect("end of the arm");
     let arm = &assets[arm..arm_end];
     assert!(
-        arm.contains("include_bytes!(\"../assets/reveal.js\")"),
-        "AssetId::RevealJs embeds assets/reveal.js"
+        arm.contains("include_bytes!(\"../assets/scene.js\")"),
+        "AssetId::SceneJs embeds assets/scene.js"
     );
     assert!(
         arm.contains("\"text/javascript; charset=utf-8\""),
-        "AssetId::RevealJs is served as text/javascript"
+        "AssetId::SceneJs is served as text/javascript"
     );
     let routes = read(ROUTES_RS);
     let at = routes
-        .find("\"/reveal.js\"")
-        .expect("routes.rs routes /reveal.js");
+        .find("\"/scene.js\"")
+        .expect("routes.rs routes /scene.js");
     let line_end = at + routes[at..].find('\n').unwrap_or(routes.len() - at);
     assert!(
-        routes[at..line_end].contains("AssetId::RevealJs"),
-        "\"/reveal.js\" maps to AssetId::RevealJs on the same line"
-    );
-    let style = read(STYLE);
-    assert!(
-        !style.contains("brand-reveal") && !style.contains("reveal.js"),
-        "style.css carries no rule for the reveal (spec 3.1, F12)"
+        routes[at..line_end].contains("AssetId::SceneJs"),
+        "\"/scene.js\" maps to AssetId::SceneJs on the same line"
     );
     let html = read(INDEX);
     assert_eq!(
-        html.matches("reveal").count(),
+        html.matches("scene").count(),
         1,
-        "index.html names the reveal only in its script tag"
+        "index.html names the scene only in its script tag"
     );
-}
-
-// ---------------------------------------------------------------------------------------------
-// RBR-S2 — verbatim contours
-// ---------------------------------------------------------------------------------------------
-
-/// RBR-S2 (owner decision 4, round 1 F8, N7): every V17 union contour of `crates/brand-reveal`
-/// (`WORDMARK_CONTOURS`, `STAR_CONTOURS`) is a string literal of `reveal.js`, byte for byte after
-/// removing the Rust string continuations, so a simplified reveal cannot pass.
-#[test]
-fn test_rbr_s2_contours_are_verbatim_copies_of_the_brand_reveal_crate() {
-    let geometry = read(GEOMETRY_RS);
-    let wordmark = rust_string_array(&geometry, "WORDMARK_CONTOURS");
-    let star = rust_string_array(&geometry, "STAR_CONTOURS");
-    assert_eq!(wordmark.len(), 4, "four wordmark union contours");
-    assert_eq!(star.len(), 2, "two star blades");
-    let literals = js_string_literals(&code());
-    for contour in wordmark.iter().chain(star.iter()) {
-        assert!(contour.starts_with('M') && contour.ends_with('Z'));
+    for (rel, text) in [
+        (ASSETS_RS, assets.as_str()),
+        (ROUTES_RS, routes.as_str()),
+        (INDEX, html.as_str()),
+        (STYLE, &read(STYLE)),
+    ] {
+        let lower = text.to_ascii_lowercase();
         assert!(
-            literals.iter().any(|l| l == contour),
-            "reveal.js carries the contour verbatim as one string literal: {contour}"
+            !lower.contains("reveal.js") && !lower.contains("revealjs"),
+            "{rel} no longer names reveal.js"
         );
     }
 }
 
 // ---------------------------------------------------------------------------------------------
-// RBR-S3 — verbatim constants
+// RBR-S2 — one logo
 // ---------------------------------------------------------------------------------------------
 
-/// RBR-S3 (owner decision 4, round 1 F5/F8, N4(b), N7): the timeline and geometry constants of
-/// `crates/brand-reveal` and `REVEAL_HARD_CAP_S` of `soos-gui` are declared once in `reveal.js`
-/// as `const NAME = value;` with the same value after normalisation (`9.5_f32` = `9.5`,
-/// `1752.0 / 2000.0` = `1752 / 2000`, `[0.0, 164.25]` = `[0, 164.25]`).
+/// RBR-S2: the logo of the start-up is the logo of the header, moved. `scene.js` holds no path
+/// data and draws no letter, so the mark of the page and the mark of the start-up cannot differ.
 #[test]
-fn test_rbr_s3_constants_are_verbatim_copies_of_the_rust_values() {
+fn test_rbr_s2_the_curtain_moves_the_logo_of_the_header() {
+    let (curtain, _) = parts();
+    assert!(
+        curtain.contains("const logo = document.querySelector(\".brand\");"),
+        "the curtain takes the logo of the header"
+    );
+    assert!(
+        read(INDEX).contains("<h1 class=\"brand\">"),
+        "`.brand` is the title that holds the wordmark (RMC-S51)"
+    );
     let code = code();
-    let mut sources: Vec<(&str, String, &[&str])> = vec![
-        (TIMELINE_RS, read(TIMELINE_RS), &TIMELINE_CONSTANTS),
-        (GEOMETRY_RS, read(GEOMETRY_RS), &GEOMETRY_CONSTANTS),
-    ];
-    sources.push((GUI_REVEAL_RS, read(GUI_REVEAL_RS), &["REVEAL_HARD_CAP_S"]));
-    for (file, src, names) in &sources {
-        for name in *names {
-            let rust = normalise_value(&rust_const_value(src, name));
-            let js = js_const(&code, name);
-            assert_eq!(
-                js, rust,
-                "reveal.js `const {name}` equals {file} (normalised)"
-            );
-        }
+    assert!(!code.contains("Path2D"), "scene.js carries no path data");
+    for literal in js_string_literals(&code) {
+        assert!(
+            !(literal.starts_with('M') && literal.ends_with('Z')),
+            "scene.js carries no contour: {literal}"
+        );
     }
-    // Guard the normaliser against a vacuous comparison.
+}
+
+// ---------------------------------------------------------------------------------------------
+// RBR-S3 — constants
+// ---------------------------------------------------------------------------------------------
+
+/// The number of a normalised constant.
+fn number(code: &str, name: &str) -> f64 {
+    js_const(code, name)
+        .parse()
+        .unwrap_or_else(|e| panic!("{name} is a number: {e}"))
+}
+
+/// RBR-S3: every constant of the curtain and of the cascade is declared once in `scene.js` with
+/// the approved value and used; the hard cap is the one of `soos-gui`; the start-up lasts 3.5 s
+/// with the three tiles of the PC page.
+#[test]
+fn test_rbr_s3_constants_are_the_approved_values() {
+    let (curtain, _) = parts();
+    for (name, value) in CURTAIN_CONSTANTS.iter().chain(&CASCADE_CONSTANTS) {
+        assert_eq!(js_const(&curtain, name), *value, "scene.js `const {name}`");
+        assert!(
+            word_positions(&curtain, name).len() >= 2,
+            "{name} is declared and used"
+        );
+    }
     assert_eq!(
-        normalise_value(&rust_const_value(&read(TIMELINE_RS), "REVEAL_TOTAL_S")),
-        "9.5"
-    );
-    assert_eq!(
-        normalise_value(&rust_const_value(
-            &read(TIMELINE_RS),
-            "WORDMARK_WIDTH_FRACTION"
-        )),
-        "1752/2000"
-    );
-    assert_eq!(
+        js_const(&curtain, "REVEAL_HARD_CAP_S"),
         normalise_value(&rust_const_value(&read(GUI_REVEAL_RS), "REVEAL_HARD_CAP_S")),
-        "12"
+        "the same hard cap as the desktop app"
     );
-    assert_eq!(normalise_value("[\n  [0.0, 164.25],\n]"), "[[0,164.25]]");
-    // Step 12 tilt maxima of V17 (prototype `rotateY(... 11 ...)`, `rotateX(... 9 ...)`; N1).
-    assert_eq!(
-        js_const(&code, "TILT_MAX_Y_DEG"),
-        "11",
-        "11 degrees about Y"
-    );
-    assert_eq!(js_const(&code, "TILT_MAX_X_DEG"), "9", "9 degrees about X");
-    // Swallow phase of N3: 600 ms after the pointerup, pointercancel or keyup.
-    assert_eq!(js_const(&code, "GESTURE_END_MS"), "600", "N3 swallow bound");
+    // The last thing to arrive is the tab bar, one step after the last tile.
+    let step = number(&curtain, "TILE_STEP_S");
+    let end = number(&curtain, "TILES_FROM_S") + 3.0 * step + number(&curtain, "FADE_S") + step;
+    assert!((end - 3.5).abs() < 1e-9, "the start-up lasts 3.5 s: {end}");
+    assert!(curtain.contains("return at + FADE_S + TILE_STEP_S;"));
+    // Guard the normaliser against a vacuous comparison.
+    assert_eq!(normalise_value("[ 0.150, 1.0,\n]"), "[0.15,1]");
 }
 
 // ---------------------------------------------------------------------------------------------
 // RBR-S4 — classic script, early returns, try
 // ---------------------------------------------------------------------------------------------
 
-/// RBR-S4 (BRV9, spec 3.1 and 3.4, F5, N4): a classic script made of one IIFE (no module syntax);
-/// before the overlay is attached it returns when reduced motion is asked for, when the page is
-/// hidden, or when the 2D context, `requestAnimationFrame` or `Path2D` is missing; the attach and
-/// every animation frame run inside a `try` block.
+/// RBR-S4 (BRV9): a classic script made of one IIFE (no module syntax); before the curtain
+/// changes anything it returns when reduced motion is asked for, when the page is hidden, or when
+/// the 2D context, `requestAnimationFrame` or the animations of the page are missing; the setup
+/// and every animation frame run inside a `try` block whose `catch` removes the curtain.
 #[test]
 fn test_rbr_s4_classic_iife_early_returns_and_try() {
     let code = code();
@@ -611,11 +601,11 @@ fn test_rbr_s4_classic_iife_early_returns_and_try() {
         .trim_start();
     assert!(
         body.starts_with("(() => {") || body.starts_with("(function () {"),
-        "reveal.js is one IIFE: `(() => {{` or `(function () {{`"
+        "scene.js is one IIFE: `(() => {{` or `(function () {{`"
     );
     assert!(
         body.ends_with("})();"),
-        "reveal.js ends its single IIFE with `}})();`"
+        "scene.js ends its single IIFE with `}})();`"
     );
     let open = body.find('{').unwrap();
     assert_eq!(
@@ -630,167 +620,139 @@ fn test_rbr_s4_classic_iife_early_returns_and_try() {
         );
     }
 
-    let attach = first_attach(&code);
-    let before = &code[..attach];
+    let (curtain, _) = parts();
+    let start = curtain
+        .find("function startCurtain() {")
+        .expect("startCurtain");
+    let end = matching(&curtain, start + "function startCurtain() ".len());
+    let start_body = &curtain[start..end];
+    let first_change = start_body
+        .find("done = false;")
+        .expect("the curtain starts here");
+    let before = &start_body[..first_change];
     for needle in [
-        "prefers-reduced-motion: reduce",
-        ".matches",
-        "document.visibilityState",
-        "\"hidden\"",
-        "getContext(\"2d\")",
-        "typeof requestAnimationFrame",
-        "typeof Path2D",
-        "return",
+        "reduceQuery.matches",
+        "document.visibilityState === \"hidden\"",
+        "typeof requestAnimationFrame !== \"function\"",
+        "typeof root.animate !== \"function\"",
+        "getContext(\"2d\") === null",
+        "return;",
     ] {
-        let alt = needle.replace('"', "'");
         assert!(
-            before.contains(needle) || before.contains(&alt),
-            "`{needle}` is checked before the overlay is attached (early return, N4(a))"
+            before.contains(needle),
+            "`{needle}` is checked before anything is changed (early return)"
         );
     }
-    if code.contains("roundRect") {
-        assert!(
-            before.contains("roundRect"),
-            "roundRect is feature-detected before the overlay is attached (F5)"
-        );
-    }
-
-    let blocks = try_blocks(&code);
     assert!(
-        blocks.iter().any(|&(s, e)| s < attach && attach < e),
-        "the overlay is attached inside a `try` block (N4(c))"
+        code.contains(
+            "const reduceQuery = window.matchMedia(\"(prefers-reduced-motion: reduce)\");"
+        ),
+        "reduceQuery is the wish of the person"
     );
-    // The frame callback named in `requestAnimationFrame(NAME)` runs its body inside `try`.
-    let mut frames = 0;
-    for (at, _) in code.match_indices("requestAnimationFrame(") {
-        let open = at + "requestAnimationFrame".len();
-        let close = matching(&code, open);
-        let arg = code[open + 1..close].trim();
-        if arg.is_empty() || !arg.bytes().all(is_ident) {
-            continue;
-        }
-        frames += 1;
-        let def = [format!("function {arg}("), format!("const {arg} = (")]
-            .iter()
-            .find_map(|d| code.find(d.as_str()))
-            .unwrap_or_else(|| panic!("the frame callback `{arg}` is defined in reveal.js"));
-        let brace = def + code[def..].find('{').unwrap();
-        let end = matching(&code, brace);
+    for change in [
+        "setAttribute(",
+        "addEventListener(",
+        "setTimeout(",
+        "requestAnimationFrame(",
+    ] {
+        assert!(!before.contains(change), "no `{change}` before the checks");
+        let at = start_body
+            .find(change)
+            .unwrap_or_else(|| panic!("startCurtain calls `{change}`"));
         assert!(
-            blocks.iter().any(|&(s, e)| s > brace && e < end),
-            "the frame callback `{arg}` runs inside `try` (spec 3.4)"
-        );
-        assert!(
-            code[brace..end].contains("catch"),
-            "the frame callback `{arg}` catches and tears down"
+            try_blocks(start_body)
+                .iter()
+                .any(|&(s, e)| s < at && at < e),
+            "`{change}` runs inside `try`"
         );
     }
     assert!(
-        frames >= 1,
-        "requestAnimationFrame is called with a named callback"
+        flat(&start_body[first_change..]).ends_with("} catch (error) { teardown(); }"),
+        "a failed setup removes the curtain"
+    );
+
+    // The frame callback of the curtain runs its body inside `try`.
+    assert!(curtain.contains("raf = requestAnimationFrame(frame);"));
+    let def = curtain.find("function frame(now) {").expect("frame");
+    let brace = def + "function frame(now) ".len();
+    let frame = &curtain[brace..=matching(&curtain, brace)];
+    let blocks = try_blocks(frame);
+    assert_eq!(blocks.len(), 1, "one try in the frame");
+    assert_eq!(
+        flat(&frame[..blocks[0].0]),
+        "{ raf = 0; try",
+        "nothing but the reset of the handle before `try`"
+    );
+    assert_eq!(
+        flat(&frame[blocks[0].1..]),
+        "} catch (error) { teardown(); } }",
+        "a failed frame removes the curtain"
     );
 }
 
 // ---------------------------------------------------------------------------------------------
-// RBR-S5 — the overlay
+// RBR-S5 — the canvas
 // ---------------------------------------------------------------------------------------------
 
-/// RBR-S5 (BRV11, spec 3.1, F9–F12): one `<canvas>` and no other element, class `brand-reveal`,
-/// `aria-hidden="true"`, fixed over the whole viewport above the camera stage (`z-index` > 100),
-/// `touch-action: none`, styled through CSSOM properties only; the splash colour follows the
-/// theme (`#0047BB` light, `#101820` dark); the backing store caps the DPR at 2 and the pixel
-/// count at about 4 MP; canvas rendering (`Path2D`, `clip`, gradients, `lighter`), no SVG.
+/// RBR-S5 (BRV11): the curtain adds nothing to the page. It draws in the decorative canvas of
+/// the markup, `aria-hidden` and without an id; the only element created is a canvas that is
+/// never attached and only tells whether the browser can draw. The resolution is capped at 2 and
+/// the backing store at about 4 MP for every canvas; canvas rendering, no SVG.
 #[test]
-fn test_rbr_s5_one_aria_hidden_canvas_overlay() {
+fn test_rbr_s5_the_decorative_canvas_and_its_caps() {
     let code = code();
     assert_eq!(
         code.matches("createElement(").count(),
         1,
-        "reveal.js creates exactly one element"
+        "scene.js creates exactly one element"
     );
     assert!(
-        code.contains("createElement(\"canvas\")") || code.contains("createElement('canvas')"),
-        "the one element is a <canvas>"
+        code.contains("document.createElement(\"canvas\").getContext(\"2d\") === null"),
+        "the one element is a <canvas> that is only asked for its context"
     );
-    for (at, _) in code.match_indices(".className") {
-        let rest = code[at + ".className".len()..].trim_start();
-        assert!(
-            rest.starts_with("= \"brand-reveal\";") || rest.starts_with("= 'brand-reveal';"),
-            "the only class written is `brand-reveal`"
-        );
+    for call in ATTACH_CALLS {
+        assert!(!code.contains(call), "nothing is attached: `{call}`");
     }
-    assert!(code.contains(".className = "), "the canvas has a class");
-    let attrs: Vec<_> = code.match_indices("setAttribute(").collect();
-    assert!(!attrs.is_empty(), "the canvas is aria-hidden");
-    for (at, _) in attrs {
-        let rest = &code[at..];
-        assert!(
-            rest.starts_with("setAttribute(\"aria-hidden\", \"true\")")
-                || rest.starts_with("setAttribute('aria-hidden', 'true')"),
-            "the only attribute written is aria-hidden=\"true\""
-        );
+    for forbidden in [
+        "createElementNS",
+        "<svg",
+        "<canvas",
+        "ownerSVGElement",
+        "cloneNode",
+        "replaceChildren",
+        ".className",
+    ] {
+        assert!(!code.contains(forbidden), "no markup: `{forbidden}`");
     }
+    let html = read(INDEX);
     assert!(
-        css_writes_literal(&code, "position", "position", "fixed"),
-        "the canvas is position: fixed"
-    );
-    assert!(
-        css_writes_literal(&code, "inset", "inset", "0")
-            || css_writes_literal(&code, "inset", "inset", "0px"),
-        "the canvas covers the viewport and its safe areas (inset: 0)"
-    );
-    assert!(
-        css_writes_literal(&code, "touchAction", "touch-action", "none"),
-        "the canvas has touch-action: none"
+        html.contains("<canvas class=\"cascade\" aria-hidden=\"true\"></canvas>"),
+        "the canvas of the cascade is decorative and has no id"
     );
     for needle in [
         "devicePixelRatio",
-        "prefers-color-scheme: dark",
-        "Path2D(",
-        ".clip(",
+        "(prefers-color-scheme: dark)",
         "createLinearGradient(",
-        "\"lighter\"",
         "getBoundingClientRect(",
     ] {
-        let alt = needle.replace('"', "'");
-        assert!(
-            code.contains(needle) || code.contains(&alt),
-            "reveal.js: `{needle}`"
-        );
+        assert!(code.contains(needle), "scene.js: `{needle}`");
     }
-    let lower = code.to_ascii_lowercase();
-    for colour in ["\"#0047bb\"", "\"#101820\""] {
-        let alt = colour.replace('"', "'");
-        assert!(
-            lower.contains(colour) || lower.contains(&alt),
-            "splash colour {colour}"
-        );
-    }
-    let z_writes = css_writes(&code, "zIndex", "z-index");
-    assert!(!z_writes.is_empty(), "the canvas has a z-index");
-    for w in z_writes {
-        let digits: String = w
-            .chars()
-            .skip_while(|c| *c == '"' || *c == '\'' || *c == '`')
-            .take_while(char::is_ascii_digit)
-            .collect();
-        let z: u32 = digits.parse().expect("a literal numeric z-index");
-        assert!(z > 100, "z-index {z} is above the camera stage (100)");
-    }
-    assert_eq!(js_const(&code, "MAX_DPR"), "2", "DPR capped at 2 (F10)");
+    assert_eq!(js_const(&code, "MAX_DPR"), "2", "resolution capped at 2");
     let pixels = eval_product(&js_const_values(&code, "MAX_BACKING_PIXELS")[0]);
     assert!(
         (3_500_000.0..=4_500_000.0).contains(&pixels),
         "backing store capped at about 4 MP, got {pixels}"
     );
-    for name in ["MAX_DPR", "MAX_BACKING_PIXELS"] {
-        assert!(
-            word_positions(&code, name).len() >= 2,
-            "{name} is declared and used"
-        );
-    }
-    for forbidden in ["createElementNS", "<svg", "<canvas", "ownerSVGElement"] {
-        assert!(!code.contains(forbidden), "no SVG or markup: `{forbidden}`");
+    // One place sizes every canvas, and both caps are in it.
+    let fit = code.find("function fit(canvas) {").expect("fit");
+    let fit_end = matching(&code, fit + "function fit(canvas) ".len());
+    let body = &code[fit..fit_end];
+    assert!(body.contains(
+        "Math.min(MAX_DPR, window.devicePixelRatio || 1, Math.sqrt(MAX_BACKING_PIXELS / size))"
+    ));
+    for write in ["canvas.width = ", "canvas.height = "] {
+        assert_eq!(code.matches(write).count(), 1, "one `{write}`");
+        assert!(body.contains(write), "`{write}` is in fit()");
     }
 }
 
@@ -798,14 +760,14 @@ fn test_rbr_s5_one_aria_hidden_canvas_overlay() {
 // RBR-S6 — bans
 // ---------------------------------------------------------------------------------------------
 
-/// RBR-S6 (BRV8, BRV11, spec 3.4, F8, F12; migrations 3.7 "Companion bans": the RMC-S8
-/// `innerHTML`/`eval` bans of `remote_companion_contract` and the PTR-S1/PTR-S4 storage bans of
-/// `remote_tour_contract` extend to `reveal.js`): no HTML injection or eval, no `Date`, no
-/// network, no storage or cookies, no inline style attribute or `cssText`, no element id, no
-/// access to the app's state.
+/// RBR-S6 (BRV8, BRV11): in the whole file no HTML injection or eval, no `Date`, no network, no
+/// storage or cookies, no inline style attribute or `cssText`, no element id, no text, no action
+/// on a control. The curtain reads no state of the app at all. The drawings read the exact list
+/// [`DRAWING_ATTRIBUTES`] and write three custom properties, each on the element it sizes.
 #[test]
 fn test_rbr_s6_no_html_eval_date_network_storage_style_id_or_app_state() {
     let code = code();
+    let (curtain, drawings) = parts();
     for forbidden in [
         // RMC-S8
         "innerHTML",
@@ -841,7 +803,7 @@ fn test_rbr_s6_no_html_eval_date_network_storage_style_id_or_app_state() {
         "cookieStore",
         "CacheStorage",
         "caches.",
-        "navigator.storage",
+        "navigator.",
         // inline style attribute (CSP `style-src 'self'`, F12)
         "setAttribute(\"style\"",
         "setAttribute('style'",
@@ -857,11 +819,10 @@ fn test_rbr_s6_no_html_eval_date_network_storage_style_id_or_app_state() {
         "getElementById",
         "setAttribute(\"id\"",
         "setAttribute('id'",
-        // app state (F8, BRV11)
+        // app state and controls (F8, BRV11)
         "textContent",
         "innerText",
-        "classList",
-        "data-state",
+        "nodeValue",
         "dataset",
         ".focus(",
         ".blur(",
@@ -869,23 +830,26 @@ fn test_rbr_s6_no_html_eval_date_network_storage_style_id_or_app_state() {
         "dispatchEvent",
         "history.",
         "globalThis",
-        "window.soos",
+        "classList.add",
+        "classList.remove",
+        "classList.toggle",
+        "classList.replace",
     ] {
         assert!(
             !code.contains(forbidden),
-            "reveal.js must not contain `{forbidden}`"
+            "scene.js must not contain `{forbidden}`"
         );
     }
     for member in ["hidden", "disabled", "value", "checked", "id"] {
         assert!(
             !has_member(&code, member),
-            "reveal.js never reads or writes `.{member}` (app state, element ids)"
+            "scene.js never reads or writes `.{member}` (app state, element ids)"
         );
     }
-    for word in ["location", "Function", "Date"] {
+    for word in ["location", "Function", "Date", "performance"] {
         assert!(
             word_positions(&code, word).is_empty(),
-            "reveal.js never uses `{word}`"
+            "scene.js never uses `{word}`"
         );
     }
     for literal in js_string_literals(&code) {
@@ -897,9 +861,81 @@ fn test_rbr_s6_no_html_eval_date_network_storage_style_id_or_app_state() {
             );
         }
     }
+
+    // The curtain: no state, one attribute of its own on the root.
+    for forbidden in [
+        "getAttribute(",
+        "classList",
+        "data-state",
+        "window.soos",
+        ".style",
+    ] {
+        assert!(
+            !curtain.contains(forbidden),
+            "the curtain must not contain `{forbidden}`"
+        );
+    }
+    for name in first_arguments(&code, "setAttribute(") {
+        assert_eq!(name, "data-curtain", "the only attribute written");
+    }
+    assert_eq!(
+        first_arguments(&code, "removeAttribute("),
+        ["data-curtain"],
+        "and removed once"
+    );
     assert!(
-        code.contains("performance.now()"),
-        "time comes from performance.now() / the rAF timestamp"
+        !drawings.contains("setAttribute(") && !drawings.contains("removeAttribute("),
+        "the drawings write no attribute"
+    );
+
+    // The drawings: the exact lists.
+    let mut read_names = first_arguments(&drawings, "getAttribute(");
+    read_names.sort();
+    read_names.dedup();
+    let mut expected: Vec<String> = DRAWING_ATTRIBUTES
+        .iter()
+        .map(|a| (*a).to_string())
+        .collect();
+    expected.sort();
+    assert_eq!(read_names, expected, "the attributes the drawings read");
+    assert_eq!(
+        first_arguments(&drawings, "setProperty("),
+        ["--level", "--grow", "--screen-radius"],
+        "the custom properties the drawings write"
+    );
+    assert_eq!(
+        code.matches(".style").count(),
+        3,
+        "a style is written by these three setProperty calls only"
+    );
+    assert_eq!(
+        first_arguments(&drawings, "classList.contains("),
+        ["cascade", "reach-arcs"],
+        "a canvas is told from another by its class"
+    );
+    assert_eq!(
+        word_positions(&code, "soosScene").len(),
+        1,
+        "one door for app.js"
+    );
+    assert!(
+        flat(&drawings).contains(
+            "window.soosScene = Object.freeze({ refresh: refresh, change: change, fold: fold, \
+             sheetIn: sheetIn, sheetOut: sheetOut, corner: corner, endCurtain: teardown, \
+             afterCurtain: afterCurtain, });"
+        ),
+        "the door is frozen and has these eight functions"
+    );
+    // At rest nothing runs: the loop of the drawings asks for a frame only while one moves.
+    assert_eq!(
+        drawings.matches("requestAnimationFrame(drawFrame)").count(),
+        2
+    );
+    assert_eq!(drawings.matches("requestAnimationFrame(").count(), 2);
+    assert!(
+        flat(&drawings)
+            .contains("if (moving.size > 0) { drawRaf = requestAnimationFrame(drawFrame); }"),
+        "the loop sleeps when nothing moves"
     );
 }
 
@@ -913,14 +949,14 @@ fn test_rbr_s6_no_html_eval_date_network_storage_style_id_or_app_state() {
 /// Ctrl, Meta or Alt keeps its default; bare modifiers do not skip.
 #[test]
 fn test_rbr_s7_capture_listeners_swallow_and_skip() {
-    let code = code();
+    let (code, _) = parts();
     for event in SWALLOWED_EVENTS {
         assert!(
             code.contains(&format!("\"{event}\"")) || code.contains(&format!("'{event}'")),
-            "reveal.js handles `{event}`"
+            "scene.js handles `{event}`"
         );
     }
-    let flat: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = flat(&code);
     assert!(
         flat.contains("capture: true, passive: false")
             || flat.contains("passive: false, capture: true"),
@@ -942,13 +978,28 @@ fn test_rbr_s7_capture_listeners_swallow_and_skip() {
         let alt = needle.replace('"', "'");
         assert!(
             code.contains(needle) || code.contains(&alt),
-            "reveal.js: `{needle}`"
+            "scene.js: `{needle}`"
         );
     }
     // Never a passive or bubble-phase registration of a swallowed event.
     for forbidden in ["passive: true", "capture: false"] {
         assert!(!flat.contains(forbidden), "no `{forbidden}` listener");
     }
+    for call in ["addEventListener", "removeEventListener"] {
+        assert_eq!(
+            flat.matches(&format!("window.{call}(type, onInput, LISTEN);"))
+                .count(),
+            1,
+            "every swallowed event goes through `{call}` with the same options"
+        );
+    }
+    assert!(
+        flat.contains(
+            "const SWALLOWED = [\"pointerdown\", \"pointerup\", \"pointercancel\", \"click\", \
+             \"touchstart\", \"touchend\", \"keydown\", \"keyup\", \"wheel\"];"
+        ),
+        "the exact list of the swallowed events"
+    );
     assert!(
         word_positions(&code, "GESTURE_END_MS").len() >= 2,
         "the 600 ms gesture bound is used"
@@ -959,22 +1010,18 @@ fn test_rbr_s7_capture_listeners_swallow_and_skip() {
 // RBR-S8 — lifetime
 // ---------------------------------------------------------------------------------------------
 
-/// RBR-S8 (BRV10, spec 3.4, F5, N3, N4): a `setTimeout` of `REVEAL_HARD_CAP_S * 1000` removes
-/// everything even if rAF stalls; every frame step is clamped with `Math.min(..., MAX_STEP_S)`;
-/// `visibilitychange`, `pagehide` and a `change` of the reduced-motion query skip; teardown
-/// cancels the frame and the timers, removes the listeners and the canvas.
+/// RBR-S8 (BRV10): a `setTimeout` of `REVEAL_HARD_CAP_S * 1000` removes everything even if the
+/// frames stall; every frame step is clamped with `Math.min(..., MAX_STEP_S)`, so a slow phone
+/// ends later and is never cut; `visibilitychange`, `pagehide` and a `change` of the
+/// reduced-motion query end it; the teardown is idempotent, cancels the frame, the timers and
+/// the animations, and removes the listeners and the attribute that hides the page.
 #[test]
 fn test_rbr_s8_hard_cap_step_clamp_and_teardown() {
-    let code = code();
-    let flat: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains("setTimeout("), "reveal.js arms a setTimeout");
+    let (code, _) = parts();
+    let flat_code = flat(&code);
     assert!(
-        flat.match_indices("setTimeout(").any(|(at, _)| {
-            let open = at + "setTimeout".len();
-            let close = matching(&flat, open);
-            flat[open..close].contains("REVEAL_HARD_CAP_S * 1000")
-        }),
-        "the hard cap is setTimeout(..., REVEAL_HARD_CAP_S * 1000)"
+        flat_code.contains("capTimer = setTimeout(teardown, REVEAL_HARD_CAP_S * 1000);"),
+        "the hard cap is setTimeout(teardown, REVEAL_HARD_CAP_S * 1000)"
     );
     assert!(
         code.match_indices("Math.min(").any(|(at, _)| {
@@ -984,125 +1031,147 @@ fn test_rbr_s8_hard_cap_step_clamp_and_teardown() {
         }),
         "the per-frame step is clamped with Math.min(..., MAX_STEP_S) (N4(b))"
     );
+    let at = code.find("function teardown() {").expect("teardown");
+    let teardown = flat(&code[at..=matching(&code, at + "function teardown() ".len())]);
+    assert!(
+        teardown.starts_with(
+            "function teardown() { if (done) { return; } done = true; skip(); \
+             clearTimeout(capTimer); clearTimeout(gestureTimer);"
+        ),
+        "idempotent, then the frame, the animations and the timers"
+    );
     for needle in [
-        "\"visibilitychange\"",
-        "\"pagehide\"",
-        "\"change\"",
-        "\"resize\"",
-        "cancelAnimationFrame(",
-        "clearTimeout(",
-        ".remove()",
-        "removeEventListener(",
+        "window.removeEventListener(type, onInput, LISTEN);",
+        "window.removeEventListener(\"pagehide\", teardown);",
+        "document.removeEventListener(\"visibilitychange\", onVisibility);",
+        "reduceQuery.removeEventListener(\"change\", teardown);",
+        "root.removeAttribute(\"data-curtain\");",
     ] {
-        let alt = needle.replace('"', "'");
-        assert!(
-            code.contains(needle) || code.contains(&alt),
-            "reveal.js: `{needle}`"
-        );
+        assert!(teardown.contains(needle), "teardown: `{needle}`");
     }
+    for needle in [
+        "window.addEventListener(\"pagehide\", teardown);",
+        "document.addEventListener(\"visibilitychange\", onVisibility);",
+        "reduceQuery.addEventListener(\"change\", teardown);",
+        "function onVisibility() { if (document.visibilityState === \"hidden\") { teardown(); } }",
+    ] {
+        assert!(flat_code.contains(needle), "the curtain: `{needle}`");
+    }
+    let at = code.find("function skip() {").expect("skip");
+    let skip = flat(&code[at..=matching(&code, at + "function skip() ".len())]);
+    for needle in [
+        "cancelAnimationFrame(raf);",
+        "animations.splice(0).forEach((animation) => { animation.cancel(); });",
+        "root.setAttribute(\"data-curtain\", \"over\");",
+        "drawBackground();",
+    ] {
+        assert!(skip.contains(needle), "skip: `{needle}`");
+    }
+    // What waits for the end (the tour) runs once every listener is gone, so the gesture that
+    // skipped the curtain cannot reach it.
+    let scene = flat(&self::code());
+    assert!(scene.contains(
+        "function afterCurtain(next) { if (done) { next(); } else { waiting.push(next); } }"
+    ));
+    assert!(
+        teardown.ends_with("waiting.splice(0).forEach((next) => { next(); }); }"),
+        "the last act of the teardown: {teardown}"
+    );
+    // A phone without memory left for a canvas: drawing the background fails, the end does not.
+    let at = code
+        .find("function drawBackground() {")
+        .expect("drawBackground");
+    let background = flat(&code[at..=matching(&code, at + "function drawBackground() ".len())]);
+    assert!(
+        background.contains("try { if (canvas !== null && fit(canvas)) { drawCascade(canvas, 1, () => 1); } } catch (error) { }"),
+        "skip() cannot fail on the drawing: {background}"
+    );
     assert!(
         !code.contains("\"pageshow\"") && !code.contains("'pageshow'"),
         "no replay on a bfcache restore (N4(d))"
     );
+    // The page is hidden by these words of the attribute only: after `over`, or without it, it
+    // is whole.
+    let css: String = read(STYLE);
+    let hiding: Vec<&str> = css
+        .lines()
+        .filter(|l| l.contains("[data-curtain"))
+        .map(str::trim)
+        .collect();
+    assert_eq!(
+        hiding,
+        [
+            "html[data-curtain] body > * {",
+            "html[data-curtain=\"shut\"] .band,",
+            "html[data-curtain=\"shut\"] .page,",
+            "html[data-curtain=\"shut\"] .tabs,",
+            "html[data-curtain=\"up\"] .page,",
+            "html[data-curtain=\"up\"] .tabs {",
+        ]
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
-// RBR-S9 — step 12 and 13
+// RBR-S9 — what moves
 // ---------------------------------------------------------------------------------------------
 
-/// RBR-S9 (BRV11, spec 3.3, F4, N1): step 12 tilts the exact N1 block list with a per-block
-/// `perspective(...)` about the viewport centre (`transformOrigin`), `transition = "none"` while
-/// tilted, and restores by clearing `transform`, forcing a reflow and clearing `transition`; no
-/// perspective, `transform-style`, `will-change` or `filter` on any ancestor; step 13 reads live
-/// rectangles of the status tile and its state line.
+/// RBR-S9 (BRV11): the curtain takes the exact list [`CURTAIN_SELECTORS`] and animates opacity
+/// and transform only, on the logo, the line under it, the tiles of the open page (their glass,
+/// then what they carry) and the tab bar; one clock drives every animation; nothing that would
+/// contain or clip the camera picture is written.
 #[test]
-fn test_rbr_s9_step12_blocks_and_step13_live_rectangles() {
-    let code = code();
-    for selector in BLOCK_SELECTORS {
-        assert!(
-            js_string_literals(&code)
-                .iter()
-                .any(|l| l.contains(selector)),
-            "the step 12 block list names `{selector}` (N1)"
-        );
-    }
-    assert!(
-        !css_writes(&code, "transformOrigin", "transform-origin").is_empty(),
-        "the pivot is the viewport centre in block coordinates (transform-origin, N1)"
+fn test_rbr_s9_the_exact_list_of_what_moves() {
+    let (curtain, _) = parts();
+    let mut taken: Vec<String> = first_arguments(&curtain, "querySelector(");
+    taken.extend(first_arguments(&curtain, "querySelectorAll("));
+    taken.sort();
+    taken.dedup();
+    let mut expected: Vec<String> = CURTAIN_SELECTORS.iter().map(|a| (*a).to_string()).collect();
+    expected.sort();
+    assert_eq!(taken, expected, "what the curtain takes from the page");
+
+    assert_eq!(
+        curtain.matches(".animate(").count(),
+        1,
+        "one call, in play()"
     );
-    assert!(
-        css_writes_literal(&code, "transition", "transition", "none"),
-        "inline transition: none while a block is tilted (F4)"
-    );
-    for (camel, kebab) in [
-        ("transform", "transform"),
-        ("transition", "transition"),
-        ("transformOrigin", "transform-origin"),
-    ] {
-        let removed = ['"', '\'', '`']
-            .iter()
-            .any(|q| code.contains(&format!("removeProperty({q}{kebab}{q})")));
-        assert!(
-            css_writes_literal(&code, camel, kebab, "") || removed,
-            "teardown clears the inline `{kebab}`"
-        );
-    }
-    assert!(
-        ["offsetWidth", "offsetHeight", "getComputedStyle("]
-            .iter()
-            .any(|n| code.contains(n)),
-        "a reflow is forced between clearing transform and transition (F4)"
-    );
-    let tilts: Vec<String> = js_string_literals(&code)
-        .into_iter()
-        .filter(|l| l.contains("perspective("))
+    let targets: Vec<&str> = curtain
+        .match_indices("play(")
+        .filter(|(at, _)| !curtain[..*at].ends_with("function "))
+        .map(|(at, _)| {
+            let rest = &curtain[at + "play(".len()..];
+            &rest[..rest.find(',').unwrap()]
+        })
         .collect();
-    assert!(!tilts.is_empty(), "a per-block perspective(...) transform");
-    for t in &tilts {
-        for needle in ["translateZ(", "rotateX(", "rotateY("] {
-            assert!(t.contains(needle), "the block transform has {needle}: {t}");
-        }
-        for forbidden in ["rotate(", "rotateZ(", "scale", "skew", "matrix"] {
-            assert!(
-                !t.contains(forbidden),
-                "no in-plane rotation, scale or skew of a block: {t}"
-            );
-        }
-    }
-    for needle in [".stat-tile", ".state"] {
-        assert!(
-            js_string_literals(&code).iter().any(|l| l.contains(needle)),
-            "step 13 finds `{needle}` by class"
-        );
+    assert_eq!(targets, ["logo", "logo", "line", "tile", "child", "bar"]);
+    for property in ["opacity", "transform"] {
+        assert!(curtain.contains(&format!("{{ {property}: ")), "{property}");
     }
     for forbidden in [
-        "perspectiveOrigin",
-        "perspective-origin",
+        "perspective",
         "transformStyle",
         "transform-style",
         "willChange",
         "will-change",
-        "documentElement.style",
-        "body.style",
+        "filter:",
+        "clipPath",
+        "rotate",
+        "skew",
+        "matrix",
+        "height:",
+        "width:",
+        "inset:",
     ] {
         assert!(
-            !code.contains(forbidden),
-            "reveal.js must not use `{forbidden}`"
+            !curtain.contains(forbidden),
+            "the curtain must not use `{forbidden}`"
         );
     }
-    for camel_kebab in [("perspective", "perspective"), ("filter", "filter")] {
-        assert!(
-            css_writes(&code, camel_kebab.0, camel_kebab.1).is_empty(),
-            "no `{}` style on any element (it would contain the fixed camera stage)",
-            camel_kebab.1
-        );
-    }
-    for name in ["PERSPECTIVE_PX", "BLOCK_DEPTH_PX", "BLOCK_DISTANCE_SCALE"] {
-        assert!(
-            word_positions(&code, name).len() >= 2,
-            "{name} is declared and used"
-        );
-    }
+    assert!(
+        curtain.contains("animation.pause();")
+            && curtain.contains("animation.currentTime = clock * 1000;"),
+        "one clock drives every animation"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1138,15 +1207,14 @@ fn test_rbr_s10_readme_web_captures_force_reduced_motion() {
 // RBR-S11 — auditor constraints (AI/auditor_constraints_brand_reveal_web.md)
 // ---------------------------------------------------------------------------------------------
 
-/// RBR-S11 (auditor W14, W15, W17, W19; spec 3.2 and 3.4, N4(d), BRV11): no `unload` or
-/// `beforeunload` listener (it would keep the page out of the back/forward cache; `pagehide` ends
-/// the reveal); the canvas is never focusable, editable or given a role and the app is never made
-/// `inert` (`aria-hidden` stays truthful, focus is never trapped, screen readers keep the app);
-/// the canvas draws no text, so it can never show a lock state of its own; no `pointer-events`
-/// write, so the canvas stays the hit target of every press until it is removed and no control
-/// underneath is pressed, focused or activated through it.
+/// RBR-S11 (auditor W14, W15, W17, W19): no `unload` or `beforeunload` listener (it would keep
+/// the page out of the back/forward cache; `pagehide` ends the curtain); nothing is made
+/// focusable, editable or given a role and the app is never made `inert` (focus is never trapped,
+/// screen readers keep the app); no drawing holds a word, so none can show a lock state of its
+/// own; while the curtain is there no control of the page is the hit target of a press, so none
+/// is pressed, focused or activated through it.
 #[test]
-fn test_rbr_s11_bfcache_safe_never_focusable_no_text_and_always_the_hit_target() {
+fn test_rbr_s11_bfcache_safe_never_focusable_no_text_and_never_a_press_through() {
     let code = code();
     for forbidden in [
         "\"unload\"",
@@ -1169,11 +1237,15 @@ fn test_rbr_s11_bfcache_safe_never_focusable_no_text_and_always_the_hit_target()
     ] {
         assert!(
             !code.contains(forbidden),
-            "reveal.js must not contain `{forbidden}`"
+            "scene.js must not contain `{forbidden}`"
         );
     }
     assert!(
-        css_writes(&code, "pointerEvents", "pointer-events").is_empty(),
-        "the canvas stays the hit target until it is removed (no pointer-events write)"
+        !code.contains("pointerEvents") && !code.contains("pointer-events"),
+        "scene.js never changes what a press reaches"
+    );
+    assert!(
+        flat(&read(STYLE)).contains("html[data-curtain] body > * { pointer-events: none; }"),
+        "no control is reached by a press while the curtain is there"
     );
 }

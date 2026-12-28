@@ -327,6 +327,11 @@ fn test_rmc_s17_cookie_attributes() {
 /// Test 51 (RMC-S18, S-3): the page drives modal WebAuthn with user verification, discoverable
 /// credentials, attestation `none` and ES256, never conditional mediation, never storage,
 /// `allowCredentials` only for the authenticated unlock and camera ceremonies, never at sign-in.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: the box of
+/// the browser (`window.confirm`) before the first request. Now: the question of the page, seven
+/// times, and no `window.confirm` at all (RXB-S3 and RMO-S9 pin that no request leaves before its
+/// button).
 #[test]
 fn test_rmc_s18_page_uses_modal_webauthn_without_storage() {
     let app = read("crates/remote/assets/app.js");
@@ -345,10 +350,14 @@ fn test_rmc_s18_page_uses_modal_webauthn_without_storage() {
         "/api/auth/logout",
         "/api/auth/state",
         "\"X-Soos-Action\": \"unlock\"",
-        "window.confirm(",
+        "askFirst(",
     ] {
         assert!(app.contains(needle), "app.js must contain {needle}");
     }
+    assert!(
+        !app.contains("window.confirm("),
+        "one question, in the page"
+    );
     for forbidden in [
         "conditional",
         "localStorage",

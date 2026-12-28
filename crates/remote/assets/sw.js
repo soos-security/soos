@@ -15,7 +15,7 @@
 // password; a back-online notice carries a reason, a duration and its time only (ADR
 // 2026-10-13); an activity notice carries
 // counts of passkey changes, Internet unlocks and Internet rings only (GitHub #478). A tap
-// focuses the open app or opens the start page of this origin.
+// focuses the open app and sends it one fixed word, or opens the page on its Activity tab.
 "use strict";
 
 const FALLBACK_TITLE = "soos";
@@ -330,10 +330,11 @@ self.addEventListener("notificationclick", (event) => {
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
       for (const client of windows) {
         if ("focus" in client) {
+          client.postMessage("activity");
           return client.focus();
         }
       }
-      return self.clients.openWindow("/");
+      return self.clients.openWindow("/#activity");
     })
   );
 });

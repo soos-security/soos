@@ -349,25 +349,25 @@ fn test_rbs_s3_sysfs_root_single_source() {
 /// Test 35 (RBS-S4, RBS11, B-7, B-11, F-2, F-8): the page builds one battery line at run
 /// time, feeds it only from `event: battery`, clears it when the stream closes or errors,
 /// never fetches `/api/battery`, and never writes "on battery, plugged in".
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: one line
+/// "Battery 80 %, charging" built at run time, with nothing in the markup. Now: a figure and one word
+/// in a block of the markup that is hidden and empty until the PC gives a level. "Plugged in" stays
+/// the last resort when the PC does not say how it charges, and is still never beside "on battery".
 #[test]
 fn test_rbs_s4_page_battery_line() {
     let js = read(APP_JS);
     for required in [
         "addEventListener(\"battery\"",
-        "createElement(\"p\")",
-        "\"detail battery\"",
-        "insertBefore(",
         "function clearBattery",
         "function renderBattery",
         "function batteryText",
-        "suffix === \"\" && view.external_power === true",
+        "const batteryNode = statusCard.querySelector(\".battery\");",
+        "batteryNode.hidden = text === null;",
+        "if (view.external_power === true) {",
     ] {
         assert!(js.contains(required), "app.js must contain {required:?}");
     }
-    assert!(
-        js.contains("className = \"detail battery\""),
-        "the line carries the class \"detail battery\""
-    );
     let onerror = body_of(&js, "source.onerror = function");
     assert!(
         onerror.contains("clearBattery()"),
@@ -399,13 +399,30 @@ fn test_rbs_s4_page_battery_line() {
             "app.js must not contain {forbidden:?}"
         );
     }
+    let battery_code = body_of(&js, "function batteryText");
     assert_eq!(
-        js.matches("\", plugged in\"").count(),
+        js.matches("return \"Plugged in\";").count(),
         1,
         "the plugged-in fallback exists once"
     );
-    assert_eq!(js.matches("\", on battery\"").count(), 1);
-    let battery_code = body_of(&js, "function batteryText");
+    assert_eq!(js.matches("\"On battery\"").count(), 1);
+    // The words of a known charge come first, then the fallback, then the words of a battery that
+    // empties: one word is returned, so the two never stand together.
+    let order: Vec<usize> = [
+        "return \"Charging\";",
+        "return \"Full\";",
+        "return \"Plugged in, not charging\";",
+        "return \"Plugged in\";",
+        "\"Low, on battery\" : \"On battery\";",
+    ]
+    .iter()
+    .map(|word| {
+        battery_code
+            .find(word)
+            .unwrap_or_else(|| panic!("batteryText: {word}"))
+    })
+    .collect();
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
     assert!(
         !battery_code.contains("innerHTML"),
         "the battery line is written with textContent only"
@@ -416,8 +433,10 @@ fn test_rbs_s4_page_battery_line() {
     );
     let html = read("crates/remote/assets/index.html");
     assert!(
-        !html.to_lowercase().contains("battery"),
-        "index.html is unchanged"
+        html.contains("<div class=\"battery\" hidden>")
+            && html.contains("<span class=\"battery-percent\"></span>")
+            && html.contains("<p class=\"battery-word detail small\"></p>"),
+        "the block is hidden, and shows neither a level nor a word, until the PC gives one"
     );
     let sw = read("crates/remote/assets/sw.js");
     assert!(!sw.to_lowercase().contains("battery"), "sw.js is unchanged");

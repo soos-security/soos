@@ -43,6 +43,28 @@ export const ACTIVE_PUSH_VIEW = {
   last_delivery: null,
   sender: "reachable",
 };
+// A phone on the own network of the PC, signed in, or not (the shape of AuthStateView).
+export const TAILNET_AUTH_STATE = {
+  mode: "tailnet",
+  authenticated: true,
+  passkeys: true,
+  unlock_enabled: true,
+  enrollment: false,
+  session: true,
+  session_required: true,
+  lock: "allowed",
+  locate: "off",
+  camera_while_unlocked: false,
+};
+export const NO_SESSION_AUTH_STATE = {
+  mode: "tailnet",
+  authenticated: false,
+  passkeys: true,
+  unlock_enabled: true,
+  enrollment: false,
+  session: false,
+  session_required: true,
+};
 
 // The value of `const NAME = "...";` in app.js (fails the test when it is missing).
 export function appText(name) {
@@ -184,4 +206,19 @@ export async function openApp(page, app, { tourSeen = true, hash = "" } = {}) {
     );
   }
   await page.goto(`${app.url}/${hash}`);
+}
+
+// Opens one of the five tabs from the bar.
+export async function openTab(page, name) {
+  await page.locator(`nav.tabs [data-tab="${name}"]`).click();
+  await expect(page.locator(`.panel[data-panel="${name}"]`)).toHaveClass(/is-open/);
+}
+
+// Presses the button of the question on screen. The sheet does not listen for its first half
+// second (SHEET_GUARD_MS), so a double tap never confirms.
+export async function confirmSheet(page, label) {
+  const button = page.locator("dialog.ask").getByRole("button", { name: label });
+  await expect(button).toBeVisible();
+  await page.waitForTimeout(700);
+  await button.click();
 }

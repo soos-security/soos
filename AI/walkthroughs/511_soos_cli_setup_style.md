@@ -1,4 +1,4 @@
-# 510: The `soos-cli` menu in the style of `./setup.sh`
+# 511: The `soos-cli` menu in the style of `./setup.sh`
 
 Branch `feat/soos-cli-setup-style`, matrix SCM1 to SCM12, spec `AI/architect_spec_soos_cli_setup_style.md`, ADR 2026-12-28.
 

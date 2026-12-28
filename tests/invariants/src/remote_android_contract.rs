@@ -926,6 +926,11 @@ fn test_ran_s5_android_assets_are_embedded_and_routed() {
 // ---------------------------------------------------------------------------------------------
 
 /// RAN-S6 (RAN6, spec §4.1, D-6): platform-neutral user text in the page.
+///
+/// Owner-approved contract migration (2026-12-25, GitHub #921 section 12). Before: the text of
+/// the prompt named in at least four places of the script, and the plain sign-in button. Now: the one
+/// sheet shows it for every ceremony, each of the nine with its own title; the sign-in button keeps
+/// its words and gains its icon.
 #[test]
 fn test_ran_s6_user_text_is_platform_neutral() {
     let app = read(APP_JS);
@@ -956,14 +961,43 @@ fn test_ran_s6_user_text_is_platform_neutral() {
             "{name} is defined once"
         );
     }
-    let prompt_uses = code
-        .matches("PASSKEY_PROMPT_TEXT")
-        .count()
-        .saturating_sub(1);
-    assert!(
-        prompt_uses >= 4,
-        "PASSKEY_PROMPT_TEXT is used by login, enroll, unlock and camera ({prompt_uses} uses)"
+    assert_eq!(
+        code.matches("openQuestionSheet(PASSKEY_TITLES[purpose], PASSKEY_PROMPT_TEXT, moves);")
+            .count(),
+        1,
+        "the sheet of every ceremony shows PASSKEY_PROMPT_TEXT"
     );
+    assert_eq!(
+        squash(&js_body_of(&code, "const PASSKEY_TITLES =")),
+        "login: \"Sign in to soos\", unlock: \"Unlock the PC\", cameraView: \"Start the camera view\", \
+         ring: \"Ring the PC\", locate: \"Locate the PC\", lostMode: \"Turn on lost mode\", \
+         intruderDisarm: \"Disarm the alarm\", intruderThreshold: \"Change the alarm\", \
+         enroll: \"Add this device's passkey\",",
+        "one title per ceremony"
+    );
+    for purpose in [
+        "unlock",
+        "cameraView",
+        "ring",
+        "locate",
+        "lostMode",
+        "intruderDisarm",
+        "intruderThreshold",
+    ] {
+        assert_eq!(
+            code.matches(&format!("purpose: \"{purpose}\",")).count(),
+            1,
+            "one question for {purpose}"
+        );
+    }
+    for purpose in ["login", "enroll"] {
+        assert_eq!(
+            code.matches(&format!("waitForPasskey(\"{purpose}\");"))
+                .count(),
+            1,
+            "{purpose} opens the sheet"
+        );
+    }
     for needle in [
         "\"A passkey check (Face ID, fingerprint or screen lock) is required for every unlock\"",
         "from the phone's password manager",
@@ -978,7 +1012,7 @@ fn test_ran_s6_user_text_is_platform_neutral() {
     }
     assert!(
         index.contains(
-            r#"<button id="login-button" type="button">Sign in with your passkey</button>"#
+            r##"<button id="login-button" type="button" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-key"/></svg>Sign in with your passkey</button>"##
         ),
         "index.html login button reads Sign in with your passkey"
     );

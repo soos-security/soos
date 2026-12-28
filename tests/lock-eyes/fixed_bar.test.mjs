@@ -147,3 +147,56 @@ test("LEB4: no palette makes a flash of a mood change", () => {
     assert.ok(r.windowFlashes <= 3 && r.redFlashes === 0, `${name}: ${JSON.stringify(r)}`);
   }
 });
+
+test("LEB7: the feed gives the face after the state, but for the first line", () => {
+  const accept = readFileSync(new URL("LockEyesFeed.qml", MODULE), "utf8").split("function accept(")[1];
+  assert.match(accept, /if \(root\.face === null\)\s+root\.face = face;\s+root\.state = parsed\.state;[\s\S]+?root\.face = face;/);
+});
+
+// GitHub #1049: a refusal needs a face that was seen.
+function moodsOf(steps) {
+  const ctrl = makeCtrl();
+  const seen = new Set();
+  let t = 0;
+  for (const [state, face, ms] of steps) {
+    for (const end = t + ms; t < end; t += 50) {
+      Core.tick(ctrl, t, { feed: feed(state, face === undefined ? {} : { face }), wall: DAY });
+      seen.add(Core.inspect(ctrl).mood);
+    }
+  }
+  return seen;
+}
+
+test("LEB7: scans without a face refuse nobody", () => {
+  const cycle = [["scanning", false, 1200], ["not_recognized", false, 1500], ["idle", false, 1500]];
+  assert.ok(!moodsOf(Array(20).fill(cycle).flat()).has("miss"));
+});
+
+test("LEB7: a face seen during the scan is refused", () => {
+  // The daemon keeps the bit until the scan ends; the line of the end has none.
+  assert.ok(moodsOf([["scanning", true, 800], ["not_recognized", false, 500]]).has("miss"));
+  // With an intent gesture the whole scan waits for the gesture.
+  assert.ok(moodsOf([["awaiting_intent", false, 400], ["awaiting_intent", true, 800], ["not_recognized", false, 500]]).has("miss"));
+  assert.ok(!moodsOf([["awaiting_intent", false, 800], ["not_recognized", false, 500]]).has("miss"));
+  // A scan too short to be seen: the last line carries the face.
+  assert.ok(moodsOf([["idle", false, 400], ["not_recognized", true, 500]]).has("miss"));
+  // A face of an earlier scan does not count.
+  const before = [["scanning", true, 800], ["idle", false, 500], ["scanning", false, 800], ["not_recognized", false, 500]];
+  assert.ok(!moodsOf(before).has("miss"));
+  // The bit goes back to false while the state stays: another scan has begun.
+  assert.ok(!moodsOf([["scanning", true, 800], ["scanning", false, 800], ["not_recognized", false, 500]]).has("miss"));
+});
+
+test("LEB7: without the signal the reason is unknown and the look shows", () => {
+  assert.ok(moodsOf([["scanning", undefined, 800], ["not_recognized", undefined, 500]]).has("miss"));
+});
+
+test("LEB7: a refusal is red on every bar", () => {
+  const bars = { soos: Core.BRAND, black: Core.systemPalette(DESKTOPS.mono), white: Core.systemPalette({ surface: "#ffffff", text: "#000000", accent: "#000000" }), light: Core.systemPalette(DESKTOPS.light) };
+  for (const [name, p] of Object.entries(bars)) {
+    const [r, g, b] = Core.parseHex(p.miss.lit);
+    assert.ok(r > g + 90 && r > b + 90, `${name}: ${p.miss.lit}`);
+    assert.ok(Core.contrast(p.miss.lit, p.miss.module) >= Core.MIN_CONTRAST, name);
+  }
+  assert.equal(Core.CLASSIC.miss, Core.CLASSIC.calm);
+});

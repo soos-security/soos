@@ -93,7 +93,8 @@ goes back to the shell before the user quits.
   at most 256 KiB are kept. The rule lines of a report are drawn as blank lines.
 - `enroll enroll` and `enroll verify` talk with the user: their text is also shown as it comes, and they keep the
   keyboard for the question before a template is saved.
-- `setup` runs a full-screen program, which gets the whole terminal.
+- `setup` runs a full-screen program, which gets the whole terminal. There, in a window that runs `soos-cli` without a shell,
+  a Ctrl-Z stops the menu for good: close the window.
 - Ctrl-C while a program runs is for that program. Ctrl-Z stops both and gives the screen back until `fg`.
 
 Typing `soos-cli admin status` in a shell is not touched by any of this: it is still an `exec` (section 2).

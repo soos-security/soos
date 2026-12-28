@@ -1,0 +1,813 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>soos phone page prototype</title>
+<!--
+  Prototype of the phone page served by soos-remote: every screen, light and dark, with its movements. It is the reference picture for pull requests and later changes.
+  It is not shipped, and nothing in the product reads it. The normative documents are Docs/REMOTE_COMPANION.md section 2e (look) and Docs/UI_MOTION.md (movement); they win over this file.
+  One file, no network request, no image, no font file: Geist shows where it is installed, otherwise the font of the system. The PC, its answers, the camera picture and the place on the map are invented.
+  Inline style and script and markup built by script are liberties of this page. The product forbids them.
+-->
+<style>
+/* ---------- the page around the phone ---------- */
+:root{color-scheme:dark;--f:Geist,system-ui,sans-serif}
+body{margin:0;background:#101820;color:#edf1ff;font:16px/1.5 var(--f)}
+main{display:grid;grid-template-columns:minmax(330px,1fr) minmax(0,1.25fr);max-width:1240px;margin:auto;gap:24px 56px;padding:0 32px;box-sizing:border-box}
+.stage{position:sticky;top:0;height:100vh;display:grid;place-items:center end}
+#dev{--dr:54px;width:414px;height:868px;border-radius:calc(var(--dr) + 12px);padding:12px;box-sizing:border-box;background:#05080d;box-shadow:0 0 0 2px #8c9099,0 0 0 4px #3a424e,0 30px 90px #000a;position:relative}
+#dev #app{border-radius:var(--dr)}
+.side{padding:44px 0 56px}
+.hd{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#num{color:#b9c4d6;font-variant-numeric:tabular-nums;margin:0 auto 0 6px;white-space:nowrap}
+.side h1{font:500 30px/38px var(--f);margin:26px 0 6px;letter-spacing:-.02em}
+#txt{color:#c8d2e2;margin:0;min-height:72px;max-width:56ch;font-size:17px;line-height:26px}
+button.k{font:500 15px var(--f);min-height:44px;min-width:44px;border-radius:10px;border:1px solid #41536a;background:#1b2734;color:#edf1ff;padding:0 16px;cursor:pointer}
+button.k:hover{background:#26364a}
+main button:focus-visible{outline:3px solid #e59bdc;outline-offset:2px}
+#lst{display:none}
+#list{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:22px 20px;border-top:1px solid #2c3a4a;padding-top:22px;margin-top:18px}
+#list h2{font:500 15px/22px var(--f);color:#f0b4e8;margin:0 0 5px;padding-left:12px}
+#list ul{list-style:none;margin:0;padding:0}
+#list button{width:100%;min-height:36px;text-align:left;font:400 15px/20px var(--f);color:#dbe3f2;background:none;border:0;border-radius:8px;padding:7px 12px;cursor:pointer}
+#list button:hover{background:#1b2734}
+#list button[aria-current=true]{background:#edf1ff;color:#0047bb;font-weight:500}
+/* on a phone the prototype is the page itself, and the list opens over it */
+@media(max-width:700px){html,body{height:100%;overflow:hidden}main{display:flex;flex-direction:column-reverse;height:100dvh;padding:0;gap:0}.stage{position:relative;height:auto;flex:1;display:block;min-height:0}
+#dev{width:100%;height:100%;border-radius:0;padding:0;box-shadow:none}#dev #app{border-radius:0;--st:10px;--sb:max(12px,env(safe-area-inset-bottom))}
+.side{padding:0;padding-top:env(safe-area-inset-top);z-index:2}.hd{padding:4px 8px;gap:6px;flex-wrap:nowrap}button.k{padding:0 12px}#lst{display:block}.side h1,#txt,#list{display:none}
+.ls .side{position:fixed;inset:0;background:#101820;overflow:auto}.ls .side h1,.ls #txt{display:block;margin-left:16px;margin-right:16px}.ls #list{display:grid;padding:18px 8px 40px;grid-template-columns:1fr 1fr}#list button{min-height:44px}}
+
+/* ---------- the phone page. Colours, corners and measures of the design; dark changes the colours only ---------- */
+#app{--r:12.5px;--gp:max(16px,calc(env(safe-area-inset-bottom) - 18px));--st:47px;--sb:20px;--ease:cubic-bezier(.22,1,.36,1);
+ --main:#0047bb;--fg:#101820;--fg2:#2b3950;--ac:#0047bb;--bad:#9b2947;--good:#0f5a34;--warn:#7a4300;--line:#0047bb26;--glass:#edf1ffcf;--edge:#ffffff80;--sheet:#edf1ff;
+ /* the bar follows the phone: the gap is the same on three sides, so its curve is the one of the screen minus the gap, then minus its padding for the blue mark */
+ --rc:max(17.5px,calc(var(--dr) - 16px));--ri:max(12.5px,calc(var(--rc) - 5px));
+ position:relative;width:100%;height:100%;overflow:clip;background:var(--main);color:var(--fg);font:400 15px/21px var(--f);-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;isolation:isolate}
+#app.dark{--fg:#edf1ff;--fg2:#c0cae0;--ac:#a9c4ff;--bad:#ff9db4;--good:#7fe0a4;--warn:#ffcf87;--line:#edf1ff24;--glass:#101820c9;--edge:#ffffff1f;--sheet:#18222e}
+#app *{box-sizing:border-box;min-width:0}
+#app p,#app h2{margin:0;padding:0}
+#app button,#app input{font-family:inherit;color:inherit;touch-action:manipulation}
+#app :focus-visible{outline:3px solid var(--ac);outline-offset:2px;box-shadow:0 0 0 2px #fff}
+/* commands, fingerprints and coordinates can be selected */
+#app code,#app .sel{user-select:text;-webkit-user-select:text}
+#app code{font:500 .93em/1 ui-monospace,monospace;overflow-wrap:anywhere}
+
+/* background: the cascade, flat, at rest once the start-up is over */
+.bg{position:absolute;inset:0;z-index:-1;overflow:hidden}
+.cv{position:absolute;inset:0;width:100%;height:100%}
+.cv .s0{stop-color:#0047bb}.cv .s1{stop-color:#e59bdc}.cv .s2{stop-color:#edf1ff}
+.dark .cv .s0{stop-color:#00317f}.dark .cv .s1{stop-color:#4d3563}.dark .cv .s2{stop-color:#1b2430}
+.cv path{stroke:#fff;stroke-opacity:.16;stroke-width:1px;vector-effect:non-scaling-stroke}
+.dark .cv path{stroke-opacity:.09}
+.cv .c{stroke:none}
+
+/* header: the logo straight on the background, and the line of the link with the PC */
+.top{position:absolute;inset:0 0 auto;height:calc(var(--st) + 46px);z-index:4;pointer-events:none}
+.top>svg{position:absolute;left:50%;top:var(--st);width:270px;height:39px;margin-left:-135px;overflow:visible;transform-origin:50% 13px}
+.top .ln{transition:stroke .3s}
+
+/* scroller, glass plates and tiles */
+#scr{position:absolute;inset:0;z-index:1;--ft:calc(var(--st) + 52px);--fb:calc(var(--gp) + 80px);padding:var(--ft) 16px var(--fb);scroll-padding:var(--ft) 0 var(--fb);clip-path:inset(var(--ft) 16px var(--fb) round var(--r));overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:none}
+#scr::-webkit-scrollbar{display:none}
+.nt #scr{clip-path:inset(var(--ft) 16px 0 round var(--r) var(--r) 0 0)}
+#in{position:relative;display:flex;flex-direction:column;gap:10px;min-height:100%}
+#pl{position:absolute;left:16px;right:16px;top:0;pointer-events:none}
+.plate{position:absolute;left:0;right:0;top:0;height:0;border-radius:var(--r);background:var(--glass);box-shadow:inset 0 0 0 1px var(--edge),0 8px 26px #0047bb24}
+#pl.mv .plate{transition:transform .34s var(--ease),height .34s var(--ease),opacity .2s}
+.ti{position:relative;border-radius:var(--r);padding:16px;transition:opacity .17s}
+#in.out .ti{opacity:0;transition-duration:.1s}
+.ti.e{padding:7px}
+.bez{padding:7px 7px 0}
+.card{padding:20px 9px 9px;text-align:center}
+#app .card h2+p{margin:4px 0 16px}
+.card p+.b{margin-top:18px}
+.grow{flex:1;display:flex;flex-direction:column;justify-content:center}
+
+/* text */
+#app h2{font:500 21px/27px var(--f);color:var(--ac);letter-spacing:-.01em}
+.d{color:var(--fg2)}.ok{color:var(--good)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+.s{font-size:14px;line-height:19px}
+.nu{font-variant-numeric:tabular-nums}
+.ctr{text-align:center}
+#app .mt{margin-top:12px}#app .m8{margin-top:8px}#app .m6{margin-top:6px}#app .m4{margin-top:4px}
+.dt::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:7px;vertical-align:1.5px}
+
+/* buttons */
+.b{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;min-height:52px;border-radius:var(--r);border:1px solid color-mix(in srgb,var(--ac) 42%,transparent);background:#ffffff66;color:var(--ac)!important;font:500 16px/20px var(--f);padding:8px 14px;cursor:pointer;transition:transform .12s,background .15s,opacity .15s}
+.dark .b{background:#ffffff14}
+.b:active,.tl:active{transform:scale(.975)}
+.b.p{background:var(--main);border-color:var(--main);color:#fff!important}
+.dark .b.p{background:#2362d6}
+.b.r{color:var(--bad)!important;border-color:color-mix(in srgb,var(--bad) 45%,transparent)}
+.b.r.p{background:#9b2947;border-color:#9b2947;color:#fff!important}
+.b.q{background:none;border-color:#0000;min-height:44px}
+.b:disabled{opacity:.42;cursor:default;transform:none}
+.b svg,.ico{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+a.lk1{color:var(--ac);font-weight:500;text-underline-offset:3px}
+
+/* the PC: a dark outline and the cascade inside. Shut, the twelve bands stand straight and cover the screen; open, they fall into the curves */
+.mon{position:relative;border-radius:var(--r);padding:5px;background:#101820}
+.mon .sc{position:relative;aspect-ratio:16/9.4;border-radius:8px;overflow:hidden;background:#101820}
+.foot{height:13px;width:54px;margin:0 auto;background:#101820}
+.base{height:4px;width:124px;border-radius:2px;margin:0 auto;background:#101820}
+.dark .mon{background:#05080d;box-shadow:0 0 0 1px #ffffff2e}
+.dark .foot,.dark .base{background:#8a93a3}
+.cas{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;transition:opacity .4s}
+.cas path{stroke:#fff;stroke-opacity:.2;stroke-width:1px;vector-effect:non-scaling-stroke}
+.cas .h{transition:transform .8s cubic-bezier(.5,0,.15,1)}
+.cas.gone .l{transform:translateX(-1300px)}.cas.gone .r{transform:translateX(1300px)}
+.dead .cas{opacity:0}
+.lk{position:absolute;left:50%;top:50%;width:46px;height:46px;margin:-23px;border-radius:12.5px;background:#edf1ff;color:#0047bb;display:grid;place-items:center;transition:opacity .3s .25s,transform .5s var(--ease) .25s}
+.lk.no{opacity:0;transform:scale(.7);transition-delay:0s}
+
+/* large state and battery */
+.stt{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;padding:14px 9px 8px}
+.big{font:500 40px/44px var(--f);letter-spacing:-.045em;color:var(--ac)}
+.bty{--c:var(--ac);text-align:right;flex:none}
+.bty.lo{--c:var(--bad)}
+.bty>div{display:flex;align-items:center;gap:9px;justify-content:flex-end}
+.bty b{font:500 22px/26px var(--f);letter-spacing:-.03em;color:var(--c)}
+.bty small{font-size:14px;letter-spacing:0}
+.btc{position:relative;width:50px;height:24px;border:1.5px solid color-mix(in srgb,var(--c) 50%,transparent);border-radius:8px;padding:2.5px;margin-right:4px}
+.btc::after{content:"";position:absolute;right:-5px;top:6px;width:3px;height:9px;border-radius:0 2px 2px 0;background:color-mix(in srgb,var(--c) 50%,transparent)}
+.btc i{display:grid;place-items:center;height:100%;border-radius:4.5px;background:linear-gradient(90deg,#0047bb,#7a6bd6 60%,#e59bdc) 0/43px;transition:width .6s}
+.lo .btc i{background:#9b2947}
+.btc svg{width:14px;height:14px}
+
+/* rows, and the rows of Protect that open */
+.rw{display:flex;align-items:center;gap:12px;min-height:58px;padding:9px 0;width:100%;border:0;background:none;text-align:left;font:inherit;color:inherit}
+.rw+.rw{border-top:1px solid var(--line)}
+button.rw{cursor:pointer}
+.rw>div{flex:1}
+.rw b{font:500 15.5px/21px var(--f);display:block}
+.rw span.s{display:block}
+.rw .ico{color:var(--ac)}
+.rw .ch{width:18px;height:18px;opacity:.6;transition:transform .3s}
+.ti>.rw:first-child{margin-top:-9px}.ti>.rw:last-child{margin-bottom:-9px}
+.sep{border-top:1px solid var(--line);margin-top:14px}
+.fine{margin-top:0;padding-top:14px}
+.tl{transition:transform .12s}
+.fold>.rw{margin:-9px 0}
+.ex{display:grid;grid-template-rows:0fr;transition:grid-template-rows .34s var(--ease);margin:0 -4px}
+.ex>div{overflow:hidden;padding:0 4px;visibility:hidden;opacity:0;transition:opacity .2s,visibility 0s .34s}
+.op>.ex{grid-template-rows:1fr}
+.op>.ex>div{visibility:visible;opacity:1;transition:opacity .24s .1s}
+.op>.rw .ch{transform:rotate(90deg)}
+.ex .bd{padding:6px 0 4px}
+.sg,.stp{border:1px solid color-mix(in srgb,var(--ac) 34%,transparent);border-radius:13px;background:#ffffff40}
+.dark .sg,.dark .stp{background:#ffffff0d}
+.sg{display:flex;padding:3px;gap:2px}
+.sg button{flex:1;min-height:44px;border:0;border-radius:10px;background:none;font:500 14px/18px var(--f);cursor:pointer;padding:0 2px;color:var(--fg2);transition:background .2s,color .2s}
+#app .sg [aria-pressed=true]{background:var(--main);color:#fff}
+.num{min-height:62px}
+.stp{display:flex;align-items:center;flex:none!important}
+.stp button{width:46px;height:46px;border:0;background:none;font:500 22px/1 var(--f);color:var(--ac)!important;cursor:pointer}
+.stp button:disabled{opacity:.3}
+.stp b{min-width:26px;text-align:center;font:500 18px var(--f)}
+#app .ban{border-radius:12px;padding:11px 13px;background:#0047bb14;margin-top:10px}
+#app .ban.a{background:#9b29471f;color:var(--bad)}
+#app .ban.w{background:#c477001f;color:var(--warn)}
+#app .q+.ban{margin-top:4px}
+#app.dark .ban{background:#ffffff14}#app.dark .ban.a{background:#ff9db424}#app.dark .ban.w{background:#ffcf8724}
+
+/* volume, the reach: the arcs are a drawing over a real range field */
+.lvl{display:flex;justify-content:space-between}
+.vol{position:relative;height:96px;margin:10px 0 4px}
+#app .vol input{position:absolute;inset:0 0 0 52px;width:calc(100% - 52px);height:100%;margin:0;opacity:0;cursor:pointer;-webkit-appearance:none;appearance:none;touch-action:pan-y}
+.vol:has(input:focus-visible){outline:3px solid var(--ac);outline-offset:4px;border-radius:8px}
+.vol input::-webkit-slider-thumb{-webkit-appearance:none;width:1px;height:1px}
+.vol input::-moz-range-thumb{width:1px;height:1px;border:0}
+.vz{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;display:block}
+.vz path{fill:none;stroke:color-mix(in srgb,var(--ac) 17%,transparent);stroke-linecap:round}
+.src{position:absolute;left:0;top:26px;width:44px;height:44px;border-radius:22px;background:#0047bb;color:#fff;display:grid;place-items:center;pointer-events:none}
+.dark .src{background:#2461d8}
+
+/* Activity: the answer, with one wine band for each attempt, then the thread. Wide and blue is open, a thin pink line is locked, dots are off or asleep */
+.hero{position:relative;height:112px;border-radius:8px;overflow:hidden}
+.hero.dead{background:#101820}
+.tr{position:absolute;inset:0;display:flex}
+.tr i{flex:1;transform:translateY(101%);background:linear-gradient(#9b294700,#9b2947 55%);transition:transform .7s var(--ease)}
+.tr i.on{transform:none;animation:tru .8s .25s var(--ease) backwards}
+@keyframes tru{from{transform:translateY(101%)}}
+.vd{padding:14px 9px 9px}
+#app .vd h2{font-size:24px;line-height:30px}
+#app .vd h2.bad{color:var(--bad)}
+#app .vd h2+p{margin-top:3px}
+.th{margin:8px 0 0;padding:0;list-style:none}
+.th li{display:flex;gap:12px}
+.th time{width:40px;flex:none;font:500 14px/21px var(--f);color:var(--fg2);padding-top:4px}
+.th div{flex:1;padding:3px 0 12px}
+.th b{font:500 15.5px/21px var(--f);display:block}
+.th span{display:block}
+.th i{position:relative;flex:none;width:22px;display:flex;justify-content:center}
+.th i::before{content:"";width:22px;border-radius:7px;margin:3px 0;background:#0047bb}
+.dark .th .k2>i::before{background:#6f9bff}
+.th .k1>i::before{width:4px;border-radius:2px;background:#e59bdc}
+.th .k0>i::before{width:0;border-left:3px dotted color-mix(in srgb,var(--fg2) 60%,transparent);background:none!important;border-radius:0}
+.th .j>i::before{margin-top:-3px;border-top-left-radius:0;border-top-right-radius:0}
+.th li:has(+.j)>i::before{margin-bottom:0;border-bottom-left-radius:0;border-bottom-right-radius:0}
+.th em{position:absolute;top:4px;left:50%;width:22px;height:22px;margin-left:-11px;border-radius:11px;background:#9b2947;color:#fff;font:600 13px/22px var(--f);text-align:center;box-shadow:0 0 0 2px #edf1ff}
+.dark .th em{box-shadow:0 0 0 2px #18222e}
+
+/* camera */
+.cam{position:relative;aspect-ratio:480/362;border-radius:10px;overflow:hidden;background:#0b1430}
+.cam .im{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity .2s .5s;cursor:zoom-in}
+.cam.v .im,.full .im{opacity:1;transition:none}
+.full .im{cursor:zoom-out}
+.cam .cp{position:absolute;left:10px;top:10px;padding:5px 11px;border-radius:9px;background:#0c1b45c7;color:#fff;font:500 14px/19px var(--f)}
+.cam .cp::before{background:#ff7d98}
+.cam .tl2{position:absolute;right:9px;bottom:9px}
+.tl2{width:44px;height:44px;border-radius:12px;border:0;background:#0c1b45c7;color:#fff!important;display:grid;place-items:center;cursor:pointer}
+.full{position:absolute;inset:0;z-index:12;container-type:size;background:#060b14;animation:fin .28s}
+@keyframes fin{from{opacity:0}}
+.full .cam{position:absolute;left:50%;top:50%;border-radius:0;transform:translate(-50%,-50%)}
+.full .up{width:100%}
+.full .side90{width:min(100cqh,132.5cqw);transform:translate(-50%,-50%) rotate(90deg)}
+.full .x1{position:absolute;right:16px;top:calc(var(--st) + 12px)}
+.full .x2{position:absolute;left:16px;right:16px;bottom:calc(var(--sb) + 18px);display:flex;gap:10px}
+
+/* the map: a tile, then the whole screen */
+.mpw{position:relative;height:216px;border-radius:9px;overflow:hidden;isolation:isolate}
+.map{--ld:#e7ecfb;--sm:#f6f8ff;--rd:#fff;--cs:#c3cff2;--wa:#a9c1fb;--pk:#f1d3ee;--hs:#d3dcf6;--lt:#33445f;--lw:#0047bb;--lp:#7c3a74;--pn:#0047bb;--ac2:#0047bb;position:absolute;inset:0;border-radius:9px;overflow:hidden;background:var(--ld)}
+.dark .map{--ld:#17212f;--sm:#223044;--rd:#3a4b66;--cs:#101820;--wa:#0a3a8c;--pk:#3b2c4b;--hs:#26344a;--lt:#cfdaf0;--lw:#a9c4ff;--lp:#f0b4e8;--pn:#2461d8;--ac2:#a9c4ff}
+.map svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.map path{fill:none;stroke-linecap:round;stroke-linejoin:round}
+.map .ld{fill:var(--ld)}.map .wa{fill:var(--wa)}.map .pk{fill:var(--pk)}.map .hs{fill:var(--hs)}
+.map .sm{stroke:var(--sm);stroke-width:9}
+.map .cs{stroke:var(--cs);stroke-width:25}
+.map .rd{stroke:var(--rd);stroke-width:19}
+.map .tw{stroke:var(--lp);stroke-width:7;stroke-opacity:.55}
+.map text{font:500 12px var(--f);text-anchor:middle;fill:var(--lt);paint-order:stroke;stroke:var(--ld);stroke-width:3px;stroke-linejoin:round}
+.map .w{fill:var(--lw);stroke:var(--wa);stroke-width:2px}.map .p{fill:var(--lp);stroke:var(--pk)}.map .r{stroke:var(--rd)}
+.map .ac{fill:var(--ac2);fill-opacity:.2;stroke:var(--ac2);stroke-width:1.5px;vector-effect:non-scaling-stroke;transform-origin:0 0;animation:acg 1.1s .25s var(--ease) backwards}
+@keyframes acg{from{transform:scale(0);opacity:0}}
+.map .pt{fill:var(--pn);stroke:#fff;stroke-width:2}
+.map .pn{animation:png .7s .1s var(--ease) backwards}
+@keyframes png{from{transform:translateY(-16px);opacity:0}}
+.map .pn>*{fill:var(--pn)}
+.map .pn .o{fill:none;stroke:#fff;stroke-width:2}
+.map .cr{position:absolute;left:8px;bottom:7px;font:500 12px/18px var(--f);color:var(--lt);background:color-mix(in srgb,var(--ld) 82%,transparent);border-radius:6px;padding:0 6px;pointer-events:none}
+.mpo{position:absolute;inset:0;width:100%;border:0;background:none;padding:0;cursor:zoom-in;z-index:1;border-radius:9px}
+#app .mpo:focus-visible{outline-offset:-3px;box-shadow:none}
+.mpo svg{position:absolute;right:8px;bottom:8px;width:36px;height:36px;padding:8px;border-radius:10px;background:var(--sheet);color:var(--ac)}
+.whr{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px}
+.whr b{display:block;font:500 17px/23px var(--f)}
+.whr span{display:block}
+.cpy{flex:none;min-height:44px;padding:0 14px;border-radius:12.5px;border:1px solid color-mix(in srgb,var(--ac) 42%,transparent);background:none;color:var(--ac)!important;font:500 15px var(--f);cursor:pointer}
+.mf{container-type:normal;background:none;animation:none;overflow:hidden}
+.mf .map{border-radius:0;touch-action:none;cursor:grab}
+.mf .map:active{cursor:grabbing}
+.mf .ac,.mf .pn{animation:none}
+.mf .tl2{background:var(--sheet);color:var(--ac)!important;font:500 24px/1 var(--f);box-shadow:inset 0 0 0 1px var(--edge),0 3px 14px #0a1c5533}
+.mf .tl2 svg{width:21px;height:21px}
+.mzs{position:absolute;right:16px;top:calc(var(--st) + 76px);display:grid;gap:8px}
+.mpc{position:absolute;left:16px;right:16px;bottom:var(--gp);padding:8px 14px 14px;background:var(--sheet);border-radius:26px 26px max(26px,var(--rc)) max(26px,var(--rc));box-shadow:0 8px 30px #0a1c5533}
+.mpc .whr{margin-top:6px}
+.mf .cr{left:auto;right:12px;bottom:calc(var(--gp) + 146px)}
+.mf .x1,.mf .mzs{animation:fin .25s .3s backwards;transition:opacity .12s}
+.mf.cl .x1,.mf.cl .mzs{opacity:0}
+/* the text of the clock is white on iPhone, so in light mode a strip in the colour of the header stays under it */
+#app:not(.dark) .mf::before{content:"";position:absolute;inset:0 0 auto;height:var(--st);z-index:1;background:var(--main)}
+
+/* tab bar: only the corners near the corners of the screen follow them */
+#tb{position:absolute;left:16px;right:16px;bottom:var(--gp);height:70px;padding:5px;z-index:5;display:flex;background:var(--sheet);border-radius:17.5px 17.5px var(--rc) var(--rc);box-shadow:inset 0 0 0 1px var(--edge),0 8px 30px #0047bb38;transition:transform .4s var(--ease)}
+#tb.off{transform:translateY(160%)}
+#tb .mk{position:absolute;left:5px;top:5px;height:60px;width:calc((100% - 10px)/5);transition:transform .36s var(--ease),width .36s var(--ease)}
+#tb .mk::before{content:"";display:block;height:100%;border-radius:12.5px;background:#0047bb;transition:border-radius .36s var(--ease)}
+#tb [data-i="0"]::before{border-bottom-left-radius:var(--ri)}
+#tb [data-i="4"]::before{border-bottom-right-radius:var(--ri)}
+#tb button{position:relative;flex:1;height:60px;border:0;background:none;color:var(--fg2);font:500 12.5px/15px var(--f);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:0 0 5px;cursor:pointer;transition:color .2s}
+#tb button:last-of-type{flex:1.14;padding-right:4px}
+#tb button svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+#tb [aria-current]{color:#fff}
+#tb em{position:absolute;left:50%;top:3px;margin-left:7px;min-width:17px;height:17px;border-radius:9px;background:#9b2947;color:#fff;font:600 12px/17px var(--f);text-align:center}
+#app #tb :focus-visible{outline-offset:-3px;border-radius:12.5px;box-shadow:none}
+
+/* sheets, waiting mark, message at the bottom */
+#ov{position:absolute;inset:0;z-index:10;visibility:hidden;transition:visibility 0s .32s}
+#ov.on{visibility:visible;transition-delay:0s}
+.scm{position:absolute;inset:0;background:#0a1438;opacity:0;transition:opacity .3s}
+#ov.on .scm{opacity:.5}
+.sh{position:absolute;inset:auto 16px var(--gp);max-height:86%;overflow:auto;padding:24px 16px 16px;background:var(--sheet);border-radius:26px 26px max(26px,var(--rc)) max(26px,var(--rc));box-shadow:inset 0 0 0 1px var(--edge),0 -10px 50px #0a1c5566;transform:translateY(calc(100% + var(--gp) + 10px));transition:transform .4s var(--ease)}
+#ov.on .sh{transform:none}
+#app .sh h2{margin-bottom:6px}
+.sh .b{margin-top:10px}.sh .fst{margin-top:20px}
+.wt{position:relative;height:3px;width:132px;border-radius:2px;margin:22px auto 4px;background:color-mix(in srgb,var(--ac) 18%,transparent);overflow:hidden}
+/* under a button the mark sits in the gap above the line, so nothing moves when it comes and goes */
+.ti .wt{margin:5px auto -8px}
+.hold{height:52px;display:grid;place-items:center}
+.hold .wt{margin:0}
+.wt i{position:absolute;inset:0;width:44px;border-radius:2px;background:var(--ac);animation:go 1.3s ease-in-out infinite alternate}
+@keyframes go{to{transform:translateX(88px)}}
+.dots{display:flex;gap:6px;justify-content:center;margin-bottom:16px}
+.dots i{width:7px;height:7px;border-radius:4px;background:color-mix(in srgb,var(--ac) 30%,transparent);transition:width .3s}
+.dots i.on{width:22px;background:var(--ac)}
+.tm{padding:0 26px 18px}
+.tm~p{min-height:63px}
+#ts{position:absolute;left:50%;bottom:calc(var(--gp) + 82px);transform:translate(-50%,14px);opacity:0;transition:opacity .2s,transform .3s var(--ease);background:#0c1b45f2;color:#fff;border-radius:14px;padding:11px 17px;font:500 15px/20px var(--f);z-index:9;pointer-events:none;width:max-content;max-width:calc(100% - 32px);text-align:center}
+#ts.on{opacity:1;transform:translate(-50%,0)}
+.in1{width:100%;height:56px;border-radius:14px;border:1px solid color-mix(in srgb,var(--ac) 45%,transparent);background:#ffffff99;text-align:center;font:500 22px/1 var(--f)!important;letter-spacing:.09em;text-transform:uppercase;user-select:text;-webkit-user-select:text}
+.dark .in1{background:#ffffff14}
+
+/* the lock screen of the phone, to show the notifications */
+.osl{position:absolute;inset:0;z-index:14;color:#fff;padding:92px 12px 0;background:linear-gradient(#0047bb,#e59bdc 67%,#edf1ff)}
+.osl .h{font:500 84px/88px var(--f);text-align:center;letter-spacing:-.04em}
+#app .osl .dy{text-align:center;font-size:18px;margin-bottom:34px}
+.ntf{width:100%;border:0;display:flex;gap:12px;text-align:left;background:#edf1ffd9;color:#101820!important;border-radius:20px;padding:13px 14px;margin-bottom:9px;font:400 15px/20px var(--f);cursor:pointer}
+.ntf svg{width:38px;height:38px;border-radius:9px;flex:none}
+.ntf div{flex:1}
+.ntf b{font-weight:600;display:flex;justify-content:space-between;gap:8px}
+.ntf b span{font-weight:400;font-size:13px;color:#46546e;white-space:nowrap}
+
+/* what the phone itself draws: clock, camera hole, line at the bottom */
+.os1{position:absolute;inset:0 0 auto;height:47px;z-index:13;color:#fff;font:600 16px/47px var(--f);pointer-events:none;padding:4px 30px 0;display:none;justify-content:space-between}
+.fr .os1{display:flex}
+.os1::before{content:"";position:absolute;left:50%;top:11px;width:112px;height:31px;margin-left:-56px;border-radius:16px;background:#000}
+.os1 svg{width:66px;height:47px}
+.nd .os1{padding:4px 18px 0}
+.nd .os1::before{width:15px;height:15px;top:17px;margin-left:-8px}
+.fr::after{content:"";position:absolute;left:50%;bottom:8px;width:134px;height:5px;margin-left:-67px;border-radius:3px;background:#101820;z-index:15;pointer-events:none}
+.fr.dark::after{background:#edf1ff}
+
+@media(prefers-reduced-motion:reduce){#app *,#app *::before{animation:none!important;transition-duration:.01s!important;transition-delay:0s!important}}
+</style>
+</head>
+<body>
+<main>
+<div class="stage"><div id="dev"><div id="app">
+ <div class="bg" aria-hidden="true"></div>
+ <div id="scr"><div id="pl" aria-hidden="true"></div><div id="in"></div></div>
+ <header class="top"><svg viewBox="0 0 270 39" role="img" aria-label="soos"><g transform="translate(66 4) scale(.2685)" fill="#EDF1FF">
+  <path d="M128.5 32H112.438V16H58.3913C54.7967 16.0001 53.9151 20.9841 57.2932 22.2078L128.5 48V56C128.5 60.4183 124.904 64 120.469 64H0V32H16.0625V48H70.1087C73.7034 48 74.585 43.0159 71.2068 41.7922L0 16V8C0 3.58172 3.59571 0 8.03125 0H128.5V32Z"/>
+  <path d="M514 32H497.938V16H443.891C440.297 16.0001 439.415 20.9841 442.793 22.2078L514 48V56C514 60.4183 510.404 64 505.969 64H385.5V32H401.562V48H455.609C459.203 48 460.085 43.0159 456.707 41.7922L385.5 16V8C385.5 3.58172 389.096 0 393.531 0H514V32Z"/>
+  <path d="M257 48C257 56.8366 249.809 64 240.938 64H144.562C135.691 64 128.5 56.8366 128.5 48H257ZM240.938 0C249.809 0 257 7.16344 257 16V32H240.938V24C240.938 19.5817 237.342 16 232.906 16H152.594C148.158 16 144.562 19.5817 144.562 24V32H128.5V16C128.5 7.16344 135.691 0 144.562 0H240.938Z"/>
+  <path d="M240.938 48H257C257 39.1634 249.809 32 240.938 32V48Z"/>
+  <path d="M257 32H273.062V40C273.062 44.4183 276.658 48 281.094 48H361.406C365.842 48 369.438 44.4183 369.438 40V32H385.5V48C385.5 56.8366 378.309 64 369.438 64H273.062C264.191 64 257 56.8366 257 48V32ZM369.438 0C378.309 0 385.5 7.16344 385.5 16H363.013V16.1594C362.494 16.0545 361.956 16 361.406 16H257C257 7.16344 264.191 0 273.062 0H369.438Z"/>
+  <path d="M273.062 16H257C257 24.8366 264.191 32 273.062 32V16Z"/></g><path class="ln" d="M66 28H204" stroke="#3DDC84" stroke-width="2.5" stroke-linecap="round"/></svg></header>
+ <nav id="tb" aria-label="Sections"><div class="mk"></div></nav>
+ <div id="ts" role="status"></div><div id="fu"></div>
+ <div id="ov"><div class="scm"></div><div class="sh" role="dialog" aria-modal="true" aria-labelledby="sht" tabindex="-1"></div></div>
+ <div id="osl"></div>
+ <div class="os1" aria-hidden="true"><span>19:42</span><svg viewBox="0 0 66 47" fill="#fff"><rect x="0" y="24" width="3.5" height="5" rx="1"/><rect x="5.5" y="21" width="3.5" height="8" rx="1"/><rect x="11" y="18" width="3.5" height="11" rx="1"/><rect x="28" y="17" width="26" height="13" rx="4" fill="none" stroke="#fff" stroke-opacity=".6"/><rect x="30" y="19" width="18" height="9" rx="2.2"/><rect x="55.5" y="21.5" width="1.8" height="4" rx=".9"/></svg></div>
+</div></div></div>
+<div class="side"><div class="hd"><button class="k" id="prev" type="button" aria-label="Previous screen">←</button><button class="k" id="next" type="button" aria-label="Next screen">→</button><span id="num"></span><button class="k" id="thm" type="button">Dark</button><button class="k" id="lst" type="button">Screens</button></div><div aria-live="polite"><h1 id="ttl"></h1><p id="txt"></p></div><nav id="list" aria-label="All screens"></nav></div>
+</main>
+<script>
+/* ---------- the phone page. One state A, one paint(): tabs, sheets, bar ---------- */
+const byId=i=>document.getElementById(i),app=byId('app'),$=s=>app.querySelector(s),calm=matchMedia('(prefers-reduced-motion:reduce)');
+const I=(d,c='ico',v=24)=>`<svg class="${c}" viewBox="0 0 ${v} ${v}" aria-hidden="true">${d}</svg>`;
+const SHIELD='<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/>',LINES='<path d="M4 6h16M4 12h16M4 18h9"/>';
+const IC={
+ lock:I('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
+ open:I('<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.6-1.7"/>'),
+ bell:I('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5h4"/>'),
+ pin:I('<path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>'),
+ siren:I('<path d="M7 18v-6a5 5 0 0 1 10 0v6M5 18h14v2.5H5zM12 3v1.5M4.5 6l1.2 1M19.5 6l-1.2 1"/>'),
+ lost:I(SHIELD+'<path d="M12 8.5v4M12 15.5v.1"/>'),
+ key:I('<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3"/>'),
+ cam:I('<rect x="3" y="7" width="13" height="10" rx="2"/><path d="M16 11l5-3v8l-5-3"/>'),
+ phone:I('<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>'),
+ out:I('<path d="M14 5H6v14h8M11 12h10M17.5 8.5L21 12l-3.5 3.5"/>'),
+ info:I('<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8v.1"/>'),
+ list:I(LINES),
+ ch:I('<path d="M9 6l6 6-6 6"/>','ico ch'),
+ full:I('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
+ turn:I('<path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3"/>'),
+ x:I('<path d="M6 6l12 12M18 6L6 18"/>'),
+ bolt:'<svg viewBox="0 0 24 24"><path d="M13.5 2.5L5 13.5h5.5L10 21.5 19 10h-5.8z" fill="#fff"/></svg>',
+ star:'<svg viewBox="0 0 508 508" aria-hidden="true"><rect width="508" height="508" fill="#EDF1FF"/><path d="M0 0H254V254H0ZM254 254H508V508H254ZM0 254C140.280 254 254 367.720 254 508H0ZM254 0H508V254C367.720 254 254 140.280 254 0Z" fill="#0047BB"/></svg>'};
+/* the five tabs: key, name, icon, size of its drawing */
+const TABS=[
+ ['pc','PC','<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/>',24],
+ ['live','Live','<path d="M13.5 22.5v2.3M9 24.8h9M6.8 14.7V9a6.75 6.75 0 0 1 13.5 0v5.7a6.75 6.75 0 0 1-13.5 0ZM13.5 5.7a3.35 3.35 0 1 0 0 6.7 3.35 3.35 0 0 0 0-6.7Z"/>',27.1],
+ ['protect','Protect',SHIELD,24],
+ ['activity','Activity',LINES,24],
+ ['settings','Settings','<path d="M11.65 4.87c.48-1.98 3.3-1.98 3.78 0a1.94 1.94 0 0 0 2.9 1.2c1.74-1.06 3.74.93 2.68 2.67a1.94 1.94 0 0 0 1.2 2.91c1.98.48 1.98 3.3 0 3.78a1.94 1.94 0 0 0-1.2 2.9c1.06 1.74-.94 3.74-2.68 2.68a1.94 1.94 0 0 0-2.9 1.2c-.48 1.98-3.3 1.98-3.78 0a1.94 1.94 0 0 0-2.9-1.2c-1.74 1.06-3.74-.94-2.68-2.68a1.94 1.94 0 0 0-1.2-2.9c-1.98-.48-1.98-3.3 0-3.78a1.94 1.94 0 0 0 1.2-2.91C5.01 7 7 5.01 8.75 6.07c1.13.69 2.59.08 2.9-1.2ZM13.54 10.15a3.39 3.39 0 1 0 0 6.78 3.39 3.39 0 0 0 0-6.78Z"/>',27.1]];
+
+/* the clock of the prototype is fixed, so the hours on screen agree with each other. Minutes from midnight; below zero is yesterday */
+const NOW=1182,LAST=1135,hm=m=>{m=(m+1440)%1440;return String(m/60|0).padStart(2,'0')+':'+String(m%60).padStart(2,'0')};
+const BASE=()=>({
+ view:'app',tab:'pc',            /* app, login or pair; the open tab */
+ pc:'locked',net:'ok',lost:false,/* locked, unlocked or none; ok, wait or off; lost mode */
+ bat:{p:82,c:'on battery'},      /* battery of the PC, null without one */
+ ask:'',                         /* what the PC was asked and has not confirmed yet: pc, cam, ring, ringstop or locate */
+ why:'',tone:'bad',              /* the line of the function in use, and its colour */
+ open:null,                      /* the open row of Protect */
+ vol:60,dur:30,ring:0,           /* volume, duration, seconds left while it rings */
+ arm:'off',thr:3,saved:3,left:0, /* off, on, ring or flash; number on screen, number kept by the PC; seconds left */
+ pos:null,mapf:false,            /* ok or err; map in full screen */
+ cam:'off',cl:120,full:false,up:true, /* off or live; seconds left; full screen, picture upright */
+ seen:false,quiet:false,mon:true,/* attempts looked at; a day without attempts; the lock screen is monitored */
+ log:[],all:false,               /* what this phone did since; the whole day is shown */
+ push:true,ios:false,            /* notifications on this phone; iPhone outside the home-screen app */
+ sheet:null,tour:0,
+ code:'7KQ4M-2XWPD',scan:true,fun:false, /* code of the link; opened by a pairing link; page came over the Internet */
+ osl:false});                    /* the lock screen of the phone */
+let A=BASE();
+const on=()=>A.net==='ok';
+
+/* the cascade of the desktop (2559 x 1449, six curves a side, 100 apart). t=0: straight bands side by side, t=1: the curves */
+const casD=(i,t)=>{const m=(a,b)=>(a+(b-a)*t).toFixed(1),x=1280*i/6,X=680+100*i,Y=1349+100*i;return`M${m(x,X)} -5C${m(x,X)} ${m(500,700+40*i)} ${m(x,X-190)} ${m(1000,Y-20)} ${m(x,X-800)} ${m(1460,Y)}V2100H1420V-5Z`};
+const SIX=[0,1,2,3,4,5];
+const cas=(t,c='')=>`<svg class="cas ${c}" data-t="${t}" data-f="${t}" viewBox="0 0 2559 1449" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="cs" x2="0" y2="1"><stop stop-color="#E59BDC"/><stop offset="1" stop-color="#0047BB"/></linearGradient>${SIX.map(i=>`<linearGradient id="cb${i}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="2318"><stop stop-color="#0047BB"/><stop offset="${((.62+.066*i)/1.6).toFixed(3)}" stop-color="#E59BDC"/><stop offset="${((.9+.12*i)/1.6).toFixed(3)}" stop-color="#EDF1FF"/></linearGradient>`).join('')}<clipPath id="cc"><path d="M-9-9H1280.5V2200H-9Z"/></clipPath></defs>${c.startsWith('cov')?'':'<rect width="2559" height="1449" fill="url(#cs)"/>'}${['l','r'].map(s=>`<g class="h ${s}"><g${s==='r'?' transform="translate(2559 0) scale(-1 1)"':''} clip-path="url(#cc)">${SIX.map(i=>`<path fill="url(#cb${i})" d="${casD(i,t)}"/>`).join('')}</g></g>`).join('')}</svg>`;
+/* a change of state pours the bands from one shape to the other */
+const pour=()=>app.querySelectorAll('.cas').forEach(e=>{const to=+e.dataset.t;if(e._t===undefined)e._t=+e.dataset.f;if(e._t===to||e._go===to)return;
+ e._go=to;const from=e._t,t0=performance.now(),P=e.querySelectorAll('g path');
+ const f=n=>{if(e._go!==to||!e.isConnected)return;const u=calm.matches?1:Math.min(1,(n-t0)/900),k=u<.5?4*u*u*u:1-Math.pow(-2*u+2,3)/2;e._t=from+(to-from)*k;P.forEach((p,i)=>p.setAttribute('d',casD(i%6,e._t)));if(u<1)requestAnimationFrame(f);else e._go=undefined};
+ requestAnimationFrame(f)});
+
+/* parts of a screen */
+const B=(a,t,c='',off=false)=>`<button type="button" class="b ${c}" data-a="${a}"${off?' disabled':''}>${t}</button>`;
+const TI=(h,c='')=>`<section class="ti ${c}">${h}</section>`;
+const RW=(ic,t,s,a='')=>{const h=`${ic}<div><b>${t}</b>${s?`<span class="s d">${s}</span>`:''}</div>`;return a?`<button type="button" class="rw tl" data-a="${a}">${h}${IC.ch}</button>`:`<div class="rw">${h}</div>`};
+const WT='<div class="wt" aria-hidden="true"><i></i></div>';
+const LINE=(t,c='d',live=true)=>t?`<p class="s ctr mt ${c}"${live?' role="status"':''}>${t}</p>`:'';
+const ASKED='Asked. Waiting for the PC…',MUTE='The PC does not answer.',NOMON='The lock screen is not monitored on this PC, so soos cannot see attempts there. See <code>lock_screen_programs</code> in <code>remote.toml</code>.';
+const plural=(n,w)=>`${n} ${w}${n>1?'s':''}`,pw=n=>plural(n,'wrong password');
+const WHERE=()=>`<div class="whr"><p class="nu"><b class="sel">12.345600, 65.432100</b><span class="s d">Within 35 m, today at ${hm(NOW)}</span></p><button type="button" class="cpy" data-a="copy">Copy</button></div>`;
+const MAPS=()=>`<div class="two mt">${ND?B('maps:the maps app of the phone','Open in maps','p'):B('maps:Apple Maps','Apple Maps','p')}${B('maps:Google Maps','Google Maps','p')}</div>`;
+const monitor=(shut,dead)=>`<div class="mon"><div class="sc${dead?' dead':''}">${cas(shut?0:1)}<div class="lk${shut&&!dead?'':' no'}">${IC.lock}</div></div></div><div class="foot"></div><div class="base"></div>`;
+const battery=()=>{const b=A.bat;if(!b||!on())return'';const lo=b.p<=20&&b.c==='on battery',w=lo?'Low, on battery':b.c[0].toUpperCase()+b.c.slice(1);
+ return`<div class="bty${lo?' lo':''}" role="img" aria-label="Battery of the PC: ${b.p} %. ${w}"><div><b class="nu">${b.p}<small>%</small></b><span class="btc"><i style="width:${b.p}%">${b.c==='charging'?IC.bolt:''}</i></span></div><span class="s d">${w}</span></div>`};
+
+/* what happened on the PC: [from, state, how], 2 open, 1 locked, 0 off or asleep. A.log holds what this phone did since */
+const day=()=>{const face='with your face',d=A.quiet?[[0,1],[488,2,face],[745,1],[792,2,face],[1121,1]]
+  :[[-358,0,'Wi-Fi turned off'],[-354,1],[-132,2,face],[34,1],[40,0,'Shut down or crashed'],[475,1],[482,2,''],[625,1],[664,2,'from a phone, over the Internet'],[747,1],[750,0,'Asleep'],[800,1],[804,2,face],[1026,1],[1039,2,face],[1121,1]],x=A.log;
+ if(x.length?x[0][1]===1:A.pc==='unlocked')d.push([1160,2,face]);
+ d.push(...x);return d.map((p,i)=>({a:p[0],b:d[i+1]?.[0]??NOW,k:p[1],by:p[2],now:i===d.length-1}))};
+const dur=m=>m<60?m+' min':(m/60|0)+' h'+(m%60?' '+m%60+' min':'');
+/* wrong passwords: minute, count, place. The page knows nothing after the last answer of the PC */
+const tries=()=>A.quiet?[]:[{t:843,n:1,w:'With sudo'},...(A.mon?[{t:1152,n:2,w:'On the lock screen'}]:[])].filter(f=>on()||f.t<=LAST);
+const sum=F=>F.reduce((a,f)=>a+f.n,0),waiting=()=>A.seen?0:sum(tries()),low=s=>s[0].toLowerCase()+s.slice(1);
+
+const S={
+ pc:()=>{const ok=on(),none=A.pc==='none',shut=A.pc==='locked',busy=A.ask==='pc',n=waiting(),last=tries().at(-1),
+   [big,sub]=!ok?A.net==='wait'?['Connecting','Reaching your PC']:['Unreachable','Off, asleep or without network']:none?['No session','Nobody is signed in on the PC']:shut?['Locked','Active session']:['Unlocked','Active session, idle for 4 min'];
+  return TI(`<div class="bez">${monitor(ok&&shut,!ok||none)}</div><div class="stt"><div><p class="big" role="status">${big}</p><p class="s d">${sub}</p></div>${battery()}</div>`,'e')
+  +TI((!ok||none?B('retry','Try again','p'):shut?B('unlock',IC.open+'Unlock the PC','p',A.lost||busy):B('lock',IC.lock+'Lock now','p',busy))+(busy?WT:'')
+   +LINE(busy?ASKED:A.why||(!ok?'Last answer at '+hm(LAST):A.lost?'Lost mode is on. Only the password opens this PC.':'Updated 3 s ago'),!busy&&A.why?A.tone:'d'))
+  +(!ok?'':TI(n?RW(IC.lost,`<span class="bad">${plural(n,'failed password')}</span>`,`Last at ${hm(last.t)}, ${low(last.w)}`,'tab:activity'):A.mon?RW(IC.info,'All quiet','No failed password to look at','tab:activity'):RW(IC.info,NOMON,'','tab:activity')))},
+
+ live:()=>{const v=A.cam==='live',go=A.ask==='cam',busy=A.ask==='pc',no=!on()?MUTE:A.pc==='none'?'Nobody is signed in on the PC.':'',ref=!no&&A.pc==='unlocked';
+  return TI(`<div class="cam${v?' v':''}"><canvas class="im" width="960" height="724" data-a="full"></canvas>${cas(0,v?'cov gone':'cov')}${v?`<span class="cp dt nu">Live, ${A.cl/60|0}:${String(A.cl%60).padStart(2,'0')} left</span><button type="button" class="tl2" data-a="full" aria-label="Full screen">${IC.full}</button>`:''}</div>`,'e')
+  +TI(`<h2>${v?'Camera of the PC':ref?'The PC is unlocked':'See through the PC'}</h2><p class="d m4"${go?' style="min-height:42px"':''}>${no||(v?'The camera light of the PC is on. Nothing is recorded.':go?'Starting the camera…':ref?'The camera view works only while the PC is locked, so nobody is watched at their desk.':'Two minutes at most. The camera light of the PC turns on, and nothing is recorded.')}</p>`
+   +(go?`<div class="hold mt">${WT}</div>`:`<div class="mt">${v?B('camstop','Stop the view'):ref?B('lock',IC.lock+'Lock the PC','p',busy)+(busy?WT:''):B('cam',IC.cam+'Start the view','p',no)}</div>`)+LINE(busy?ASKED:A.why,busy?'d':A.tone))},
+
+ protect:()=>{const X=(k,ic,t,s,h)=>`<section class="ti fold${A.open===k?' op':''}"><button type="button" class="rw tl" data-a="open:${k}" aria-expanded="${A.open===k}">${ic}<div><b>${t}</b><span class="s d">${s}</span></div>${IC.ch}</button><div class="ex"><div><div class="bd">${h}</div></div></div></section>`,
+   hot=t=>`<span class="bad dt nu">${t}</span>`,off=!on(),mute=off?LINE(MUTE):'',r=A.ring>0,siren=A.arm==='ring',armed=A.arm!=='off',look=A.ask==='locate';
+  return X('ring',IC.bell,'Find my PC',r?hot(`Ringing, ${A.ring} s left`):siren?hot('The intruder alarm is ringing'):'It rings at the volume you choose',
+   `<p class="s d nu lvl"><span>Volume</span><span>${A.vol} %</span></p><div class="vol"><svg class="vz" data-v="${A.vol}" data-r="${r?1:0}" aria-hidden="true"></svg><div class="src">${IC.bell}</div><input type="range" min="1" max="100" value="${A.vol}" data-i="vol" aria-label="Volume" aria-valuetext="${A.vol} %"${r?' disabled':''}></div>`
+   +(r?B('ringstop','Stop the ring','r p mt',A.ask==='ringstop')+(A.ask==='ringstop'?WT+LINE('Stopping the ring…'):LINE(`Ringing on the PC speakers, ${A.ring} s left`,'d nu',false))
+    :`<div class="sg mt" role="group" aria-label="Duration">${[[5,'5 s'],[15,'15 s'],[30,'30 s'],[60,'1 min'],[120,'2 min']].map(([v,t])=>`<button type="button" data-a="dur:${v}" aria-pressed="${A.dur===v}">${t}</button>`).join('')}</div>`
+     +B('ring',IC.bell+'Ring the PC','p mt',off||siren||A.ask==='ring')+(A.ask==='ring'?WT+LINE('Starting the ring…'):off?mute:siren?LINE('The PC is already ringing'):''))
+   +'<p class="s d mt">With headphones plugged in, the PC rings in the headphones.</p>')
+  +X('locate',IC.pin,'Locate this PC',A.pos==='ok'?'Position found at '+hm(NOW):'Only when you ask, never stored',
+   A.pos==='ok'?`<div class="mpw"><div class="map"></div><button type="button" class="mpo" data-a="mapf" aria-label="Map of the position. Open it in full screen">${IC.full}</button></div>${WHERE()}<p class="s d mt">Your position goes to the app you choose.</p>${MAPS()}${B('locate','Ask again','q')}<p class="ban w s">In case of theft, give this to the police. Do not go there yourself.</p>`
+   :`<p class="s d">One position, shown here only. The PC must be on and online: a closed lid or a switched-off PC cannot answer.</p>${A.pos==='err'&&!look?'<p class="ban w s">No position within 15 seconds. The Wi-Fi of the PC may be off.</p>':''}${B('locate',IC.pin+'Locate this PC','p mt',off||look)}${look?WT+LINE('Looking for the position, up to 15 seconds'):mute}`)
+  +X('alarm',IC.siren,'Intruder alarm',siren?hot(`Ringing, ${A.left} s left`):A.arm==='flash'?hot('It went off, the screen flashes'):armed?'<span class="ok dt">Armed</span>':'Off',
+   (siren?`<p class="ban a s">Someone typed ${pw(A.saved)} on the lock screen. The PC rings at full volume.</p>${B('astop','Stop the sound','r p mt')}`:A.arm==='flash'?'<p class="ban a s">The sound is over. The lock screen flashes until you disarm the alarm or unlock the PC.</p>':'')
+   +`<div class="rw num"><div><b>Wrong passwords before it rings</b><span class="s d">Counted on the lock screen only</span></div><div class="stp" role="group" aria-label="Wrong passwords before it rings"><button type="button" data-a="thr:-1" aria-label="Less"${off||A.thr<2?' disabled':''}>−</button><b class="nu">${A.thr}</b><button type="button" data-a="thr:1" aria-label="More"${off||A.thr>9?' disabled':''}>+</button></div></div>`
+   +(A.thr!==A.saved?B('thrsave','Save '+pw(A.thr),'mt',off):'')+(armed?B('disarm','Disarm the alarm','mt',off):B('arm',IC.siren+'Arm the alarm','p mt',off))+mute
+   +`<p class="s d mt">${armed?'Disarming stops the alarm. It never unlocks the PC.':'It rings for 30 seconds. A closed lid or a switched-off PC cannot ring.'}</p>`)
+  +X('lost',IC.lost,'Lost mode',A.lost?hot('On, sent at '+hm(NOW)):'Only the password opens the PC',
+   A.lost?'<p class="ban a s">Face, phone and security key no longer open this PC. The screen is locked.</p><p class="s d mt">An administrator ends it on the PC. It cannot be ended from a phone, so a stolen phone cannot either.</p>'
+   :`<p class="s d">Locks the PC at once and refuses the face, the phone and the security key. It stays on after a restart. Only an administrator can end it, on the PC.</p>${B('lost','Turn on lost mode','r mt',off)}${mute}`)},
+
+ activity:()=>{const P=day(),cur=P.at(-1),F=tries(),gone=!on()||A.pc==='none',open=!gone&&cur.k===2,shut=cur.k===2?P.at(-2):cur,busy=A.ask==='pc',
+   mine=F.filter(f=>f.t>=shut.a),old=F.filter(f=>f.t<shut.a),w=waiting(),n=gone||A.seen?0:sum(mine),m=w-n,since=hm(cur.a),how=cur.by?`Opened ${cur.by}.`:'',
+   more=(k,f)=>k?` ${k} more before that, ${low(f.w)}.`:'',me=B('seen','It was me'),not=t=>B('lock',t+'Not you? Lock it','p',busy);
+  /* 1. the answer: is the PC shut, and did somebody try since */
+  const[h,p,act]=!on()?['Last answer at '+hm(LAST),MUTE,'']
+   :gone?['Nobody is signed in on the PC','',w?me:'']
+   :open?[n?`${plural(n,'attempt')}, then unlocked at ${since}`:'Unlocked since '+since,how,w?`<div class="two">${not('')}${me}</div>`:not(IC.lock)]
+   :n?[plural(n,'attempt')+', still locked',`Wrong passwords ${low(mine.at(-1).w)} at ${hm(mine.at(-1).t)}. The PC has been locked since ${since}.${more(m,old.at(-1))}`,`<div class="two">${me}${B('guard',A.arm==='off'?'Arm the alarm':'See the alarm','p')}</div>`]
+   :m?[plural(m,'attempt')+' to look at',`${old.at(-1).w} at ${hm(old.at(-1).t)}.${more(m-old.at(-1).n,old.at(-2))}`,me]
+   :A.mon?['Nothing to report',mine.length?`Locked since ${since}.`:`Locked since ${since}, and nobody typed a wrong password.`,'']
+   :['Locked since '+since,NOMON,''];
+  /* 2. the thread, newest first: one line for each time it was open, off or asleep, one for the present state, one for each attempt */
+  const E=[];
+  P.forEach(x=>{if(x.now?gone:x.k===1)return;const d=x.b-x.a;E.push({p:x,t:x.a,k:x.k,d,h:x.k===1?'Locked':x.k===0?x.by:'Unlocked'+(x.by?' '+x.by:''),s:x.now?d?dur(d)+' so far':'just now':`Until ${hm(x.b)}, ${dur(d)}`})});
+  F.forEach(f=>{const x=P.find(q=>f.t<q.b)||cur;E.push({p:x,t:f.t,k:x.k,n:f.n,h:pw(f.n),s:f.w+', your account'+(A.seen?'. Seen':'')})});
+  E.sort((a,b)=>b.t-a.t);
+  /* the five latest, and always the attempts nobody looked at */
+  const must=E.slice(5).filter(e=>e.n&&!A.seen),today=A.all?E.filter(e=>e.t>=0):[...E.slice(0,5-must.length),...must],
+   list=L=>`<ol class="th">${L.map((e,i)=>`<li class="k${e.k}${L[i-1]?.p===e.p?' j':''}" style="min-height:${e.n?58:Math.round(58+Math.min(44,e.d*.2))}px"><time class="nu">${hm(e.t)}</time><i>${e.n?`<em>${e.n}</em>`:''}</i><div><b${e.n?' class="bad"':''}>${e.h}</b><span class="s d">${e.s}</span></div></li>`).join('')}</ol>`,
+   before=A.all?E.filter(e=>e.t<0):[];
+  return TI(`<div class="hero${gone?' dead':''}">${cas(open||gone?1:0)}<div class="tr">${Array.from({length:12},(_,i)=>`<i class="${n&&i>=6-(n>>1)&&i<6-(n>>1)+n?'on':''}"></i>`).join('')}</div><div class="lk${open||gone?' no':''}">${IC.lock}</div></div><div class="vd"><h2${n?' class="bad"':''}>${h}</h2>${p?`<p class="d">${p}</p>`:''}${act?`<div class="mt">${act}${busy?WT+LINE(ASKED):''}</div>`:''}</div>`,'e')
+  +TI(`<h2>Today</h2>${list(today)}${before.length?`<h2 class="mt">Yesterday</h2>${list(before)}`:''}${E.length>5?B('all',A.all?'Show less':'Show everything','mt'):''}<p class="s d mt">soos keeps the time, the place and the count, never what was typed. Any program of your account can change the locks and unlocks shown here.</p>`)},
+
+ settings:()=>{const mine='Apple, 3 Nov 2026',other='Android / Chrome (Google), 24 Dec 2026',stray=c=>`<p class="s d mt">One you do not know? Remove it on the PC, in Settings, Phone, or with <code>soos-remote ${c} remove N</code>.</p>`;
+  return TI(`<h2>Notifications</h2>`+(A.ios?'<p class="d m4">On iPhone they need the home-screen app.</p><p class="ban s">Tap Share, then Add to Home Screen, and open soos from the new icon.</p>'
+   :(A.push?`<p class="d m4">Failed passwords, unlocks over the Internet, the intruder alarm, the PC back online and passkey changes.</p><p class="s ok dt m8">Last one delivered today at 19:12</p><div class="two mt">${B('ptest','Send a test')}${B('poff','Turn off')}</div>`:`<p class="d m4">Know at once when someone tries a password on your PC.</p>${B('pon',IC.bell+'Turn on notifications','p mt')}`)
+    +`<div class="sep">${RW(IC.phone,A.push?'2 devices receive them':'1 device receives them',other+(A.push?`. ${mine}`:''))}</div>${stray('push')}`))
+  +TI(`<h2>Passkeys</h2><div class="m6">${RW(IC.key,'Passkey 1','<span class="sel">4f2a91c7</span>, synced, 24 Dec 2026')}${RW(IC.key,'Passkey 2','<span class="sel">b07d3e58</span>, this device only, 3 Nov 2026')}${RW(IC.phone,'Add a passkey','With the code shown on the PC','pair')}</div>${stray('passkeys')}`)
+  +TI(RW(IC.info,'Discover soos','What this phone can do','tour')+RW(IC.list,'What each function does','','guide')+RW(IC.out,'<span class="bad">Sign out</span>','Your passkey opens it again','out')
+   +`<div class="sep s d fine"><a class="lk1" href="#" data-a="source">Source code</a><p>GNU Affero General Public License, version 3 or later</p><p>Map data: OpenStreetMap contributors, Open Database License, openstreetmap.org/copyright</p></div>`)}
+};
+/* the two screens before the tabs */
+const LINK='<p class="s mt"><a class="lk1" href="#" data-a="droid">Open in the soos app</a></p>',CARD=(shut,h)=>`<div class="grow">${TI(`<div class="bez">${monitor(shut)}</div><div class="card">${h}</div>`,'e')}</div>`;
+const V={
+ login:()=>CARD(true,`<h2>Welcome back</h2><p class="d">Your passkey opens the way to your PC.</p>${B('login',IC.key+'Sign in with your passkey','p')}${LINE(A.why||'Face ID, fingerprint or screen lock',A.why?A.tone:'d')}`),
+ pair:()=>CARD(false,'<h2>Link this phone</h2>'+(A.fun?`<p class="d">This page came over the Internet. To link this phone, connect Tailscale on it, with Tailscale DNS on, then scan the code again.</p>${B('rescan','Try again','p')}${B('tologin',IC.key+'Sign in with your passkey','mt')}${LINK}`
+  :`<p class="d">The code comes from your PC. It works once, for five minutes.</p><input class="in1" value="${A.code}" data-i="code" maxlength="11" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX" aria-label="Code shown on the PC">${B('enroll',IC.key+'Create my passkey','p mt',!/^\w{5}-?\w{5}$/.test(A.code))}${LINE(A.why||'On the PC: soos, Settings, Phone, Show the code. Or run <code>soos-remote enroll-code</code>.',A.why?A.tone:'d')}${A.scan?LINK:B('back','Back','q')}`))
+};
+const TOUR=[['Your PC, in your pocket','See if it is locked, and lock it with one tap. This guide changes no setting.',true],['Unlock it from anywhere','Your passkey is asked every time. With a security key or lost mode on, the phone cannot unlock.',false],['Find it, protect it','Make it ring, ask where it is, arm the alarm, or turn on lost mode.',false],['You decide','A message when someone tries a password. Each function can be turned off on the PC, in Settings, Phone.',true]];
+/* the questions: title, text, button, style; then the title while the passkey is awaited */
+const ASK={
+ unlock:['Unlock the PC?',()=>'Its screen opens for anyone sitting in front of it.','Unlock with my passkey','p'],
+ cam:['Start the camera view?',()=>'The camera light of the PC turns on. Two minutes at most, nothing is recorded.','Start with my passkey','p'],
+ ring:['Ring the PC now?',()=>`It plays a loud alarm at ${A.vol} % for ${A.dur<60?A.dur+' seconds':A.dur===60?'1 minute':'2 minutes'}.`,'Ring with my passkey','p'],
+ locate:['Ask for the position?',()=>'The PC looks up where it is, once.','Ask with my passkey','p'],
+ lost:['Turn on lost mode?',()=>'The PC locks at once. Only the password opens it, until an administrator ends lost mode on the PC.','Turn on with my passkey','r p'],
+ disarm:['Disarm the alarm?',()=>'The PC no longer rings after wrong passwords.'+(A.pc==='locked'?' It stays locked.':''),'Disarm with my passkey','p'],
+ thrsave:['Change the alarm?',()=>`It will ring after ${pw(A.thr)} on the lock screen.`,'Save with my passkey','p'],
+ out:['Sign out?',()=>'This phone stops showing your PC until you sign in again. Its notifications are turned off.','Sign out','r p']};
+const WAIT={login:'Sign in to soos',unlock:'Unlock the PC',cam:'Start the camera view',ring:'Ring the PC',locate:'Locate the PC',lost:'Turn on lost mode',disarm:'Disarm the alarm',thrsave:'Change the alarm',enroll:'Add this device\'s passkey'};
+const sheet=()=>{const k=A.sheet;if(!k)return'';
+ if(k==='tour'){const[h,p,shut]=TOUR[A.tour],end=A.tour===3;return`<div class="dots" aria-hidden="true">${TOUR.map((_,i)=>`<i class="${i===A.tour?'on':''}"></i>`).join('')}</div><div class="tm">${monitor(shut)}</div><h2 id="sht">${h}</h2><p class="d">${p}</p>${B('tnext',end?'Start':'Next','p fst')}${B('close',end?'Close':'Skip','q')}`}
+ if(k.startsWith('wait:'))return`<div class="ctr"><h2 id="sht">${WAIT[k.slice(5)]}</h2><p class="d">Confirm with your passkey (Face ID, fingerprint or screen lock)…</p></div>${WT}${B('cancel','Cancel','fst')}`;
+ const[h,p,b,c]=ASK[k];return`<h2 id="sht">${h}</h2><p class="d">${p()}</p>${B('do:'+k,(k==='out'?'':IC.key)+b,c+' fst')}${B('close','Cancel')}`};
+
+/* ---------- morph: nodes stay, so bands and switches move instead of jumping ---------- */
+const OWN=['cas','map','vz','im']; /* drawings: their content belongs to their own code */
+const sync1=(a,b)=>{if(a.nodeType!==b.nodeType||a.nodeName!==b.nodeName){a.replaceWith(b.cloneNode(true));return}
+ if(a.nodeType===3){if(a.data!==b.data)a.data=b.data;return}if(a.nodeType!==1)return;
+ const own=OWN.some(c=>a.classList.contains(c));
+ for(const x of[...a.attributes])if(!own&&!b.hasAttribute(x.name))a.removeAttribute(x.name);
+ for(const x of b.attributes)if(a.getAttribute(x.name)!==x.value&&x.name!=='data-f')a.setAttribute(x.name,x.value);
+ if(own)return;
+ if(a.nodeName==='INPUT'){const v=b.getAttribute('value')??'';if(a.value!==v)a.value=v;return}
+ kids(a,b)};
+const kids=(a,b)=>{const x=[...a.childNodes],y=[...b.childNodes];y.forEach((n,i)=>x[i]?sync1(x[i],n):a.append(n.cloneNode(true)));for(let i=y.length;i<x.length;i++)x[i].remove()};
+const PARSE=document.createElement('template'),put=(e,h)=>{if(e._h===h)return;e._h=h;PARSE.innerHTML=h;kids(e,PARSE.content)};
+
+/* the glass plates live under the content: on a change of tab they glide to the new tiles while the text fades out and in */
+const inn=$('#in'),pl=$('#pl'),scr=$('#scr'),tb=$('#tb');
+for(let i=0;i<5;i++)pl.append(Object.assign(document.createElement('div'),{className:'plate'}));
+const plates=()=>{const t=[...inn.querySelectorAll('.ti')],o=inn.offsetTop;let last=[0,0];
+ [...pl.children].forEach((p,i)=>{const e=t[i];let y=0,x=e;while(x&&x!==inn){y+=x.offsetTop;x=x.offsetParent}if(e)last=[y+o,e.offsetHeight];p.style.transform=`translateY(${last[0]}px)`;p.style.height=last[1]+'px';p.style.opacity=e?1:0})};
+const RO=new ResizeObserver(()=>plates()),watch=()=>{RO.disconnect();inn.querySelectorAll('.ti').forEach(e=>RO.observe(e));RO.observe(inn)};
+
+const key=()=>A.view==='app'?A.tab:A.view,body=()=>A.view==='app'?S[A.tab]():V[A.view]();
+let shown=null,sw=0,tiles=0,asked=null,back=null;
+const paint=()=>{const k=key(),i=TABS.findIndex(t=>t[0]===A.tab),inApp=A.view==='app';
+ if(k!==shown){const first=shown===null||calm.matches;shown=k;clearTimeout(sw);
+  const swap=()=>{inn._h=null;inn.replaceChildren();put(inn,body());scr.scrollTop=0;draw();pl.classList.toggle('mv',!first);plates();watch();inn.classList.remove('out');sw=setTimeout(()=>pl.classList.remove('mv'),380)};
+  if(first)swap();else{inn.classList.add('out');sw=setTimeout(swap,100)}}
+ else if(!inn.classList.contains('out')){put(inn,body());const n=inn.querySelectorAll('.ti').length;if(n!==tiles){tiles=n;watch()}plates()}
+ /* the bar, its blue mark, and the numbers of what waits */
+ tb.classList.toggle('off',!inApp);tb.inert=!inApp;app.classList.toggle('nt',!inApp);
+ const mk=$('.mk'),bt=[...tb.querySelectorAll('button')],num={activity:waiting(),protect:A.arm==='ring'||A.arm==='flash'?1:0};
+ mk.style.width=bt[i].offsetWidth+'px';mk.style.transform=`translateX(${bt[i].offsetLeft-5}px)`;mk.dataset.i=i;
+ bt.forEach((b,j)=>{if(j===i)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');const m=b.lastElementChild,n=num[b.dataset.k]||0;m.hidden=!n;m.textContent=n;m.setAttribute('aria-label',n+' to look at')});
+ $('.ln').setAttribute('stroke',!inApp?'#EDF1FF55':A.net==='ok'?'#3DDC84':A.net==='wait'?'#EDF1FF88':'#FF8FA8');
+ /* the sheet: the focus goes to its last button, Cancel, and comes back when it closes */
+ const o=$('#ov'),h=sheet();if(h)put($('.sh'),h);o.classList.toggle('on',!!h);o.inert=!h;scr.inert=!!h;if(h)tb.inert=true;
+ if(A.sheet!==asked){if(!asked)back=document.activeElement;asked=A.sheet;if(!h){if(back?.isConnected&&app.contains(back))back.focus({preventScroll:true})}else(A.sheet==='tour'?$('.sh'):$('.sh .b:last-child')).focus({preventScroll:true})}
+ /* full screen: the camera or the map */
+ put($('#fu'),A.full&&A.cam==='live'?`<div class="full" role="dialog" aria-label="Camera, full screen"><div class="cam ${A.up?'up':'side90'}"><canvas class="im" width="960" height="724" data-a="full"></canvas></div><button type="button" class="tl2 x1" data-a="full" aria-label="Leave full screen">${IC.x}</button><div class="x2">${B('turn',IC.turn+(A.up?'Landscape':'Portrait'),'p')}${B('camstop','Stop','p')}</div></div>`
+  :A.mapf?`<div class="full mf" role="dialog" aria-label="Position on the map"><div class="map"></div><button type="button" class="tl2 x1" data-a="mapf" aria-label="Close the map">${IC.x}</button><div class="mzs"><button type="button" class="tl2" data-a="zoom:.6" aria-label="Zoom in">+</button><button type="button" class="tl2" data-a="zoom:1.67" aria-label="Zoom out">−</button><button type="button" class="tl2" data-a="zoom:0" aria-label="Back to the PC">${IC.pin}</button></div><div class="mpc">${WHERE()}${MAPS()}</div></div>`:'');
+ put($('#osl'),A.osl?`<div class="osl"><p class="h nu">${hm(NOW)}</p><p class="dy">Thursday 24 December</p>${[['Failed password on your PC','19:12','3 wrong passwords — lock screen, your account · 2026-12-24 18:12 UTC'],['Your PC is back online','13:20','Offline for 50 min (sleep) · 2026-12-24 12:20 UTC'],['Activity on your PC','11:04','PC unlocked over the Internet']].map(n=>`<button type="button" class="ntf" data-a="ntf">${IC.star}<div><b>${n[0]}<span>${n[1]}</span></b>${n[2]}</div></button>`).join('')}</div>`:'');
+ requestAnimationFrame(pour);draw()};
+const draw=()=>{VZ.wake();MAP.wake();CAM()};
+
+let tt=0,wt=0;const toast=t=>{const e=$('#ts');e.textContent=t;e.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>e.classList.remove('on'),2400)};
+/* nothing is optimistic: what is asked waits for the PC, and only its answer changes the screen */
+const later=(ms,f)=>{clearTimeout(wt);wt=setTimeout(()=>{f();paint()},ms)};
+const ask=(k,ms,f)=>{A.ask=k;A.why='';later(ms,()=>{A.ask='';f()})};
+const passkey=k=>{A.sheet='wait:'+k;A.why='';later(1700,()=>{A.sheet=null;DONE[k]()})};
+/* after the passkey */
+const DONE={
+ login:()=>{A.view='app';A.tab='pc'},
+ unlock:()=>ask('pc',900,()=>{A.log.push([NOW,2,'from a phone']);A.pc='unlocked';if(A.arm!=='off')A.arm='on';toast('The PC is unlocked')}),
+ cam:()=>ask('cam',1100,()=>{A.cam='live';A.cl=120}),
+ ring:()=>ask('ring',700,()=>{A.ring=A.dur}),
+ locate:()=>{A.pos=null;ask('locate',1600,()=>{A.pos='ok'})},
+ lost:()=>{if(A.pc==='unlocked')A.log.push([NOW,1]);A.lost=true;A.pc='locked'},
+ disarm:()=>{A.arm='off';toast('The alarm is off')},
+ thrsave:()=>{A.saved=A.thr;toast('It rings after '+pw(A.saved))},
+ enroll:()=>{A.view='app';A.tab='pc';toast('This phone is linked')}};
+const camOff=()=>{if(A.ask==='cam'){clearTimeout(wt);A.ask=''}A.cam='off';A.full=false};
+/* one function for each data-a; false means nothing to paint */
+const ACT={
+ tab:k=>{if(k===A.tab)scr.scrollTo({top:0,behavior:calm.matches?'auto':'smooth'});else{if(A.tab==='live')camOff();A.why=''}A.tab=k;A.all=false},
+ all:()=>{A.all=!A.all},seen:()=>{A.seen=true},guard:()=>{A.tab='protect';A.open='alarm'},
+ lock:()=>ask('pc',900,()=>{A.log.push([NOW,1]);A.pc='locked';toast('The PC is locked')}),
+ retry:()=>{A.net='wait';later(1100,()=>{A.net='ok';if(A.pc==='none')A.pc='locked'})},
+ open:k=>{A.open=A.open===k?null:k},dur:v=>{A.dur=+v},thr:v=>{A.thr=Math.min(10,Math.max(1,A.thr+ +v))},
+ ringstop:()=>ask('ringstop',500,()=>{A.ring=0;toast('The ring stopped')}),
+ arm:()=>{A.arm='on';toast('Armed: '+pw(A.saved))},astop:()=>{A.arm='on';A.left=0;toast('The sound stopped. Still armed')},
+ copy:()=>{navigator.clipboard?.writeText('12.345600, 65.432100').catch(()=>{});toast('Position copied')},
+ mapf:()=>{if(!A.mapf)A.mapf=true;else{MAP.close(()=>{A.mapf=false;paint()});return false}},zoom:k=>{k==='0'?MAP.home():MAP.zoom(+k);return false},
+ camstop:()=>{camOff();A.why='Camera view stopped';A.tone='d'},full:()=>{A.full=A.cam==='live'&&!A.full},turn:()=>{A.up=!A.up},
+ ptest:()=>toast('Test sent, look at your notifications'),poff:()=>{A.push=false;toast('Notifications are off on this phone')},pon:()=>{A.push=true;toast('Notifications are on')},
+ pair:()=>{A.view='pair';A.scan=false;A.code=''},back:()=>{A.view='app'},rescan:()=>{A.fun=false},tologin:()=>{A.view='login'},login:()=>passkey('login'),enroll:()=>passkey('enroll'),
+ do:k=>{if(k!=='out')return passkey(k);camOff();Object.assign(A,{sheet:null,view:'login',push:false,why:'Signed out',tone:'d'})},
+ close:()=>{A.sheet=null},cancel:()=>{clearTimeout(wt);A.sheet=null;if(A.view==='app')toast('The check was cancelled');else{A.why='The passkey check was cancelled or timed out';A.tone='bad'}},
+ tour:()=>{A.tour=0;A.sheet='tour'},tnext:()=>{if(A.tour<3)A.tour++;else A.sheet=null},ntf:()=>{A.osl=false;A.tab='activity'},
+ /* what would leave the page, or is not part of this design, is told beside the phone */
+ maps:k=>say(`The phone opens ${k} here.`),droid:()=>say('The phone opens the soos app here.'),source:()=>say('The page of the project opens here.'),guide:()=>say('A sheet opens here with the nine explanations of the feature tour, one row each. They are text only and are not repeated in this prototype.')};
+for(const k of Object.keys(ASK))ACT[k]=()=>{A.why='';A.sheet=k};
+const leave=()=>ACT[A.sheet.startsWith('wait:')?'cancel':'close']();
+app.addEventListener('click',e=>{const b=e.target.closest('[data-a]');
+ if(b){if(b.nodeName==='A')e.preventDefault();if(b.disabled)return;const[a,...r]=b.dataset.a.split(':');if(ACT[a](r.join(':'))!==false)paint()}
+ else if(e.target.classList.contains('scm')){leave();paint()}});
+app.addEventListener('input',e=>{const k=e.target.dataset.i;if(!k)return;A[k]=k==='vol'?+e.target.value:e.target.value.toUpperCase();paint()});
+app.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if(A.sheet)leave();else if(A.mapf)return ACT.mapf();else if(A.full)A.full=false;else return;paint()});
+tb.insertAdjacentHTML('beforeend',TABS.map(([k,n,d,v])=>`<button type="button" data-a="tab:${k}" data-k="${k}">${I(d,'',v)}${n}<em hidden></em></button>`).join(''));
+/* one clock for the countdowns. It paints only while one of them runs */
+setInterval(()=>{if(A.ring<1&&A.arm!=='ring'&&A.cam!=='live')return;
+ if(A.ring>0&&--A.ring<1)toast('The ring stopped');
+ if(A.arm==='ring'&&--A.left<1)A.arm='flash';
+ if(A.cam==='live'&&--A.cl<1){camOff();toast('The view is over')}
+ paint()},1000);
+
+/* ---------- the volume, the reach: how far the sound carries from the PC. Thirteen arcs, lit up to the volume; one small loop draws them and sleeps as soon as nothing moves.
+   When the PC rings they follow the real tone (crates/ring/src/tone.rs): a cycle of 460 ms, "pi" 70 ms, then a glide of 320 ms; one second to rise ---------- */
+const VZ=(()=>{const N=13,H=96,PI=Math.PI,F=x=>x.toFixed(1),mix=(a,b,k)=>`rgb(${a.map((x,i)=>Math.round(x+(b[i]-x)*k))})`,
+ beat=t=>{const u=((t%.46)+.46)%.46;return u<.07?.5*Math.sin(PI*u/.07):u<.095||u>.415?0:Math.sin(PI*Math.pow((u-.095)/.32,.55))};
+ let el=null,L=0,amp=0,t=0,last=0,raf=0,W=0;
+ const arcs=e=>{const c0=app.classList.contains('dark')?[111,155,255]:[0,71,187],c1=[229,155,220],s=(W-70)/(N-1);[...e.children].forEach((x,i)=>{const l=Math.min(1,Math.max(0,L*(N-1)+1-i)),p=amp*l*beat(t-i*.046),R=39+i*s+2.5*p,th=Math.min(.72,Math.asin(Math.min(1,(37+5*p)/R)));
+  x.setAttribute('d',`M${F(22+R*Math.cos(th))} ${F(48-R*Math.sin(th))}A${F(R)} ${F(R)} 0 0 1 ${F(22+R*Math.cos(th))} ${F(48+R*Math.sin(th))}`);x.setAttribute('stroke-width',F(s*.46*(1-.3*amp*l+.62*p)));x.style.stroke=l>.02?mix(c0,c1,i/(N-1)):'';x.style.strokeOpacity=l>.02?(.16+.84*l)*(1-.42*amp*(1-p)):''})};
+ const step=n=>{raf=0;const e=$('.vz');if(!e)return;const to=(e.dataset.v-1)/99,ring=e.dataset.r==='1',dt=Math.min(.05,(n-last)/1000||.016);last=n;
+  if(e!==el){el=e;L=to;amp=t=W=0;e.innerHTML='<path/>'.repeat(N)}
+  const w=e.clientWidth;if(w!==W&&w){W=w;e.setAttribute('viewBox',`0 0 ${w} ${H}`)}if(!W)return;
+  if(calm.matches){L=to;amp=0}else{L+=(to-L)*(1-Math.exp(-dt*26));if(ring&&!amp)t=0;amp=ring?Math.min(1,amp+dt):Math.max(0,amp-dt*3.2);t+=dt}
+  arcs(e);if(!calm.matches&&(ring||amp>0||Math.abs(to-L)>.0008))raf=requestAnimationFrame(step)};
+ return{wake(){if(!raf){last=performance.now();raf=requestAnimationFrame(step)}}}})();
+
+/* ---------- the background, flat: the outer edges of the six glass strips of the desktop window, cut to the middle of the screen, and their mirror.
+   o: 0 the bands stand straight, 1 they fall into the curves. l: how much of their light has come up, 0 all blue, 1 the colours at rest ---------- */
+const CV=(()=>{const Q=24,E=SIX.map(i=>Array.from({length:Q+1},(_,j)=>{const q=j/Q,a=1-q,h=1449+100*i,h1=.39797*h,dx=-2700*q*q,dy=3*a*a*h1+6*a*q*(h-h1),n=Math.hypot(dx,dy)||1;return[780+100*i-900*q*q*q-dy/n*100,3*a*a*q*h1+3*a*q*q*h+q*q*q*h+dx/n*100]})),
+ el=document.createElementNS($('svg').namespaceURI,'svg');el.setAttribute('viewBox','680 0 1199 1449');el.setAttribute('preserveAspectRatio','none');el.setAttribute('class','cv');
+ const G=(i,h)=>`<linearGradient id="cv${i}" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2="${h}"><stop class="s0"/><stop class="s1" offset=".67"/><stop class="s2" offset="1"/></linearGradient>`;
+ el.innerHTML=`<defs><linearGradient id="cvs" x2="0" y2="1"><stop class="s1"/><stop class="s0" offset="1"/></linearGradient>${SIX.map(i=>G(i,1449+100*i)).join('')}${G(6,2050)}</defs><rect x="680" width="1199" height="1449" fill="url(#cvs)"/>${['','translate(2559 0) scale(-1 1)'].map(t=>`<g transform="${t}">${SIX.map(i=>`<path fill="url(#cv${i})"/>`).join('')}</g>`).join('')}<path class="c" fill="url(#cv6)" d="M1180-9H1379V1500H1180Z"/>`;
+ const P=[...el.querySelectorAll('path:not(.c)')],g=[...el.querySelectorAll('[id^=cv]:not(#cvs)')];
+ const set=(o,l)=>{E.forEach((p,i)=>{const X=680+100*i,d='M'+p.map(([x,y])=>`${(X+(x-X)*o).toFixed(1)} ${(y+(y/(1349+100*i)*1500-y)*(1-o)).toFixed(1)}`).join('L')+'V2200H1290V0Z';P[i].setAttribute('d',d);P[i+6].setAttribute('d',d)});
+  g.forEach((e,i)=>e.setAttribute('gradientTransform',`translate(0 ${(1500*(1-l(6-i))).toFixed(1)})`))},rest=()=>set(1,()=>1);
+ rest();$('.bg').append(el);return{set,rest}})();
+
+/* ---------- start-up, the curtain: the bands of the locked PC, full size, light up and fall into the cascade. The glass of the tiles is born while they fall, then the text comes.
+   One clock drives everything: every movement is paused and set to the time of the frame, so a slow frame delays the end and never cuts it.
+   The name is the logo of the header itself and the tiles only fade, so nothing is swapped at the end. A touch, a key or the wheel skips it ---------- */
+let bootEnd=null;
+const boot=()=>{bootEnd?.();if(calm.matches)return;
+ const an=[],run=(e,f,t,d,easing='linear')=>{const a=e.animate(f,{delay:t*1000,duration:d*1000,easing,fill:'both'});a.pause();an.push(a)},
+  seg=(t,a,b)=>Math.min(1,Math.max(0,(t-a)/(b-a))),so=x=>1-Math.pow(1-x,3),cu=x=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2,
+  logo=$('.top>svg'),T=[...inn.querySelectorAll('.ti')],show=(e,t)=>run(e,[{opacity:0},{opacity:1}],t,1.05,'cubic-bezier(.4,0,.4,1)');
+ run(logo,[{opacity:0},{opacity:1}],.15,.45,'ease-out');
+ run(logo,[{transform:`translateY(${Math.round(app.clientHeight*.42-parseFloat(getComputedStyle(logo).top)-13)}px) scale(1.58)`},{transform:'none'}],1.1,1.15,'cubic-bezier(.65,0,.15,1)');
+ run($('.ln'),[{strokeDasharray:'0 140',strokeOpacity:0},{strokeDasharray:'11 129',strokeOpacity:1,offset:.08},{strokeDasharray:'140 0',strokeOpacity:1}],2.4,.6,'cubic-bezier(.22,1,.36,1)');
+ T.forEach((e,i)=>{show(pl.children[i],1.85+i*.15);show(e,2.07+i*.15)});show(tb,1.85+T.length*.15);
+ const end=3+T.length*.15,at=x=>{an.forEach(a=>{a.currentTime=x*1000});CV.set(cu(seg(x,1.05,2.6)),n=>so(seg(x,.2+n*.06,1.15+n*.06)))};
+ let t=0,p=null,raf=0;
+ const skip=new AbortController();
+ bootEnd=()=>{bootEnd=null;skip.abort();cancelAnimationFrame(raf);an.forEach(a=>a.cancel());CV.rest()};
+ /* the gesture that skips never reaches a button */
+ const swallow=e=>{e.stopPropagation();e.preventDefault()},hear=(where,type,f)=>where.addEventListener(type,f,{capture:true,passive:false,signal:skip.signal});
+ hear(app,'pointerdown',e=>{bootEnd();swallow(e);app.addEventListener('click',swallow,{capture:true,once:true,signal:AbortSignal.timeout(600)})});
+ hear(app,'wheel',e=>{bootEnd();swallow(e)});
+ hear(window,'keydown',e=>{if(e.ctrlKey||e.metaKey||e.altKey||e.key.length>1&&!/^(Enter|Escape)$/.test(e.key))return;bootEnd();swallow(e)});
+ at(0);const f=n=>{if(p!==null)t+=Math.min(.12,(n-p)/1000);p=n;if(t>=end)return bootEnd();at(t);raf=requestAnimationFrame(f)};raf=requestAnimationFrame(f)};
+
+/* ---------- the position on a map: an invented piece of town, in metres from the PC, only to show the design.
+   The view is {x,y,m}: centre in metres and metres per pixel. It never leaves the four squares the PC sent, 3200 m wide in all ---------- */
+const MAP=(()=>{const q=(a,b)=>[-(a+b)*.707,(a-b)*.707],f=n=>+n.toFixed(1),pl=p=>'M'+p.map(c=>c.map(f).join(' ')).join('L'),
+ cr=(p,mv='M')=>{let d=mv+p[0].map(f).join(' ');for(let i=0;i<p.length-1;i++){const a=p[i-1]||p[i],b=p[i],c=p[i+1],e=p[i+2]||c;d+=`C${f(b[0]+(c[0]-a[0])/6)} ${f(b[1]+(c[1]-a[1])/6)} ${f(c[0]-(e[0]-b[0])/6)} ${f(c[1]-(e[1]-b[1])/6)} ${f(c[0])} ${f(c[1])}`}return d},
+ box=(a0,a1,b0,b1)=>pl([q(a0,b0),q(a1,b0),q(a1,b1),q(a0,b1)])+'Z',P=(x,d)=>`<path class="${x}" d="${d}"/>`;
+ /* the two banks of the river */
+ const lb=[[2300,2100],[1700,1500],[1135,934],[806,600],[491,322],[242,44],[59,-145],[-168,-311],[-425,-423],[-696,-467],[-1135,-489],[-1575,-467],[-2300,-430]],
+  rb=[[2480,1990],[1880,1390],[1318,823],[974,489],[652,200],[388,-78],[198,-267],[-51,-445],[-352,-578],[-674,-623],[-1135,-645],[-1575,-623],[-2300,-590]];
+ /* small streets, by blocks */
+ const small=[],r=(a,b)=>{for(let x=a[0];x<=a[1];x+=a[2])small.push(pl([q(x,b[0]),q(x,b[1])]))},s=(b,a)=>{for(let x=b[0];x<=b[1];x+=b[2])small.push(pl([q(a[0],x),q(a[1],x)]))};
+ s([340,1500,112],[-60,820]);r([20,760,124],[235,1500]);s([-1500,-330,118],[-120,1700]);r([40,1660,135],[-1500,-235]);s([-900,900,128],[-1900,-300]);r([-1900,-330,140],[-1200,1300]);s([300,1500,130],[820,1900]);r([950,1900,140],[-240,1600]);
+ /* roads, bridges, parks and large buildings */
+ const T=[440,-405],al=[-425,-423],al2=[-440,-600],big=[
+  cr([[2270,2130],[1670,1530],[1100,966],[772,630],[458,352],[210,74],[30,-112],[-188,-276],[-432,-386],[-698,-430],[-1135,-452],[-1575,-430],[-2300,-393]]),
+  cr([[1920,1360],[1350,795],[1006,462],[684,174],[418,-104],[222,-296],[-34,-478],[-342,-612],[-672,-658],[-1135,-680],[-2300,-625]]),
+  pl([q(-112,235),q(880,235)]),pl([q(-205,-235),q(1500,-235)]),pl([q(820,-1000),q(820,1000)]),pl([q(75,-235),q(75,235)]),pl([q(430,-235),q(430,235)]),
+  pl([al,[-620,210],q(820,330)]),pl([al,[-455,-60],q(330,235)]),pl([q(150,235),[-1200,-150],[-2100,-120]]),pl([q(400,235),[-1200,95],[-2100,130]]),
+  pl([[410,300],[180,560],[-293,1101],[-622,1212],[-1000,1290]]),pl([T,[300,-900],[-37,-1712]]),pl([T,[60,-560],al2]),pl([T,[760,-120],[1100,240],[1500,520]]),pl([T,[1000,-520],[1900,-640]]),pl([T,[700,-1000],[900,-1700]]),
+  pl([[-37,-1712],[-1077,-1168],[-2100,-740]]),pl([al2,[-1077,-1168]]),pl([al2,[-461,-1512]]),pl([al2,[-37,-1712]]),pl([[-1180,-452],[-1180,380],[-900,1000]]),pl([[-1470,-452],[-1500,420],[-1250,1500]])];
+ const br=[pl([q(-112,0),q(-330,0)]),pl([[440,330],[560,180],[700,40]]),pl([[-425,-380],al2]),pl([[-1150,-450],[-1150,-690]])];
+ const park=box(-70,790,-150,150)+box(-540,-335,-105,105)+pl([[-1215,-440],[-1435,-440],[-1435,-30],[-1215,-30]])+'Z',house=box(860,1010,-210,210)+pl([[-1200,30],[-1450,30],[-1450,330],[-1200,330]])+'Z'+box(-590,-560,-150,-22)+box(-590,-560,22,150);
+ /* names: place, angle, text, w on water, p on a park, r on a road */
+ const lab=[[250,-88,46,'River Orin','w'],[...q(195,0),0,'Long Meadow','p'],[440,-425,0,'Old Harbour'],[...q(935,0),0,'Town School'],[372,270,48,'Mill Quay','r'],[...q(360,-235),-45,'Chestnut Avenue','r'],[...q(560,235),-45,'Lantern Street','r'],[-470,-505,0,'New Bridge','r'],[-1325,180,0,'Museum'],[-1077,-1185,0,'Grand Parade','r'],[700,560,46,'River Orin','w'],[560,-30,0,'West Hill']];
+ const base=P('ld','M-4000-4000H4000V4000H-4000Z')+P('sm',small.join(''))+P('wa',cr(lb)+cr([...rb].reverse(),'L')+'Z')+P('pk',park)+P('hs',house)+['cs','rd'].map(c=>`<g class="${c}">${big.map(d=>`<path d="${d}"/>`).join('')}</g>`).join('')+P('cs',br.join(''))+P('rd',br.join(''))+P('tw',box(-32,32,-32,32));
+ const pin='<rect x="-21" y="-54" width="42" height="42" rx="12.5"/><path d="M-7-13H7L0-3Z"/><path class="o" d="M-10-43H10V-30H-10ZM0-30V-24M-6-23.5H6"/>';
+ const show=(e,v)=>{const w=e.clientWidth,h=e.clientHeight,g=e.firstChild;if(!w)return;g.setAttribute('viewBox',`${f(v.x-w*v.m/2)} ${f(v.y-h*(v.c??.5)*v.m)} ${f(w*v.m)} ${f(h*v.m)}`);g.querySelectorAll('.k').forEach(k=>{const[x,y,a]=k.dataset.p.split(',');k.setAttribute('transform',`translate(${x} ${y}) rotate(${a}) scale(${v.m.toFixed(3)})`)})};
+ const fill=(e,v)=>{if(!e.firstChild)e.innerHTML=`<svg aria-hidden="true" preserveAspectRatio="none">${base}${lab.map(l=>`<g class="k" data-p="${f(l[0])},${f(l[1])},${l[2]}"><text class="${l[4]||''}" y="4.5">${l[3]}</text></g>`).join('')}<circle class="ac" r="35"/><g class="k" data-p="0,0,0"><circle class="pt" r="4"/><g class="pn">${pin}</g></g></svg><span class="cr">© OpenStreetMap contributors</span>`;show(e,v)};
+ /* full screen: one finger moves, two fingers, the wheel or a double tap zoom, the frame opens from the tile without changing the scale */
+ const HALF=1600,mid=(a,x,b)=>Math.min(b,Math.max(a,x));
+ let V=null,E=null,an=0;
+ const lim=()=>{const w=E.clientWidth,h=E.clientHeight;V.m=mid(.5,V.m,2*HALF/Math.max(w,h));V.x=mid(w*V.m/2-HALF,V.x,HALF-w*V.m/2);V.y=mid(h*V.c*V.m-HALF,V.y,HALF-h*(1-V.c)*V.m)},see=()=>{lim();show(E,V)},stop=()=>cancelAnimationFrame(an);
+ const go=(t,ms=420)=>{stop();const a={...V},t0=performance.now();if(calm.matches){Object.assign(V,t);return see()}const st=n=>{const u=Math.min(1,(n-t0)/ms),k=1-Math.pow(1-u,3);for(const i in t)V[i]=i==='m'?a.m*Math.pow(t.m/a.m,k):a[i]+(t[i]-a[i])*k;see();if(u<1)an=requestAnimationFrame(st)};an=requestAnimationFrame(st)};
+ const at=(e,fn)=>{const b=E.getBoundingClientRect(),z=b.width/E.clientWidth,x=(e.clientX-b.left)/z-E.clientWidth/2,y=(e.clientY-b.top)/z-E.clientHeight*V.c,o=V.m;fn();lim();V.x+=x*(o-V.m);V.y+=y*(o-V.m);see()};
+ const hands=e=>{const pt=new Map();let vx=0,vy=0,lt=0,ds=0;const two=()=>{const[a,b]=[...pt.values()];return{clientX:(a.x+b.x)/2,clientY:(a.y+b.y)/2,d:Math.hypot(a.x-b.x,a.y-b.y)}};
+  e.onpointerdown=v=>{stop();e.setPointerCapture(v.pointerId);pt.set(v.pointerId,{x:v.clientX,y:v.clientY});vx=vy=0;lt=v.timeStamp;if(pt.size===2)ds=two().d};
+  e.onpointermove=v=>{const p=pt.get(v.pointerId);if(!p)return;const z=e.getBoundingClientRect().width/e.clientWidth,dx=(v.clientX-p.x)/z/pt.size,dy=(v.clientY-p.y)/z/pt.size;p.x=v.clientX;p.y=v.clientY;V.x-=dx*V.m;V.y-=dy*V.m;if(pt.size===2){const t=two();at(t,()=>{V.m*=ds/t.d});ds=t.d}else{const dt=Math.max(8,v.timeStamp-lt);vx=.6*vx+.4*dx/dt;vy=.6*vy+.4*dy/dt;lt=v.timeStamp;see()}};
+  e.onpointerup=e.onpointercancel=v=>{const had=pt.delete(v.pointerId);if(had&&!pt.size&&v.timeStamp-lt<60&&Math.hypot(vx,vy)>.12)go({x:V.x-vx*V.m*230,y:V.y-vy*V.m*230},650)};
+  e.onwheel=v=>{v.preventDefault();stop();at(v,()=>{V.m*=Math.exp(v.deltaY*.0016)})};e.ondblclick=v=>at(v,()=>{V.m/=1.7})};
+ const frame=()=>{const t=inn.querySelector('.map'),o=E?.closest('.full');if(!t||!o)return null;const a=t.getBoundingClientRect(),b=o.getBoundingClientRect(),z=b.width/o.clientWidth,i=[a.top-b.top,b.right-a.right,b.bottom-a.bottom,a.left-b.left].map(x=>Math.max(0,x/z)),R=getComputedStyle(t).borderRadius;return{o,clip:`inset(${i.map(x=>x.toFixed(1)+'px').join(' ')} round ${R})`,c:((a.top+a.bottom)/2-b.top)/z/o.clientHeight}},EASE='cubic-bezier(.4,0,.15,1)';
+ const REST={x:0,y:-26,m:2.3};
+ return{wake(){app.querySelectorAll('.map').forEach(e=>{if(!e.closest('.full'))return fill(e,REST);if(E===e)return fill(e,V);
+   E=e;V={x:0,y:0,m:2.3,c:.42};hands(e);fill(e,V);const r=frame();if(r&&!calm.matches){r.o.animate([{clipPath:r.clip},{clipPath:'inset(0px round 0px)'}],{duration:560,easing:EASE});V.c=r.c;V.y=-26;go({c:.42,y:0},560)}})},
+  zoom:k=>go({m:V.m*k},300),home:()=>go({x:0,y:0,m:2.3}),
+  close(done){const r=frame();stop();if(!r||calm.matches){E=null;return done()}go({x:0,y:-26,m:2.3,c:r.c},420);r.o.classList.add('cl');r.o.animate([{clipPath:'inset(0px round 0px)'},{clipPath:r.clip}],{duration:420,easing:EASE,fill:'forwards'}).onfinish=()=>{stop();E=null;done()}}}})();
+
+/* placeholder */
+const CAM=()=>{};
+
+/* ---------- around the phone: the list of the screens and the controls of the review ---------- */
+/* the corner of the screen, in points. No browser tells it: an iPhone is known by the size of its screen, on Android the soos app reads it and gives it to the page.
+   In a browser tab there is no corner to follow. Unknown phone: an average */
+const CORNER=(w,h,iphone,full)=>!full?0:iphone?({'375x667':0,'414x736':0,'320x568':0,'375x812':41,'414x896':40,'390x844':47,'428x926':53,'393x852':55,'430x932':55,'402x874':62,'440x956':62,'420x912':62}[Math.min(w,h)+'x'+Math.max(w,h)]??55):40;
+const small=matchMedia('(max-width:700px)');
+let DR=54,ND=false; /* radius of the phone on screen; a phone with a small camera hole */
+const corner=()=>{byId('dev').style.setProperty('--dr',(small.matches?CORNER(screen.width,screen.height,'standalone'in navigator,innerHeight>=screen.height-1):DR)+'px');app.classList.toggle('nd',ND)};
+const say=t=>{byId('txt').textContent=t};
+const phone=(r,n,t)=>['phone-'+r,n,`${t} The bar and its blue mark follow it, with the same gap of 16 on three sides.`,{},r];
+/* name in the address, title, sentence, state, then the radius of the phone or the start-up */
+const GROUPS=[
+ ['Start',[
+  ['start-up','Start-up','The bands of the locked PC fill the screen, light up and fall into the cascade. The glass of the tiles comes while the last bands fall, then the text. It lasts 3.5 seconds. A touch, a key or the wheel skips it.',{},'boot'],
+  ['sign-in','Sign in','One picture, one sentence, one button. The passkey can also be asked for without a tap.',{view:'login'}],
+  ['sign-in-waiting','Passkey asked','The same wait everywhere: it says what is confirmed, then the window of the phone takes over.',{view:'login',sheet:'wait:login'}],
+  ['sign-in-cancelled','Sign-in cancelled','The reason takes the place of the hint, so nothing moves.',{view:'login',why:'The passkey check was cancelled or timed out'}],
+  ['link','Link this phone','What opens after the scan of the code shown on the PC. The code is already filled in.',{view:'pair'}],
+  ['link-internet','Link over the Internet','A new passkey needs Tailscale on the phone. The screen says so instead of failing.',{view:'pair',fun:true}],
+  ['tour','Tour','Four pages. The monitor goes with each of them.',{sheet:'tour'}]]],
+ ['By phone',[
+  phone(62,'iPhone 16 Pro, 17 and Air','The roundest screen, a radius of 62.'),
+  phone(55,'iPhone 14 Pro, 15 and 16','A radius of 55.'),
+  phone(47,'iPhone 12, 13 and 14','A radius of 47.'),
+  phone(41,'iPhone X and 11 Pro','A radius of 41.'),
+  phone(28,'Small corners','An Android phone with a radius of 28. The soos app reads the exact value and gives it to the page.'),
+  phone(0,'Square corners','Nothing to follow, so the bar keeps its corners of 17.5.')]],
+ ['PC',[
+  ['pc','PC locked','The state is read at a glance: the bands shut the screen of the PC. One button, the one that is useful now.',{}],
+  ['pc-unlocked','PC unlocked','The bands open and fall back into their curves. The button becomes Lock now.',{pc:'unlocked'}],
+  ['pc-confirm','Unlock','A clear question before the passkey.',{sheet:'unlock'}],
+  ['pc-refused','Unlock refused','An example: the PC asks for a security key.',{why:'Remote unlock is disabled while a security key is required on the PC'}],
+  ['pc-quiet','All quiet','The last tile says so when there is nothing to look at.',{quiet:true}],
+  ['pc-charging','PC charging','The battery of the PC, and the word that goes with it.',{quiet:true,bat:{p:46,c:'charging'}}],
+  ['pc-low','Low battery','Wine at 20 % or less, only when the PC is not plugged in.',{quiet:true,bat:{p:12,c:'on battery'}}],
+  ['pc-no-battery','PC without a battery','The battery is not there, and nothing takes its place.',{quiet:true,bat:null,pc:'unlocked'}],
+  ['pc-no-session','No session','Nobody is signed in on the PC, so its screen is dark.',{pc:'none',quiet:true,bat:{p:82,c:'plugged in'}}],
+  ['pc-unreachable','PC unreachable','The screen of the PC goes dark and the line under the logo changes colour. An old state is never shown as current.',{net:'off'}]]],
+ ['Live',[
+  ['live','Ready','The picture stays shut until it is asked for.',{tab:'live'}],
+  ['live-on','Live','The bands part and leave the picture, a drawing in this prototype. The time left is always visible.',{tab:'live',cam:'live'}],
+  ['live-full','Full screen','Turned, it fills a phone held sideways; upright, it is as the camera takes it. Stop is always at hand.',{tab:'live',cam:'live',full:true,up:false}],
+  ['live-unlocked','PC unlocked','The camera view works only while the PC is locked. The screen says why and offers to lock it.',{tab:'live',pc:'unlocked'}]]],
+ ['Protect',[
+  ['protect','The four functions','One line each. One opens at a time.',{tab:'protect'}],
+  ['ring','Find my PC','The sound leaves the PC and goes as far as the finger pushes it.',{tab:'protect',open:'ring'}],
+  ['ring-on','The PC rings','The arcs follow the real tone of the ring and stop at the chosen volume.',{tab:'protect',open:'ring',ring:24}],
+  ['locate','Locate this PC','What can prevent an answer is said first.',{tab:'protect',open:'locate'}],
+  ['locate-found','Position found','A map in the colours of soos, on OpenStreetMap data, downloaded by the PC and never by the phone. The circle is the real precision: the PC is somewhere inside. This place is invented.',{tab:'protect',open:'locate',pos:'ok'}],
+  ['locate-map','The map in full screen','One finger moves it. Two fingers, the wheel, a double tap, + and − zoom. The last button goes back to the PC.',{tab:'protect',open:'locate',pos:'ok',mapf:true}],
+  ['locate-failed','No position','A likely cause, and the button to ask again.',{tab:'protect',open:'locate',pos:'err'}],
+  ['alarm','Intruder alarm','The number of wrong passwords, then the button. Arming needs no passkey, disarming does.',{tab:'protect',open:'alarm'}],
+  ['alarm-armed','Alarm armed','The state is also written when the row is closed.',{tab:'protect',open:'alarm',arm:'on'}],
+  ['alarm-ringing','Alarm ringing','Stopping the sound leaves the alarm armed. The tab carries a mark while it rings or flashes.',{tab:'protect',open:'alarm',arm:'ring',left:22}],
+  ['alarm-flashing','Screen flashing','After the sound, disarm the alarm or unlock the PC.',{tab:'protect',open:'alarm',arm:'flash'}],
+  ['lost','Lost mode','The consequences are said before, not after.',{tab:'protect',open:'lost'}],
+  ['lost-on','Lost mode on','It can never be ended from a phone.',{tab:'protect',open:'lost',lost:true}]]],
+ ['Activity',[
+  ['activity','Someone tried','The answer first: the PC held, with one wine band for each attempt, and two buttons. Then the thread of the day: when the PC was open, how it was opened and for how long.',{tab:'activity'}],
+  ['activity-unlocked','PC open','Attempts come first, then how the PC was opened. If it was not you, one button locks it.',{tab:'activity',pc:'unlocked'}],
+  ['activity-all','Whole day','Wide and blue when the PC was open, longer when it lasted. A thin pink line when it is locked, dots when it was off or asleep. The attempts were looked at.',{tab:'activity',all:true,seen:true}],
+  ['activity-quiet','Quiet day','Nothing is made up when nothing happened.',{tab:'activity',quiet:true}],
+  ['activity-unwatched','Lock screen not monitored','The screen says what soos cannot see.',{tab:'activity',mon:false,seen:true}]]],
+ ['Settings',[
+  ['settings','Settings','What concerns this phone. The rest is set on the PC, in Settings, Phone.',{tab:'settings'}],
+  ['notifications-off','Notifications off','One reason to turn them on, one button.',{tab:'settings',push:false}],
+  ['notifications-iphone','iPhone in the browser','On iPhone, notifications need the home-screen app.',{tab:'settings',ios:true}],
+  ['sign-out','Sign out','One question, then the sign-in screen.',{tab:'settings',sheet:'out'}]]],
+ ['Outside the page',[
+  ['notifications','Notifications','Three examples on the lock screen of the phone. Never a password: only the number, the place and the time. A tap opens Activity.',{osl:true}]]]];
+const SCREENS=GROUPS.flatMap(g=>g[1]);let cur=0;
+const open=i=>{cur=(i+SCREENS.length)%SCREENS.length;const[name,title,text,state,extra]=SCREENS[cur];
+ clearTimeout(wt);bootEnd?.();$('#ts').classList.remove('on');A=Object.assign(BASE(),state);
+ DR=typeof extra==='number'?extra:54;ND=DR<30;corner();if(extra==='boot')shown=null;
+ const same=shown===key();paint();if(extra==='boot')boot();
+ if(same){scr.scrollTop=0;const o=inn.querySelector('.op');if(o)setTimeout(()=>o.scrollIntoView({block:'nearest'}),380)}
+ byId('num').textContent=`${cur+1} / ${SCREENS.length}`;byId('ttl').textContent=title;say(text);history.replaceState(null,'','#'+name);
+ document.querySelectorAll('#list button').forEach((b,j)=>b.setAttribute('aria-current',j===cur));document.body.classList.remove('ls')};
+byId('list').innerHTML=GROUPS.map(g=>`<section><h2>${g[0]}</h2><ul>${g[1].map(s=>`<li><button type="button" data-n="${s[0]}">${s[1]}</button></li>`).join('')}</ul></section>`).join('');
+const find=n=>SCREENS.findIndex(s=>s[0]===n);
+byId('list').onclick=e=>{const b=e.target.closest('button');if(b)open(find(b.dataset.n))};
+byId('prev').onclick=()=>open(cur-1);byId('next').onclick=()=>open(cur+1);byId('lst').onclick=()=>document.body.classList.toggle('ls');
+byId('thm').onclick=e=>{e.target.textContent=app.classList.toggle('dark')?'Light':'Dark';VZ.wake()};
+addEventListener('keydown',e=>{if(e.target.closest?.('input,#tb')||e.ctrlKey||e.metaKey||e.altKey)return;if(e.key==='ArrowRight')open(cur+1);if(e.key==='ArrowLeft')open(cur-1)});
+/* on a computer the page draws a phone, scaled to the window; on a phone it is the phone */
+const fit=()=>{const s=small.matches;app.classList.toggle('fr',!s);byId('dev').style.zoom=s?'':Math.max(.6,Math.min(1.15,(innerHeight-56)/868));corner()};
+addEventListener('resize',()=>{fit();paint()});small.addEventListener('change',fit);fit();
+{const i=find(location.hash.slice(1));open(i<0?find('pc'):i);if(i<0)boot()}
+</script>
+</body>
+</html>

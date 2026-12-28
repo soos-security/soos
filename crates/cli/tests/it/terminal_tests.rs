@@ -14,7 +14,7 @@ const OPEN: &str = "\x1b[?1049h";
 const CLOSE: &str = "\x1b[?1049l";
 
 struct Screen {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     child: Child,
     keys: ChildStdin,
     seen: Arc<Mutex<Vec<u8>>>,
@@ -44,8 +44,9 @@ impl Screen {
         program(&dir.path().join("soos-admin"), admin);
         // `echo` runs once soos-cli ended, on the screen that it gave back.
         let line = format!(
-            "trap : INT; stty rows 30 cols 100; '{}'; echo \"left with $?\"; stty -a",
-            cli.display()
+            "trap : INT; trap '' HUP; stty rows 30 cols 100; '{}'; code=$?; echo $code > '{}'; echo \"left with $code\"; stty -a",
+            cli.display(),
+            dir.path().join("code").display()
         );
         let mut child = Command::new("/usr/bin/script")
             .args(["-q", "-e", "-c", &line, "/dev/null"])
@@ -72,7 +73,7 @@ impl Screen {
             }
         });
         Self {
-            _dir: dir,
+            dir,
             child,
             keys,
             seen,
@@ -102,6 +103,15 @@ impl Screen {
         std::thread::sleep(Duration::from_millis(300));
         self.keys.write_all(keys.as_bytes()).expect("keys");
         self.keys.flush().expect("flush");
+    }
+
+    /// Sends SIGTERM to the menu, whose number is `pid`.
+    fn terminate(&self, pid: &str) {
+        let killed = Command::new("/bin/kill")
+            .args(["-TERM", pid])
+            .status()
+            .expect("kill");
+        assert!(killed.success());
     }
 
     /// A key ends the opening, and does nothing else.
@@ -196,17 +206,42 @@ fn test_scm11_a_signal_at_the_result_ends_the_menu() {
     s.wait("pid=");
     s.wait("menu");
     let all = s.all();
-    let pid = all
-        .split("pid=")
-        .nth(1)
-        .and_then(|r| r.split('.').next())
-        .expect("pid")
-        .to_string();
-    let killed = Command::new("/bin/kill")
-        .args(["-TERM", &pid])
-        .status()
-        .expect("kill");
-    assert!(killed.success());
+    let pid = all.split("pid=").nth(1).and_then(|r| r.split('.').next());
+    s.terminate(pid.expect("pid"));
     s.wait("left with 130");
     assert!(s.all().contains(CLOSE), "the terminal is given back");
+}
+
+#[test]
+fn test_scm11_a_signal_during_a_run_ends_both() {
+    // The number of the menu goes through a file: the page shows nothing before the end.
+    let mut s = Screen::start("echo $PPID > \"$(dirname \"$0\")/menu\"; exec sleep 60");
+    s.skip_opening();
+    s.press("\r");
+    s.wait("Ctrl-C");
+    let pid = fs::read_to_string(s.dir.path().join("menu")).expect("menu");
+    s.terminate(pid.trim());
+    s.wait("left with 130");
+    assert!(s.all().contains(CLOSE), "the terminal is given back");
+}
+
+/// The window is closed: exit 129, never a panic (101).
+#[test]
+fn test_scm11_a_closed_terminal_ends_the_menu() {
+    for running in [false, true] {
+        let mut s = Screen::start("exec sleep 60");
+        s.skip_opening();
+        if running {
+            s.press("\r");
+            s.wait("Ctrl-C");
+        }
+        s.child.kill().expect("close the terminal");
+        let start = Instant::now();
+        let code = s.dir.path().join("code");
+        while fs::read_to_string(&code).map_or(true, |c| c.is_empty()) {
+            assert!(start.elapsed() < WAIT, "running {running}: still there");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(fs::read_to_string(&code).expect("code"), "129\n");
+    }
 }

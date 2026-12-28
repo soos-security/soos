@@ -2,72 +2,64 @@
 
 - **Date**: 2026-12-28
 - **Target Branch**: `feat/soos-cli-setup-style`
-- **Base (merge-base)**: `565c788d`
-- **Reviewed-Diff-Fingerprint**: `d8bac5b5ad167205397f28938d7955ecb23fce8872e101c78c22c122dcd53921`
-- **Audited Files**: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_soos_cli_setup_style.md`, `AI/walkthroughs/510_soos_cli_setup_style.md`, `Docs/SOOS_CLI_CRATE.md`, `crates/cli/src/{elevate,input,lib,menu,padlock,privilege,report,slats,style,terminal,ui}.rs`, `crates/cli/tests/it/{elevate,input,menu,report,screen,terminal}_tests.rs`, `crates/cli/tests/it/main.rs`, `tests/invariants/src/soos_cli_contract.rs`
+- **Base (merge-base)**: `565c788d` (the merge of `origin/main` `0f5cf1a7` is prepared, not committed)
+- **Reviewed-Diff-Fingerprint**: `2ec8476e76aeecb4619e33b75aee4452790687320876a3a24007eb5228f1e317`
+- **Fingerprint of the same tree once the merge is committed** (base `0f5cf1a7`): `2ec8476e76aeecb4619e33b75aee4452790687320876a3a24007eb5228f1e317`
+- **Audited Files**: own files of the branch: `.agents/skills/dev-workflow/references/project-facts.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_soos_cli_setup_style.md`, `AI/walkthroughs/511_soos_cli_setup_style.md`, `Docs/SOOS_CLI_CRATE.md`, `crates/cli/src/{elevate,input,lib,menu,padlock,privilege,report,slats,style,terminal,ui}.rs`, `crates/cli/tests/it/{elevate,input,menu,report,screen,terminal}_tests.rs`, `crates/cli/tests/it/main.rs`, `tests/invariants/src/soos_cli_contract.rs`; the files that come from `origin/main` were compared with it, not reviewed again
 
 ## 1. Executive Summary
 
-Third review. The three findings of the second review (fingerprint `b8751b39…`) are corrected, and each correction was replayed. No critical or
-major defect is open. Two minor findings remain; both are limits that do not lose data or give a right.
+Fourth review, of the merge of `origin/main` and the corrections of the last two minor findings. No finding is open.
 
-How it was checked: the difference between the two frozen patches was read in full with its surroundings, and the `Drop` of the
-ratatui-core 0.1.2 terminal. Run on this state: `cargo test --locked -p soos-cli` (64 passed), the 12 invariants whose name holds
-`soos_cli`, clippy with `-D warnings` on the crate, `cargo fmt --all -- --check`: all pass. The debug binary was run on a pseudo-terminal inside
-`bwrap`, with a stand-in mounted over `/usr/bin/sudo` and fake sibling programs.
-Not run by the reviewer: the full workspace gate, the real `sudo` and a real enrolment (SCM12, pending for the owner).
+- **No production code changed**: `crates/cli/src` is identical to commit `eb829f1e`, whose code was approved in the third review
+  (fingerprint `d8bac5b5…`). Since that commit, the branch itself changes only `terminal_tests.rs`, `Docs/SOOS_CLI_CRATE.md`,
+  the two registers, and the number of the walkthrough.
+- **Nothing of `origin/main` is lost**: of the 68 files that its two commits (#923, #1050) change, 65 are identical to it. The other three are
+  the two registers and this report. In the registers, every line of `origin/main` is present, except the rows SCL4, SCL11 and SCL15, which
+  this branch rewrites on purpose. The lines of the branch that are missing are rows that #923 rewrote, and rows with the new walkthrough number.
+- No conflict marker is left, and walkthrough 510 is the one of `origin/main`.
 
-| Second finding | State |
-|---|---|
-| 1 Ctrl-Z during the setup wizard (MAJOR) | Corrected. Replayed from bash: the menu and the wizard stop, the shell answers, `fg` goes on with both, and the menu ends normally |
-| 2 SIGHUP sent by hand | Corrected. Replayed at the password: the menu stays until `sudo` ends, the next shell line goes to the shell, the echo is back |
-| 3 Full rewriting of the running page | Corrected. 3 s at 100 x 34: 33 KB instead of 266 KB; the cursor is shown once per second and hidden again before the page is written |
+Run by the reviewer on this tree: `cargo test --locked -p soos-cli` (66 passed, three times), all of `soos-invariants` (1849 passed),
+clippy with `-D warnings` on `soos-cli`, `cargo fmt --all -- --check`. Not run: the full workspace gate, the real `sudo` and a real
+enrolment (SCM12, pending for the owner).
 
 ## 2. Test Changes
 
-No assertion is removed, and there is no new `#[ignore]`, `should_panic` or tolerance, and no inline test module. No test changed
-since the second review.
-
-- `tests/invariants/src/soos_cli_contract.rs`, SCL11: relaxed on purpose, justified by item (3) of ADR 2026-12-28 (owner decision).
-  `elevate.rs` may hold one `Command::new` and the two absolute `sudo` paths; every ban still applies to it.
-- `crates/cli/tests/it/menu_tests.rs`: its header comment only.
-- `AI/VERIFICATION_MATRIX.md`: SCL4 is scoped to a menu without `sudo`; SCL15 (pending) moves its root part to SCM12 (pending).
-- New: `elevate_tests.rs`, `report_tests.rs`, `screen_tests.rs`, `terminal_tests.rs`, two cases in `input_tests.rs`.
+- `crates/cli/tests/it/terminal_tests.rs`: two new tests, `test_scm11_a_signal_during_a_run_ends_both` and
+  `test_scm11_a_closed_terminal_ends_the_menu` (exit 129 on the menu and during a run, where a panic would give 101). In
+  `test_scm11_a_signal_at_the_result_ends_the_menu` the `kill` moved to a helper with the same assertion; nothing is weaker.
+- `tests/invariants/src/soos_cli_contract.rs`, SCL11: unchanged since the first review; relaxed by item (3) of ADR 2026-12-28 (owner decision),
+  every other ban still applies.
+- `AI/VERIFICATION_MATRIX.md`: SCL4 and SCL15 as reviewed before; SCM11 names the two new cases.
+- The removed and changed assertions of the frozen patch in `crates/remote`, `tests/browser` and the `remote_*` contracts are those of `origin/main`,
+  byte for byte, and were merged there.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- `handed`: set only around `.status()`; the default action comes before the `stop` flag, which `back_to_keys` clears, so no old
-  Ctrl-Z acts on a later run: PASS. Without a shell: FINDING 1.
-- `terminal_is_gone`: a SIGHUP alone leaves the terminal writable, so the wait goes on; after a real hang-up the write fails: PASS (both replayed).
-- `watch` with a program as root and SIGTERM: the menu waits, the program keeps the keyboard and its question, then the menu ends: PASS (replayed).
-- `watch` with a program of the user and SIGTERM: the program is ended and waited for, the terminal is given back: PASS (replayed).
-- Tiny windows, resizing, `Report::rows`: unchanged since the second review: PASS.
+PASS. Production code unchanged since the third review.
 
 ### PAM Concurrency & Deadlines
 
-No PAM code is touched. PASS.
+No PAM code is touched by the branch. PASS.
 
 ### Panic Safety & Fail-Closed
 
-- Terminal closed (its other side is closed) on the menu, the running page, a live program as root, the password, the setup
-  wizard and a result: exit 129 each time, within 0.5 s, no process left and no panic text: PASS (replayed).
-- `repaint` shows the cursor on the old terminal first, so its `Drop` writes nothing; when that write fails, the error reaches
-  `drive` and `leave` does not drop it: PASS.
-- Ctrl-C at the password goes back to the menu and starts nothing: PASS (replayed).
+PASS. The hang-up without a panic is now a test.
 
 ### Test Integrity & Anti-Weakening
 
-PASS for the contracts. The signal paths have few automatic tests: FINDING 2.
+PASS. The two last minor findings are corrected: the limit of Ctrl-Z during the setup wizard is in `Docs/SOOS_CLI_CRATE.md` section 3.1,
+and SIGTERM during a run and a closed terminal have a test. Ctrl-Z has none, which is accepted.
 
 ### Memory, Bounds & Secrets
 
-No change since the second review: the password is read by `sudo` only, the capture is bounded, its layout is linear. PASS.
+PASS. Unchanged.
 
 ### Supply Chain & Automation
 
-No dependency, workflow or script changes. PASS.
+The branch changes no dependency, workflow or script. PASS.
 
 ### English-Only Policy
 
@@ -75,13 +67,13 @@ PASS.
 
 ## 4. Detailed Findings & Action Items
 
-1. **[MINOR]** `crates/cli/src/terminal.rs:616` (`hand_over`) — when no shell started the menu (a terminal window that runs `soos-cli` itself), a
-   Ctrl-Z during the setup wizard stops the menu for good, since its handler sends SIGSTOP, while the kernel stops nothing else. The wizard goes on,
-   but at its end the window answers no more and must be closed. Read, not replayed. The code records this limit with its upgrade path, but
-   `Docs/SOOS_CLI_CRATE.md` section 3.1 does not. Not blocking: no package installs `soos-setup`, and closing the window ends the menu.
-2. **[MINOR]** `crates/cli/tests/it/terminal_tests.rs` — Ctrl-Z, a hang-up and SIGTERM during a run have no automatic test, although three rounds
-   of review found defects there. They do not need `sudo`: the test bench on a pseudo-terminal can already send signals. A closed terminal
-   and SIGTERM during a run would be the two cheapest. Not blocking.
+None. Two notes for the commit, not defects of the change:
+
+- `AI/VERIFICATION_MATRIX.md`, `Docs/SOOS_CLI_CRATE.md` and `terminal_tests.rs` have changes that are not staged. They belong to the reviewed tree
+  and must be in the commit.
+- Committing the merge moves the merge-base to `0f5cf1a7`, so the gate will then expect the second fingerprint of the header for this same
+  tree. The reviewer computed it with the options of `scripts/candid_subagent.sh` and reviewed that diff too: it is the branch
+  against `origin/main`.
 
 ## 5. Final Verdict
 
