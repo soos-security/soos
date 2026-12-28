@@ -1,106 +1,130 @@
 # Candid Review Report
 
 - **Date**: 2026-12-29
-- **Target Branch**: `chore/second-candid-review`
-- **Base (merge-base)**: `42370c78`
-- **Reviewed-Diff-Fingerprint**: `9b5949d355d00d7a85b932e30110d160c0f96afe5a129d6b4b549f530b00a22e`
-- **Audited Files**: `.agents/skills/candid-reviewer/SKILL.md`, `.agents/skills/dev-workflow/SKILL.md`, `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/DECISIONS.md`, `AI/ROLES_AND_WORKFLOW.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/513_second_candid_review.md`, `Docs/CI_CD_AND_SECURITY.md`, `Docs/DEVELOPMENT_WORKFLOW.md`, `scripts/candid_subagent.sh`, `tests/invariants/src/artifact_freshness_contract.rs`, `tests/invariants/src/lib.rs`
+- **Target Branch**: `fix/password-success-report`
+- **Base (merge-base)**: `ca9fcede`
+- **Reviewed-Diff-Fingerprint**: `ce55d040e6e81d7ad017c83ce7649a72a64e459a884053e7a3d0a01cfcad6605`
+- **Audited Files**: `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_password_success_report.md`, `AI/walkthroughs/514_password_success_report.md`, `Docs/CI_CD_AND_SECURITY.md`, `Docs/DAEMON.md`, `Docs/IPC_PROTOCOL.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/PAM_MODULE.md`, `crates/daemon/src/dead_man.rs`, `crates/daemon/src/dispatcher.rs`, `crates/daemon/tests/it/face_service_scope_tests.rs`, `crates/pam/src/lib.rs`, `crates/pam/tests/common/mod.rs`, `crates/pam/tests/pending_report_libpam_tests.rs`, `crates/pam/tests/setcred_password_succeeded_tests.rs`, `crates/protocol/src/types.rs`, `tests/docker/Dockerfile.systemd`, `tests/docker/password_report_case.sh`, `tests/docker/systemd_unit_acceptance_test.sh`, `tests/invariants/src/face_service_scope_contract.rs`
 
 ## 1. Executive Summary
 
-The change makes the candid gate require a second approval, bound to the same fingerprint, when a diff
-touches a path of `SENSITIVE_PATHS`. It also tightens how both verdicts and both fingerprints are read.
+The face line stores the UID it was asked for in the PAM handle when it does not grant; `pam_sm_setcred` takes that value
+once and reports it. The daemon restarts the dead-man countdown only for an enrolled face. The code does what GitHub #925 and
+#926 ask, and every acceptance criterion has a test or a real-program run. No path turns an error into `PAM_SUCCESS`, and no
+CRITICAL or MAJOR defect was found.
 
-The gate was attacked with the real script in a throwaway repository. No input that follows the documented
-report format passes without the required approvals, and no error path asks for less review. No CRITICAL or
-MAJOR defect was found. Two MINOR findings and three SUGGESTIONS concern the instructions and wording.
+Three MINOR findings remain. The first two concern one residual path that was reproduced: a refused password followed by a
+key on the same loopback `sshd` handle still reports. It is disclosed in two documents and denied by a third.
 
-Not checked: no `cargo` command was run by this reader (a full build was running in the worktree), so
-compilation, clippy and the new Rust tests were read, not executed. ShellCheck is not installed here.
-The scope of the list is an owner decision and was not judged.
+What was run on this diff: `soos-pam` (all test binaries pass), the 18 `dmr` tests of `soos-daemon`, all 1859 tests of
+`soos-invariants`, and eleven mutations of `crates/pam/src/lib.rs` in a private copy (all detected), and the old code against the new tests.
+
+What was not run: the Docker harness (its log of CI run 52404554195 was read instead; that run is for the earlier head
+`2022aad8`), a mutation of the daemon, `shellcheck` on the new script (not installed here), and anything on real hardware.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- Test files touched: `tests/invariants/src/artifact_freshness_contract.rs`, `tests/invariants/src/lib.rs`.
-- Removed or changed assertions: none. The only removed test-file lines are two comment lines (row range
-  QFX1–QFX5 becomes QFX1–QFX7).
-- New escape hatches (`ignore`, disabled `cfg`, `should_panic`, tolerances): none.
-- Inline `mod tests` changes: none.
-- Added: eight tests for QFX6 and QFX7, as the walkthrough says.
+Test files touched: `face_service_scope_tests.rs`, `crates/pam/tests/common/mod.rs`, `pending_report_libpam_tests.rs` (new),
+`setcred_password_succeeded_tests.rs`, `Dockerfile.systemd`, `password_report_case.sh` (new),
+`systemd_unit_acceptance_test.sh`, `face_service_scope_contract.rs`. No `#[ignore]`, `should_panic`, tolerance or disabled
+module was added.
+
+| Test | Change | Justification |
+|---|---|---|
+| `test_password_success_sends_one_password_succeeded_event_for_the_pam_user` | needs a refused authenticate first; the UID is that of the asked user, not an injected number | Owner's agreement of 2026-12-28, spec section 6; criterion 2 of #925 |
+| `test_only_establish_cred_reports`, now `test_only_establish_or_reinitialize_cred_reports` | `REINITIALIZE` reports; `DELETE`, `REFRESH` and none stay silent | Owner's agreement; criteria 1 and 4 of #926 |
+| `test_a_face_grant_is_consumed_by_one_setcred` | a second `setcred` alone sends nothing | Owner's agreement; criterion 1 of #925 |
+| `test_dmr15_only_a_root_password_success_restarts_the_countdown` | the event names the enrolled UID instead of 1000; both assertions kept | Owner's agreement; criterion 4 of #925 |
+| `test_a_transaction_soos_granted_by_face_is_not_a_password_success` | same expected result, now for both flags and after an earlier refusal | Stronger |
+| `test_an_event_line_never_reports`, `test_unresolvable_user_never_reports`, `test_disabled_module_never_reports`, `test_absent_daemon_is_ignored_quietly` | same expected result; an authenticate runs first | Without it they would pass without testing anything |
+
+Every removed assertion in the patch belongs to one of these tests and has a counterpart. No undeclared weakening was found.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Scenarios on the real script, sensitive diff. Refused as expected: first review only; second review only;
-  second section glued to the last line without a newline; a rejection with a space before the colon; a
-  lowercase approval. Accepted as expected: both reviews, CRLF line ends, no blank line between sections.
-- A rejection quoted inside a sentence does not block; one that starts a line after a dash does, in the `C`,
-  `C.UTF-8` and `fr_FR.UTF-8` locales.
-- Path matching: mode-only change, deletion, a crate directory replaced by a symbolic link, the gate script
-  itself and a new file under `models` all ask for the second review; `crates/pam-extra` does not.
-- `--rev HEAD` run from a subdirectory passes with both reviews. Eight parallel `--prepare` runs gave one
-  fingerprint, one complete patch and no leftover file.
-- Crate classification: each of the 53 crates is in exactly one of the two lists; the array length, 35, is right.
-- Figures recomputed: 32 of the last 100 merges touch the list; 16 of the 37 medium audit findings are in it;
-  278 confirmed findings. The benchmark percentages match the cited page, with one omitted caveat (section 4).
-- The documents agree with the list and with the owner's scope. `ci.yml` is stated as outside it.
-- FINDING: `--prepare` gives the second reader the first reader's instruction (MINOR).
-- FINDING: the first reader's template line is now refused as written, without a warning (MINOR).
+- **`setcred` alone** (key-based SSH, cron, `systemd-user`, autologin): no handle data, no event. PASS.
+- **`sudo`**: `PAM_USER` changed to root, then `REINITIALIZE_CRED`: one event for the invoking user, through the real libpam. PASS.
+- **Face or key `Allow` after a refusal on the same handle**: the start of the authenticate takes the old value. Replacing an
+  existing entry allocates nothing in libpam, so this step cannot fail halfway for lack of memory. PASS.
+- **Two transactions in one process**: independent. The process-global list is gone. PASS.
+- **Shipped stacks**: on Arch, Debian and Fedora the face line comes before every password module, and `pam_setcred` runs it
+  whatever jump follows. Its own `Allow` ends or jumps over the password modules. On Fedora a `sufficient` fingerprint or U2F
+  line before soos ends the stack before soos is asked, so nothing is stored. PASS.
+- **NixOS**: soos at `unix.order - 10`, the event line at `unix.order + 10`. The event line keeps the value, so a module after
+  it still leads to a report. The order of the nixpkgs modules themselves was not checked here. PASS.
+- **Dead-man rule**: `Ok(true)` only; a symbolic link, an I/O error or no pipeline restarts nothing. The back-off reset stays
+  independent of the enrolment. PASS.
+- **Refused password, then a key, on one loopback `sshd` handle**: FINDING 1. The documents about it: FINDING 2.
 
 ### PAM Concurrency & Deadlines
 
-- No file under `crates/` changes. PASS
+- No thread, async code or new socket exchange. The report keeps the 20 ms budget of `notify_event`; the handle data is memory
+  only. The pending value is taken after the deadline starts, so it is charged to the budget. PASS.
+- A lookup that spends the whole budget returns at once and still remembers the UID. PASS.
 
 ### Panic Safety & Fail-Closed
 
-- A `git` stub that fails only for the path check: `--prepare` prints REQUIRED, and the gate refuses an
-  ordinary diff that passes with a healthy `git`. An error asks for more review. PASS
-- Neither verdict present: the reading function prints nothing and the gate refuses, also under `set -e`. PASS
+- The new code has no `unwrap`, `expect` or indexing, and stays inside the existing `catch_unwind` layers. The fault-injection
+  hook still runs before the first libpam access. PASS.
+- `setcred` returns `PAM_IGNORE` on every path. `PAM_SUCCESS` still needs a daemon `Allow`. PASS.
+- `pam_set_data` refused: no report, face stays refused. PASS.
 
 ### Test Integrity & Anti-Weakening
 
-- Each refusal case differs from the accepted report by one defect, and the accepted report is asserted at the
-  end of the same test, so the refusals are not trivially true. PASS
-- Plausible wrong versions that the tests catch by reading: counting a stale fingerprint, taking the first of two
-  fingerprints, accepting trailing text, ignoring deletions, treating a `git` error as an ordinary diff. PASS
+- Mutations, each detected by at least one test: event line clears the value; no clearing at the start; no `PAM_RHOST` check in
+  `setcred`; value not consumed; no `REINITIALIZE_CRED`; any flag accepted; value stored on `Allow`; `PAM_USER` read at
+  `setcred` time; spent budget not remembered; disabled module ignored; event line reports.
+- The old `lib.rs` fails exactly four of the libpam tests in serial order (setcred alone, `sudo`, remote client, another
+  transaction), as the walkthrough says. PASS.
+- DMR18 puts its symbolic link in the directory that the fixture's store uses, so the failed lookup is real (read, not mutated).
+- Part 8 is not vacuous: the last step proves that a report reaches the daemon, `ssh` uses 127.0.0.1 so the remote check does
+  not hide the result, and the packaged `sshd`, `cron` and `sudo` files are checked for `common-auth`. PASS.
+- SUA1 and the new sourced file: FINDING 3.
 
 ### Memory, Bounds & Secrets
 
-- The temporary patch file is created by `mktemp` in the ignored `target/` directory and renamed. No secret is
-  handled. PASS
+- `get_data::<Option<u32>>` is sound: the key is private, both writers box an `Option<u32>`, the value is copied before
+  `set_data` frees the box, and the handle is neither `Send` nor `Sync`. pam-bindings 0.3.0 frees the box with the matching type,
+  and `pam_end` frees module data before it unloads modules. The `SAFETY` comment is accurate. PASS.
+- One `u32` is stored. No name, credential or frame is stored or logged. PASS.
+- Public repository: no personal data was found in the added lines or the commit messages; the password in part 8 is a
+  container-only test value. PASS.
 
 ### Supply Chain & Automation
 
-- No dependency, workflow or hook changes. CI and pre-push call the same script with the same arguments, so the
-  new rule applies in both. `bash -n` and layer 1 (`scripts/candid_review.sh`) pass; `--help` prints the whole
-  header. PASS
+- No change to `Cargo.*`, `deny.toml`, `.github/`, `scripts/` or `.githooks/`. Three Ubuntu packages join the test image; their
+  units are masked. `bash -n` passes on the new script. PASS.
+- The script is sourced after the host mode has exited, and its first statement refuses to run without `/.dockerenv`. PASS.
 
 ### English-Only Policy
 
-- All added text is English. PASS
+- Code, documents and commit messages are in English. PASS.
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `scripts/candid_subagent.sh:215` — `--prepare` always ends with "Record this fingerprint in
-  AI/candid_review_report.md as Reviewed-Diff-Fingerprint", also for the second reader, whom the skill forbids to
-  open that file and who needs the other label. A second reader that follows the script overwrites the first
-  review and loses its independence. Correction: when the second review is required, also print that the second
-  reader writes `Second-Review-Fingerprint` in `target/candid_second_review.md` only.
-- **[MINOR]** `.agents/skills/candid-reviewer/SKILL.md:135` — the first reader's template still shows the approval
-  followed by "(or ...)" on one line. The gate now refuses that form, and its message says that the report has no
-  approval line although one is visible. Only the second reader's template says to keep the verdict alone on its
-  line. Correction: add the same sentence to section 5 of the first template.
-- **[SUGGESTION]** `AI/DECISIONS.md:351` — the 52.2 % for two GPT-6.2 Sol reads is quoted without the caveat of its
-  source: a frozen rule scored a run as zero when it fetched from github.com (36 of 180 Sol plain-read runs), so
-  that contrast mixes the second read with the rule. Correction: add half a sentence.
-- **[SUGGESTION]** `scripts/candid_subagent.sh:284` — next to an approval, a rejection in other words (`REJECTED`,
-  or `CHANGES REQUESTED` with a space) under the same label is ignored and the gate passes. The format does not
-  allow these words, and the old script did the same. Correction, if wanted: refuse any line that starts with the
-  label and is not the exact approval.
-- **[SUGGESTION]** `.agents/skills/dev-workflow/SKILL.md:77` — it advises finishing Phase 6 before the last review
-  round, while `.agents/skills/traceability-agent/SKILL.md:5` says to start Phase 6 after the approval. Correction:
-  align the second file when it is next edited.
+- **[MINOR]** `crates/daemon/src/dispatcher.rs:1459` (`apply_password_succeeded`), with `crates/pam/src/lib.rs:363` — **a login
+  without an accepted password can still report.** Scenario: `sshd` listens on the loopback with password logins on. A process
+  that already runs as the owner connects to 127.0.0.1, sends a wrong password (the face line is asked, does not grant and
+  stores the UID), then logs in with a key on the same connection. `pam_setcred` reports, and "password required" ends without
+  the password. Reproduced through libpam up to the event, with and without the event line (authenticate refused,
+  `PAM_RHOST=127.0.0.1`, then `ESTABLISH_CRED`: one event); not run with a real `sshd`. It is not a regression, because before
+  this change the key alone was enough. It grants no access, and the ADR lists it as a residual risk. It is the attacker that
+  caveat `G202-01` names, however. Suggested correction: ignore the event when `is_remote_login_service(&event.service)`
+  (`crates/admission/src/event_gate.rs:84`, already used for `PasswordFailed`), or record that this option was rejected.
+- **[MINOR]** `Docs/DAEMON.md:190` — "A login without a password resets nothing: a key-based SSH login, ..." is absolute and
+  contradicts `Docs/PAM_MODULE.md` section 6 and the ADR, which name the exception above. Add the exception, or remove it by
+  correcting finding 1.
+- **[MINOR]** `tests/docker/systemd_unit_acceptance_test.sh:840` — SUA1 asserts that the harness "must never use sudo: the host is
+  never modified". The harness now uses `sudo` through a sourced file, so the text check no longer sees it. The purpose is kept
+  (host mode exits at line 303, and FBO19 pins the container check), and the walkthrough says so openly. The owner's agreement
+  covers four tests, not this one. Tell the owner, and pin in FBO19 that the `source` line comes after the host-mode exit.
+- **[SUGGESTION]** `Docs/DAEMON.md:182` — "names the user who typed it, not the target user" is not true with `Defaults targetpw`
+  or `rootpw`, where the account asked is the target. The plain "yes" was proved with the original `sudo` 1.9 only; `sudo-rs`,
+  which `setup.sh` supports, was not checked. One sentence is enough.
+- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md:3713` — FBO19 cites a CI run of the head before the last change of the module.
+  Name the run of the final head once it is green.
 
 ## 5. Final Verdict
 
@@ -108,43 +132,42 @@ The scope of the list is an owner decision and was not judged.
 
 ## 6. Second Independent Review
 
-- **Second-Review-Fingerprint**: `9b5949d355d00d7a85b932e30110d160c0f96afe5a129d6b4b549f530b00a22e`
-
-The reader did not open the first report or any earlier round. The whole patch (814 lines) was read with its
-surrounding code, and the real script was run in throwaway repositories.
+- **Second-Review-Fingerprint**: `ce55d040e6e81d7ad017c83ce7649a72a64e459a884053e7a3d0a01cfcad6605`
 
 ### Scenarios attempted
 
-- **Logic, path matching**: mode-only change, untracked symbolic link, a directory replaced by a file and a
-  move out of `crates/pam` all ask for the second review; a sibling with the same prefix (`crates/pamx`) does
-  not. Running from a subdirectory gives the same answer. PASS.
-- **Logic, report reading**: one review only, a table rejection, an indented rejection, an approval in
-  backticks and a report glued without a newline all fail closed; CRLF and invalid UTF-8 around two valid
-  sections pass. A rejection in a ticked task-list item is not seen (first suggestion below).
-- **Compatibility**: the last 60 reports on `main` all use the one form that the stricter patterns accept.
-- **Fail-closed**: a git error in the path check asks for more review; an error in the fingerprint diff aborts.
-- **PAM deadlines, panic safety, secrets**: no production Rust code changes, no new log of sensitive data.
-- **Test integrity**: the mechanical listing shows no removed or changed assertion and no new escape hatch.
-  The 16 tests of `artifact_freshness_contract`, 8 of them new, pass from the already built test binary. No
-  cargo command was run by this reader, so clippy and the full workspace gate are not covered here.
-- **Automation**: `--prepare` twice at the same time leaves one complete patch; pre-push and CI call the
-  script with unchanged arguments; layer 1 passes. ShellCheck is not installed here and was not run.
-- **Facts in the documents**: recomputed 32 of 100 merges, 16 of the 37 medium audit findings, 278 confirmed
-  findings, 22 of 22 paths pinned, 35 ordinary crates; the benchmark figures match the published page. "About
-  twice the cost" of the wider list was not verified, because its exact paths are not recorded.
-- **Documents against the list**: no statement found that contradicts `SENSITIVE_PATHS`.
-- **English-only policy**: PASS.
+**Logic & architecture**
+- `pam_setcred` alone (`sshd` after a public key, `cron`, `login -f`, a systemd unit with `PAMName=`): the handle holds no pending report, nothing is sent. PASS.
+- `sudo`: `PAM_USER` changed to the target, then `PAM_REINITIALIZE_CRED`: one event for the invoking user. PASS (test through libpam, and the real `sudo` in CI on the earlier head).
+- Wrong password, then the right one on the same handle: the next face line replaces the report. PASS.
+- Two face lines in one stack (own probe through the real libpam): one event, not two. PASS.
+- User switched between two attempts on one handle, both reaching the face line: the report names the second user. PASS.
+- NixOS order (`pam_unix`, event line, `pam_sss`): the report is kept. PASS.
+- Every credential refused and the host calls `pam_setcred` anyway (own probe): an event is sent. Documented residual in the ADR, the spec and `Docs/PAM_MODULE.md`.
+- First user refused by the face line and the password, second user accepted by a `sufficient` module placed before the face line (own probe): an event names the FIRST user. FINDING 1.
+- Daemon: event without a template, with a failed lookup, from an unprivileged peer: no countdown restart. The production dispatcher is always built with a pipeline, so the new condition does not disable the rule. PASS.
+
+**PAM concurrency & deadlines**: the clearing step and the storing step are memory only; the budget starts before them; the event keeps its 20 ms ceiling; `FACE_GRANTS` and its mutex are gone. PASS.
+
+**Panic safety & fail-closed**: `setcred` returns `PAM_IGNORE` on every path; no path reaches `PAM_SUCCESS` other than a daemon `Allow`; a failed `pam_set_data` means no report. PASS.
+
+**Test integrity**: the mechanical listing shows removed assertions in `setcred_password_succeeded_tests.rs` only, plus the UID of DMR15. Three tests of that file and DMR15 change their contract: they are the four of section 6 of the spec (the owner's agreement was given to me as a fact). The other tests keep their expected result with an authenticate added. No `#[ignore]`, no new tolerance. Nine mutants of `crates/pam/src/lib.rs` in a private copy (no clearing, event line clears, no `PAM_RHOST` check, handle not emptied, `ESTABLISH` only, every flag, UID read from `PAM_USER`, report kept on `Allow`, no report on a spent budget) were each killed by at least one test. PASS.
+
+**Memory, bounds & secrets**: read `pam-bindings` 0.3.0: `set_data` frees the box on failure, the cleanup catches panics, `get_data` rejects null. The only writer of the key stores `Option<u32>` and the value is copied before the next libpam call. Only a UID is stored. PASS.
+
+**Supply chain & automation**: no Cargo or workflow change; three Ubuntu packages in a test image; part 8 refuses to run outside a container. PASS.
+
+**English only**: PASS.
 
 ### Findings
 
-- **[SUGGESTION]** `scripts/candid_subagent.sh:284` — a rejection written as a ticked task-list item
-  (`- [x]` before the verdict) next to an approval passes the gate, because the `x` is alphanumeric, while the
-  comment says that a rejection in a list item counts. No documented report form produces it. Correction:
-  accept an optional `[x]` in the prefix, or narrow the comment.
-- **[SUGGESTION]** `scripts/candid_subagent.sh:215` — `--prepare` tells every reader to record the fingerprint
-  in `AI/candid_review_report.md`, the file that the second reader must not open. Correction: when the second
-  review is required, also print the `Second-Review-Fingerprint` line and `target/candid_second_review.md`.
+- **[MINOR]** `Docs/PAM_MODULE.md:165` (also spec section 7 and item (7) of the ADR; code `crates/pam/src/lib.rs:434`) — the documents name one known case of a report without an accepted credential for that user. There is a second one. libpam does not end the `setcred` chain at a `sufficient` module whose `pam_sm_setcred` returns `PAM_IGNORE`, and `pam_succeed_if` is such a module. Stack: `auth sufficient pam_succeed_if.so user ...`, face line, password. On one handle the owner is refused (face and password), then `PAM_USER` becomes another account that the first line accepts: the face line does not run again, so nothing clears the report, but its `setcred` hook runs and reports the owner. Reproduced through libpam 1.5.3 with `pam_succeed_if.so quiet user = root`: the event named `nobody`, the refused user. It needs a host that reuses the handle for a second user and such a line before the face line, so the exposure is small, and it never grants access. Correction: add this case to the residual risks; no code change is required for this pull request.
+- **[SUGGESTION]** `AI/VERIFICATION_MATRIX.md` FBO19 — the cited CI run 52404554195 tested head 2022aad8; `crates/pam/src/lib.rs` changed afterwards. Cite the run of the final head once it is green.
 
-No CRITICAL, MAJOR or MINOR finding.
+### Not checked
+
+- Part 8 on the final head (no Docker run here), the GNOME unlock (FBO21), other display managers, `doas`, `su`, `at`, a real NixOS.
+- The daemon condition was checked by reading and by running DMR15 and DMR18, not by mutation.
+- The full workspace gate.
 
 **SECOND_VERDICT: APPROVED**
