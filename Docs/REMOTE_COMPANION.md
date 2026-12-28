@@ -1934,14 +1934,6 @@ follow in a later pull request; the routes below are the contract they consume.
   unlocked while it rings (an unlock stops it; a ring started on an unlocked PC is not stopped by
   being unlocked, only by a lock followed by an unlock); when the kill switch appears; when the owner's
   session vanishes; when the Funnel web session that started it is signed out or revoked.
-- **Tools.** `wpctl`, `pw-cat` and `pw-dump` (PipeWire), or `pactl` and `pacat` (PulseAudio), found only
-  in fixed absolute locations (`/usr/bin`, `/run/current-system/sw/bin`, `/usr/local/bin`), root-owned
-  and not group or world writable, started with an empty environment except `XDG_RUNTIME_DIR`, a
-  deadline and an output bound. `packaging/soos-remote.service` is unchanged: the tools run under
-  its seccomp filter, `MemoryDenyWriteExecute` and address-family restriction (`AF_UNIX AF_NETLINK`). The PipeWire family was
-  verified on NixOS; the PulseAudio family is covered by recorded outputs only and is unverified on
-  hardware; a distribution build of `wpctl` that needs writable-executable memory would fail closed
-  (`503 audio_unavailable`).
 - **Limits you must know.** It cannot override a hardware mute handled in firmware, or an ALSA
   auto-mute of the speakers when the headphone jack is used. With headphones plugged into the PC the
   ring plays in the headphones (the jack and the speakers are two ports of one output, and the ring
@@ -1951,6 +1943,14 @@ follow in a later pull request; the routes below are the contract they consume.
   #359). The find-my ring is a locator, **not** a theft deterrent or a recovery tool (a thief can
   mute it, plug headphones in, power the PC off or kill the user service); the intruder alarm (2n)
   is a best-effort deterrent with these limits. It never locks or unlocks the session.
+- **Tools.** `wpctl`, `pw-cat` and `pw-dump` (PipeWire), or `pactl` and `pacat` (PulseAudio), found only
+  in fixed absolute locations (`/usr/bin`, `/run/current-system/sw/bin`, `/usr/local/bin`), root-owned
+  and not group or world writable, started with an empty environment except `XDG_RUNTIME_DIR`, a
+  deadline and an output bound. `packaging/soos-remote.service` is unchanged: the tools run under
+  its seccomp filter, `MemoryDenyWriteExecute` and address-family restriction (`AF_UNIX AF_NETLINK`). The PipeWire family was
+  verified on NixOS; the PulseAudio family is covered by recorded outputs only and is unverified on
+  hardware; a distribution build of `wpctl` that needs writable-executable memory would fail closed
+  (`503 audio_unavailable`).
 - **One ring at a time with the intruder alarm** (GitHub #743, Q5). An intruder alarm takes over a
   find-my ring that is playing (the find ring is stopped and its volume restored first, audit line
   `intruder alarm preempted find ring`), and a find-my start during an alarm is refused

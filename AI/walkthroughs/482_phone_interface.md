@@ -160,3 +160,13 @@ The owner agreed to Geist. The page has one font file, 400 to 600, that the PC s
   (`scripts/capture_readme_web.sh`), which this machine does not have: #921.5.
 - Locks and unlocks of the day, the map, the corner given by the Android app and the battery of the phone are #921.2 to
   #921.4, each in its own pull request.
+
+## Brought up to date with `main` (2026-12-28)
+
+- The logo of the page and its icon are the one-shape logo of GitHub #1005.
+- The guide says "Settings in the soos desktop app": the page "Features" went away with GitHub #920, and since #1042 and
+  #1043 the app makes these changes itself.
+- `Docs/REMOTE_COMPANION.md` keeps the look of the new page and takes the texts of `main`. In section 2m, how to turn the
+  ring off comes right after who may ring, and the limits come before the tools: the section grew on both sides, and
+  RNG-F6 asks for these sentences near its start.
+- `GET /api/activity` is in `main` and needs a web session. The page does not call it yet: that is #921.2.
