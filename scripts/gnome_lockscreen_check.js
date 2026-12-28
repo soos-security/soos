@@ -212,6 +212,123 @@ export default class Driver extends Extension {
         check(ours(global.stage).length === 0, 'nothing is left after the faults');
     }
 
+    /* Writes the installed file again, as an update of soos does. */
+    _install(change, {mode = 0o644, style = text => text} = {}) {
+        const dir = Main.extensionManager.lookup(UUID).dir.get_path();
+        this._shipped ??= ['extension.js', 'stylesheet.css'].map(
+            name => new TextDecoder().decode(GLib.file_get_contents(`${dir}/${name}`)[1]));
+        this._replace(`${dir}/extension.js`, change(this._shipped[0]), mode);
+        const text = style(this._shipped[1]);
+        if (text === null)
+            GLib.unlink(`${dir}/stylesheet.css`);
+        else
+            this._replace(`${dir}/stylesheet.css`, text, mode);
+    }
+
+    /* Renamed into place, as the installer does it. */
+    _replace(path, text, mode = 0o644) {
+        GLib.file_set_contents(`${path}.new`, text);
+        GLib.chmod(`${path}.new`, mode);
+        Gio.File.new_for_path(`${path}.new`).move(Gio.File.new_for_path(path),
+            Gio.FileCopyFlags.OVERWRITE, null, null);
+    }
+
+    /* The updates of soos while the session is open (LKD14). */
+    async _updates() {
+        const manager = Main.extensionManager;
+        const says = async (word, what) => {
+            const shield = await this._lock('banner');
+            await state('scanning', true);
+            const words = drawn('soos-word').filter(a => a.visible && a.text !== 'Remote camera view');
+            check(words.length === 1 && words[0].text === word && notice(), what);
+            check(drawn('soos-island').length === 1, `${what}: one design`);
+            await state('idle');
+            return shield;
+        };
+        const leave = async shield => {
+            shield.deactivate(false);
+            await wait(1500);
+            check(ours(global.stage).length === 0, 'nothing is left after an update');
+        };
+        const named = word => code => code.replace("'Scanning'", `'${word}'`);
+        const wide = px => ({style: text => `${text}.soos-word { spacing: ${px}px; }`});
+        const spacing = () => drawn('soos-word')[0].get_theme_node().get_length('spacing');
+        await leave(await says('Scanning', 'without an update: the shipped version'));
+        this._install(named('Second'), wide(7));
+        let shield = await says('Second', 'an update: the next lock shows it');
+        check(spacing() === 7, 'an update: its style too');
+        await leave(shield);
+        this._install(named('Third'), wide(9));
+        shield = await says('Third', 'a second update');
+        check(spacing() === 9, 'a second update: its style, not the one before');
+        await leave(shield);
+        this._install(() => 'export default class {', wide(9));
+        await leave(await says('Third', 'a broken file: the version before stays'));
+        this._install(named('Writable'), {...wide(9), mode: 0o666});
+        await leave(await says('Third', 'a file that others can write: the version before stays'));
+        /* Versions that load and do not start, while somebody watches: the notice stays. */
+        for (const [what, change] of [
+            ['no enable()', () => 'export default class { constructor() {} }'],
+            ['a frame that cannot be built', code => named('Fifth')(code)
+                .replace('_buildFrame() {', "_buildFrame() { throw new Error('fault');")],
+            ['an enable() that fails', code => named('Sixth')(code)
+                .replace('this._view = IDLE_VIEW;', "throw new Error('fault');")],
+        ]) {
+            this._install(change, wide(9));
+            await leave(await says('Third', `${what}: the version before comes back`));
+            await leave(await says('Third', `${what}: and stays at the next lock`));
+        }
+        /* A version that is loaded after the unlock is not taken untried. */
+        let running = manager.lookup(UUID).stateObj;
+        while (running._next)
+            running = running._next;
+        shield = await says('Third', 'before an update at the unlock');
+        this._install(code => named('Late')(code)
+            .replace('_buildFrame() {', "_buildFrame() { throw new Error('fault');"), wide(9));
+        running._lookForNewer();
+        await leave(shield);
+        await leave(await says('Third', 'an update at the unlock that does not start: the version before stays'));
+        /* An update that arrives in the middle of a view: no frame without the notice. */
+        shield = await says('Third', 'before the next good update');
+        await state('scanning', true);
+        this._install(named('Fourth'), wide(11));
+        const frames = [];
+        const id = global.stage.connect('after-paint', () => frames.push(notice()));
+        /* Two looks in a row: only one version takes over. */
+        running._lookForNewer();
+        this._install(named('Fourth'), wide(11));
+        running._lookForNewer();
+        await wait(1200);
+        global.stage.disconnect(id);
+        check(frames.length > 0 && frames.every(Boolean), `a take-over during a view: the notice is in all ${frames.length} frames`);
+        check(drawn('soos-word').some(a => a.text === 'Fourth' && a.visible) && drawn('soos-island').length === 1,
+            'a take-over during a view: the new version, once');
+        check(spacing() === 11, 'a take-over during a view: its style');
+        /* What the shell does at the first lock with other extensions. */
+        await manager._callExtensionDisable(UUID);
+        check(ours(global.stage).length === 0, 'turned off after an update: nothing is left');
+        await manager._callExtensionEnable(UUID);
+        await state('scanning');
+        check(drawn('soos-word').some(a => a.text === 'Fourth' && a.visible), 'turned on again: the last version');
+        await leave(shield);
+        for (const [what, style] of [['missing', () => null], ['not valid', () => '.soos-word { spacing: 3px; } }}} {']]) {
+            this._install(named(`Style ${what}`), {style});
+            shield = await says(`Style ${what}`, `a style that is ${what}: the new version shows`);
+            check(spacing() === 11, `a style that is ${what}: the one before stays`);
+            await leave(shield);
+        }
+        /* The eyes come with their version. */
+        const core = '/usr/share/soos/quickshell/SoosLockEyes/core/index.mjs';
+        const shipped = new TextDecoder().decode(GLib.file_get_contents(core)[1]);
+        this._replace(core, `${shipped}\nglobalThis.soosCore = 'new';\n`);
+        this._install(named('Eyes'), wide(5));
+        await leave(await says('Eyes', 'an update of the eyes'));
+        shield = await this._lock('eyes');
+        await wait(600);
+        check(globalThis.soosCore === 'new', 'an update of the eyes: the new ones are loaded');
+        await leave(shield);
+    }
+
     async _run() {
         await wait(2500);
         Main.overview.hide();
@@ -296,6 +413,7 @@ export default class Driver extends Extension {
             check(ours(global.stage).length === 0, `${name}: nothing is left after the exit`);
         }
         await this._faults();
+        await this._updates();
         /* A new lock in the middle of an exit, then the extension is turned off while locked. */
         let shield = await this._lock('curtain');
         shield.deactivate(false);

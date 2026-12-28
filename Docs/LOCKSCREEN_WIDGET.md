@@ -460,6 +460,15 @@ view stays.
 again for the new arrangement at the next change of state, not at once. While there is no monitor at
 all it waits as it is.
 
+**Updates.** GNOME Shell reads an extension only at login. This one looks at its own file at every
+lock: when soos was updated meanwhile, it loads the new file and hands the lock over to it, so the new
+version shows from the next lock, without a new login. The file and its folder must belong to root and
+nobody else may write them; a file that is broken or not trusted is left alone, and a version that does
+not start gives the lock back to the one before (one warning in the journal). The notice of the remote
+view stays on the screen meanwhile. The style and the eyes are updated with it. Two cases still need one new login: the first installation, and the
+update from a version older than this rule (2026-12-28). After about 19 updates in one login the version
+stays as it is until the next one.
+
 **Requirements.** GNOME 45 or later (the ESM extension format; `shell-version` lists 45 to 51).
 `soos-lockstatus` must be a root-owned file, not writable by group or others, in `/usr/bin` or
 `/usr/local/bin`: the extension never looks in `PATH` or in your home directory, so the
@@ -519,7 +528,7 @@ session, and does nothing on a PC without `gnome-shell` or `bwrap`.
 | State `ERROR` | `journalctl --user -b -g soos-lockscreen` (or `journalctl -b /usr/bin/gnome-shell`); the stock lock screen is unchanged |
 | Design always idle | `soos-lockstatus` missing from `/usr/bin` and `/usr/local/bin`, not root-owned, or writable by group or others (one warning per lock in the journal); `soos-lockstatus --watch --remote-view` fails with a usage error (a `soos-lockstatus` older than the extension: update both); otherwise as in §9 |
 | Nothing at all | `design = "off"`; kill switch `/etc/soos/lockwidget.disable` present; extension disabled for this user |
-| A small card with a star, or a card in the middle of the screen | an installed extension older than 2026-12-26: update soos, then log out and back in (the running shell keeps the old copy) |
+| A small card with a star, or a card in the middle of the screen | an installed extension older than 2026-12-26: update soos, then log out and back in once (versions before 2026-12-28 do not take an update over by themselves) |
 
 ## 12. Intruder alarm vignette (quickshell)
 
