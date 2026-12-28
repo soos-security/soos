@@ -1,89 +1,100 @@
 # Candid Review Report
 
 - **Date**: 2026-12-28
-- **Target Branch**: `fix/gnome-lockscreen-exit`
-- **Base (merge-base)**: `c4a28421`
-- **Reviewed-Diff-Fingerprint**: `9f12a5ffe5bcf196d84c2b0ca3b2ea93840c0a252f77e3fd570645c6d4180eb8`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_gnome_lock_designs.md`, `AI/walkthroughs/507_gnome_lockscreen_exit.md`, `Docs/LOCKSCREEN_WIDGET.md`, `packaging/gnome-shell/soos-lockscreen@soos/extension.js`, `scripts/gnome_lockscreen_check.js`, `scripts/gnome_lockscreen_check.sh`, `tests/invariants/src/lockscreen_gnome_contract.rs`, `tests/invariants/src/lockscreen_gnome_designs_contract.rs`
+- **Target Branch**: `feat/lock-eyes-fixed-bar`
+- **Base (merge-base)**: `dd2839b9`
+- **Reviewed-Diff-Fingerprint**: `caf2e1b829566e61dc24311b5a8b701c5a6523cbb9ba3400febfa991f68022f9`
+- **Audited Files**: `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_lock_eyes_mascot.md`, `AI/walkthroughs/508_lock_eyes_fixed_bar.md`, `Docs/LOCKSCREEN_WIDGET.md`, `packaging/quickshell/SoosLockDesigns/Eyes.qml`, `packaging/quickshell/SoosLockEyes/LockEyesEyes.qml`, `packaging/quickshell/SoosLockEyes/core/brain.mjs`, `packaging/quickshell/SoosLockEyes/core/constants.mjs`, `packaging/quickshell/SoosLockEyes/core/gesture.mjs`, `packaging/quickshell/SoosLockEyes/core/giant.mjs`, `packaging/quickshell/SoosLockEyes/core/index.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_canvas.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_eyes.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_fast.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_plan.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_texture.mjs`, `packaging/quickshell/SoosLockEyes/core/mascot_walker.mjs`, `packaging/quickshell/SoosLockEyes/core/moods.mjs`, `packaging/quickshell/SoosLockEyes/core/padlock.mjs`, `packaging/quickshell/SoosLockEyes/core/painter.mjs`, `packaging/quickshell/SoosLockEyes/core/palette.mjs`, `packaging/quickshell/SoosLockEyes/core/pointer.mjs`, `packaging/quickshell/SoosLockEyes/core/shape.mjs`, `packaging/quickshell/SoosLockEyes/core/stage.mjs`, `packaging/quickshell/SoosLockEyes/core/stagepaint.mjs`, `packaging/quickshell/SoosLockEyes/core/swipe.mjs`, `packaging/quickshell/SoosLockEyes/core/tap.mjs`, `packaging/quickshell/SoosLockEyes/core/walker.mjs`, `packaging/quickshell/SoosLockEyes/core/wall.mjs`, `save.sh`, `scripts/install.sh`, `scripts/lock_eyes_hover_check.sh`, `scripts/lock_eyes_mascot_qml_check.sh`, `scripts/lock_eyes_paint_bench.sh`, `scripts/uninstall.sh`, `tests/invariants/src/lib.rs`, `tests/invariants/src/lock_eyes_mascot_contract.rs`, `tests/lock-eyes/face_signal.test.mjs`, `tests/lock-eyes/fixed_bar.test.mjs`, `tests/lock-eyes/giant_brain.test.mjs`, `tests/lock-eyes/giant_entry.test.mjs`, `tests/lock-eyes/giant_exit.test.mjs`, `tests/lock-eyes/giant_helpers.mjs`, `tests/lock-eyes/giant_static.test.mjs`, `tests/lock-eyes/giant_wall.test.mjs`, `tests/lock-eyes/hover_passthrough.test.mjs`, `tests/lock-eyes/mascot_canvas.test.mjs`, `tests/lock-eyes/mascot_feel.test.mjs`, `tests/lock-eyes/mascot_flash.test.mjs`, `tests/lock-eyes/mascot_games.test.mjs`, `tests/lock-eyes/mascot_gesture.test.mjs`, `tests/lock-eyes/mascot_helpers.mjs`, `tests/lock-eyes/mascot_hidpi.test.mjs`, `tests/lock-eyes/mascot_keepout.test.mjs`, `tests/lock-eyes/mascot_paint.test.mjs`, `tests/lock-eyes/mascot_paint_helpers.mjs`, `tests/lock-eyes/mascot_port.test.mjs`, `tests/lock-eyes/mascot_shape.test.mjs`, `tests/lock-eyes/mascot_stage.test.mjs`, `tests/lock-eyes/mascot_static.test.mjs`, `tests/lock-eyes/qml/tst_lock_eyes_hover.qml`, `tests/lock-eyes/review_minors_giant.test.mjs`, `tests/lock-eyes/scan_cooldown_giant.test.mjs`
 
 ## 1. Executive Summary
 
-Second review, of the whole diff, bound to `368f2244`. The six findings of the first round are corrected, and the one that
-asked for changes (a clock left behind by an exit that fails at once, which moved the next lock and its remote view
-notice off the screen) no longer reproduces. The new `_compose` stays balanced in every case that was tried. The
-one MINOR finding of this round, in the check script, is corrected. No finding is open.
+Third review, of the merge commit `61ff3d30`, which brings `main` (`dd2839b9`, GitHub #1044, exit of the GNOME lock
+screen) into the branch. The first review requested changes (`scripts/uninstall.sh` left the 18 retired core modules on
+an upgraded host); the second one approved `027da759`, where that was fixed. The merge changes nothing in the reviewed
+work: against the new base, every added and removed line is the one approved, and only line numbers and blob ids moved.
+No blocking finding.
 
-## 2. Test Changes
+Run again on the merged tree: `scripts/lock_eyes_tests.sh` (161 passed, 0 failed), `scripts/candid_review.sh` (passed),
+the comparison of the old and new core, and the export check. Run in the second review on the same module and scripts,
+unchanged since: the hover check (7 passed), the QML probe (ready), and the real `install.sh` and `uninstall.sh` in
+staging directories. Not run by the reviewer: cargo (the coordinator reports fmt and clippy clean and `soos-invariants`
+with 1660 passed and the 164 known environment failures), and the GNOME, KDE and lock-designs offscreen checks.
 
-- `lockscreen_gnome_contract.rs`, LKG3: the exact list of allowed signals gains `new-frame`. The check stays an
-  equality. The signal is the clock of a `Clutter.Timeline` and carries no input. The change is written in the ADR of
-  2026-12-28 and in walkthrough 507. Justified.
-- `lockscreen_gnome_designs_contract.rs`, LKD15: added. LKD9 and LKD10 are untouched.
-- `scripts/gnome_lockscreen_check.js`: checks added, none removed. The `no word of a scan` check now looks at every
-  design in every frame after the unlock.
-- `scripts/gnome_lockscreen_check.sh`: exactly one `the exit failed` is expected, the fault that the driver injects.
-  Justified. The filter drops that line only, see F1.
-- The mechanical listing shows no removed assertion, no `#[ignore]`, no wider tolerance.
+## 2. Test Changes (mechanical listing from step 3, with justification per change)
+
+The patch removes 729 lines that hold an assertion or a test attribute, the same as in the earlier reviews. No new
+`#[ignore]`, disabled `cfg`, `should_panic` or tolerance, and no inline `mod tests` change.
+
+| Change | Justification |
+|---|---|
+| `mascot_*.test.mjs`, `giant_*.test.mjs`, `review_minors_giant.test.mjs`, `scan_cooldown_giant.test.mjs` and their helpers deleted | They cover the companion, stage, gesture queue, giant wall and paw, all removed |
+| `face_signal.test.mjs`: two `LEF9` giant tests removed (17 to 15) | Giant only; the QML wiring tests of `LEF9` stay |
+| `hover_passthrough.test.mjs`: `debugGiant` and `debugFall` dropped from the coverage list | Both entry points are gone; the other assertions are unchanged |
+| `qml/tst_lock_eyes_hover.qml`: giant and companion cases replaced by 12 clicks plus a drag, and the cut corner | The band and outside-press cases stay |
+| `lock_eyes_mascot_contract.rs`: core file list, keystroke backstop, probe entry points, probe script and `keepOut` snippet removed | Removed behaviour |
+| `lock_eyes_mascot_contract.rs`: pointer fail-safe now names `Core.tapAccepts` and `root.ctrl`; the hook contract no longer asks for `step(0)` in `keystroke()` | Same strength for the fail-safe; the immediate step only served to close the wall |
+| `fixed_bar.test.mjs`, `test_leb2_nothing_moves_the_bar`, `test_leb6_retired_core_files_are_removed` added | New contracts |
+
+All other tests of the bar and of the eyes are byte-identical to `origin/main`. No test weakening found.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-PASS. Findings of the first round:
-- Clock left behind: `_leave()` returns when `_leaveId` is 0. Tried again: no clock, 0 % processor at rest, the next
-  banner in its place and the notice at y 21.
-- Full-screen window: `_compose`, below.
-- Word over the desktop: opacity 0 from the first frame of the exit, for the banner and the eyes, with a pause of the
-  shell and without; the curtain hides its word.
-- Conflict with main: merged, `git merge-tree` is clean.
-- Slide over the monitor above: the frame is clipped. By reading.
-- Reduced motion in an exit: `_onAnimationsChanged()` ends it. While locked it keeps the design, because
-  `_endLeave()` does nothing without an exit.
 
-`_compose`, tried in the isolated GNOME Shell 46 with a driver written for this review:
-- On and off are balanced after the normal end, `disable()` in an exit, a new lock in an exit, reduced motion, a
-  `monitors-changed` signal, and a `leave` that throws at once or later.
-- An update that arrives in an exit, then a lock: the old version is off before the new one shows, the new one is on
-  for its own exit, and `disable()` reaches it. Each version has its own flag, and `enable()` does not reset it.
-- The first call throws, or both do (thrown by a stand-in of `_compose`): the exit ends clean, no timer, no clock.
-- Names: `global.compositor.disable_unredirect()` is in mutter 48, 49, 50 and main; 46 and 47 have
-  `Meta.disable_unredirect_for_display()`. The comment (GNOME 48) is right. Mutter counts the calls, so the inhibitors
-  of the shell itself are not disturbed.
+- Merge: apart from this report, what `61ff3d30` adds to the branch is exactly the change of #1044. No conflict marker
+  is left. PASS
+- The merged GNOME `extension.js` uses `createController`, `tick`, `frame`, `paintBand`, `reportFrameCost`, `faulted`,
+  `frameInterval` and `CLASS`, and reads `count`, `xs`, `ys`, `cls` and `glow` of a frame: all present. It copies the
+  frame with its null palette, so it keeps the reference colours. #1044 changes only the exit, not the use of the core.
+  PASS
+- Old and new core side by side without a palette (two densities, reduced motion on and off, 16,000 steps): 6,412
+  paints, zero difference in the recorded canvas calls. The `eyes` design of the other lockers looks the same. PASS
+- Every export used by the GNOME `extension.js` and by `SoosLockDesigns/Eyes.qml` still exists; the three functions made
+  private in `core/moods.mjs` have no other user. PASS
+- `keepOut`, `lockerHooks` and the three hooks stay accepted. PASS
 
 ### PAM Concurrency & Deadlines
-Not touched. PASS
+
+- `crates/pam` is untouched. PASS
 
 ### Panic Safety & Fail-Closed
-PASS. `_leave()` returns through `_stopAll()` while `Main.sessionMode.isLocked` is true, before any actor moves. After
-a new lock in an exit nothing of the exit is above the new lock and the new frame is in `screenShieldGroup`. Every
-actor stays non-reactive.
+
+- A throw in the core, painter or a pointer handler hides the canvas, stops the timers and gives presses back to the
+  locker; `step()` runs two passes at most. PASS
+- Presses outside the slanted outline reach the locker; no keyboard focus or key handler. PASS
 
 ### Test Integrity & Anti-Weakening
-PASS
+
+- Four wrong mappings in `inkOf` (bad, miss, ok and scan painted with another look) were tried on a copy: the new LEB3
+  test fails on each. PASS
 
 ### Memory, Bounds & Secrets
-PASS. `_removeSources()` stops the clock, the timers and `_compose` on every path that was tried.
+
+- Poke, key and rejected-password counters are capped; no key value, network, file write or process in the module. PASS
 
 ### Supply Chain & Automation
-The check script stays local, in its sandbox. PASS
+
+- Upgrade: `install.sh` of `origin/main` (29 core files), then this branch's over it: the installed module is exactly the
+  new file set. A second run changes nothing. PASS
+- Rollback: the same upgrade made to fail after the eyes step (a symbolic link in place of the polkit directory): exit 1,
+  and the tree is identical to the one before in names, types, modes, links and contents. The extracted block gave the
+  same result for a failure and for an interrupt, with a retired name replaced by a symbolic link (saved and restored as
+  a link) and by a directory (left alone), and with a file of the user (kept). PASS
+- Uninstall after the upgrade, and directly over an `origin/main` install: `share/soos` is gone, no false warning. PASS
+- `tracked_remove` saves and journals before it removes, so no interruption loses a file. The two retired lists are
+  identical and equal the 18 core files deleted by the patch. PASS
 
 ### English-Only Policy
-PASS
+
+- PASS
 
 ## 4. Detailed Findings & Action Items
 
-No open finding.
-
-- **[MINOR, corrected] F1** `scripts/gnome_lockscreen_check.sh:128` — at `217b566a` the filter also hid
-  `soos-lockscreen: ending the exit failed`, the warning of an exit that cannot end. The filter of main is back for the
-  designs and only `soos-lockscreen: the exit failed` is added. The wording that this review had first proposed was
-  wrong: it reported `showing the design failed`, which two injected faults write, so the check failed. Checked at
-  `368f2244`: the check exits 0 with one monitor, `ending the exit failed` is reported, and the filter leaves nothing
-  in the logs of the earlier runs with one and with two monitors.
+- **[SUGGESTION]** `tests/invariants/src/lock_eyes_mascot_contract.rs:501`: LEB6 compares the text of the scripts. A
+  staged upgrade in `lockscreen_installer_contract.rs`, which already runs both scripts, would test the behaviour.
+- **[SUGGESTION]** `crates/settings/src/sections/lock_screen.rs:84`: the search words still say "mascot companion". Kept
+  on purpose: the pinned catalogue is outside the test changes the owner authorized.
 
 ## 5. Final Verdict
-
-Not checked by this review: the cargo gate (reported by the author and by CI), GNOME 45 and 47 to 51 beyond the
-names of the calls in their sources, a full-screen window over the exit, a screen that is off, a real monitor change
-and a real lock screen.
 
 **VERDICT: APPROVED**

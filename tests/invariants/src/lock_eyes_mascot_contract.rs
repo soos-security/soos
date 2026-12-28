@@ -1,20 +1,17 @@
-//! Static contracts of the lock-screen mascot, PRs B0 and B1a (GitHub #840, architect spec
-//! `AI/architect_spec_lock_eyes_mascot.md` revision 3 §0.3, §2.1, §3.1–§3.6, §7.4, §11.2,
-//! §11.3; plan-evaluator report of 2026-12-14 at `5e0f2fad`, findings N4 and N5; matrix LEY28,
-//! LEY29, LEY32):
+//! Static contracts of the input and the locker hooks of the lock-screen eyes (GitHub #840,
+//! architect spec `AI/architect_spec_lock_eyes_mascot.md`; amended by GitHub #1045, ADR
+//! 2026-12-28 "The Lock-Screen Eyes Are a Fixed Bar"; matrix LEY29, LEY32, LEY55, LEB2):
 //!
-//! - B0: the trimmed reference mockups in `AI/reference/` carry the "not shipped" header and no
-//!   sunglasses egg, Konami listener, `G` key toggle, external font, "lens" or non-Classic
-//!   padlock candidate;
+//! - the trimmed reference mockups in `AI/reference/` (history: the companion they show is no
+//!   longer shipped) carry the "not shipped" header and no sunglasses egg, Konami listener, `G`
+//!   key toggle, external font, "lens" or non-Classic padlock candidate;
 //! - the pointer fail-safe of `LockEyesEyes.qml`: `onPressed` starts with
-//!   `mouse.accepted = false` and decides with `Core.stageAccepts` inside `try`, the other
-//!   handlers are guarded, the `MouseArea` is disabled once faulted, `fault()` drops the stage
-//!   and `rebuild()` recreates it; no click handler, grab or cursor change;
-//! - the locker hooks never throw: each hook body is one `try` block, every documented locker
-//!   call is guarded, and `keystroke()` restarts its own one-shot backstop `Timer` (N5);
-//! - the probe entry point `debugFall()` is gated on `probe === true` and only enqueues
-//!   synthesized pointer events; the mascot offscreen probe script and its `./save.sh` call;
-//! - the new core modules of B1a exist; Docs §14 documents the optional `keepOut` `Binding`.
+//!   `mouse.accepted = false` and decides with `Core.tapAccepts` inside `try`, the other handlers
+//!   are guarded, the `MouseArea` is disabled once faulted, `fault()` drops the controller and
+//!   `rebuild()` recreates it; no click handler, grab or cursor change;
+//! - the locker hooks never throw: each hook body is one `try` block and every documented locker
+//!   call is guarded;
+//! - the companion, the giant wall and their probe are gone; `uninstall.sh` lists every core file.
 //!
 //! PR A's `lock_eyes_contract` stays as it is; its helpers are private, so the few needed here
 //! are repeated. Group filter while iterating: `cargo test -p soos-invariants lock_eyes_mascot`.
@@ -36,7 +33,6 @@ const EYES_QML: &str = "packaging/quickshell/SoosLockEyes/LockEyesEyes.qml";
 const WIDGET_DOC: &str = "Docs/LOCKSCREEN_WIDGET.md";
 const MOCKUP_V27: &str = "AI/reference/lock_eyes_mascot_v27.html";
 const MOCKUP_FORMS: &str = "AI/reference/mascot_forms_v14.html";
-const MASCOT_PROBE: &str = "scripts/lock_eyes_mascot_qml_check.sh";
 const HOOKS: [&str; 3] = ["passwordRejected", "unlocking", "keystroke"];
 
 fn workspace_root() -> PathBuf {
@@ -284,10 +280,10 @@ fn test_ley32_reference_mockups_trimmed() {
 // B1a: QML input and fail-safe (§3.1, §3.2, finding 4).
 // ---------------------------------------------------------------------------------------------
 
-/// LEY32 (§3.2, finding 4): `onPressed` starts with `mouse.accepted = false`, then decides with
-/// `Core.stageAccepts` inside `try` whose `catch` refuses the press and faults; the other
-/// handlers are `try` blocks; `enabled` is bound to `!root.faulted` and a live stage; `fault()`
-/// drops the stage and `rebuild()` recreates it.
+/// LEY32 (§3.2, finding 4; GitHub #1045): `onPressed` starts with `mouse.accepted = false`, then
+/// decides with `Core.tapAccepts` inside `try` whose `catch` refuses the press and faults; the
+/// other handlers are `try` blocks; `enabled` is bound to `!root.faulted` and a live controller;
+/// `fault()` drops the controller and `rebuild()` recreates it.
 #[test]
 fn test_ley32_mascot_pointer_failsafe() {
     let code = eyes();
@@ -299,12 +295,12 @@ fn test_ley32_mascot_pointer_failsafe() {
     );
     let try_at = pressed.find("try").expect("onPressed has a try block");
     let accepts_at = pressed
-        .find("Core.stageAccepts(")
-        .expect("onPressed calls Core.stageAccepts");
+        .find("Core.tapAccepts(")
+        .expect("onPressed calls Core.tapAccepts");
     let catch_at = pressed.find("catch").expect("onPressed has a catch");
     assert!(
         try_at < accepts_at && accepts_at < catch_at,
-        "Core.stageAccepts runs inside the try"
+        "Core.tapAccepts runs inside the try"
     );
     let catch_body = brace_body(pressed, catch_at).expect("a catch body");
     assert!(
@@ -313,7 +309,7 @@ fn test_ley32_mascot_pointer_failsafe() {
     );
     assert!(
         pressed.matches("mouse.accepted").count() >= 3,
-        "the acceptance is set from the stage's decision"
+        "the acceptance is set from the core's decision"
     );
     for name in ["onPositionChanged", "onReleased", "onCanceled"] {
         let body = handler(area, name).unwrap_or_else(|| panic!("the MouseArea has {name}"));
@@ -325,17 +321,17 @@ fn test_ley32_mascot_pointer_failsafe() {
     let enabled = property(area, "enabled").expect("the MouseArea has an enabled binding");
     assert!(enabled.contains("!root.faulted"), "enabled: {enabled}");
     assert!(
-        enabled.contains("root.stage"),
-        "enabled needs a live stage: {enabled}"
+        enabled.contains("root.ctrl"),
+        "enabled needs a live controller: {enabled}"
     );
     assert!(
-        function_body(&code, "fault").contains("root.stage = null"),
-        "fault() drops the stage"
+        function_body(&code, "fault").contains("root.ctrl = null"),
+        "fault() drops the controller"
     );
     let rebuild = function_body(&code, "rebuild");
     assert!(
-        rebuild.contains("root.stage = null") && rebuild.contains("Core.createStage("),
-        "rebuild() drops and recreates the stage in notch mode"
+        rebuild.contains("root.ctrl = null") && rebuild.contains("Core.createController("),
+        "rebuild() drops and recreates the controller"
     );
 }
 
@@ -367,32 +363,42 @@ fn test_ley32_mascot_qml_items_unchanged() {
     }
 }
 
-/// LEY32 (§2.1, §1 B1a): the new core modules of PR B1a exist.
+/// LEB2 (GitHub #1045): the bar is fixed. The companion, its stage, the giant wall, their probe
+/// entry points and scripts are gone, and nothing of the module animates or moves an item.
 #[test]
-fn test_ley32_mascot_core_files_present() {
-    for name in [
-        "stage.mjs",
-        "gesture.mjs",
-        "shape.mjs",
-        "padlock.mjs",
-        "walker.mjs",
-        "brain.mjs",
-        "pointer.mjs",
-        "stagepaint.mjs",
-    ] {
+fn test_leb2_nothing_moves_the_bar() {
+    for name in ["stage", "mascot", "giant", "wall", "walker", "padlock"] {
         assert!(
-            exists(&format!("{MODULE_DIR}/core/{name}")),
-            "core/{name} exists (PR B1a)"
+            !exists(&format!("{MODULE_DIR}/core/{name}.mjs")),
+            "core/{name}.mjs is gone"
         );
     }
+    for script in ["mascot_qml_check", "paint_bench"] {
+        assert!(!exists(&format!("scripts/lock_eyes_{script}.sh")));
+    }
+    let code = eyes();
+    for token in [
+        "Animation",
+        "Behavior",
+        "drag.",
+        "debugFall",
+        "debugGiant",
+        "fallRequested",
+        "FrameAnimation",
+    ] {
+        assert!(!code.contains(token), "LockEyesEyes.qml has no `{token}`");
+    }
+    let canvas = blocks(&code, "Canvas")[0];
+    assert_eq!(property(canvas, "x"), Some("root.bandX"));
+    assert_eq!(property(canvas, "y"), Some("0"), "at the top edge");
 }
 
 // ---------------------------------------------------------------------------------------------
-// B1a: hooks never throw (§3.6, finding 1) and the keystroke backstop (§7.4, finding N5).
+// B1a: hooks never throw (§3.6, finding 1).
 // ---------------------------------------------------------------------------------------------
 
 /// LEY32, LEY55 (§3.6): each hook of `LockEyesEyes.qml` takes no argument and its body is one
-/// `try { … } catch (e) { … }` block; `keystroke()` runs `step(0)`.
+/// `try { … } catch (e) { … }` block.
 #[test]
 fn test_ley55_hooks_never_throw() {
     let code = eyes();
@@ -407,10 +413,6 @@ fn test_ley55_hooks_never_throw() {
             "the body of {hook}() is a single try/catch block: {body}"
         );
     }
-    assert!(
-        function_body(&code, "keystroke").contains("step(0)"),
-        "keystroke() runs step(0)"
-    );
 }
 
 /// The single-`try` checker accepts exactly one guarded statement block.
@@ -466,190 +468,6 @@ fn test_ley55_locker_hook_calls_guarded() {
     assert!(calls >= 1, "Docs §14 shows the guarded hook call");
 }
 
-/// LEY55 (§7.4, plan-evaluator finding N5): the post-keystroke backstop has its own one-shot
-/// `Timer` (1 s, `repeat: false`) restarted by `keystroke()`; it reads `Core.stageMode` and
-/// faults, so it runs even when the frame timer is stopped and never depends on a core step.
-#[test]
-fn test_ley55_keystroke_backstop_has_own_timer() {
-    let code = eyes();
-    let timers: Vec<&str> = blocks(&code, "Timer")
-        .into_iter()
-        .filter(|t| {
-            property(t, "repeat") == Some("false")
-                && property(t, "interval") == Some("1000")
-                && t.contains("Core.stageMode(")
-                && t.contains("root.fault()")
-        })
-        .collect();
-    assert_eq!(timers.len(), 1, "exactly one one-shot backstop Timer");
-    let id = property(timers[0], "id").expect("the backstop Timer has an id");
-    assert!(
-        !timers[0].contains("Core.stageTick(") && !timers[0].contains("root.step("),
-        "the backstop never runs a core step"
-    );
-    assert!(
-        function_body(&code, "keystroke").contains(&format!("{id}.restart()")),
-        "keystroke() restarts the backstop Timer `{id}`"
-    );
-}
-
-// ---------------------------------------------------------------------------------------------
-// B1a: probe entry point and probe script (§11.3, finding 12).
-// ---------------------------------------------------------------------------------------------
-
-/// LEY32, LEY55 (§11.3, finding 12): `debugFall()` returns at once unless `probe === true`
-/// (default false), only enqueues synthesized pointer events, and no Docs §14 fence sets `probe`.
-#[test]
-fn test_ley55_probe_entry_points_gated() {
-    let code = eyes();
-    assert!(
-        code.contains("property bool probe: false"),
-        "a probe-only property, false by default"
-    );
-    for name in ["debugFall", "debugGiant"] {
-        if name == "debugGiant" && !code.contains("function debugGiant(") {
-            continue;
-        }
-        let body = function_body(&code, name).trim_start().to_owned();
-        assert!(
-            body.starts_with("if (root.probe !== true)") || body.starts_with("if (!root.probe)"),
-            "{name}() is gated on probe first: {body}"
-        );
-        let gate_end = body.find(')').unwrap();
-        assert!(
-            body[gate_end + 1..].trim_start().starts_with("return"),
-            "{name}() returns at once without the probe"
-        );
-        assert!(
-            body.contains("Core.pushPointerEvent("),
-            "{name}() enqueues synthesized pointer events"
-        );
-        for token in [
-            "takeFallRequest",
-            "fallRequested",
-            "enterGiant",
-            "Core.stageTick(",
-            "Core.tick(",
-            "pendingPokes",
-        ] {
-            assert!(
-                !body.contains(token),
-                "{name}() bypasses the queue ({token})"
-            );
-        }
-    }
-    assert!(
-        code.contains("function debugFall("),
-        "debugFall() exists (B1a)"
-    );
-    let section = section_14();
-    assert!(
-        !section.contains("probe:") && !section.contains("\"probe\""),
-        "no Docs §14 snippet sets the probe property"
-    );
-}
-
-/// LEY0, LEY32 (§11.3): the mascot offscreen probe runs under PR A's isolation rules, drives the
-/// fall through `debugFall()` with `probe: true`, and `./save.sh` runs it when quickshell exists.
-#[test]
-fn test_ley32_mascot_probe_script() {
-    assert!(exists(MASCOT_PROBE), "{MASCOT_PROBE} exists");
-    let probe = read(MASCOT_PROBE);
-    for token in [
-        "set -euo pipefail",
-        "QT_QPA_PLATFORM=offscreen",
-        "command -v quickshell",
-        "mktemp",
-        "timeout 10",
-        "-u WAYLAND_DISPLAY",
-        "LockEyesEyes.qml",
-        "Loader",
-        "debugFall()",
-        "probe",
-        "stagePaints",
-        "faulted",
-        "soos-lock-eyes-mascot-probe: ready",
-    ] {
-        assert!(probe.contains(token), "the mascot probe uses `{token}`");
-    }
-    for token in [
-        "WAYLAND_DISPLAY=",
-        "loginctl",
-        "hyprctl",
-        "swaymsg",
-        "Process",
-        "paplay",
-        "pw-play",
-    ] {
-        assert!(
-            !probe.contains(token),
-            "the mascot probe never touches the session or sound ({token})"
-        );
-    }
-    let save = read("save.sh");
-    assert!(
-        save.contains("scripts/lock_eyes_mascot_qml_check.sh"),
-        "./save.sh runs the mascot probe"
-    );
-    let eyes = eyes();
-    assert!(
-        eyes.contains("property int stagePaints"),
-        "LockEyesEyes.qml counts its stage paints"
-    );
-}
-
-// ---------------------------------------------------------------------------------------------
-// B1a: the keep-out Binding of Docs §14 (§3.4, §3.5).
-// ---------------------------------------------------------------------------------------------
-
-/// LEY28 (§3.4, §3.5, §10 traps): Docs §14 documents the optional `keepOut` `Binding` (at most 4
-/// rectangles in surface coordinates, `kind` "field" or "clock", the central default), in a
-/// fence with no `Loader`.
-#[test]
-fn test_ley28_snippet_documents_keep_out() {
-    let section = section_14();
-    let mut fences = Vec::new();
-    let mut inside = false;
-    let mut current = String::new();
-    for line in section.lines() {
-        let t = line.trim_start();
-        if t.starts_with("```") {
-            if inside {
-                fences.push(std::mem::take(&mut current));
-            }
-            inside = !inside && t.trim_start_matches('`').trim() == "qml";
-            continue;
-        }
-        if inside {
-            current.push_str(line);
-            current.push('\n');
-        }
-    }
-    let keep_out = fences
-        .iter()
-        .find(|f| f.contains("\"keepOut\""))
-        .expect("a ```qml fence binds keepOut");
-    assert!(
-        !keep_out.contains("Loader {"),
-        "the keepOut fence adds no Loader"
-    );
-    let binding = blocks(keep_out, "Binding")
-        .into_iter()
-        .find(|b| property(b, "property") == Some("\"keepOut\""))
-        .expect("a Binding sets keepOut");
-    assert!(
-        property(binding, "target").is_some_and(|t| t.contains("soosEyesLoader.item")),
-        "on the eyes item"
-    );
-    assert!(
-        property(binding, "when").is_some_and(|t| t.contains("soosEyesLoader.item !== null")),
-        "only once loaded"
-    );
-    for token in ["at most 4", "kind", "\"field\"", "\"clock\"", "50 %"] {
-        assert!(section.contains(token), "Docs §14 explains `{token}`");
-    }
-}
-
 /// LEY32 (uninstall): `scripts/uninstall.sh` removes the module's core files one by one (never a
 /// recursive removal), so its list must name exactly the files of
 /// `packaging/quickshell/SoosLockEyes/core/`; a new core file missing from it left
@@ -678,4 +496,33 @@ fn test_ley32_uninstall_lists_every_core_file() {
         listed, present,
         "uninstall.sh LOCK_EYES_CORE_FILES == core/*.mjs"
     );
+}
+
+/// LEB6 (GitHub #1045): the core files that are no longer shipped are removed by an update
+/// (`install.sh`, through its rollback journal) and by `uninstall.sh`, from the same list.
+#[test]
+fn test_leb6_retired_core_files_are_removed() {
+    let list = |rel: &str| -> Vec<String> {
+        let script = read(rel);
+        let line = script
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with("LOCK_EYES_RETIRED_FILES=("))
+            .unwrap_or_else(|| panic!("LOCK_EYES_RETIRED_FILES missing from {rel}"));
+        line.trim_start_matches("LOCK_EYES_RETIRED_FILES=(")
+            .trim_end_matches(')')
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    };
+    let retired = list("scripts/install.sh");
+    assert_eq!(retired, list("scripts/uninstall.sh"));
+    assert_eq!(retired.len(), 18);
+    for name in &retired {
+        assert!(!exists(&format!("{MODULE_DIR}/core/{name}")), "{name}");
+    }
+    let install = read("scripts/install.sh");
+    assert!(install.contains(r#"tracked_remove "${TARGET_LOCK_EYES_DIR}/core/${lock_eyes_core}""#));
+    assert!(read("scripts/uninstall.sh")
+        .contains(r#""${LOCK_EYES_CORE_FILES[@]}" "${LOCK_EYES_RETIRED_FILES[@]}""#));
 }
