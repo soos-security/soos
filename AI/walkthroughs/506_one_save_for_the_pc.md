@@ -44,14 +44,32 @@ They follow from the decision "change what you want, then one Save" and are list
 
 ## 4. Checks
 
-See the pull request for the figures of the gate. Nineteen faults were then put in the code one by one, and each makes a
+See the pull request for the figures of the gate. Nineteen faults were put in the code one by one, and each makes a
 test fail. In the command: the shown value not compared, a lower protection without the word, a mode without a key, the file not
 checked first, no way back, root as the account, a paused service started, the file of another owner accepted, a name
 twice, the ultrasonic sensing turned on. In the app: the word for a lower protection left out, an exit code taken for a success, the
 draft lost after a failure, no question at the close, a switch that acts at once, a warning hidden by "Not saved yet",
 rows under the bar, lost mode ended while the service is paused, the phone over the bar.
 
-## 5. Not checked
+## 5. What the independent review found
+
+F65 to F75; all are corrected, each of the first seven with a test.
+
+- F65: `pkexec` keeps the file mask of its caller, so root could make the folder of the drop-ins open to everybody. The command
+  now sets its own mask, gives the folder its mode and refuses one that others can write (rule T18).
+- F66: a contact that was being typed was lost by a click on Save, on another row or on another section. It now goes in the
+  draft first.
+- F67: only `inactive`, `failed` and `deactivating` count as paused; a state that cannot be read saves nothing (rule T9).
+- F68: a number asked for together with the end of its switch is refused, and the page takes it out of the draft (rule T19).
+- F69: the way back of the Wi-Fi rule leaves the part for airplane mode that was there before.
+- F70: a plain stick counts as a key only where the new file accepts it.
+- F71: an incomplete way back writes the changes and the account in the journal.
+- F72 to F75: words of the spec, of a comment and of `Docs/DAEMON.md`, and the question before closing, which now
+  waits until the PC was read again after a save.
+
+The fixtures of `remote.toml` also give their files a mode of their own, so that the tests pass with any file mask.
+
+## 6. Not checked
 
 - The real command as root on a real `/etc/soos`: the owner's trial. The tests run it over a folder, with a fake `systemctl`.
 - NixOS, and an installation with another prefix than `/usr`: by reading, nothing is saved there and the answer says why.

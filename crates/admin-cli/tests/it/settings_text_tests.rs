@@ -149,3 +149,14 @@ fn test_dui153_the_sonar_does_not_stay_without_the_lock() {
     let change = to("presence.absence_lock", OFF);
     new_text(&before, &[change], &ME).unwrap_err();
 }
+
+/// DUI153: a number that goes with a block that is taken out is refused, not dropped in silence.
+#[test]
+fn test_dui153_a_number_without_its_block_is_refused() {
+    let before = absence_on("[presence]\nenabled = true\n");
+    let off = to("presence.absence_lock", OFF);
+    let wait = to("presence.absence_lock_delay_s", Value::Number(20));
+    let why = new_text(&before, &[wait, off.clone()], &ME).unwrap_err();
+    assert!(why.contains("turned off"), "{why}");
+    new_text(&before, &[off], &ME).unwrap();
+}

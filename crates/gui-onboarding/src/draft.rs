@@ -19,6 +19,13 @@ use crate::settings_state::Reading;
 /// What a row says while its value waits for Save.
 pub const NOT_SAVED: &str = "Not saved yet";
 
+/// The numbers that `daemon.toml` holds only while their switch is on: `soos-admin` refuses them
+/// without it.
+const KEPT_WITH: [(&str, &str); 2] = [
+    ("presence.absence_lock_delay_s", "presence.absence_lock"),
+    ("presence.sonar_max_unconfirmed_s", "presence.sonar_enabled"),
+];
+
 const MOST_ANSWER: usize = 4096;
 const NO_KEY: &str =
     "Nothing was saved: your account has no registered security key. Add one first, then choose when \
@@ -41,6 +48,11 @@ impl Draft {
         for change in follows {
             if entry(change.name).is_some_and(|row| savable(row, &change.to)) {
                 self.wanted.insert(change.name, change.to);
+            }
+        }
+        for (number, switch) in KEPT_WITH {
+            if self.planned(known).on(switch) == Some(false) {
+                self.wanted.remove(number);
             }
         }
         self.settle(known);

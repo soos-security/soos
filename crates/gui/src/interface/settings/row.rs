@@ -16,7 +16,7 @@ use eframe::egui::{
 };
 use soos_settings::{Control, Entry, Known, Range, State as Reads, Value};
 
-use super::{Place as Found, Sheet, State, View, DOCUMENTATION};
+use super::{typed_id, Place as Found, Sheet, State, Typed, View, DOCUMENTATION};
 use crate::app::AppTab;
 use crate::draft::NOT_SAVED;
 use crate::interface::controls::{self, Kind};
@@ -238,7 +238,8 @@ enum Part {
     /// The row, its number in words, the number and the ones it can take.
     Stepper(&'static str, String, Option<i64>, Range),
     Slider(&'static str, String, Option<i64>, Range),
-    /// The row, its text, the most characters and what the empty field says.
+    /// The row, its text, the most characters and what the empty field says. Its answer is not an
+    /// [`Ask`]: see [`super::take_text`].
     Field(&'static str, String, usize, &'static str),
 }
 
@@ -449,21 +450,22 @@ impl Part {
             }
             Self::Field(name, text, most, hint) => {
                 let rect = tall(controls::BUTTON_H);
-                // What is being typed is asked for once the person leaves the field.
-                let id = ui.id().with(("typed", name));
-                let kept: Option<String> = ui.data(|data| data.get_temp(id));
-                let mut typed = kept.unwrap_or_else(|| text.clone());
+                let kept: Option<Typed> = ui.data(|data| data.get_temp(typed_id()));
+                let kept = kept.filter(|typed| typed.name == name);
+                let mut typed = kept.map_or(text, |typed| typed.text);
                 let field = controls::field(ui, unit, rect, &mut typed, hint, free, title);
                 if field.changed() {
-                    typed = typed.chars().take(most).collect();
-                    ui.data_mut(|data| data.insert_temp(id, typed.clone()));
+                    let typed = Typed {
+                        name,
+                        text: typed.chars().take(most).collect(),
+                        field: field.id,
+                    };
+                    ui.data_mut(|data| data.insert_temp(typed_id(), typed));
                 }
-                if !field.lost_focus() {
-                    return None;
+                if field.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
+                    ui.data_mut(|data| data.remove::<Typed>(typed_id()));
                 }
-                ui.data_mut(|data| data.remove::<String>(id));
-                let left = ui.input(|input| input.key_pressed(Key::Escape));
-                (!left && typed != text).then_some(Ask::Text(name, typed))
+                None
             }
         }
     }

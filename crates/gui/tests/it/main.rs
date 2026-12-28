@@ -83,3 +83,19 @@ mod theme_tests;
 mod thresholds_tests;
 mod wire_tag_tests;
 mod worker_pacing_tests;
+
+/// A file of the person's own settings, that nobody else can write whatever the mask of the shell.
+#[allow(clippy::unwrap_used, reason = "a fixture of the tests")]
+fn write_own(path: &std::path::Path, text: impl AsRef<[u8]>) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+/// The folder of such a file.
+#[allow(clippy::unwrap_used, reason = "a fixture of the tests")]
+fn own_folder(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir(path).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}

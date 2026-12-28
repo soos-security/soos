@@ -488,9 +488,10 @@ login file of GNOME and the location service (files of other programs), and what
   protects less. `reset-failed` before each restart, the one of the way back included.
 - **T8. Way back.** When a step fails or the service is not `active`, everything that was touched goes back in reverse, each
   only if it still is what the command wrote, then one more restart. The answer says whether all of it is back.
-- **T9. Paused stays paused.** A service that did not run is not started; the file is written and applies later.
-- **T10. To the end.** The command leaves the terminal and the session of the app (`setsid`), so closing either does
-  not stop it half way. A second one is refused while the lock is held.
+- **T9. Paused stays paused.** A service that is `inactive`, `failed` or `deactivating` is not started; the file is written and
+  applies later. Any other state restarts it, and a state that cannot be read saves nothing.
+- **T10. To the end.** The command leaves the session of the app (`setsid`), so closing the app does not stop it half way. Typed by
+  hand in a terminal it may keep that terminal, and Ctrl+C then stops it. A second one is refused while the lock is held.
 - **T11. Trace.** One line of the journal for each change: name, old value, new value, account. For the contact only
   "changed".
 - **T12. Files.** `/etc/soos` and `daemon.toml` must belong to root and not be writable by others; a link is
@@ -523,7 +524,7 @@ login file of GNOME and the location service (files of other programs), and what
 | R9 | Text in the contact, in an error of the service | TOML library, `lost_mode_contact_is_valid`, control characters replaced, one line of 300 bytes at most, never in the journal |
 | R10 | Face unlock for administrator actions makes the password window open by itself | The row says so and asks; it protects less, so it needs T4. With it on, a program could save while the person sits there: written in the row since #922 |
 | R11 | Lost mode by itself locks at once (F6: an old time of last use) | The question of the row and of the save says that the PC can lock when it is turned on after a long time |
-| R12 | A key mode without a registered key leaves only the password | The command looks at the store itself and refuses; the page cannot see it |
+| R12 | A key mode without a registered key leaves only the password | The command looks at the store itself and refuses; the page cannot see it. A plain stick counts only where the new file accepts it, and not accepting it any more is looked at too |
 | R13 | A second writer (`soos-admin absence-lock`, setup, an editor) | The lock covers this command; the others are seen by the identity check before the rename. The microseconds after it are accepted, as today |
 | R14 | Other programs run by root | Fixed paths, empty environment, time limit: `systemctl`, `soos-daemon`, `soos-enroll` |
 
@@ -550,3 +551,6 @@ login file of GNOME and the location service (files of other programs), and what
 - **T16. The phone at the corner stays down** while the bar is there: it would rise over "Save".
 - **T17. After a save** the draft goes once the PC was read again; after a failure it stays. A second save is not offered
   in between.
+- **T18. The mask of root.** The command sets its own file mask (022): `pkexec` keeps the one of the program that calls it.
+- **T19. Nothing dropped in silence.** A change that the file cannot hold beside the others refuses the list; the page takes the two
+  waits of the absence lock and of the ultrasonic sensing out of the draft when their switch goes off.

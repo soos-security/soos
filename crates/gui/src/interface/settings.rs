@@ -10,8 +10,8 @@
 
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{
-    pos2, vec2, Align, EventFilter, Id, Key, Rect, Response, ScrollArea, Sense, Shape, Stroke,
-    StrokeKind, Ui, UiBuilder, WidgetInfo, WidgetType,
+    pos2, vec2, Align, Context, EventFilter, Id, Key, Rect, Response, ScrollArea, Sense, Shape,
+    Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, WidgetType,
 };
 use soos_settings::{search, Entry, Known, Section, SECTIONS};
 
@@ -210,6 +210,29 @@ pub fn show(page: &mut Page<'_>, view: &View<'_>, state: &mut State) -> Option<A
 fn warned(view: &View<'_>, rows: &'static [Entry]) -> bool {
     let mut rows = rows.iter().filter(|row| on_page(view.known(row), row));
     rows.any(|row| warns(&shown(view, row).says, view.known(row), row))
+}
+
+/// The text that the person types in a row, until [`take_text`] gives it to the app.
+#[derive(Debug, Clone)]
+struct Typed {
+    name: &'static str,
+    text: String,
+    field: Id,
+}
+
+fn typed_id() -> Id {
+    Id::new("text typed in a setting")
+}
+
+/// The text that was typed in a row, once, when its field was left, or `now`. It does not wait for the
+/// page to be drawn: a click can lead anywhere.
+pub fn take_text(ctx: &Context, now: bool) -> Option<(&'static str, String)> {
+    let typed: Typed = ctx.data(|data| data.get_temp(typed_id()))?;
+    if !now && ctx.memory(|memory| memory.has_focus(typed.field)) {
+        return None;
+    }
+    ctx.data_mut(|data| data.remove::<Typed>(typed_id()));
+    Some((typed.name, typed.text))
 }
 
 /// What waits for Save, at the bottom of the page: nothing here is written before the question.

@@ -77,8 +77,6 @@ pub enum Ask {
     Choose(&'static str, usize),
     /// Give this number to the row of the settings with this name.
     Number(&'static str, i64),
-    /// Give this text to the row of the settings with this name.
-    Text(&'static str, String),
     /// Forget the settings of the PC that are not saved.
     DiscardDraft,
     /// Show the settings of the PC that are not saved, and ask whether to save them.

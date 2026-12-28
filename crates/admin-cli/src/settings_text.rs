@@ -29,6 +29,8 @@ const IN_A_BLOCK: &str =
     "daemon.toml holds a line of yours inside or right behind the lines that soos keeps; move it \
      under its own table first";
 
+const NOTHING_TO_HOLD: &str = "a wait cannot be changed while what it belongs to is turned off";
+
 /// `text` with every one of `changes`.
 ///
 /// # Errors
@@ -104,6 +106,10 @@ pub fn new_text(text: &str, changes: &[Change], account: &Account<'_>) -> Result
             plain_stick: Some(is_on(&wanted, KEY[1])),
         };
         new = kept(render_key_unlock(&new, request), new)?;
+    }
+    // A block that was taken out took its number: what was asked for it cannot be kept.
+    if changes.iter().any(|c| wanted.get(c.name) != Some(&c.to)) {
+        return Err(NOTHING_TO_HOLD.to_owned());
     }
     if read_daemon(&new, account) == wanted {
         Ok(new)

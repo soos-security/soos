@@ -575,7 +575,7 @@ fn fixture(running_as_root: bool) -> Fixture {
     let etc = dir.path().join("etc-soos");
     std::fs::create_dir(&etc).unwrap();
     let cfg_dir = dir.path().join("cfg");
-    std::fs::create_dir(&cfg_dir).unwrap();
+    crate::own_folder(&cfg_dir);
     let config = cfg_dir.join("remote.toml");
     let paths = FeaturePaths {
         daemon_config: etc.join("daemon.toml"),
@@ -598,7 +598,7 @@ fn test_obt_probe_reads_flags_rule_unit_and_config_without_writing() {
     let fx = fixture(false);
     std::fs::write(fx.paths.etc_dir.join("presence.disable"), "").unwrap();
     std::fs::write(&fx.paths.network_lock_rule, "rule").unwrap();
-    std::fs::write(&fx.config, "allow_unlock = true\n").unwrap();
+    crate::write_own(&fx.config, "allow_unlock = true\n");
     std::fs::write(
         &fx.paths.daemon_config,
         format!(
@@ -800,7 +800,7 @@ fn test_obt_executor_companion_uses_the_user_manager_with_a_deadline() {
 #[test]
 fn test_obt_executor_refuses_user_level_changes_as_root() {
     let fx = fixture(true);
-    std::fs::write(&fx.config, "allow_unlock = true\n").unwrap();
+    crate::write_own(&fx.config, "allow_unlock = true\n");
     let config = fx.config.clone();
     let runner = Arc::new(RecordingRunner::default());
     let executor = SystemFeatureExecutor::new(fx.paths, runner.clone());
@@ -816,7 +816,7 @@ fn test_obt_executor_refuses_user_level_changes_as_root() {
 #[test]
 fn test_obt_executor_disable_remote_edits_then_restarts() {
     let fx = fixture(false);
-    std::fs::write(&fx.config, SAMPLE).unwrap();
+    crate::write_own(&fx.config, SAMPLE);
     let config = fx.config.clone();
     let runner = Arc::new(RecordingRunner::default());
     let executor = SystemFeatureExecutor::new(fx.paths, runner.clone());
@@ -838,7 +838,7 @@ fn test_obt_executor_disable_remote_edits_then_restarts() {
 #[test]
 fn test_obt_executor_disable_remote_noop_writes_and_restarts_nothing() {
     let fx = fixture(false);
-    std::fs::write(&fx.config, "allow_unlock = false\n").unwrap();
+    crate::write_own(&fx.config, "allow_unlock = false\n");
     let config = fx.config.clone();
     let before = std::fs::metadata(&config).unwrap().modified().unwrap();
     let runner = Arc::new(RecordingRunner::default());
@@ -873,7 +873,7 @@ fn test_obt_executor_disable_remote_refuses_symlinked_config() {
 #[test]
 fn test_obt_executor_restart_failure_is_reported_after_saving() {
     let fx = fixture(false);
-    std::fs::write(&fx.config, "allow_unlock = true\n").unwrap();
+    crate::write_own(&fx.config, "allow_unlock = true\n");
     let config = fx.config.clone();
     let runner = Arc::new(RecordingRunner {
         fail: true,

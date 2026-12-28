@@ -383,6 +383,13 @@ impl SoosApp {
         }
     }
 
+    /// Puts the text that the person typed in the draft, once they left its field, or `now`.
+    pub(super) fn take_text(&mut self, ctx: &egui::Context, now: bool) {
+        if let Some((name, text)) = settings::take_text(ctx, now) {
+            self.draft(name, Value::Text(text));
+        }
+    }
+
     /// Shows everything that Save would change.
     pub(super) fn ask_to_save(&mut self) {
         let changes = self.reading.as_ref().map(|r| self.draft.changes(&r.known));
@@ -451,7 +458,11 @@ impl SoosApp {
 
     /// Whether closing the window waits for the answer about the settings that are not saved.
     pub(super) fn asks_to_save_first(&mut self, ctx: &egui::Context) -> bool {
-        if self.draft.is_empty() || !ctx.input(|i| i.viewport().close_requested()) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return false;
+        }
+        self.take_text(ctx, true);
+        if self.draft.is_empty() {
             return false;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -464,6 +475,10 @@ impl SoosApp {
 
     /// The question before closing.
     pub(super) fn render_unsaved(&mut self, ctx: &egui::Context, unit: Unit) {
+        if self.settling {
+            // Just after a save: what this PC has now is not read yet.
+            return;
+        }
         let question = Question {
             title: "Close without saving?".to_owned(),
             text: "The settings that you changed for this PC are not saved yet.".to_owned(),

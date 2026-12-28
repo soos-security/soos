@@ -84,6 +84,15 @@ fn test_dui158_what_goes_with_a_change_and_what_is_refused() {
     want(&read, &mut draft, lock.name, OFF);
     assert!(draft.holds(lock.name) && draft.holds("presence.sonar_enabled"));
 
+    // What needs what goes off leaves the draft: it would be saved nowhere.
+    let read_only_lock = reading("[presence]\nabsence_lock = \"on\"\n", "");
+    let mut draft = Draft::default();
+    let wait = "presence.absence_lock_delay_s";
+    want(&read_only_lock, &mut draft, wait, Value::Number(20));
+    assert!(draft.holds(wait));
+    want(&read_only_lock, &mut draft, lock.name, OFF);
+    assert!(draft.holds(lock.name) && !draft.holds(wait));
+
     let mut draft = Draft::default();
     for (name, to) in [
         // It must be measured first.

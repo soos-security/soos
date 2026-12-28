@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use nix::fcntl::{Flock, FlockArg};
 use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
+use soos_hwkey::KeyMode;
 use soos_settings::{
     decode, entry, read_daemon, Account, Answer, Asked, Change, Known, Store, Value, ARRIVAL_FLAG,
     DAEMON_FILE, MOST_BYTES,
@@ -27,6 +28,7 @@ use soos_settings::{
 
 use crate::config_write::{read_original, replace_file, with_candidate, Original};
 use crate::error::AdminCliError;
+use crate::hwkey::KeyRow;
 use crate::key_unlock_config::{parse_key_unlock, KeyUnlockState};
 use crate::network_lock::{
     install_network_lock, uninstall_network_lock, InstallOptions, NETWORK_LOCK_RFKILL_DIR,
@@ -111,6 +113,8 @@ pub fn run(lower_protection: bool) -> Answer {
     if !nix::unistd::geteuid().is_root() {
         return Answer::Failed("this needs root".to_owned());
     }
+    // `pkexec` keeps the one of the program that calls it: nothing made here is open to others.
+    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o022));
     let caller = match caller(|name| std::env::var(name).ok()) {
         Some(caller) => caller,
         None => return Answer::Failed("the account that asked is not known".to_owned()),
@@ -197,13 +201,17 @@ pub fn apply(
     if lowers && !lower_protection {
         return Answer::Lowers;
     }
-    let key = changes.iter().find(|change| change.name == "hwkey.mode");
-    if key.is_some_and(|change| change.to != Value::Word("off")) && !job.has_key() {
-        return Answer::NoKey;
-    }
     let text = match job.text(&changes) {
         Ok(text) => text,
         Err(why) => return Answer::Failed(why),
+    };
+    if changes.iter().any(|change| needs_a_key(change, &text)) && !job.has_key(&text) {
+        return Answer::NoKey;
+    }
+    let runs = match job.state().as_deref() {
+        Some("inactive" | "failed" | "deactivating") => false,
+        Some(_) => true,
+        None => return Answer::Failed("the state of the service could not be read".to_owned()),
     };
     if text != job.old_text() {
         if let Err(answer) = job.check(&text) {
@@ -211,7 +219,6 @@ pub fn apply(
         }
     }
     let lines: Vec<String> = changes.iter().map(|change| job.trace(change)).collect();
-    let runs = job.state().is_some_and(|state| state == "active");
     match job.carry_out(&changes, &text, runs) {
         Ok(()) => {
             for line in lines {
@@ -225,11 +232,19 @@ pub fn apply(
         }
         Err(why) => {
             let back = job.put_back();
-            system.journal(if back {
-                "Settings not saved: everything is as before"
+            let uid = caller.uid;
+            if back {
+                system.journal(&format!(
+                    "Settings not saved, asked by UID {uid}: everything is as before"
+                ));
             } else {
-                "Settings not saved, and not everything could be put back"
-            });
+                system.journal(&format!(
+                    "Settings not saved, asked by UID {uid}, and not everything could be put back"
+                ));
+                for line in lines {
+                    system.journal(&format!("Perhaps so now: {line}"));
+                }
+            }
             if back {
                 Answer::PutBack(why)
             } else {
@@ -331,11 +346,7 @@ impl<'a> Job<'a> {
                 job.known.values.insert(name, Value::Switch(!there(&path)));
             }
         }
-        let rule = place
-            .root
-            .join(NETWORK_LOCK_RULES_DIR)
-            .join(NETWORK_LOCK_RULES_FILE);
-        let on = Value::Switch(there(&rule));
+        let on = Value::Switch(there(&job.wifi_rule()));
         job.known.values.insert("rule.network-lock", on);
         if asked.iter().any(|change| change.name == "arrival") {
             let on = Value::Switch(job.account_arrival()?);
@@ -343,6 +354,11 @@ impl<'a> Job<'a> {
         }
         job.original = original;
         Ok(job)
+    }
+
+    fn wifi_rule(&self) -> PathBuf {
+        let folder = self.place.root.join(NETWORK_LOCK_RULES_DIR);
+        folder.join(NETWORK_LOCK_RULES_FILE)
     }
 
     fn account(&self) -> Account<'a> {
@@ -391,13 +407,11 @@ impl<'a> Job<'a> {
         }
     }
 
-    /// Whether the account has a security key that still counts.
-    fn has_key(&self) -> bool {
-        crate::hwkey::list(&self.place.root.join(KEYS)).is_ok_and(|keys| {
-            keys.iter().any(|key| {
-                key.user == self.caller.name && key.status == "active" && !key.compromised
-            })
-        })
+    /// Whether the account has a security key that still counts with this `daemon.toml`.
+    fn has_key(&self, text: &str) -> bool {
+        let stick = parse_key_unlock(text).is_some_and(|key| key.plain_stick);
+        crate::hwkey::list(&self.place.root.join(KEYS))
+            .is_ok_and(|keys| opens(&keys, &self.caller.name, stick))
     }
 
     /// The new text of `daemon.toml`.
@@ -560,7 +574,9 @@ impl<'a> Job<'a> {
                 };
                 done.map(|_| ()).map_err(said)
             }
-            Step::File { path, text, before } => write(path, before.as_deref(), text.as_deref()),
+            Step::File { path, text, before } => {
+                self.write(path, before.as_deref(), text.as_deref())
+            }
             Step::Reload => self.systemctl(&["daemon-reload"], SHORT),
             Step::Restart => {
                 // The starts of earlier saves must not count against this one.
@@ -586,13 +602,20 @@ impl<'a> Job<'a> {
                 Step::Flag { path, there: now } if there(&path) == now => set_flag(&path, !now),
                 Step::Flag { .. } => Ok(()),
                 Step::Account(on) => self.step(&Step::Account(!on)),
+                // The part for airplane mode was there before: only the other file was added.
+                Step::Network {
+                    on: true,
+                    airplane: true,
+                } => set_flag(&self.wifi_rule(), false),
                 Step::Network { on, airplane } => self.step(&Step::Network { on: !on, airplane }),
                 Step::File { path, text, before } => {
                     let now = read_original(&path, AdminCliError::SettingsFile)
                         .map(|f| f.map(|f| f.text));
                     match now {
                         Ok(now) if now == before => Ok(()),
-                        Ok(now) if now == text => write(&path, now.as_deref(), before.as_deref()),
+                        Ok(now) if now == text => {
+                            self.write(&path, now.as_deref(), before.as_deref())
+                        }
                         _ => Err("another program changed it".to_owned()),
                     }
                 }
@@ -616,6 +639,22 @@ impl<'a> Job<'a> {
         back
     }
 
+    /// Gives `path` this text, or takes the file away, if it still holds `before`.
+    fn write(&self, path: &Path, before: Option<&str>, text: Option<&str>) -> Result<(), String> {
+        let now = read_original(path, AdminCliError::SettingsFile).map_err(said)?;
+        if now.as_ref().map(|file| file.text.as_str()) != before {
+            return Err(format!("{} was changed by another program", path.display()));
+        }
+        match text {
+            Some(text) => {
+                safe_folder(path.parent().ok_or("no folder")?, self.place.owner)?;
+                replace_file(path, text, now.as_ref(), AdminCliError::SettingsFile).map_err(said)
+            }
+            None => std::fs::remove_file(path)
+                .map_err(|e| format!("cannot remove {}: {e}", path.display())),
+        }
+    }
+
     fn systemctl(&self, args: &[&str], limit: Duration) -> Result<(), String> {
         match self.system.run(SYSTEMCTL_PROGRAM, args, &[], limit) {
             Some(ran) if ran.ok => Ok(()),
@@ -630,6 +669,26 @@ impl<'a> Job<'a> {
         let ran = self.system.run(SYSTEMCTL_PROGRAM, &args, &[], SHORT)?;
         ran.ok.then(|| ran.out.trim().to_owned())
     }
+}
+
+/// Whether this change can leave the account without a way in but the password: a mode of the key, or a
+/// stick that is not accepted any more while the key is required.
+fn needs_a_key(change: &Asked, text: &str) -> bool {
+    match change.name {
+        "hwkey.mode" => change.to != Value::Word("off"),
+        "hwkey.plain_stick" => parse_key_unlock(text)
+            .is_none_or(|key| matches!(key.mode, KeyMode::KeyOnly | KeyMode::KeyAndFace)),
+        _ => false,
+    }
+}
+
+/// Whether one of `keys` opens the session of `user`. A plain stick does only where it is accepted.
+#[must_use]
+pub fn opens(keys: &[KeyRow], user: &str, stick: bool) -> bool {
+    keys.iter().any(|key| {
+        let accepted = key.kind == "fido2" || stick;
+        accepted && key.user == user && key.status == "active" && !key.compromised
+    })
 }
 
 /// The absolute `path` of this PC, below the root of `place`.
@@ -657,6 +716,7 @@ fn safe_folder(folder: &Path, owner: u32) -> Result<(), String> {
     let shown = folder.display();
     if !there(folder) {
         std::fs::DirBuilder::new()
+            .recursive(true)
             .mode(0o755)
             .create(folder)
             .and_then(|()| std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)))
@@ -689,26 +749,6 @@ fn set_flag(path: &Path, wanted: bool) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !wanted => Ok(()),
         Err(e) => Err(format!("cannot change {}: {e}", path.display())),
         Ok(()) => Ok(()),
-    }
-}
-
-/// Gives `path` this text, or takes the file away, if it still holds `before`.
-fn write(path: &Path, before: Option<&str>, text: Option<&str>) -> Result<(), String> {
-    let now = read_original(path, AdminCliError::SettingsFile).map_err(said)?;
-    if now.as_ref().map(|file| file.text.as_str()) != before {
-        return Err(format!("{} was changed by another program", path.display()));
-    }
-    match text {
-        Some(text) => {
-            if let Some(folder) = path.parent().filter(|folder| !there(folder)) {
-                std::fs::create_dir_all(folder)
-                    .map_err(|e| format!("cannot make {}: {e}", folder.display()))?;
-            }
-            replace_file(path, text, now.as_ref(), AdminCliError::SettingsFile).map_err(said)
-        }
-        None => {
-            std::fs::remove_file(path).map_err(|e| format!("cannot remove {}: {e}", path.display()))
-        }
     }
 }
 

@@ -1433,7 +1433,6 @@ impl SoosApp {
                 self.message.say("Address copied");
             }
             Ask::Turn(name, on) => self.turn_on_page(name, on),
-            Ask::Text(name, text) => self.draft(name, Value::Text(text)),
             Ask::DiscardDraft => self.draft = Draft::default(),
             Ask::SaveDraft => self.ask_to_save(),
             Ask::Choose(name, index) => self.choose(name, index),
@@ -1737,6 +1736,8 @@ impl eframe::App for SoosApp {
         let asked = egui::CentralPanel::no_frame()
             .show(ui, |ui| self.draw(ui, latest.as_deref()))
             .inner;
+        // Before what was clicked, a Save above all.
+        self.take_text(&ctx, false);
         if let Some(ask) = asked {
             self.carry_out(&ctx, ask);
         }

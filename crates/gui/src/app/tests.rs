@@ -1401,3 +1401,61 @@ fn test_dui162_the_phone_stays_down_beside_the_bar() {
     assert!(raised(false), "harness control");
     assert!(!raised(true));
 }
+
+/// DUI162: a text that is still being typed is in what Save shows, and closing asks about it.
+#[test]
+fn test_dui162_a_text_being_typed_is_not_lost() {
+    let name = "lost_mode.lock_screen_contact";
+    let typing = |text: &str| {
+        let (mut window, _) = with_service();
+        let ctx = window.ctx.clone();
+        window.app.carry_out(&ctx, Ask::Open(AppTab::Settings));
+        window.app.look.settings.open_section("Protection");
+        let sign = Ask::Turn("lost_mode.lock_screen_sign", true);
+        window.app.carry_out(&ctx, sign);
+        settled(&mut window);
+        window.click("Phone number or e-mail");
+        window.events.push(egui::Event::Text(text.to_owned()));
+        window.draw();
+        window.draw();
+        assert!(!window.app.draft.holds(name), "it is still being typed");
+        window
+    };
+    let mut window = typing("Desk 4");
+    window.click("Save");
+    let said = settled(&mut window);
+    assert!(
+        said.contains("Your contact: from nothing to Desk 4."),
+        "{said}"
+    );
+
+    let mut window = typing("Desk 4");
+    assert_eq!(turn(&mut window, true), [true, false]);
+    assert!(window.app.draft.holds(name));
+}
+
+/// DUI162: closing during a save waits for its end before it says that something is not saved.
+#[test]
+fn test_dui162_closing_during_a_save() {
+    let (mut window, _) = with_service();
+    let ctx = window.ctx.clone();
+    let change = Ask::Turn("rule.network-lock", true);
+    window.app.carry_out(&ctx, change);
+    window.app.dialog = Some(Dialog::Unsaved);
+    let runner = &mut window.app.feature_runner;
+    runner.submit(FeatureAction::SaveSystem(vec![])).unwrap();
+    let said = settled(&mut window);
+    assert!(!said.contains("not saved yet."), "{said}");
+    // It has ended; what this PC has now is being read.
+    let limit = Instant::now() + Duration::from_secs(20);
+    while window.app.feature_runner.poll().is_empty() {
+        assert!(Instant::now() < limit);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    window.app.settling = true;
+    let said = settled(&mut window);
+    assert!(!said.contains("not saved yet."), "{said}");
+    window.app.settling = false;
+    let said = settled(&mut window);
+    assert!(said.contains("not saved yet."), "{said}");
+}

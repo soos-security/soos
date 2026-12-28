@@ -14,7 +14,8 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use soos_admin_cli::settings_apply::{apply, caller, Caller, Place, Ran, System};
+use soos_admin_cli::hwkey::KeyRow;
+use soos_admin_cli::settings_apply::{apply, caller, opens, Caller, Place, Ran, System};
 use soos_settings::{Answer, Asked, Value};
 
 const ON: Value = Value::Switch(true);
@@ -32,6 +33,8 @@ struct Pc {
     place: Place,
     /// The service runs.
     active: RefCell<bool>,
+    /// Another word of systemd for its state, once; an empty one is no answer.
+    state: RefCell<Option<&'static str>>,
     /// The words of a `daemon.toml` with which the service does not start.
     dies_with: RefCell<Option<&'static str>>,
     /// What `--check-config` says against the file.
@@ -88,6 +91,9 @@ impl System for Pc {
             };
         }
         if line == SHOW {
+            if let Some(word) = self.state.borrow_mut().take() {
+                return (!word.is_empty()).then(|| good(word)).flatten();
+            }
             return good(if *self.active.borrow() {
                 "active\n"
             } else {
@@ -203,6 +209,7 @@ fn pc() -> Pc {
         },
         dir,
         active: RefCell::new(true),
+        state: RefCell::default(),
         dies_with: RefCell::default(),
         refuses: RefCell::default(),
         fails: RefCell::default(),
@@ -275,6 +282,103 @@ fn test_dui154_paused_stays_paused() {
     assert_eq!(pc.save(&[checks(40, 30)], false), Answer::SavedPaused);
     assert_eq!(pc.did(), [CHECK]);
     assert!(pc.text().contains("30"));
+}
+
+/// DUI154: a service on its way up may have read the old file already, so it starts again; when its
+/// state cannot be read, nothing is saved.
+#[test]
+fn test_dui154_a_state_that_is_not_plain() {
+    let pc = pc();
+    *pc.state.borrow_mut() = Some("activating\n");
+    assert_eq!(pc.save(&[checks(40, 30)], false), Answer::Saved);
+    assert_eq!(pc.did(), [CHECK, RESET, RESTART]);
+    for word in ["failed\n", "deactivating\n"] {
+        *pc.state.borrow_mut() = Some(word);
+        let (from, to) = if word == "failed\n" {
+            (30, 20)
+        } else {
+            (20, 10)
+        };
+        let answer = pc.save(&[checks(from, to)], false);
+        assert_eq!(answer, Answer::SavedPaused, "{word}");
+    }
+    let before = pc.files();
+    *pc.state.borrow_mut() = Some("");
+    let answer = pc.save(&[checks(10, 8)], false);
+    assert!(matches!(answer, Answer::Failed(_)), "{answer:?}");
+    assert_eq!(pc.files(), before);
+}
+
+/// DUI155: a key opens the session only when it still counts, and a plain stick only where the new file
+/// accepts it.
+#[test]
+fn test_dui155_a_key_that_counts() {
+    let key = |kind, status, compromised| KeyRow {
+        key_id: "07".to_owned(),
+        user: "alice".to_owned(),
+        label: "mine".to_owned(),
+        kind,
+        status,
+        compromised,
+    };
+    let good = key("fido2", "active", false);
+    let one = [good];
+    assert!(opens(&one, "alice", false) && !opens(&one, "bob", false));
+    let stick = [key("stick", "active", false)];
+    assert!(opens(&stick, "alice", true) && !opens(&stick, "alice", false));
+    let gone = [key("fido2", "revoked", false), key("fido2", "active", true)];
+    assert!(!opens(&gone, "alice", true));
+
+    // Not accepting the stick any more, while a key is required.
+    let pc = pc();
+    let file = "[hwkey]\nmode = \"key_and_face\"\nplain_stick = true\n";
+    fs::write(pc.toml(), file).unwrap();
+    let off = ask("hwkey.plain_stick", ON, OFF);
+    assert_eq!(pc.save(&[off], true), Answer::NoKey);
+    assert_eq!(pc.text(), file);
+}
+
+/// DUI155: whatever the mask of the program that asked, no folder or file made here is open to others;
+/// a folder of the service that already is keeps everything from being saved.
+#[test]
+fn test_dui155_nothing_is_made_open_to_others() {
+    if std::env::var_os("SOOS_OPEN_MASK").is_none() {
+        let me = std::env::current_exe().unwrap();
+        let name = "settings_apply_tests::test_dui155_nothing_is_made_open_to_others";
+        let ran = std::process::Command::new("/bin/sh")
+            .args(["-c", "umask 0; exec \"$0\" \"$@\""])
+            .arg(me)
+            .args(["--exact", name])
+            .env("SOOS_OPEN_MASK", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout).into_owned();
+        assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    let pc = pc();
+    let removal = ask("hwkey.lock_on_removal", OFF, ON);
+    let asked = [removal, ask("flag.gdm.disable", ON, OFF)];
+    assert_eq!(pc.save(&asked, true), Answer::Saved);
+    let folder = "etc/systemd/system/soos-daemon.service.d";
+    let mode = |path: &str| fs::metadata(pc.at(path)).unwrap().permissions().mode();
+    for path in [
+        "etc/systemd",
+        folder,
+        "etc/soos/gdm.disable",
+        "etc/soos/daemon.toml",
+    ] {
+        assert_eq!(mode(path) & 0o022, 0, "{path}");
+    }
+
+    let open = fs::Permissions::from_mode(0o777);
+    fs::remove_file(pc.at(folder).join("50-soos-hwkey-fido2.conf")).unwrap();
+    fs::write(pc.toml(), OLD).unwrap();
+    fs::set_permissions(pc.toml(), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(pc.at(folder), open).unwrap();
+    let answer = pc.save(&[ask("hwkey.lock_on_removal", OFF, ON)], true);
+    assert!(matches!(answer, Answer::PutBack(_)), "{answer:?}");
+    assert_eq!(pc.text(), OLD);
 }
 
 /// DUI155: what is refused leaves every file as it was and runs nothing that changes the PC.
@@ -472,6 +576,29 @@ fn test_dui157_what_was_there_before_stays() {
     assert!(matches!(answer, Answer::PutBack(_)), "{answer:?}");
     assert!(*pc.arrival.borrow());
     assert_eq!(pc.files(), before);
+
+    // The part of the Wi-Fi rule for airplane mode was there alone.
+    let udev = pc.at("etc/udev/rules.d");
+    fs::create_dir_all(&udev).unwrap();
+    for folder in ["etc/udev", "etc/udev/rules.d"] {
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(pc.at(folder), mode).unwrap();
+    }
+    let on = [ask("rule.network-lock", OFF, ON)];
+    assert_eq!(pc.save(&on, true), Answer::Saved);
+    let both = pc.files().len();
+    let rfkill = udev.join("72-soos-network-lock-rfkill.rules");
+    fs::write(
+        &rfkill,
+        soos_admin_cli::network_lock::NETWORK_LOCK_RFKILL_RULE,
+    )
+    .unwrap();
+    fs::remove_file(pc.at("etc/polkit-1/rules.d/49-soos-network-lock.rules")).unwrap();
+    let before = pc.files();
+    assert_eq!(before.len(), both);
+    let two = [ask("rule.network-lock", OFF, ON), ask("arrival", OFF, ON)];
+    assert!(matches!(pc.save(&two, true), Answer::PutBack(_)));
+    assert_eq!(pc.files(), before);
 }
 
 /// DUI157: a service that does not start with the old file either, and a file that another program
@@ -483,6 +610,14 @@ fn test_dui157_not_everything_is_back() {
     let answer = pc.save(&[checks(40, 30)], false);
     assert!(matches!(answer, Answer::NotPutBack(_)), "{answer:?}");
     assert_eq!(pc.text(), OLD, "the file is back even so");
+    let journal = pc.journal.borrow().join("\n");
+    for part in [
+        "asked by UID 1000",
+        "Perhaps so now: Setting",
+        "from 40 to 30",
+    ] {
+        assert!(journal.contains(part), "{part}: {journal}");
+    }
     assert!(!*pc.active.borrow());
 
     *pc.active.borrow_mut() = true;

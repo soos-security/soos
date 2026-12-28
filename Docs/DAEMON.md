@@ -499,7 +499,7 @@ terminal. It runs as root and, under the lock `/run/soos-settings.lock`:
    and `key-unlock`, and a key written by hand beside a block refuses the list;
 5. asks `soos-daemon --check-config` about the new file before it takes the place of the old one;
 6. does what protects more first, then the file with one restart, then, once the service runs, what protects less;
-7. puts everything back in reverse when a step fails or the service does not stay active.
+7. puts everything back in reverse when a step fails or the service is not active after its restart.
 
 It prints one line, `soos-settings: saved` or what kept it from saving, and ends with 0 only when everything is saved. A
 service that does not run is not started. The journal gets one line for each change: the row, both values and the account; for

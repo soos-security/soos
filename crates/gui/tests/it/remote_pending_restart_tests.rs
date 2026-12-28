@@ -150,9 +150,9 @@ fn fixture(remote_toml: &str) -> Fixture {
     let etc = dir.path().join("etc-soos");
     std::fs::create_dir(&etc).unwrap();
     let cfg_dir = dir.path().join("cfg");
-    std::fs::create_dir(&cfg_dir).unwrap();
+    crate::own_folder(&cfg_dir);
     let config = cfg_dir.join("remote.toml");
-    std::fs::write(&config, remote_toml).unwrap();
+    crate::write_own(&config, remote_toml);
     let paths = FeaturePaths {
         daemon_config: etc.join("daemon.toml"),
         etc_dir: etc,

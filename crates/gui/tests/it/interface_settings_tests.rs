@@ -1186,8 +1186,8 @@ fn test_dui161_a_warning_stays() {
     assert_eq!(said, "Paused: Face unlock is off");
 }
 
-/// DUI161: a text is asked for when the person leaves the field, not at each letter; Escape gives it
-/// up, and more than the row holds is never asked.
+/// DUI161: a text is given when the person leaves the field, not at each letter, whatever they click;
+/// Escape gives it up, and more than the row holds is never given.
 #[test]
 fn test_dui161_a_text() {
     let mut settings = Settings::still();
@@ -1201,24 +1201,46 @@ fn test_dui161_a_text() {
         assert_eq!(settings.at_the_end_of("Your contact"), None);
         settings.bench.events.push(Event::Text(text.to_owned()));
         for _ in 0..2 {
-            assert_eq!(settings.draw(), None, "nothing at a letter");
+            assert_eq!(settings.draw(), None);
         }
+        let ctx = settings.bench.ctx.clone();
+        assert_eq!(
+            settings::take_text(&ctx, false),
+            None,
+            "nothing at a letter"
+        );
     };
+    let left = |settings: &Settings| settings::take_text(&settings.bench.ctx, false);
     types(&mut settings, "Call");
     settings.bench.picture("dui161-text");
     assert!(settings.bench.says("Call"));
-    let asked = settings.key(Key::Enter).or_else(|| settings.draw());
-    assert_eq!(asked, Some(Ask::Text(name, "Call".to_owned())));
+    settings.key(Key::Enter);
+    assert_eq!(left(&settings), Some((name, "Call".to_owned())));
+    assert_eq!(left(&settings), None, "once");
 
     types(&mut settings, "Nobody");
-    let asked = settings.key(Key::Escape).or_else(|| settings.draw());
-    assert_eq!(asked, None);
+    settings.key(Key::Escape);
+    assert_eq!(left(&settings), None);
+    settings.draw();
     assert!(!settings.bench.says("Nobody"));
 
     types(&mut settings, &"x".repeat(500));
-    let asked = settings.key(Key::Enter).or_else(|| settings.draw());
-    let Some(Ask::Text(_, text)) = asked else {
-        panic!("{asked:?}");
-    };
+    settings.key(Key::Enter);
+    let text = left(&settings).unwrap().1;
     assert!(text.len() < 200, "{}", text.len());
+
+    // A click on another row is not lost, nor is the text.
+    types(&mut settings, "Desk 4");
+    let wifi = settings.at_the_end_of("Protect the Wi-Fi connection");
+    assert_eq!(wifi, Some(Ask::Turn("rule.network-lock", true)));
+    assert_eq!(left(&settings), Some((name, "Desk 4".to_owned())));
+    types(&mut settings, "Desk 5");
+    let sign = settings.at_the_end_of("Say it on the lock screen");
+    assert_eq!(sign, Some(Ask::Turn("lost_mode.lock_screen_sign", false)));
+    assert_eq!(left(&settings), Some((name, "Desk 5".to_owned())));
+    // Another section: the field is not there any more.
+    types(&mut settings, "Desk 6");
+    settings.click("Camera");
+    settings.draw();
+    assert_eq!(left(&settings), Some((name, "Desk 6".to_owned())));
 }

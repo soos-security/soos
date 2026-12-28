@@ -127,9 +127,9 @@ fn fixture() -> Fixture {
     let etc = dir.path().join("etc-soos");
     std::fs::create_dir(&etc).unwrap();
     let cfg_dir = dir.path().join("cfg");
-    std::fs::create_dir(&cfg_dir).unwrap();
+    crate::own_folder(&cfg_dir);
     let config = cfg_dir.join("remote.toml");
-    std::fs::write(&config, "allow_unlock = true\n").unwrap();
+    crate::write_own(&config, "allow_unlock = true\n");
     let paths = FeaturePaths {
         daemon_config: etc.join("daemon.toml"),
         etc_dir: etc,
@@ -466,7 +466,7 @@ fn test_obt_restart_check_restart_failure_runs_no_poll() {
 #[test]
 fn test_obt_restart_check_noop_edit_runs_nothing() {
     let fx = fixture();
-    std::fs::write(&fx.config, "allow_unlock = false\n").unwrap();
+    crate::write_own(&fx.config, "allow_unlock = false\n");
     let runner = ScriptedRunner::with(Vec::new());
     let executor =
         SystemFeatureExecutor::new(fx.paths.clone(), runner.clone()).with_restart_check(fast(3));
