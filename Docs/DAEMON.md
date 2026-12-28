@@ -179,7 +179,7 @@ same PAM transaction was asked and did not grant, so another credential did (Git
 | Host | A password typed there resets the state |
 |---|---|
 | `sudo` that asks for the password and runs a command (it names the user who typed it, not the target user) | yes |
-| `sudo -v` and `sudo -l`, also the password that `soos-cli` asks for (it uses `sudo -v`) | no: `sudo` calls `pam_setcred` only when it prepares a command, and the command that follows runs on the ticket, without a password |
+| `sudo -v` and `sudo -l`, also the password that `soos-cli` and `./setup.sh` ask for (they use `sudo -v`) | no: `sudo` calls `pam_setcred` only when it prepares a command, and the command that follows runs on the ticket, without a password |
 | Console `login`, GDM login | yes |
 | `su` | only where its PAM file includes the shared auth stack (for example Ubuntu); not on Arch Linux, whose `su` has its own `pam_unix` line |
 | GNOME unlock, which goes through GDM | expected, not confirmed on real hardware yet |

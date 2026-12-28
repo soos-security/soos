@@ -15,6 +15,13 @@
 # Any code change after the review changes the fingerprint and fails the gate,
 # so a stale, copied, or template report can never satisfy it.
 #
+# A diff that touches SENSITIVE_PATHS (below) needs two independent readers. The same
+# report then also carries the second reader's lines:
+#   - **Second-Review-Fingerprint**: `<sha256>`
+#   **SECOND_VERDICT: APPROVED**
+# The gate proves that both reviews exist for this diff, not that they were independent:
+# that part is the procedure of .agents/skills/candid-reviewer/SKILL.md.
+#
 # Usage:
 #   ./scripts/candid_subagent.sh                 Layer 1 + Layer 2 on the working tree
 #   ./scripts/candid_subagent.sh --prepare       Write target/candid_diff.patch, print fingerprint
@@ -61,6 +68,19 @@ readonly PLAN_REPORT_FILE="AI/plan_evaluator_report.md"
 # Pathspecs excluded from every review diff (fingerprint, file list, zero-change check).
 readonly REVIEW_EXCLUDES=(":(exclude)${REPORT_FILE}" ":(exclude)${PLAN_REPORT_FILE}")
 readonly PATCH_FILE="target/candid_diff.patch"
+# This list is the definition of a security-sensitive diff: a path that is not here needs one
+# review. It holds the core of the authentication and this gate, not every security path, to keep
+# the cost bounded (ADR 2026-12-28 "Second Independent Candid Review"). QFX7 pins it and makes the
+# author of a new crate choose (tests/invariants/src/artifact_freshness_contract.rs).
+readonly SENSITIVE_PATHS=(
+    crates/pam crates/protocol crates/policy
+    crates/daemon/src crates/admission crates/presence-core crates/intent
+    crates/vision crates/inference-ort models
+    crates/hwkey crates/hwkey-adapter crates/ctap-pin crates/proximity
+    crates/biometric-store crates/evidence-store crates/web-crypto
+    crates/companion-credentials crates/companion-identity
+    scripts/candid_review.sh scripts/candid_subagent.sh .githooks
+)
 
 MODE="verify-worktree"
 TARGET_REV=""
@@ -78,7 +98,7 @@ while [[ $# -gt 0 ]]; do
             MODE="verify-rev"; TARGET_REV="$2"; shift 2 ;;
         --skip-layer1) SKIP_LAYER1=true; shift ;;
         -h|--help)
-            sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -151,6 +171,12 @@ fingerprint_of() {
     echo "$fp"
 }
 
+# True when the diff between a merge base and a tree touches a sensitive path. A git
+# failure also answers true, so an error asks for more review, never for less.
+needs_second_review() {
+    ! git diff --quiet --no-ext-diff "$1" "$2" -- "${SENSITIVE_PATHS[@]}"
+}
+
 # ---------------------------------------------------------------------------
 # Modes: --fingerprint / --prepare
 # ---------------------------------------------------------------------------
@@ -163,16 +189,26 @@ fi
 if [[ "$MODE" == "prepare" ]]; then
     mkdir -p target
     TREE="$(worktree_tree)"
-    if ! review_diff "$TREE" HEAD > "$PATCH_FILE"; then
+    # Written aside, then renamed: two readers may run --prepare at the same time.
+    NEW_PATCH="$(mktemp "${PATCH_FILE}.XXXXXX")"
+    if ! review_diff "$TREE" HEAD > "$NEW_PATCH"; then
+        rm -f "$NEW_PATCH"
         error "Failed to compute the review diff."
         exit 1
     fi
-    FP="$(sha256sum < "$PATCH_FILE" | cut -d' ' -f1)"
+    FP="$(sha256sum < "$NEW_PATCH" | cut -d' ' -f1)"
+    mv -f "$NEW_PATCH" "$PATCH_FILE"
     MERGE_BASE="$(git merge-base "$BASE_REF" HEAD)"
     info "Base reference:  $BASE_REF (merge-base $(git rev-parse --short "$MERGE_BASE"))"
     info "Review patch:    $PATCH_FILE ($(wc -l < "$PATCH_FILE" | tr -d ' ') lines)"
     info "Files in diff:"
-    git diff --name-only "$MERGE_BASE" "$TREE" -- . "${REVIEW_EXCLUDES[@]}" | sed 's/^/  • /'
+    git diff --name-only --no-renames "$MERGE_BASE" "$TREE" -- . "${REVIEW_EXCLUDES[@]}" | sed 's/^/  • /'
+    echo ""
+    if needs_second_review "$MERGE_BASE" "$TREE"; then
+        info "Second review:   REQUIRED (the diff touches a security-sensitive path)"
+    else
+        info "Second review:   not required"
+    fi
     echo ""
     echo "Reviewed-Diff-Fingerprint: $FP"
     echo ""
@@ -239,17 +275,28 @@ if [[ -z "$REPORT_CONTENT" ]]; then
     fail_gate "no report found at $REPORT_FILE"
 fi
 
-# Only verdict lines count (e.g. "**VERDICT: APPROVED**" at line start), not
-# quotations of the words inside the report body. Any CHANGES_REQUESTED verdict
-# line fails the gate, even if an APPROVED line appears elsewhere.
-VERDICTS="$(grep -oE '^[[:space:]]*\*{0,2}VERDICT: (APPROVED|CHANGES_REQUESTED)' <<< "$REPORT_CONTENT" \
-    | grep -oE '(APPROVED|CHANGES_REQUESTED)' || true)"
-VERDICT="APPROVED"
-if [[ -z "$VERDICTS" ]]; then
-    VERDICT=""
-elif grep -qx 'CHANGES_REQUESTED' <<< "$VERDICTS"; then
-    VERDICT="CHANGES_REQUESTED"
-fi
+# Prints the verdict recorded under label "$1" (VERDICT or SECOND_VERDICT), or nothing.
+# An approval counts only as a whole verdict line ("**VERDICT: APPROVED**", with or without a
+# list bullet, and nothing after it), so neither a quotation nor an unedited template line counts.
+# A rejection at the start of a line counts also in a heading, a quote or a list item, and wins
+# over an approval.
+report_verdict() {
+    if grep -qE "^[^[:alnum:]]*([0-9]+[.)][^[:alnum:]]*)?$1[^[:alnum:]]*CHANGES_REQUESTED" <<< "$REPORT_CONTENT"; then
+        echo "CHANGES_REQUESTED"
+    elif grep -qE "^[[:space:]]*([-*+][[:space:]]+)?\*{0,2}$1\*{0,2}:\*{0,2}[[:space:]]+\*{0,2}APPROVED\*{0,2}[[:space:]]*$" <<< "$REPORT_CONTENT"; then
+        echo "APPROVED"
+    fi
+}
+
+# Prints the distinct fingerprints recorded under label "$1", or nothing. Two different
+# ones never equal the expected fingerprint, so a stale section cannot hide. Only a report line
+# counts ("- **<label>**: `<sha256>`" at line start), not a quotation inside a sentence.
+report_fingerprint() {
+    grep -oE "^[[:space:]]*([-*+][[:space:]]+)?\*{0,2}$1\*{0,2}:\*{0,2}[[:space:]]*\`?[0-9a-f]{64}" <<< "$REPORT_CONTENT" \
+        | grep -oE '[0-9a-f]{64}' | sort -u || true
+}
+
+VERDICT="$(report_verdict VERDICT)"
 
 if [[ "$VERDICT" == "CHANGES_REQUESTED" ]]; then
     fail_gate "the report requests changes (VERDICT: CHANGES_REQUESTED)"
@@ -259,8 +306,7 @@ if [[ "$VERDICT" != "APPROVED" ]]; then
     fail_gate "the report has no 'VERDICT: APPROVED' line"
 fi
 
-REPORT_FP="$(grep -oE 'Reviewed-Diff-Fingerprint\*{0,2}:\*{0,2}[[:space:]]*`?[0-9a-f]{64}' <<< "$REPORT_CONTENT" \
-    | grep -oE '[0-9a-f]{64}' | head -n 1 || true)"
+REPORT_FP="$(report_fingerprint Reviewed-Diff-Fingerprint)"
 
 if [[ -z "$REPORT_FP" ]]; then
     fail_gate "the report has no 'Reviewed-Diff-Fingerprint' (stale or template report)"
@@ -271,11 +317,30 @@ if [[ "$REPORT_FP" != "$EXPECTED_FP" ]]; then
     fail_gate "the report was written for a different diff (code changed after review)"
 fi
 
+SECOND_VERDICT="$(report_verdict SECOND_VERDICT)"
+if [[ "$SECOND_VERDICT" == "CHANGES_REQUESTED" ]]; then
+    fail_gate "the second review requests changes (SECOND_VERDICT: CHANGES_REQUESTED)"
+fi
+
+SECOND_REVIEW=false
+if needs_second_review "$MERGE_BASE" "$TREE"; then
+    SECOND_REVIEW=true
+    if [[ "$SECOND_VERDICT" != "APPROVED" ]]; then
+        fail_gate "this diff touches a security-sensitive path and has no approved second review ('SECOND_VERDICT: APPROVED')"
+    fi
+    if [[ "$(report_fingerprint Second-Review-Fingerprint)" != "$EXPECTED_FP" ]]; then
+        fail_gate "the second review has no 'Second-Review-Fingerprint' for this diff"
+    fi
+fi
+
 success "═════════════════════════════════════════════════════════════"
 success "  Dual-Layer Candid Review PASSED!"
 if [[ "$SKIP_LAYER1" != "true" ]]; then
     success "  ✓ Layer 1: All deterministic architectural invariants verified"
 fi
 success "  ✓ Layer 2: APPROVED report bound to fingerprint ${EXPECTED_FP:0:12}…"
+if [[ "$SECOND_REVIEW" == "true" ]]; then
+    success "  ✓ Layer 2: second APPROVED review of the same diff"
+fi
 success "═════════════════════════════════════════════════════════════"
 exit 0

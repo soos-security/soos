@@ -1,4 +1,4 @@
-# Walkthrough 513 — A Password Success Is Reported Only by the Transaction That Had One
+# Walkthrough 514 — A Password Success Is Reported Only by the Transaction That Had One
 
 - **Date**: 2026-12-28
 - **Issues**: GitHub #925 (finding F-002 of the audit of 2026-12-24) and #926 (F-005) — **Branch**: `fix/password-success-report`
@@ -61,9 +61,12 @@ Clearance: CLEARED.
 Done by a separate agent without the context of this change. The first review found no defect in the code and asked for one
 correction: the documents promised a report from every `sudo` that asks for the password, but `sudo -v`, which `soos-cli` uses,
 never calls `pam_setcred`. It also led to a test of the spent lookup budget and to retries of the first `ssh` connection in
-part 8. One suggestion is not followed: the sentence of the dead-man row in the settings of the desktop app is pinned by DUI50
-with words that the owner approved, so it does not say that an account without a face does not count. See
+part 8. The final diff has two readers who do not know what the other found (walkthrough 513). See
 `AI/candid_review_report.md`.
+
+Two sentences of the settings page are left as they are, because DUI50 pins them with words that the owner approved: the
+dead-man row does not say that an account without a face does not count, and the back-off row says "a login or sudo prompt"
+without the exception of `sudo -v`.
 
 ## 8. Verification Results
 
@@ -71,6 +74,7 @@ The results of the full gate are in the pull request.
 
 ## 9. Known Limitations / Follow-ups
 
-- Part 8 runs in CI only: the development PC has no Docker.
-- The GNOME unlock was read in the machine code of GDM 46.2, not tried (FBO21, pending).
+- Part 8 runs in CI only: the development PC has no Docker. It passed in CI run 52404554195, 2026-12-28 (FBO19).
+- The GNOME unlock was read in the machine code of GDM 46.2. On real hardware, before the fix, a login reset the state and an
+  unlock with the password did not. The check with the fix is pending (FBO21).
 - `at` jobs and `login -f` were not tried. Neither can report without an authenticate on the handle.

@@ -180,7 +180,8 @@ cargo test   --locked --workspace --all-targets --all-features
 cargo deny --locked check                      # cargo-deny >= 0.20
 ./scripts/candid_review.sh                     # Layer 1 deterministic invariants
 ./scripts/candid_subagent.sh --prepare         # Layer 2: diff + fingerprint for the reviewer
-./scripts/candid_subagent.sh                   # Layer 2 gate (fresh, fingerprint-bound report)
+./scripts/candid_subagent.sh                   # Layer 2 gate (fresh, fingerprint-bound report; two
+                                               # independent reviews when --prepare says REQUIRED)
 ./run_tests.sh                                 # Dockerized PAM matrix T1–T15 (ubuntu)
 ```
 

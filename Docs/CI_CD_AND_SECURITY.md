@@ -520,6 +520,25 @@ without `VERDICT: APPROVED`, a `CHANGES_REQUESTED` report, or a report written f
 fails the gate. There is no bot exemption (actor checks are spoofable): Dependabot pull requests
 are reviewed like any other and receive their report on the Dependabot branch.
 
+### Second review of a security-sensitive diff
+
+A diff that touches a security-sensitive path needs two independent reviews. The list is
+`SENSITIVE_PATHS` in `scripts/candid_subagent.sh`: the core of the authentication (PAM, the source of the daemon, IPC,
+authorization, face matching and liveness, security keys, the encrypted stores, the credentials of the
+phone companion) and the gate itself. That list decides, and it is not every security path: installers,
+packaging, `crates/remote`, the command-line tools and `.github/workflows/ci.yml` need one review.
+`--prepare` prints whether the second review is required. The second reader works without seeing the
+first one's findings, and its section of the same report carries:
+
+```markdown
+- **Second-Review-Fingerprint**: `<sha256>`
+**SECOND_VERDICT: APPROVED**
+```
+
+The gate then requires both verdicts for the current fingerprint; a `SECOND_VERDICT: CHANGES_REQUESTED`
+line fails it on any diff. It proves that both reviews exist for this diff; their independence comes from
+the procedure (`.agents/skills/candid-reviewer/SKILL.md`), not from the script.
+
 ### Pull requests from forks
 
 An external contributor must not write this report: a maintainer does the review and pushes the report to
