@@ -232,8 +232,8 @@ fn test_lmv13_dispatcher_refuses_the_permit_in_lost_mode_first() {
 }
 
 /// LMV16 (owner requirement of 2026-12-23): lost mode refuses only what opens a session. The
-/// ring, intruder alarm and locate handlers of the companion never read lost mode or the unlock
-/// permit, and the server asks the daemon's permit at exactly one place (the unlock flow).
+/// ring, intruder alarm and locate handlers of the companion, and the history of locks and unlocks
+/// (GitHub #921), never read lost mode or the unlock permit, and the server asks the daemon's permit at exactly one place (the unlock flow).
 #[test]
 fn test_lmv16_only_the_unlock_reads_lost_mode_in_the_companion() {
     for rel in [
@@ -241,6 +241,9 @@ fn test_lmv16_only_the_unlock_reads_lost_mode_in_the_companion() {
         "crates/remote/src/server/intruder_handlers.rs",
         "crates/remote/src/server/locate_handlers.rs",
         "crates/remote/src/ring.rs",
+        "crates/remote/src/server/activity_handlers.rs",
+        "crates/remote/src/unlock_history.rs",
+        "crates/remote/src/unlock_grant.rs",
     ] {
         let src = code(rel);
         for needle in ["lost_mode", "LostMode", "unlock_permit", "UnlockPermit"] {

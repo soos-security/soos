@@ -18,10 +18,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::common::own_edit::{accepts, RemoteSwitch};
 use soos_gui::feature_control::{
     companion_restart_command, companion_start_command, companion_state_command,
     parse_main_start_monotonic, unit_show_command, FeatureAction, FeatureExecutor, FeatureOutcome,
-    FeaturePaths, ProgramOutput, ProgramRunner, RemoteSwitch, RestartCheck, SystemFeatureExecutor,
+    FeaturePaths, ProgramOutput, ProgramRunner, RestartCheck, SystemFeatureExecutor,
     MAX_UNIT_SHOW_BYTES, REMOTE_UNIT, USER_SYSTEMCTL_TIMEOUT,
 };
 use soos_gui::onboarding::{
@@ -109,6 +110,9 @@ impl ProgramRunner for KeyedRunner {
         deadline: Option<Duration>,
         max_stdout: usize,
     ) -> Result<ProgramOutput, String> {
+        if let Some(accepted) = accepts(args) {
+            return Ok(accepted);
+        }
         self.calls
             .lock()
             .unwrap()
@@ -146,9 +150,9 @@ fn fixture(remote_toml: &str) -> Fixture {
     let etc = dir.path().join("etc-soos");
     std::fs::create_dir(&etc).unwrap();
     let cfg_dir = dir.path().join("cfg");
-    std::fs::create_dir(&cfg_dir).unwrap();
+    crate::own_folder(&cfg_dir);
     let config = cfg_dir.join("remote.toml");
-    std::fs::write(&config, remote_toml).unwrap();
+    crate::write_own(&config, remote_toml);
     let paths = FeaturePaths {
         daemon_config: etc.join("daemon.toml"),
         etc_dir: etc,
@@ -156,7 +160,7 @@ fn fixture(remote_toml: &str) -> Fixture {
         network_lock_rfkill: dir.path().join("72-soos-network-lock-rfkill.rules"),
         remote_config: Some(config.clone()),
         running_as_root: false,
-        uid: 1000,
+        uid: nix::unistd::getuid().as_raw(),
     };
     Fixture {
         _dir: dir,
@@ -204,8 +208,7 @@ fn marked_executor() -> (Fixture, Arc<KeyedRunner>, SystemFeatureExecutor) {
     let fx = fixture(ALL_ON);
     let runner = KeyedRunner::new(false);
     let executor = SystemFeatureExecutor::new(fx.paths.clone(), runner.clone());
-    let error =
-        applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock))).unwrap_err();
+    let error = applied(executor.execute(RemoteSwitch::Unlock.off())).unwrap_err();
     assert!(error.starts_with("Saved, but"), "{error}");
     assert!(std::fs::read_to_string(&fx.config)
         .unwrap()
@@ -300,8 +303,7 @@ fn test_549_unconfirmed_restart_check_marks_remote_rows_unknown() {
             call_timeout: Duration::from_millis(400),
         },
     );
-    let error =
-        applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock))).unwrap_err();
+    let error = applied(executor.execute(RemoteSwitch::Unlock.off())).unwrap_err();
     assert!(error.starts_with("Saved, but"), "{error}");
     runner.set_start(Some(start_output("activating", "start", 1)));
     assert_rows(&refresh(&executor), FeatureState::Unknown);
@@ -407,7 +409,7 @@ fn test_549_retry_while_marked_restarts_without_an_edit() {
     let written = std::fs::read_to_string(&fx.config).unwrap();
     runner.set_restart_ok(true);
     assert_eq!(
-        applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock))),
+        applied(executor.execute(RemoteSwitch::Unlock.off())),
         Ok(())
     );
     let calls = runner.take_calls();
@@ -431,8 +433,7 @@ fn test_549_retry_while_marked_restarts_without_an_edit() {
 #[test]
 fn test_549_failed_retry_keeps_the_mark() {
     let (_fx, runner, executor) = marked_executor();
-    let error =
-        applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock))).unwrap_err();
+    let error = applied(executor.execute(RemoteSwitch::Unlock.off())).unwrap_err();
     assert!(error.starts_with("Saved, but"), "{error}");
     runner.set_start(Some(start_output("active", "running", 1)));
     assert_rows(&refresh(&executor), FeatureState::Unknown);
@@ -448,7 +449,7 @@ fn test_549_no_mark_without_a_write_or_after_a_confirmed_restart() {
     let fx = fixture("allow_unlock = \n");
     let runner = KeyedRunner::new(false);
     let executor = SystemFeatureExecutor::new(fx.paths.clone(), runner.clone());
-    assert!(applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock))).is_err());
+    assert!(applied(executor.execute(RemoteSwitch::Unlock.off())).is_err());
     runner.take_calls();
     refresh(&executor);
     assert_eq!(runner.take_calls().len(), 1, "plain probe only");
@@ -458,7 +459,7 @@ fn test_549_no_mark_without_a_write_or_after_a_confirmed_restart() {
     let runner = KeyedRunner::new(false);
     let executor = SystemFeatureExecutor::new(fx.paths.clone(), runner.clone());
     assert_eq!(
-        applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock))),
+        applied(executor.execute(RemoteSwitch::Unlock.off())),
         Ok(())
     );
     assert!(runner.take_calls().is_empty());
@@ -468,7 +469,7 @@ fn test_549_no_mark_without_a_write_or_after_a_confirmed_restart() {
     let runner = KeyedRunner::new(true);
     let executor = SystemFeatureExecutor::new(fx.paths.clone(), runner.clone());
     assert_eq!(
-        applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock))),
+        applied(executor.execute(RemoteSwitch::Unlock.off())),
         Ok(())
     );
     runner.take_calls();
@@ -483,7 +484,7 @@ fn test_549_no_mark_without_a_write_or_after_a_confirmed_restart() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn test_549_unconfirmed_keys_show_unknown_and_route_off_to_the_executor() {
+fn test_549_unconfirmed_keys_show_unknown_and_are_written_by_the_app() {
     let keys = RemoteKeys {
         allow_unlock: false,
         allow_funnel: true,
@@ -499,17 +500,9 @@ fn test_549_unconfirmed_keys_show_unknown_and_route_off_to_the_executor() {
     assert_rows(&snapshot, FeatureState::Unknown);
     assert_eq!(snapshot.state(Feature::PhoneCompanion), FeatureState::On);
     for feature in REMOTE_ROWS {
-        let switch = soos_gui::onboarding::remote_switch(feature).unwrap();
-        assert_eq!(
-            toggle_route(&snapshot, feature, false),
-            ToggleRoute::Action(FeatureAction::DisableRemote(switch)),
-            "{feature:?}"
-        );
-        // Turning on stays a shown command.
-        assert!(matches!(
-            toggle_route(&snapshot, feature, true),
-            ToggleRoute::Command(_)
-        ));
+        for on in [false, true] {
+            assert_eq!(toggle_route(&snapshot, feature, on), ToggleRoute::Own);
+        }
     }
     // Not installed still wins.
     let snapshot = FeatureSnapshot {
@@ -517,34 +510,4 @@ fn test_549_unconfirmed_keys_show_unknown_and_route_off_to_the_executor() {
         ..snapshot
     };
     assert_rows(&snapshot, FeatureState::NotInstalled);
-}
-
-/// GRR9: turning the camera view on with unconfirmed keys whose file value already enables
-/// `camera_view` routes like confirmed keys: only the daemon side is shown, not the
-/// `remote.toml` key command.
-#[test]
-fn test_549_unconfirmed_camera_view_key_routes_on_to_the_daemon_command() {
-    let keys = RemoteKeys {
-        camera_view: true,
-        ..RemoteKeys::default()
-    };
-    let confirmed = FeatureSnapshot {
-        remote_unit: UnitState::Active,
-        remote_config: RemoteConfigState::Keys(keys),
-        daemon_remote_view: Some(false),
-        ..FeatureSnapshot::unknown()
-    };
-    let unconfirmed = FeatureSnapshot {
-        remote_config: RemoteConfigState::Unconfirmed(keys),
-        ..confirmed
-    };
-    let expected = toggle_route(&confirmed, Feature::CameraView, true);
-    let ToggleRoute::Command(text) = &expected else {
-        panic!("confirmed keys must show a command: {expected:?}");
-    };
-    assert!(text.contains("[preview]"), "{text}");
-    assert_eq!(
-        toggle_route(&unconfirmed, Feature::CameraView, true),
-        expected
-    );
 }

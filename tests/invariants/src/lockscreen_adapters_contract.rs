@@ -177,7 +177,13 @@ fn test_lka12_dependency_allow_lists() {
     let widget = read("crates/lock-widget/Cargo.toml");
     assert_eq!(
         table_keys(&widget, "dependencies"),
-        set(&["soos-lockstatus", "smithay-client-toolkit", "clap"])
+        // GitHub #1008: the user's design is read through soos-lock-eyes, like soos-lockstatus.
+        set(&[
+            "soos-lockstatus",
+            "soos-lock-eyes",
+            "smithay-client-toolkit",
+            "clap"
+        ])
     );
     assert_eq!(table_keys(&widget, "dev-dependencies"), set(&["tempfile"]));
     for (name, manifest) in [("lockstatus", &lockstatus), ("lock-widget", &widget)] {
@@ -336,7 +342,7 @@ fn parse_triplet(rest: &str) -> [u8; 3] {
 fn test_lka11_palette_mirrors_the_gui_theme() {
     let theme = read("crates/gui/src/theme.rs");
     let palette = read("crates/lock-widget/src/palette.rs");
-    for name in ["BLUE", "PALE", "PALE_4", "PINK", "WARN_BORDER"] {
+    for name in ["BLUE", "INK", "PALE", "PINK", "WARN_BORDER", "DANGER_TEXT"] {
         let prefix = format!("pub const {name}: Rgb = Rgb(");
         let line = palette
             .lines()

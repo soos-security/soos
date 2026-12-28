@@ -66,7 +66,7 @@ fn test_read_bounded_never_consumes_more_than_limit_plus_one() {
 
 #[test]
 fn test_list_profiles_reads_helper_stdout_through_bounded_reader() {
-    let src = include_str!("../../src/privileged.rs");
+    let src = include_str!("../../../gui-onboarding/src/privileged.rs");
     let list_fn = &src[src.find("fn list_profiles(").unwrap()..];
     let list_fn = &list_fn[..list_fn.find("\n}\n").unwrap()];
     assert!(

@@ -13,7 +13,7 @@ goes wrong the normal password prompt takes over.
 [![Platform: Linux](https://img.shields.io/badge/platform-Linux-lightgrey)](Docs/DISTRIBUTION_DEPLOYMENT.md)
 
 <p align="center">
-  <img src="Docs/assets/screenshots/gui-live-inspection.png" alt="soos app live model diagnostic: a drawn placeholder face with its detection box, landmarks, liveness score and telemetry" width="840">
+  <img src="Docs/assets/screenshots/gui-live-inspection.png" alt="soos app, Live page: a drawn placeholder face with its box and landmarks, what the analysis reads, the liveness score and the avatar" width="840">
 </p>
 
 <p align="center"><sub>soos app live diagnostic. The face is a drawn placeholder and every detection, liveness and
@@ -47,7 +47,7 @@ Every feature below is merged on `main` and documented.
 
 | Feature | What it does | Documentation |
 |---|---|---|
-| Face verification in PAM | `pam_soos.so` for console login, screen lockers and GDM, with password fallback; `sudo`, `su` and `polkit-1` use the password unless you opt in with `[auth] elevation = "allow"` in `/etc/soos/daemon.toml` | [`Docs/PAM_MODULE.md`](Docs/PAM_MODULE.md), [`Docs/DISTRIBUTION_DEPLOYMENT.md`](Docs/DISTRIBUTION_DEPLOYMENT.md) |
+| Face verification in PAM | `pam_soos.so` for console login, screen lockers and GDM, with password fallback; `sudo`, `su`, `doas`, `polkit-1` and every other service use the password unless you opt in with `[auth] elevation = "allow"` in `/etc/soos/daemon.toml` | [`Docs/PAM_MODULE.md`](Docs/PAM_MODULE.md), [`Docs/DISTRIBUTION_DEPLOYMENT.md`](Docs/DISTRIBUTION_DEPLOYMENT.md) |
 | Presence auto-unlock | Unlocks your locked local session when your face is seen (GNOME, KDE Plasma; wlroots lockers through `swayidle` hooks); respects `pam_faillock` and account expiry; on by default and easy to turn off | [`Docs/DAEMON.md`](Docs/DAEMON.md) §6 |
 | One-command setup | `./setup.sh` does everything in one screen; the engine behind it, `scripts/setup.sh`, detects the host, installs the build dependencies and the pinned Rust toolchain, builds, installs and enrolls your face; with your Tailscale login and node name it also sets up the phone companion with every feature on except remote unlock and the camera view over Funnel, which it asks about; PAM activation stays a separate step | [`Docs/PACKAGING_AND_PROVISIONING.md`](Docs/PACKAGING_AND_PROVISIONING.md) §3.0 |
 | Packages and installer | `.deb`, `.rpm` and Arch packages, a fail-closed installer that rolls back on error, upgrade and uninstall procedures | [`Docs/PACKAGING_AND_PROVISIONING.md`](Docs/PACKAGING_AND_PROVISIONING.md) §7, §9 |
@@ -354,8 +354,8 @@ strong as the weakest path you leave enabled; turn off the ones you do not need.
   working).
 - **Anti-spoofing has limits.** Liveness uses one MiniFASNetV2 model at a single crop scale (2.7×). The second
   upstream model that the published accuracy assumes is attested but disabled until it is calibrated
-  ([#212](https://github.com/soos-security/soos/issues/212)). On infrared frames the threshold is stricter but
-  not calibrated yet. soos has had no independent security audit and no certification. A good photo, screen
+  ([#212](https://github.com/soos-security/soos/issues/212)). Infrared cameras are not used: the models are
+  trained on colour pictures and nothing proves yet that they stop a photo seen in infrared. soos has had no independent security audit and no certification. A good photo, screen
   or mask may still pass.
 - **Phone companion.** When it sets up the companion, the one-command setup (`scripts/setup.sh`) writes
   `remote.toml` (in `~/.config/soos/`, or `$XDG_CONFIG_HOME/soos/`) with Internet access through Tailscale
@@ -372,14 +372,14 @@ strong as the weakest path you leave enabled; turn off the ones you do not need.
   needs a fresh passkey check with user verification, and every camera view and every ring starts with one.
   Ringing the PC from the phone (`ring`) is on after setup: it plays one alarm on the PC at the volume you
   choose, restores the previous volume afterwards, and asks a passkey check for every ring; turn it off
-  with `ring = false` in `remote.toml` or `setup.sh --ring off` (the `soos` app has no switch for it). On the tailnet,
-  status and lock need no passkey. Funnel, remote unlock, the camera view, push and offline alerts each have an
-  off switch in the `soos` app (the feature switches of its first-run tour, also reached with its
-  **Features** button; the phone tour of the web app switches nothing and
+  in Settings of the `soos` app or with `setup.sh --ring off`. On the tailnet,
+  status and lock need no passkey. Funnel, remote unlock, the camera view, the ring, the failed-password alerts, push and offline alerts each have an
+  on and off switch in the `soos` app (its **Settings** page, and its first-run
+  tour; the phone tour of the web app switches nothing and
   only says where each feature is turned off); turning Funnel or the camera view off there also sets
   `camera_view_funnel` to `false`, and turning push off also sets `offline_alerts` to `false`. Turning Funnel
   off there refuses every Funnel request with `403` but leaves the public Funnel listener published until you
-  remove it with the Tailscale command the tour shows. The failed-password alerts have no switch there. These offline alerts are the back-online
+  remove it with the Tailscale command that its row in Settings shows. These offline alerts are the back-online
   notifications sent by `soos-remote` (`offline_alerts`, [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md)
   §2j "Offline history"); the Android app has its own PC offline alerts, a background check of the PC
   that stays off until it is turned on, and is turned off, on its pairing screen (§2o "Android app"). In
@@ -410,8 +410,8 @@ accuracy claim for any of them.
 |---|---|---|---|
 | Platform | Linux (Debian 12, Ubuntu 24.04, Fedora 40 / RHEL 9, Arch Linux) | Linux | Windows |
 | Who opens the camera | Only the root daemon; the PAM module asks it over a Unix socket | The PAM module starts a Python comparison process for each attempt ([`main.cc`](https://github.com/boltgolt/howdy/blob/master/howdy/src/pam/main.cc)) | The Windows Biometric Framework; with Enhanced Sign-in Security, the face algorithm runs isolated in virtualization-based security with a protected camera path ([ESS](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/windows-hello-enhanced-sign-in-security)) |
-| Camera | Infrared sensor preferred, regular RGB webcams supported | Designed for built-in IR emitters and camera ([README](https://github.com/boltgolt/howdy)) | Near-infrared camera ([face authentication](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/windows-hello-face-authentication)) |
-| Anti-spoofing approach | MiniFASNetV2 liveness model on every attempt, plus an exposure gate on IR frames | Upstream states that a well-printed photo may be enough ([README](https://github.com/boltgolt/howdy)) | Infrared imaging, which Microsoft says helps prevent the most accessible attacks such as photos and screens ([face authentication](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/windows-hello-face-authentication)) |
+| Camera | Regular colour webcam; infrared cameras are not used for now | Designed for built-in IR emitters and camera ([README](https://github.com/boltgolt/howdy)) | Near-infrared camera ([face authentication](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/windows-hello-face-authentication)) |
+| Anti-spoofing approach | MiniFASNetV2 liveness model on every attempt; its accuracy is not calibrated on real cameras (one small trial on one PC) | Upstream states that a well-printed photo may be enough ([README](https://github.com/boltgolt/howdy)) | Infrared imaging, which Microsoft says helps prevent the most accessible attacks such as photos and screens ([face authentication](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/windows-hello-face-authentication)) |
 | Fallback | Password prompt always continues (`PAM_IGNORE`) | Upstream warns not to use it as the only authentication method ([README](https://github.com/boltgolt/howdy)) | PIN or biometric gesture ([authentication](https://learn.microsoft.com/en-us/windows/security/identity-protection/hello-for-business/how-it-works-authentication)) |
 | Phone companion | Optional `soos-remote` over Tailscale | None documented upstream | None documented for face sign-in |
 | Implementation | Rust | Python, with a C++ PAM module | Built into Windows |
@@ -424,9 +424,10 @@ accuracy claim for any of them.
 <details>
 <summary><b>Does it work with a regular RGB webcam?</b></summary>
 
-Yes. soos prefers an infrared sensor when the camera has one and uses the RGB sensor otherwise
-(`sensor_preference` in `/etc/soos/daemon.toml`). An IR sensor only works when its emitter is lit; soos does not
-switch the emitter on by itself yet ([`Docs/CAMERA_V4L_CRATE.md`](Docs/CAMERA_V4L_CRATE.md)).
+Yes, and it needs one: soos uses colour cameras only. When a computer has both a colour and an infrared camera,
+soos uses the colour one. With an infrared camera alone, face unlock is unavailable and your password works as
+usual. `sudo soos-admin camera list` shows how each camera is recognized
+([`Docs/CAMERA_V4L_CRATE.md`](Docs/CAMERA_V4L_CRATE.md)).
 </details>
 
 <details>
@@ -526,14 +527,14 @@ Architecture and security reference:
 
 ## Contributing and security
 
+- Contribution rules, AI use included: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - How changes are made: [`Docs/DEVELOPMENT_WORKFLOW.md`](Docs/DEVELOPMENT_WORKFLOW.md) (topic branches,
   test-first cycle, review) and [`AI/ROLES_AND_WORKFLOW.md`](AI/ROLES_AND_WORKFLOW.md).
 - Commit messages: [`Docs/COMMIT_CONVENTION.md`](Docs/COMMIT_CONVENTION.md) (Conventional Commits, enforced by
   `.githooks/commit-msg`).
 - Secure coding rules: [`Docs/SECURITY_AND_QUALITY_GUIDELINES.md`](Docs/SECURITY_AND_QUALITY_GUIDELINES.md) and
   [`Docs/CI_CD_AND_SECURITY.md`](Docs/CI_CD_AND_SECURITY.md).
-- Reporting a vulnerability: see [`SECURITY.md`](SECURITY.md) (private report, never a public issue). There is
-  no separate `CONTRIBUTING.md` yet.
+- Reporting a vulnerability: see [`SECURITY.md`](SECURITY.md) (private report, never a public issue).
 
 ---
 
@@ -543,4 +544,5 @@ soos is free software licensed under the **GNU Affero General Public License v3.
 (SPDX `AGPL-3.0-or-later`); the full text is in [`LICENSE`](LICENSE). The `license` key of
 `[workspace.package]` in the root `Cargo.toml` is the single source of truth: every crate inherits
 it (`license.workspace = true`) and the RPM spec and Arch PKGBUILD declare the same expression.
-Third-party dependencies are restricted to permissive licenses by `deny.toml`.
+Third-party dependencies are restricted to permissive licenses by `deny.toml`. The desktop app embeds
+the Geist typeface under the SIL Open Font License 1.1 (`LICENSES/Geist-OFL.txt`).

@@ -15,14 +15,16 @@
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 
+use soos_inference_ort::FaceDetection;
+
+use crate::interface::grid::Unit;
 use crate::state::LatestFrameData;
 use crate::theme;
-use crate::widgets;
 
 /// Which overlay layers are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OverlayToggles {
-    /// Face boxes with their confidence badge.
+    /// Face boxes.
     pub bbox: bool,
     /// The five landmarks and the eye axis.
     pub landmarks: bool,
@@ -30,12 +32,14 @@ pub struct OverlayToggles {
     pub pad_crop: bool,
 }
 
-/// Face box colour of the pipeline liveness decision (GitHub #215).
-pub fn face_box_color(pad_live: bool) -> Color32 {
-    if pad_live {
-        theme::FACE_LIVE
-    } else {
-        theme::FACE_SPOOF
+/// Face box colour of the pipeline liveness decision (GitHub #215): `verdict` is `None` when the
+/// only face could not be judged, and no face is judged when there are several.
+pub fn face_box_color(faces: usize, verdict: Option<bool>) -> Color32 {
+    match (faces, verdict) {
+        (0 | 1, Some(true)) => theme::FACE_LIVE,
+        (0 | 1, Some(false)) => theme::FACE_SPOOF,
+        (0 | 1, None) => theme::PALE,
+        _ => theme::DOT_WATCH,
     }
 }
 
@@ -47,51 +51,57 @@ pub fn frame_to_screen(video: Rect, frame_w: u32, frame_h: u32, x: f32, y: f32) 
     )
 }
 
+/// Where `face` of `frame` is in the `video` rectangle.
+pub fn face_rect(video: Rect, frame: &LatestFrameData, face: &FaceDetection) -> Rect {
+    let to_screen = |x: f32, y: f32| frame_to_screen(video, frame.width, frame.height, x, y);
+    Rect::from_two_pos(
+        to_screen(face.box_.x1, face.box_.y1),
+        to_screen(face.box_.x2, face.box_.y2),
+    )
+}
+
 /// Paints the detections of `frame` over the `video` rectangle with `painter`.
 pub fn paint_detections(
     painter: &egui::Painter,
     video: Rect,
     frame: &LatestFrameData,
     toggles: OverlayToggles,
+    unit: Unit,
 ) {
     let to_screen = |x: f32, y: f32| frame_to_screen(video, frame.width, frame.height, x, y);
+    // Liveness color comes only from the pipeline decision (GitHub #215).
+    let verdict = frame.pad_result.as_ref().map(|_| frame.pad_live);
+    let box_color = face_box_color(frame.detections.len(), verdict);
     for det in &frame.detections {
-        // Liveness color comes only from the pipeline decision (GitHub #215).
-        let box_color = face_box_color(frame.pad_live);
-
         // PAD 2.7x expanded bounding box context crop (drawn under the face box)
         if toggles.pad_crop {
             let pad_box =
                 soos_vision::crop::expand_bbox_for_pad(&det.box_, 2.7, frame.width, frame.height);
-            let pad_p1 = to_screen(pad_box.x1, pad_box.y1);
-            let pad_p2 = to_screen(pad_box.x2, pad_box.y2);
-            painter.rect_stroke(
-                Rect::from_two_pos(pad_p1, pad_p2),
-                2.0,
-                Stroke::new(1.0, theme::PAD_BOX),
-                egui::StrokeKind::Outside,
+            let (min, max) = (
+                to_screen(pad_box.x1, pad_box.y1),
+                to_screen(pad_box.x2, pad_box.y2),
             );
+            let corners = [
+                min,
+                Pos2::new(max.x, min.y),
+                max,
+                Pos2::new(min.x, max.y),
+                min,
+            ];
+            painter.extend(egui::Shape::dashed_line(
+                &corners,
+                Stroke::new(unit.line(3.0), theme::PALE),
+                unit.line(12.0),
+                unit.line(10.0),
+            ));
         }
 
         if toggles.bbox {
-            let p1 = to_screen(det.box_.x1, det.box_.y1);
-            let p2 = to_screen(det.box_.x2, det.box_.y2);
             painter.rect_stroke(
-                Rect::from_two_pos(p1, p2),
-                3.0,
-                Stroke::new(2.0, box_color),
+                face_rect(video, frame, det),
+                unit.corner(7.0),
+                Stroke::new(unit.line(3.5).max(1.6), box_color),
                 egui::StrokeKind::Outside,
-            );
-
-            // Confidence badge
-            let label = format!("Face: {:.1}%", det.score * 100.0);
-            widgets::backed_text(
-                painter,
-                Pos2::new(p1.x + 7.0, p1.y + 5.0),
-                egui::Align2::LEFT_TOP,
-                &label,
-                egui::FontId::proportional(theme::F_SMALL),
-                box_color,
             );
         }
 
@@ -104,7 +114,7 @@ pub fn paint_detections(
                         to_screen(lmk.left_eye.x, lmk.left_eye.y),
                         to_screen(lmk.right_eye.x, lmk.right_eye.y),
                     ],
-                    Stroke::new(1.5, theme::EYE_AXIS),
+                    Stroke::new(unit.line(2.5), theme::EYE_AXIS),
                 );
                 let pts = [
                     (lmk.left_eye, theme::EYE),
@@ -114,12 +124,11 @@ pub fn paint_detections(
                     (lmk.mouth_right, theme::MOUTH),
                 ];
                 for (pt, color) in pts {
-                    let center = to_screen(pt.x, pt.y);
-                    painter.circle_filled(center, 4.5, color);
-                    painter.circle_stroke(
-                        center,
-                        5.0,
-                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(16, 24, 32, 200)),
+                    painter.circle(
+                        to_screen(pt.x, pt.y),
+                        unit.line(7.5),
+                        color,
+                        Stroke::new(unit.line(3.0), theme::INK),
                     );
                 }
             }

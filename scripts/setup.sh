@@ -157,9 +157,14 @@ declare -rA FEATURE_QUESTION=(
 readonly CARRIED_KEYS=(allowed_hosts push_previews battery_status lock_screen_programs credentials_path intruder_alarm intruder_alarm_threshold)
 # Owner settings without a security effect, the push contact and the polling interval (GitHub
 # #597 RCFG-02, owner decision Q3): carried the same way, after CARRIED_KEYS; setup never adds
-# them. ALL_CARRIED_KEYS is the render order.
-readonly CARRIED_SETTING_KEYS=(vapid_subject poll_interval_ms)
-readonly ALL_CARRIED_KEYS=("${CARRIED_KEYS[@]}" "${CARRIED_SETTING_KEYS[@]}")
+# them. unlock_history (GitHub #921) is the choice of the owner to keep a history of locks and
+# unlocks in memory: kept as it is, never turned on by setup. ALL_CARRIED_KEYS is the render order.
+readonly CARRIED_SETTING_KEYS=(vapid_subject poll_interval_ms unlock_history)
+# The choices of the owner that the desktop app writes (GitHub #920): kept as they are, protections
+# (device_bound_actions, a lock that was turned off) included; setup never adds one. locate_funnel
+# is written on only while locate and allow_funnel are, soos-remote refusing it otherwise (exit 78).
+readonly CARRIED_APP_KEYS=(allow_lock allow_lock_funnel camera_view_unlocked camera_max_view_s camera_fps camera_width camera_quality locate locate_funnel device_bound_actions)
+readonly ALL_CARRIED_KEYS=("${CARRIED_KEYS[@]}" "${CARRIED_SETTING_KEYS[@]}" "${CARRIED_APP_KEYS[@]}")
 # soos-remote bounds of the carried values (crates/remote/src/lib.rs MAX_LOCK_SCREEN_PROGRAMS,
 # MAX_CREDENTIALS_PATH_LEN, MAX_VAPID_SUBJECT_LEN, MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS;
 # crates/remote/src/config.rs MAX_LOCK_SCREEN_PROGRAM_LEN).
@@ -451,11 +456,10 @@ only when setup is started as that user, never as root). Every feature below is 
 by default (owner decision), with two exceptions. Remote unlock and the camera view
 over Funnel stay off unless their option says on, remote.toml already sets them true,
 or you answer yes to their own question in an interactive run (default no); a key
-absent from remote.toml is never turned on for them. Funnel, remote unlock, push,
-offline alerts and the camera view can be turned off later in the soos desktop app
-(Features; command soos), which also turns off the features that need them. The
-failed-password alerts have no switch there: turn
-them off with --password-alerts off, or set password_alerts, push_notifications and
+absent from remote.toml is never turned on for them. All of them can be turned off
+and on later in the soos desktop app (Settings; command soos), which also turns off
+the features that need them. Without the app, for example for the failed-password
+alerts: --password-alerts off, or set password_alerts, push_notifications and
 offline_alerts to false in remote.toml. A feature already turned off in a
 setup-managed remote.toml stays off unless its option says on. A remote.toml that
 setup did not write is saved as remote.toml.bak-<UTC> (mode 0600, never through a
@@ -1090,7 +1094,7 @@ fi
 PRESENCE_FLAG="${SYSCONFDIR}/soos/presence.disable"
 # The only presence kill switch soos-daemon reads (crates/presence-core/src/lib.rs
 # DEFAULT_KILL_SWITCH_DIR and PRESENCE_DISABLE_FLAG; main.rs takes no path option for it),
-# also the file soos-gui reads and toggles (crates/gui/src/feature_control.rs SOOS_ETC_DIR).
+# also the file soos-gui reads and toggles (crates/gui-onboarding/src/feature_control.rs SOOS_ETC_DIR).
 # The presence step is reported done only when PRESENCE_FLAG is this file; otherwise setup
 # still records the request in PRESENCE_FLAG but reports it "not applied" and prints the
 # command for this file (GitHub #453, same rule as DAEMON_READ_CONFIG).
@@ -1110,6 +1114,8 @@ KDE_WALLPAPER_SRC="${WORKSPACE_ROOT}/packaging/kde/${KDE_WALLPAPER_ID}"
 KDE_WALLPAPER_DIR="${PREFIX}/share/plasma/wallpapers/${KDE_WALLPAPER_ID}"
 LOCK_EYES_SRC="${WORKSPACE_ROOT}/packaging/quickshell/SoosLockEyes"
 LOCK_EYES_DIR="${PREFIX}/share/soos/quickshell/SoosLockEyes"
+LOCK_DESIGNS_SRC="${WORKSPACE_ROOT}/packaging/quickshell/SoosLockDesigns"
+LOCK_DESIGNS_DIR="${PREFIX}/share/soos/quickshell/SoosLockDesigns"
 LOCK_WIDGET_BIN="${PREFIX}/bin/soos-lock-widget"
 KILL_SWITCH="${SYSCONFDIR}/soos/disabled"
 STATE_DIR="${LOCALSTATEDIR}/lib/soos/state"
@@ -1755,6 +1761,7 @@ system_up_to_date() {
     fi
     if [[ -f "${HYPRLOCK_SNIPPET_SRC}" ]]; then
         cmp -s -- "${HYPRLOCK_SNIPPET_SRC}" "${HYPRLOCK_SNIPPET}" || return 1
+        cmp -s -- "${HYPRLOCK_SNIPPET_SRC%/*}/soos-banner.png" "${HYPRLOCK_SNIPPET%/*}/soos-banner.png" || return 1
     fi
     # The KDE Plasma lock screen wallpaper: compared when this checkout has it.
     if kde_wallpaper_in_checkout; then
@@ -1769,6 +1776,12 @@ system_up_to_date() {
         done
         for name in "${LOCK_EYES_SRC}"/core/*.mjs; do
             cmp -s -- "${name}" "${LOCK_EYES_DIR}/core/${name##*/}" || return 1
+        done
+    fi
+    # The lock-screen designs of KDE Plasma and quickshell (GitHub #1008).
+    if [[ -d "${LOCK_DESIGNS_SRC}" ]]; then
+        for name in "${LOCK_DESIGNS_SRC}"/*; do
+            cmp -s -- "${name}" "${LOCK_DESIGNS_DIR}/${name##*/}" || return 1
         done
     fi
     cmp -s -- "${WORKSPACE_ROOT}/scripts/provision_master_key.sh" \
@@ -2198,6 +2211,8 @@ render_remote_config() {
             printf 'allowed_hosts = ["%s"]\n' "${COMPANION_RP_ID}"
         elif [[ "${key}" == intruder_alarm ]] && ! intruder_alarm_prereqs_on; then
             printf 'intruder_alarm = false\n'
+        elif [[ "${key}" == locate_funnel ]] && ! locate_funnel_prereqs_on; then
+            printf 'locate_funnel = false\n'
         else
             printf '%s = %s\n' "${key}" "${FILE_CARRIED[${key}]}"
         fi
@@ -2320,11 +2335,19 @@ intruder_alarm_prereqs_on() {
     [[ "${FEATURE_VALUE[ring]:-}" == true && "${FEATURE_VALUE[password_alerts]:-}" == true ]]
 }
 
-# The plan note of a carried `intruder_alarm = true` turned off (only then; a carried false is
-# written silently).
-intruder_alarm_note() {
+# True when a carried `locate_funnel = true` can stay: the position is on and so is Funnel.
+locate_funnel_prereqs_on() {
+    [[ "${FEATURE_VALUE[allow_funnel]:-}" == true && "${FILE_CARRIED[locate]:-}" == '"on_request"' ]]
+}
+
+# The plan notes of a carried `intruder_alarm = true` or `locate_funnel = true` turned off (only
+# then; a carried false is written silently).
+carried_off_note() {
     if [[ "${FILE_CARRIED[intruder_alarm]:-}" == true ]] && ! intruder_alarm_prereqs_on; then
         printf ', intruder_alarm: off (needs ring and password_alerts)'
+    fi
+    if [[ "${FILE_CARRIED[locate_funnel]:-}" == true ]] && ! locate_funnel_prereqs_on; then
+        printf ', locate_funnel: off (needs locate and allow_funnel)'
     fi
     return 0
 }
@@ -2338,6 +2361,7 @@ carried_value() {
     local re_threshold='^[[:space:]]*(10|[1-9])[[:space:]]*(#.*)?$'
     local re_interval='^[[:space:]]*([1-9][0-9]{0,4})[[:space:]]*(#.*)?$'
     local re_previews="^[[:space:]]*(\"(detailed|generic)\"|'(detailed|generic)')[[:space:]]*(#.*)?$"
+    local re_locate="^[[:space:]]*(\"(off|on_request)\"|'(off|on_request)')[[:space:]]*(#.*)?$"
     local re_path="^[[:space:]]*(\"([^\"]*)\"|'([^']*)')[[:space:]]*(#.*)?$"
     local re_list='^[[:space:]]*\[(.*)\][[:space:]]*(#.*)?$'
     local re_item="^[[:space:]]*(\"([^\"]*)\"|'([^']*)')[[:space:]]*(,(.*))?$"
@@ -2349,11 +2373,48 @@ carried_value() {
             [[ "${value}" =~ ${re_previews} ]] || return 1
             printf '"%s"' "${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
             ;;
-        battery_status|intruder_alarm)
+        battery_status|intruder_alarm|unlock_history|allow_lock|allow_lock_funnel|camera_view_unlocked|locate_funnel)
             [[ "${value}" =~ ${re_bool} ]] || return 1
             printf '%s' "${BASH_REMATCH[1]}"
             ;;
-        intruder_alarm_threshold)
+        # The bounds of soos-remote (crates/remote/src/lib.rs, MIN_CAMERA_* and MAX_CAMERA_*).
+        camera_max_view_s)
+            [[ "${value}" =~ ${re_interval} ]] || return 1
+            n="${BASH_REMATCH[1]}"
+            (( n >= 10 && n <= 300 )) || return 1
+            printf '%s' "${n}"
+            ;;
+        camera_width)
+            [[ "${value}" =~ ${re_interval} ]] || return 1
+            n="${BASH_REMATCH[1]}"
+            (( n == 320 || n == 640 )) || return 1
+            printf '%s' "${n}"
+            ;;
+        camera_quality)
+            [[ "${value}" =~ ${re_interval} ]] || return 1
+            n="${BASH_REMATCH[1]}"
+            (( n >= 50 && n <= 85 )) || return 1
+            printf '%s' "${n}"
+            ;;
+        locate)
+            [[ "${value}" =~ ${re_locate} ]] || return 1
+            printf '"%s"' "${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+            ;;
+        device_bound_actions)
+            [[ "${value}" =~ ${re_list} ]] || return 1
+            rest="${BASH_REMATCH[1]}"
+            while [[ "${rest}" =~ [^[:space:]] ]]; do
+                [[ "${rest}" =~ ${re_item} ]] || return 1
+                path="${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+                rest="${BASH_REMATCH[5]}"
+                [[ -n "${BASH_REMATCH[4]}" || ! "${rest}" =~ [^[:space:]] ]] || return 1
+                [[ "${path}" == unlock || "${path}" == camera ]] || return 1
+                [[ "${list}" != *"\"${path}\""* ]] || return 1
+                list+="${list:+, }\"${path}\""
+            done
+            printf '[%s]' "${list}"
+            ;;
+        intruder_alarm_threshold|camera_fps)
             [[ "${value}" =~ ${re_threshold} ]] || return 1
             printf '%s' "${BASH_REMATCH[1]}"
             ;;
@@ -2507,7 +2568,7 @@ parse_user_remote_config() {
                     fail_safe_line "${line}" ""
                 fi
                 ;;
-            allowed_hosts|push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms)
+            allowed_hosts|push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms|unlock_history|allow_lock|allow_lock_funnel|camera_view_unlocked|camera_max_view_s|camera_fps|camera_width|camera_quality|locate|locate_funnel|device_bound_actions)
                 # Carried over only from one line of the strict grammar (GitHub #480 RCFG-02).
                 if [[ -z "${carried_seen[${key}]:-}" ]] && carried="$(carried_value "${key}" "${value}")"; then
                     FILE_CARRIED[${key}]="${carried}"
@@ -2689,7 +2750,7 @@ classify_remote_config() {
                     managed=false
                 fi
                 ;;
-            push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms)
+            push_previews|battery_status|lock_screen_programs|credentials_path|intruder_alarm|intruder_alarm_threshold|vapid_subject|poll_interval_ms|unlock_history|allow_lock|allow_lock_funnel|camera_view_unlocked|camera_max_view_s|camera_fps|camera_width|camera_quality|locate|locate_funnel|device_bound_actions)
                 # The carried keys in their rendered spelling only (GitHub #480 RCFG-02).
                 carried=""
                 carried="$(carried_value "${key}" "${value}")" || carried=""
@@ -2852,7 +2913,7 @@ features_summary() {
         [[ -n "${FEATURE_NOTE[${key}]:-}" ]] && item+=" (${FEATURE_NOTE[${key}]})"
         out+="${out:+, }${item}"
     done
-    printf '%s%s' "${out}" "$(intruder_alarm_note)"
+    printf '%s%s' "${out}" "$(carried_off_note)"
 }
 
 # The notes of a backed-up user file, names only (spec R2-10, section 6.1 item 7, R2-11):
@@ -2867,7 +2928,7 @@ user_config_notes() {
             on+="${on:+, }${key}"
         fi
     done
-    [[ -n "${on}" ]] && printf "; turned on by setup's default profile: %s (switch them off in the soos desktop app; ring is turned off with ring = false)" "${on}"
+    [[ -n "${on}" ]] && printf "; turned on by setup's default profile: %s (switch them off in the soos desktop app)" "${on}"
     if [[ "${USER_UNMODELED}" == true ]]; then
         printf '; every feature kept off: the file has a construct setup cannot read (see the backup)'
     fi
@@ -6479,7 +6540,7 @@ print_companion_guide_tail() {
         warn "  Camera view: $(daemon_preview_hint)"
     fi
     info "  Optional: 'loginctl enable-linger ${TARGET_USER}' keeps the companion answering while you are logged out (setup never enables it; it also keeps the companion exposed while you are away); without it nothing is monitored or pushed while you are logged out (greeter after a reboot included): such failed passwords appear in the page history at your next login."
-    info "  Funnel, remote unlock, push, offline alerts and the camera view can be turned off later in the soos desktop app (Features); the failed-password alerts have no switch there: run setup again with --password-alerts off. Remove the companion with scripts/install_remote.sh --uninstall."
+    info "  Funnel, remote unlock, the failed-password alerts, push, offline alerts, the camera view and the ring can be turned off later in the soos desktop app (Settings), or by running setup again (for example with --password-alerts off). Remove the companion with scripts/install_remote.sh --uninstall."
     if [[ "${FEATURE_VALUE[allow_funnel]}" == true ]]; then
         info "  Turning Funnel off in the soos desktop app makes Funnel requests answer 403 but keeps the public listener published: remove it with the Tailscale command of Docs/REMOTE_COMPANION.md section 2b (the soos desktop app shows it), then restore the tailnet handler with tailscale serve --bg unix:${REMOTE_SOCKET} if tailscale serve status no longer lists it."
     fi

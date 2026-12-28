@@ -1,17 +1,20 @@
-//! Start-up brand reveal driver (GitHub #709 PR 2, ADR 2026-12-07, `Docs/UI_MOTION.md` section 12,
-//! architect spec `AI/architect_spec_brand_reveal.md` 2.2 and 2.4).
+//! The start-up: the logo reveal, then the opening "Orgue" (GitHub #709 and #920,
+//! `Docs/UI_MOTION.md` section 12, `Docs/UI_DESIGN.md`).
 //!
-//! The driver owns the pure [`soos_brand_reveal::Reveal`], the two white mask textures and the
-//! flattened contours. `SoosApp::ui()` calls [`RevealDriver::begin_frame`] first (input stripping,
-//! start or cancel once the motion preference resolves, advance) and [`RevealDriver::paint`]
-//! after `render_tour` (overlay on `Order::Tooltip`). It is testable on a bare `egui::Context`
-//! with synthetic input.
+//! The logo is the one of ADR 2026-12-07 up to the moment its star has opened (8 s, pure values of
+//! `soos_brand_reveal`). Behind it the cascade lights up like an organ and the interface arrives on it
+//! (pure values of `soos_scene`): the stage and the shell read the clock with [`RevealDriver::at`],
+//! and [`Arriving`] says where each tile stands. The driver owns that clock, the two white mask
+//! textures and the flattened contours. `SoosApp::ui()` calls [`RevealDriver::begin_frame`] first
+//! (input stripping, start or cancel once the motion preference resolves, advance) and
+//! [`RevealDriver::paint`] last (overlay on `Order::Tooltip`). It is testable on a bare
+//! `egui::Context` with synthetic input.
 //!
 //! Security truth first (`Docs/UI_MOTION.md` 12.1): the app is built and its state read under the
-//! overlay on every frame; the overlay never draws a state (the daemon switch only settles into
-//! its real state, [`RevealDriver::switch_knob`]).
+//! overlay on every frame, the overlay never draws a state, and a known warning ends the start-up
+//! at once ([`RevealDriver::end`]).
 
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::TAU;
 use std::time::Duration;
 
 use eframe::egui::emath::{Rot2, TSTransform};
@@ -19,15 +22,17 @@ use eframe::egui::epaint::{Mesh, Vertex};
 use eframe::egui::layers::ShapeIdx;
 use eframe::egui::{self, Color32, Event, Pos2, Rect, Shape, Stroke, Vec2};
 use soos_brand_reveal::{
-    block_settle, depth_scale, flatten, length_at_point, point_at_length, polyline_length,
-    ring_angles, star_ring, trace_one_way, trail, unroll, Front, Reveal, BLOCK_DISTANCE_SCALE,
-    CENTRE_GLOW_RADIUS_PX, LASER_CONTOURS, LOGO_SIDE_FRACTION, RING_LEN, STAR_CONTOURS, STAR_SIDE,
-    STAR_TRAIL_STEP, TRAIL_SAMPLES, WORDMARK_CONTOURS, WORDMARK_SIZE, WORDMARK_UNROLL_END_POINTS,
-    WORDMARK_WIDTH_FRACTION, WORD_TRAIL_STEP,
+    flatten, frame_at, length_at_point, point_at_length, polyline_length, ring_angles, star_ring,
+    trace_one_way, trail, unroll, Front, CENTRE_GLOW_RADIUS_PX, LASER_CONTOURS, LOGO_SIDE_FRACTION,
+    MAX_STEP_S, RING_LEN, STAR_CONTOURS, STAR_SIDE, STAR_TRAIL_STEP, TRAIL_SAMPLES,
+    WORDMARK_CONTOURS, WORDMARK_SIZE, WORDMARK_UNROLL_END_POINTS, WORDMARK_WIDTH_FRACTION,
+    WORD_TRAIL_STEP,
 };
 pub use soos_brand_reveal::{RevealFrame, RevealPhase};
+use soos_scene::{Arrival, OPENING_END_S};
 
 use crate::brand;
+use crate::interface::grid::Unit;
 use crate::motion::MotionPrefs;
 use crate::theme;
 
@@ -36,7 +41,7 @@ pub const SPLASH_LIGHT: Color32 = Color32::from_rgb(0x00, 0x47, 0xBB);
 
 /// Hard cap of the overlay in visible wall-clock seconds (unclamped frame time, not summed while
 /// paused): reaching it ends the reveal like a skip, so a slow renderer never keeps the overlay
-/// up for `9.5 s × (frame time / MAX_STEP_S)` (auditor constraint C4).
+/// up for `10 s × (frame time / MAX_STEP_S)` (auditor constraint C4).
 pub const REVEAL_HARD_CAP_S: f32 = 12.0;
 
 /// Longest time, seconds, the pointer button of a skip press is held back after the skip when
@@ -49,13 +54,6 @@ pub const MASK_MIN_SIDE_PX: usize = 8;
 /// Largest side of a mask texture, physical pixels, before the `max_texture_side` limit of the
 /// renderer (auditor constraint C8).
 pub const MASK_MAX_SIDE_PX: usize = 2048;
-
-/// What the overlay needs from the app layout of the current frame.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct RevealLayout {
-    /// Main card of the opening tab, or the status banner shown instead (step 13 glint, N3).
-    pub glint_target: Option<Rect>,
-}
 
 /// Pink of the star (`#E59BDC`).
 const PINK: Color32 = theme::PINK;
@@ -71,19 +69,6 @@ const LASER_GLOW_W: f32 = 7.0;
 const LINE_W: f32 = 1.6;
 /// Width of the pink rim round the window, px.
 const RIM_W: f32 = 2.0;
-/// Glint trail: glow width, px.
-const GLINT_GLOW_W: f32 = 7.0;
-/// Glint trail: core width, px.
-const GLINT_CORE_W: f32 = 2.2;
-/// Glint trail: distance between two samples, px.
-const GLINT_STEP_PX: f32 = 2.4;
-/// Corner radius of the glint path round the target card, px.
-const GLINT_RADIUS_PX: f32 = 18.0;
-/// Segments per quarter circle of the glint path.
-const GLINT_CORNER_SEGMENTS: u16 = 8;
-/// Points of the glint path: the top centre, four corners of `GLINT_CORNER_SEGMENTS + 1` points
-/// and the closing point.
-const GLINT_POINTS: usize = 4 * (GLINT_CORNER_SEGMENTS as usize + 1) + 2;
 /// Segments of the centre glow fan.
 const GLOW_SEGMENTS: u16 = 32;
 /// Segments per cubic when the contours are flattened (once).
@@ -168,7 +153,6 @@ struct Buffers {
     inner: [[f32; 2]; RING_LEN],
     outer: [[f32; 2]; RING_LEN],
     trail: [[f32; 2]; TRAIL_SAMPLES + 1],
-    glint: [[f32; 2]; GLINT_POINTS],
 }
 
 impl Buffers {
@@ -181,15 +165,16 @@ impl Buffers {
             inner: [[0.0; 2]; RING_LEN],
             outer: [[0.0; 2]; RING_LEN],
             trail: [[0.0; 2]; TRAIL_SAMPLES + 1],
-            glint: [[0.0; 2]; GLINT_POINTS],
         }
     }
 }
 
-/// Drives the reveal over egui frames.
+/// Drives the start-up over egui frames.
 #[derive(Debug)]
 pub struct RevealDriver {
-    reveal: Reveal,
+    phase: RevealPhase,
+    /// Seconds of the start-up already played, at most [`OPENING_END_S`].
+    at: f32,
     /// Visible wall-clock time summed while `Running` (hard cap, C4).
     visible_time: f32,
     /// The window is minimised or occluded: no progress, slow repaint (C17).
@@ -246,7 +231,8 @@ impl RevealDriver {
     /// A driver in `Waiting`: only the static splash cover until the preference resolves.
     pub fn new() -> Self {
         Self {
-            reveal: Reveal::new(),
+            phase: RevealPhase::Waiting,
+            at: 0.0,
             visible_time: 0.0,
             paused: false,
             hold: None,
@@ -261,7 +247,7 @@ impl RevealDriver {
     /// tap or any key press, starts on resolved full motion, cancels on reduced motion, and
     /// advances by the frame time (paused while the window is minimised).
     pub fn begin_frame(&mut self, ctx: &egui::Context, prefs: MotionPrefs, pending: bool) {
-        if self.reveal.phase() == RevealPhase::Finished {
+        if self.phase == RevealPhase::Finished {
             self.hold_pass(ctx);
             return;
         }
@@ -292,55 +278,59 @@ impl RevealDriver {
         });
         if skip {
             self.hold = held;
-            match self.reveal.phase() {
-                RevealPhase::Waiting => self.reveal.cancel(),
-                _ => self.reveal.skip(),
-            }
-            self.finish();
+            self.end();
             return;
         }
 
         let (visible, dt) = ctx.input(|i| (i.viewport().visible() != Some(false), frame_dt(i)));
         self.paused = !visible;
 
-        if self.reveal.phase() == RevealPhase::Waiting {
+        if self.phase == RevealPhase::Waiting {
             if pending {
                 return;
             }
             if prefs.reduced {
-                self.reveal.cancel();
-                self.finish();
+                self.end();
                 return;
             }
-            self.reveal.start();
-            self.contours = Some(Box::new(Contours::new()));
-            self.buffers = Some(Box::new(Buffers::new()));
             // The first Running frame shows t = 0; the next passes advance.
+            self.play();
             return;
         }
 
         if self.paused {
-            self.reveal.advance(0.0);
             return;
         }
-        self.reveal.advance(dt);
+        self.at += dt.min(MAX_STEP_S);
         self.visible_time += dt;
-        if self.visible_time >= REVEAL_HARD_CAP_S {
-            self.reveal.skip();
-        }
-        if self.reveal.phase() == RevealPhase::Finished {
-            self.finish();
+        if self.at >= OPENING_END_S || self.visible_time >= REVEAL_HARD_CAP_S {
+            self.end();
         }
     }
 
-    /// The end path shared by the natural end, a skip, the hard cap and a cancel: both masks are
-    /// freed in this very pass, nothing is painted or repainted afterwards (C11, C17).
-    fn finish(&mut self) {
+    /// Plays the start-up from its beginning.
+    pub fn play(&mut self) {
+        *self = Self {
+            phase: RevealPhase::Running,
+            contours: Some(Box::new(Contours::new())),
+            buffers: Some(Box::new(Buffers::new())),
+            ..Self::new()
+        };
+    }
+
+    /// Ends the start-up now, whatever it shows: its natural end, a skip, the hard cap, a cancel, and
+    /// a warning that must be seen. Both masks are freed in this very pass, nothing is painted or
+    /// repainted afterwards (C11, C17).
+    pub fn end(&mut self) {
+        if self.phase == RevealPhase::Finished {
+            return;
+        }
+        self.phase = RevealPhase::Finished;
         self.masks = None;
         self.contours = None;
         self.buffers = None;
         self.paused = false;
-        tracing::debug!("start-up brand reveal ended");
+        tracing::debug!("start-up ended");
     }
 
     /// After the end: holds back only the button of a skip press until its release, the pointer
@@ -380,12 +370,10 @@ impl RevealDriver {
         }
     }
 
-    /// Paints the overlay after the app and the tour (`Order::Tooltip`), requests the next frame
-    /// while not finished, and frees the mask textures once finished.
-    pub fn paint(&mut self, ctx: &egui::Context, layout: &RevealLayout) {
-        let phase = self.reveal.phase();
-        if phase == RevealPhase::Finished {
-            self.masks = None;
+    /// Paints the overlay after everything else (`Order::Tooltip`) and requests the next frame while
+    /// not finished.
+    pub fn paint(&mut self, ctx: &egui::Context) {
+        if self.phase == RevealPhase::Finished {
             return;
         }
 
@@ -418,8 +406,13 @@ impl RevealDriver {
         let painter = ctx
             .layer_painter(egui::LayerId::new(egui::Order::Tooltip, id))
             .with_clip_rect(window);
-        if phase == RevealPhase::Waiting {
+        if self.phase == RevealPhase::Waiting {
             painter.rect_filled(window, 0.0, SPLASH_LIGHT);
+            return;
+        }
+        let frame = self.frame();
+        if !frame.cover {
+            // The star has opened: the rest is drawn by the stage and the shell.
             return;
         }
 
@@ -427,7 +420,6 @@ impl RevealDriver {
         if self.masks.is_none() {
             self.masks = Some(create_masks(ctx, side));
         }
-        let frame = self.reveal.frame();
         let (Some(masks), Some(contours), Some(buffers)) = (
             self.masks.as_ref(),
             self.contours.as_deref(),
@@ -441,27 +433,22 @@ impl RevealDriver {
             logo: side * frame.logo_zoom,
             frame,
         };
-        paint_running(&painter, &scene, masks, contours, buffers, layout);
+        paint_running(&painter, &scene, masks, contours, buffers);
     }
 
     /// Current phase.
     pub fn phase(&self) -> RevealPhase {
-        self.reveal.phase()
+        self.phase
     }
 
-    /// Values of the current instant.
+    /// Clock of the start-up while it plays, in seconds; `None` before and after.
+    pub fn at(&self) -> Option<f32> {
+        (self.phase == RevealPhase::Running).then_some(self.at)
+    }
+
+    /// Values of the logo at the current instant.
     pub fn frame(&self) -> RevealFrame {
-        self.reveal.frame()
-    }
-
-    /// Value for `widgets::toggle_switch(.., reveal_knob)` of the header daemon switch: `Some(k)`
-    /// while the reveal is not finished (0 = undetermined, no knob; 1 = real state), `None` once
-    /// finished.
-    pub fn switch_knob(&self) -> Option<f32> {
-        match self.reveal.phase() {
-            RevealPhase::Finished => None,
-            _ => Some(self.reveal.frame().switch_knob),
-        }
+        frame_at(self.at)
     }
 }
 
@@ -573,46 +560,63 @@ fn star_mask(side: usize) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Step 12: affine depth scale of the card blocks
+// The interface arrives
 // ---------------------------------------------------------------------------------------------
 
-/// Step 12 transform of one card block (architect spec 2.2 "Step 12", auditor constraints C2 and
-/// C3): `Some` only while `Running`, a uniform scale `depth_scale(block_settle(frame.t, d))`
-/// about the window centre with `d = |block centre − window centre| / (BLOCK_DISTANCE_SCALE ·
-/// window width)`; `None` in `Waiting` and `Finished`, or for a non-finite or non-positive
-/// `window` or `block`.
-pub fn block_transform(
-    phase: RevealPhase,
-    frame: &RevealFrame,
-    window: Rect,
-    block: Rect,
-) -> Option<TSTransform> {
-    if phase != RevealPhase::Running || !rect_is_usable(window) || !rect_is_usable(block) {
-        return None;
-    }
-    let centre = window.center();
-    let d = block.center().distance(centre) / (BLOCK_DISTANCE_SCALE * window.width());
-    let scale = depth_scale(block_settle(frame.t, d));
-    let transform = TSTransform::new(
-        Vec2::new(centre.x * (1.0 - scale), centre.y * (1.0 - scale)),
-        scale,
-    );
-    transform_is_valid(transform).then_some(transform)
+/// Smallest size of an element that arrives (`soos_scene::Arrival::scale` at its start).
+const ARRIVAL_MIN_SCALE: f32 = 1500.0 / 1670.0;
+
+/// One element of the interface while it arrives: how much of it is there, and where it stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Arriving {
+    /// Its glass and what is on it.
+    pub arrival: Arrival,
+    /// From its place at rest to its place now.
+    pub place: TSTransform,
 }
 
-/// Every component finite and the scale within `[depth_scale(0), 1]` (C2).
+impl Arriving {
+    /// The tile whose place at rest is `tile`, `at` seconds after the start; `None` when a place is not
+    /// finite or empty.
+    pub fn tile(at: f32, window: Rect, tile: Rect) -> Option<Self> {
+        if !rect_is_usable(window) || !rect_is_usable(tile) {
+            return None;
+        }
+        let share = (tile.center().x - window.min.x) / window.width();
+        Self::new(soos_scene::tile(at, share * soos_scene::FRAME[0]), window)
+    }
+
+    /// The bar with its tabs and the logo, `at` seconds after the start.
+    pub fn bar(at: f32, window: Rect) -> Option<Self> {
+        if !rect_is_usable(window) {
+            return None;
+        }
+        Self::new(soos_scene::bar(at), window)
+    }
+
+    /// The size around the middle of the window first, then the way that is left.
+    fn new(arrival: Arrival, window: Rect) -> Option<Self> {
+        let middle = window.center();
+        let left = 1.0 - arrival.scale;
+        let rise = Unit::new(window.size()).px(arrival.rise);
+        let place = TSTransform::new(
+            Vec2::new(middle.x * left, middle.y * left + rise),
+            arrival.scale,
+        );
+        transform_is_valid(place).then_some(Self { arrival, place })
+    }
+}
+
+/// Every component finite and the scale within `[ARRIVAL_MIN_SCALE, 1]` (C2).
 fn transform_is_valid(transform: TSTransform) -> bool {
-    let s = transform.scaling;
     transform.translation.x.is_finite()
         && transform.translation.y.is_finite()
-        && s.is_finite()
-        && s >= depth_scale(0.0) - 1e-6
-        && s <= 1.0 + 1e-6
+        && (ARRIVAL_MIN_SCALE - 1e-6..=1.0 + 1e-6).contains(&transform.scaling)
 }
 
 /// Applies `transform` to the shapes `start..end` of `layer` (auditor constraint C2): only when
 /// `start <= end <= next_idx()` of that layer, read in the same `graphics_mut` call, every
-/// component of `transform` is finite and its scale lies in `[depth_scale(0), 1]`; otherwise it
+/// component of `transform` is finite and its scale lies in `[ARRIVAL_MIN_SCALE, 1]`; otherwise it
 /// does nothing (never panics).
 pub fn transform_block(
     ctx: &egui::Context,
@@ -633,7 +637,7 @@ pub fn transform_block(
     });
 }
 
-/// Index of the next shape painted on `layer` (start or end of a step 12 range).
+/// Index of the next shape painted on `layer` (start or end of a range that arrives).
 pub fn next_shape_idx(ctx: &egui::Context, layer: egui::LayerId) -> ShapeIdx {
     ctx.graphics(|g| {
         g.get(layer)
@@ -758,25 +762,18 @@ fn paint_running(
     masks: &Masks,
     contours: &Contours,
     buffers: &mut Buffers,
-    layout: &RevealLayout,
 ) {
-    let fr = scene.frame;
-    if fr.cover {
-        if scene.spinning() {
-            paint_star_window(painter, scene, buffers);
-        } else {
-            painter.rect_filled(scene.window, 0.0, SPLASH_LIGHT);
-            paint_logo_star(painter, scene, masks, contours);
-        }
-        if fr.wordmark_visible {
-            paint_wordmark(painter, scene, masks, contours);
-        }
-        paint_lasers(painter, scene, contours, buffers);
+    if scene.spinning() {
+        paint_star_window(painter, scene, buffers);
+    } else {
+        painter.rect_filled(scene.window, 0.0, SPLASH_LIGHT);
+        paint_logo_star(painter, scene, masks, contours);
     }
+    if scene.frame.wordmark_visible {
+        paint_wordmark(painter, scene, masks, contours);
+    }
+    paint_lasers(painter, scene, contours, buffers);
     paint_centre_glow(painter, scene);
-    if let Some(target) = layout.glint_target {
-        paint_glint(painter, target, fr.glint, buffers);
-    }
 }
 
 /// A textured quad of the whole mask, tinted with `color`, turned by `angle` about its centre.
@@ -1172,99 +1169,4 @@ fn strip_indices(mesh: &mut Mesh, n: usize) {
         mesh.add_triangle(a, b, c);
         mesh.add_triangle(b, d, c);
     }
-}
-
-/// Step 13 glint round the main card (N3): two fronts leave the top centre both ways and meet
-/// at the bottom centre; the target is read every frame, so the glint follows it.
-fn paint_glint(painter: &egui::Painter, target: Rect, q: f32, buffers: &mut Buffers) {
-    if !(q > 0.0 && q < 1.0 && rect_is_usable(target)) {
-        return;
-    }
-    let written = rounded_rect_path(target, &mut buffers.glint);
-    let Some(path) = buffers.glint.get(..written) else {
-        return;
-    };
-    let length = polyline_length(path);
-    if !(length.is_finite() && length > 0.0) {
-        return;
-    }
-    let half = q * length / 2.0;
-    let fronts = [
-        Front {
-            at: half,
-            back: -1.0,
-            travelled: half,
-        },
-        Front {
-            at: (-half).rem_euclid(length),
-            back: 1.0,
-            travelled: half,
-        },
-    ];
-    for front in fronts {
-        let n = trail(
-            path,
-            front.at,
-            front.back,
-            front.travelled,
-            GLINT_STEP_PX,
-            TRAIL_SAMPLES,
-            &mut buffers.trail,
-        );
-        let points = buffers.trail.get(..n).unwrap_or(&[]);
-        let segments = count_f32(n.saturating_sub(1).max(1));
-        for (j, pair) in points.windows(2).enumerate() {
-            let [a, b] = pair else { continue };
-            let fade = 1.0 - count_f32(j) / segments;
-            let seg = [to_pos(*a), to_pos(*b)];
-            // On the pale app: a blue glow under a bright blue core (`drawGuiFx`, `onPale`).
-            painter.line_segment(
-                seg,
-                Stroke::new(
-                    GLINT_GLOW_W,
-                    Color32::from_rgba_unmultiplied(0, 71, 187, unit_byte(0.12 * fade)),
-                ),
-            );
-            painter.line_segment(
-                seg,
-                Stroke::new(
-                    GLINT_CORE_W,
-                    Color32::from_rgba_unmultiplied(70, 140, 255, unit_byte(0.95 * fade.powf(1.5))),
-                ),
-            );
-        }
-    }
-}
-
-/// Writes the closed rounded-rectangle path of `rect`, starting at the top centre and running
-/// clockwise (prototype `rr`), into `out`; returns how many points were written.
-fn rounded_rect_path(rect: Rect, out: &mut [[f32; 2]; GLINT_POINTS]) -> usize {
-    let r = GLINT_RADIUS_PX
-        .min(rect.width() / 2.0)
-        .min(rect.height() / 2.0)
-        .max(0.0);
-    // Corner centres and the start angle of each quarter (clockwise in a y-down frame).
-    let corners = [
-        (Pos2::new(rect.max.x - r, rect.min.y + r), -FRAC_PI_2),
-        (Pos2::new(rect.max.x - r, rect.max.y - r), 0.0),
-        (Pos2::new(rect.min.x + r, rect.max.y - r), FRAC_PI_2),
-        (Pos2::new(rect.min.x + r, rect.min.y + r), PI),
-    ];
-    let start = [rect.center().x, rect.min.y];
-    let segments = f32::from(GLINT_CORNER_SEGMENTS);
-    let corner_points = corners.into_iter().flat_map(|(c, a0)| {
-        (0..=GLINT_CORNER_SEGMENTS).map(move |k| {
-            let a = a0 + FRAC_PI_2 * f32::from(k) / segments;
-            [c.x + r * a.cos(), c.y + r * a.sin()]
-        })
-    });
-    let points = std::iter::once(start)
-        .chain(corner_points)
-        .chain(std::iter::once(start));
-    let mut written = 0usize;
-    for (slot, p) in out.iter_mut().zip(points) {
-        *slot = p;
-        written = written.saturating_add(1);
-    }
-    written
 }

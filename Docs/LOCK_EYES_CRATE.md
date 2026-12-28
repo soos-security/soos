@@ -46,7 +46,7 @@ than `MAX_SETTING_BYTES` (512), unreadable or insecure: **off**.
 | `setting_path(xdg_config_home, home)` | an absolute non-empty `XDG_CONFIG_HOME`, else an absolute `HOME` + `.config`; else `None` |
 | `read_setting(path, uid)` | one bounded owner-checked read (§4) and its stamp |
 | `SettingWatcher::{new, poll, content_reads}` | one `open` + `fstat` per poll; the owner, mode and size rules on every poll; the content re-read only when the stamp (dev, ino, len, mtime, ctime with nanoseconds, mode, uid) changed or the file appeared |
-| `set_enabled(path, uid, enabled, random)` and `WriteError` | the only writer (§5) |
+| `set_enabled(path, uid, enabled, random)`, `set_density(path, uid, density, random)` and `WriteError` | the only writers (§5) |
 
 The path rule equals the one of `soos-gui`'s `remote.toml` (`onboarding::soos_config_file`): the
 GUI uses the directory of `remote.toml`, so both programs resolve the same file. The two rules
@@ -77,9 +77,33 @@ file that grew after `fstat` is `TooLarge` too.
 6. `write_atomic` writes the fixed text with mode 0600 (temp file, `fsync`, `rename`, directory
    `fsync`); a symbolic link at the path is replaced, never followed. Its errors are `Io`.
 
+`set_density` follows the same steps and keeps whether the eyes are on; an untrusted or invalid file is off.
+
 Nothing in the crate logs, and no error carries a path or OS text.
 
-## 6. Tests
+## 6. The design of the lock screen (`design`)
+
+The module `design` owns a second per-user setting, `lock-screen.toml` in the same directory
+(GitHub #924, ADR 2026-12-26 "Three Lock-Screen Designs on GNOME", spec
+`AI/architect_spec_gnome_lock_designs.md` section 2, matrix LKD1 and LKD2, user-facing description
+`Docs/LOCKSCREEN_WIDGET.md` sections 11 and 17). Every locker but hyprlock follows it since GitHub
+#1008. It is here because the rules are the same: the reader of §4
+and the writer of §5, shared through `write_locked`.
+
+| Item | Role |
+|---|---|
+| `Design::{Curtain, Banner, Eyes, Off}`, `ALL`, `word`, `from_word` | the choice; `Banner` is the default |
+| `parse_design`, `encode_design` | the codec: blank lines, `#` lines and exactly one line `design = "<word>"` |
+| `design_path(xdg_config_home, home)` | the rule of `setting_path` |
+| `read_design(path, uid)` | `Ok(None)` without a file, an `OffReason` when it is not used |
+| `chosen_design(xdg_config_home, home, uid)` | the design that applies, `Banner` in every doubtful case; used by `soos-lockstatus --design` and `soos-lock-widget` |
+| `set_design(path, uid, design, random)` | the only writer |
+
+The grammar is one line of TOML instead of all of TOML because the GNOME extension reads the file
+with its own few lines of JavaScript. `tests/it/design_cases.txt` is the shared list of cases: the
+crate and the extension (LKD1) must answer all of it alike.
+
+## 7. Tests
 
 `crates/lock-eyes/tests/it` (one target): `setting_tests` (LEY1, LEY16 pins), `read_tests` (LEY2),
 `watcher_tests` (LEY2), `write_tests` (LEY3). `cargo test -p soos-lock-eyes --test it`.

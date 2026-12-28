@@ -363,6 +363,11 @@ mod remote_push_contract;
 #[cfg(all(test, unix))]
 mod remote_brand_contract;
 
+/// The SOOS logo is one welded shape everywhere (owner decision of 2026-12-26; spec
+/// AI/architect_spec_logo_single_shape.md; rows LOG1–LOG3).
+#[cfg(test)]
+mod brand_logo_contract;
+
 /// Live PC battery level in the `soos-remote` web app: read-only bounded sysfs reader, single
 /// `/sys` source, page line fed only by `event: battery`, documentation, no new dependency,
 /// bounded runtime shutdown (GitHub #346, ADR 2026-10-07; spec
@@ -417,6 +422,11 @@ mod ir_emitter_contract;
 #[cfg(all(test, unix))]
 mod ir_active_contract;
 
+/// Colour cameras only: the `infrared-lab` developer feature never reaches a shipped build, and the
+/// two barriers stay in place (spec AI/architect_spec_colour_camera_only.md; rows CCO17-CCO18).
+#[cfg(all(test, unix))]
+mod colour_camera_contract;
+
 /// Browser capability detection and graceful degradation of the `soos-remote` web app: one pure
 /// probe, guarded browser APIs, passkey/push/camera/status degradation with fixed texts, no
 /// User-Agent logic, CSS fallbacks, unchanged network surface, documentation (GitHub #366, PR 1
@@ -464,6 +474,16 @@ mod lockscreen_adapters_contract;
 /// rows LKG1-LKG8).
 #[cfg(all(test, unix))]
 mod lockscreen_gnome_contract;
+
+#[cfg(test)]
+/// The three GNOME lock-screen designs and their setting (GitHub #924; ADR 2026-12-26 "Three
+/// Lock-Screen Designs on GNOME"; spec AI/architect_spec_gnome_lock_designs.md; rows LKD1-LKD10).
+mod lockscreen_gnome_designs_contract;
+
+#[cfg(test)]
+/// The lock-screen designs outside GNOME (GitHub #1008; ADR 2026-12-26 "The Three Lock-Screen
+/// Designs on Every Supported Locker"; rows LDE2-LDE8, LDE10-LDE12).
+mod lock_designs_contract;
 
 /// KDE Plasma 6 lock-screen adapter (a `Plasma/Wallpaper` package): metadata and file set,
 /// crash-guard root file, no unlock path or input, one Plasma5Support executable source with a
@@ -726,6 +746,10 @@ mod tests {
             "enrollment-cli",
             "admin-cli",
             "gui",
+            // GitHub #920: what the desktop app reads and changes, without drawing.
+            "gui-onboarding",
+            // GitHub #920: the catalogue of the Settings page of the desktop app.
+            "settings",
             "remote",
             "push-protocol",
             "push-sender",
@@ -792,6 +816,10 @@ mod tests {
             "sonar",
             // GitHub #819 PR 2: the user-level audio helper of the sonar (41 -> 42).
             "sonar-helper",
+            // GitHub #920: the pure drawings of the desktop interface.
+            "scene",
+            // GitHub #921: the in-memory history of locks and unlocks of the phone page.
+            "activity",
         ];
 
         for crate_name in business_crates {
@@ -4532,6 +4560,16 @@ mod brand_reveal_spec_contract;
 #[cfg(test)]
 mod brand_reveal_crate_contract;
 
+/// `soos-scene` crate rules (GitHub #920, ADR 2026-12-25, matrix DUI20 to DUI25): forbid unsafe, `std`
+/// only, no clock, no I/O, only `soos-gui` depends on it, docs page, workspace trees, project facts.
+#[cfg(test)]
+mod scene_crate_contract;
+
+/// Look of the desktop app (GitHub #920, ADR 2026-12-25, matrix DUI26 and DUI27): the colours of
+/// `Docs/UI_DESIGN.md` are those of `theme.rs`, and the approved prototype needs no network.
+#[cfg(test)]
+mod desktop_design_contract;
+
 /// Setup wizard engine `soos-setup-tui` (GitHub #707 first slice, matrix STW12): own crate,
 /// forbid unsafe, light dependencies, no shell or privilege, no dependent, every emitted
 /// `scripts/setup.sh` option parsed by the script, docs page, workspace trees, project facts.
@@ -4546,10 +4584,25 @@ mod setup_tui_crate_contract;
 #[cfg(all(test, unix))]
 mod remote_brand_reveal_contract;
 
+/// `soos-settings` crate rules (GitHub #920, matrix DUI59): forbid unsafe, two dependencies, no
+/// I/O, clock or logging, only the desktop app and `soos-admin` may use it, docs page, trees.
+#[cfg(test)]
+mod settings_crate_contract;
+
+/// The Settings page and the owners of its values (GitHub #920, matrix DUI51): every default and
+/// range equals the constant of its owner, and three real parsers read the texts of the page.
+#[cfg(test)]
+mod settings_catalogue_contract;
+
 /// `soos-intent` crate rules (GitHub #680, ADR 2026-12-12, matrix DBI14-DBI15): forbid unsafe,
 /// `std` only, no I/O or logging, only the daemon may depend on it, docs page, trees, ADR.
 #[cfg(test)]
 mod intent_crate_contract;
+
+/// Lock and unlock history of the phone page (GitHub #921, ADR 2026-12-26, matrix ACT17-ACT18):
+/// in memory only, silent, and out of reach of the daemon, the PAM module and the policy crate.
+#[cfg(test)]
+mod phone_activity_contract;
 
 /// `soos-sonar` crate rules (GitHub #819, ADR 2026-12-19, matrix SON16-SON20): forbid unsafe,
 /// `std` only, no audio, file or network I/O, no dependent yet, the restrict-only rule, docs.
@@ -4587,7 +4640,7 @@ mod lights_contract;
 
 /// Fast build and test loop, tooling part: thin-LTO release profile with the security flags
 /// pinned, the `release-fast` and line-tables-only profiles, the nextest serial group, the docs
-/// and the ADR (GitHub #669; spec AI/architect_spec_build_perf.md; rows BP1-BP8).
+/// and the ADR (GitHub #669; spec AI/architect_spec_build_perf.md; rows BP1-BP9).
 #[cfg(all(test, unix))]
 mod build_perf_contract;
 

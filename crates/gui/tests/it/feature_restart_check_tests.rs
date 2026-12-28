@@ -16,16 +16,18 @@
     reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
 )]
 
+use crate::common::sources::{sources, APP};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::common::own_edit::{accepts, RemoteSwitch};
 use soos_gui::feature_control::{
     companion_restart_command, companion_state_command, parse_companion_state, CompanionState,
-    FeatureAction, FeatureExecutor, FeatureOutcome, FeaturePaths, ProgramOutput, ProgramRunner,
-    RemoteSwitch, RestartCheck, SystemFeatureExecutor, MAX_RESTART_CHECK_INTERVAL,
-    MAX_RESTART_CHECK_POLLS, MAX_UNIT_SHOW_BYTES, REMOTE_UNIT, USER_SYSTEMCTL_TIMEOUT,
+    FeatureExecutor, FeatureOutcome, FeaturePaths, ProgramOutput, ProgramRunner, RestartCheck,
+    SystemFeatureExecutor, MAX_RESTART_CHECK_INTERVAL, MAX_RESTART_CHECK_POLLS,
+    MAX_UNIT_SHOW_BYTES, REMOTE_UNIT, USER_SYSTEMCTL_TIMEOUT,
 };
 use soos_gui::privileged::SYSTEMCTL_PROGRAM;
 
@@ -60,6 +62,9 @@ impl ProgramRunner for ScriptedRunner {
         deadline: Option<Duration>,
         max_stdout: usize,
     ) -> Result<ProgramOutput, String> {
+        if let Some(accepted) = accepts(args) {
+            return Ok(accepted);
+        }
         self.calls
             .lock()
             .unwrap()
@@ -122,9 +127,9 @@ fn fixture() -> Fixture {
     let etc = dir.path().join("etc-soos");
     std::fs::create_dir(&etc).unwrap();
     let cfg_dir = dir.path().join("cfg");
-    std::fs::create_dir(&cfg_dir).unwrap();
+    crate::own_folder(&cfg_dir);
     let config = cfg_dir.join("remote.toml");
-    std::fs::write(&config, "allow_unlock = true\n").unwrap();
+    crate::write_own(&config, "allow_unlock = true\n");
     let paths = FeaturePaths {
         daemon_config: etc.join("daemon.toml"),
         etc_dir: etc,
@@ -132,7 +137,7 @@ fn fixture() -> Fixture {
         network_lock_rfkill: dir.path().join("72-soos-network-lock-rfkill.rules"),
         remote_config: Some(config.clone()),
         running_as_root: false,
-        uid: 1000,
+        uid: nix::unistd::getuid().as_raw(),
     };
     Fixture {
         _dir: dir,
@@ -159,7 +164,7 @@ fn run_disable(
     let runner = ScriptedRunner::with(answers);
     let executor =
         SystemFeatureExecutor::new(fx.paths.clone(), runner.clone()).with_restart_check(check);
-    let result = applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock)));
+    let result = applied(executor.execute(RemoteSwitch::Unlock.off()));
     let text = std::fs::read_to_string(&fx.config).unwrap();
     (result, runner.calls(), text)
 }
@@ -437,7 +442,7 @@ fn test_obt_restart_check_clamps_the_interval() {
             call_timeout: FAST_TIMEOUT,
         });
     let start = std::time::Instant::now();
-    let result = applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock)));
+    let result = applied(executor.execute(RemoteSwitch::Unlock.off()));
     assert_eq!(result, Ok(()));
     assert!(
         start.elapsed() < MAX_RESTART_CHECK_INTERVAL + Duration::from_secs(2),
@@ -461,11 +466,11 @@ fn test_obt_restart_check_restart_failure_runs_no_poll() {
 #[test]
 fn test_obt_restart_check_noop_edit_runs_nothing() {
     let fx = fixture();
-    std::fs::write(&fx.config, "allow_unlock = false\n").unwrap();
+    crate::write_own(&fx.config, "allow_unlock = false\n");
     let runner = ScriptedRunner::with(Vec::new());
     let executor =
         SystemFeatureExecutor::new(fx.paths.clone(), runner.clone()).with_restart_check(fast(3));
-    let result = applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock)));
+    let result = applied(executor.execute(RemoteSwitch::Unlock.off()));
     assert_eq!(result, Ok(()));
     assert!(runner.calls().is_empty());
 }
@@ -488,7 +493,7 @@ fn test_obt_restart_check_for_desktop_confirms_the_restart() {
     let fx = fixture();
     let runner = ScriptedRunner::with(vec![running(), restarted(), state("failed", "failed")]);
     let executor = SystemFeatureExecutor::for_desktop(fx.paths.clone(), runner.clone());
-    let result = applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock)));
+    let result = applied(executor.execute(RemoteSwitch::Unlock.off()));
     assert!(result.unwrap_err().contains("(failed)"));
     let calls = runner.calls();
     let default_timeout = RestartCheck::DEFAULT.call_timeout;
@@ -502,17 +507,6 @@ fn test_obt_restart_check_for_desktop_confirms_the_restart() {
     );
 }
 
-fn rust_sources(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            rust_sources(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
-
 #[test]
 fn test_obt_restart_check_app_builds_the_desktop_executor() {
     let app = include_str!("../../src/app.rs");
@@ -521,18 +515,12 @@ fn test_obt_restart_check_app_builds_the_desktop_executor() {
         1
     );
     // No production source builds the executor without the restart check.
-    let mut sources = Vec::new();
-    rust_sources(
-        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut sources,
-    );
+    let sources = sources(&APP);
     assert!(sources.len() > 5, "{sources:?}");
-    for path in sources {
-        let text = std::fs::read_to_string(&path).unwrap();
+    for (path, text) in sources {
         assert!(
             !text.contains("SystemFeatureExecutor::new("),
-            "{} must build the executor with SystemFeatureExecutor::for_desktop",
-            path.display()
+            "{path} must build the executor with SystemFeatureExecutor::for_desktop"
         );
     }
 }
@@ -548,7 +536,7 @@ fn test_obt_restart_check_sleeps_before_each_poll() {
             call_timeout: FAST_TIMEOUT,
         });
     let start = std::time::Instant::now();
-    let result = applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock)));
+    let result = applied(executor.execute(RemoteSwitch::Unlock.off()));
     assert_eq!(result, Ok(()));
     assert!(
         start.elapsed() >= Duration::from_millis(100),

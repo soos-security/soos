@@ -65,6 +65,31 @@ pub(crate) struct Original {
     owner: (u32, u32),
 }
 
+impl Original {
+    /// Whether the file belongs to `owner` and nobody else can write it.
+    pub(crate) fn is_safe(&self, owner: u32) -> bool {
+        self.owner.0 == owner && self.mode & 0o022 == 0
+    }
+}
+
+/// Runs `with` on a file of its own beside `config_path` that holds `text` (mode 0600), and takes it
+/// away again.
+pub(crate) fn with_candidate<T>(
+    config_path: &Path,
+    text: &str,
+    err: ErrorFn,
+    with: impl FnOnce(&Path) -> T,
+) -> Result<T, AdminCliError> {
+    let dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+    let (tmp, mut file) = create_temp(dir, "check", err)?;
+    let result = file
+        .write_all(text.as_bytes())
+        .map(|()| with(&tmp))
+        .map_err(|e| err(format!("cannot write in {}: {e}", sanitize_path_text(dir))));
+    let _ = std::fs::remove_file(&tmp);
+    result
+}
+
 /// Reads `path` without following a symbolic link, bounded by [`MAX_DAEMON_CONFIG_BYTES`].
 pub(crate) fn read_original(path: &Path, err: ErrorFn) -> Result<Option<Original>, AdminCliError> {
     let shown = sanitize_path_text(path);

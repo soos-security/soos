@@ -62,17 +62,17 @@ output for NaN, ±inf, zero lengths and empty polylines) and allocation-free.
 
 ## 3. Use in `soos-gui`
 
-`crates/gui/src/reveal.rs` (`RevealDriver`) owns a `Reveal`, flattens the contours once when the reveal starts,
+`crates/gui/src/reveal.rs` (`RevealDriver`) keeps its own clock and phase and asks `frame_at` for each picture, not
+`Reveal`, whose last steps are those of the web page. It flattens the contours once when the reveal starts,
 rasterizes two white mask textures (the wordmark union and the star) once on the first `Running` frame and tints them
 with vertex colours, and paints the overlay on `Order::Tooltip` after the app and the first-run tour. It strips the
 input the app must not see while the reveal is up, skips on a click, a tap or any key, waits for the motion preference
 (static splash while pending), never starts under reduced motion, pauses while the window is minimised and ends at a
-12 s visible-time cap. Step 12 scales the recorded header and card shape ranges of the opening tab with
-`depth_scale(block_settle(t, d))` about the window centre, only while running; step 13 draws the header daemon switch
-undetermined, then settles it into its real state, and runs the glint round the main card. The timeline's Refresh
-turn and row sweep (`RevealFrame::refresh_turn_deg`, `row_sweep`) are not used by `soos-gui`: they belong to the
-Profiles tab, and the GUI always opens on Live Model Diagnostic (owner answer of 2026-12-08). See `Docs/UI_MOTION.md`
-section 12 and `AI/auditor_constraints_brand_reveal.md` (C1–C20).
+12 s visible-time cap. The driver plays this timeline up to the opening of the star (8.0 s); from there on
+`soos_scene::Opening` ("Orgue", [`SCENE_CRATE.md`](SCENE_CRATE.md)) uncovers the page. The later steps of the timeline
+(`block_settle`, `depth_scale`, the glint, `RevealFrame::refresh_turn_deg`, `row_sweep`) are not used by `soos-gui`; they
+stay in this crate with their tests. See `Docs/UI_MOTION.md` sections 12 and 13.3 and
+`AI/auditor_constraints_brand_reveal.md` (C1–C20).
 
 ## 4. Tests
 

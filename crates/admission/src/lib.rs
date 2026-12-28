@@ -15,6 +15,7 @@
 //! - [`preview_peer`]: the cgroup classification of preview peers.
 //! - [`log_throttle`]: the rejection log throttle.
 //! - [`peercred`]: the [`PeerCredentials`] value type.
+//! - [`unlock_grants`]: the last yes of soos for each account, in memory (GitHub #921).
 //!
 //! No Tokio, no camera, no model, no store and no D-Bus: the crate depends on `soos-policy`,
 //! `soos-protocol`, `libc`, `tracing` and `thiserror` only. `soos-daemon` re-exports every
@@ -33,6 +34,7 @@ pub mod preview_peer;
 pub mod session;
 pub mod session_policy;
 pub mod subordinate_ids;
+pub mod unlock_grants;
 
 pub use peercred::PeerCredentials;
 

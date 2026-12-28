@@ -3416,7 +3416,7 @@ fn test_pfp1_presence_read_path_matches_the_daemon() {
         "soos-daemon watches the constant directory, never a configurable one"
     );
 
-    let gui = read_repo("crates/gui/src/feature_control.rs");
+    let gui = read_repo("crates/gui-onboarding/src/feature_control.rs");
     let gui_path = format!(
         "{}/{}",
         str_const(&gui, "SOOS_ETC_DIR"),
@@ -3439,6 +3439,15 @@ fn test_pfp1_presence_read_path_matches_the_daemon() {
         "setup.sh and soos-admin agree"
     );
 
+    // GitHub #920: the Settings page of the desktop app names the same file.
+    let page = read_repo("crates/settings/src/sections/unlocking.rs");
+    assert!(
+        page.contains(&format!(
+            "const ARRIVAL_FLAG_FILE: &str = \"{PRESENCE_READ_FLAG_PATH}\";"
+        )),
+        "setup.sh and soos-settings agree"
+    );
+
     // Every shipped source naming the flag is a known reader (daemon, GUI) or the installer
     // scripts; a new reader must make setup.sh learn its read path.
     let known = [
@@ -3448,8 +3457,9 @@ fn test_pfp1_presence_read_path_matches_the_daemon() {
         "crates/presence-core/src/lib.rs",
         "crates/presence-core/src/skip_reason.rs",
         "crates/daemon/src/presence/worker.rs",
-        "crates/gui/src/feature_control.rs",
-        "crates/gui/src/onboarding.rs",
+        "crates/gui-onboarding/src/feature_control.rs",
+        "crates/gui-onboarding/src/onboarding.rs",
+        "crates/settings/src/sections/unlocking.rs",
         "scripts/setup.sh",
         "scripts/uninstall.sh",
     ];
@@ -3659,14 +3669,18 @@ fn test_rh8_cargo_config_above_or_in_the_checkout_is_refused_before_build() {
     // other-writable, and refused when it is.
     let h = Harness::new("cargocfgown");
     let own = h.home.join(".cargo/config.toml");
-    fs::create_dir_all(own.parent().expect("parent")).expect(".cargo");
+    let own_dir = own.parent().expect("parent");
+    fs::create_dir_all(own_dir).expect(".cargo");
+    fs::set_permissions(own_dir, fs::Permissions::from_mode(0o755)).expect("dir mode");
     fs::write(&own, "[net]\nretry = 3\n").expect("config");
     fs::set_permissions(&own, fs::Permissions::from_mode(0o644)).expect("mode");
     let out = h.run(&["--yes"]);
     assert_eq!(code(&out), 0, "own config accepted: {}", text(&out));
     let h = Harness::new("cargocfgownw");
     let own = h.home.join(".cargo/config.toml");
-    fs::create_dir_all(own.parent().expect("parent")).expect(".cargo");
+    let own_dir = own.parent().expect("parent");
+    fs::create_dir_all(own_dir).expect(".cargo");
+    fs::set_permissions(own_dir, fs::Permissions::from_mode(0o755)).expect("dir mode");
     fs::write(&own, "[net]\nretry = 3\n").expect("config");
     fs::set_permissions(&own, fs::Permissions::from_mode(0o664)).expect("mode");
     let out = h.run(&["--yes"]);

@@ -7,11 +7,12 @@
     reason = "Administrative CLI diagnostic tool requires stdout/stderr communication"
 )]
 
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use clap::{CommandFactory, FromArgMatches};
 use soos_admin_cli::args::NetworkLockAction;
+use soos_admin_cli::args::SettingsAction;
 use soos_admin_cli::args::SwitchAction;
 use soos_admin_cli::args::{
     camera_list_sensor_preference_given, CameraAction, Cli, Commands, OutputFormat,
@@ -34,6 +35,7 @@ use soos_admin_cli::network_lock::{
     NETWORK_LOCK_RFKILL_FILE, NETWORK_LOCK_RULES_DIR, NETWORK_LOCK_RULES_FILE,
 };
 use soos_admin_cli::redact::DefaultRedactionFilter;
+use soos_admin_cli::settings_apply;
 use soos_admin_cli::status::query_status;
 use soos_admin_cli::test_pam::{effective_timeout_ms, simulate_pam_auth};
 use soos_admin_cli::user::add_user_to_soos_group;
@@ -170,7 +172,7 @@ fn run() -> Result<(), AdminCliError> {
                     let report = collect_list_report(
                         &env,
                         &probe,
-                        settings.sensor_preference,
+                        settings.applied_preference(),
                         settings.explicit_device.as_deref(),
                     );
                     let json = list.json || cli.format == OutputFormat::Json;
@@ -215,6 +217,8 @@ fn run() -> Result<(), AdminCliError> {
         Commands::Sonar(args) => run_sonar(args.action, &args.config)?,
 
         Commands::KeyUnlock(args) => run_key_unlock(args)?,
+
+        Commands::Settings(args) => run_settings(args.action)?,
 
         Commands::Remote(args) => match args.action {
             soos_admin_cli::args::RemoteAction::ServeCheck => {
@@ -887,6 +891,19 @@ fn run_key_unlock(args: &soos_admin_cli::args::KeyUnlockArgs) -> Result<(), Admi
     );
     println!("{}", state.drop_ins_line());
     Ok(())
+}
+
+/// `soos-admin settings apply` (GitHub #920.6): one line for the app, and exit code 1 unless saved.
+fn run_settings(action: SettingsAction) -> Result<(), AdminCliError> {
+    let SettingsAction::Apply { lower_protection } = action;
+    let answer = settings_apply::run(lower_protection);
+    // The app may be gone: the answer is then for nobody.
+    let _ = writeln!(std::io::stdout(), "{}", answer.line());
+    if answer.is_saved() {
+        Ok(())
+    } else {
+        Err(AdminCliError::Settings)
+    }
 }
 
 /// `soos-admin face|presence enable|disable` (GitHub #758): the fixed flag of `/etc/soos`.

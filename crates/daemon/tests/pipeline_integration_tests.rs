@@ -164,6 +164,8 @@ impl TestPipelineFixture {
             // frame while this fixture's mock camera captures a smaller one; the
             // PAD-context-scale gate is unrelated to what this test exercises.
             min_pad_context_scale: 0.0,
+            // Only the #169 tests of the infrared policy use grey frames (ADR 2026-12-26).
+            allow_monochrome: format == PixelFormat::Grey,
             ..Default::default()
         };
         let vision = Arc::new(VisionPipeline::new(

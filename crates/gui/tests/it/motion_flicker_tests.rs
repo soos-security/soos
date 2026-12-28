@@ -2,7 +2,7 @@
 //! GMO21–GMO22; `Docs/UI_MOTION.md` §1 principle 6, §4, §7 G4 and G7, §9).
 //!
 //! Contract:
-//! - GMO21 (G4): a stat tile whose caption (or em dash / value presence) flickers at camera rate
+//! - GMO21 (G4): a score tile whose subject flickers at camera rate (a face that comes and goes)
 //!   never stays faint. A change fades the value in only when the previous content had been on
 //!   screen for at least twice the fade duration; a change during a running fade keeps that fade
 //!   running (it never restarts it), and a change shortly after a fade is drawn at once. So the
@@ -26,12 +26,22 @@
 
 use std::time::Duration;
 
-use eframe::egui::{self, pos2, vec2, Color32, Id, Rect};
+use eframe::egui::epaint::ClippedShape;
+use eframe::egui::{self, Id};
 use soos_camera_v4l::{CameraErrorKind, CameraStatus};
-use soos_gui::camera_status::{camera_status_banner, render_status_banner, BannerSeverity};
+use soos_gui::camera_status::{camera_status_banner, BannerSeverity};
+use soos_gui::interface::camera::{card, Absence, Card};
+use soos_gui::interface::feed::{self, Feed};
+use soos_gui::interface::head::Head;
+use soos_gui::interface::live::{self, Comparison, Layers, Score, View};
+use soos_gui::interface::shell::Veil;
 use soos_gui::motion::{self, MotionPrefs};
+use soos_gui::reveal::RevealDriver;
+use soos_gui::state::LatestFrameData;
 use soos_gui::theme;
-use soos_gui::widgets;
+
+use crate::common::page_bench::{Bench, DESIGN};
+use crate::interface_live_tests::frame;
 
 // ---------------------------------------------------------------------------------------------
 // Helpers
@@ -41,10 +51,7 @@ const DT: f32 = 1.0 / 60.0;
 
 /// One headless pass at 60 Hz; returns the painted shapes and the repaint delay egui asks for
 /// afterwards (`Duration::MAX` = no repaint requested).
-fn run(
-    ctx: &egui::Context,
-    mut f: impl FnMut(&mut egui::Ui),
-) -> (Vec<egui::epaint::ClippedShape>, Duration) {
+fn run(ctx: &egui::Context, mut f: impl FnMut(&mut egui::Ui)) -> (Vec<ClippedShape>, Duration) {
     let input = egui::RawInput {
         predicted_dt: DT,
         ..Default::default()
@@ -70,7 +77,7 @@ fn ctx_with(prefs: MotionPrefs) -> egui::Context {
 }
 
 /// Every text shape painted, with its text.
-fn text_shapes(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::epaint::TextShape)> {
+fn text_shapes(shapes: &[ClippedShape]) -> Vec<(String, egui::epaint::TextShape)> {
     shapes
         .iter()
         .filter_map(|s| match &s.shape {
@@ -78,6 +85,12 @@ fn text_shapes(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::epai
             _ => None,
         })
         .collect()
+}
+
+/// How much of a text is there. egui fades a text by its colours, so its colour counts, not only
+/// `opacity_factor`.
+fn strength(text: &egui::epaint::TextShape) -> f32 {
+    text.opacity_factor * f32::from(text.fallback_color.a()) / 255.0
 }
 
 /// Number of 60 Hz frames a fade of `seconds` needs (plus one frame of slack).
@@ -222,49 +235,63 @@ fn test_gmo21_reduced_motion_is_at_rest() {
     }
 }
 
-/// GMO21 wiring: a stat tile whose caption flips every frame (Match score / Liveness) draws its
-/// value at full opacity at most `T_SHORT` after the first flip, and keeps it there.
+/// GMO21 wiring: the score tile whose subject flips every frame (a face seen, then none) draws what
+/// it says at full opacity at most `T_SHORT` after the first flip, and keeps it there.
 #[test]
-fn test_gmo21_flickering_stat_tile_value_reaches_full_opacity() {
-    let ctx = ctx_with(MotionPrefs::FULL);
-    let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(260.0, 260.0));
-    let draw = |frame: usize| {
-        move |ui: &mut egui::Ui| {
-            if frame.is_multiple_of(2) {
-                widgets::stat_tile(
-                    ui,
-                    rect,
-                    "Match score",
-                    Some("81%"),
-                    Some("Cosine 0.8100"),
-                    None,
-                );
-            } else {
-                widgets::stat_tile(ui, rect, "Liveness (PAD)", Some("97%"), None, None);
-            }
-        }
-    };
-    let value_opacity = |shapes: &[egui::epaint::ClippedShape]| -> f32 {
-        let values: Vec<f32> = text_shapes(shapes)
+fn test_gmo21_flickering_score_tile_reaches_full_opacity() {
+    let mut bench = Bench::new(DESIGN, MotionPrefs::FULL);
+    let (mut score, mut head) = (Score::default(), Head::default());
+    let card = card(&Absence::NotStarted);
+    let mut frames = [frame(1), frame(0)];
+    let mut sequence = 0;
+    let mut opacity = |shown: usize| -> f32 {
+        // Each one is a new picture of the camera.
+        sequence += 1;
+        frames[shown].sequence = sequence;
+        let view = View {
+            feed: Feed {
+                picture: Some((&frames[shown], egui::TextureId::default())),
+                card: &card,
+                details: false,
+                paused: false,
+                busy: false,
+            },
+            aligned: None,
+            layers: Layers::default(),
+            with: Comparison::Nothing { why: "" },
+            people: &[],
+            lines: &[],
+        };
+        let mut tile = egui::Rect::NOTHING;
+        bench.show(|page| {
+            tile = page.grid.live(live::ROWS).get(2);
+            live::show(page, &view, &mut score, &mut head)
+        });
+        let said: Vec<f32> = text_shapes(bench.shapes())
             .into_iter()
-            .filter(|(text, _)| text == "81%" || text == "97%")
-            .map(|(_, t)| t.opacity_factor)
+            .filter(|(_, t)| tile.contains(t.visual_bounding_rect().center()))
+            .map(|(text, t)| {
+                // The sign beside the figure is drawn lighter, at rest too.
+                let rest = if text == "%" { 0.8 } else { 1.0 };
+                (strength(&t) / rest).min(1.0)
+            })
             .collect();
-        // egui paints nothing at opacity 0: an absent value is fully transparent.
-        if values.is_empty() {
+        // egui paints nothing at opacity 0: an absent text is fully transparent.
+        let texts = [4, 2][shown];
+        if said.len() < texts {
             return 0.0;
         }
-        values.into_iter().fold(1.0_f32, f32::min)
+        said.into_iter().fold(1.0, f32::min)
     };
-    // Stable first: the "Match score" tile is on screen long enough.
+    // Stable first: the liveness is on screen long enough.
     for _ in 0..frames_for(2.0 * theme::T_SHORT) {
-        let (shapes, _) = run(&ctx, draw(0));
-        assert_eq!(value_opacity(&shapes), 1.0);
+        assert_eq!(opacity(0), 1.0);
     }
+    let first = opacity(1);
+    assert!(first < 1.0, "a change after a stable period fades in");
     let mut full_at = None;
-    for frame in 1..frames_for(2.0) {
-        let (shapes, _) = run(&ctx, draw(frame));
-        let o = value_opacity(&shapes);
+    for frame in 2..frames_for(2.0) {
+        let o = opacity(frame % 2);
         if o == 1.0 && full_at.is_none() {
             full_at = Some(frame);
         }
@@ -279,131 +306,213 @@ fn test_gmo21_flickering_stat_tile_value_reaches_full_opacity() {
     );
 }
 
+/// GMO21: a photo shown to the camera is refused at full strength on that same frame, whether the
+/// face is compared with a profile or not, whatever was in front of the camera before, and whatever
+/// the page is doing: at rest, during a change of page, during the start-up. So is a picture that
+/// gives nothing to judge.
+#[test]
+fn test_gmo21_a_refusal_never_fades_in() {
+    let compared = Comparison::With {
+        name: "alice",
+        score: Some(0.9),
+        threshold: 0.5,
+    };
+    let alone = Comparison::Nothing { why: "" };
+    let mut photo = frame(1);
+    photo.pad_live = false;
+    let mut failed = frame(0);
+    failed.failed = true;
+    let mut unjudged = frame(1);
+    unjudged.pad_result = None;
+    for (picture, with, said) in [
+        (&photo, compared, "Refused"),
+        (&photo, alone, "Not a live face"),
+        (&failed, compared, "No reading"),
+        (&unjudged, alone, "No reading"),
+    ] {
+        for before in [frame(1), frame(0)] {
+            for veil in [1.0, 0.05, 0.5].map(Veil::coming) {
+                let mut bench = Bench::new(DESIGN, MotionPrefs::FULL);
+                told_at_full_strength(&mut bench, 60, &before, picture, with, said, veil);
+            }
+        }
+        for played in [1, 200] {
+            let mut bench = Bench::new(DESIGN, MotionPrefs::FULL);
+            bench.start = Some(RevealDriver::new());
+            let still = Veil::FULL;
+            told_at_full_strength(&mut bench, played, &frame(0), picture, with, said, still);
+        }
+    }
+}
+
+/// Shows `before` for `frames` frames, then `picture` once, with `veil` of the page there.
+fn told_at_full_strength(
+    bench: &mut Bench,
+    frames: u64,
+    before: &LatestFrameData,
+    picture: &LatestFrameData,
+    with: Comparison<'_>,
+    said: &str,
+    veil: Veil,
+) {
+    let (mut score, mut head) = (Score::default(), Head::default());
+    let card = card(&Absence::NotStarted);
+    for number in 0..=frames {
+        let last = number == frames;
+        let mut shown = if last { picture } else { before }.clone();
+        shown.sequence = number + 1;
+        if last {
+            bench.veil = veil;
+        }
+        let view = View {
+            feed: Feed {
+                picture: Some((&shown, egui::TextureId::default())),
+                card: &card,
+                details: false,
+                paused: false,
+                busy: false,
+            },
+            aligned: None,
+            layers: Layers::default(),
+            with,
+            people: &[],
+            lines: &[],
+        };
+        bench.show(|page| live::show(page, &view, &mut score, &mut head));
+    }
+    let told = text_shapes(bench.shapes())
+        .into_iter()
+        .find(|(text, _)| text == said)
+        .unwrap_or_else(|| panic!("{said} is said on that frame, {veil:?}, after {frames}"));
+    assert_eq!(strength(&told.1), 1.0, "{said}, {veil:?}, after {frames}");
+}
+
 // ---------------------------------------------------------------------------------------------
 // GMO22 — warnings and errors are drawn at full opacity on arrival
 // ---------------------------------------------------------------------------------------------
 
-/// Renders `status` for `frames` passes and returns the shapes of the last one.
-fn banner_frames(
-    ctx: &egui::Context,
+/// Draws the picture tile without a picture for `frames` frames, with the words of `status`, and
+/// returns the shapes of the last one.
+fn card_frames<'a>(
+    bench: &'a mut Bench,
     status: &CameraStatus,
     frames: usize,
-) -> Vec<egui::epaint::ClippedShape> {
-    let banner = camera_status_banner(status);
-    let mut last = Vec::new();
+) -> &'a [ClippedShape] {
+    let card = card(&Absence::Status(*status));
+    let feed = Feed {
+        picture: None,
+        card: &card,
+        details: false,
+        paused: false,
+        busy: false,
+    };
     for _ in 0..frames {
-        let (shapes, _) = run(ctx, |ui| render_status_banner(ui, &banner));
-        last = shapes;
+        bench.show(|page| {
+            let tile = page.grid.live(live::ROWS).get(0);
+            assert_eq!(feed::show(page, tile, &feed), Err(None));
+        });
     }
-    last
+    bench.shapes()
 }
 
-/// Asserts that the arrival frame of `status` draws every text at full opacity and the title in
-/// `color`.
-fn assert_drawn_at_once(
-    shapes: &[egui::epaint::ClippedShape],
-    status: &CameraStatus,
-    color: Color32,
-) {
-    let banner = camera_status_banner(status);
-    let texts = text_shapes(shapes);
-    assert!(!texts.is_empty(), "the banner painted no text");
-    for (text, t) in &texts {
-        assert_eq!(
-            t.opacity_factor, 1.0,
-            "{:?}: '{text}' is faded on its arrival frame",
-            banner.severity
-        );
-    }
-    let title: Vec<_> = texts
-        .iter()
-        .filter(|(text, _)| !text.trim().is_empty() && banner.title.contains(text.trim()))
-        .collect();
-    assert!(
-        !title.is_empty(),
-        "the title '{}' was not painted",
-        banner.title
-    );
-    for (text, t) in title {
-        assert_eq!(
-            t.fallback_color, color,
-            "{:?}: title line '{text}' is not in its own colour on arrival",
-            banner.severity
-        );
-    }
+/// The texts of a frame that are the title or the sentence of `card`.
+fn words_of(card: &Card, shapes: &[ClippedShape]) -> Vec<(String, egui::epaint::TextShape)> {
+    text_shapes(shapes)
+        .into_iter()
+        .filter(|(text, _)| *text == card.title || *text == card.text)
+        .collect()
 }
 
-/// GMO22: an Error arriving after a stable Info state is drawn at full opacity in `DANGER` on
-/// that same frame, for every error kind.
+/// Asserts that the arrival frame of `status` draws every text at full opacity and its title in the
+/// colour of a title, with no cross-fade.
+fn assert_drawn_at_once(shapes: &[ClippedShape], status: &CameraStatus) {
+    let card = card(&Absence::Status(*status));
+    for (text, t) in text_shapes(shapes) {
+        assert_eq!(
+            strength(&t),
+            1.0,
+            "{status:?}: '{text}' is faded on its arrival frame"
+        );
+    }
+    let words = words_of(&card, shapes);
+    assert_eq!(words.len(), 2, "{status:?}: title and sentence are painted");
+    let title = &words[0].1;
+    assert_eq!(title.override_text_color, None);
+    assert_eq!(title.galley.job.sections[0].format.color, theme::BLUE);
+}
+
+/// GMO22: an Error arriving after a stable Info state is drawn at full opacity on that same frame,
+/// for every error kind.
 #[test]
 fn test_gmo22_error_status_is_drawn_at_full_opacity_on_arrival() {
     for kind in CameraErrorKind::ALL {
-        let ctx = ctx_with(MotionPrefs::FULL);
-        let _ = banner_frames(&ctx, &CameraStatus::Ready, frames_for(1.0));
+        let mut bench = Bench::new(DESIGN, MotionPrefs::FULL);
+        let _ = card_frames(&mut bench, &CameraStatus::Ready, frames_for(1.0));
         let error = CameraStatus::Error { kind, failures: 1 };
         assert_eq!(camera_status_banner(&error).severity, BannerSeverity::Error);
-        let shapes = banner_frames(&ctx, &error, 1);
-        assert_drawn_at_once(&shapes, &error, theme::DANGER);
+        // A view that this account does not have is the usual case while the service works.
+        let usual = kind == CameraErrorKind::SourceUnauthorized;
+        assert_eq!(card(&Absence::Status(error)).calm, usual, "{kind:?}");
+        assert_drawn_at_once(card_frames(&mut bench, &error, 1), &error);
     }
 }
 
 /// GMO22: a Warning arriving after an Info state, and an Error arriving after a Warning, are
-/// drawn at full opacity in their own colour on that frame.
+/// drawn at full opacity on that frame.
 #[test]
 fn test_gmo22_warning_status_is_drawn_at_full_opacity_on_arrival() {
-    let ctx = ctx_with(MotionPrefs::FULL);
-    let _ = banner_frames(&ctx, &CameraStatus::Starting, frames_for(1.0));
+    let mut bench = Bench::new(DESIGN, MotionPrefs::FULL);
+    let _ = card_frames(&mut bench, &CameraStatus::Starting, frames_for(1.0));
     for warning in [CameraStatus::Suspended, CameraStatus::Stopped] {
         assert_eq!(
             camera_status_banner(&warning).severity,
             BannerSeverity::Warning
         );
-        let shapes = banner_frames(&ctx, &warning, 1);
-        assert_drawn_at_once(&shapes, &warning, theme::WARN_TEXT);
-        let _ = banner_frames(&ctx, &warning, frames_for(1.0));
+        assert_drawn_at_once(card_frames(&mut bench, &warning, 1), &warning);
+        let _ = card_frames(&mut bench, &warning, frames_for(1.0));
     }
     let error = CameraStatus::Error {
         kind: CameraErrorKind::DeviceNotFound,
         failures: 3,
     };
-    let shapes = banner_frames(&ctx, &error, 1);
-    assert_drawn_at_once(&shapes, &error, theme::DANGER);
+    assert_drawn_at_once(card_frames(&mut bench, &error, 1), &error);
 }
 
-/// GMO22: Info states keep the G7 fade: an Info state arriving after an Error fades in (some text
+/// GMO22: Info states keep the G7 fade: an Info state arriving after an Error fades in (its text is
 /// below full opacity on its arrival frame) and is at rest once the fade has run.
 #[test]
 fn test_gmo22_info_status_still_fades_in() {
-    let ctx = ctx_with(MotionPrefs::FULL);
+    let mut bench = Bench::new(DESIGN, MotionPrefs::FULL);
     let error = CameraStatus::Error {
         kind: CameraErrorKind::DeviceNotFound,
         failures: 1,
     };
-    let _ = banner_frames(&ctx, &error, frames_for(1.0));
-    let ready = camera_status_banner(&CameraStatus::Ready);
-    let shapes = banner_frames(&ctx, &CameraStatus::Ready, 1);
-    // egui paints nothing at opacity 0, so a fading title is either absent or below 1.
+    let _ = card_frames(&mut bench, &error, frames_for(1.0));
+    let ready = card(&Absence::Status(CameraStatus::Ready));
+    assert!(ready.calm);
+    let shapes = card_frames(&mut bench, &CameraStatus::Ready, 1);
+    // egui paints nothing at opacity 0, so a fading text is either absent or below 1.
     assert!(
-        !text_shapes(&shapes).iter().any(|(text, t)| {
-            !text.trim().is_empty() && ready.title.contains(text.trim()) && t.opacity_factor == 1.0
-        }),
+        !words_of(&ready, shapes)
+            .iter()
+            .any(|(_, t)| strength(t) == 1.0),
         "an Info state fades in on its arrival frame"
     );
-    let shapes = banner_frames(&ctx, &CameraStatus::Ready, frames_for(theme::T_SHORT));
-    for (text, t) in text_shapes(&shapes) {
-        assert_eq!(t.opacity_factor, 1.0, "'{text}' still faded after T_SHORT");
+    let shapes = card_frames(&mut bench, &CameraStatus::Ready, frames_for(theme::T_SHORT));
+    assert_eq!(words_of(&ready, shapes).len(), 2);
+    for (text, t) in text_shapes(shapes) {
+        assert_eq!(strength(&t), 1.0, "'{text}' still faded after T_SHORT");
     }
 }
 
 /// GMO22: with reduced motion an Error is drawn at once as well.
 #[test]
 fn test_gmo22_reduced_motion_error_at_once() {
-    let ctx = ctx_with(MotionPrefs::REDUCED);
-    let _ = banner_frames(&ctx, &CameraStatus::Ready, 3);
+    let mut bench = Bench::new(DESIGN, MotionPrefs::REDUCED);
+    let _ = card_frames(&mut bench, &CameraStatus::Ready, 3);
     let error = CameraStatus::Error {
         kind: CameraErrorKind::PermissionDenied,
         failures: 1,
     };
-    let shapes = banner_frames(&ctx, &error, 1);
-    assert_drawn_at_once(&shapes, &error, theme::DANGER);
+    assert_drawn_at_once(card_frames(&mut bench, &error, 1), &error);
 }

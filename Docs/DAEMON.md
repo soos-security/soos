@@ -44,8 +44,8 @@ with a half-applied configuration.
 after the file is validated, so it does not make a file with `enforce_active_session = false`
 acceptable (§1.3).
 
-Non-fatal problems (an unknown `sensor_preference`, and `allow_virtual_camera = true`, which
-weakens the camera trust boundary; GitHub #318) are collected in
+Non-fatal problems (an unknown `sensor_preference`, infrared settings that are not applied, and
+`allow_virtual_camera = true`, which weakens the camera trust boundary; GitHub #318) are collected in
 `DaemonConfig::warnings` while the file is parsed and logged at `warn` level by `main.rs` once
 logging is initialized; a warning names the key, never its value.
 
@@ -80,7 +80,8 @@ logging is initialized; a warning names the key, never its value.
 |---|---|---|---|
 | `camera_device` | path | auto (`/dev/v4l/by-id/default-camera` sentinel) | `""`, `auto` and `default` keep auto-detection; any other value is used verbatim (ADR 2026-09-30 "Single Camera Resolver"). A value holding a NUL byte is a startup error naming the key, never the value (GitHub #318; no path can hold one and `v4l` would panic on it). |
 | `allow_virtual_camera` | bool | `false` | Opt-in to open a virtual or output-capable V4L2 node (v4l2loopback, vivid, output or memory-to-memory capability), copied to `CameraConfig::allow_virtual_device` (GitHub #318, ADR 2026-10-02 "Virtual V4L2 Nodes Are Never Biometric Cameras"). Test rigs only: when `true` the daemon logs a configuration warning at startup, because any local writer of such a node can inject frames. A value that is not a boolean is a startup error. |
-| `sensor_preference` | string | `prefer_ir` | `prefer_ir`/`ir`, `prefer_rgb`/`rgb`, `any` (case-insensitive); an unknown value keeps the default and is logged as a configuration warning (GitHub #315). |
+| `sensor_preference` | string | colour cameras only | soos uses colour cameras only (ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven", §6.8). `prefer_ir`/`ir`, `prefer_rgb`/`rgb` and `any` (case-insensitive) are still read, so an existing file stays valid, but no value selects an infrared camera: `prefer_ir` and `any` are logged as ignored. An unknown value is logged as a configuration warning (GitHub #315). |
+| `allow_infrared` | bool | `false` | Development only: applied by a build with the `infrared-lab` feature of `soos-camera-v4l`, which no package or installer enables. The project's own tests enable it, so never install a daemon that `cargo test --release` left in `target/release`: run a normal `cargo build --release` first. Any other build ignores it with a warning. A value that is not a boolean is a startup error. |
 | `idle_timeout_secs` | integer (s) | `10` | Inactivity delay before the capture thread drops to its idle rate / standby. |
 | `warmup_frames` | integer | `0` (`DAEMON_DEFAULT_WARMUP_FRAMES`) | Frames discarded after each camera (re)start. The daemon default is the same with and without a config file (GitHub #205); the camera crate's library default of 20 does not apply to the daemon. |
 | `use_mock_camera` | bool | `false` | Simulated camera (development only). `true` is logged as a startup warning; `[dispatcher] enforce_active_session = false` is reported as a configuration warning at startup and by `--check-config` (GitHub #540). |
@@ -288,7 +289,6 @@ connection_timeout_ms = 2500
 
 [pipeline]
 camera_device = "auto"
-sensor_preference = "prefer_ir"
 warmup_frames = 0
 
 [pipeline.thresholds]
@@ -306,8 +306,10 @@ absence_lock = "on"
 absence_lock_delay_s = 8
 
 [auth]
-# Opt in to face for sudo, su, runuser and polkit-1. The shipped default is "deny".
+# Opt in to face for every PAM service, sudo and polkit included. The shipped default is "deny".
 elevation = "allow"
+# With "deny": lock screens to add to the built-in list. The shipped default is empty.
+# extra_face_services = ["my-lock-screen"]
 
 [lost_mode]
 # Opt-in dead-man rule: arm lost mode after 72 hours without a successful owner
@@ -339,7 +341,16 @@ lock_on_removal = true
 
 | Key | Type | Default | Validation / notes |
 |---|---|---|---|
-| `elevation` | string | `"deny"` | `"deny"` or `"allow"`, ASCII case-insensitive; any other value is a hard config error at load time, never a silent default. `"deny"` (the default since ADR 2026-12-03 "Face Is Opt-In For Privilege-Granting Services") refuses every face `Auth` whose canonical service is a privilege-granting one (`sudo`, `su`, `runuser`, `polkit-1`, and the aliases `sudo-i`, `su-l`, `runuser-l`, canonicalised by `soos_protocol::service`, the table the PAM module uses too), before the rate-limit reservation and before any camera wake, answering `Unavailable`/`PolicyRefused`; PAM then falls through to the password. The check is on the `service` field of the request inside the daemon, so a caller that sets the field itself gains nothing. `"allow"` opts in to face for those services. Rationale: `sudo` suppresses PAM module output, so with `"allow"` same-uid malware could obtain a silent root approved by the face of an owner who happens to be at the screen (review DIPC-04, attack chain CH-LOCAL-02). **Upgrade impact**: an existing install that used face for `sudo` stops getting it until it adds `[auth]` / `elevation = "allow"` to `/etc/soos/daemon.toml` and restarts `soos-daemon`; the password still works. |
+| `elevation` | string | `"deny"` | `"deny"` or `"allow"`, ASCII case-insensitive; any other value is a hard config error at load time, never a silent default. `"deny"` (the default since ADR 2026-12-03 "Face Is Opt-In For Privilege-Granting Services", an allow list since ADR 2026-12-26 "Face Only For Known Login and Lock-Screen Services", GitHub #927) accepts a face `Auth` only from the services listed below. Every other PAM service is refused: `sudo`, `su`, `runuser` and `polkit-1` with their aliases, `doas`, `please`, `chsh`, `chfn`, and any name the daemon does not know. The answer is `Unavailable`/`PolicyRefused`, before the rate-limit reservation, the security key and any camera wake; PAM then falls through to the password. The check is on the `service` field of the request inside the daemon, so a caller that sets the field itself gains nothing. `"allow"` opts in to face for **every** service. Rationale: `sudo` suppresses PAM module output, so with `"allow"` same-uid malware could obtain a silent root approved by the face of an owner who happens to be at the screen (review DIPC-04, attack chain CH-LOCAL-02). |
+| `extra_face_services` | array of strings | `[]` | Lock screens or logins to add to the list below while `elevation` is `"deny"` (GitHub #927). At most 16 names, exact and case-sensitive, 1 to 64 characters of `[A-Za-z0-9._-]` with no leading dot. `sudo`, `su`, `runuser`, `polkit-1`, `doas`, `please` and their aliases are refused here. One invalid name is a hard config error: the daemon does not start, and `soos-daemon --check-config` reports it. **Add only a program that opens or unlocks a session**: a tool that runs a command or changes an account would get the face without a deliberate act. |
+
+**Services that may use the face by default**: `cinnamon-screensaver`, `cosmic-greeter`, `gdm-password`, `greetd`, `gtklock`, `hyprlock`, `i3lock`, `kde`, `lightdm`, `login`, `lxdm`, `ly`, `mate-screensaver`, `physlock`, `plasmalogin`, `sddm`, `soos-admin`, `swaylock`, `swaylock-plugin`, `vlock`, `waylock`, `xfce4-screensaver`, `xscreensaver`.
+
+- GNOME's lock screen uses the GDM name above; a Quickshell lock screen uses the console login name unless its author chose another one. `soos-admin` is the diagnostic `soos-admin test-pam`, not a PAM service.
+- **My lock screen is not on the list**: it asks for the password, which always works. `sudo journalctl -u soos-daemon` shows `refuses face authentication for a service that is not a known login or lock screen` with the exact `service="..."` name. Put that name in `extra_face_services`, then `sudo systemctl restart soos-daemon`. Do not use `elevation = "allow"` for that: it also opens `sudo`. If the name shown is `su`, `hyprlock` did not find `/etc/pam.d/hyprlock` and fell back to `su`: create that file instead, `su` is refused in this key.
+- **Limit**: the daemon knows a program only by its PAM service name. A `service=` argument that root wrote on a PAM line, or a privilege tool built to call itself `login`, is not recognised.
+- **To turn the face off for one service** whatever this table says, create `/etc/soos/<service>.disable` (for example `/etc/soos/doas.disable`); see `Docs/PAM_MODULE.md` section 7.
+- **Upgrade impact**: a service that is neither a known login nor a known lock screen stops getting the face; face `sudo` has needed `elevation = "allow"` since ADR 2026-12-03.
 
 ### `[lost_mode]` (security review 2026-11-10, PPHY-02 / GitHub #570, batch 9 / GitHub #486)
 
@@ -475,6 +486,26 @@ sudo /usr/libexec/soos/soos-daemon --check-config            # /etc/soos/daemon.
 `scripts/setup.sh` runs `soos-daemon --check-config --config /etc/soos/daemon.toml` on the file it
 has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONING.md` §3.0).
 
+### 1.10 Changes saved from the app: `soos-admin settings apply` (GitHub #920.6)
+
+The Settings page of soos gives its changes to `pkexec soos-admin settings apply [--lower-protection]`, as a list on standard
+input (`Docs/SETTINGS_CRATE.md` section 2.6). The command is hidden from the help; the commands of this page stay the way of the
+terminal. It runs as root and, under the lock `/run/soos-settings.lock`:
+
+1. takes the account from `PKEXEC_UID` (or `SUDO_UID`), never from the list and never root;
+2. compares each value shown with this PC, and refuses the whole list when one differs;
+3. refuses a change that protects less without `--lower-protection`, and a mode of the security key without a registered key;
+4. edits `daemon.toml`: comments and unknown keys stay, the marked blocks go through the functions of `absence-lock`, `sonar`
+   and `key-unlock`, and a key written by hand beside a block refuses the list;
+5. asks `soos-daemon --check-config` about the new file before it takes the place of the old one;
+6. does what protects more first, then the file with one restart, then, once the service runs, what protects less;
+7. puts everything back in reverse when a step fails or the service is not active after its restart.
+
+It prints one line, `soos-settings: saved` or what kept it from saving, and ends with 0 only when everything is saved. A
+service that does not run is not started. The journal gets one line for each change: the row, both values and the account; for
+the contact of lost mode only "changed". `/etc/soos` and `daemon.toml` must belong to root, not be writable by others, and
+not be a link: on NixOS the module owns the file and nothing is saved.
+
 ## 2. Connection Model
 
 - One Tokio task per accepted connection, tracked in `soos_daemon::shutdown::ConnectionTasks`
@@ -501,7 +532,7 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
 | Message | Who may send it | Checks, in order | Refusal |
 |---|---|---|---|
 | `RequestKind::Status` | any peer admitted to the socket | wire validation only; returns `StatusResponse` (readiness booleans, PID, uptime; no biometric data) | `ProtocolError` on malformed request |
-| `RequestKind::Auth` | root peer for any UID, or an unprivileged peer for its own UID | wire validation, `SO_PEERCRED` UID versus `uid_hint`, local-session policy (ADR 2026-09-30 "Local Session Binding"), lost mode (security review 2026-11-10, PPHY-02 / GitHub #570: an armed latch refuses before the deadline check, answering `Unavailable`/`PolicyRefused`), `[auth] elevation` (DIPC-04 / GitHub #512: with `"deny"`, a canonical-or-aliased privilege-granting service is refused the same way), deadline, template model binding (a `Foreign` template is answered `Unavailable`/`ModelUnavailable` here, without an attempt or a camera wake; GitHub #298), template account binding (a template whose recorded account no longer owns the UID, whose UID has no account, or whose account lookup fails or exceeds `ACCOUNT_LOOKUP_TIMEOUT_MS` = 250 ms is answered `Unavailable`/`InternalError` here, without an attempt or a camera wake; a template without a recorded account is not looked up; at most `MAX_ACCOUNT_LOOKUPS_IN_FLIGHT` = 4 lookups run at once, since a lookup that outlives its timeout keeps its blocking thread until NSS returns, and past that cap the check answers `Unavailable` without starting a lookup; the unit runs with `PrivateNetwork=yes`, so an NSS backend that needs the network (direct LDAP without a local caching daemon such as `sssd` or `nslcd`) cannot answer and every bound template is then `Unavailable`; GitHub #499, `crates/daemon/src/account_binding.rs`), shadow password lock (PSTKB-01 / GitHub #579: the account's recorded or resolved name is classified against `/etc/shadow`; a `!`/`*`-locked password is refused `Unavailable`/`PolicyRefused` here, before the reservation; `Undeterminable` — no shadow line, a malformed entry, a lookup timeout — never refuses, so NSS-only and `systemd-homed` accounts keep working), rate limit, missing template, camera wake + PAD consensus + match | `ProtocolError`/`UidMismatch`, `Unavailable`, or `Deny`; never `Allow` on an error path |
+| `RequestKind::Auth` | root peer for any UID, or an unprivileged peer for its own UID | wire validation, `SO_PEERCRED` UID versus `uid_hint`, local-session policy (ADR 2026-09-30 "Local Session Binding"), lost mode (security review 2026-11-10, PPHY-02 / GitHub #570: an armed latch refuses before the deadline check, answering `Unavailable`/`PolicyRefused`), `[auth] elevation` (DIPC-04 / GitHub #512: with `"deny"`, a service that is neither a known login or lock screen nor listed in `extra_face_services` is refused the same way, GitHub #927), deadline, template model binding (a `Foreign` template is answered `Unavailable`/`ModelUnavailable` here, without an attempt or a camera wake; GitHub #298), template account binding (a template whose recorded account no longer owns the UID, whose UID has no account, or whose account lookup fails or exceeds `ACCOUNT_LOOKUP_TIMEOUT_MS` = 250 ms is answered `Unavailable`/`InternalError` here, without an attempt or a camera wake; a template without a recorded account is not looked up; at most `MAX_ACCOUNT_LOOKUPS_IN_FLIGHT` = 4 lookups run at once, since a lookup that outlives its timeout keeps its blocking thread until NSS returns, and past that cap the check answers `Unavailable` without starting a lookup; the unit runs with `PrivateNetwork=yes`, so an NSS backend that needs the network (direct LDAP without a local caching daemon such as `sssd` or `nslcd`) cannot answer and every bound template is then `Unavailable`; GitHub #499, `crates/daemon/src/account_binding.rs`), shadow password lock (PSTKB-01 / GitHub #579: the account's recorded or resolved name is classified against `/etc/shadow`; a `!`/`*`-locked password is refused `Unavailable`/`PolicyRefused` here, before the reservation; `Undeterminable` — no shadow line, a malformed entry, a lookup timeout — never refuses, so NSS-only and `systemd-homed` accounts keep working), rate limit, missing template, camera wake + PAD consensus + match | `ProtocolError`/`UidMismatch`, `Unavailable`, or `Deny`; never `Allow` on an error path |
 | `RequestKind::PreviewFrame` | root peer, or an allow-listed UID with `[preview] enabled = true` and an active local seat session (`soos`, or `soos-remote` when `[preview] remote_view = true`) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, `authorize_preview`, peer cgroup origin (once per connection, §1.5), `remote_view` for a `soos-remote.service` peer, local seat session check, per-UID rate limit | standard `Response` with `ProtocolError`/`UidMismatch`, zero pixel bytes |
 | `RequestKind::LockState` | root peer for any UID (diagnostics), or an unprivileged peer for its own UID (GitHub #380) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, clock, per-peer-UID quota (`LOCK_STATE_MAX_REQUESTS_PER_SEC` = 8 per second, own limiter), local seat session of `uid_hint`, then the lock-state snapshot (`crates/daemon/src/lock_state.rs`, `Docs/IPC_PROTOCOL.md` §14). Never an attempt, a camera wake, an inference or an unlock | `ProtocolError`/`UidMismatch` or `RateLimited`; no session or clock error: `LockStateResponse { Idle, 0 }` |
 | `RequestKind::LockStateFace` | (GitHub #840) exactly as `RequestKind::LockState`, whose quota it shares | the `LockState` steps, then the face-in-view bit of `uid_hint` read beside the snapshot only for a local seat session (`Docs/IPC_PROTOCOL.md` §14.1). Never an attempt, a camera wake, an inference or an unlock | as `LockState`; the neutral answer is `LockStateFaceResponse { Idle, 0, face_in_view: false }` |
@@ -509,6 +540,7 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
 | `RequestKind::RemoteUnlockPermit` (GitHub #817, owner decision of 2026-12-19) | root peer for any UID, or an unprivileged peer declaring its own UID (same `SO_PEERCRED` rule as `Auth`; sent by `soos-remote` right before its `UnlockSession`) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, then lost mode (GitHub #908: an armed latch, in either location, or an expired dead-man rule refuses first, `Unavailable`/`PolicyRefused`, nothing recorded), then `[hwkey] mode` (`KeyMode::allows_remote_unlock`), then, only with `[proximity] tap_unlock = true`, the rate limit shared with the tap unlock (the row below; a permit is then recorded as an unlock attempt). Never a camera wake, an inference or an unlock; logged at `debug` only | `ProtocolError`/`UidMismatch`; `Unavailable`/`PolicyRefused` in lost mode; `Allow`/`PolicyRefused` when the mode permits a remote unlock (`off`, `fallback`; never a biometric match), `Deny`/`PolicyRefused` when it requires the key (`key_only`, `key_and_face`); with tap unlock on also the refusals of the row below |
 | `RequestKind::RemoteUnlockGate` (GitHub #684, owner decision of 2026-12-23: the rate limit shared by the proximity tap unlock and the remote unlock) | as `RemoteUnlockPermit` (sent by `soos-remote` in its place) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, lost mode first (as `RemoteUnlockPermit`, GitHub #908), `[hwkey] mode`, then, only with `[proximity] tap_unlock = true`, the `UnlockArbiterBoard` (clock, tap lockout of `uid_hint`, tap unlock in flight, 2 s interval since the last attempt of `uid_hint` on either path, at most 16 accounts); an `Allow` is recorded as an attempt of `uid_hint`. Never a camera wake, an inference or an unlock; logged at `debug` only | `ProtocolError`/`UidMismatch`; `Unavailable`/`PolicyRefused` (lost mode); `Deny`/`PolicyRefused` (key mode); `Allow`/`PolicyRefused`; `Deny`/`RateLimited` (interval or unlock in flight); `Unavailable`/`RateLimited` (tap lockout); `Unavailable`/`InternalError` (clock or board failure) |
 | `RequestKind::LostModeSign` (lost-mode sign of the lock screen, GitHub #908) | root peer for any UID, or an unprivileged peer declaring its own UID (same `SO_PEERCRED` rule as `Auth`; sent by `soos-lockstatus --lost-mode` and `soos-lock-widget`) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, the lock-screen quota (shared with `LockState`), then the latch probe and `[lost_mode] lock_screen_sign`. Read-only: never an attempt, a camera wake, an inference, an unlock or an arming; logged at `debug` only | `ProtocolError`/`UidMismatch`; `ProtocolError`/`RateLimited` beyond the quota or on a clock failure; otherwise `LostModeSignResponse` (`Docs/IPC_PROTOCOL.md` §20): `show` only while armed and the sign is on, the contact line only then. Never `Allow` |
+| `RequestKind::LastUnlock` (last way of opening, GitHub #921) | root peer for any UID, or an unprivileged peer declaring its own UID (same `SO_PEERCRED` rule as `Auth`; for `soos-remote`, which does not send it yet) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, the lock-screen quota (shared with `LockState` and `LostModeSign`), then the slot of the account in `UnlockGrants` (`crates/admission/src/unlock_grants.rs`). The slot is written after an `Allow` for a service that is not an elevation service was written to the client (face, security key, USB stick), after `UnlockSession` succeeded for an arrival, and after it succeeded or timed out for a tap. An older yes never replaces a newer one. One method and one time per account, at most 16 accounts, never served after 30 s; the slot stays in memory until the next opening, the next question after the 30 s, or the restart of the daemon. Read-only: never an attempt, a camera wake, an inference or an unlock, and nothing is decided from it; logged at `debug` only | `ProtocolError`/`UidMismatch`; `ProtocolError`/`RateLimited` beyond the quota or on a clock failure; otherwise `LastUnlockResponse` (`Docs/IPC_PROTOCOL.md` §21), the same whether lost mode is on or not. Never `Allow` |
 | `RequestKind::TapUnlockNotice` (GitHub #684, the activity notice of a proximity tap unlock) | root peer for any UID, or an unprivileged peer declaring its own UID (same `SO_PEERCRED` rule as `Auth`; polled by `soos-remote` while its Web Push is active) | wire validation, `SO_PEERCRED` UID versus `uid_hint`, then, only with `[proximity] tap_unlock = true`: clock, per-peer-UID quota (`TAP_NOTICE_MAX_REQUESTS_PER_SEC` = 2 per second, own limiter), the one record the tap driver writes after `UnlockSession`. Read-only: never an attempt, a camera wake, an inference, an unlock or a session lookup; logged at `debug` only | `ProtocolError`/`UidMismatch`; `Deny`/`PolicyRefused` with tap unlock off (no record exists); `Unavailable`/`InternalError` on a clock failure; `ProtocolError`/`RateLimited` beyond the quota; otherwise `TapUnlockNoticeResponse` (count, newest time, phone fingerprint; all zero without a tap unlock). Never `Allow` |
 | `Event` (`PasswordFailed`) | root peer for any UID, any other peer for itself from a local seat session | camera capture present (evidence enabled), remote-login service, target UID versus peer UID, event quota (per account; per service and target for root), local seat session of an unprivileged peer (GitHub #511, #514, #529) | dropped with a throttled `warn` (remote services: `debug`); events never get a response |
 | Presence auto-unlock (no message; daemon-internal, GitHub #323) | nobody: the daemon itself, for the owner of one locked local session | kill switch, logind snapshot (bound + `LockedHint`), lock grace and scan interval, per-user presence opt-in (GitHub #516), template binding (model, and recorded account equal to the logind owner name, GitHub #499), account guard, lid/screen gates, PAM priority, rate-limit reserve, camera wake + PAD consensus + match, the "absence seen" arm of the lock period (GitHub #516), fresh logind re-check, fresh account check, kill-switch re-check, then `UnlockSession` (§6) | no unlock; the locker and its password path are untouched |
@@ -551,6 +583,11 @@ has just created, before it restarts the daemon (`Docs/PACKAGING_AND_PROVISIONIN
    decays toward `DEFAULT_INFERENCE_ESTIMATE_MS` (`InferenceEstimator::decay_toward_default`,
    GitHub #315), so a slow warm-up pass cannot disable face authentication for 1000 ms PAM
    stacks until a restart; that request itself still fails closed (`Unavailable` / `Timeout`).
+   The estimate can be wrong, so a PAM request also stops waiting for an inference in flight at its
+   deadline (`consensus::run_face_consensus`, ADR 2026-12-26 "A Face Denial Never Waits for a Late
+   Inference"): the capture is not recorded, the denial leaves on time with the verdict and reason a
+   spoof veto shows to a non-root peer (VPAD-01), and the inference ends in the background, keeping its slot until then. A presence scan answers
+   nobody and still waits.
 5. The socket is bound (§1.2). When started by systemd (`Type=notify`, `NOTIFY_SOCKET` set) the
    daemon then sends `READY=1` through `soos_daemon::sd_notify`; only then does systemd start
    units ordered after it (`display-manager.service`). A sent notification is logged once as
@@ -1133,7 +1170,7 @@ ADR 2026-12-12 "Presence Absence Lock (Maximum Security Mode)".
   applications cannot open it in this mode, §6.3), and one PAD consensus runs every
   `scan_interval_ms` (CPU and battery drain on a laptop). False locks happen in poor light, with
   strong backlight, with the owner out of frame (standing, leaning far aside) or with a second
-  person in the frame; the IR sensor reduces the first ones. A closed lid locks (a docked laptop
+  person in the frame. A closed lid locks (a docked laptop
   used lid closed cannot use this mode). Raise `absence_lock_delay_s` to trade speed for fewer
   false locks.
 - **Visibility.** `soos-admin status` prints an `Absence Lock:` line from `daemon.toml`: `off`, or
@@ -1203,7 +1240,7 @@ Source of truth: `crates/presence-core/src/sonar.rs` (`SonarScheduler`, pure),
   `sonar_enabled = true` without the absence lock); it reads `daemon.toml` only, never anything of
   the owner's session (`systemctl --user status soos-sonar-helper` as the owner shows the helper,
   whose calibration refusals are printed by `soos-sonar-helper --calibrate` and in the user
-  journal). The GUI telemetry card shows a read-only `Sonar:` row while it is on.
+  journal). The analysis tile of Live in the app shows a read-only "Ultrasonic sensing" row while it is on.
 - **Turning it on (GitHub #819 PR 4).** Experimental, off by default; some young people and most
   pets can hear the 18-21 kHz tones. `sudo soos-admin sonar on [--max-unconfirmed-s N]` (refused
   unless `absence_lock = "on"`, the startup rule; the bound is checked against `10..=300`, the
@@ -1218,6 +1255,38 @@ Source of truth: `crates/presence-core/src/sonar.rs` (`SonarScheduler`, pure),
   `Docs/SONAR_HELPER_CRATE.md` §5.1) and `systemctl --user enable --now
   soos-sonar-helper.service`. Neither soos-admin nor setup plays a tone or starts the helper.
 - **Not done yet.** Hardware validation (PR 5).
+
+### 6.8 Colour Cameras Only (ADR 2026-12-26 "Colour Cameras Only Until Infrared Is Proven")
+
+- **Rule.** Only a camera classified as a colour camera may unlock, enrol or feed presence. No setting
+  re-enables infrared in an installed build. No liveness or match threshold changed.
+- **Infrared-only machine, or `camera_device` set to an infrared node.** Face authentication is
+  unavailable, PAM returns `PAM_IGNORE` and the password is asked. The daemon logs the reason at
+  start (`pipeline_camera_refusal`) and keeps looking, at most every 5 s: a colour camera plugged in later is used
+  without a restart in auto mode. An explicit device is never replaced by another one.
+- **Pictures without colour.** An infrared node that calls itself a colour camera, a black-and-white
+  print, or the owner in very little light gives `VisionError::NoColour`: the capture is unusable, like
+  a frame without a face. It never passes and is not counted as an attack. The content of `RGB24` pictures is
+  not checked: a camera that streams that format has only the camera check above.
+- **Absence lock.** While the machine has cameras but no usable colour one, `absence_lock = "on"` is
+  held (`PresenceWorker::with_camera_refusal_check`), with a warning: the session is **not** locked when
+  the owner leaves. Otherwise "camera unavailable" would lock the session again after every unlock.
+  The check is repeated at each due sample until a camera has worked once, so a camera that appears after the
+  start is handled. From then on a busy or unplugged camera locks as before. A laptop with a built-in
+  infrared camera whose colour webcam was already absent when the daemon started is in the first case:
+  the mode is off there until the webcam has worked.
+- **After an upgrade.** On a machine that used to prefer its infrared camera, the enrolled face may not
+  match a colour picture. With `absence_lock = "on"` the session then locks again after each unlock:
+  enrol again (`sudo soos-enroll enroll`), or set `absence_lock = "off"` first. The daemon logs a
+  warning at start.
+- **Limits of the recognition.** A webcam that offers no picture larger than 640x400 looks like an
+  infrared sensor and is refused, and so is a camera with `IR` in its name, unless a greyscale-only
+  camera has the same name (the two halves of one module).
+- **Existing templates** stay valid. A template that does not record a colour enrolment is counted in one
+  log line at start; `soos-enroll list` names it.
+- **Little measured.** One session on one PC (2026-12-27, matrix CCO20): no phone photo, phone video or
+  paper print passed, and about one real picture in six was judged as an attack. This is not a calibration
+  (matrix PH5, PVA9), and this rule does not change the liveness model or its threshold.
 
 ## 7. Lock-Screen State Snapshot (GitHub #380)
 
@@ -1296,8 +1365,10 @@ success record wait for the key's `Allow`; `fallback` only on `Unavailable` /
 `CameraUnavailable`. Every other answer is sent unchanged. A key `Allow` restarts the dead-man
 countdown in every mode. The key step (`KeyUnlock::run`, one ceremony at a time per account; the
 key I/O phases are serialized, each bounded, and never held while the PAM module is asked for
-the PIN) finds the plugged key holding one of the account's credentials with a silent assertion (at
-most 4 devices, each opened by identity), reads its PIN retries (never relayed below 3; read again
+the PIN) finds the plugged key that proves it holds one of the account's credentials: a silent
+assertion over a fresh challenge, verified against the public key of the store (at most 4 devices,
+each opened by identity; one that does not verify is passed over before anything about the PIN is
+exchanged, GitHub #928, and when no key qualifies the answer is then `Deny` / `PolicyRefused` without a prompt). It then reads the key's PIN retries (never relayed below 3; read again
 under the key lock right before the PIN hash reaches the key, review MINOR-1 of #817 PR 3), relays the PIN protocol 2 messages of
 `Docs/IPC_PROTOCOL.md` §15, issues a single-use unlock challenge, runs the assertion (touch and PIN
 required), verifies it, commits its counter, and only then calls `soos_hwkey::decide`. A key `Allow`

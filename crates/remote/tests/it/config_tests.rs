@@ -16,11 +16,11 @@
 )]
 
 use std::ffi::OsStr;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
 
+use crate::common::passkey::{tempdir_0755, write_file_mode};
 use soos_remote::config::{
     check_not_root, default_config_path, load_config, parse_config, ConfigError, RemoteConfig,
     TailscaleLogin,
@@ -524,10 +524,10 @@ fn test_rmc_default_config_path_prefers_xdg_config_home() {
 /// `TooLarge`, exactly `MAX_CONFIG_BYTES` → parsed.
 #[test]
 fn test_rmc_load_config_reads_a_bounded_file() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let runtime = Some(Path::new(RUNTIME_DIR));
     let path = dir.path().join("remote.toml");
-    fs::write(&path, "allowed_logins = [\"Owner@Example.com\"]\n").unwrap();
+    write_file_mode(&path, b"allowed_logins = [\"Owner@Example.com\"]\n", 0o644);
     let config = load_config(&path, runtime).unwrap();
     assert_eq!(config.allowed_logins, vec![login("owner@example.com")]);
 
@@ -547,11 +547,11 @@ fn test_rmc_load_config_reads_a_bounded_file() {
     exact.push('\n');
     assert_eq!(exact.len(), MAX_CONFIG_BYTES);
     let exact_path = dir.path().join("exact.toml");
-    fs::write(&exact_path, &exact).unwrap();
+    write_file_mode(&exact_path, exact.as_bytes(), 0o644);
     assert!(load_config(&exact_path, runtime).is_ok());
 
     let over_path = dir.path().join("over.toml");
-    fs::write(&over_path, format!("{exact}#")).unwrap();
+    write_file_mode(&over_path, format!("{exact}#").as_bytes(), 0o644);
     assert_eq!(
         load_config(&over_path, runtime),
         Err(ConfigError::TooLarge {
@@ -560,7 +560,7 @@ fn test_rmc_load_config_reads_a_bounded_file() {
     );
     // Far larger than the bound: still `TooLarge`, never read in full.
     let huge_path = dir.path().join("huge.toml");
-    fs::write(&huge_path, vec![b'#'; MAX_CONFIG_BYTES * 8]).unwrap();
+    write_file_mode(&huge_path, &vec![b'#'; MAX_CONFIG_BYTES * 8], 0o644);
     assert_eq!(
         load_config(&huge_path, runtime),
         Err(ConfigError::TooLarge {
@@ -569,7 +569,7 @@ fn test_rmc_load_config_reads_a_bounded_file() {
     );
     // Parse errors propagate unchanged.
     let empty_path = dir.path().join("empty.toml");
-    fs::write(&empty_path, "allowed_logins = []\n").unwrap();
+    write_file_mode(&empty_path, b"allowed_logins = []\n", 0o644);
     assert_eq!(
         load_config(&empty_path, runtime),
         Err(ConfigError::NoAllowedLogins)

@@ -769,7 +769,7 @@ fn refusal(id: [u8; 32], verdict: Verdict, reason: ReasonClass, issued: u64) -> 
 }
 
 fn fake(answer: Answer) -> Fake {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let path = dir.path().join("daemon.sock");
     let listener = UnixListener::bind(&path).unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -990,7 +990,7 @@ async fn test_ptn10_silent_or_missing_daemon_is_bounded() {
         "{:?}",
         started.elapsed()
     );
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let absent = DaemonTapNoticeClient::new(dir.path().join("absent.sock"), own_uid());
     assert_eq!(absent.poll().await, Err(TapNoticeError::Io));
 }
@@ -1069,7 +1069,7 @@ impl TapNoticeSource for Scripted {
 /// the tap notice source wired when given.
 async fn start(transport: Option<&FakeTransport>, source: Option<Arc<Scripted>>) -> Harness {
     let frozen = FrozenClock::hold();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempdir_0755();
     let root = dir.path().to_path_buf();
     let path = root.join("remote.sock");
     let store_path = root.join(CREDENTIALS_FILE_NAME);

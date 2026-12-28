@@ -9,9 +9,13 @@
 //! `O_NOFOLLOW | O_NONBLOCK`, check the descriptor with `fstat` (regular file, owned by the
 //! user, not group- or other-writable, at most [`MAX_SETTING_BYTES`]) and read through a
 //! bounded `take`. The only writer ([`set_enabled`], used by `soos-gui`) goes through the
-//! owner-checked lock and atomic write of `soos-companion-state`. Nothing here logs.
+//! owner-checked lock and atomic write of `soos-companion-state`. [`design`] holds the second
+//! setting, the design of the GNOME lock screen (GitHub #924), under the same rules. Nothing here
+//! logs.
 
 #![forbid(unsafe_code)]
+
+pub mod design;
 
 use std::ffi::OsStr;
 use std::fs::{DirBuilder, File, Metadata, OpenOptions};
@@ -370,6 +374,49 @@ where
     R: Deref,
     R::Target: Fn(&mut [u8]) -> Result<(), E>,
 {
+    // Read under the lock: a valid density is kept, anything untrusted falls back to 124.
+    write_locked(path, uid, random, || {
+        encode_setting(Setting {
+            enabled,
+            density: trusted_density(path, uid),
+        })
+    })
+}
+
+/// Writes how many dots the eyes have, under the same rules; they stay on or off.
+///
+/// # Errors
+///
+/// [`WriteError`].
+pub fn set_density<R, E>(
+    path: &Path,
+    uid: u32,
+    density: Density,
+    random: &R,
+) -> Result<(), WriteError>
+where
+    R: Deref,
+    R::Target: Fn(&mut [u8]) -> Result<(), E>,
+{
+    write_locked(path, uid, random, || {
+        encode_setting(Setting {
+            enabled: matches!(read_setting(path, uid).0, LockEyes::On(_)),
+            density,
+        })
+    })
+}
+
+/// Writes `text()`, called under `<path>.lock`, atomically (0600). Root is refused.
+fn write_locked<R, E>(
+    path: &Path,
+    uid: u32,
+    random: &R,
+    text: impl FnOnce() -> String,
+) -> Result<(), WriteError>
+where
+    R: Deref,
+    R::Target: Fn(&mut [u8]) -> Result<(), E>,
+{
     if uid == 0 {
         return Err(WriteError::Root);
     }
@@ -388,10 +435,7 @@ where
     let lock = try_lock_file(path, uid)
         .map_err(map_state_error)?
         .ok_or(WriteError::Locked)?;
-    // Read under the lock: a valid density is kept, anything untrusted falls back to 124.
-    let density = trusted_density(path, uid);
-    let text = encode_setting(Setting { enabled, density });
-    let written = write_atomic(path, soos_dir, text.as_bytes(), random).map_err(map_state_error);
+    let written = write_atomic(path, soos_dir, text().as_bytes(), random).map_err(map_state_error);
     drop(lock);
     written
 }

@@ -15,7 +15,8 @@
 //!
 //! The key step is the PIN blind relay ([`KeyUnlock::run`], one ceremony per account at a time,
 //! the key I/O serialized but never held while the PAM module is asked anything): the daemon
-//! finds the plugged key holding one of the user's credentials, refuses a key with fewer than
+//! finds the plugged key that proves it holds one of the user's credentials (a silent assertion
+//! verified against the store, GitHub #928), refuses a key with fewer than
 //! [`KEY_MIN_PIN_RETRIES`] PIN retries left (review MAJOR-2), sends its key-agreement point to `pam_soos.so`,
 //! forwards the encrypted PIN hash to the key and the encrypted PIN token back, and runs the
 //! assertion with the `pinUvAuthParam` the PAM module computed over the daemon's single-use
@@ -42,8 +43,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use soos_hwkey::{
-    decide, verify_unlock, ChallengeBook, FaceOutcome, KeyFactor, KeyId, KeyMode, KeyPolicy,
-    PadError, Purpose, RefuseReason, UserName, Verdict as KeyVerdict,
+    decide, verify_unlock, ChallengeBook, CredentialStore, FaceOutcome, KeyFactor, KeyId, KeyMode,
+    KeyPolicy, PadError, Purpose, RefuseReason, UserName, Verdict as KeyVerdict,
 };
 use soos_hwkey_adapter::{
     supports_relay, unlock_with_stick, AssertionRequest, AuthenticatorError, CredentialStoreFile,
@@ -55,7 +56,9 @@ use soos_protocol::key_relay::{
     decode_key_pin_hash, decode_key_pin_param, sec1_point, split_sec1_point, KeyPinChallenge,
     KeyPinToken, KEY_RELAY_PIN_PROTOCOL,
 };
-use soos_protocol::types::{ReasonClass, RequestId, Response, Verdict, CURRENT_VERSION};
+use soos_protocol::types::{
+    ReasonClass, RequestId, Response, UnlockMethod, Verdict, CURRENT_VERSION,
+};
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tokio::time::timeout;
@@ -80,13 +83,15 @@ pub type RelayKey = Box<dyn PinRelay + Send>;
 
 /// Finds the plugged key that holds one of the user's credentials.
 pub trait KeyOpener: Send + Sync + 'static {
-    /// The key answering a silent assertion for `allow_list`.
+    /// The key that proved, with a silent assertion verified against `store`, that it holds an
+    /// active credential of `user`.
     ///
     /// # Errors
     /// [`AuthenticatorError::NoCredentials`] when no plugged key holds one, or the error met.
     fn open_holding(
         &self,
-        allow_list: &[&[u8]],
+        store: &CredentialStore,
+        user: &UserName,
         deadline: Instant,
     ) -> Result<RelayKey, AuthenticatorError>;
 }
@@ -108,11 +113,12 @@ impl SystemKeyOpener {
 impl KeyOpener for SystemKeyOpener {
     fn open_holding(
         &self,
-        allow_list: &[&[u8]],
+        store: &CredentialStore,
+        user: &UserName,
         deadline: Instant,
     ) -> Result<RelayKey, AuthenticatorError> {
         let key =
-            HidrawRelayOpener::new(self.class_dir.clone()).open_holding(allow_list, deadline)?;
+            HidrawRelayOpener::new(self.class_dir.clone()).open_holding(store, user, deadline)?;
         Ok(Box::new(key))
     }
 }
@@ -261,7 +267,8 @@ fn key_error(error: AuthenticatorError) -> (Verdict, ReasonClass) {
         AuthenticatorError::PinInvalid
         | AuthenticatorError::PinBlocked
         | AuthenticatorError::PinAuthInvalid
-        | AuthenticatorError::NoCredentials => (Verdict::Deny, ReasonClass::PolicyRefused),
+        | AuthenticatorError::NoCredentials
+        | AuthenticatorError::Unproven => (Verdict::Deny, ReasonClass::PolicyRefused),
         _ => (Verdict::Unavailable, ReasonClass::InternalError),
     }
 }
@@ -384,6 +391,7 @@ impl KeyUnlock {
 
     /// Runs the relay on `stream` for `start` and returns the final verdict. `step_timeout`
     /// bounds every step but the PIN entry (each write, the `pinUvAuthParam` read, the touch).
+    /// `opened_by` receives the factor that decided, on `Allow` only (GitHub #921).
     ///
     /// # Errors
     /// [`RelayAborted`] when the connection failed; nothing more is sent.
@@ -393,6 +401,7 @@ impl KeyUnlock {
         start: KeyRelayStart,
         account_name: AccountNameFn,
         step_timeout: Duration,
+        opened_by: &mut Option<UnlockMethod>,
     ) -> Result<(Verdict, ReasonClass), RelayAborted> {
         let Some(_in_flight) = self.enter(start.uid) else {
             warn!("Security key unlock already in progress for this account; refusing (fallback to the next PAM module)");
@@ -408,12 +417,13 @@ impl KeyUnlock {
         // 0. A plain stick (with the face only): a mounted stick of the account decides.
         if self.policy.plain_stick() && start.face == FaceOutcome::Matched {
             if let Some(verdict) = self.stick_step(&user, start.face, step_timeout).await {
+                *opened_by = (verdict.0 == Verdict::Allow).then_some(UnlockMethod::UsbStick);
                 return Ok(verdict);
             }
         }
 
-        // 1. The plugged key holding one of the user's credentials, its PIN retries (never
-        // relayed below the floor) and its point.
+        // 1. The plugged key that proved one of the user's credentials, then its PIN retries
+        // (never relayed below the floor) and its point.
         let Some(device) = self.device_lock(step_timeout).await else {
             return Ok((Verdict::Unavailable, ReasonClass::RateLimited));
         };
@@ -425,11 +435,10 @@ impl KeyUnlock {
                 .checked_add(Duration::from_millis(KEY_OPEN_TIMEOUT_MS))
                 .ok_or(AuthenticatorError::Protocol)?;
             let loaded = store.load().map_err(|_| AuthenticatorError::Protocol)?;
-            let allow = loaded.allow_list(&open_user);
-            if allow.is_empty() {
+            if loaded.allow_list(&open_user).is_empty() {
                 return Err(OpenError::Key(AuthenticatorError::NoCredentials));
             }
-            let mut key = opener.open_holding(&allow, deadline)?;
+            let mut key = opener.open_holding(&loaded, &open_user, deadline)?;
             let info = key.relay_info(deadline)?;
             if !supports_relay(&info) {
                 return Err(OpenError::Key(AuthenticatorError::Protocol));
@@ -650,6 +659,7 @@ impl KeyUnlock {
         match decide(&self.policy, &user, committed.factor(), start.face) {
             KeyVerdict::Allow => {
                 info!(mode = self.mode().as_str(), "Security key unlock verified");
+                *opened_by = Some(UnlockMethod::SecurityKey);
                 Ok((Verdict::Allow, ReasonClass::FaceMatch))
             }
             KeyVerdict::Refuse(reason) => Ok(refusal(reason)),

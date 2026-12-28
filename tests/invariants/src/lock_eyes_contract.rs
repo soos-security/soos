@@ -62,7 +62,7 @@ fn exists(rel: &str) -> bool {
 
 /// QML or JS text without `//` line comments and `/* */` block comments (a `//` inside a
 /// string literal, such as a `file:///` URL, is kept).
-fn code_only(text: &str) -> String {
+pub(crate) fn code_only(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let bytes: Vec<char> = text.chars().collect();
     let mut i = 0;
@@ -759,7 +759,10 @@ fn test_ley16_crate_registered_and_documented() {
         );
     }
     assert!(section_14().contains("SOOS_LOCK_EYES"));
-    for crate_manifest in ["crates/lockstatus/Cargo.toml", "crates/gui/Cargo.toml"] {
+    for crate_manifest in [
+        "crates/lockstatus/Cargo.toml",
+        "crates/gui-onboarding/Cargo.toml",
+    ] {
         assert!(
             read(crate_manifest).contains("soos-lock-eyes = { workspace = true }"),
             "{crate_manifest} depends on soos-lock-eyes"

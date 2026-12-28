@@ -169,7 +169,8 @@ impl CommittedUnlock {
     }
 }
 
-/// A verified silent presence check: arms the removal lock, never unlocks.
+/// A verified silent presence check: arms the removal lock or picks the key of an unlock (GitHub
+/// #928), never unlocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PresenceProof {
     key_id: KeyId,

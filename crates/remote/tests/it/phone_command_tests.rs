@@ -240,6 +240,26 @@ fn test_atw6_phone_lines_layout() {
     assert_eq!(with_code.len(), 1);
 }
 
+/// The desktop app reads the symbol out of this output (GitHub #920): its tests use this very text.
+#[test]
+fn test_atw6_the_desktop_app_reads_this_very_output() {
+    let mut said = phone_lines(RP_ID, &scripted_code()).unwrap().join("\n");
+    said.push('\n');
+    assert_eq!(said, include_str!("../../../gui/tests/phone_code.txt"));
+}
+
+/// It also says how long the code lasts and when no phone can be added, with numbers of its own.
+#[test]
+fn test_atw6_the_desktop_app_has_the_same_bounds() {
+    let app = include_str!("../../../gui-onboarding/src/phone_link.rs");
+    let most = format!(
+        "pub const MOST_PHONES: usize = {};",
+        soos_remote::MAX_PASSKEYS
+    );
+    let life = format!("life: Duration::from_secs({ENROLL_CODE_TTL_S}),");
+    assert!(app.contains(&most) && app.contains(&life));
+}
+
 // ---------------------------------------------------------------------------------------
 // Shared code issuance (enroll-code and phone)
 // ---------------------------------------------------------------------------------------
@@ -671,4 +691,76 @@ fn test_dba8_passkeys_list_shows_each_credential_kind() {
         assert!(!stdout.contains(&b64url(&auth.credential_id)), "{stdout:?}");
         assert!(!stdout.contains(&b64url(&auth.public_key())), "{stdout:?}");
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// `soos-remote check-config` (GitHub #920.6, matrix DUI141): the desktop app asks it before a new
+// file takes the place of the old one.
+// ---------------------------------------------------------------------------------------
+
+/// Every entry below `dir`, with its bytes.
+fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path.clone());
+                found.push((path, Vec::new()));
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                found.push((path, bytes));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// DUI141: an accepted file gives exactly one fixed line and exit 0, and nothing is written,
+/// not even the passkey store, the lock file or the socket.
+#[test]
+fn test_dui141_check_config_accepts_with_one_line_and_touches_nothing() {
+    if is_root() {
+        return;
+    }
+    let fixture = fixture(Some(RP_ID));
+    let before = tree(fixture.dir.path());
+    let output = run_cli(&fixture, &["check-config"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"soos-remote-config: accepted\n");
+    assert_eq!(soos_remote::CONFIG_ACCEPTED, "soos-remote-config: accepted");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(tree(fixture.dir.path()), before);
+}
+
+/// DUI141: what the service refuses at its start is refused, with exit 78 and one fixed line that
+/// says no value of the file: a key without what it needs, an unknown key, a file that others can read.
+#[test]
+fn test_dui141_check_config_refuses_what_the_service_refuses() {
+    if is_root() {
+        return;
+    }
+    for added in [
+        "push_notifications = true\n",
+        "camera_view_funnel = true\n",
+        "no_such_key = true\n",
+        "ring = \"yes\"\n",
+        "[android]\nno_such_key = true\n",
+    ] {
+        let fixture = fixture(Some(RP_ID));
+        let text = fs::read_to_string(&fixture.config).unwrap();
+        fs::write(&fixture.config, format!("{text}{added}")).unwrap();
+        let output = run_cli(&fixture, &["check-config"]);
+        assert_eq!(output.status.code(), Some(78), "{added}");
+        assert_eq!(output.stdout, b"soos-remote-config: refused\n", "{added}");
+        // The service itself says nothing on stdout.
+        assert!(run_cli(&fixture, &[]).stdout.is_empty(), "{added}");
+    }
+    let fixture = fixture(Some(RP_ID));
+    fs::set_permissions(&fixture.config, fs::Permissions::from_mode(0o622)).unwrap();
+    let output = run_cli(&fixture, &["check-config"]);
+    assert_eq!(output.status.code(), Some(78));
+    assert_eq!(output.stdout, b"soos-remote-config: refused\n");
 }

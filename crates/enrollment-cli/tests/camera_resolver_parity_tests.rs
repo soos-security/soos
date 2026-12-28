@@ -57,7 +57,6 @@ impl CameraEnumerator for FakeEnumerator {
     }
 }
 
-const IR_ALIAS: &str = "/dev/v4l/by-id/usb-CCC_Cam_IR-video-index0";
 const RGB_ALIAS: &str = "/dev/v4l/by-id/usb-BBB_Cam_RGB-video-index0";
 
 fn write_config(dir: &Path, body: &str) -> PathBuf {
@@ -67,9 +66,9 @@ fn write_config(dir: &Path, body: &str) -> PathBuf {
 }
 
 #[test]
-fn test_no_config_prefers_ir_for_daemon_cli_and_gui() {
+fn test_no_config_uses_the_colour_camera_for_daemon_cli_and_gui() {
     let daemon_choice = resolve_camera_device(None, SensorPreference::default(), &FakeEnumerator);
-    assert_eq!(daemon_choice.path, PathBuf::from(IR_ALIAS));
+    assert_eq!(daemon_choice.path, PathBuf::from(RGB_ALIAS));
 
     // No daemon.toml at all.
     let tmp = tempfile::tempdir().unwrap();
@@ -104,14 +103,14 @@ fn test_cli_default_sentinel_handled_like_auto() {
         let resolved = resolve_camera_device_from_config_with(None, Some(&cfg), &FakeEnumerator);
         assert_eq!(
             resolved,
-            PathBuf::from(IR_ALIAS),
+            PathBuf::from(RGB_ALIAS),
             "camera_device = '{value}' must auto-detect like the daemon"
         );
     }
     for cli in ["auto", "default"] {
         let resolved =
             resolve_camera_device_from_config_with(Some(PathBuf::from(cli)), None, &FakeEnumerator);
-        assert_eq!(resolved, PathBuf::from(IR_ALIAS));
+        assert_eq!(resolved, PathBuf::from(RGB_ALIAS));
     }
 }
 

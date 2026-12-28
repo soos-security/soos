@@ -39,6 +39,8 @@ soos-hwkey-adapter = { workspace = true }
 soos-bluez-pairing = { workspace = true }
 # On-curve check of the phone's P-256 public key before it is stored (GitHub #682)
 p256 = { workspace = true }
+# The settings that the desktop app saves (`settings apply`, GitHub #920.6)
+soos-settings = { workspace = true }
 # `[presence] absence_lock*` of `daemon.toml` for the `Absence Lock:` line of `status` (GitHub #811)
 toml = { workspace = true }
 
@@ -50,7 +52,9 @@ soos-hwkey-adapter = { workspace = true, features = ["mock"] }
 soos-hwkey = { workspace = true, features = ["test-support"] }
 # PSTKC-01 (GitHub #581): pins the `gdm` flag rule to `PamConfig::is_disabled`.
 soos-pam = { workspace = true }
-soos-camera-v4l = { workspace = true, features = ["mock-camera"] }
+# The tests that still cover the infrared path opt in to it (ADR 2026-12-26 "Colour Cameras Only
+# Until Infrared Is Proven"); a dev-dependency feature never reaches a normal build.
+soos-camera-v4l = { workspace = true, features = ["mock-camera", "infrared-lab"] }
 
 [lints]
 workspace = true

@@ -1020,7 +1020,10 @@ fn test_atw5_no_apk_key_hash_origin_left() {
             );
         }
     }
-    for (path, text) in rust_files(GUI_SRC) {
+    for (path, text) in [GUI_SRC, "crates/gui-onboarding/src"]
+        .into_iter()
+        .flat_map(rust_files)
+    {
         for forbidden in [
             "FunnelRequiredByAndroid",
             "FUNNEL_ANDROID_NOTE",

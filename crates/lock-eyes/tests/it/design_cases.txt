@@ -1,0 +1,29 @@
+# One case per line: the expected word ("-" when invalid), a tab, the file (\n, \r and \t escaped).
+# Read by crates/lock-eyes/tests/it/design_tests.rs and tests/invariants/src/lockscreen_gnome_designs_contract.rs.
+curtain	design = "curtain"\n
+banner	design = "banner"\n
+eyes	design = "eyes"\n
+off	design = "off"\n
+eyes	design = "eyes"
+eyes	design="eyes"\n
+eyes	  design\t =  "eyes" \t\n
+eyes	# a comment\n\n   \n  # another\ndesign = "eyes"\n\n
+eyes	# a comment\r\ndesign = "eyes"\r\n
+-	
+-	\n\n
+-	# design = "eyes"\n
+-	design = eyes\n
+-	design = 'eyes'\n
+-	design = "Eyes"\n
+-	design = "eyes" # why\n
+-	design = "card"\n
+-	design = ""\n
+-	design = "eyes\n
+-	design "eyes"\n
+-	DESIGN = "eyes"\n
+-	designs = "eyes"\n
+-	design = "eyes"\ndesign = "off"\n
+-	design = "eyes"\nenabled = true\n
+-	[lock]\ndesign = "eyes"\n
+-	design = "eyes"x\n
+-	{"design": "eyes"}\n

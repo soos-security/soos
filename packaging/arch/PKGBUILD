@@ -62,6 +62,7 @@ package() {
             "${pkgdir}/usr/share/gnome-shell/extensions/soos-lockscreen@soos/${_f}"
     done
     install -Dm644 "packaging/lockscreen/hyprlock-soos.conf" "${pkgdir}/usr/share/soos/lockscreen/hyprlock-soos.conf"
+    install -Dm644 "packaging/lockscreen/soos-banner.png" "${pkgdir}/usr/share/soos/lockscreen/soos-banner.png"
     # KDE Plasma 6 lock screen wallpaper (GitHub #352 item 5, Docs/LOCKSCREEN_WIDGET.md section 15).
     for _f in metadata.json contents/ui/main.qml contents/ui/SoosCard.qml contents/ui/SoosFeed.qml contents/ui/once.js; do
         install -Dm644 "packaging/kde/org.soos.lockscreen/${_f}" \
@@ -74,6 +75,11 @@ package() {
     done
     for _f in packaging/quickshell/SoosLockEyes/core/*.mjs; do
         install -Dm644 "${_f}" "${pkgdir}/usr/share/soos/quickshell/SoosLockEyes/core/${_f##*/}"
+    done
+    # The lock-screen designs of KDE Plasma and quickshell (GitHub #1008, same page, section 17).
+    for _f in SoosDesigns.qml Curtain.qml Banner.qml Eyes.qml DesignsFeed.qml designs.js; do
+        install -Dm644 "packaging/quickshell/SoosLockDesigns/${_f}" \
+            "${pkgdir}/usr/share/soos/quickshell/SoosLockDesigns/${_f}"
     done
     # Dedicated polkit actions for the pkexec dialogs of the soos binaries (GitHub #758).
     install -Dm644 "packaging/polkit/org.soos.policy" "${pkgdir}/usr/share/polkit-1/actions/org.soos.policy"

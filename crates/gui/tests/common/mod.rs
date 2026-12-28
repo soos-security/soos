@@ -14,10 +14,18 @@
     reason = "Shared test helpers: each suite of the target uses the items it needs"
 )]
 
-/// The build-time `SOOS_BINDIR` validation of `crates/gui/build.rs`, the code under test of
+/// The build-time `SOOS_BINDIR` validation of `crates/gui-onboarding/build.rs`, the code under test of
 /// `program_path_tests` (included from outside the tests directory, one copy).
-#[path = "../../build_support/bindir.rs"]
+#[path = "../../../gui-onboarding/build_support/bindir.rs"]
 pub mod bindir;
+
+/// What the app reads about a PC.
+pub mod companion;
+/// One page of the interface without a window.
+pub mod own_edit;
+pub mod page_bench;
+pub mod reading;
+pub mod sources;
 pub mod stamps;
 
 use std::time::{Duration, Instant};

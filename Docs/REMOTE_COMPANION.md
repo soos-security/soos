@@ -157,7 +157,8 @@ sign-in screen; the passkey login (`POST /api/auth/login/options` and `/verify`)
 are served on the tailnet too, with the caller's own limiter key and challenge pool, and the
 session cookie is the Funnel one (8 h absolute lifetime). The read routes (status, events,
 alerts, notification devices, camera state, battery, offline history, passkeys, auth state)
-stay open on the tailnet without signing in, and the routes that verify a fresh passkey per
+stay open on the tailnet without signing in. One read is not: the history of locks and unlocks
+(`GET /api/activity`, section 2s) says when you were at the PC, so it needs a web session. The routes that verify a fresh passkey per
 action (unlock, lost mode, camera start, ring start, intruder disarm) or an enrollment code
 (registration) are unchanged. Without `rp_id` no passkey and so no session can exist: those
 routes keep their one-tap tailnet behaviour (the self-origin refusal still applies).
@@ -194,7 +195,7 @@ Consequences:
   `Origin` equal to `https://<rp_id>` (required, not optional).
 - Every API read (`GET`/`HEAD` of `/api/status`, `/api/events`, `/api/auth/state`, `/api/alerts`,
   `/api/push`, `/api/camera`, `/api/camera/stream/<token>`, `/api/battery`, `/api/offline`,
-  `/api/passkeys`) needs
+  `/api/activity`, `/api/passkeys`) needs
   at most one `Sec-Fetch-Site`, equal to `same-origin` or `none`, on both paths; anything else
   (`same-site`, `cross-site`, an unknown or repeated value) is `403 forbidden`. `/api/events` also
   needs at most one `Sec-Fetch-Dest`, equal to `empty`, so a navigation or a download never holds
@@ -418,6 +419,7 @@ allow_unlock = true               # optional, section 2a
    |---|---|---|
    | `soos-remote enroll-code` | the code as `XXXXX-XXXXX` and where to type it | `0`; `78` without `rp_id` |
    | `soos-remote phone` | the pairing QR code, its URL and one instruction line | `0`; `2` without `rp_id` |
+   | `soos-remote check-config` | `soos-remote-config: accepted` or `soos-remote-config: refused`, for the file of `--config`: the rules of the start, no store, no socket, no network (the reason goes to the log, without a value) | `0`; `78` when refused |
 2. **Publish the socket on the internet** (owner action; neither the installer nor any
    agent runs `tailscale`):
 
@@ -1127,7 +1129,9 @@ approved picture is `Docs/prototypes/phone_app_prototype.html`; the movements ar
   have does so too. All digits have the same width. The name of the file is the start of its SHA-256, and this answer
   alone is kept by the browser (`Cache-Control: private, max-age=31536000, immutable`, only with status `200`).
   `scripts/build_fonts.py` makes the file from the official release; licence OFL 1.1 in `LICENSES/Geist-OFL.txt`.
-- **Icons.** `icon.svg` (also the favicon) is the owner's star mark. `apple-touch-icon.png`
+- **Icons.** `icon.svg` (also the favicon) is the owner's star mark: the blue square with the two
+  pale star spikes on top, no shape edge to edge with another (ADR 2026-12-26 "The SOOS Logo Is One
+  Welded Shape"; the PNG files below did not change with that drawing). `apple-touch-icon.png`
   (180 x 180, opaque RGB, deterministic bytes) is generated from it on a developer machine:
 
   ```bash
@@ -1740,8 +1744,8 @@ Exception" (GitHub #414, PR 2 of #363; the soos desktop app tour is PR 1, `Docs/
 - **The guide.** **What each function does**, in the tab Settings: Phone companion, Battery level, Remote
   lock and unlock, Find my PC, Internet access, Failed-password history, Push alerts, Live camera
   view, Offline alerts. The six features the PC tour also covers keep its exact titles, explanations
-  and "Off:" lines (`crates/gui/src/onboarding.rs`). Each one says where to turn the feature
-  off: **Features** in the soos desktop app where it has a switch, otherwise the exact `remote.toml` key,
+  and "Off:" lines (`crates/gui-onboarding/src/onboarding.rs`). Each one says where to turn the feature
+  off: **Settings** in the soos desktop app where it has a switch, otherwise the exact `remote.toml` key,
   always with the keys that depend on it (for example `push_notifications = false` together
   with `offline_alerts = false`, `allow_funnel = false` together with `camera_view_funnel =
   false`), because `soos-remote` refuses a file that leaves a dependent
@@ -1766,7 +1770,7 @@ What each lever stops (the `soos-remote` commands run on the PC as yourself, nev
 | Lever | Stops | Does not stop |
 |---|---|---|
 | `soos-remote sessions revoke-all` | every Funnel web session (a stolen session cookie included) at its next request or keep-alive; the passkeys stay registered, so you sign in again with yours | a thief who also holds a passkey (remove it with `passkeys remove N`); tailnet callers |
-| `soos-remote passkeys remove N` | unlock and camera view with that passkey on every path, and the Funnel sessions it opened | tailnet status, events and lock of a phone still on the tailnet |
+| `soos-remote passkeys remove N` | unlock and camera view with that passkey on every path, and the Funnel sessions it opened | tailnet status and events of a phone still on the tailnet (locking needs a web session there, which a passkey opens, GitHub #751) |
 | `allow_unlock = false`, then `systemctl --user restart soos-remote` | every remote unlock | Funnel sign-in, status, lock and the camera view |
 | `allow_funnel = false` (with `camera_view_funnel = false`), then a restart | every Funnel request (`403`) | tailnet callers |
 | `systemctl --user disable --now soos-remote` | everything the companion serves | nothing of the companion keeps running |
@@ -1896,6 +1900,9 @@ follow in a later pull request; the routes below are the contract they consume.
   logged-in web session is needed first). The assertion has its own purpose, `Ring`: an unlock or
   camera-view challenge cannot start a ring and the other way round. Stopping needs only an
   authenticated caller (no passkey): a stolen session can stop a ring that you started.
+- **Turning it off.** Settings, "Alerts and view", "Make it ring" in the soos desktop app; or `ring = false` in
+  `~/.config/soos/remote.toml`, then `systemctl --user restart soos-remote.service`; or `scripts/setup.sh --ring off`. A
+  ring in progress ends by itself (and restores the volume) when the service stops.
 - **Limits.** One ring at a time; a new ring can start as soon as the previous one ends, with no
   hourly cap (owner decision of 2026-12-10, GitHub #739); every start still needs a fresh passkey
   assertion, and the failed-passkey lockout is shared with remote unlock and the camera view.
@@ -1944,9 +1951,6 @@ follow in a later pull request; the routes below are the contract they consume.
   #359). The find-my ring is a locator, **not** a theft deterrent or a recovery tool (a thief can
   mute it, plug headphones in, power the PC off or kill the user service); the intruder alarm (2n)
   is a best-effort deterrent with these limits. It never locks or unlocks the session.
-- **Turning it off.** `ring = false` in `~/.config/soos/remote.toml`, then `systemctl --user restart
-  soos-remote.service`, or run `scripts/setup.sh --ring off`. The soos desktop app has no switch for it. A
-  ring in progress ends by itself (and restores the volume) when the service stops.
 - **One ring at a time with the intruder alarm** (GitHub #743, Q5). An intruder alarm takes over a
   find-my ring that is playing (the find ring is stopped and its volume restored first, audit line
   `intruder alarm preempted find ring`), and a find-my start during an alarm is refused
@@ -2152,8 +2156,8 @@ PC is unreachable, and the Bluetooth proximity token (below). Its application id
 
 1. On the PC, run `scripts/setup.sh` (Tailscale login and Funnel, as for the web app).
 2. On the phone, install Tailscale and sign in to the same tailnet.
-3. On the PC, show the pairing QR code (today: run `soos-remote phone` in a terminal; the `soos`
-   desktop app will show it once its rework lands) and scan it with the phone camera. Chrome
+3. On the PC, show the pairing QR code (in the `soos` desktop app: Settings, Phone, **Show the
+   code**; in a terminal: `~/.local/bin/soos-remote phone`) and scan it with the phone camera. Chrome
    opens the companion page with the one-time enrollment code filled in: create the passkey,
    then tap **Open in the soos app**. The first time, this downloads `soos-android.apk` from the
    latest GitHub release; open it, allow the install, then tap the link again. The app shows the
@@ -2457,6 +2461,49 @@ Android app is a Trusted Web Activity shell (section 2o) with no key of its own:
 the app (Part 2 of #354) is not implemented and needs a new owner decision. A tailnet-only
 unlock switch (`allow_funnel_unlock`) was not adopted.
 
+## 2s. History of locks and unlocks (`unlock_history`, off by default)
+
+Opt-in (GitHub #921, ADR 2026-12-26 "`soos-remote` Reads the Lock Every Five Seconds When the Owner Asks for a
+History"). It tells a signed-in phone since when the PC is open or locked, when it was opened in the last 24 hours
+and, when soos knows it, how. The page that shows it comes in a later step; the route answers already.
+
+```toml
+unlock_history = true   # above any [table]
+```
+
+Then `systemctl --user restart soos-remote`. To turn it off, set `false` and restart: the history is gone. It needs
+`rp_id`: without it the service starts, warns once and keeps nothing, because nobody could sign in to read it.
+
+- **In memory only.** Nothing is written to a file or to the journal. It starts empty with the service and says since
+  when it watches.
+- **What it reads.** The lock of your session (`LockedHint` of logind) every 5 s, with or without an open page, and
+  once right after the PC wakes. With `false` there is no reading, no timer and no question to the daemon.
+- **How the PC was opened.** An unlock from the phone page is known here. For a face, an arrival, a tap, a security key
+  or a USB stick, the service asks the daemon once per unlock (`Docs/IPC_PROTOCOL.md` section 21). A password is never
+  named: soos does not know it for certain. A daemon older than the question writes a line for each one, so it is
+  only tried once at the start and every 10 minutes. (A daemon replaced by an older one while the service runs writes one
+  line at the next unlock; then only the tries every 10 minutes.)
+- **Who can read it.** Only a phone with a web session, on the tailnet too. Reading it does not extend the session.
+- **It decides nothing.** Any program of your account can change `LockedHint`: the history is information, never proof.
+
+**What can be missing.** Two changes within 5 s (20 s when readings fail). Everything before a restart of the service,
+a logout, or a sleep with the PC open before and after it. More than 32 openings in 24 hours: the oldest leave. A
+desktop whose locker never sets `LockedHint` (section 3) shows no event. A login of the same account on a text
+console empties the history, and so does its end.
+
+**What can be wrong.** A yes of soos that opened nothing can name an unlock made with a password within the next 10 s.
+
+**What "in memory only" does not cover.** The journal already has dated lines for an arrival, an accepted tap and an
+unlock from the phone; that does not change. When your account already uses both its connections to the daemon (the
+camera view and another client), the question is refused and the daemon writes its usual line, "Non-Auth message on the
+auth-reserved connection"; nothing more is asked for 10 minutes. When the reserved one is taken too, the line is
+"Connection limit reached" and can come back at the next unlock. A hibernation image contains the
+memory of the service: use an encrypted swap, or no hibernation. While lost mode is on, new unlocks have no method, so a
+signed-in phone can suspect it without a new passkey check; an unlock with a method says that it was off then. An allowed tailnet login can still watch `/api/status` live and keep its own list.
+
+**Before going back to an older version,** remove the line: an older `soos-remote` refuses a key it does not know (exit
+78).
+
 ## 3. Requirements on the desktop
 
 - **`LockedHint` must be set by the desktop.** GNOME, Plasma and niri set it natively;
@@ -2517,7 +2564,9 @@ key's `--<feature> on` (security review 2026-11-10, GitHub #480; GitHub #678). I
 a `remote.toml` you wrote yourself is first saved as `remote.toml.bak-<UTC>`, mode 0600, and its
 explicit `false` values and the hardening keys `allowed_hosts`
 (written as `["<rp_id>"]`), `push_previews`, `battery_status`, `lock_screen_programs` and
-`credentials_path`, and the settings `vapid_subject` and `poll_interval_ms` (GitHub #597) are kept, but no table, not even an `[android]` override (section 2o); a file setup cannot read entirely keeps every feature off),
+`credentials_path`, and the settings `vapid_subject`, `poll_interval_ms` (GitHub #597), `unlock_history` (GitHub #921) and the other keys that the
+desktop app writes (`allow_lock`, `allow_lock_funnel`, `camera_view_unlocked`, `camera_max_view_s`, `camera_fps`, `camera_width`, `camera_quality`, `locate`, `locate_funnel`, `device_bound_actions`;
+GitHub #920.6) are kept, but no table, not even an `[android]` override (section 2o); a file setup cannot read entirely keeps every feature off),
 runs `scripts/install_remote.sh`, validates the file with `soos-remote passkeys list`, enables
 and starts the user units, creates the daemon `[preview]` section when `/etc/soos/daemon.toml`
 does not exist yet, and prints the steps below that need your Tailscale account (it runs no
@@ -2712,12 +2761,13 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `camera_fps` | no | `5` | 1..=10; frames per second sent to the phone |
 | `camera_width` | no | `640` | `640` (source size, at most 640x480) or `320` (2x downscale); any other value → refused |
 | `camera_quality` | no | `70` | 50..=85; JPEG quality |
-| `ring` | no | `false` | TOML boolean; `true` lets the phone make this PC play an alarm at a chosen volume (the Find my PC section above, GitHub #678); requires `rp_id` (exit 78 otherwise); no volume, duration or Funnel key (the bounds are code constants and Funnel follows `allow_funnel`); `scripts/setup.sh` writes `ring = true` next to `rp_id`, `--ring off` or `ring = false` turns it off, the soos desktop app has no switch for it |
+| `ring` | no | `false` | TOML boolean; `true` lets the phone make this PC play an alarm at a chosen volume (the Find my PC section above, GitHub #678); requires `rp_id` (exit 78 otherwise); no volume, duration or Funnel key (the bounds are code constants and Funnel follows `allow_funnel`); `scripts/setup.sh` writes `ring = true` next to `rp_id`, `--ring off` or `ring = false` turns it off, so does the soos desktop app (Settings) |
 | `intruder_alarm` | no | `false` | TOML boolean; `true` enables the intruder alarm (section 2n, GitHub #743): armed from the soos desktop app or the phone card, it rings at 100 % for 30 s at the threshold-th wrong lock-screen password while locked; requires `password_alerts = true` and `ring = true` (exit 78 otherwise, checked after `ring`); `scripts/setup.sh` never adds it, carries an existing `true` or `false`, and writes `false` unless `ring` and `password_alerts` resolve on (plan note `intruder_alarm: off (needs ring and password_alerts)` when a `true` is turned off); any other type → refused |
 | `intruder_alarm_threshold` | no | `3` | integer 1..=10 (failures that ring); out of range → refused (exit 78) even with the feature off; a float or a string → refused as a syntax error; `scripts/setup.sh` carries `1` to `10` as is (any other spelling is not carried over) |
 | `locate` | no | `"off"` | `"off"` or `"on_request"` (GitHub #679, section 2p): one position of the PC through GeoClue2 on each owner request, after a fresh passkey assertion; requires `rp_id` (exit 78 otherwise); any other string, or another type, is refused (exit 78, the value is never echoed); with `"off"` both locate routes answer `404` and no location-service connection is opened; `scripts/setup.sh` never writes it |
 | `locate_funnel` | no | `false` | TOML boolean (GitHub #679, section 2p); `false`: both locate routes answer Funnel callers `403 locate_tailnet_only` (the `camera_view_funnel` rule); `true` needs `locate = "on_request"` and `allow_funnel = true` (exit 78 otherwise); any other type → refused; `scripts/setup.sh` never writes it |
 | `device_bound_actions` | no | absent (policy off) | list of `"unlock"` and/or `"camera"`, each at most once (GitHub #354, section 2r): those actions accept only a device-bound credential (`BE = 0`) and answer a synced passkey `403 device_bound_required`; an unknown, repeated or differently cased entry, or another type → refused (exit 78, the value is never echoed) |
+| `unlock_history` | no | `false` | TOML boolean (GitHub #921, section 2s); `true` keeps the locks and unlocks of the last 24 hours in memory and serves them to a signed-in phone; without `rp_id` it has no effect and is warned about once; any other type → refused; `scripts/setup.sh` keeps an existing `true` or `false` and never adds the key |
 | `offline_alerts` | no | `false` | TOML boolean; `true` records offline intervals and sends a back-online notification (section 2j "Offline history"); requires `push_notifications = true` (exit 78 otherwise) |
 | `battery_status` | no | `true` | TOML boolean; false disables every sysfs read (no battery line, `GET /api/battery` answers `disabled`, section 2g); any other type → refused |
 | `[android]` | no | absent (the built-in app) | optional table at the end of the file: `package` (Android application id, at most 128 bytes) and `sha256_cert_fingerprints` (1 or 2 upper-case `AA:BB:..` SHA-256 digests); overrides the built-in app of `/.well-known/assetlinks.json` for a self-built APK; needs neither `rp_id` nor `allow_funnel` (section 2o) |
@@ -2736,19 +2786,14 @@ directory is not owned by the service user or is group/world-writable`. `scripts
 the soos desktop app write the file 0600 in a 0700 directory; a dotfile manager that links the file must
 copy it instead (`chmod 0600 remote.toml`, `chmod go-w` on its directory).
 
-The soos desktop app can turn `allow_unlock`, `allow_funnel`, `push_notifications`, `camera_view` and
-`offline_alerts` **off** from its feature tour (`Docs/GUI_APPLICATION.md` §1e, GitHub #379): it
-rewrites only the `key = true` line to `key = false` (and `camera_view_funnel` with
-`allow_funnel` or `camera_view`, `offline_alerts` with `push_notifications`), verifies the result
-with a TOML parse, writes it atomically with mode 0600 and runs
-`systemctl --user try-restart soos-remote.service`. Turning a key back on is shown as the exact
-edit, because each widens exposure and has prerequisites only the service validates.
-
-With an `[android]` table (GitHub #429), the GUI edits the top-level keys above it and copies the
-table byte for byte, so remote unlock, push alerts, offline alerts and the camera view can still
-be turned off, and so can Internet access: `[android]` no longer requires `allow_funnel`
-(ADR 2026-12-11). Any other table, or a key of the switch inside a table, is refused and
-nothing is written.
+The soos desktop app writes the keys that have a row in its Settings, both ways (GitHub #920.6,
+`Docs/GUI_ONBOARDING_CRATE.md` section 3.1). It edits the file: comments, unknown keys and every table, `[android]`
+included, stay byte for byte. A key that cannot stay on without another one goes off with it in the
+same write. The new text must pass `soos-remote check-config` before it takes the place of the old one;
+then the service restarts if it was running, and a change that stops it is put back, unless the change only
+closed something. A restart signs the phone page out and ends a running camera view, so changes made close
+together are one write. `intruder_alarm = true`, `rp_id`, `allowed_logins` and the keys without a row are
+written by hand or by `scripts/setup.sh` only; setup keeps the choices of the app when it runs again.
 
 ## 6. HTTP surface
 
@@ -2773,6 +2818,7 @@ nothing is written.
 | `GET /api/passkeys` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{"passkeys":[{number, created_unix_s, backup, fingerprint}]}` in store order (`number` is the `N` of `soos-remote passkeys remove N`, `backup` is `synced`, `sync_capable` or `device_bound`, `fingerprint` the 8-hex digest prefix of `passkeys list`); `{"passkeys":[]}` without a store, `503 store_unavailable` for an unreadable one; never a credential id, key, handle, counter or transport (GitHub #478) |
 | `GET /api/battery` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{state, percent, charge, external_power}` (section 2g); `{"state":"disabled",…}` while `battery_status` is `false`; a reading at most 5 s old, or one bounded read |
 | `GET /api/offline` | tailnet, or Funnel with a session (`403 login_required` otherwise): `200 application/json` `{state, reason, network_monitor, intervals}` (section 2j "Offline history"); `state` is `disabled`, `active` or `unavailable` (`reason` `store_failed`), `network_monitor` is `unknown`, `active` or `unavailable`, `intervals` newest first as `{reason, start_unix_ms, end_unix_ms, duration_ms}` |
+| `GET /api/activity` | a web session on **both** paths (`403 login_required` otherwise), never extended by this route: `200 application/json` `{state, since_unix_ms, watching_since_unix_ms, events}` (section 2s); `state` is `disabled`, `locked`, `unlocked` or `no_session`; `events` newest first, at most 64, as `{kind, unix_ms, method}` with `kind` `locked` or `unlocked` and `method` `face`, `arrival`, `tap`, `security_key`, `usb_stick`, `phone`, `phone_internet` or `null`; each request reads the lock again; `403 passkeys_not_configured` without `rp_id`; `503 unavailable` when the reading fails or takes more than 2.5 s |
 | `GET /.well-known/assetlinks.json` | public (also anonymous over Funnel), on every install: `200 application/json` with one Digital Asset Links statement (`delegate_permission/common.handle_all_urls`, the package and its certificate digests: the built-in app, or the `[android]` override), `HEAD` the same head, `405` for other methods (section 2o) |
 | `GET /sw.js` | the service worker (public asset, `text/javascript`); it shows notifications and, on `pushsubscriptionchange` only, re-sends the renewed subscription once to `POST /api/push/subscribe`; on push, its only request is one `POST /api/push/receipt` for a message shown as current, and its only storage the highest sequence number seen (IndexedDB, GitHub #568) |
 | `GET /api/push` | tailnet, or Funnel with a session: `{state, reason, public_key, subscriptions, devices, last_delivery, sender}`, plus `receipt` `{unix_ms, current}` once a phone confirmed a message since the start (GitHub #568); `{"state":"disabled",…}` while `push_notifications` is off |
@@ -2948,8 +2994,9 @@ reason classes.
   `allow_lock = false` (or `allow_lock_funnel = false` for Funnel) turns it off, and
   `soos-remote passkeys remove N` drops the sessions of a passkey (GitHub #607).
 - **Stolen Funnel session cookie** (review RWAN-01, GitHub #614, #749). A copied
-  `__Host-soos_session` cookie reads the status and locks the PC over Funnel without a passkey
-  until its session expires (15 min idle, refreshed by each request; 8 h absolute). Remedy:
+  `__Host-soos_session` cookie reads the status (and the locks and unlocks of the last 24 hours when `unlock_history` is on,
+  section 2s) and locks the PC over Funnel without a passkey
+  until its session expires (15 min idle, refreshed by each request except the files of the page and `/api/activity`; 8 h absolute). Remedy:
   `soos-remote sessions revoke-all` on the PC ends every web session at its next request or
   keep-alive without removing a passkey (section 2b); sign in again on your phone afterwards. A
   cookie stolen together with a passkey needs `soos-remote passkeys remove N` as well. The
@@ -3121,8 +3168,9 @@ reason classes.
     server cannot tell the copies apart. Do not share it; the `credential` fingerprint of the
     audit lines and the activity notices of section 2d make such use visible, not impossible.
   - **soos never shows a QR code** to sign in, unlock or open the camera. The only QR code is
-    the pairing code that `soos-remote phone` prints in your own terminal; it opens the soos
-    address itself to register a passkey over the tailnet. A cross-device sign-in (the "use a phone" QR code
+    the pairing code that `soos-remote phone` prints in your own terminal, or that the desktop
+    app shows after a click on **Show the code**; it opens the soos address itself to register
+    a passkey over the tailnet. A cross-device sign-in (the "use a phone" QR code
     of a browser on another computer, then Bluetooth proximity) lets that other computer ask
     your phone to approve a soos prompt on the real soos address: approving it there hands
     that screen the sign-in, the unlock or the camera view. The page names the action before

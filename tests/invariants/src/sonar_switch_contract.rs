@@ -234,7 +234,7 @@ fn test_ssw12_off_by_default_and_advanced_only() {
     let setup = read("scripts/setup.sh");
     assert!(setup.contains("\nSONAR=\"\"\n"));
     assert!(setup.contains("[[ -n \"${want}\" && \"${want}\" == \"$1\" ]] || return 0"));
-    let gui = code(&read("crates/gui/src/sonar_status.rs"));
+    let gui = code(&read("crates/gui-onboarding/src/sonar_status.rs"));
     assert!(gui.contains("(view != SonarView::Off).then(|| sonar_row(view))"));
     let module = read("nix/module.nix");
     let sonar = module.split("    sonar = {").nth(1).unwrap();

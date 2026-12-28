@@ -41,7 +41,9 @@ tokio::task_local! {
 /// detection: one face (live or not, matching or not), several faces, a quality-gate rejection,
 /// a face too far, a presentation-attack refusal, or an error of a later stage. No face, a face
 /// below the detector confidence, an input error before the detection and an inference error
-/// (whose stage is unknown) are not hits. Without this wrapper nothing is stamped (the absence-lock probe).
+/// (whose stage is unknown) are not hits. An inference cut off by the deadline counts as a hit
+/// whatever it would have found, so the bit never tells a slow live face from a spoof veto
+/// (VPAD-01, GitHub #631). Without this wrapper nothing is stamped (the absence-lock probe).
 pub async fn observe_faces<F: std::future::Future>(marker: FaceMarker, run: F) -> F::Output {
     FACE_MARKER.scope(marker, run).await
 }
@@ -60,6 +62,7 @@ fn detector_hit<T>(result: &Result<T, soos_vision::VisionError>) -> bool {
                 | VisionError::FaceTooClose { .. }
                 | VisionError::InconsistentFaceGeometry { .. }
                 | VisionError::FaceTooFar
+                | VisionError::NoColour
                 // Errors after the detection, whether or not presentation-attack detection
                 // passed, so the bit never depends on its outcome (candid review F1).
                 | VisionError::MissingLandmarks
@@ -174,6 +177,10 @@ pub enum ConsensusRun {
         /// Captures refused by the presence face distance gate (GitHub #685): always `0`
         /// unless [`ConsensusContext::min_face_ratio`] turns the gate on.
         too_far_captures: u32,
+        /// Whether the deadline cut off an inference in flight ([`InferencePriority::Interactive`]
+        /// only). Its result is unknown, so an answer must not depend on it: a live face takes
+        /// longer than a spoof, whose embedding is never computed (VPAD-01, GitHub #631).
+        inference_abandoned: bool,
     },
     /// A failure the dispatcher answers with this verdict (clock error, inference job
     /// panic/cancel, `VisionError::Inference`, other `VisionError`).
@@ -275,6 +282,7 @@ fn decided(
     absence_streak: u32,
     suspended: bool,
     too_far_captures: u32,
+    inference_abandoned: bool,
 ) -> ConsensusRun {
     let decision = match aggregator.decision() {
         ConsensusDecision::Allow if suspended => ConsensusDecision::Pending(None),
@@ -288,6 +296,7 @@ fn decided(
         spoof_capture,
         absence_streak,
         too_far_captures,
+        inference_abandoned,
     }
 }
 
@@ -353,6 +362,12 @@ const fn aborted(verdict: Verdict, reason: ReasonClass) -> ConsensusRun {
 /// [`InferenceGate::try_acquire_background`] (a busy slot is polled again after
 /// `FRAME_POLL_INTERVAL_MS`, never waited for).
 ///
+/// Deadline (VPAD-01, GitHub #631): an `Interactive` run never waits past `deadline` for an
+/// inference in flight. That capture is not recorded (no pass, no veto) and the run is finalized
+/// with the captures already evaluated (`ConsensusRun::Decided::inference_abandoned`); the job
+/// keeps the inference slot until it ends. A `Background` run answers nobody and waits for its
+/// inference.
+///
 /// Suspend (GitHub #532): `CLOCK_MONOTONIC` and the `Instant` bound of `deadline` stop during
 /// a system suspend, so a run frozen part-way would keep its budget after resume and could
 /// record its final pass on a pre-suspend image. Both clocks are read when the run starts; at
@@ -407,6 +422,7 @@ pub async fn run_face_consensus_gated(
             spoof_capture,
             absence_streak,
             too_far_captures,
+            inference_abandoned,
         } if !gate.tracker.is_attending() => GatedConsensusRun {
             run: ConsensusRun::Decided {
                 decision: ConsensusDecision::Pending(Some(FrameClass::Passing)),
@@ -416,6 +432,7 @@ pub async fn run_face_consensus_gated(
                 spoof_capture,
                 absence_streak,
                 too_far_captures,
+                inference_abandoned,
             },
             attention_refusal: gate.last_refusal,
         },
@@ -460,6 +477,7 @@ async fn consensus_loop(
         }
     };
     let mut suspended = false;
+    let mut inference_abandoned = false;
     // GitHub #685: captures refused by the presence face distance gate (count only).
     let mut too_far_captures: u32 = 0;
     // GitHub #840: the face-in-view marker of the scan, when the caller observes faces.
@@ -569,23 +587,38 @@ async fn consensus_loop(
                         let job_frame = Arc::clone(&frame);
                         let measure_scene = ctx.priority == InferencePriority::Background;
                         let min_face_ratio = ctx.min_face_ratio;
-                        let (result, scene_usable) = match ctx
-                            .inference
-                            .run(permit, move || {
-                                let result = vision
-                                    .process_frame_with_min_face_ratio(&job_frame, min_face_ratio);
-                                // Only a zero-face capture of the background (presence) path
-                                // needs the lighting check; it never runs for PAM.
-                                let scene_usable = measure_scene
-                                    && matches!(
-                                        &result,
-                                        Err(soos_vision::VisionError::NoFaceDetected)
-                                    )
-                                    && soos_vision::frame_scene_usable(&job_frame);
-                                (result, scene_usable)
-                            })
-                            .await
-                        {
+                        let job = ctx.inference.run(permit, move || {
+                            let result = vision
+                                .process_frame_with_min_face_ratio(&job_frame, min_face_ratio);
+                            // Only a zero-face capture of the background (presence) path
+                            // needs the lighting check; it never runs for PAM.
+                            let scene_usable = measure_scene
+                                && matches!(&result, Err(soos_vision::VisionError::NoFaceDetected))
+                                && soos_vision::frame_scene_usable(&job_frame);
+                            (result, scene_usable)
+                        });
+                        let outcome = match ctx.priority {
+                            // VPAD-01 (GitHub #631): a denial is released at the deadline, so
+                            // never wait past it for an inference slower than its estimate: a
+                            // late answer would tell a non-match from a spoof veto. The job
+                            // ends on its own with its slot; its result is dropped.
+                            InferencePriority::Interactive => {
+                                let budget = deadline.remaining(start_ns);
+                                let Ok(outcome) = tokio::time::timeout(budget, job).await else {
+                                    debug!("Inference overran the deadline; finalizing without it");
+                                    inference_abandoned = true;
+                                    // A spoof veto stamps the face-in-view bit: so must this
+                                    // capture, or the bit would tell the two apart.
+                                    if let Some(marker) = face_marker.as_ref() {
+                                        marker.mark(start_ns, None);
+                                    }
+                                    break;
+                                };
+                                outcome
+                            }
+                            InferencePriority::Background => job.await,
+                        };
+                        let (result, scene_usable) = match outcome {
                             Ok(result) => result,
                             Err(err) => {
                                 warn!(error = %err, "Vision inference job failed; failing closed");
@@ -700,6 +733,13 @@ async fn consensus_loop(
                                 debug!("Face rejected by the pre-PAD quality gate");
                                 FrameEvaluation::no_face()
                             }
+                            // ADR 2026-12-26 (F-040): an infrared picture, or a colour one too
+                            // dark to have colours. Unusable, never an attack: the owner in dim
+                            // light must not arm the back-off.
+                            Err(soos_vision::VisionError::NoColour) => {
+                                debug!("Face in a picture without colour; capture not used");
+                                FrameEvaluation::no_face()
+                            }
                             // GitHub #685: a face too far from the screen for presence
                             // unlock. Unusable, like the quality gate; counted, never logged
                             // per capture (no face size or ratio ever reaches a log line).
@@ -783,5 +823,6 @@ async fn consensus_loop(
         absence_streak,
         suspended,
         too_far_captures,
+        inference_abandoned,
     )
 }

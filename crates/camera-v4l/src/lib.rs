@@ -39,18 +39,20 @@ pub use ir_emitter_config::{
 pub use manager::{CameraHealth, CameraManager};
 pub use mock::MockCameraManager;
 pub use resolver::{
-    by_id_stem, explain_camera_resolution, is_auto_camera_device, parse_sensor_preference,
-    resolve_camera_device, resolve_camera_device_matching, CameraEnumerator, CameraResolution,
-    CameraResolutionReport, CameraResolutionSource, CandidateClassification, SelectionReason,
-    SystemCameraEnumerator, AUTO_CAMERA_DEVICE,
+    by_id_stem, camera_refusal, explain_camera_resolution, is_auto_camera_device,
+    parse_sensor_preference, resolve_camera_device, resolve_camera_device_matching,
+    CameraEnumerator, CameraRefusal, CameraResolution, CameraResolutionReport,
+    CameraResolutionSource, CandidateClassification, SelectionReason, SystemCameraEnumerator,
+    AUTO_CAMERA_DEVICE,
 };
 pub use sensor::{
-    capture_device_from_probe, classify_sensor, classify_sensor_with_hints,
-    enumerate_capture_devices, enumerate_capture_devices_with, explain_sensor_classification,
-    is_ir_frame_size_signature, select_camera_device, select_camera_device_with, CameraDeviceInfo,
-    ClassificationReason, SensorHints, SensorPreference, SensorType, SystemV4lNodeProbe,
-    V4lNodeCapabilities, V4lNodeProbe, IR_SIGNATURE_MAX_HEIGHT, IR_SIGNATURE_MAX_WIDTH,
-    MAX_FRAME_SIZE_HINTS, MAX_SYSFS_ENTRIES, MAX_VIDEO_NODES, SYSFS_VIDEO4LINUX_DIR,
+    applied_sensor_preference, capture_device_from_probe, classify_sensor,
+    classify_sensor_with_hints, enumerate_capture_devices, enumerate_capture_devices_with,
+    explain_sensor_classification, ignored_infrared_settings, is_ir_frame_size_signature,
+    select_camera_device, select_camera_device_with, CameraDeviceInfo, ClassificationReason,
+    SensorHints, SensorPreference, SensorType, SystemV4lNodeProbe, V4lNodeCapabilities,
+    V4lNodeProbe, IR_SIGNATURE_MAX_HEIGHT, IR_SIGNATURE_MAX_WIDTH, MAX_FRAME_SIZE_HINTS,
+    MAX_SYSFS_ENTRIES, MAX_VIDEO_NODES, SYSFS_VIDEO4LINUX_DIR,
 };
 pub use sensor::{
     virtual_node_rejection, VirtualNodeRejection, V4L2_MEM_TO_MEM_CAPS, V4L2_OUTPUT_CAPABLE_CAPS,

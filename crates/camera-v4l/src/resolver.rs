@@ -9,8 +9,9 @@
 //!    `camera_device` in `/etc/soos/daemon.toml`).
 //! 2. Otherwise the enumerated V4L2 *capture* nodes are classified once each (by-id name, card
 //!    name, formats, frame sizes; a by-id name whose stem another capture node shares is not
-//!    used, see [`by_id_stem`]) and ranked with the [`SensorPreference`] (default `PreferIr`)
-//!    in the order of [`select_camera_device`]. The stable `/dev/v4l/by-id/` alias of the
+//!    used, see [`by_id_stem`]) and ranked with the [`SensorPreference`] this build applies
+//!    (`RgbOnly` in every installed build: colour cameras only) in the order of
+//!    [`select_camera_device`]. The stable `/dev/v4l/by-id/` alias of the
 //!    selected node is returned when one exists (Criterion C4), else the `/dev/videoN` node itself.
 //!    Aliases are only ever matched against capture nodes, so a metadata node
 //!    (`...-video-index1`) can never be selected.
@@ -21,7 +22,7 @@
 //! candidate and the [`SelectionReason`]; `soos-admin camera list` renders it (GitHub #256).
 
 use crate::sensor::{
-    enumerate_capture_devices, explain_sensor_classification, frame_sizes_at,
+    enumerate_capture_devices, explain_sensor_classification, frame_sizes_at, has_colour_format,
     select_camera_device_with, CameraDeviceInfo, ClassificationReason, SensorHints,
     SensorPreference, SensorType, MAX_FRAME_SIZE_HINTS,
 };
@@ -54,7 +55,8 @@ pub fn is_auto_camera_device(path: &Path) -> bool {
 /// Parses the shared `sensor_preference` vocabulary of `/etc/soos/daemon.toml`.
 ///
 /// `prefer_ir`/`ir`, `prefer_rgb`/`rgb` and `any` (case-insensitive); anything else is `None`
-/// and callers keep their default (`PreferIr`).
+/// and callers keep their default. What an installed build applies is always colour only
+/// ([`crate::applied_sensor_preference`]).
 pub fn parse_sensor_preference(value: &str) -> Option<SensorPreference> {
     match value.trim().to_ascii_lowercase().as_str() {
         "prefer_ir" | "ir" => Some(SensorPreference::PreferIr),
@@ -140,6 +142,9 @@ pub struct CandidateClassification {
     /// `true` when the by-id name was withheld from the classifier because another capture node
     /// shares its stem (composite RGB+IR module: the product string names both interfaces).
     pub by_id_hint_ignored: bool,
+    /// The card name was not used either: this is the colour half of a module whose greyscale
+    /// node carries the same card name.
+    pub card_hint_ignored: bool,
 }
 
 /// Why [`resolve_camera_device`] chose its answer (GitHub #256, CAM-17).
@@ -157,6 +162,9 @@ pub enum SelectionReason {
     AnyPreferenceFirstCandidate,
     /// No capture node: the auto sentinel is returned.
     NoCaptureNode,
+    /// `SensorPreference::RgbOnly`: capture nodes exist but none is a colour camera; the auto
+    /// sentinel is returned and nothing is used instead.
+    NoColourCamera,
 }
 
 impl SelectionReason {
@@ -169,6 +177,7 @@ impl SelectionReason {
             Self::FallbackFirstCandidate => "fallback_first_candidate",
             Self::AnyPreferenceFirstCandidate => "any_preference_first_candidate",
             Self::NoCaptureNode => "no_capture_node",
+            Self::NoColourCamera => "no_colour_camera",
         }
     }
 }
@@ -192,6 +201,10 @@ pub struct CameraResolutionReport {
 /// A by-id name whose stem ([`by_id_stem`]) is shared by another capture node is withheld from
 /// the classifier: on a composite module the USB product string names every interface, so an
 /// `IR` token in it cannot tell the RGB node from the IR node.
+///
+/// The driver gives both nodes the same card name too. A node with a colour format whose card
+/// name is also the one of a greyscale-only node is the colour half of such a module: neither
+/// name counts for it, so its formats and sizes decide (ADR 2026-12-26).
 fn classify_candidates(
     devices: Vec<CameraDeviceInfo>,
     aliases: &[(PathBuf, PathBuf)],
@@ -212,44 +225,83 @@ fn classify_candidates(
             .filter(|other| by_id_stem(other) == stem)
             .count()
     };
-    let shared: Vec<bool> = named
+    let is_colour_half = |device: &CameraDeviceInfo| {
+        has_colour_format(&device.supported_formats)
+            && !device.card_name.is_empty()
+            && named.iter().any(|(other, _, _)| {
+                other.card_name == device.card_name
+                    && !other.supported_formats.is_empty()
+                    && !has_colour_format(&other.supported_formats)
+            })
+    };
+    let shared: Vec<(bool, bool)> = named
         .iter()
-        .map(|(_, _, name)| {
-            name.as_deref()
-                .is_some_and(|name| stem_count(by_id_stem(name)) > 1)
+        .map(|(device, _, name)| {
+            let card = is_colour_half(device);
+            let by_id = name
+                .as_deref()
+                .is_some_and(|name| card || stem_count(by_id_stem(name)) > 1);
+            (by_id, card)
         })
         .collect();
 
     named
         .into_iter()
         .zip(shared)
-        .map(|((device, by_id_alias, name), by_id_hint_ignored)| {
-            let mut frame_sizes = enumerator.frame_sizes(&device);
-            frame_sizes.truncate(MAX_FRAME_SIZE_HINTS);
-            let hints = SensorHints {
-                by_id_name: if by_id_hint_ignored { None } else { name },
-                frame_sizes,
-            };
-            let (sensor_type, reason) =
-                explain_sensor_classification(&device.card_name, &device.supported_formats, &hints);
-            CandidateClassification {
-                device,
-                by_id_alias,
-                hints,
-                sensor_type,
-                reason,
-                by_id_hint_ignored,
-            }
-        })
+        .map(
+            |((device, by_id_alias, name), (by_id_hint_ignored, card_hint_ignored))| {
+                let mut frame_sizes = enumerator.frame_sizes(&device);
+                frame_sizes.truncate(MAX_FRAME_SIZE_HINTS);
+                let hints = SensorHints {
+                    by_id_name: if by_id_hint_ignored { None } else { name },
+                    frame_sizes,
+                };
+                let card_name = if card_hint_ignored {
+                    ""
+                } else {
+                    &device.card_name
+                };
+                let (sensor_type, reason) =
+                    explain_sensor_classification(card_name, &device.supported_formats, &hints);
+                CandidateClassification {
+                    device,
+                    by_id_alias,
+                    hints,
+                    sensor_type,
+                    reason,
+                    by_id_hint_ignored,
+                    card_hint_ignored,
+                }
+            },
+        )
         .collect()
 }
 
+/// First candidate of type `sensor`; one recognized without [`CandidateClassification::card_hint_ignored`]
+/// goes first, so an odd infrared module never hides a plain colour camera.
+fn first_of_type(candidates: &[CandidateClassification], sensor: SensorType) -> Option<usize> {
+    let find = |half: bool| {
+        candidates
+            .iter()
+            .position(|c| c.sensor_type == sensor && c.card_hint_ignored == half)
+    };
+    find(false).or_else(|| find(true))
+}
+
 /// Selects among classified candidates with the single shared fallback order
-/// ([`select_camera_device_with`]) and names the step that produced the choice.
+/// ([`select_camera_device_with`]) and names the step that produced the choice. With
+/// `RgbOnly`, a camera recognized as colour by itself goes before the colour half of a module.
 fn select_candidate(
     candidates: &[CandidateClassification],
     preference: SensorPreference,
 ) -> (Option<usize>, SelectionReason) {
+    if preference == SensorPreference::RgbOnly {
+        return match first_of_type(candidates, SensorType::Rgb) {
+            Some(chosen) => (Some(chosen), SelectionReason::PreferredSensorMatched),
+            None if candidates.is_empty() => (None, SelectionReason::NoCaptureNode),
+            None => (None, SelectionReason::NoColourCamera),
+        };
+    }
     let devices: Vec<CameraDeviceInfo> = candidates.iter().map(|c| c.device.clone()).collect();
     let classify = |device: &CameraDeviceInfo| {
         devices
@@ -305,7 +357,7 @@ pub fn explain_camera_resolution(
 
     let aliases = enumerator.by_id_aliases();
     let candidates = classify_candidates(enumerator.capture_devices(), &aliases, enumerator);
-    let (selected, reason) = select_candidate(&candidates, preference);
+    let (selected, reason) = select_candidate(&candidates, preference.enforced());
     let resolution = match selected.and_then(|i| candidates.get(i)) {
         Some(chosen) => CameraResolution {
             path: chosen
@@ -329,6 +381,65 @@ pub fn explain_camera_resolution(
     }
 }
 
+/// Why the colour-only rule leaves no camera to use (see [`camera_refusal`]). `Display` is the
+/// message every soos program shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CameraRefusal {
+    /// Cameras are present, none is a colour camera.
+    #[error(
+        "no colour camera found: infrared cameras are not used for face unlock, so soos asks for \
+         the password (run `soos-admin camera list` to see how each camera was recognized)"
+    )]
+    NoColourCamera,
+    /// The configured device is not a colour camera; it is never replaced by another one.
+    #[error(
+        "the configured camera is not a colour camera ({}): infrared cameras are not used for \
+         face unlock, so soos asks for the password (set [pipeline] camera_device to a colour \
+         camera, or remove it)",
+        sensor_name(*found)
+    )]
+    ExplicitNotColour {
+        /// How the configured device was classified.
+        found: SensorType,
+    },
+}
+
+const fn sensor_name(sensor: SensorType) -> &'static str {
+    match sensor {
+        SensorType::Rgb => "colour",
+        SensorType::Infrared => "infrared",
+        SensorType::Unknown => "unknown type",
+    }
+}
+
+/// Why no camera can be used under `preference`, or `None` when a camera may be used, when no
+/// camera is present at all, or when `explicit` is not an enumerated capture node (the capture
+/// supervisor then decides when it opens it). It does not log.
+pub fn camera_refusal(
+    explicit: Option<&Path>,
+    preference: SensorPreference,
+    enumerator: &dyn CameraEnumerator,
+) -> Option<CameraRefusal> {
+    if preference.allows_infrared() {
+        return None;
+    }
+    let report = explain_camera_resolution(None, preference, enumerator);
+    let Some(explicit) = explicit.filter(|path| !is_auto_camera_device(path)) else {
+        return (report.reason == SelectionReason::NoColourCamera)
+            .then_some(CameraRefusal::NoColourCamera);
+    };
+    let node_of = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let wanted = node_of(explicit);
+    report
+        .candidates
+        .iter()
+        .find(|candidate| node_of(&candidate.device.path) == wanted)
+        .filter(|candidate| candidate.sensor_type != SensorType::Rgb)
+        .map(|candidate| CameraRefusal::ExplicitNotColour {
+            found: candidate.sensor_type,
+        })
+}
+
 /// Auto resolution restricted to the sensor type `pinned` (security review 2026-11-10 CAMV-01,
 /// GitHub #502): the first enumerated capture node classified `pinned` (same classification as
 /// [`explain_camera_resolution`]), addressed by its by-id alias when one exists.
@@ -336,18 +447,20 @@ pub fn explain_camera_resolution(
 /// Unlike [`resolve_camera_device`] it never falls back to another sensor type, to an
 /// `Unknown` node or to the first node: `None` when no node of the pinned type exists, so the
 /// capture supervisor keeps its current path and the camera stays not ready (password
-/// fallback). `preference` is not used for the choice (the pin decides); it is kept so that
-/// callers pass the configured preference alongside the pin. It does not log.
+/// fallback). `preference` does not change the choice (the pin decides), except that nothing but
+/// a colour camera is returned unless it allows infrared. It does not log.
 pub fn resolve_camera_device_matching(
     preference: SensorPreference,
     pinned: SensorType,
     enumerator: &dyn CameraEnumerator,
 ) -> Option<PathBuf> {
-    let _ = preference;
+    if pinned != SensorType::Rgb && !preference.enforced().allows_infrared() {
+        return None;
+    }
     let aliases = enumerator.by_id_aliases();
-    classify_candidates(enumerator.capture_devices(), &aliases, enumerator)
-        .into_iter()
-        .find(|candidate| candidate.sensor_type == pinned)
+    let candidates = classify_candidates(enumerator.capture_devices(), &aliases, enumerator);
+    first_of_type(&candidates, pinned)
+        .and_then(|chosen| candidates.into_iter().nth(chosen))
         .map(|chosen| chosen.by_id_alias.unwrap_or(chosen.device.path))
 }
 

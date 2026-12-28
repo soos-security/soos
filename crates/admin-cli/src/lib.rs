@@ -52,6 +52,8 @@ pub mod proximity;
 pub mod proximity_pair;
 pub mod redact;
 pub mod serve_check;
+pub mod settings_apply;
+pub mod settings_text;
 pub mod sonar_config;
 pub mod status;
 pub mod test_pam;

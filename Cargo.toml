@@ -5,6 +5,7 @@ members = [
     "crates/pam",
     "crates/policy",
     "crates/daemon",
+    "crates/activity",
     "crates/admission",
     "crates/presence-core",
     "crates/camera-v4l",
@@ -33,6 +34,9 @@ members = [
     "crates/lockstatus",
     "crates/lock-widget",
     "crates/brand-reveal",
+    "crates/scene",
+    "crates/gui-onboarding",
+    "crates/settings",
     "crates/intruder",
     "crates/locate",
     "crates/locate-types",
@@ -90,6 +94,7 @@ arc-swap = "1"
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "tracing"] }
 sha2 = "0.10"
 toml = "0.8"
+toml_edit = "0.22"
 
 # systemd-logind client of the presence auto-unlock (soos-daemon, GitHub #323) and of the
 # remote companion soos-remote (GitHub #339, ADR 2026-10-05 item 7)
@@ -225,6 +230,8 @@ soos-password-alerts = { path = "crates/password-alerts", version = "0.1.0" }
 # Tokio-free Web Push domain of soos-remote (subscription store, coalescing scheduler,
 # payloads and notices, transport seam, view types; GitHub #671); only soos-remote depends on it
 soos-push-core = { path = "crates/push-core", version = "0.1.0" }
+# Pure in-memory history of locks and unlocks of the phone page (GitHub #921)
+soos-activity = { path = "crates/activity", version = "0.1.0" }
 # Tokio-free admission logic of soos-daemon (session policy, peer origin, subordinate IDs,
 # connection and event limits; GitHub #671); only soos-daemon depends on it
 soos-admission = { path = "crates/admission", version = "0.1.0" }
@@ -242,6 +249,14 @@ soos-lockstatus = { path = "crates/lockstatus", version = "0.1.0" }
 # Pure timeline and geometry of the soos-gui start-up brand reveal (GitHub #709, ADR 2026-12-07);
 # std only, only soos-gui depends on it
 soos-brand-reveal = { path = "crates/brand-reveal", version = "0.1.0" }
+# Pure drawings of the soos-gui interface (GitHub #920); std only, only soos-gui depends on it
+soos-scene = { path = "crates/scene", version = "0.1.0" }
+# Catalogue of the Settings page of the desktop app (GitHub #920): rows, words, ranges, needs;
+# only soos-gui and, later, soos-admin-cli depend on it
+soos-settings = { path = "crates/settings", version = "0.1.0" }
+# What the desktop app reads and changes on this PC, without drawing (GitHub #920); only soos-gui
+# depends on it
+soos-gui-onboarding = { path = "crates/gui-onboarding", version = "0.1.0", default-features = false }
 # Intruder alarm state machine, state file and strobe timing (GitHub #743).
 soos-intruder = { path = "crates/intruder", version = "0.1.0" }
 # On-request position of the PC through GeoClue2 (GitHub #679); only soos-remote depends on it
@@ -326,6 +341,15 @@ opt-level = 3
 [profile.dev.package.soos-inference-ort]
 opt-level = 3
 
+# `Frame` wipes its pixels on drop and the mock camera synthesizes frames: that code is compiled
+# into these two crates, so the `zeroize` override below does not reach it. Unoptimized, one mock
+# camera wake took 12 to 58 ms and made the denial timing test (VPAD-01) flaky.
+[profile.dev.package.soos-frame]
+opt-level = 3
+
+[profile.dev.package.soos-camera-v4l]
+opt-level = 3
+
 [profile.dev.package.jpeg-decoder]
 opt-level = 3
 
@@ -335,6 +359,10 @@ opt-level = 3
 # Live camera view JPEG encoding in soos-remote (ADR 2026-10-07): debug-build encodes stay
 # well under the per-frame budget of the camera tests.
 [profile.dev.package.jpeg-encoder]
+opt-level = 3
+
+# Drawings of the desktop interface (GitHub #920): some are computed on every frame of an animation.
+[profile.dev.package.soos-scene]
 opt-level = 3
 
 [profile.test]

@@ -82,10 +82,13 @@ use soos_remote::server::{serve, ServerState};
 use soos_remote::sessions_revoke::request_revoke_all;
 use soos_remote::socket::{bind_listener, prepare_socket_dir, SocketError};
 use soos_remote::tap_notice::DaemonTapNoticeClient;
+use soos_remote::unlock_grant::DaemonUnlockGrantClient;
+use soos_remote::unlock_history::{boot_pause, HistoryWiring, HISTORY_PAUSE};
 use soos_remote::unlock_permit::DaemonUnlockPermitClient;
 use soos_remote::{
-    CAMERA_DAEMON_SOCKET_PATH, EXIT_CONFIG, EXIT_RUNTIME, KILL_SWITCH_PATH, MAX_PASSKEYS,
-    MAX_PUSH_SUBSCRIPTIONS, RUNTIME_SHUTDOWN_TIMEOUT_MS, STORE_LOCK_TIMEOUT_MS,
+    CAMERA_DAEMON_SOCKET_PATH, CONFIG_ACCEPTED, CONFIG_REFUSED, EXIT_CONFIG, EXIT_RUNTIME,
+    KILL_SWITCH_PATH, MAX_PASSKEYS, MAX_PUSH_SUBSCRIPTIONS, RUNTIME_SHUTDOWN_TIMEOUT_MS,
+    STORE_LOCK_TIMEOUT_MS,
 };
 use soos_ring::tools::START_DEADLINE_MS;
 use soos_ring::{NoopObserver, RestoreFile, RingControl, RingSupervisor, SystemSink};
@@ -116,6 +119,9 @@ enum Command {
     /// Print one QR code that pairs the phone: it opens https://<rp_id>/#enroll=<code> with a
     /// fresh one-time code (valid 5 minutes, single use) to create the passkey and open the app.
     Phone,
+    /// Read the configuration as the service does at its start, and do nothing else: exit 0 and
+    /// one line when it is accepted, 78 when it is refused.
+    CheckConfig,
     /// List or remove the registered passkeys.
     Passkeys {
         #[command(subcommand)]
@@ -218,18 +224,19 @@ fn main() -> ExitCode {
             }
         },
     };
+    let checks = matches!(args.command, Some(Command::CheckConfig));
     let runtime_dir = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let config = match load_config(&config_path, runtime_dir.as_deref()) {
         Ok(config) => config,
         Err(err) => {
             error!(%err, "configuration refused");
-            return ExitCode::from(EXIT_CONFIG);
+            return refused(checks);
         }
     };
     // The optional `[android]` override (ADR 2026-12-11), never logged: `load_config` has already
     // validated it; this second bounded read returns it, and a file that changed in between
     // refuses the start.
-    let (android, gates, locate, locate_funnel, device_bound) =
+    let (android, gates, locate, locate_funnel, device_bound, unlock_history) =
         match load_config_with_android(&config_path, runtime_dir.as_deref()) {
             Ok(loaded) if loaded.remote == config => (
                 loaded.android,
@@ -237,27 +244,29 @@ fn main() -> ExitCode {
                 loaded.locate,
                 loaded.locate_funnel,
                 loaded.device_bound,
+                loaded.unlock_history,
             ),
             Ok(_) => {
                 error!("configuration changed during start-up");
-                return ExitCode::from(EXIT_CONFIG);
+                return refused(checks);
             }
             Err(err) => {
                 error!(%err, "configuration refused");
-                return ExitCode::from(EXIT_CONFIG);
+                return refused(checks);
             }
         };
     let credentials_path = match resolve_credentials_path(&config.auth, &config_path) {
         Ok(path) => path,
         Err(err) => {
             error!(%err, "configuration refused");
-            return ExitCode::from(EXIT_CONFIG);
+            return refused(checks);
         }
     };
 
     match args.command {
         Some(Command::EnrollCode) => enroll_code(&config, uid),
         Some(Command::Phone) => phone(&config, uid),
+        Some(Command::CheckConfig) => say_lines(&[CONFIG_ACCEPTED.to_owned()]),
         Some(Command::Passkeys { action }) => passkeys(action, &config_path, credentials_path, uid),
         Some(Command::Push { action }) => push_command(action, &credentials_path, uid),
         Some(Command::Sessions {
@@ -286,6 +295,7 @@ fn main() -> ExitCode {
                     locate,
                     locate_funnel,
                     device_bound,
+                    unlock_history,
                 },
                 credentials_path,
                 uid,
@@ -335,6 +345,14 @@ fn say(text: &str) -> Result<(), std::io::Error> {
     let mut out = stdout.lock();
     writeln!(out, "{text}")?;
     out.flush()
+}
+
+/// The configuration is refused: `check-config` says it on stdout, in one fixed line.
+fn refused(checks: bool) -> ExitCode {
+    if checks {
+        let _ = say(CONFIG_REFUSED);
+    }
+    ExitCode::from(EXIT_CONFIG)
 }
 
 /// `soos-remote enroll-code`: a fresh 5-minute single-use code, written (hashed) to the
@@ -665,13 +683,15 @@ fn push_wiring(
 }
 
 /// The settings of `remote.toml` kept outside [`RemoteConfig`]: the `[android]` override, the
-/// gates, `locate` and `locate_funnel` (GitHub #679), `device_bound_actions` (GitHub #354).
+/// gates, `locate` and `locate_funnel` (GitHub #679), `device_bound_actions` (GitHub #354),
+/// `unlock_history` (GitHub #921).
 struct ServiceOptions {
     android: Option<AndroidAppConfig>,
     gates: RemoteGates,
     locate: LocateMode,
     locate_funnel: bool,
     device_bound: DeviceBoundPolicy,
+    unlock_history: bool,
 }
 
 /// The service: current-thread runtime, then [`run`].
@@ -685,6 +705,9 @@ fn run_service(
 ) -> ExitCode {
     if config.allow_unlock && config.auth.rp_id.is_none() {
         warn!("allow_unlock is set but rp_id is not: every remote unlock is refused");
+    }
+    if options.unlock_history && config.auth.rp_id.is_none() {
+        warn!("unlock_history is set but rp_id is not: no history is kept");
     }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -725,6 +748,7 @@ async fn run(
         locate,
         locate_funnel,
         device_bound,
+        unlock_history,
     } = options;
     let Some(parent) = config.socket_path.parent() else {
         error!("socket path has no parent directory");
@@ -815,6 +839,17 @@ async fn run(
             PathBuf::from(CAMERA_DAEMON_SOCKET_PATH),
             uid,
         )));
+    // GitHub #921: opt-in. Without it nothing reads logind, and the daemon is never asked.
+    if unlock_history {
+        state = state.with_unlock_history(HistoryWiring {
+            grants: Arc::new(DaemonUnlockGrantClient::new(
+                PathBuf::from(CAMERA_DAEMON_SOCKET_PATH),
+                uid,
+            )),
+            clock: Arc::new(SystemOfflineClock::new(Arc::new(now_unix_ms))),
+            pause: Arc::new(|| Box::pin(boot_pause(HISTORY_PAUSE))),
+        });
+    }
     if let Some(app) = android {
         state = state.with_android_app(app);
     }
