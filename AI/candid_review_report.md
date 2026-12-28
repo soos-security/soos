@@ -1,81 +1,150 @@
 # Candid Review Report
 
-- **Date**: 2026-12-28
-- **Target Branch**: `fix/soos-cli-setup-entry`
-- **Base (merge-base)**: `fdcc52d4`
-- **Reviewed-Diff-Fingerprint**: `9ab3046fceb255a72b0a7c114b5d60e52a4812fdd0036b8229e91a88dfeec655`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_soos_cli_setup_style.md`, `AI/walkthroughs/512_soos_cli_without_setup_entry.md`, `Docs/SOOS_CLI_CRATE.md`, `crates/cli/src/{menu,terminal,ui}.rs`, `crates/cli/tests/it/{elevate,more_tools,screen}_tests.rs`, `tests/invariants/src/{soos_cli_contract,soos_cli_forward_contract}.rs`
+- **Date**: 2026-12-29
+- **Target Branch**: `chore/second-candid-review`
+- **Base (merge-base)**: `42370c78`
+- **Reviewed-Diff-Fingerprint**: `9b5949d355d00d7a85b932e30110d160c0f96afe5a129d6b4b549f530b00a22e`
+- **Audited Files**: `.agents/skills/candid-reviewer/SKILL.md`, `.agents/skills/dev-workflow/SKILL.md`, `.agents/skills/dev-workflow/references/project-facts.md`, `AGENTS.md`, `AI/DECISIONS.md`, `AI/ROLES_AND_WORKFLOW.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/513_second_candid_review.md`, `Docs/CI_CD_AND_SECURITY.md`, `Docs/DEVELOPMENT_WORKFLOW.md`, `scripts/candid_subagent.sh`, `tests/invariants/src/artifact_freshness_contract.rs`, `tests/invariants/src/lib.rs`
 
 ## 1. Executive Summary
 
-The change removes the "Setup wizard" entry from the `soos-cli` menu and the code that only this entry used
-(`Privilege::User`, `Session::hand_over`, the `handed` signal flag). `soos-cli setup` stays a subcommand.
-No CRITICAL, MAJOR or MINOR finding is open.
+The change makes the candid gate require a second approval, bound to the same fingerprint, when a diff
+touches a path of `SENSITIVE_PATHS`. It also tightens how both verdicts and both fingerprints are read.
 
-Second review. The first one (fingerprint `eec7ba41…`) approved the change with two MINOR findings and three SUGGESTIONS. The two
-patches were compared line by line: only `soos_cli_forward_contract.rs`, `Docs/SOOS_CLI_CRATE.md`, `AI/DECISIONS.md`, the spec and
-walkthrough 512 differ. `crates/cli` and `soos_cli_contract.rs` are identical to the state reviewed first.
+The gate was attacked with the real script in a throwaway repository. No input that follows the documented
+report format passes without the required approvals, and no error path asks for less review. No CRITICAL or
+MAJOR defect was found. Two MINOR findings and three SUGGESTIONS concern the instructions and wording.
 
-This review is static. No cargo command was run, because another build used the machine: compilation, clippy and the
-tests are not confirmed here. `rustfmt --check` passes on `crates/cli` and on the two contract files.
+Not checked: no `cargo` command was run by this reader (a full build was running in the worktree), so
+compilation, clippy and the new Rust tests were read, not executed. ShellCheck is not installed here.
+The scope of the list is an owner decision and was not judged.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-The authority for every row is the owner decision of 2026-12-28, recorded in the last ADR of `AI/DECISIONS.md`.
-
-| Test | Change | Judgement |
-|---|---|---|
-| SCF3 `test_scf3_menu_has_only_the_user_facing_modes_of_the_new_tools` | The expected `Setup` entry is removed | Justified: the entry is gone. The checks on service and locker modes are intact |
-| SCF3 `test_scf3_setup_wizard_runs_for_a_user_and_never_from_a_root_menu` | Replaced by `test_scf3_the_setup_wizard_is_not_a_menu_entry` | Justified: the old behaviour cannot exist. The new test fails if the entry returns or if the subcommand is lost |
-| SCM8 `test_scm8_the_other_entries_never_ask_for_root` | The `Privilege::User` case is removed | Justified: the variant is gone. The any-user case and the root menu case stay |
-| SCM3 `test_scm3_the_selected_entry_is_drawn_in_every_window` | Index 12 becomes 11, twice | Justified: 11 is the new last entry, so the boundary is still tested |
-| SCL11 | `command(&path, tool, &os_args).status()` becomes `command(&path, tool, &os_args)` | Justified: `.status()` belonged to `hand_over`. The ban on any `Command::new` in `terminal.rs` is unchanged, so every run still goes through `forward::command` or `elevate` |
-| SCF6 | 13 becomes 12 entries; "every tool has an entry" becomes "every tool but `Setup`" as an equality | Justified, and stricter for `Setup`: an entry of it now fails. The accepted form `--setup-script scripts/setup.sh` of `soos-setup` is added to the list that must resolve, so its resolver proves something again |
-
-No `#[ignore]`, no tolerance, no inline test module is touched.
+- Test files touched: `tests/invariants/src/artifact_freshness_contract.rs`, `tests/invariants/src/lib.rs`.
+- Removed or changed assertions: none. The only removed test-file lines are two comment lines (row range
+  QFX1–QFX5 becomes QFX1–QFX7).
+- New escape hatches (`ignore`, disabled `cfg`, `should_panic`, tolerances): none.
+- Inline `mod tests` changes: none.
+- Added: eight tests for QFX6 and QFX7, as the walkthrough says.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-PASS.
-- *A path still needs the hand-over*: no entry is a full-screen program. `enroll enroll` and `enroll verify` use the live page, the others the report page.
-- *Ctrl-Z after the removal of `register_conditional_default`*: `handed` was false except during the hand-over, so the remaining flag and `pause` behave as before.
-- *Root menu*: every entry is now `AnyUser` or `Root`; both run when the menu is root. No entry needs a normal user any more.
-- *List arithmetic with 12 entries*: `ENTRIES.len()` is used everywhere. At 80 x 24 the page ends one row higher, one free row, still below the four rows the padlock needs, so SCM5 is unaffected.
-- *`soos-cli setup`*: `args.rs`, `forward.rs`, the usage and the missing-program hint are unchanged.
-- *Dead code*: no reference to `Privilege::User`, `hand_over` or `handed` is left; every import of `terminal.rs` is still used. See section 4 for one accessor.
+
+- Scenarios on the real script, sensitive diff. Refused as expected: first review only; second review only;
+  second section glued to the last line without a newline; a rejection with a space before the colon; a
+  lowercase approval. Accepted as expected: both reviews, CRLF line ends, no blank line between sections.
+- A rejection quoted inside a sentence does not block; one that starts a line after a dash does, in the `C`,
+  `C.UTF-8` and `fr_FR.UTF-8` locales.
+- Path matching: mode-only change, deletion, a crate directory replaced by a symbolic link, the gate script
+  itself and a new file under `models` all ask for the second review; `crates/pam-extra` does not.
+- `--rev HEAD` run from a subdirectory passes with both reviews. Eight parallel `--prepare` runs gave one
+  fingerprint, one complete patch and no leftover file.
+- Crate classification: each of the 53 crates is in exactly one of the two lists; the array length, 35, is right.
+- Figures recomputed: 32 of the last 100 merges touch the list; 16 of the 37 medium audit findings are in it;
+  278 confirmed findings. The benchmark percentages match the cited page, with one omitted caveat (section 4).
+- The documents agree with the list and with the owner's scope. `ci.yml` is stated as outside it.
+- FINDING: `--prepare` gives the second reader the first reader's instruction (MINOR).
+- FINDING: the first reader's template line is now refused as written, without a warning (MINOR).
 
 ### PAM Concurrency & Deadlines
-PASS. No PAM code is touched.
+
+- No file under `crates/` changes. PASS
 
 ### Panic Safety & Fail-Closed
-PASS. No new `unwrap`, `expect` or indexing. A missing sibling is still reported before a password is asked for.
+
+- A `git` stub that fails only for the path check: `--prepare` prints REQUIRED, and the gate refuses an
+  ordinary diff that passes with a healthy `git`. An error asks for more review. PASS
+- Neither verdict present: the reading function prints nothing and the gate refuses, also under `set -e`. PASS
 
 ### Test Integrity & Anti-Weakening
-PASS. *`soos-setup` renames `--setup-script` or its default*: SCF6 now fails, by the accepted form. The migrations do not go beyond the owner decision. SCF7 and SCF8 read texts of the crate page and of the ADR of PR 3;
-those texts are still there ("source checkout", "soos-cli setup", "not as root").
+
+- Each refusal case differs from the accepted report by one defect, and the accepted report is asserted at the
+  end of the same test, so the refusals are not trivially true. PASS
+- Plausible wrong versions that the tests catch by reading: counting a stale fingerprint, taking the first of two
+  fingerprints, accepting trailing text, ignoring deletions, treating a `git` error as an ordinary diff. PASS
 
 ### Memory, Bounds & Secrets
-PASS. The password path and the bounds of the captured text are unchanged.
+
+- The temporary patch file is created by `mktemp` in the ignored `target/` directory and renamed. No secret is
+  handled. PASS
 
 ### Supply Chain & Automation
-PASS. No manifest, script or workflow is touched. That no package installs `soos-setup` is pinned by SCF7.
+
+- No dependency, workflow or hook changes. CI and pre-push call the same script with the same arguments, so the
+  new rule applies in both. `bash -n` and layer 1 (`scripts/candid_review.sh`) pass; `--help` prints the whole
+  header. PASS
 
 ### English-Only Policy
-PASS.
+
+- All added text is English. PASS
 
 ## 4. Detailed Findings & Action Items
 
-No finding is open. The five of the first review:
-
-1. **[MINOR] Corrected** `tests/invariants/src/soos_cli_forward_contract.rs` — The resolver of `soos-setup` was only asked to refuse. It now
-   also has to accept the real form, and the comments no longer speak of a menu entry.
-2. **[MINOR] Corrected** `Docs/SOOS_CLI_CRATE.md` (section 4.1) — SCF6 is described with the parser of `soos-lights` only, as in the matrix.
-3. **[SUGGESTION] Corrected** `AI/DECISIONS.md` (last ADR) and walkthrough 512 — SCL11 is listed.
-4. **[SUGGESTION] Kept as it is** `crates/cli/src/menu.rs` (`Menu::is_root`) — Only a test calls it now, but that test is the contract SCL4
-   (`test_scl4_root_entry_runs_as_root`), which this decision does not cover. Keeping it is right.
-5. **[SUGGESTION] Corrected** `AI/architect_spec_soos_cli_setup_style.md` (section 3) — The sentence on the third way comes after the two others.
+- **[MINOR]** `scripts/candid_subagent.sh:215` — `--prepare` always ends with "Record this fingerprint in
+  AI/candid_review_report.md as Reviewed-Diff-Fingerprint", also for the second reader, whom the skill forbids to
+  open that file and who needs the other label. A second reader that follows the script overwrites the first
+  review and loses its independence. Correction: when the second review is required, also print that the second
+  reader writes `Second-Review-Fingerprint` in `target/candid_second_review.md` only.
+- **[MINOR]** `.agents/skills/candid-reviewer/SKILL.md:135` — the first reader's template still shows the approval
+  followed by "(or ...)" on one line. The gate now refuses that form, and its message says that the report has no
+  approval line although one is visible. Only the second reader's template says to keep the verdict alone on its
+  line. Correction: add the same sentence to section 5 of the first template.
+- **[SUGGESTION]** `AI/DECISIONS.md:351` — the 52.2 % for two GPT-6.2 Sol reads is quoted without the caveat of its
+  source: a frozen rule scored a run as zero when it fetched from github.com (36 of 180 Sol plain-read runs), so
+  that contrast mixes the second read with the rule. Correction: add half a sentence.
+- **[SUGGESTION]** `scripts/candid_subagent.sh:284` — next to an approval, a rejection in other words (`REJECTED`,
+  or `CHANGES REQUESTED` with a space) under the same label is ignored and the gate passes. The format does not
+  allow these words, and the old script did the same. Correction, if wanted: refuse any line that starts with the
+  label and is not the exact approval.
+- **[SUGGESTION]** `.agents/skills/dev-workflow/SKILL.md:77` — it advises finishing Phase 6 before the last review
+  round, while `.agents/skills/traceability-agent/SKILL.md:5` says to start Phase 6 after the approval. Correction:
+  align the second file when it is next edited.
 
 ## 5. Final Verdict
 
 **VERDICT: APPROVED**
+
+## 6. Second Independent Review
+
+- **Second-Review-Fingerprint**: `9b5949d355d00d7a85b932e30110d160c0f96afe5a129d6b4b549f530b00a22e`
+
+The reader did not open the first report or any earlier round. The whole patch (814 lines) was read with its
+surrounding code, and the real script was run in throwaway repositories.
+
+### Scenarios attempted
+
+- **Logic, path matching**: mode-only change, untracked symbolic link, a directory replaced by a file and a
+  move out of `crates/pam` all ask for the second review; a sibling with the same prefix (`crates/pamx`) does
+  not. Running from a subdirectory gives the same answer. PASS.
+- **Logic, report reading**: one review only, a table rejection, an indented rejection, an approval in
+  backticks and a report glued without a newline all fail closed; CRLF and invalid UTF-8 around two valid
+  sections pass. A rejection in a ticked task-list item is not seen (first suggestion below).
+- **Compatibility**: the last 60 reports on `main` all use the one form that the stricter patterns accept.
+- **Fail-closed**: a git error in the path check asks for more review; an error in the fingerprint diff aborts.
+- **PAM deadlines, panic safety, secrets**: no production Rust code changes, no new log of sensitive data.
+- **Test integrity**: the mechanical listing shows no removed or changed assertion and no new escape hatch.
+  The 16 tests of `artifact_freshness_contract`, 8 of them new, pass from the already built test binary. No
+  cargo command was run by this reader, so clippy and the full workspace gate are not covered here.
+- **Automation**: `--prepare` twice at the same time leaves one complete patch; pre-push and CI call the
+  script with unchanged arguments; layer 1 passes. ShellCheck is not installed here and was not run.
+- **Facts in the documents**: recomputed 32 of 100 merges, 16 of the 37 medium audit findings, 278 confirmed
+  findings, 22 of 22 paths pinned, 35 ordinary crates; the benchmark figures match the published page. "About
+  twice the cost" of the wider list was not verified, because its exact paths are not recorded.
+- **Documents against the list**: no statement found that contradicts `SENSITIVE_PATHS`.
+- **English-only policy**: PASS.
+
+### Findings
+
+- **[SUGGESTION]** `scripts/candid_subagent.sh:284` — a rejection written as a ticked task-list item
+  (`- [x]` before the verdict) next to an approval passes the gate, because the `x` is alphanumeric, while the
+  comment says that a rejection in a list item counts. No documented report form produces it. Correction:
+  accept an optional `[x]` in the prefix, or narrow the comment.
+- **[SUGGESTION]** `scripts/candid_subagent.sh:215` — `--prepare` tells every reader to record the fingerprint
+  in `AI/candid_review_report.md`, the file that the second reader must not open. Correction: when the second
+  review is required, also print the `Second-Review-Fingerprint` line and `target/candid_second_review.md`.
+
+No CRITICAL, MAJOR or MINOR finding.
+
+**SECOND_VERDICT: APPROVED**
