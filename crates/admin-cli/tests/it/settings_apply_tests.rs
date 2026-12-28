@@ -1,6 +1,13 @@
 //! `soos-admin settings apply` on a PC made of a folder and of programs that answer what the test
 //! says (GitHub #920.6, DUI154 to DUI157).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
+)]
+
 use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};

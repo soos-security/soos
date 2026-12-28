@@ -11,6 +11,7 @@
 pub mod camera_mode;
 pub mod camera_source;
 pub mod daemon_control;
+pub mod draft;
 pub mod feature_control;
 pub mod hwkey_status;
 pub mod intruder_switch;

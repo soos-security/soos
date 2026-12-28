@@ -169,8 +169,9 @@ fn test_dui53_a_row_can_always_be_turned_off() {
     }
 }
 
-/// DUI53: the two modes that require the key stay closed until everything they need is known to
-/// be there; the two others do not.
+/// DUI53 (migrated, GitHub #920.6): the two modes that require the key stay closed until a login file
+/// is known to ask for it; the two others do not. The registered key is looked at by the command
+/// that saves, which installs the file of the service too.
 #[test]
 fn test_dui53_a_mode_that_requires_the_key_waits_for_all_it_needs() {
     let row = entry("hwkey.mode").unwrap();
@@ -179,25 +180,16 @@ fn test_dui53_a_mode_that_requires_the_key_waits_for_all_it_needs() {
     for mode in ["key_and_face", "key_only"] {
         assert_eq!(
             known.blocked(row, &Value::Word(mode)).map(|n| n.missing),
-            Some("Needs a registered key"),
+            Some("Needs a line in the login files"),
             "not known counts as missing"
         );
     }
     for mode in ["off", "fallback"] {
         assert!(known.blocked(row, &Value::Word(mode)).is_none());
     }
-    for (fact, next) in [
-        (
-            Fact::KeyRegistered,
-            Some("Needs the file 50-soos-hwkey-fido2.conf"),
-        ),
-        (Fact::KeyAccess, Some("Needs a line in the login files")),
-        (Fact::KeyLoginLine, None),
-    ] {
-        known.facts.insert(fact, true);
-        let need = known.blocked(row, &Value::Word("key_and_face"));
-        assert_eq!(need.map(|n| n.missing), next);
-    }
+    known.facts.insert(Fact::KeyLoginLine, true);
+    let need = known.blocked(row, &Value::Word("key_and_face"));
+    assert!(need.is_none());
     known.values.insert("flag.disabled", Value::Switch(false));
     let need = known.blocked(row, &Value::Word("key_only"));
     assert_eq!(need.map(|n| n.missing), Some("Needs Face unlock"));

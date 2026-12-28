@@ -5,9 +5,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use soos_settings::{Entry, Value};
+use soos_settings::{savable, Change, Entry, Kind as Of, Value};
 
-use super::{sentence, Dialog, Failure, SoosApp};
+use super::{sentence, AppTab, Dialog, Failure, SoosApp};
+use crate::daemon_control::DaemonState;
+use crate::draft::{lowers, Draft};
 use crate::feature_control::{FeatureAction, FeatureOutcome, FeatureRunnerError};
 use crate::interface::controls::Kind;
 use crate::interface::dialogs::{self, LinkAnswer, Question, MAKE_ROOM};
@@ -21,7 +23,7 @@ use crate::phone_link::{Pace, PhoneLink, Step};
 use crate::preferences::{preferences_path, Preferences, PreferencesStore};
 use crate::proximity_status::{proximity_rows, ProximityView};
 use crate::reveal::RevealPhase;
-use crate::settings_state::{done, Reading, Sheet, Turn};
+use crate::settings_state::{done, has_automatic, Reading, Sheet, Turn, AUTOMATIC};
 
 /// The public address of the phone page.
 const FUNNEL: &str = "remote.allow_funnel";
@@ -50,8 +52,11 @@ impl SoosApp {
             ProximityView::Off => None,
             view => proximity_rows(view).into_iter().next(),
         };
+        let planned = self.reading.as_ref().map(|r| r.planned(&self.draft));
         let view = settings::View {
             reading: self.reading.as_ref(),
+            planned: planned.as_deref(),
+            draft: &self.draft,
             service,
             busy: self.changes_wait(),
             own: &self.own,
@@ -106,8 +111,20 @@ impl SoosApp {
                     self.reader.read(snapshot);
                 }
                 FeatureOutcome::Applied { action, result } => {
-                    if matches!(action, FeatureAction::SetSystemFlag { .. }) {
+                    let mut words = done(action.clone());
+                    if matches!(
+                        action,
+                        FeatureAction::SetSystemFlag { .. } | FeatureAction::SaveSystem(_)
+                    ) {
                         self.refresh_daemon_state();
+                    }
+                    if let FeatureAction::SaveSystem(asked) = &action {
+                        if result.is_ok() {
+                            self.saved.clone_from(asked);
+                        }
+                        if self.daemon_state() == DaemonState::Inactive {
+                            words.push_str(". The service uses it once it runs");
+                        }
                     }
                     if let FeatureAction::SaveOwn(asked) = &action {
                         match result {
@@ -117,7 +134,7 @@ impl SoosApp {
                         self.after_saving(asked, result.is_ok());
                     }
                     let asked = self.changing.take();
-                    self.note_result(asked, result, done(action));
+                    self.note_result(asked, result, words);
                     refresh = true;
                     self.settling = true;
                 }
@@ -125,6 +142,7 @@ impl SoosApp {
         }
         if let Some(reading) = self.reader.poll() {
             self.intruder = reading.alarm;
+            self.draft.settle(&reading.known);
             self.reading = Some(reading);
         }
         if self.feature_runner.is_busy() {
@@ -138,6 +156,9 @@ impl SoosApp {
         } else if !self.reader.is_reading() {
             self.settling = false;
             self.own.read_again();
+            for change in self.saved.drain(..) {
+                self.draft.forget(&change);
+            }
         }
     }
 
@@ -242,6 +263,7 @@ impl SoosApp {
             Turn::Show(sheet) => self.dialog = Some(Dialog::Commands(sheet)),
             Turn::No(why) => self.failure = Some(Failure::of(why.to_owned(), None)),
             Turn::Own(to) => self.set(name, to, sure),
+            Turn::Draft(to) => self.draft(name, to),
             Turn::Do(action) => {
                 if sure || !self.asks(entry, &Value::Switch(on)) {
                     self.submit_feature(action, Ask::Turn(name, on));
@@ -289,7 +311,12 @@ impl SoosApp {
                 self.failure = Some(Failure::of(why.to_owned(), None));
                 return;
             }
-            Turn::Do(_) | Turn::Show(_) => return,
+            Turn::Do(_) | Turn::Draft(_) | Turn::Show(_) => return,
+        };
+        // What the service must allow too waits for Save, in the bar of the page.
+        let halves = match to {
+            Value::Switch(true) => reading.missing_half(entry),
+            _ => Vec::new(),
         };
         let number = matches!(to, Value::Number(_));
         if !sure && !(number && self.sure.contains(&name)) && self.asks(entry, &to) {
@@ -299,6 +326,171 @@ impl SoosApp {
             self.sure.push(name);
         }
         self.own.ask(asked, Instant::now());
+        for half in halves {
+            self.turn_on_half(half);
+        }
+    }
+
+    /// Turns on what a row waits for: its other half in the service, or a line of the person's file.
+    fn turn_on_half(&mut self, half: &'static Entry) {
+        match half.kind {
+            Of::Administrator => {
+                self.draft(half.name, Value::Switch(true));
+                // The phone tile is on every page, and what waits for Save must be seen.
+                self.current_tab = AppTab::Settings;
+            }
+            _ => self.set(half.name, Value::Switch(true), false),
+        }
+    }
+
+    /// The person turned the row `name` on or off on the page: a row of the administrator waits for
+    /// Save, the others act at once. The switches of the tour all act at once.
+    pub(super) fn turn_on_page(&mut self, name: &'static str, on: bool) {
+        let to = Value::Switch(on);
+        let waits = soos_settings::entry(name)
+            .is_some_and(|entry| entry.kind == Of::Administrator && savable(entry, &to));
+        if waits && !self.features.running_as_root && !self.tour.is_open() {
+            self.draft(name, to);
+        } else {
+            self.turn(name, on, false);
+        }
+    }
+
+    /// The person asked for this number in the row `name`.
+    pub(super) fn number(&mut self, name: &'static str, number: i64) {
+        let Some(entry) = soos_settings::entry(name) else {
+            return;
+        };
+        let to = match entry.default {
+            Some(usual) if number == AUTOMATIC && has_automatic(entry) => usual.clone(),
+            _ => Value::Number(number),
+        };
+        match entry.kind {
+            Of::Administrator => self.draft(name, to),
+            _ => self.set(name, to, false),
+        }
+    }
+
+    /// Wants `to` for a row of the administrator. Nothing is written before Save.
+    pub(super) fn draft(&mut self, name: &'static str, to: Value) {
+        let (Some(reading), Some(entry)) = (&self.reading, soos_settings::entry(name)) else {
+            return;
+        };
+        match reading.planned(&self.draft).save(entry, to) {
+            Turn::Draft(to) => self.draft.want(&reading.known, entry, to),
+            Turn::No(why) => self.failure = Some(Failure::of(sentence(why), None)),
+            Turn::Do(_) | Turn::Own(_) | Turn::Show(_) => {}
+        }
+    }
+
+    /// Shows everything that Save would change.
+    pub(super) fn ask_to_save(&mut self) {
+        let changes = self.reading.as_ref().map(|r| self.draft.changes(&r.known));
+        self.dialog = changes.filter(|all| !all.is_empty()).map(Dialog::SaveDraft);
+    }
+
+    /// The question of Save: every change from what is so to what will be, what protects less
+    /// first.
+    pub(super) fn render_save(&mut self, ctx: &egui::Context, unit: Unit, changes: &[Asked]) {
+        let Some(reading) = &self.reading else {
+            return;
+        };
+        let better = reading.better(&self.draft);
+        let told = changes
+            .iter()
+            .map(|change| reading.told(&self.draft, change));
+        let says: Vec<(String, String)> = told
+            .chain(better.iter().map(|(say, _)| say.clone()))
+            .map(|say| (say, String::new()))
+            .collect();
+        let title = match changes.len() {
+            1 => "Save this change?".to_owned(),
+            many => format!("Save these {many} changes?"),
+        };
+        let text = if self.daemon_state() == DaemonState::Inactive {
+            "Your system asks for the administrator password once. The service follows once it runs."
+        } else {
+            "Your system asks for the administrator password once. The service starts again if it \
+             must. If it cannot, everything is put back."
+        };
+        let save = match changes.iter().any(lowers) {
+            true => (Kind::DangerPrimary, "Save"),
+            false => (Kind::Primary, "Save"),
+        };
+        let with: Vec<Change> = better
+            .into_iter()
+            .filter_map(|(_, change)| change)
+            .collect();
+        let mut answers = vec![(Kind::Quiet, "Cancel"), save];
+        if !with.is_empty() {
+            answers.insert(1, (Kind::Plain, "Change that too"));
+        }
+        let question = Question {
+            title,
+            text: text.to_owned(),
+            commands: &says,
+            answers: &answers,
+            ..Question::default()
+        };
+        let Some(answer) = dialogs::ask(ctx, unit, &question) else {
+            return;
+        };
+        self.dialog = None;
+        if answer == 0 {
+            return;
+        }
+        if answer.checked_add(1) == Some(answers.len()) {
+            self.submit_feature(FeatureAction::SaveSystem(changes.to_vec()), Ask::SaveDraft);
+            return;
+        }
+        for change in with {
+            self.draft(change.name, change.to);
+        }
+        self.ask_to_save();
+    }
+
+    /// Whether closing the window waits for the answer about the settings that are not saved.
+    pub(super) fn asks_to_save_first(&mut self, ctx: &egui::Context) -> bool {
+        if self.draft.is_empty() || !ctx.input(|i| i.viewport().close_requested()) {
+            return false;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        // The question must be seen: a minimised window comes back.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.dialog = Some(Dialog::Unsaved);
+        true
+    }
+
+    /// The question before closing.
+    pub(super) fn render_unsaved(&mut self, ctx: &egui::Context, unit: Unit) {
+        let question = Question {
+            title: "Close without saving?".to_owned(),
+            text: "The settings that you changed for this PC are not saved yet.".to_owned(),
+            answers: &[
+                (Kind::Quiet, "Cancel"),
+                (Kind::Plain, "Close without saving"),
+                (Kind::Primary, "Save"),
+            ],
+            ..Question::default()
+        };
+        // They were saved meanwhile: nothing is left to ask.
+        let answer = match self.draft.is_empty() {
+            true => Some(1),
+            false => dialogs::ask(ctx, unit, &question),
+        };
+        let Some(answer) = answer else {
+            return;
+        };
+        self.dialog = None;
+        match answer {
+            1 => {
+                self.draft = Draft::default();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            2 => self.ask_to_save(),
+            _ => {}
+        }
     }
 
     /// The person picked the choice at `index` in the row `name`.
@@ -307,19 +499,33 @@ impl SoosApp {
         let Some((reading, entry)) = self.reading.as_ref().zip(entry) else {
             return;
         };
+        if entry.kind == Of::Administrator {
+            if let Some(choice) = entry.choices().get(index) {
+                self.draft(name, choice.value.clone());
+            }
+            return;
+        }
         match reading.choose(entry, index) {
             Turn::Do(action) => self.submit_feature(action, Ask::Choose(name, index)),
             Turn::Own(to) => self.set(name, to, false),
+            Turn::Draft(_) => {}
             Turn::Show(sheet) => self.dialog = Some(Dialog::Commands(sheet)),
             Turn::No(why) => self.failure = Some(Failure::of(why.to_owned(), None)),
         }
     }
 
-    /// Shows the commands of the row `name`.
+    /// Turns on what the row `name` waits for, when the app can, or shows its commands.
     pub(super) fn show_commands(&mut self, name: &str) {
         let entry = soos_settings::entry(name);
-        if let Some((reading, entry)) = self.reading.as_ref().zip(entry) {
+        let Some((reading, entry)) = self.reading.as_ref().zip(entry) else {
+            return;
+        };
+        let halves = reading.missing_half(entry);
+        if halves.is_empty() {
             self.dialog = Some(Dialog::Commands(reading.sheet(entry, None)));
+        }
+        for half in halves {
+            self.turn_on_half(half);
         }
     }
 
@@ -334,6 +540,11 @@ impl SoosApp {
     /// Draws the phone at the edge of the window, and does what it asks for.
     pub(super) fn render_phone(&mut self, ctx: &egui::Context) {
         let grid = Grid::new(ctx.content_rect(), 0.0);
+        // It would rise over the button that saves.
+        let bar = self.current_tab == AppTab::Settings && !self.draft.is_empty();
+        if bar {
+            self.look.phone.put_away();
+        }
         let on_phone = self.link_on_phone;
         let left = self.link.as_ref().map(PhoneLink::left).unwrap_or_default();
         let code = self.link.as_ref().filter(|_| on_phone).map(PhoneLink::last);
@@ -346,7 +557,8 @@ impl SoosApp {
             zone: &self.zone,
             code: code.map(|step| (step, left)),
             busy: self.changes_wait() || !self.own.is_empty(),
-            free: self.dialog.is_none()
+            free: !bar
+                && self.dialog.is_none()
                 && !self.tour.is_open()
                 && !self.prompt_open()
                 && !self.pause_guard.is_asking()

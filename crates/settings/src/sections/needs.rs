@@ -334,7 +334,8 @@ pub(super) const KEY_REGISTERED: Need = Need {
     on: Condition::Fact(Fact::KeyRegistered),
     missing: "Needs a registered key",
     paused: "Paused: no key is registered",
-    blocks: KEY_MODES,
+    // Only an administrator can read the store: the command that saves looks at it.
+    blocks: Blocks::Nothing,
     command: Some(&super::key::ADD_KEY),
 };
 
@@ -342,7 +343,8 @@ pub(super) const KEY_ACCESS: Need = Need {
     on: Condition::Fact(Fact::KeyAccess),
     missing: "Needs the file 50-soos-hwkey-fido2.conf",
     paused: "Paused: the file 50-soos-hwkey-fido2.conf is missing",
-    blocks: KEY_MODES,
+    // Saving the mode installs it.
+    blocks: Blocks::Nothing,
     command: Some(&super::key::CHOOSE_MODE),
 };
 

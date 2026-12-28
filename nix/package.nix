@@ -68,7 +68,9 @@ rustPlatform.buildRustPackage {
       --replace-fail '"/usr/sbin/usermod"' '"/run/current-system/sw/bin/usermod"' \
       --replace-fail '"/usr/bin/journalctl"' '"/run/current-system/sw/bin/journalctl"' \
       --replace-fail '"/usr/bin/systemctl"' '"/run/current-system/sw/bin/systemctl"' \
-      --replace-fail '"/usr/bin/tailscale"' '"/run/current-system/sw/bin/tailscale"'
+      --replace-fail '"/usr/bin/tailscale"' '"/run/current-system/sw/bin/tailscale"' \
+      --replace-fail '"/usr/libexec/soos/soos-daemon"' "\"$out/libexec/soos/soos-daemon\"" \
+      --replace-fail '"/usr/bin/soos-enroll"' "\"$out/bin/soos-enroll\""
   '';
 
   nativeBuildInputs = [

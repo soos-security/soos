@@ -1,5 +1,12 @@
 //! The new text of `daemon.toml`, marked blocks included (GitHub #920.6, DUI153).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "Contractual test suite utilizes direct assertions, unwrap, and indexing"
+)]
+
 use soos_admin_cli::absence_lock_config::{render_absence_lock, AbsenceLockRequest};
 use soos_admin_cli::key_unlock_config::{render_key_unlock, KeyUnlockRequest};
 use soos_admin_cli::settings_text::new_text;

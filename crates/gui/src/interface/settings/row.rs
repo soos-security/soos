@@ -11,12 +11,14 @@ use std::sync::Arc;
 
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    pos2, vec2, Align, Color32, Galley, Pos2, Rect, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType,
+    pos2, vec2, Align, Color32, Galley, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2, WidgetInfo,
+    WidgetType,
 };
 use soos_settings::{Control, Entry, Known, Range, State as Reads, Value};
 
 use super::{Place as Found, Sheet, State, View, DOCUMENTATION};
 use crate::app::AppTab;
+use crate::draft::NOT_SAVED;
 use crate::interface::controls::{self, Kind};
 use crate::interface::grid::Unit;
 use crate::interface::icons;
@@ -25,7 +27,9 @@ use crate::interface::Ask;
 use crate::phones::{PhoneChange, Place};
 use crate::preferences::Preferences;
 use crate::proximity_status::RowTone;
-use crate::settings_state::{writes, Acts, Row, Says, SAVING, TURNING_OFF, TURNING_ON};
+use crate::settings_state::{
+    has_automatic, writes, Acts, Row, Says, AUTOMATIC, SAVING, TURNING_OFF, TURNING_ON,
+};
 use crate::theme;
 
 /// One row to draw.
@@ -168,13 +172,17 @@ pub(super) fn shown(view: &View<'_>, entry: &'static Entry) -> Row {
             entry.note("command line").unwrap_or_default().to_owned(),
         )),
         _ if of_app => quiet(Says::Nothing),
-        _ => match view.reading {
+        _ => match view.reading_of(entry) {
             None => quiet(Says::Note("Checking...".to_owned())),
             Some(reading) => {
                 let mut row = match view.own.on_its_way(entry.name) {
                     Some(to) => reading.row_with(entry, to),
                     None => reading.row(entry),
                 };
+                let warns = matches!(&row.says, Says::Note(why) if note_ink(why) == theme::WATCH);
+                if view.draft.holds(entry.name) && !warns {
+                    row.says = Says::Note(NOT_SAVED.to_owned());
+                }
                 if let ("alarm.threshold", Says::Value(value)) = (entry.name, &mut row.says) {
                     if let Some(from) = reading.threshold_note() {
                         value.push_str(" · ");
@@ -194,7 +202,8 @@ pub(super) fn shown(view: &View<'_>, entry: &'static Entry) -> Row {
     }
 }
 
-const QUIET: [&str; 6] = [
+const QUIET: [&str; 7] = [
+    NOT_SAVED,
     "Checking...",
     "Unknown",
     "Protected",
@@ -229,7 +238,12 @@ enum Part {
     /// The row, its number in words, the number and the ones it can take.
     Stepper(&'static str, String, Option<i64>, Range),
     Slider(&'static str, String, Option<i64>, Range),
+    /// The row, its text, the most characters and what the empty field says.
+    Field(&'static str, String, usize, &'static str),
 }
+
+/// Width of a field, in design pixels.
+const FIELD_W: f32 = 420.0;
 
 fn parts(line: &Line, view: &View<'_>) -> Vec<Part> {
     let name = line.entry.name;
@@ -311,13 +325,24 @@ fn parts(line: &Line, view: &View<'_>) -> Vec<Part> {
             });
         }
         Acts::Number { at, range, slider } => {
-            let words = at.map_or_else(String::new, |at| {
-                Known::default().shown(line.entry, &Value::Number(at))
+            let known = view.known(line.entry);
+            let words = at.map_or_else(String::new, |at| match line.entry.default {
+                Some(usual) if at == AUTOMATIC && has_automatic(line.entry) => {
+                    known.shown(line.entry, usual)
+                }
+                _ => known.shown(line.entry, &Value::Number(at)),
             });
             parts.push(match slider {
                 true => Part::Slider(name, words, at, range),
                 false => Part::Stepper(name, words, at, range),
             });
+        }
+        Acts::Text { most, hint } => {
+            let text = match view.known(line.entry).value(name) {
+                Some(Value::Text(text)) => text,
+                _ => String::new(),
+            };
+            parts.push(Part::Field(name, text, most, hint));
         }
         Acts::Buttons { off, on } => {
             if on {
@@ -328,7 +353,15 @@ fn parts(line: &Line, view: &View<'_>) -> Vec<Part> {
             }
         }
     }
-    if line.row.commands {
+    let halves = view
+        .reading_of(line.entry)
+        .map(|reading| reading.missing_half(line.entry))
+        .unwrap_or_default();
+    if line.row.commands && !halves.is_empty() {
+        if halves.iter().any(|half| !view.draft.holds(half.name)) {
+            parts.push(Part::Button("Turn on", Ask::Commands(name)));
+        }
+    } else if line.row.commands {
         let words = match line.entry.kind {
             soos_settings::Kind::Command => line.entry.buttons.first().copied(),
             _ => None,
@@ -348,6 +381,7 @@ impl Part {
             Self::Menu(ways, ..) => controls::menu_width(ui, unit, ways.iter().copied()),
             Self::Stepper(..) => unit.px(controls::STEPPER_W),
             Self::Slider(..) => unit.px(controls::SLIDER_W),
+            Self::Field(..) => unit.px(FIELD_W),
         }
     }
 
@@ -413,6 +447,24 @@ impl Part {
                 let to = controls::slider(ui, unit, rect, &words, at?, ends, free, title)?;
                 Some(Ask::Number(name, to))
             }
+            Self::Field(name, text, most, hint) => {
+                let rect = tall(controls::BUTTON_H);
+                // What is being typed is asked for once the person leaves the field.
+                let id = ui.id().with(("typed", name));
+                let kept: Option<String> = ui.data(|data| data.get_temp(id));
+                let mut typed = kept.unwrap_or_else(|| text.clone());
+                let field = controls::field(ui, unit, rect, &mut typed, hint, free, title);
+                if field.changed() {
+                    typed = typed.chars().take(most).collect();
+                    ui.data_mut(|data| data.insert_temp(id, typed.clone()));
+                }
+                if !field.lost_focus() {
+                    return None;
+                }
+                ui.data_mut(|data| data.remove::<String>(id));
+                let left = ui.input(|input| input.key_pressed(Key::Escape));
+                (!left && typed != text).then_some(Ask::Text(name, typed))
+            }
         }
     }
 }
@@ -425,10 +477,9 @@ pub(super) fn row(
     line: &Line,
     state: &mut State,
 ) -> (f32, Option<Ask>) {
-    let Sheet {
-        unit, view, known, ..
-    } = sheet;
+    let Sheet { unit, view, .. } = sheet;
     let entry = line.entry;
+    let known = view.known(entry);
     let item = line.item.as_ref();
     let title = item.map_or_else(|| known.title(entry), |item| item.title.as_str().into());
     let gap = unit.px(26.0);

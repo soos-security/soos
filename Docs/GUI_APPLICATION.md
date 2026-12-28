@@ -344,16 +344,25 @@ DUI67); the texts themselves stay in `onboarding::Feature`, shared with the phon
   a feature turned off stays "Off", an unknown run
   state changes nothing, and the switch of a paused feature still turns it off
   (`FeatureState::configured_on`; GitHub #550, GUI-05).
-- **Switches** (`onboarding::toggle_route`):
+- **Switches** (`onboarding::toggle_route`). In the tour each one acts at once. In Settings the ones that need the
+  administrator password wait for one Save (below):
 
 | Feature | Off | On |
 |---|---|---|
 | Face unlock | `pkexec soos-admin face disable` (creates `/etc/soos/disabled`) | `pkexec soos-admin face enable` (removes `/etc/soos/disabled`) |
-| Presence auto-unlock | `pkexec soos-admin presence disable` (creates `/etc/soos/presence.disable`) | `pkexec soos-admin presence enable` (removes `/etc/soos/presence.disable`); shown command when `daemon.toml` disables it; unavailable while face unlock is off |
+| Presence auto-unlock | `pkexec soos-admin presence disable` (creates `/etc/soos/presence.disable`) | `pkexec soos-admin presence enable` (removes `/etc/soos/presence.disable`); when `daemon.toml` or the choice of the account keeps it off, `pkexec soos-admin settings apply` turns on all three; unavailable while face unlock is off |
 | Phone companion | `systemctl --user disable --now soos-remote.service` | `systemctl --user enable --now soos-remote.service` (masked unit: unmask command) |
 | Remote unlock, Internet access, push alerts, camera view, offline alerts, and every other key of `remote.toml` and `lights.toml` with a row in Settings | written by the app with what depends on it, checked by `soos-remote check-config`, then `systemctl --user try-restart` (`Docs/GUI_ONBOARDING_CRATE.md` section 3.1) | the same, after a question when it lowers a protection; for Internet access the Tailscale commands come first |
 | Lights of the alarm | `systemctl --user disable --now soos-lights.service` | `systemctl --user enable --now soos-lights.service` |
 | Wi-Fi lock | `pkexec soos-admin network-lock uninstall` | `pkexec soos-admin network-lock install` only when the rfkill rule is known to be absent; otherwise the `--rfkill` command is shown |
+
+  **Save** (GitHub #920.6, ADR 2026-12-28 "One Save and One Administrator Password for the Settings of the PC"): every row of
+  `/etc/soos` takes its new value on the page and says "Not saved yet"; a bar at the bottom counts the changes, with
+  "Discard" and "Save". "Save" shows each change, from and to, what protects less first, then the system asks for the password
+  once and the service starts again if it must. When it cannot start, everything is put back and the app says so. Closing the
+  window with changes that wait asks first. Lost mode acts at once. These still show a command: turning the ultrasonic
+  sensing on, adding or revoking a security key, pairing over Bluetooth, the login file of GNOME and the location
+  service (`Docs/GUI_ONBOARDING_CRATE.md` section 3.2).
 
   **`remote.toml` with an `[android]` table** (GitHub #429): the edit (`soos_settings::edit`) moves
   only the asked top-level keys; the table and everything else stay byte for byte (GitHub #920.6: the

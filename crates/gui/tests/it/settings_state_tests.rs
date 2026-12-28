@@ -255,7 +255,9 @@ fn test_dui61_gnome() {
     );
     let set_up = pc.read();
     assert_eq!(set_up.known.facts.get(&Fact::GdmCallsSoos), Some(&true));
-    assert_eq!(set_up.row(gdm).says, Says::Value("On".to_owned()));
+    // The switch says it (migrated, GitHub #920.6).
+    assert_eq!(set_up.row(gdm).says, Says::Nothing);
+    assert_eq!(set_up.row(gdm).acts, switch(true));
 
     // A file that includes itself never holds the reading.
     pc.write("etc/pam.d/common-auth", "auth include common-auth\n");
@@ -304,18 +306,28 @@ fn test_dui62_a_switch_does_what_the_app_does_today() {
     ] {
         assert_eq!(reading.row(row(name)).acts, switch(on), "{name}");
     }
-    // Every setting of the person has its control (GitHub #920.6), and so has every feature of
-    // the tour. What only the administrator changes has none yet.
+    // Every setting has its control (migrated, GitHub #920.6), but these: the threshold of the alarm
+    // is chosen on the phone, a list of one camera is no choice, and the notice of the lock screen is
+    // question E of the issue.
+    let without = [
+        "alarm.threshold",
+        "pipeline.camera_device",
+        "flag.lockwidget.disable",
+    ];
     let page = entries().filter(|entry| entry.store != Store::Preferences);
     for entry in page {
         if matches!(reading.known.state(entry), State::Closed { .. }) {
             continue;
         }
         let has = reading.row(entry).acts != Acts::Nothing;
-        let feature = ["flag.disabled", "arrival", "rule.network-lock"].contains(&entry.name);
         let value = entry.default.is_some() || !matches!(entry.control, Control::None);
-        let own = entry.kind == Kind::Own && value;
-        assert_eq!(has, own || feature, "{}", entry.name);
+        let known = entry.name == "latch.lost-mode" || value;
+        assert_eq!(
+            has,
+            known && !without.contains(&entry.name),
+            "{}",
+            entry.name
+        );
     }
 }
 
@@ -435,7 +447,8 @@ fn test_dui62_the_position_over_the_internet_goes_with_it() {
     }
 }
 
-/// DUI62: a row that the service keeps off says how to change the service.
+/// DUI62 (migrated, GitHub #920.6): a row that the service keeps off is turned on whole, by one
+/// change that the administrator command makes everywhere.
 #[test]
 fn test_dui62_an_arrival_that_the_service_refuses() {
     let pc = Pc::new();
@@ -444,26 +457,19 @@ fn test_dui62_an_arrival_that_the_service_refuses() {
     let reading = pc.read();
     let arrival = row("arrival");
     assert_eq!(reading.row(arrival).acts, switch(false));
-    let Turn::Show(sheet) = reading.turn(arrival, true) else {
-        panic!("a command");
+    let asked = Asked {
+        name: "arrival",
+        from: Some(Value::Switch(false)),
+        to: Value::Switch(true),
     };
-    let said: String = sheet
-        .steps
-        .iter()
-        .flat_map(|(say, run)| [say.as_str(), "\n", run.as_str(), "\n"])
-        .collect();
-    for part in [
-        "`enabled = true` under [presence] in /etc/soos/daemon.toml",
-        "sudo systemctl restart soos-daemon.service",
-        "Also remove /etc/soos/presence.disable.",
-    ] {
-        assert!(said.contains(part), "{part}: {said}");
-    }
+    let whole = FeatureAction::SaveSystem(vec![asked]);
+    assert_eq!(reading.turn(arrival, true), Turn::Do(whole));
 }
 
-/// DUI62: an account that soos does not know about offers only the change that does something.
+/// DUI62 (migrated, GitHub #920.6): the choice of an account is not known to the app, so both changes
+/// are offered.
 #[test]
-fn test_dui62_an_unknown_arrival_can_be_turned_off() {
+fn test_dui62_an_unknown_arrival_can_be_turned_off_and_on() {
     let reading = Pc::new().read();
     assert_eq!(
         reading.row(row("arrival")),
@@ -471,7 +477,7 @@ fn test_dui62_an_unknown_arrival_can_be_turned_off() {
             says: Says::Note("Not known for your account".to_owned()),
             acts: Acts::Buttons {
                 off: true,
-                on: false
+                on: true
             },
             commands: false,
         }
@@ -500,9 +506,9 @@ fn test_dui62_paused_and_closed_rows() {
             open: false
         }
     );
-    // A value that this version cannot change is said, without a control.
+    // What cannot run now can still be changed (migrated, GitHub #920.6).
     let budget = reading.row(row("pipeline.rate_limit.max_attempts"));
-    assert_eq!(budget.acts, Acts::Nothing);
+    assert!(matches!(budget.acts, Acts::Number { at: Some(_), .. }));
 
     let mut pc = Pc::new();
     pc.units.remote = ABSENT;

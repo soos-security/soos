@@ -629,8 +629,8 @@ When to ask for the key. Unlocking on arrival, by tap and from the phone stop wh
   stored: daemon.toml, hwkey.mode = "off" | "fallback" | "key_and_face" | "key_only"
   kind: administrator, with Save
   needs: flag.disabled on (for key_and_face, key_only)
-  needs: KeyRegistered (for key_and_face, key_only)
-  needs: KeyAccess (for key_and_face, key_only)
+  needs: KeyRegistered (can be turned on before)
+  needs: KeyAccess (can be turned on before)
   needs: KeyLoginLine (for key_and_face, key_only)
   needs: ServiceRuns (can be turned on before)
   also off: hwkey.plain_stick

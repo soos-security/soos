@@ -2222,7 +2222,7 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 - [x] **#920.4** — Settings (crate `soos-settings`, eleven sections, search, every value that was read) and the tour of four pages (DUI50–DUI69, DUI100–DUI106, DUI110)
 - [x] **#920.5** — start-up "Orgue", its preference and "Play now" (DUI70–DUI74)
 - [x] **#920.6, step 1** — the app writes the settings of the person itself: `remote.toml`, `lights.toml`, the lights and the eyes (ADR 2026-12-28, DUI140–DUI149, `feat/gui-own-settings`)
-- [ ] **#920.6, step 2** — one Save, one administrator password for the settings of root (separate pull request, security audit first)
+- [x] **#920.6, step 2** — one Save, one administrator password for the settings of root (ADR 2026-12-28 "One Save and One Administrator Password for the Settings of the PC", DUI150–DUI163, `feat/gui-one-save`)
 - [ ] **#920.7** — phone tile: state, list of the linked phones, code, options and removal are done with #920.8, at the owner's request (DUI125–DUI133). Left: the battery, once GitHub #921 sends it
 - [ ] **#920.8** — finish: README pictures, documentation, measures after with the budget met or accepted by the owner (DUI108), removal of every drawing function that nothing uses, the owner's check on real hardware (DUI109)
 

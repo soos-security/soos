@@ -401,6 +401,8 @@ pub fn capture_app(
         feature_runner: FeatureRunner::new(Arc::new(NoFeatureExecutor), Arc::new(|| {})),
         waiting_action: None,
         own: crate::own_settings::Waiting::default(),
+        draft: crate::draft::Draft::default(),
+        saved: Vec::new(),
         sure: Vec::new(),
         closing: None,
         // Captures never read the settings of the host, nor its preferences.

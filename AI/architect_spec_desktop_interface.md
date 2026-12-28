@@ -404,7 +404,8 @@ A row whose need is not met stays closed and says what it needs: `soos-remote` r
 - **O10. Questions.** Every change for which `Entry::lowers` is true asks first, "No" by default, on the
   drawn phone too: with the question of the catalogue, else with the general one of the page. A number asks
   once while the window is open, not at each step. Turning
-  something off that protects nothing asks nothing.
+  something off that protects nothing asks nothing. The alarm itself is the exception: disarming it is undone by one click, and
+  the person who comes back to a ringing PC must not meet a question.
 - **O11. The setup keeps it.** `scripts/setup.sh` knows every key that the page writes, in the exact form in which
   it writes them, so that its next run neither drops one nor takes the file for one of the person's.
 
@@ -534,3 +535,18 @@ login file of GNOME and the location service (files of other programs), and what
   service gets a file that was checked, and the answer says that it applies on resume.
 - Taking a block out forgets its delay, as `soos-admin absence-lock off` does. Turned on again, the wait is the usual 8 s.
 - The command does not take a lock in the other writers.
+- The page does not look for a registered key nor for `50-soos-hwkey-fido2.conf` before it offers a mode that needs the key: only
+  root can read the first, and saving writes the second. It still asks for a login file with `key_pin`, which it can read.
+- With another `--prefix` than `/usr`, `soos-admin` does not find `soos-daemon` at its fixed path: nothing is saved, and
+  the answer says so. The commands of the terminal stay.
+
+### 12.6 The page
+
+- **T13. One place.** A row of the administrator is drawn from `Reading::planned`: what was read with the draft on top. The rows of
+  the person and the words of the list of sections stay what is so now.
+- **T14. A warning is not hidden** by "Not saved yet": a row that cannot work with the draft says why.
+- **T15. A row with a half in the service** (the camera view of the phone) writes the half of the person after its question and
+  puts the other in the draft; the page Settings opens, so that what waits is seen.
+- **T16. The phone at the corner stays down** while the bar is there: it would rise over "Save".
+- **T17. After a save** the draft goes once the PC was read again; after a failure it stays. A second save is not offered
+  in between.

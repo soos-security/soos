@@ -1003,6 +1003,7 @@ mod window {
     use soos_gui::feature_control::{FeatureAction, FeatureExecutor, FeatureOutcome, FeaturePaths};
     use soos_gui::onboarding::FeatureSnapshot;
     use soos_gui::store_mode::GuiStore;
+    use soos_settings::Value;
     use soos_test_fixtures::readme::create_placeholder_face_frame;
     use tempfile::TempDir;
     use zeroize::Zeroizing;
@@ -1206,7 +1207,7 @@ mod window {
                     result: Ok(()),
                 };
             }
-            let FeatureAction::SetSystemFlag { present, .. } = action else {
+            let FeatureAction::SaveSystem(changes) = &action else {
                 while !self.open.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(1));
                 }
@@ -1215,7 +1216,9 @@ mod window {
                     ..FeatureSnapshot::unknown()
                 });
             };
-            self.off.store(present, Ordering::SeqCst);
+            assert_eq!(changes.len(), 1);
+            let off = changes[0].to == Value::Switch(false);
+            self.off.store(off, Ordering::SeqCst);
             self.changes.fetch_add(1, Ordering::SeqCst);
             FeatureOutcome::Applied {
                 action,
@@ -1224,8 +1227,9 @@ mod window {
         }
     }
 
-    /// DUI116: after a change, the switch waits for the state that was read again. Until then it still
-    /// shows the state from before, and a click on it would ask for the same change a second time.
+    /// DUI116 (migrated, GitHub #920.6: the switch waits for Save): after a change, the page waits for
+    /// the state that was read again. Until then the change is still in the bar, and a click on Save
+    /// would ask for it a second time.
     #[test]
     fn test_dui116_a_switch_waits_for_the_new_state() {
         let folder = tempfile::tempdir().unwrap();
@@ -1265,21 +1269,37 @@ mod window {
                 window.draw();
             }
         };
+        // The button of the bar, then the one of the question.
+        let save = |window: &mut Window| {
+            window.click("Save");
+            window.assert_says(&["Save this change?"], &[]);
+            window.bench.picture("dui162-question");
+            let words = window.bench.words();
+            let at = words.iter().rfind(|(text, _)| text == "Save").unwrap().1;
+            window.click_at(at.center());
+        };
         draw_for_a_while(&mut window);
-        switches.open.store(false, Ordering::SeqCst);
         window.click_at(switch);
+        window.assert_says(&["1 change is not saved", "Not saved yet"], &[]);
+        draw_for_a_while(&mut window);
+        assert_eq!(changes(), 0, "nothing is written before Save");
+        switches.open.store(false, Ordering::SeqCst);
+        save(&mut window);
         wait(&mut window, &|w| w.bench.says("Face unlock is off"));
         assert_eq!(changes(), 1);
 
-        // The new state is not read yet: the click does nothing, now and later.
-        window.click_at(switch);
-        window.click_at(switch);
+        // The new state is not read yet: the button does nothing, now and later.
+        window.click("Save");
+        window.click("Save");
+        window.assert_says(&[], &["Save this change?"]);
         switches.open.store(true, Ordering::SeqCst);
         draw_for_a_while(&mut window);
         assert_eq!(changes(), 1);
 
         // Then it works again, the other way.
+        window.assert_says(&[], &["not saved"]);
         window.click_at(switch);
+        save(&mut window);
         wait(&mut window, &|w| w.bench.says("Face unlock is on"));
         assert_eq!(changes(), 2);
         assert!(!switches.off.load(Ordering::SeqCst));
@@ -1293,6 +1313,7 @@ mod window {
             window.draw();
         }
         window.click_at(switch);
+        save(&mut window);
         window.click("Protection");
         for _ in 0..2 {
             // The button, then the one of its question, when there is one.
