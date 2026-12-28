@@ -60,11 +60,12 @@ fails with 127. No package installs `soos-setup` (section 4.1).
 ## 3. The menu
 
 `soos-cli` without arguments, with a terminal on standard input and output, opens a full-screen
-menu. Without a terminal it prints the usage on standard error and exits **2**. The menu is built
-on the stack of the setup wizard (`crates/setup-tui`): ratatui with its crossterm backend, a key
-reader thread that reads one chunk per request and ends on a closed terminal instead of
-spinning, `signal-hook` flags, and the same full-screen enter and leave handling. It does not
-depend on the `soos-setup-tui` crate, which must stay without dependents (contract STW12).
+menu in the look of `./setup.sh` (ADR 2026-12-28 "The `soos-cli` Menu Wears the Style of `./setup.sh` and Asks for the
+Password Itself"): slats with the pixel logo, a pale page, a blue choice, and the small padlock below the page when the window has the
+room. A key ends the opening. With fewer than 256 colours, or with `NO_COLOR`, it is plain ASCII. Without a terminal it
+prints the usage on standard error and exits **2**. It is built with ratatui and its crossterm backend, a key reader
+thread that reads one chunk per request and ends on a closed terminal instead of spinning, and `signal-hook` flags. It
+does not depend on the `soos-setup-tui` crate, which must stay without dependents (contract STW12).
 
 | Entry | Runs | Who |
 |---|---|---|
@@ -82,17 +83,43 @@ depend on the `soos-setup-tui` crate, which must stay without dependents (contra
 | Enrolled users | `soos-cli enroll list` | root |
 | Setup wizard | `soos-cli setup --setup-script scripts/setup.sh` | your user, not root |
 
-Enter on an entry runs it through the forwarding rule (as a child process, with the terminal
-handed over), then waits for Enter and shows its exit code. An entry marked root runs only when
-the menu itself runs as root (effective uid 0 in `/proc/self/status`; an unreadable uid counts as
-not root). Otherwise the menu shows the exact command, for example
-`sudo soos-cli enroll list`, and runs nothing: like the wizard, it never calls `sudo` or `pkexec`
-itself. An entry for the user's own account (the setup wizard, which refuses root) does not run
-from a menu that runs as root: the menu shows the command to type as the normal user instead.
-`soos-enroll` targets the user behind `sudo` by default, so `sudo soos-cli enroll enroll`
-enrols the user who typed it. Keys: Up/Down (and Tab/Shift-Tab) move, Enter runs, `q`, Esc,
-Ctrl-C or Ctrl-D quit (exit 0). A signal ends the menu with 130 (129 after a hang-up); a Ctrl-C
-while a program runs is for that program.
+### 3.1 One run
+
+Enter on an entry runs its program as a child process, the sibling of section 2, **inside the screen**: the menu never
+goes back to the shell before the user quits.
+
+- What the program writes (standard output and standard error, one pipe) becomes a page with ✓ or ✗ that scrolls with
+  Up/Down. Enter, `q` or Esc goes back to the menu. The text is cleaned of control characters and terminal sequences, and
+  at most 256 KiB are kept. The rule lines of a report are drawn as blank lines.
+- `enroll enroll` and `enroll verify` talk with the user: their text is also shown as it comes, and they keep the
+  keyboard for the question before a template is saved.
+- `setup` runs a full-screen program, which gets the whole terminal. There, in a window that runs `soos-cli` without a shell,
+  a Ctrl-Z stops the menu for good: close the window.
+- Ctrl-C while a program runs is for that program. Ctrl-Z stops both and gives the screen back until `fg`.
+
+Typing `soos-cli admin status` in a shell is not touched by any of this: it is still an `exec` (section 2).
+
+### 3.2 Root entries
+
+An entry marked root runs as it is when the menu runs as root (effective uid 0 in `/proc/self/status`; an unreadable uid
+counts as not root). Otherwise the menu runs it through `sudo`, taken from `/run/wrappers/bin/sudo` or `/usr/bin/sudo`,
+never from `PATH` (`elevate`):
+
+1. When `sudo` has no valid ticket, a page asks for the password. `sudo -v` reads it on the terminal itself: soos never
+   reads, holds or passes it.
+2. `sudo -n -- <sibling> <arguments of the entry>` runs the program. No shell, and no argument from the user.
+3. When the menu ends, `sudo -k` drops the ticket if the menu used `sudo`, also a ticket that was there before.
+
+Without `sudo`, after a refused password, or on a PC where `sudo` keeps no ticket, the menu shows the exact command, for example
+`sudo soos-cli enroll list`. The menu does not use `doas` or `pkexec`. The program that runs as root is the sibling of the running
+`soos-cli`, so the rule of section 2 about a user-writable directory holds here too: use the installed `soos-cli`.
+
+An entry for the user's own account (the setup wizard, which refuses root) does not run from a menu that runs as root: the
+menu shows the command to type as the normal user instead. `soos-enroll` targets the user behind `sudo` by default, so
+"Enrol my face" enrols the user of the menu. Keys: Up/Down (and Tab/Shift-Tab) move, Enter runs, `q`, Esc,
+Ctrl-C or Ctrl-D quit (exit 0). A signal ends the menu with 130 (129 after a hang-up), also while it shows a result; while
+`sudo` asks for the password or a program runs as root, SIGTERM ends the menu only after them. In a
+window that is too small for the list, the list scrolls and the chosen entry stays visible.
 
 ## 4. Decisions of PR 2
 
@@ -161,8 +188,13 @@ as up to date only when an installed `soos-cli` equals the built one.
 | `args` | `parse`, `Invocation`, `USAGE`, `EXIT_USAGE` |
 | `forward` | `Tool` (`Admin`, `Enroll`, `Setup`, `Lights`, `Lockstatus`; `missing_hint`), `SELF_EXE`, `sibling_path`, `resolve_sibling`, `command`, `exec`, `failure_message`, `exit_code_of_error`, `exit_code_of_status`, `EXIT_NOT_FOUND`, `EXIT_CANNOT_RUN` |
 | `menu` | `ENTRIES`, `Entry`, `Privilege`, `Menu`, `MenuAction`, `command_line` |
+| `elevate` | `SUDO_PATHS`, `find_sudo`, `find_sudo_in`, `ticket`, `ask`, `version`, `run`, `forget` |
+| `report` | `Report`, `Row`, `Captured`, `LiveText`, `clean`, `MAX_CAPTURE` |
+| `style` | `Look`, `Tone` and the tones |
+| `slats` | `band`, `opening`, `OPENING_MS` |
+| `padlock` | `Padlock` |
 | `input` | `Key`, `KeyReader`, `Poll`, `parse_keys` |
-| `ui` | `render` |
+| `ui` | `render`, `render_menu`, `render_running`, `render_live`, `render_report`, `render_password`, `measure`, `Page`, `PASSWORD` |
 | `privilege` | `effective_uid_from_status` |
 
 Dependencies: `ratatui` and `signal-hook` only (no soos crate, no Tokio, egui or `ort`). No crate
@@ -176,6 +208,8 @@ SCL7 the forwarding contract on the real binary (a hard link of `soos-cli` next 
 with decoys first on `PATH`: argv unchanged, exit code propagated, 127 without a sibling, 126 for
 a sibling that cannot run), SCL8 usage and exit 2 without a terminal; PR 3: SCF1 the three new
 subcommands, SCF2 the missing-program hint, SCF3 the new menu entries and the root-menu rule of
-the setup wizard, SCF4 the new subcommands on the real binary. The repository contracts
+the setup wizard, SCF4 the new subcommands on the real binary; the look of `./setup.sh` and `sudo`: SCM1–SCM5 the pages on
+ratatui's `TestBackend`, SCM6–SCM7 the text of a program, SCM8–SCM9 the root entries and the `sudo` commands, SCM10 an
+arrow key cut in pieces, SCM11 the real binary on a pseudo-terminal (`script` of util-linux). The repository contracts
 SCL9–SCL14 live in `tests/invariants/src/soos_cli_contract.rs`, SCF5–SCF8 in
 `tests/invariants/src/soos_cli_forward_contract.rs`.

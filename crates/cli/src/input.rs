@@ -14,6 +14,8 @@ use std::time::Duration;
 pub const READ_CHUNK: usize = 256;
 /// Interrupted reads in a row after which the input counts as closed (never a busy loop).
 pub const MAX_INTERRUPTED_READS: u32 = 64;
+/// How long the rest of a key may take to come after its first byte, on a slow line.
+const REST_OF_KEY: Duration = Duration::from_millis(50);
 
 /// A key of the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,30 +104,59 @@ impl KeyReader {
     }
 
     /// Waits at most `timeout` for input. A read is requested only when none is pending, so
-    /// nothing reads the terminal between two calls.
+    /// nothing reads the terminal between two calls, except after an Esc byte alone: the rest of an
+    /// arrow key may follow it (F-062 of GitHub #965), so one more read is asked for and may stay
+    /// [`KeyReader::pending`].
     pub fn next(&mut self, timeout: Duration) -> Poll {
+        let mut bytes = match self.next_chunk(timeout) {
+            Ok(bytes) => bytes,
+            Err(poll) => return poll,
+        };
+        while unfinished(&bytes) && bytes.len() < READ_CHUNK {
+            match self.next_chunk(REST_OF_KEY) {
+                Ok(more) => bytes.extend(more),
+                // A closed input is told by the next call.
+                Err(_) => break,
+            }
+        }
+        Poll::Keys(parse_keys(&bytes))
+    }
+
+    fn next_chunk(&mut self, timeout: Duration) -> Result<Vec<u8>, Poll> {
         if self.closed {
-            return Poll::Closed;
+            return Err(Poll::Closed);
         }
         if !self.pending {
             if self.requests.send(()).is_err() {
                 self.closed = true;
-                return Poll::Closed;
+                return Err(Poll::Closed);
             }
             self.pending = true;
         }
         match self.chunks.recv_timeout(timeout) {
             Ok(Chunk::Bytes(bytes)) => {
                 self.pending = false;
-                Poll::Keys(parse_keys(&bytes))
+                Ok(bytes)
             }
             Ok(Chunk::Closed) | Err(RecvTimeoutError::Disconnected) => {
                 self.pending = false;
                 self.closed = true;
-                Poll::Closed
+                Err(Poll::Closed)
             }
-            Err(RecvTimeoutError::Timeout) => Poll::Idle,
+            Err(RecvTimeoutError::Timeout) => Err(Poll::Idle),
         }
+    }
+}
+
+/// True when `bytes` end inside an escape sequence, or with an Esc that may start one.
+fn unfinished(bytes: &[u8]) -> bool {
+    let Some(at) = bytes.iter().rposition(|b| *b == 0x1b) else {
+        return false;
+    };
+    match bytes.get(at.saturating_add(1)..) {
+        Some([]) => true,
+        Some([b'[' | b'O', rest @ ..]) => !rest.iter().any(|b| (0x40..=0x7e).contains(b)),
+        _ => false,
     }
 }
 

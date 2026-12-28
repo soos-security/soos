@@ -1,10 +1,9 @@
 //! The menu model (pure): a fixed list of subcommands of the forwarded programs (`soos-admin`,
 //! `soos-enroll`, `soos-setup`, `soos-lights`, `soos-lockstatus`), the selection, and what Enter
 //! does. An entry that any user may run is run through the forwarding rule. An entry that needs
-//! root is run only when the menu itself runs as root; otherwise the menu shows the exact
-//! command to type (`sudo soos-cli …`) and runs nothing: it never calls `sudo` or `pkexec`
-//! itself, like the `soos-setup` wizard, which never runs as root and leaves elevation to the
-//! program that needs it. An entry for the user's own account (the setup wizard) is not run
+//! root is run as it is when the menu itself runs as root, and through `sudo` when the PC has it
+//! ([`Menu::allow_sudo`], owner decision of 2026-12-28); otherwise the menu shows the exact
+//! command to type (`sudo soos-cli …`) and runs nothing. An entry for the user's own account (the setup wizard) is not run
 //! when the menu runs as root: the menu shows the command to type as the normal user instead.
 //!
 //! Only user-facing modes are entries: read-only checks and the setup wizard. Service and
@@ -20,7 +19,7 @@ use crate::input::Key;
 pub enum Privilege {
     /// Any user: the program itself refuses what the user may not see.
     AnyUser,
-    /// Root only: shown as a `sudo` command unless the menu runs as root.
+    /// Root only: run through `sudo` unless the menu runs as root; shown as a command without it.
     Root,
     /// The user's own account only, never root (the program refuses root): shown as a command
     /// to type as the normal user when the menu runs as root.
@@ -145,6 +144,14 @@ pub enum MenuAction {
         /// Its arguments.
         args: Vec<String>,
     },
+    /// Run the tool with these arguments through `sudo`, which asks for the password, then call
+    /// [`Menu::run_finished`] or [`Menu::sudo_failed`].
+    RunAsRoot {
+        /// The program.
+        tool: Tool,
+        /// Its arguments.
+        args: Vec<String>,
+    },
     /// Leave the menu with this exit code.
     Quit(u8),
 }
@@ -154,6 +161,7 @@ pub enum MenuAction {
 pub struct Menu {
     selected: usize,
     is_root: bool,
+    has_sudo: bool,
     notice: Option<String>,
     last_run: Option<usize>,
 }
@@ -164,9 +172,15 @@ impl Menu {
         Self {
             selected: 0,
             is_root,
+            has_sudo: false,
             notice: None,
             last_run: None,
         }
+    }
+
+    /// `sudo` is on this PC: root entries run through it.
+    pub fn allow_sudo(&mut self) {
+        self.has_sudo = true;
     }
 
     /// The selected entry index.
@@ -179,9 +193,22 @@ impl Menu {
         self.is_root
     }
 
-    /// The line shown under the list, if any.
+    /// True when the chosen entry talks with the user while it runs: enrolment asks before it saves,
+    /// and both tell the user how to stand in front of the camera.
+    pub fn chosen_talks(&self) -> bool {
+        ENTRIES.get(self.selected).is_some_and(|e| {
+            e.tool == Tool::Enroll && matches!(e.args.first(), Some(&"enroll" | &"verify"))
+        })
+    }
+
+    /// The text shown in place of the list, if any.
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
+    }
+
+    /// Takes the notice away; empty when there is none.
+    pub fn take_notice(&mut self) -> String {
+        self.notice.take().unwrap_or_default()
     }
 
     /// Handles one key.
@@ -200,11 +227,24 @@ impl Menu {
             }
             Key::Quit | Key::Char('q') => MenuAction::Quit(0),
             Key::Char(_) => MenuAction::None,
+            // Back from the notice to the list.
+            Key::Enter if self.notice.is_some() => {
+                self.notice = None;
+                MenuAction::None
+            }
             Key::Enter => {
                 let Some(entry) = ENTRIES.get(self.selected) else {
                     return MenuAction::None;
                 };
+                let args = entry.args.iter().map(|a| (*a).to_string()).collect();
                 if entry.privilege == Privilege::Root && !self.is_root {
+                    if self.has_sudo {
+                        self.last_run = Some(self.selected);
+                        return MenuAction::RunAsRoot {
+                            tool: entry.tool,
+                            args,
+                        };
+                    }
                     self.notice = Some(format!(
                         "Needs root. Run it yourself in a terminal: sudo {}",
                         command_line(entry)
@@ -222,10 +262,19 @@ impl Menu {
                 self.last_run = Some(self.selected);
                 MenuAction::Run {
                     tool: entry.tool,
-                    args: entry.args.iter().map(|a| (*a).to_string()).collect(),
+                    args,
                 }
             }
         }
+    }
+
+    /// `sudo` did not give the rights, for `reason`: shows it with the command to type instead.
+    pub fn sudo_failed(&mut self, reason: &str) {
+        let command = ENTRIES.get(self.selected).map(command_line);
+        self.notice = Some(format!(
+            "{reason} You can also run it yourself in a terminal: sudo {}",
+            command.unwrap_or_default()
+        ));
     }
 
     /// Records how the last run ended (`None`: ended by a signal).

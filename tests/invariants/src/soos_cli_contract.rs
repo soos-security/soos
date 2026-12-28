@@ -5,7 +5,8 @@
 //! The forwarding rule: `soos-cli admin ARGS` and `soos-cli enroll ARGS` replace the process with
 //! the sibling `soos-admin` or `soos-enroll` of the running `soos-cli` (`/proc/self/exe`), never a
 //! `PATH` lookup, with the arguments unchanged; the exit code is the program's own. `soos-cli`
-//! adds no privilege: no setuid, no polkit action, no `sudo` or `pkexec` call.
+//! adds no privilege: no setuid, no polkit action, no `pkexec` call. The menu runs its root entries
+//! through `sudo` (owner decision of 2026-12-28), in `elevate.rs` only (SCM9).
 
 #![allow(
     clippy::expect_used,
@@ -175,7 +176,8 @@ fn test_scl10_light_dependencies_and_no_dependents() {
 /// SCL11: the forwarding rule in the source. The program is resolved from `/proc/self/exe`
 /// (`read_link`), joined to the bare program name, and the process is replaced (`exec`) with
 /// `argv[0]` set to the program name and the arguments as `OsString`. No `PATH` or environment
-/// read, no shell, no `sudo`, `pkexec` or setuid anywhere in the crate.
+/// read, no shell, `pkexec` or setuid anywhere in the crate. `sudo` is named in `elevate.rs` only, by
+/// two absolute paths, and started in one place (ADR 2026-12-28).
 #[test]
 fn test_scl11_forwarding_rule_in_the_source() {
     let forward = read(&format!("{CRATE_DIR}/src/forward.rs"));
@@ -209,6 +211,7 @@ fn test_scl11_forwarding_rule_in_the_source() {
             "\"sh\"",
             "\"-c\"",
             "\"sudo\"",
+            "bin/pkexec",
             "\"pkexec\"",
             "setuid",
             "set_uid",
@@ -216,6 +219,12 @@ fn test_scl11_forwarding_rule_in_the_source() {
             assert!(!text.contains(banned), "{path}: `{banned}` is not allowed");
         }
         let spawns = text.matches("Command::new(").count();
+        if path.ends_with("elevate.rs") {
+            assert_eq!(spawns, 1, "{path}: one command, built from a fixed path");
+            assert!(text.contains("[&str; 2] = [\"/run/wrappers/bin/sudo\", \"/usr/bin/sudo\"];"));
+            continue;
+        }
+        assert!(!text.contains("bin/sudo"), "{path}: sudo is in elevate.rs");
         if path.ends_with("forward.rs") {
             assert_eq!(
                 spawns, 1,
