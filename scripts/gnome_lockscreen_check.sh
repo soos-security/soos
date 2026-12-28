@@ -125,7 +125,7 @@ if [[ "$(grep -cF "soos-lockscreen: the design failed" "${OUT}/shell.log")" != 2
     [[ "$(grep -cF "soos-lockscreen: starting the new version failed" "${OUT}/shell.log")" != 4 ]] ||
     [[ "$(grep -cF "soos-lockscreen: loading the new style failed" "${OUT}/shell.log")" != 2 ]] ||
     grep -E -A4 "soos-lockscreen: |JS ERROR" "${OUT}/shell.log" |
-    grep -vE "the (design|exit) failed|(loading|starting|stopping) the new (version|style) failed|enable failed" | grep -E "soos-lockscreen: |JS ERROR"; then
+    grep -vE "the design failed|soos-lockscreen: the exit failed|(loading|starting|stopping) the new (version|style) failed|enable failed" | grep -E "soos-lockscreen: |JS ERROR"; then
     echo "error: the extension complained (above)." >&2
     exit 1
 fi
