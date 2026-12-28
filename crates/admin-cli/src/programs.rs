@@ -15,6 +15,14 @@ pub const JOURNALCTL_PROGRAM: &str = "/usr/bin/journalctl";
 /// `systemctl` (`/usr/bin` on every supported merged-`/usr` distribution).
 pub const SYSTEMCTL_PROGRAM: &str = "/usr/bin/systemctl";
 
+/// `soos-daemon`, only for `--check-config` before `settings apply` writes (GitHub #920.6). The path of
+/// the unit file of the packages.
+pub const SOOS_DAEMON_PROGRAM: &str = "/usr/libexec/soos/soos-daemon";
+
+/// `soos-enroll`, for the arrival choice of an account (GitHub #920.6): its own rules and its own
+/// trace apply.
+pub const SOOS_ENROLL_PROGRAM: &str = "/usr/bin/soos-enroll";
+
 /// `tailscale`, read-only `serve status --json` of `remote serve-check` (GitHub #586). The
 /// official packages of every supported distribution install it in `/usr/bin`.
 pub const TAILSCALE_PROGRAM: &str = "/usr/bin/tailscale";

@@ -3952,6 +3952,7 @@ dependencies = [
  "soos-pam",
  "soos-protocol",
  "soos-proximity",
+ "soos-settings",
  "tempfile",
  "thiserror 2.0.20",
  "toml",

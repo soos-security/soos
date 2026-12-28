@@ -14,6 +14,7 @@ mod change_tests;
 mod edit_tests;
 mod parser_text_tests;
 mod read_tests;
+mod request_tests;
 mod search_tests;
 mod state_tests;
 mod text_tests;

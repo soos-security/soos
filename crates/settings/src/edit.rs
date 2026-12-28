@@ -1,11 +1,12 @@
 //! A small edit of the text of a settings file: comments, order and unknown keys stay.
 
 use toml::Table;
-use toml_edit::{DocumentMut, Item, TableLike};
+use toml_edit::{Array, DocumentMut, Item, TableLike};
 
-use crate::catalogue::{Entry, Kind, Store};
+use crate::catalogue::{Entry, Kind, Store, Value};
 use crate::change::Change;
-use crate::read::read_keys;
+use crate::read::{read_daemon, read_keys, Account};
+use crate::request::savable;
 use crate::sections::{entries, entry};
 
 /// Why a text was not edited.
@@ -55,6 +56,114 @@ pub fn edit(text: &str, changes: &[Change]) -> Result<String, EditError> {
         Ok(edited)
     } else {
         Err(EditError::NotReadable)
+    }
+}
+
+/// The text of `daemon.toml` with every one of `changes`, for `account`: the camera view and the tap
+/// are its own, and what other accounts have stays. The keys that a command writes in its marked
+/// block go through that command, not through here.
+///
+/// # Errors
+///
+/// [`EditError`]; nothing is then to be written.
+pub fn edit_daemon(
+    text: &str,
+    changes: &[Change],
+    account: &Account<'_>,
+) -> Result<String, EditError> {
+    let mut before: Table = text.parse().map_err(|_| EditError::NotReadable)?;
+    let mut wanted = read_daemon(text, account);
+    let mut file: DocumentMut = text.parse().map_err(|_| EditError::NotReadable)?;
+    let mut moved: Vec<&str> = Vec::new();
+    for change in changes {
+        let row = entry(change.name).ok_or(EditError::NotOffered)?;
+        // Turning the arrival on needs this key, which has no row.
+        let arrival = row.name == "presence.enabled" && change.to == Value::Switch(true);
+        if row.store != Store::Daemon || !(arrival || savable(row, &change.to)) {
+            return Err(EditError::NotOffered);
+        }
+        if !wanted.contains_key(row.name) {
+            return Err(EditError::NotReadable);
+        }
+        let root = file.as_table_mut();
+        let on = change.to == Value::Switch(true);
+        moved.push(row.key());
+        let done = match (row.name, row.written(&change.to)) {
+            ("preview.allowed_uids", _) => {
+                moved.push("preview.enabled");
+                put_view(root, account.uid, on)
+            }
+            ("proximity.tap_unlock", _) => {
+                moved.push("proximity.tap_unlock_user");
+                put(root, row.key(), on.into()).and_then(|()| {
+                    let user = "proximity.tap_unlock_user";
+                    if on {
+                        put(root, user, account.name.into())
+                    } else {
+                        Some(())
+                    }
+                })
+            }
+            (_, Some(written)) => {
+                let value = written.parse().map_err(|_| EditError::NotOffered)?;
+                put(root, row.key(), value)
+            }
+            // "Automatic" of the processor threads is a missing key.
+            (_, None) => drop_key(root, row.key()),
+        };
+        done.ok_or(EditError::NotReadable)?;
+        wanted.insert(row.name, change.to.clone());
+    }
+    let edited = file.to_string();
+
+    let mut after: Table = edited.parse().map_err(|_| EditError::NotReadable)?;
+    for key in moved {
+        take(&mut before, key);
+        take(&mut after, key);
+    }
+    if before == after && read_daemon(&edited, account) == wanted {
+        Ok(edited)
+    } else {
+        Err(EditError::NotReadable)
+    }
+}
+
+/// Lets `uid` see the camera, or no longer. An account that is in the list of a view that is off
+/// does not get it back with this one.
+fn put_view(root: &mut dyn TableLike, uid: u32, on: bool) -> Option<()> {
+    let uid = i64::from(uid);
+    let preview = root.get("preview").and_then(Item::as_table_like);
+    let find = |key| preview.and_then(|table| table.get(key));
+    let open = find("enabled").and_then(Item::as_bool) == Some(true);
+    let old = find("allowed_uids").and_then(Item::as_array).cloned();
+    let mut list = match (old, on && !open) {
+        (Some(list), false) => list,
+        _ => Array::new(),
+    };
+    list.retain(|one| one.as_integer() != Some(uid));
+    if on {
+        list.push(uid);
+    }
+    let anyone = !list.is_empty();
+    put(root, "preview.allowed_uids", list.into())?;
+    // Nobody is left: the view goes off. Somebody else is: it stays as it is.
+    if on || !anyone {
+        put(root, "preview.enabled", on.into())?;
+    }
+    Some(())
+}
+
+/// Takes the key at the dotted `path` out of the file.
+fn drop_key(table: &mut dyn TableLike, path: &str) -> Option<()> {
+    match path.split_once('.') {
+        Some((first, rest)) => match table.get_mut(first) {
+            Some(inner) => drop_key(inner.as_table_like_mut()?, rest),
+            None => Some(()),
+        },
+        None => {
+            table.remove(path);
+            Some(())
+        }
     }
 }
 

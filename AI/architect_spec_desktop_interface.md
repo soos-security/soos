@@ -445,3 +445,92 @@ absence is enough; another table is now left as it is in place of refused, since
 SPL13 lets `soos-gui-onboarding` use the lock and the folder check of `soos-companion-state`. CWD2 and CWD3 said that the app
 has no switch for the failed-password alerts.
 RMC-S5 to S11, the passkey rules, the CSP and the address of the companion do not change.
+
+## 12. The settings of the PC, saved together (part D6 of GitHub #920, step 2)
+
+Owner decisions of 2026-12-28: change what you want, then one "Save" and one administrator password; the
+settings before come back when the service does not start with the new ones; security audit before the code.
+Section 6 of #920 ("One Save, one password") holds the rules; this section says how each is met, and where
+the code of today made another choice necessary (12.5).
+
+### 12.1 What the person sees
+
+- A row of the administrator takes the new value at once and says "Not saved yet". Nothing is written, nothing asks.
+- A bar at the bottom of Settings counts the changes, with "Discard" and "Save".
+- "Save" shows every change in words, from and to. What protects less stands first, with its question. "Cancel" is the
+  answer that is ready. Then the administrator password is asked once.
+- The answer is one sentence: saved; saved, applies when the service is resumed; nothing changed, and why; put back,
+  and why. Closing the window with changes that are not saved asks first.
+- Face unlock, arrival and the Wi-Fi rule follow the same way in Settings. In the tour each switch still acts at once.
+- Lost mode is armed and ended by the app, at once, after its question and with the password.
+
+Rows that stay with a command: turning the ultrasonic sensing on (question E of #920, and it must be calibrated), a camera
+chosen by name, the notice on the lock screen (question E), the list of the security keys, pairing a phone over Bluetooth, the
+login file of GNOME and the location service (files of other programs), and what the owner kept in the terminal.
+
+### 12.2 Rules
+
+- **T1. One request.** `pkexec /usr/bin/soos-admin settings apply [--lower-protection]`, the list on standard input: TOML,
+  at most 16 KiB, 64 changes and 10 s; each change has a name, the value shown and the new one. An unknown
+  name, field or value, or a name twice, refuses the whole. No path, account or program is ever in the list.
+- **T2. The account** is `PKEXEC_UID`, or `SUDO_UID` in a terminal; never 0. The camera view, the tap and the arrival are
+  for that account only; the other accounts of the file stay.
+- **T3. What was shown.** Each value shown is compared with the PC under the lock. Another one refuses the whole.
+- **T4. What protects less** is worked out by the command from what it read itself. Without the extra word on its
+  command line it refuses, so polkit and the journal hold that word.
+- **T5. The edit.** Free keys as in section 11 (O2). The six keys of the marked blocks through the functions of
+  `soos-admin absence-lock`, `sonar` and `key-unlock`, always in the order that they need. The blocks are first taken out,
+  so a free key never lands in one or behind one. If a key written by hand would move or go with a block, nothing is written.
+- **T6. Checked first.** The candidate stands beside `daemon.toml` (0600, exclusive name); `soos-daemon --check-config` reads
+  it, by its fixed path, with an empty environment and a time limit. Exit 0 only.
+- **T7. Order.** What protects more, then the file with its drop-ins and one restart, then, once the service runs, what
+  protects less. `reset-failed` before each restart, the one of the way back included.
+- **T8. Way back.** When a step fails or the service is not `active`, everything that was touched goes back in reverse, each
+  only if it still is what the command wrote, then one more restart. The answer says whether all of it is back.
+- **T9. Paused stays paused.** A service that did not run is not started; the file is written and applies later.
+- **T10. To the end.** The command leaves the terminal and the session of the app (`setsid`), so closing either does
+  not stop it half way. A second one is refused while the lock is held.
+- **T11. Trace.** One line of the journal for each change: name, old value, new value, account. For the contact only
+  "changed".
+- **T12. Files.** `/etc/soos` and `daemon.toml` must belong to root and not be writable by others; a link is
+  refused (NixOS). A missing folder is made, 0755.
+
+### 12.3 Shape
+
+| Where | What |
+|---|---|
+| `soos_settings::request` | the list: `Asked`, `encode`, `decode`; `savable(entry, to)` is the closed list, used by both sides |
+| `soos_settings::edit_daemon` | free keys and the three rows that are more than one key |
+| `soos_settings::Known::put` | a value on top of what was read: the page shows a draft as if it were saved |
+| `soos-admin` `settings_text` | pure: T5, blocks included |
+| `soos-admin` `settings_apply` | T2 to T12, over a folder, an owner and a runner, so that every fault is tested without root |
+| `soos_gui_onboarding::draft` | the changes that are not saved, `Reading::planned` |
+| `FeatureAction::SaveSystem`, `SetLostMode` | the one door to `pkexec`, one at a time |
+
+### 12.4 Security audit
+
+| # | Threat | Answer |
+|---|---|---|
+| R1 | A program of the account builds its own list | It needs the administrator password, and the window of polkit names soos. The list is closed (T1): it can do nothing that the page cannot, and no path, account or program is taken from it |
+| R2 | A lie about what protects less | T4: worked out from the files; the mark of the app is never read |
+| R3 | The person types the password for something else than what they saw | T3, and the names and values of the journal (T11). A program that shows a false window of its own can lie; polkit names the program, which is all that this design can give |
+| R4 | A link, a file or a folder of someone else below `/etc/soos` | T12, `O_NOFOLLOW`, exclusive names, identity looked at again before each rename |
+| R5 | A bad file stops the service: no face, no lock by the camera, no lost mode | T6 before, T8 after; the password always works, since the PAM module gives way |
+| R6 | The way back opens what the person closed | It gives the state from before, and the answer says it. Keeping half of the changes would leave a state that nobody chose |
+| R7 | Killed in the middle | T10 for the app and the terminal. After a power cut: each file is whole (rename, sync), what protects more is there first, and the page shows what was read |
+| R8 | The start limit (5 in 320 s) blocks the service after several saves | `reset-failed` before each; crashes in between still count |
+| R9 | Text in the contact, in an error of the service | TOML library, `lost_mode_contact_is_valid`, control characters replaced, one line of 300 bytes at most, never in the journal |
+| R10 | Face unlock for administrator actions makes the password window open by itself | The row says so and asks; it protects less, so it needs T4. With it on, a program could save while the person sits there: written in the row since #922 |
+| R11 | Lost mode by itself locks at once (F6: an old time of last use) | The question of the row and of the save says that the PC can lock when it is turned on after a long time |
+| R12 | A key mode without a registered key leaves only the password | The command looks at the store itself and refuses; the page cannot see it |
+| R13 | A second writer (`soos-admin absence-lock`, setup, an editor) | The lock covers this command; the others are seen by the identity check before the rename. The microseconds after it are accepted, as today |
+| R14 | Other programs run by root | Fixed paths, empty environment, time limit: `systemctl`, `soos-daemon`, `soos-enroll` |
+
+### 12.5 Where this differs from the text of #920
+
+- The warnings of `--check-config` are only counted by the service; the page says the two that a person can act on
+  (face checks too few for the pause between two looks) before Save.
+- "The previous file is kept until the service has started once" has no program that could end it. A paused
+  service gets a file that was checked, and the answer says that it applies on resume.
+- Taking a block out forgets its delay, as `soos-admin absence-lock off` does. Turned on again, the wait is the usual 8 s.
+- The command does not take a lock in the other writers.

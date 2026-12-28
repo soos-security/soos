@@ -17,7 +17,7 @@
 
   <action id="org.soos.admin">
     <description>Change soos system settings (soos-admin)</description>
-    <message>Authentication is required to change a soos system setting, such as turning face unlock, presence auto-unlock or the soos Wi-Fi lock on or off.</message>
+    <message>Authentication is required to change the soos settings of this PC, such as how it unlocks, how strict it is, who can see the camera and what happens when it is lost.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
