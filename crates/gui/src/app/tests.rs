@@ -1468,3 +1468,16 @@ fn test_dui162_closing_during_a_save() {
     let said = settled(&mut window);
     assert!(said.contains("not saved yet."), "{said}");
 }
+
+/// DUI164: a session without a password window opens the dialog of a refusal, with what to do.
+#[test]
+fn test_dui164_the_dialog_says_what_to_do_without_a_password_window() {
+    let mut app = Window::new().app;
+    app.note_result(Some(Ask::Pause), Err(NO_PASSWORD_WINDOW.to_owned()), "Done");
+    assert!(app.failure.is_none());
+    assert!(
+        matches!(&app.dialog, Some(Dialog::Refused { cause, .. }) if cause == NO_PASSWORD_WINDOW)
+    );
+    assert!(refused_text(NO_PASSWORD_WINDOW).contains("start the polkit agent"));
+    assert!(!refused_text(NOT_ALLOWED).contains("polkit"));
+}

@@ -63,7 +63,7 @@ use crate::phones::{PhoneChange, Print};
 use crate::preferences::{Preferences, PreferencesStore};
 use crate::privileged::{
     PkexecExecutor, PrivilegedAction, PrivilegedOutcome, TaskRunner, NOT_ALLOWED,
-    PASSWORD_NOT_GIVEN,
+    NO_PASSWORD_WINDOW, PASSWORD_NOT_GIVEN,
 };
 use crate::profiles_load::{save_needs_confirmation, ProfilesLoadGate};
 use crate::proximity_status::{shown_rows, ProximityPoll, StatusRow, PROXIMITY_RUNTIME_DIR};
@@ -726,7 +726,10 @@ impl SoosApp {
                 self.forget_failure(asked.as_ref());
                 self.message.say(done);
             }
-            Err(cause) if [PASSWORD_NOT_GIVEN, NOT_ALLOWED].contains(&cause.as_str()) => {
+            Err(cause)
+                if [PASSWORD_NOT_GIVEN, NOT_ALLOWED, NO_PASSWORD_WINDOW]
+                    .contains(&cause.as_str()) =>
+            {
                 self.dialog = Some(Dialog::Refused { cause, asked });
             }
             Err(cause) => {
@@ -1535,7 +1538,7 @@ impl SoosApp {
             }
             Dialog::Refused { cause, .. } => (
                 "Nothing was changed".to_string(),
-                format!("{cause}, so soos kept the previous settings."),
+                refused_text(cause),
                 [(Kind::Quiet, "Cancel"), (Kind::Primary, "Try again")],
             ),
             Dialog::Turn {
@@ -1797,5 +1800,17 @@ const CLOSE_PROMPT_TEXT: &str = "You paused soos from this window. If you close 
 impl Drop for SoosApp {
     fn drop(&mut self) {
         self.worker_running.store(false, Ordering::Release);
+    }
+}
+
+/// What the dialog of a refused administrator action says.
+fn refused_text(cause: &str) -> String {
+    let kept = format!("{cause}, so soos kept the previous settings.");
+    if cause == NO_PASSWORD_WINDOW {
+        format!(
+            "{kept} Log out and in again, or start the polkit agent of your desktop, then try again."
+        )
+    } else {
+        kept
     }
 }
