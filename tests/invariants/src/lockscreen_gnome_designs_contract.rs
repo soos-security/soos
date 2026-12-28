@@ -412,6 +412,45 @@ fn test_lkd9_the_exit_is_bounded_and_only_after_the_unlock() {
     );
 }
 
+/// LKD15: at the unlock GNOME turns the other extensions on and draws nothing meanwhile. The exit has its
+/// own clock, on which a frame counts for a few milliseconds only, so that it waits instead of being
+/// over unseen; no design moves its actors on the clock of the shell.
+#[test]
+fn test_lkd15_the_exit_waits_while_the_shell_stands_still() {
+    let code = js_code();
+    assert!(code.contains("const LEAVE_STEP_MS = 50;"));
+    let leave = method_body(&code, "_leave");
+    assert!(leave.contains("new Clutter.Timeline(") && leave.contains("'new-frame'"));
+    assert!(leave.contains("Math.min(") && leave.contains("LEAVE_STEP_MS"));
+    // The limit counts the turns of the main loop: a long one is one turn.
+    assert!(leave.contains("LEAVE_MAX_MS / LEAVE_TICK_MS"));
+    for (name, moved) in [
+        ("BannerDesign", "this.actor"),
+        ("CurtainDesign", "band"),
+        ("EyesDesign", "this.actor"),
+    ] {
+        let class = design(&code, name);
+        let exit = method_body(&class, "leave");
+        assert!(exit.contains(&format!("{moved}.translation_y =")), "{name}");
+        assert!(!exit.contains(".ease("), "{name}");
+    }
+    let end = method_body(&code, "_removeSources");
+    assert!(
+        end.contains("this._exit?.stop()"),
+        "nothing moves after the end"
+    );
+    // An exit that ends in its first step starts no clock: nothing would stop it.
+    let (first, clock) = leave.split_once("move();").unwrap();
+    assert!(first.contains("const move = ") && clock.contains("new Clutter.Timeline("));
+    assert!(clock
+        .trim_start()
+        .starts_with("if (this._leaveId === 0)\n            return;"));
+    // A full-screen window goes through the compositor during the exit, and only then.
+    assert!(leave.contains("this._compose(true)") && end.contains("this._compose(false)"));
+    // Reduced motion, turned on during the exit, ends it.
+    assert!(method_body(&code, "_onAnimationsChanged").contains("this._endLeave()"));
+}
+
 /// LKD10: with reduced motion there is no beat and no exit; the beat stops by itself.
 #[test]
 fn test_lkd10_reduced_motion_and_bounded_loops() {

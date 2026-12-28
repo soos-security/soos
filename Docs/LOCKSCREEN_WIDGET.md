@@ -445,8 +445,9 @@ cannot take input, unlock, start a scan or wake the camera. The curtain is place
 background of the shell's own dialog and its content, so the clock, the prompt and the notifications
 stay in front of it; on a shell where that place is not found, the banner shows instead. When the
 session unlocks the extension stops the bridge at once; the design then plays its exit over the
-desktop, which already has the input, for at most 1.2 s, and is removed. A new lock ends an exit
-that still runs. When the bridge ends the design shows Idle and the bridge is restarted after 1 s,
+desktop, which already has the input, for at most 1.2 s, and is removed. GNOME turns the other
+extensions on at that moment and may draw nothing for a second: the exit waits for it, and that pause does
+not count in the 1.2 s. A new lock ends an exit that still runs. When the bridge ends the design shows Idle and the bridge is restarted after 1 s,
 2 s, 4 s, then every 8 s while the session stays locked.
 
 **The eyes on GNOME** run the core of §14 unchanged, from the root-owned

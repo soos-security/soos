@@ -209,6 +209,25 @@ export default class Driver extends Extension {
             shield.deactivate(false);
             await wait(1500);
         }
+        /* An exit that fails in its first step leaves no clock behind for the next lock. */
+        shield = await this._lock('banner');
+        extension._design.leave = () => {
+            throw new Error('fault');
+        };
+        shield.deactivate(false);
+        await wait(300);
+        check(!extension._exit && !extension._composed && ours(global.stage).length === 0,
+            'an exit that fails at once leaves nothing');
+        /* Reduced motion, turned on during the exit. */
+        shield = await this._lock('curtain');
+        shield.deactivate(false);
+        check(extension._exit && extension._composed, 'the exit runs and is composed');
+        extension._reducedMotion = () => true;
+        extension._onAnimationsChanged();
+        delete extension._reducedMotion;
+        check(!extension._exit && !extension._composed && ours(global.stage).length === 0,
+            'reduced motion ends the exit at once');
+        await wait(1500);
         check(ours(global.stage).length === 0, 'nothing is left after the faults');
     }
 
@@ -404,13 +423,28 @@ export default class Driver extends Extension {
             if (name === 'banner' || name === 'curtain')
                 check(await this._pace(1000, `${name} long scan`) <= 3, `${name}: a long scan comes to rest`);
             /* What the shell does when the login manager says that the session is unlocked. */
+            const seen = new Set();
+            let wordLeft = false;
+            const frames = global.stage.connect('after-paint', () => {
+                wordLeft ||= !Main.sessionMode.isLocked &&
+                    drawn('soos-word').some(a => a.mapped && a.text !== '' && a.get_paint_opacity() > 0);
+                for (const a of drawn({banner: 'soos-island', curtain: 'soos-band', eyes: 'soos-word'}[name])) {
+                    const moved = name === 'curtain' ? a : a.get_parent();
+                    if (moved.translation_y < 0 && moved.translation_y > -moved.height)
+                        seen.add(moved.translation_y);
+                }
+            });
             shield.deactivate(false);
             check(!Main.sessionMode.isLocked, `${name}: unlocked`);
             await wait(330);
             check(Main.modalCount === 0, `${name}: the desktop has the input during the exit`);
             await shot(`${name}-4-exit`);
             await wait(1300);
+            global.stage.disconnect(frames);
             check(ours(global.stage).length === 0, `${name}: nothing is left after the exit`);
+            check(!wordLeft, `${name}: no word of a scan over the desktop`);
+            if (name !== 'off')
+                check(seen.size >= 5, `${name}: the exit is seen although the shell stood still (${seen.size} places)`);
         }
         await this._faults();
         await this._updates();
