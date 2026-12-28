@@ -10,7 +10,6 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Core, DAY, feed } from "./helpers.mjs";
-import { makeGiantWorld, gstep, grun, enterLive } from "./giant_helpers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const MODULE = join(here, "../../packaging/quickshell/SoosLockEyes");
@@ -179,37 +178,6 @@ test("LEF8: a face outside scanning starts nothing", () => {
   r.run("idle", true, 30_000);
   const { looks } = r.run("not_recognized", true, 3000);
   assert.equal(looks, 0);
-});
-
-// ----------------------------------------------------------------------------------------------
-// LEF9: the giant
-// ----------------------------------------------------------------------------------------------
-
-function live() {
-  const w = makeGiantWorld();
-  grun(w, 400);
-  assert.equal(enterLive(w).phase, "live");
-  return w;
-}
-
-test("LEF9: a scan without a face does not shrink the giant", () => {
-  const w = live();
-  w.feed = feed("scanning", { face: false });
-  gstep(w, w.t + 33);
-  grun(w, w.t + 2000);
-  assert.equal(Core.inspectGiant(w.stage).phase, "live");
-  assert.notEqual(Core.inspect(w.band).mood, "scan");
-});
-
-test("LEF9: a face that starts a look shrinks the giant", () => {
-  const w = live();
-  w.feed = feed("scanning", { face: false });
-  gstep(w, w.t + 33);
-  grun(w, w.t + 1000);
-  assert.equal(Core.inspectGiant(w.stage).phase, "live");
-  w.feed = feed("scanning", { face: true });
-  gstep(w, w.t + 33);
-  assert.equal(Core.inspectGiant(w.stage).phase, "out");
 });
 
 // ----------------------------------------------------------------------------------------------

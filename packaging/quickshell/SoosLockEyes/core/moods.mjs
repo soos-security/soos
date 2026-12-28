@@ -51,8 +51,8 @@ function poke(sim) {
   sim.pokes = kept.length > MAX_POKES ? kept.slice(kept.length - MAX_POKES) : kept;
   const n = sim.pokes.length;
   if (n >= MAX_POKES) {
-    // PR A: the fifth poke squeezes again; the fall (PR B) is only requested, never with
-    // reduced motion.
+    // The fifth poke squeezes again. `fallRequested` is only a mark of it: nothing reads it since
+    // the bar is fixed (GitHub #1045).
     sim.pokes = [];
     startExpr(sim, "squeeze", 1700);
     if (!sim.reduced) sim.fallRequested = true;
@@ -77,13 +77,13 @@ function poke(sim) {
 }
 
 /// The face-in-view bit of a feed object (GitHub #840): true, false, or null without a signal.
-export function feedFace(f) {
+function feedFace(f) {
   return f !== null && typeof f === "object" && typeof f.face === "boolean" ? f.face : null;
 }
 
 /// Whether the current scan look is alive at `now`: T.scanLook from its start, or held by a face
 /// (sim.scanHold, GitHub #840). Never outside scanning.
-export function scanLookAlive(sim, now) {
+function scanLookAlive(sim, now) {
   if (sim.feed.state !== "scanning") return false;
   return now - sim.scanStart < T.scanLook || now < sim.scanHold;
 }
@@ -221,9 +221,8 @@ export function pushRipple(sim, ripple) {
 
 /// A transition into scanning: a scan look only once its cooldown is over (T.scanCooldown,
 /// doubling while the host keeps cycling, reset after T.scanCooldownReset out of scanning).
-/// Whether a transition into scanning at band time `now` gets a scan look (shared with the
-/// giant's feed edge in stage.mjs, which must decide in the band's clock).
-export function scanLookDue(sim, now) {
+/// Whether a transition into scanning at band time `now` gets a scan look.
+function scanLookDue(sim, now) {
   if (now - quietSince(sim) >= T.scanCooldownReset) return true;
   return !(now < sim.scanQuietUntil);
 }

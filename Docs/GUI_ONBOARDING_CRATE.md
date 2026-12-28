@@ -22,7 +22,7 @@ the `~/.local/bin/soos-remote` of the account), never through a shell.
 | Module | Role |
 |---|---|
 | `daemon_control` | State of `soos-daemon` (`systemctl show`), read by its own thread: `DaemonMonitor`, `DaemonState`, `PollThrottle` |
-| `privileged` | The administrator actions of the window (list, delete and save a profile, pause and resume the service) through `pkexec`, one at a time (`TaskRunner`); bounded output; the template goes through standard input, never through an argument; `password_not_given` tells a closed password window (126, 127) from a failure |
+| `privileged` | The administrator actions of the window (list, delete and save a profile, pause and resume the service) through `pkexec`, one at a time (`TaskRunner`); bounded output; the template goes through standard input, never through an argument; `password_not_given` tells a closed password window (126, 127) from a failure; `pkexec_command` never lets `pkexec` ask in a terminal, and `NO_PASSWORD_WINDOW` names a session without a password window (GitHub #1047) |
 | `feature_control` | State and change of each feature (`FeatureAction`, `FeatureRunner`, `probe_snapshot`), and the restart of the phone companion with its confirmation |
 | `draft` | The settings of the PC that wait for Save, and the command that saves them: see section 3.2 |
 | `own_settings` | Writes the settings of the person (`remote.toml`, `lights.toml`): see section 3.1 |

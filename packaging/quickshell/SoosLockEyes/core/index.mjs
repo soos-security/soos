@@ -19,78 +19,15 @@ export { moduleShape, insideModule, dotGrid } from "./geometry.mjs";
 export { classifyDot } from "./eyes.mjs";
 export { parseFeedFace, parseFeedLine, validFeedLine } from "./feed.mjs";
 export { paintBand, paintPartial } from "./painter.mjs";
-// The lock-screen mascot (spec AI/architect_spec_lock_eyes_mascot.md section 2): stage,
-// gestures, shapes, padlock and stage painter.
-export {
-  createStage,
-  stageTick,
-  stageFrame,
-  stageMode,
-  stageCanvasRect,
-  stageHitRect,
-  stageAccepts,
-  stageInterval,
-  reportStageCost,
-  bandVisible,
-  inspectStage,
-  takeFallRequest,
-  stageWall,
-  wallShown,
-  pawShown,
-  wallSmooth,
-  stageFaulted,
-  inspectGiant,
-  stageGiant,
-  giantAllowed,
-} from "./stage.mjs";
-// Giant mode and the paw (PR C): the pinned wall renderer's pools and textures.
-export { WALL_POOLS, WALL_POOL_TOTAL } from "./wall.mjs";
-export { GIANT_REENTRY_MS, GIANT_FAST_MS, wallPitch } from "./giant.mjs";
-export { createPointerQueue, pushPointerEvent, takePointerEvents } from "./gesture.mjs";
-export { lerpShape, insideShape } from "./shape.mjs";
-export { PAD, PAD_W, COMPANION_SCALE, createShackle, stepShackle } from "./padlock.mjs";
-export {
-  paintStage,
-  createStagePaintState,
-  planStage,
-  paintStagePartial,
-  stageDone,
-  invalidateStagePaint,
-} from "./stagepaint.mjs";
-
-// The padlock companion ported from the reference mockup and its GPU dot renderer (GitHub #840,
-// Docs/LOCKSCREEN_WIDGET.md section 14.7): LockEyesEyes.qml runs it instead of the stage's own
-// walker once the band falls off.
-export {
-  createMascot,
-  mascotStart,
-  mascotTick,
-  mascotFrame,
-  mascotActive,
-  mascotFaulted,
-  mascotAccepts,
-  mascotHitRect,
-  mascotInterval,
-  mascotSmooth,
-  reportMascotCost,
-  mascotHome,
-  inspectMascot,
-  mascotWalker,
-} from "./mascot.mjs";
-export { POOLS, POOL_TOTAL, REC, M_X, M_Y, M_SIZE, M_OPACITY, M_SHOW, M_HIDE } from "./mascot_plan.mjs";
-export { dotTextures, fogTexture } from "./mascot_texture.mjs";
-
-/// The band's soos state for the companion: its mood and the wrong-password streak.
-export function bandState(ctrl) {
-  if (ctrl === null || typeof ctrl !== "object" || ctrl.sim === null || typeof ctrl.sim !== "object") return null;
-  return { mood: ctrl.sim.mood, badStreak: ctrl.sim.badStreak };
-}
+export { createTap, tapAccepts, tapPress, tapMove, tapRelease, tapCancel } from "./tap.mjs";
+export { BRAND, CLASSIC, MIN_CONTRAST, contrast, parseHex, systemPalette } from "./palette.mjs";
 
 function positive(v, fallback) {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fallback;
 }
 
 /// A controller for a W x H band at the top centre of a surfaceW x surfaceH lock surface.
+/// `palette` (BRAND, systemPalette()) sets its colours; CLASSIC without one.
 export function createController(opts) {
   const o = opts !== null && typeof opts === "object" ? opts : {};
   const density = DENSITIES.indexOf(o.density) >= 0 ? o.density : DEFAULT_DENSITY;
@@ -118,7 +55,16 @@ export function createController(opts) {
     bucket: new Uint8Array(n),
   };
   // What the band canvas shows (incremental painting, E-LEY3).
-  return { sim, buffers, paint: createPaintState() };
+  return { sim, buffers, paint: createPaintState(), palette: paletteOr(o.palette) };
+}
+
+function paletteOr(p) {
+  return p !== null && typeof p === "object" && p.calm ? p : null;
+}
+
+/// Other colours from the next frame on.
+export function setPalette(ctrl, palette) {
+  if (ctrl !== null && typeof ctrl === "object") ctrl.palette = paletteOr(palette);
 }
 
 /// Advances the simulation to `nowMs`; a non-finite or non-number time changes nothing.
@@ -209,6 +155,7 @@ export function frame(ctrl, nowMs, opts) {
     mood: sim.mood,
     alarm: sim.mood === "alarm",
     reduced: sim.reduced,
+    palette: ctrl.palette,
     zs,
   };
 }

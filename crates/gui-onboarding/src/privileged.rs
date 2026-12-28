@@ -10,7 +10,7 @@
 
 use std::fmt;
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -153,6 +153,56 @@ pub const PASSWORD_NOT_GIVEN: &str = "The administrator password was not given";
 /// `pkexec` ended with 127: not allowed, or not able to ask. It does not say which.
 pub const NOT_ALLOWED: &str = "The system did not allow it";
 
+/// `pkexec` ended with 127 because no window of the session can ask for the password.
+pub const NO_PASSWORD_WINDOW: &str =
+    "The window that asks for the administrator password is not available in this session";
+
+/// What `pkexec` writes in that case (its messages are not translated).
+const NO_AGENT_MESSAGE: &str = "No authentication agent found";
+/// The part of the standard error of `pkexec` that is looked at.
+const COMPLAINT_BYTES: u64 = 512;
+
+/// `pkexec`, which asks in a window of the session or not at all. Without the option it falls back to
+/// a question in the terminal that the app was started from (GitHub #1047).
+#[must_use]
+pub fn pkexec_command() -> Command {
+    let mut command = Command::new(PKEXEC_PROGRAM);
+    command.arg("--disable-internal-agent");
+    command
+}
+
+/// The standard error of a started `pkexec`, read beside it so that the program never waits for a
+/// reader. Only the start is kept, and it is never shown or logged.
+pub(crate) struct Complaint(Option<JoinHandle<bool>>);
+
+impl Complaint {
+    /// `child` was started with a piped standard error.
+    pub(crate) fn listen(child: &mut Child) -> Self {
+        Self(child.stderr.take().and_then(|mut err| {
+            thread::Builder::new()
+                .name("soos-gui-pkexec-stderr".to_string())
+                .spawn(move || {
+                    let mut start = Vec::new();
+                    let _ = err.by_ref().take(COMPLAINT_BYTES).read_to_end(&mut start);
+                    let _ = std::io::copy(&mut err, &mut std::io::sink());
+                    String::from_utf8_lossy(&start).contains(NO_AGENT_MESSAGE)
+                })
+                .ok()
+        }))
+    }
+
+    /// [`refusal`], with the case of the missing window told apart.
+    pub(crate) fn refusal(self, code: Option<i32>) -> Option<&'static str> {
+        // Only 127 waits for the reader: `pkexec` then ran nothing that could keep the pipe open.
+        let no_window = code == Some(127) && self.0.is_some_and(|t| t.join().unwrap_or(false));
+        if no_window {
+            Some(NO_PASSWORD_WINDOW)
+        } else {
+            refusal(code)
+        }
+    }
+}
+
 /// Why `pkexec` ran nothing; `None` when it ran the program.
 #[must_use]
 pub fn refusal(code: Option<i32>) -> Option<&'static str> {
@@ -164,14 +214,19 @@ pub fn refusal(code: Option<i32>) -> Option<&'static str> {
 }
 
 fn pkexec_status(args: &[&str], what: &str) -> Result<(), String> {
-    let status = Command::new(PKEXEC_PROGRAM)
+    let mut child = pkexec_command()
         .args(args)
         .stdin(Stdio::null())
-        .status()
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("Failed to invoke pkexec: {e}"))?;
+    let complaint = Complaint::listen(&mut child);
+    let status = child
+        .wait()
+        .map_err(|e| format!("Failed to wait for pkexec: {e}"))?;
     if status.success() {
         Ok(())
-    } else if let Some(cause) = refusal(status.code()) {
+    } else if let Some(cause) = complaint.refusal(status.code()) {
         Err(cause.to_string())
     } else {
         Err(format!(
@@ -215,13 +270,14 @@ pub fn read_bounded<R: Read>(reader: R, limit: usize) -> Result<Vec<u8>, Bounded
 }
 
 fn list_profiles() -> Result<Vec<EnrolledUserSummary>, String> {
-    let mut child = Command::new(PKEXEC_PROGRAM)
+    let mut child = pkexec_command()
         .args([SOOS_ENROLL_PROGRAM, "list", "--format", "json"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to invoke pkexec: {e}"))?;
+    let complaint = Complaint::listen(&mut child);
     // The bound is enforced while reading (candid review finding 7): the helper's stdout is
     // never buffered beyond `MAX_PROFILE_LIST_BYTES + 1` bytes.
     let read = match child.stdout.take() {
@@ -246,7 +302,7 @@ fn list_profiles() -> Result<Vec<EnrolledUserSummary>, String> {
             return Err(format!("Failed to read the soos-enroll profile list: {e}"));
         }
     };
-    if let Some(cause) = refusal(status.code()) {
+    if let Some(cause) = complaint.refusal(status.code()) {
         return Err(cause.to_string());
     }
     if !status.success() {
@@ -332,9 +388,10 @@ pub fn import_template_with(
         .args(import_helper_args(uid))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to invoke pkexec: {e}"))?;
+    let complaint = Complaint::listen(&mut child);
     let delivered = match child.stdin.take() {
         // Dropping `stdin` at the end of this arm closes the pipe (EOF for the helper).
         Some(mut stdin) => stdin.write_all(&json).and_then(|()| stdin.flush()),
@@ -344,7 +401,7 @@ pub fn import_template_with(
     let status = child
         .wait()
         .map_err(|e| format!("Failed to wait for pkexec: {e}"))?;
-    if let Some(cause) = refusal(status.code()) {
+    if let Some(cause) = complaint.refusal(status.code()) {
         return Err(cause.to_string());
     }
     if !status.success() {
@@ -358,7 +415,7 @@ pub fn import_template_with(
 }
 
 fn import_template(uid: u32, embedding: &[f32]) -> Result<(), String> {
-    import_template_with(Command::new(PKEXEC_PROGRAM), uid, embedding)
+    import_template_with(pkexec_command(), uid, embedding)
 }
 
 impl PrivilegedExecutor for PkexecExecutor {

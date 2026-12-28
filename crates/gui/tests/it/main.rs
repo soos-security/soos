@@ -67,6 +67,7 @@ mod onboarding_feature_tests;
 mod onboarding_state_tests;
 mod onboarding_view_tests;
 mod own_settings_tests;
+mod password_window_tests;
 mod phone_link_tests;
 mod phones_tests;
 mod profiles_lazy_load_tests;

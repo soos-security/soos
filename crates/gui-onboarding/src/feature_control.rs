@@ -31,7 +31,8 @@ use crate::onboarding::{
 };
 use crate::own_settings::Asked;
 use crate::privileged::{
-    read_bounded, refusal, Notify, PKEXEC_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM,
+    pkexec_command, read_bounded, refusal, Complaint, Notify, NO_PASSWORD_WINDOW, PKEXEC_PROGRAM,
+    SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM,
 };
 
 /// Directory of the soos flag files.
@@ -577,7 +578,7 @@ pub struct ProgramOutput {
 
 /// Runs programs (injectable for tests).
 pub trait ProgramRunner: Send + Sync {
-    /// Runs `program args` with stdin and stderr closed. `deadline = None` waits for completion
+    /// Runs `program args` with stdin and stderr closed (of `pkexec`, only its refusal is read). `deadline = None` waits for completion
     /// (`pkexec`: the user may take long in the Polkit dialog); `Some(d)` kills and reaps the
     /// child after `d`. At most `max_stdout` bytes of standard output are kept.
     ///
@@ -641,8 +642,57 @@ fn run_program(
     deadline: Option<Duration>,
     max_stdout: usize,
 ) -> Result<ProgramOutput, String> {
+    let command = program_command(program);
+    if program == PKEXEC_PROGRAM {
+        return run_asking(command, args, input, deadline, max_stdout);
+    }
+    let name = display_name(Path::new(program));
+    let (output, _) = run_command(command, &name, args, input, deadline, max_stdout)?;
+    Ok(output)
+}
+
+/// The command that starts `program`: [`pkexec_command`] for `pkexec`.
+#[must_use]
+pub fn program_command(program: &str) -> Command {
+    if program == PKEXEC_PROGRAM {
+        return pkexec_command();
+    }
+    let mut command = Command::new(program);
+    command.stderr(Stdio::null());
+    command
+}
+
+/// Runs `command` (production: [`pkexec_command`]) with `args`, like [`ProgramRunner::run_with`].
+///
+/// # Errors
+///
+/// As [`ProgramRunner::run`], and [`NO_PASSWORD_WINDOW`] when no window can ask for the password.
+pub fn run_asking(
+    mut command: Command,
+    args: &[String],
+    input: Option<&str>,
+    deadline: Option<Duration>,
+    max_stdout: usize,
+) -> Result<ProgramOutput, String> {
+    command.stderr(Stdio::piped());
+    let name = display_name(Path::new(PKEXEC_PROGRAM));
+    let (output, complaint) = run_command(command, &name, args, input, deadline, max_stdout)?;
+    if complaint.refusal(output.code) == Some(NO_PASSWORD_WINDOW) {
+        return Err(NO_PASSWORD_WINDOW.to_owned());
+    }
+    Ok(output)
+}
+
+fn run_command(
+    mut command: Command,
+    name: &str,
+    args: &[String],
+    input: Option<&str>,
+    deadline: Option<Duration>,
+    max_stdout: usize,
+) -> Result<(ProgramOutput, Complaint), String> {
     let capture = max_stdout > 0;
-    let mut child = Command::new(program)
+    let mut child = command
         .args(args)
         .stdin(match input {
             Some(_) => Stdio::piped(),
@@ -653,15 +703,9 @@ fn run_program(
         } else {
             Stdio::null()
         })
-        .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| {
-            format!(
-                "failed to run {} ({})",
-                display_name(Path::new(program)),
-                e.kind()
-            )
-        })?;
+        .map_err(|e| format!("failed to run {name} ({})", e.kind()))?;
+    let complaint = Complaint::listen(&mut child);
     if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
         // A list is smaller than what a pipe holds. A program that ended without reading it says
         // so itself.
@@ -671,7 +715,7 @@ fn run_program(
         None => child
             .wait()
             .map_err(|e| format!("failed to wait ({})", e.kind()))?,
-        Some(limit) => wait_within(&mut child, limit, &display_name(Path::new(program)))?,
+        Some(limit) => wait_within(&mut child, limit, name)?,
     };
     // Outputs read here are tiny (a few short lines) and the child has exited: the pipe
     // holds everything it wrote. The read is still bounded.
@@ -679,11 +723,12 @@ fn run_program(
         Some(out) => read_bounded(out, max_stdout).unwrap_or_default(),
         None => Vec::new(),
     };
-    Ok(ProgramOutput {
+    let output = ProgramOutput {
         success: status.success(),
         code: status.code(),
         stdout,
-    })
+    };
+    Ok((output, complaint))
 }
 
 /// Waits for `child`, which is killed and reaped after `limit`. `name` is for the message.

@@ -2200,11 +2200,11 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 
 - [ ] **#840.A** — opt-in setting crate `soos-lock-eyes`, `soos-lockstatus --watch --eyes`, `soos-gui` switch, quickshell `Loader`-plugged band with eyes and every soos-state reaction, shared JS core with the Node contract suite (LEY0–LEY19)
 - [ ] **#840.B0** — trimmed reference mockups in `AI/reference/` (LEY32 mockup part)
-- [ ] **#840.B1a** — the padlock companion stage: one Canvas that switches band and surface, the ordered pointer queue and gesture core, the pointer fail-safe and guarded hooks, keep-out rectangles, the Classic padlock and its parameter morphs, the shackle, poke 5 to peel off, fall, land, drag, throw and fly home, a minimal brain, the stage watchdog and the paint discipline (LEY20–LEY22, LEY26, LEY28–LEY32, LEY58)
-- [ ] **#840.B1b** — IK limbs, the arm rule, grounded poses, gait, landings with limbs, sit and look (LEY22 landing part, LEY23–LEY25, LEY27, LEY33)
-- [ ] **#840.B2** — the behaviour library, soos-state reactions and the clock and field extras (LEY34–LEY41)
-- [ ] **#840.B3** — pointer games and the notch paw swipe (LEY42–LEY45)
-- [ ] **#840.C** — giant LED wall mode and its safeguards (LEY46–LEY56)
+- [x] **#840.B1a** — the padlock companion stage: one Canvas that switches band and surface, the ordered pointer queue and gesture core, the pointer fail-safe and guarded hooks, keep-out rectangles, the Classic padlock and its parameter morphs, the shackle, poke 5 to peel off, fall, land, drag, throw and fly home, a minimal brain, the stage watchdog and the paint discipline (LEY20–LEY22, LEY26, LEY28–LEY32, LEY58) — removed by GitHub #1045 (fixed bar)
+- [x] **#840.B1b** — IK limbs, the arm rule, grounded poses, gait, landings with limbs, sit and look (LEY22 landing part, LEY23–LEY25, LEY27, LEY33) — removed by GitHub #1045 (fixed bar)
+- [x] **#840.B2** — the behaviour library, soos-state reactions and the clock and field extras (LEY34–LEY41) — removed by GitHub #1045 (fixed bar)
+- [x] **#840.B3** — pointer games and the notch paw swipe (LEY42–LEY45) — removed by GitHub #1045 (fixed bar)
+- [x] **#840.C** — giant LED wall mode and its safeguards (LEY46–LEY56) — removed by GitHub #1045 (fixed bar)
 
 ## New Interface of the App (GitHub #904)
 
