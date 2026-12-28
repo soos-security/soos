@@ -13,6 +13,8 @@ publish.workspace = true
 soos-protocol = { workspace = true }
 # Reads the text of a settings file that the caller read.
 toml = { workspace = true }
+# Changes a key of that text and keeps every other byte (the crate below `toml`).
+toml_edit = { workspace = true }
 
 [lints]
 workspace = true

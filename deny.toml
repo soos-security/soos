@@ -122,7 +122,7 @@ skip = [
     { crate = "thiserror@1.0.69", reason = "Used by calloop 0.13, ndk 0.9 and smithay-client-toolkit 0.19 while the workspace uses thiserror 2" },
     { crate = "thiserror-impl@1.0.69", reason = "Used by thiserror 1 (calloop, ndk, smithay-client-toolkit)" },
     { crate = "toml_datetime@0.6.11", reason = "Used by toml 0.8 and toml_edit 0.22 (workspace toml 0.8)" },
-    { crate = "toml_edit@0.22.27", reason = "Used by toml 0.8 (workspace toml 0.8)" },
+    { crate = "toml_edit@0.22.27", reason = "Direct dependency of soos-settings, at the version that toml 0.8 uses (workspace toml 0.8)" },
     { crate = "winnow@0.7.15", reason = "Used by toml_edit 0.22 (toml 0.8)" },
 ]
 

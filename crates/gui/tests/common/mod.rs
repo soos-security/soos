@@ -22,6 +22,7 @@ pub mod bindir;
 /// What the app reads about a PC.
 pub mod companion;
 /// One page of the interface without a window.
+pub mod own_edit;
 pub mod page_bench;
 pub mod reading;
 pub mod sources;

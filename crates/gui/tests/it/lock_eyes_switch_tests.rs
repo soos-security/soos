@@ -90,7 +90,7 @@ fn apply(paths: FeaturePaths, enabled: bool) -> (Result<(), String>, Arc<NoProgr
     let executor = SystemFeatureExecutor::new(paths, runner.clone());
     let action = FeatureAction::SetLockEyes(enabled);
     assert!(!action.is_privileged(), "no Polkit dialog for a user file");
-    match executor.execute(action) {
+    match executor.execute(action.clone()) {
         FeatureOutcome::Applied { action: a, result } => {
             assert_eq!(a, action);
             (result, runner)

@@ -596,6 +596,79 @@ pub fn stepper(
     step
 }
 
+/// Width of [`slider`], in design pixels.
+pub const SLIDER_W: f32 = 340.0;
+
+/// A whole number along a line, with its words at the right. Returns the new number while it moves.
+/// The arrow keys move it by one.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "one control, all of them its own; its numbers are small and clamped"
+)]
+pub fn slider(
+    ui: &mut Ui,
+    unit: Unit,
+    rect: Rect,
+    words: &str,
+    at: i64,
+    [least, most]: [i64; 2],
+    enabled: bool,
+    name: &str,
+) -> Option<i64> {
+    let id = ui.id().with(("slider", name));
+    let how = if enabled {
+        Sense::click_and_drag()
+    } else {
+        Sense::hover()
+    };
+    let response = ui.interact(rect, id, how);
+    let radius = unit.px(17.5);
+    let line_x = (rect.min.x + radius)..=(rect.max.x - unit.px(76.0) - radius);
+    let ends = least as f64..=most as f64;
+    let x = egui::remap_clamp(at as f64, ends.clone(), widen(&line_x)) as f32;
+    faded(ui, enabled, |ui| {
+        let y = rect.center().y;
+        let wide = unit.px(6.0);
+        let paint = ui.painter();
+        paint.hline(line_x.clone(), y, Stroke::new(wide, theme::SWITCH_EDGE));
+        paint.hline(*line_x.start()..=x, y, Stroke::new(wide, theme::BLUE));
+        let knob = pos2(x, y);
+        paint.circle_filled(knob + vec2(0.0, unit.px(2.0)), radius, theme::SHADOW);
+        paint.circle(
+            knob,
+            radius,
+            theme::WHITE,
+            Stroke::new(unit.px(1.5), theme::BLUE),
+        );
+        line(ui, rect, Align::Max, words, unit.medium(25.0), theme::INK);
+    });
+    focus_mark(ui, unit, &response, rect, 12.5, theme::BLUE);
+    let response = finish(response, enabled, || {
+        WidgetInfo::slider(enabled, at as f64, name)
+    });
+    let mut to = at;
+    if let Some(pointer) = response.interact_pointer_pos().filter(|_| enabled) {
+        to = egui::remap_clamp(f64::from(pointer.x), widen(&line_x), ends).round() as i64;
+    }
+    if enabled && response.has_focus() {
+        let arrows = egui::EventFilter {
+            horizontal_arrows: true,
+            ..Default::default()
+        };
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, arrows));
+        let pressed = |key| i64::from(ui.input(|i| i.key_pressed(key)));
+        to += pressed(egui::Key::ArrowRight) - pressed(egui::Key::ArrowLeft);
+    }
+    let to = to.clamp(least, most);
+    (to != at).then_some(to)
+}
+
+fn widen(line: &std::ops::RangeInclusive<f32>) -> std::ops::RangeInclusive<f64> {
+    f64::from(*line.start())..=f64::from(*line.end())
+}
+
 /// One line of a [`menu`].
 pub struct Choice<'a> {
     /// The words of the choice.

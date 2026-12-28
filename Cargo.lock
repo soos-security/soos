@@ -4226,13 +4226,16 @@ dependencies = [
 name = "soos-gui-onboarding"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
  "getrandom 0.4.3",
  "nix",
  "serde_json",
  "soos-camera-v4l",
+ "soos-companion-state",
  "soos-enrollment-cli",
  "soos-intruder",
  "soos-lock-eyes",
+ "soos-protocol",
  "soos-proximity",
  "soos-settings",
  "tempfile",
@@ -4595,6 +4598,7 @@ version = "0.1.0"
 dependencies = [
  "soos-protocol",
  "toml",
+ "toml_edit 0.22.27",
 ]
 
 [[package]]

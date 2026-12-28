@@ -9,7 +9,7 @@ text of the settings files and answer from all of them together. `soos-gui` draw
 of `soos-admin` that applies a list of changes finds the same rows by the same names.
 
 It is a business crate: `#![forbid(unsafe_code)]`, workspace lints, no I/O, no clock, no process, no egui, no logging.
-It depends on `toml` (to read a text that the caller read) and on `soos-protocol` (the daemon's own rule for the
+It depends on `toml` (to read a text that the caller read), on `toml_edit` (to change one, §2.5) and on `soos-protocol` (the daemon's own rule for the
 contact of lost mode). Only `soos-gui` and `soos-admin-cli` may depend on it (matrix DUI59).
 
 Numbers are whole numbers in the unit of their row: milliseconds, seconds, hundredths. No number of the catalogue is a
@@ -72,6 +72,15 @@ A change that lowers a protection and has no question of its own is asked with t
 
 `search(text)` gives the rows whose title, sentence or words hold every word of the text, by section, in the order of
 the page. Two rows have the title "Wait before locking": a result says its group when its title is not alone.
+
+### 2.5 Writing (`src/edit.rs`)
+
+`edit(text, &[Change])` gives the text of `remote.toml` or `lights.toml` with other values. It edits, it does not
+render: comments, order, unknown keys and the tables of the person stay byte for byte, a key that is there keeps
+its place, a new one goes above the first table. The new text is read again, and `EditError::NotReadable` is
+the answer unless exactly the asked keys moved. `EditError::NotOffered` refuses a value that the page does not offer, two
+files at once, a file of the administrator, and a key without a row for anything but "off" (`intruder_alarm = true`
+is always written by the person). Nothing here opens a file: the caller writes the text.
 
 ## 3. Rows That Are More Than One Key
 

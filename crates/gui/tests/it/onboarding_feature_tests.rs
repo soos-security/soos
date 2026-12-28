@@ -16,7 +16,8 @@
 
 use std::collections::HashSet;
 
-use soos_gui::feature_control::{FeatureAction, RemoteSwitch, SystemFlag};
+use crate::common::own_edit::RemoteSwitch;
+use soos_gui::feature_control::{FeatureAction, SystemFlag};
 use soos_gui::onboarding::{
     toggle_route, Feature, FeatureSnapshot, FeatureState, RemoteConfigState, RemoteKeys,
     ToggleRoute, UnitState, FEATURES,
@@ -416,15 +417,8 @@ fn test_obt_camera_view_needs_the_daemon_remote_view() {
     // The phone-side key can still be turned off in the GUI.
     assert_eq!(
         toggle_route(&blocked, Feature::CameraView, false),
-        ToggleRoute::Action(FeatureAction::DisableRemote(RemoteSwitch::CameraView))
+        ToggleRoute::Own
     );
-    match toggle_route(&blocked, Feature::CameraView, true) {
-        ToggleRoute::Command(text) => {
-            assert!(text.contains("remote_view"), "{text}");
-            assert!(text.contains("/etc/soos/daemon.toml"), "{text}");
-        }
-        other => panic!("expected a command, got {other:?}"),
-    }
     let unknown = FeatureSnapshot {
         daemon_remote_view: None,
         ..all_on()
@@ -432,30 +426,30 @@ fn test_obt_camera_view_needs_the_daemon_remote_view() {
     assert_eq!(unknown.state(Feature::CameraView), FeatureState::Unknown);
 }
 
+/// Migrated from `test_obt_turn_on_commands_name_their_prerequisites` (GitHub #920.6): what a key
+/// needs is no longer the text of a command but the needs of its row, which close it.
 #[test]
-fn test_obt_turn_on_commands_name_their_prerequisites() {
-    let s = all_on();
-    let expect = [
-        (Feature::RemoteUnlock, vec!["rp_id", "passkey"]),
-        (Feature::InternetAccess, vec!["rp_id", "Funnel"]),
+fn test_obt_what_a_phone_feature_needs_closes_its_row() {
+    for (name, needs) in [
+        ("remote.allow_unlock", &["remote.rp_id"][..]),
+        ("remote.allow_funnel", &["remote.rp_id"]),
         (
-            Feature::PushAlerts,
-            vec!["password_alerts = true", "rp_id", "soos-push-sender"],
+            "remote.push_notifications",
+            &["remote.password_alerts", "remote.rp_id", "PushSender"],
         ),
         (
-            Feature::CameraView,
-            vec!["rp_id", "remote_view", "/etc/soos/daemon.toml"],
+            "remote.camera_view",
+            &[
+                "remote.rp_id",
+                "preview.remote_view",
+                "preview.allowed_uids",
+            ],
         ),
-    ];
-    for (feature, needles) in expect {
-        let ToggleRoute::Command(text) = toggle_route(&s, feature, true) else {
-            panic!("{feature:?}: expected a command");
-        };
-        for needle in needles {
-            assert!(
-                text.contains(needle),
-                "{feature:?}: missing {needle:?} in {text}"
-            );
+        ("remote.offline_alerts", &["remote.push_notifications"]),
+    ] {
+        let said = format!("{:?}", soos_settings::entry(name).unwrap().needs);
+        for need in needs {
+            assert!(said.contains(need), "{name}: missing {need} in {said}");
         }
     }
 }
@@ -534,84 +528,28 @@ fn test_obt_companion_not_installed_is_unavailable() {
     }
 }
 
+/// Migrated from `test_obt_remote_keys_turn_off_in_the_gui_and_on_by_command`,
+/// `test_obt_remote_keys_as_root_or_without_config_show_the_off_command` and
+/// `test_obt_offline_alerts_have_an_off_route_and_need_push_to_turn_on` (GitHub #920.6): the app
+/// writes these keys both ways. What a key needs, the root case and a file that cannot be read are
+/// decided by the Settings page (DUI62) and by the writer (DUI142, DUI143).
 #[test]
-fn test_obt_remote_keys_turn_off_in_the_gui_and_on_by_command() {
-    let s = all_on();
-    for (feature, switch) in REMOTE_FEATURES {
-        assert_eq!(
-            toggle_route(&s, feature, false),
-            ToggleRoute::Action(FeatureAction::DisableRemote(switch)),
-            "{feature:?}"
-        );
-        match toggle_route(&s, feature, true) {
-            ToggleRoute::Command(text) => {
-                assert!(
-                    text.contains(&format!("{} = true", switch.key())),
-                    "{feature:?}: {text}"
-                );
-                assert!(text.contains("~/.config/soos/remote.toml"), "{text}");
-                assert!(
-                    text.contains("systemctl --user restart soos-remote.service"),
-                    "{text}"
-                );
-            }
-            other => panic!("{feature:?}: expected a command, got {other:?}"),
-        }
-    }
-}
-
-#[test]
-fn test_obt_remote_keys_as_root_or_without_config_show_the_off_command() {
+fn test_obt_remote_keys_are_written_by_the_app_both_ways() {
     let root = FeatureSnapshot {
         running_as_root: true,
         ..all_on()
     };
-    for config in [
-        RemoteConfigState::Unknown,
-        RemoteConfigState::Invalid,
-        RemoteConfigState::Missing,
-    ] {
-        let no_keys = FeatureSnapshot {
-            remote_config: config,
-            ..all_on()
-        };
-        for snapshot in [&root, &no_keys] {
-            for (feature, switch) in REMOTE_FEATURES {
-                match toggle_route(snapshot, feature, false) {
-                    ToggleRoute::Command(text) => {
-                        assert!(
-                            text.contains(&format!("{} = false", switch.key())),
-                            "{feature:?}: {text}"
-                        );
-                    }
-                    other => panic!("{feature:?}: expected a command, got {other:?}"),
-                }
+    for snapshot in [all_on(), root] {
+        for (feature, _) in REMOTE_FEATURES {
+            for on in [false, true] {
+                assert_eq!(
+                    toggle_route(&snapshot, feature, on),
+                    ToggleRoute::Own,
+                    "{feature:?}"
+                );
             }
         }
     }
-}
-
-#[test]
-fn test_obt_offline_alerts_have_an_off_route_and_need_push_to_turn_on() {
-    // Offline alerts shipped with GitHub #376 (`offline_alerts`, ADR 2026-10-13 "Offline History
-    // and Back-Online Push Notifications"): every feature keeps an off route.
-    let s = all_on();
-    assert_eq!(
-        toggle_route(&s, Feature::OfflineAlerts, false),
-        ToggleRoute::Action(FeatureAction::DisableRemote(RemoteSwitch::OfflineAlerts))
-    );
-    match toggle_route(&s, Feature::OfflineAlerts, true) {
-        ToggleRoute::Command(text) => {
-            assert!(text.contains("offline_alerts = true"), "{text}");
-            // soos-remote refuses `offline_alerts` without push notifications.
-            assert!(text.contains("push_notifications = true"), "{text}");
-        }
-        other => panic!("expected a command, got {other:?}"),
-    }
-    assert_ne!(
-        Feature::OfflineAlerts.when_off(),
-        "Not available in this version."
-    );
 }
 
 #[test]

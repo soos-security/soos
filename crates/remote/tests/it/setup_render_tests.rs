@@ -194,6 +194,28 @@ fn test_srd10_carried_push_render_is_accepted() {
     assert_eq!(config.allowed_hosts, vec!["pc.tail1234.ts.net".to_string()]);
 }
 
+/// SRD12 (GitHub #920): the managed `remote.toml` that carries the choices of the desktop app
+/// (`tests/fixtures/setup/remote_carried_app.toml`, byte-equal to the render, asserted by
+/// `soos-invariants::setup_deps_contract::test_srd12*`) is accepted by the real parser, with each
+/// of them.
+#[test]
+fn test_srd12_carried_app_render_is_accepted() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/setup/remote_carried_app.toml");
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let loaded =
+        parse_config_with_android(&text, Some(Path::new(RUNTIME_DIR))).expect("render accepted");
+    let gates = &loaded.gates;
+    assert!(!gates.allow_lock && !gates.allow_lock_funnel && gates.camera_view_unlocked);
+    let camera = &loaded.remote.camera;
+    assert_eq!(
+        (camera.max_view_s, camera.fps, camera.quality),
+        (300, 10, 85)
+    );
+    assert!(loaded.locate.enabled() && loaded.locate_funnel);
+    assert!(loaded.device_bound.unlock && loaded.device_bound.camera);
+}
+
 /// SRD-IA (GitHub #743 part 1c, F-1): the two renders setup writes when it carries the alarm
 /// keys (`tests/fixtures/setup/remote_carried_intruder.toml` with ring and password alerts on,
 /// `remote_carried_intruder_off.toml` after `--ring off`; byte-equal to the render, asserted by

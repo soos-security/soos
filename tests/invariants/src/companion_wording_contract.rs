@@ -2,13 +2,12 @@
 //! the #409 candid review S-1, S-2 and S-4; architect spec
 //! `AI/architect_spec_companion_wording.md` §3; matrix CWD1–CWD5):
 //!
-//! - `scripts/setup.sh` never says every companion feature can be turned off in `soos-gui`:
-//!   `soos-gui` has no switch for the failed-password alerts, so the help and the closing
-//!   summary name `--password-alerts off` and the `remote.toml` keys instead;
-//! - the premise holds: `RemoteSwitch::key` has no `password_alerts` arm;
+//! - the help and the closing summary of `scripts/setup.sh` name the switches of the desktop app,
+//!   and `--password-alerts off` with the `remote.toml` keys for a PC without it;
+//! - no text denies a switch that the app has (GitHub #920.6: the failed-password alerts, the ring);
 //! - `Docs/REMOTE_COMPANION.md` and `AI/ARCHITECTURE.md` no longer call `allow_funnel`,
 //!   `allow_unlock` or the push sender opt-in, since `scripts/setup.sh` turns them on, and
-//!   `Docs/PACKAGING_AND_PROVISIONING.md` names the failed-password alerts exception;
+//!   `Docs/PACKAGING_AND_PROVISIONING.md` names both ways;
 //! - the README security section names the push and offline-alert switches of `soos-gui`.
 //!
 //! std only.
@@ -26,7 +25,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const SETUP: &str = "scripts/setup.sh";
-const FEATURE_CONTROL: &str = "crates/gui-onboarding/src/feature_control.rs";
 const REMOTE_DOC: &str = "Docs/REMOTE_COMPANION.md";
 const PACKAGING: &str = "Docs/PACKAGING_AND_PROVISIONING.md";
 const ARCHITECTURE: &str = "AI/ARCHITECTURE.md";
@@ -132,29 +130,24 @@ fn test_cwd_setup_names_the_password_alerts_off_path() {
     );
 }
 
-/// CWD2: the premise of CWD1: `soos-gui` has no `password_alerts` switch. Adding one must
-/// update the setup help and this row together.
+/// CWD2 (migrated from `test_cwd_gui_has_no_password_alerts_switch`, GitHub #920.6): the desktop app
+/// has a switch for the failed-password alerts and for the ring, so no text says that it has none.
 #[test]
-fn test_cwd_gui_has_no_password_alerts_switch() {
-    let source = read(FEATURE_CONTROL);
-    let start = source
-        .find("pub fn key(self) -> &'static str {")
-        .expect("RemoteSwitch::key must exist");
-    let body = &source[start..];
-    let end = body.find("\n    }\n").expect("end of RemoteSwitch::key");
-    let body = &body[..end];
-    assert!(
-        body.contains("\"allow_funnel\"") && body.contains("\"offline_alerts\""),
-        "RemoteSwitch::key was not found where expected"
-    );
-    assert!(
-        !body.contains("password_alerts"),
-        "RemoteSwitch now has a password_alerts switch: update the {SETUP} help, the closing summary and CWD1"
-    );
+fn test_cwd_no_text_denies_a_switch_of_the_app() {
+    let rows = read("crates/settings/src/sections/alerts.rs");
+    for row in ["\"remote.password_alerts\"", "\"remote.ring\""] {
+        assert!(rows.contains(row), "the page has the row {row}");
+    }
+    for file in [SETUP, REMOTE_DOC, PACKAGING, README] {
+        let text = collapse(&read(file));
+        for denied in ["no switch there", "app has no switch for it"] {
+            assert!(!text.contains(denied), "{file} still says: {denied}");
+        }
+    }
 }
 
-/// CWD3: the companion docs no longer call setup-enabled keys opt-in, and the packaging doc
-/// names the failed-password alerts exception to the soos-gui switches.
+/// CWD3: the companion docs no longer call setup-enabled keys opt-in, and the packaging doc names
+/// the option of setup beside the switches of the app.
 #[test]
 fn test_cwd_docs_do_not_call_setup_enabled_keys_opt_in() {
     let doc = read(REMOTE_DOC);
@@ -180,15 +173,9 @@ fn test_cwd_docs_do_not_call_setup_enabled_keys_opt_in() {
     }
     let packaging = collapse(&read(PACKAGING));
     assert!(
-        !packaging.contains("each switchable off later in soos-gui")
-            && !packaging.contains("each switchable off later in `soos`")
-            && !packaging.contains("each switchable off later in the soos desktop app"),
-        "{PACKAGING}: soos-gui has no password_alerts switch, so not every companion feature is switchable off there"
-    );
-    assert!(
-        packaging.contains("except the failed-password alerts")
+        packaging.contains("switched off and on later in Settings of `soos`")
             && packaging.contains("`--password-alerts off`"),
-        "{PACKAGING}: the setup defaults must name the failed-password alerts exception and `--password-alerts off`"
+        "{PACKAGING}: the setup defaults must name the switches of the app and `--password-alerts off`"
     );
     let arch = read(ARCHITECTURE);
     for header in ["Push sender", "Unlock"] {

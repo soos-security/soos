@@ -16,11 +16,12 @@
 
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use soos_lock_eyes::design::{read_design, set_design, Design, DESIGN_FILE_NAME};
 use soos_lock_eyes::{
-    read_setting, set_enabled, LockEyes, OffReason, WriteError, SETTING_FILE_NAME,
+    read_setting, set_density, set_enabled, Density, LockEyes, OffReason, WriteError,
+    SETTING_FILE_NAME,
 };
 
 use crate::feature_control::FeaturePaths;
@@ -121,19 +122,39 @@ pub fn quickshell_on_path(path: Option<&OsStr>) -> bool {
         })
 }
 
+/// Writes how many dots the eyes have.
+///
+/// # Errors
+///
+/// [`ROOT_REFUSAL`] as root, else [`WRITE_FAILED`].
+pub fn set_eyes_density(paths: &FeaturePaths, density: Density) -> Result<(), &'static str> {
+    write_eyes(paths, |path, random| {
+        set_density(path, paths.uid, density, random)
+    })
+}
+
 /// Turns the eyes on or off (keeps a valid density, else 124).
 ///
 /// # Errors
 ///
 /// [`ROOT_REFUSAL`] as root, else [`WRITE_FAILED`].
 pub fn set_lock_eyes(paths: &FeaturePaths, enabled: bool) -> Result<(), &'static str> {
+    write_eyes(paths, |path, random| {
+        set_enabled(path, paths.uid, enabled, random)
+    })
+}
+
+fn write_eyes(
+    paths: &FeaturePaths,
+    write: impl FnOnce(&Path, &Box<RandomFill>) -> Result<(), WriteError>,
+) -> Result<(), &'static str> {
     if paths.running_as_root {
         return Err(ROOT_REFUSAL);
     }
     let path = lock_eyes_path(paths).ok_or(WRITE_FAILED)?;
     // The CSPRNG seam of the atomic write (temporary file name).
     let random: Box<RandomFill> = Box::new(|buf: &mut [u8]| getrandom::fill(buf));
-    set_enabled(&path, paths.uid, enabled, &random).map_err(|error| match error {
+    write(&path, &random).map_err(|error| match error {
         WriteError::Root => ROOT_REFUSAL,
         WriteError::Insecure | WriteError::Locked | WriteError::Io => WRITE_FAILED,
     })

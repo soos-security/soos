@@ -160,6 +160,11 @@ pub const LOCK_FLOW_DEADLINE_MS: u64 = 2000;
 pub const MAX_ALLOWED_HOSTS: usize = 4;
 /// Exit status for configuration and root-refusal errors (`EX_CONFIG`, not restarted).
 pub const EXIT_CONFIG: u8 = 78;
+/// The one line of `soos-remote check-config` when the configuration is accepted (GitHub #920).
+/// An older program does not know the command and prints nothing.
+pub const CONFIG_ACCEPTED: &str = "soos-remote-config: accepted";
+/// The same when it is refused; the cause goes to the standard error only.
+pub const CONFIG_REFUSED: &str = "soos-remote-config: refused";
 /// Exit status for runtime failures (restarted by systemd).
 pub const EXIT_RUNTIME: u8 = 1;
 /// CSRF action header required by `POST /api/lock` (lowercased name).

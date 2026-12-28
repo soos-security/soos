@@ -1,9 +1,10 @@
 //! What the window does for its Settings page and for its own preferences (GitHub #920).
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
+use soos_settings::{Entry, Value};
 
 use super::{sentence, Dialog, Failure, SoosApp};
 use crate::feature_control::{FeatureAction, FeatureOutcome, FeatureRunnerError};
@@ -14,11 +15,17 @@ use crate::interface::live::Layers;
 use crate::interface::shell::Page;
 use crate::interface::Ask;
 use crate::interface::{phone, settings};
+use crate::own_settings::{Asked, Waiting};
 use crate::phone_link::{Pace, PhoneLink, Step};
 use crate::preferences::{preferences_path, Preferences, PreferencesStore};
 use crate::proximity_status::{proximity_rows, ProximityView};
 use crate::reveal::RevealPhase;
 use crate::settings_state::{done, Sheet, Turn};
+
+/// The public address of the phone page.
+const FUNNEL: &str = "remote.allow_funnel";
+/// The longest that closing the window waits for a setting on its way.
+const CLOSING: Duration = Duration::from_secs(15);
 
 /// The preferences of the person who runs the app: their file and what it holds. A file in the
 /// folder of someone else (a root session with the user's HOME) is never used.
@@ -46,6 +53,7 @@ impl SoosApp {
             reading: self.reading.as_ref(),
             service,
             busy: self.changes_wait(),
+            own: &self.own,
             preferences: self.preferences,
             motion_forced: self.motion.is_forced(),
             motion_reduced: crate::motion::prefs(page.ui.ctx()).reduced,
@@ -100,13 +108,15 @@ impl SoosApp {
                     if matches!(action, FeatureAction::SetSystemFlag { .. }) {
                         self.refresh_daemon_state();
                     }
-                    let also = self.also_off.take();
-                    let message = match also {
-                        Some(also) => format!("{}. {also}", done(action)),
-                        None => done(action),
-                    };
+                    if let FeatureAction::SaveOwn(asked) = &action {
+                        match result {
+                            Ok(()) => self.own.written(Instant::now()),
+                            Err(_) => self.own.not_written(Instant::now()),
+                        }
+                        self.after_saving(asked, result.is_ok());
+                    }
                     let asked = self.changing.take();
-                    self.note_result(asked, result, message);
+                    self.note_result(asked, result, done(action));
                     refresh = true;
                     self.settling = true;
                 }
@@ -126,7 +136,72 @@ impl SoosApp {
             self.refresh_features();
         } else if !self.reader.is_reading() {
             self.settling = false;
+            self.own.read_again();
         }
+    }
+
+    /// Turning the public address off leaves the listener of Tailscale: its commands are shown.
+    fn after_saving(&mut self, asked: &[Asked], saved: bool) {
+        let off = |change: &&Asked| change.to == Value::Switch(false);
+        let funnel = asked.iter().filter(off).find(|c| c.name == FUNNEL);
+        if funnel.is_some() && saved && self.dialog.is_none() {
+            let entry = soos_settings::entry(FUNNEL);
+            let sheet = self.reading.as_ref().zip(entry);
+            self.dialog = sheet.map(|(r, entry)| Dialog::Commands(r.sheet(entry, Some(false))));
+        }
+    }
+
+    /// Writes what the person asked for in their own settings, once they have stopped changing it
+    /// and nothing else runs.
+    pub(super) fn save_own(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let Some(left) = self.own.due(now) else {
+            return;
+        };
+        if left > Duration::ZERO {
+            ctx.request_repaint_after(left);
+            return;
+        }
+        // Each of them asks for a new frame when it ends.
+        if self.feature_runner.is_busy() || self.waiting_action.is_some() || self.settling {
+            return;
+        }
+        let Some(asked) = self.own.take(now) else {
+            return;
+        };
+        if let Err(e) = self.feature_runner.submit(FeatureAction::SaveOwn(asked)) {
+            self.own.not_written(now);
+            self.own.read_again();
+            self.failure = Some(Failure::of(sentence(&e.to_string()), None));
+        }
+    }
+
+    /// Whether closing the window waits for a setting that is on its way, at most [`CLOSING`].
+    pub(super) fn finishes_first(&mut self, ctx: &egui::Context) -> bool {
+        let asked = ctx.input(|i| i.viewport().close_requested());
+        let now = Instant::now();
+        if asked && self.closing.is_none() && !self.own.is_empty() {
+            self.closing = Some(now);
+            // From here on, only something new keeps the window open.
+            (self.failure, self.dialog) = (None, None);
+        }
+        let Some(since) = self.closing else {
+            return false;
+        };
+        if self.failure.is_some() || self.dialog.is_some() {
+            // What went wrong is to be read first.
+            self.closing = None;
+        } else if self.own.is_empty() || now.saturating_duration_since(since) >= CLOSING {
+            self.closing = None;
+            self.own = Waiting::default();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return asked;
+        }
+        if asked {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
+        true
     }
 
     /// Carries out a feature change in the background. Only one at a time: it never takes the place
@@ -140,14 +215,11 @@ impl SoosApp {
             self.failure = Some(Failure::of(text, Some(ask)));
             return;
         }
-        // What the success will also say, unless it is refused.
-        self.also_off = self.reading.as_ref().and_then(|r| r.also_off(action));
-        match self.feature_runner.submit(action) {
+        match self.feature_runner.submit(action.clone()) {
             Ok(()) => self.changing = Some(ask),
             // Only a reading is running: the change follows it.
             Err(FeatureRunnerError::Busy) => self.waiting_action = Some((action, ask)),
             Err(e) => {
-                self.also_off = None;
                 self.failure = Some(Failure::of(sentence(&e.to_string()), Some(ask)));
             }
         }
@@ -159,22 +231,58 @@ impl SoosApp {
             return;
         };
         match reading.turn(entry, on) {
+            // The commands of Tailscale come first, then the app does the rest.
+            Turn::Show(sheet) if sure && sheet.then == Some(name) => {
+                self.set(name, Value::Switch(on), true);
+            }
             Turn::Show(sheet) => self.dialog = Some(Dialog::Commands(sheet)),
             Turn::No(why) => self.failure = Some(Failure::of(why.to_owned(), None)),
+            Turn::Own(to) => self.set(name, to, sure),
             Turn::Do(action) => {
-                if let Some((title, text)) = reading.question(entry, on).filter(|_| !sure) {
-                    let title = title.to_owned();
-                    self.dialog = Some(Dialog::Turn {
-                        name,
-                        on,
-                        title,
-                        text,
-                    });
-                    return;
+                if sure || !self.asks(entry, &Value::Switch(on)) {
+                    self.submit_feature(action, Ask::Turn(name, on));
                 }
-                self.submit_feature(action, Ask::Turn(name, on));
             }
         }
+    }
+
+    /// Shows the question of `to` for `entry`, when it has one.
+    fn asks(&mut self, entry: &'static Entry, to: &Value) -> bool {
+        let question = self.reading.as_ref().and_then(|r| r.question_to(entry, to));
+        let Some((title, text)) = question else {
+            return false;
+        };
+        self.dialog = Some(Dialog::Turn {
+            name: entry.name,
+            to: to.clone(),
+            title: title.to_owned(),
+            text,
+        });
+        true
+    }
+
+    /// The person asked for this value of the row `name`, in a file of their own. `sure`: they
+    /// answered its question.
+    pub(super) fn set(&mut self, name: &'static str, to: Value, sure: bool) {
+        let (Some(reading), Some(entry)) = (&self.reading, soos_settings::entry(name)) else {
+            return;
+        };
+        let asked = match reading.own(entry, to.clone()) {
+            Turn::Own(to) => reading.asked(entry, &to),
+            Turn::No(why) => {
+                self.failure = Some(Failure::of(why.to_owned(), None));
+                return;
+            }
+            Turn::Do(_) | Turn::Show(_) => return,
+        };
+        let number = matches!(to, Value::Number(_));
+        if !sure && !(number && self.sure.contains(&name)) && self.asks(entry, &to) {
+            return;
+        }
+        if sure && number {
+            self.sure.push(name);
+        }
+        self.own.ask(asked, Instant::now());
     }
 
     /// The person picked the choice at `index` in the row `name`.
@@ -185,6 +293,7 @@ impl SoosApp {
         };
         match reading.choose(entry, index) {
             Turn::Do(action) => self.submit_feature(action, Ask::Choose(name, index)),
+            Turn::Own(to) => self.set(name, to, false),
             Turn::Show(sheet) => self.dialog = Some(Dialog::Commands(sheet)),
             Turn::No(why) => self.failure = Some(Failure::of(why.to_owned(), None)),
         }
@@ -220,7 +329,7 @@ impl SoosApp {
                 .filter(|_| self.reveal.phase() == RevealPhase::Finished),
             zone: &self.zone,
             code: code.map(|step| (step, left)),
-            busy: self.changes_wait(),
+            busy: self.changes_wait() || !self.own.is_empty(),
             free: self.dialog.is_none()
                 && !self.tour.is_open()
                 && !self.prompt_open()
@@ -286,7 +395,11 @@ impl SoosApp {
     /// The commands on screen, until the person leaves them. Each step is copied by itself: some are
     /// a check to read first, or the two directions of one thing.
     pub(super) fn render_commands(&mut self, ctx: &egui::Context, unit: Unit, sheet: &Sheet) {
-        let answers = [(Kind::Quiet, "Cancel"), (Kind::Primary, "Check again")];
+        let does = match sheet.then {
+            Some(_) => "Turn on",
+            None => "Check again",
+        };
+        let answers = [(Kind::Quiet, "Cancel"), (Kind::Primary, does)];
         let question = Question {
             title: sheet.title.to_owned(),
             text: sheet.text.clone(),
@@ -309,8 +422,10 @@ impl SoosApp {
             return;
         }
         self.dialog = None;
-        if answer == 1 {
-            self.refresh_features();
+        match sheet.then {
+            _ if answer != 1 => {}
+            Some(name) => self.turn(name, true, true),
+            None => self.refresh_features(),
         }
     }
 

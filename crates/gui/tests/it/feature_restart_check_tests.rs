@@ -22,11 +22,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::common::own_edit::{accepts, RemoteSwitch};
 use soos_gui::feature_control::{
     companion_restart_command, companion_state_command, parse_companion_state, CompanionState,
-    FeatureAction, FeatureExecutor, FeatureOutcome, FeaturePaths, ProgramOutput, ProgramRunner,
-    RemoteSwitch, RestartCheck, SystemFeatureExecutor, MAX_RESTART_CHECK_INTERVAL,
-    MAX_RESTART_CHECK_POLLS, MAX_UNIT_SHOW_BYTES, REMOTE_UNIT, USER_SYSTEMCTL_TIMEOUT,
+    FeatureExecutor, FeatureOutcome, FeaturePaths, ProgramOutput, ProgramRunner, RestartCheck,
+    SystemFeatureExecutor, MAX_RESTART_CHECK_INTERVAL, MAX_RESTART_CHECK_POLLS,
+    MAX_UNIT_SHOW_BYTES, REMOTE_UNIT, USER_SYSTEMCTL_TIMEOUT,
 };
 use soos_gui::privileged::SYSTEMCTL_PROGRAM;
 
@@ -61,6 +62,9 @@ impl ProgramRunner for ScriptedRunner {
         deadline: Option<Duration>,
         max_stdout: usize,
     ) -> Result<ProgramOutput, String> {
+        if let Some(accepted) = accepts(args) {
+            return Ok(accepted);
+        }
         self.calls
             .lock()
             .unwrap()
@@ -133,7 +137,7 @@ fn fixture() -> Fixture {
         network_lock_rfkill: dir.path().join("72-soos-network-lock-rfkill.rules"),
         remote_config: Some(config.clone()),
         running_as_root: false,
-        uid: 1000,
+        uid: nix::unistd::getuid().as_raw(),
     };
     Fixture {
         _dir: dir,
@@ -160,7 +164,7 @@ fn run_disable(
     let runner = ScriptedRunner::with(answers);
     let executor =
         SystemFeatureExecutor::new(fx.paths.clone(), runner.clone()).with_restart_check(check);
-    let result = applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock)));
+    let result = applied(executor.execute(RemoteSwitch::Unlock.off()));
     let text = std::fs::read_to_string(&fx.config).unwrap();
     (result, runner.calls(), text)
 }
@@ -438,7 +442,7 @@ fn test_obt_restart_check_clamps_the_interval() {
             call_timeout: FAST_TIMEOUT,
         });
     let start = std::time::Instant::now();
-    let result = applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock)));
+    let result = applied(executor.execute(RemoteSwitch::Unlock.off()));
     assert_eq!(result, Ok(()));
     assert!(
         start.elapsed() < MAX_RESTART_CHECK_INTERVAL + Duration::from_secs(2),
@@ -466,7 +470,7 @@ fn test_obt_restart_check_noop_edit_runs_nothing() {
     let runner = ScriptedRunner::with(Vec::new());
     let executor =
         SystemFeatureExecutor::new(fx.paths.clone(), runner.clone()).with_restart_check(fast(3));
-    let result = applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock)));
+    let result = applied(executor.execute(RemoteSwitch::Unlock.off()));
     assert_eq!(result, Ok(()));
     assert!(runner.calls().is_empty());
 }
@@ -489,7 +493,7 @@ fn test_obt_restart_check_for_desktop_confirms_the_restart() {
     let fx = fixture();
     let runner = ScriptedRunner::with(vec![running(), restarted(), state("failed", "failed")]);
     let executor = SystemFeatureExecutor::for_desktop(fx.paths.clone(), runner.clone());
-    let result = applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock)));
+    let result = applied(executor.execute(RemoteSwitch::Unlock.off()));
     assert!(result.unwrap_err().contains("(failed)"));
     let calls = runner.calls();
     let default_timeout = RestartCheck::DEFAULT.call_timeout;
@@ -532,7 +536,7 @@ fn test_obt_restart_check_sleeps_before_each_poll() {
             call_timeout: FAST_TIMEOUT,
         });
     let start = std::time::Instant::now();
-    let result = applied(executor.execute(FeatureAction::DisableRemote(RemoteSwitch::Unlock)));
+    let result = applied(executor.execute(RemoteSwitch::Unlock.off()));
     assert_eq!(result, Ok(()));
     assert!(
         start.elapsed() >= Duration::from_millis(100),

@@ -17,7 +17,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::daemon_control::DaemonState;
-use crate::feature_control::{FeatureAction, RemoteSwitch, SystemFlag};
+use crate::feature_control::{FeatureAction, SystemFlag};
 
 /// Version of the tour content. Raising it shows the tour again to users who saw an older one.
 pub const TOUR_VERSION: u32 = 2;
@@ -419,18 +419,6 @@ fn bool_state(on: Option<bool>) -> FeatureState {
     }
 }
 
-/// The remote switch backing a `soos-remote` key feature.
-pub fn remote_switch(feature: Feature) -> Option<RemoteSwitch> {
-    match feature {
-        Feature::RemoteUnlock => Some(RemoteSwitch::Unlock),
-        Feature::InternetAccess => Some(RemoteSwitch::Funnel),
-        Feature::PushAlerts => Some(RemoteSwitch::Push),
-        Feature::CameraView => Some(RemoteSwitch::CameraView),
-        Feature::OfflineAlerts => Some(RemoteSwitch::OfflineAlerts),
-        _ => None,
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Toggle routing
 // ---------------------------------------------------------------------------------------------
@@ -440,47 +428,17 @@ pub fn remote_switch(feature: Feature) -> Option<RemoteSwitch> {
 pub enum ToggleRoute {
     /// Applied by the GUI through [`crate::feature_control::FeatureRunner`].
     Action(FeatureAction),
+    /// A setting of the person's own file: [`crate::own_settings`] writes it.
+    Own,
     /// The exact command or key edit, shown with a Copy button.
     Command(String),
     /// No control; the reason is shown.
     Unavailable(&'static str),
 }
 
-/// Path of `remote.toml` as shown in commands (never the real home directory).
-const REMOTE_TOML_SHOWN: &str = "~/.config/soos/remote.toml";
-
-fn remote_key_command(key: &str, value: bool) -> String {
-    format!(
-        "Set `{key} = {value}` in {REMOTE_TOML_SHOWN}, then run: \
-         systemctl --user restart soos-remote.service"
-    )
-}
-
-/// What `soos-remote` needs before a key can be turned on (it refuses to start otherwise).
-fn remote_prerequisites(switch: RemoteSwitch) -> &'static str {
-    match switch {
-        RemoteSwitch::Unlock => "It needs `rp_id` and a registered passkey.",
-        RemoteSwitch::Funnel => "It needs `rp_id` and the Tailscale Funnel policy of your tailnet.",
-        RemoteSwitch::Push => {
-            "It needs `password_alerts = true`, `rp_id` and the soos-push-sender system service."
-        }
-        RemoteSwitch::CameraView => {
-            "It needs `rp_id`, and [preview] of /etc/soos/daemon.toml must allow your uid \
-             and `remote_view` (administrator change)."
-        }
-        RemoteSwitch::OfflineAlerts => {
-            "It needs `push_notifications = true` (soos-remote refuses offline alerts without \
-             push alerts)."
-        }
-    }
-}
-
 /// Exact daemon-side change, shown when `daemon.toml` keeps a feature off.
 const DAEMON_PRESENCE_COMMAND: &str = "As root, set `enabled = true` under [presence] in \
      /etc/soos/daemon.toml, then run: sudo systemctl restart soos-daemon.service";
-const DAEMON_PREVIEW_COMMAND: &str = "As root, set `enabled = true`, `remote_view = true` and \
-     your uid in `allowed_uids` under [preview] in /etc/soos/daemon.toml, then run: \
-     sudo systemctl restart soos-daemon.service";
 
 /// Route of a request to turn `feature` on (`turn_on`) or off.
 pub fn toggle_route(snapshot: &FeatureSnapshot, feature: Feature, turn_on: bool) -> ToggleRoute {
@@ -537,49 +495,7 @@ pub fn toggle_route(snapshot: &FeatureSnapshot, feature: Feature, turn_on: bool)
         | Feature::InternetAccess
         | Feature::PushAlerts
         | Feature::CameraView
-        | Feature::OfflineAlerts => {
-            let Some(switch) = remote_switch(feature) else {
-                return ToggleRoute::Unavailable("Unknown feature.");
-            };
-            if turn_on {
-                // Widening remote exposure has prerequisites only soos-remote validates (AS-1).
-                // Unconfirmed keys already carry the file value: the key command would be a
-                // no-op, so only the daemon side is shown (GitHub #549).
-                let key_on = matches!(
-                    (switch, snapshot.remote_config),
-                    (
-                        RemoteSwitch::CameraView,
-                        RemoteConfigState::Keys(RemoteKeys {
-                            camera_view: true,
-                            ..
-                        }) | RemoteConfigState::Unconfirmed(RemoteKeys {
-                            camera_view: true,
-                            ..
-                        })
-                    )
-                );
-                if key_on && snapshot.daemon_remote_view != Some(true) {
-                    // Only the daemon side keeps the camera view off.
-                    return ToggleRoute::Command(DAEMON_PREVIEW_COMMAND.to_string());
-                }
-                return ToggleRoute::Command(format!(
-                    "{} {}",
-                    remote_key_command(switch.key(), true),
-                    remote_prerequisites(switch)
-                ));
-            }
-            // Unconfirmed keys route to the executor too: turning the switch off again retries
-            // the restart (GitHub #549).
-            let has_keys = matches!(
-                snapshot.remote_config,
-                RemoteConfigState::Keys(_) | RemoteConfigState::Unconfirmed(_)
-            );
-            if snapshot.running_as_root || !has_keys {
-                ToggleRoute::Command(remote_key_command(switch.key(), false))
-            } else {
-                ToggleRoute::Action(FeatureAction::DisableRemote(switch))
-            }
-        }
+        | Feature::OfflineAlerts => ToggleRoute::Own,
         Feature::WifiLock => {
             // `network-lock install` without `--rfkill` removes the rfkill rule: run it only
             // when that rule is known to be absent (R-1).

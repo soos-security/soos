@@ -230,7 +230,7 @@ fn test_dui131_the_settings_read_the_lists_and_the_worker_changes_them() {
 
     let unlink = FeatureAction::Phone(PhoneChange::Unlink(phones(&TWO)[0].print));
     let executor = SystemFeatureExecutor::new(paths(false), on.clone());
-    match executor.execute(unlink) {
+    match executor.execute(unlink.clone()) {
         FeatureOutcome::Applied { result, .. } => assert_eq!(result, Ok(())),
         other => panic!("unexpected outcome {other:?}"),
     }

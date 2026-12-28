@@ -56,6 +56,7 @@ use crate::motion::{self, portal::PortalReader, MotionControl, MotionPrefs};
 use crate::onboarding::{
     should_show_tour, tour_state_path, FeatureSnapshot, Tour, TourLoad, TourStore,
 };
+use crate::own_settings::Waiting;
 use crate::phone_link::{Companion, PhoneLink, SystemCompanion};
 use crate::phones::{PhoneChange, Print};
 use crate::preferences::{Preferences, PreferencesStore};
@@ -195,8 +196,12 @@ pub struct SoosApp {
     settling: bool,
     /// A change asked for while the features were being read.
     waiting_action: Option<(FeatureAction, Ask)>,
-    /// What the change that is running turns off besides its own row.
-    also_off: Option<String>,
+    /// The settings of the person that are on their way to their file.
+    own: Waiting,
+    /// The numbers whose question was answered: it is not asked again at each step.
+    sure: Vec<&'static str>,
+    /// When the window was closed while a setting was on its way.
+    closing: Option<Instant>,
     /// Everything that the Settings page shows, read after every refresh of the features.
     reading: Option<Reading>,
     reader: Reader,
@@ -259,10 +264,10 @@ enum Dialog {
         /// What "Try again" does.
         asked: Option<Ask>,
     },
-    /// Turn this row of the settings on or off.
+    /// Give this row of the settings this value.
     Turn {
         name: &'static str,
-        on: bool,
+        to: Value,
         title: String,
         text: String,
     },
@@ -433,7 +438,9 @@ impl SoosApp {
             refresh_pending: false,
             settling: false,
             waiting_action: None,
-            also_off: None,
+            own: Waiting::default(),
+            sure: Vec::new(),
+            closing: None,
             reading: None,
             reader,
             intruder: None,
@@ -824,6 +831,9 @@ impl SoosApp {
     /// once the owner answered the resume question (GitHub #550, GUI-05).
     fn handle_close_request(&mut self, ctx: &egui::Context) {
         self.pause_guard.observe_daemon(self.daemon_state());
+        if self.finishes_first(ctx) {
+            return;
+        }
         if ctx.input(|i| i.viewport().close_requested())
             && self.pause_guard.close_requested(self.daemon_state()) == CloseStep::Ask
         {
@@ -1413,6 +1423,7 @@ impl SoosApp {
             }
             Ask::Turn(name, on) => self.turn(name, on, false),
             Ask::Choose(name, index) => self.choose(name, index),
+            Ask::Number(name, number) => self.set(name, Value::Number(number), false),
             Ask::Commands(name) => self.show_commands(name),
             Ask::LinkPhone => self.link_phone(ctx),
             Ask::LinkOnPhone => {
@@ -1507,9 +1518,13 @@ impl SoosApp {
                 [(Kind::Quiet, "Cancel"), (Kind::Primary, "Try again")],
             ),
             Dialog::Turn {
-                on, title, text, ..
+                to, title, text, ..
             } => {
-                let does = if *on { "Turn on" } else { "Turn off" };
+                let does = match to {
+                    Value::Switch(true) => "Turn on",
+                    Value::Switch(false) => "Turn off",
+                    _ => "Change",
+                };
                 let answers = [(Kind::Quiet, "Cancel"), (Kind::Primary, does)];
                 (title.clone(), text.clone(), answers)
             }
@@ -1548,8 +1563,11 @@ impl SoosApp {
             }
             Dialog::Delete { uid } => Some(Ask::Delete(uid)),
             Dialog::Unlink(print) => Some(Ask::Phone(PhoneChange::Unlink(print))),
-            Dialog::Turn { name, on, .. } => {
-                self.turn(name, on, true);
+            Dialog::Turn { name, to, .. } => {
+                match to {
+                    Value::Switch(on) => self.turn(name, on, true),
+                    to => self.set(name, to, true),
+                }
                 None
             }
             Dialog::Commands(_) => None,
@@ -1599,7 +1617,7 @@ impl SoosApp {
         }
         let view = TourView {
             reading: self.reading.as_ref(),
-            busy: self.changes_wait(),
+            busy: self.changes_wait() || !self.own.is_empty(),
             failure: self.failure.as_ref().map(|f| f.text.as_str()),
         };
         let unit = Unit::new(ctx.content_rect().size());
@@ -1655,6 +1673,7 @@ impl eframe::App for SoosApp {
         self.handle_task_outcomes();
         self.handle_store_task_outcomes();
         self.handle_feature_outcomes();
+        self.save_own(ctx);
         self.observe_service();
         self.follow_focus(ctx);
         self.handle_close_request(ctx);

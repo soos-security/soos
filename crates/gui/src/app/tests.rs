@@ -312,7 +312,7 @@ fn test_dui116_disarm_does_not_replace_a_change_that_waits() {
     let mut app = Window::new().app;
     let first = FeatureAction::SetIntruderAlarm(true);
     let asked = Ask::Turn("companion.intruder", true);
-    app.waiting_action = Some((first, asked.clone()));
+    app.waiting_action = Some((first.clone(), asked.clone()));
 
     app.carry_out(&ctx, Ask::Disarm);
     assert_eq!(app.waiting_action, Some((first, asked)));
@@ -773,7 +773,7 @@ fn test_dui130_a_phone_is_unlinked_after_the_question() {
         let changes = given
             .iter()
             .filter(|a| matches!(a, FeatureAction::Phone(_)));
-        changes.copied().collect::<Vec<_>>()
+        changes.cloned().collect::<Vec<_>>()
     };
     let phones = window.app.reading.as_ref().unwrap().phones.clone().unwrap();
     let second = phones.last().unwrap().print;
@@ -978,7 +978,10 @@ struct Given(
 
 impl crate::feature_control::FeatureExecutor for Given {
     fn execute(&self, action: FeatureAction) -> crate::feature_control::FeatureOutcome {
-        self.1.lock().unwrap().push(action);
+        self.1.lock().unwrap().push(action.clone());
+        if action == FeatureAction::Refresh {
+            return crate::feature_control::FeatureOutcome::Refreshed(FeatureSnapshot::unknown());
+        }
         crate::feature_control::FeatureOutcome::Applied {
             action,
             result: self.0.map_or(Ok(()), |cause| Err(cause.to_owned())),
@@ -1045,4 +1048,163 @@ fn test_lkd13_a_choice_reaches_the_worker() {
     assert!(app.failure.is_some(), "it is about another row");
     app.note_result(Some(Ask::Choose(row, 2)), Ok(()), "Done");
     assert!(app.failure.is_none());
+}
+
+/// The settings of the person that the worker was given.
+fn saved(given: &std::sync::Mutex<Vec<FeatureAction>>) -> Vec<Vec<(&'static str, Value)>> {
+    let given = given.lock().unwrap();
+    let saves = given.iter().filter_map(|action| match action {
+        FeatureAction::SaveOwn(asked) => Some(asked),
+        _ => None,
+    });
+    saves
+        .map(|asked| asked.iter().map(|c| (c.name, c.to.clone())).collect())
+        .collect()
+}
+
+/// Lets the window work until `done`, at most five seconds.
+fn until(window: &mut Window, done: impl Fn(&Window) -> bool) {
+    let limit = Instant::now() + Duration::from_secs(5);
+    let ctx = window.ctx.clone();
+    while !done(window) {
+        assert!(Instant::now() < limit, "it never ends");
+        window.app.logic(&ctx, &mut window.frame);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// DUI147: a change that opens something is made after its question only; what is asked close
+/// together is one write, and nothing asks for the features to be read in between.
+#[test]
+fn test_dui147_a_change_is_written_after_its_question() {
+    let (mut window, given) = with_phones(&[("3f9a61c2", 7, "synced")]);
+    let ctx = window.ctx.clone();
+    let on = |name| Ask::Turn(name, true);
+    window.app.carry_out(&ctx, on("remote.allow_lock_funnel"));
+    let asks = window.app.dialog.is_some();
+    window.app.dialog = None;
+    assert!(window.app.own.is_empty(), "it was not answered: {asks}");
+
+    window.app.turn("remote.allow_unlock", false, false);
+    assert!(window.app.dialog.is_none(), "what closes does not ask");
+    window.app.turn("remote.password_alerts", true, true);
+    assert!(saved(&given).is_empty(), "it waits for the next change");
+    until(&mut window, |_| !saved(&given).is_empty());
+    let unlock = ("remote.allow_unlock", Value::Switch(false));
+    let alerts = ("remote.password_alerts", Value::Switch(true));
+    assert_eq!(saved(&given), [[unlock, alerts]]);
+    until(&mut window, |window| window.app.own.is_empty());
+    assert_eq!(saved(&given).len(), 1);
+}
+
+/// DUI147: "No" is the answer that is ready, and it changes nothing.
+#[test]
+fn test_dui147_no_changes_nothing() {
+    let (mut window, given) = with_phones(&[("3f9a61c2", 7, "synced")]);
+    let reading = window.app.reading.as_mut().unwrap();
+    let off = Value::Switch(false);
+    reading.known.values.insert("remote.allow_unlock", off);
+    window.app.turn("remote.allow_unlock", true, false);
+    assert!(window.app.dialog.is_some(), "it opens this PC to the phone");
+    for _ in 0..30 {
+        window.draw();
+    }
+    let said = window.draw();
+    assert!(said.iter().any(|text| text == "Turn on"), "{said:?}");
+    window.events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    window.draw();
+    window.draw();
+    assert!(window.app.dialog.is_none());
+    assert!(window.app.own.is_empty() && saved(&given).is_empty());
+}
+
+/// DUI147: a number that lowers the protection asks once, not at each step.
+#[test]
+fn test_dui147_a_number_asks_once() {
+    let (mut window, _) = with_phones(&[("3f9a61c2", 7, "synced")]);
+    let known = &mut window.app.reading.as_mut().unwrap().known;
+    known
+        .values
+        .insert("remote.camera_view", Value::Switch(true));
+    let name = "remote.camera_max_view_s";
+    let to = |number| Value::Number(number);
+    window.app.set(name, to(110), false);
+    assert!(window.app.dialog.is_none(), "shorter does not ask");
+    window.app.set(name, to(130), false);
+    let Some(Dialog::Turn { title, .. }) = window.app.dialog.take() else {
+        panic!("longer asks");
+    };
+    assert_eq!(title, "This lowers the protection of this PC");
+    window.app.set(name, to(130), true);
+    window.app.set(name, to(140), false);
+    assert!(window.app.dialog.is_none(), "it was answered");
+    assert_eq!(window.app.own.on_its_way(name), Some(&to(140)));
+}
+
+/// DUI147: a refusal is said, and the row shows what the file holds again.
+#[test]
+fn test_dui147_a_refusal_is_said() {
+    let (mut window, _) = with_phones(&[("3f9a61c2", 7, "synced")]);
+    let given = Arc::default();
+    let worker = Given(Some("Nothing was changed."), Arc::clone(&given));
+    window.app.feature_runner = FeatureRunner::new(Arc::new(worker), Arc::new(|| {}));
+    window.app.turn("remote.allow_unlock", false, false);
+    until(&mut window, |window| window.app.failure.is_some());
+    assert_eq!(saved(&given).len(), 1);
+    let failure = window.app.failure.as_ref().unwrap();
+    assert!(failure.text.contains("Nothing was changed."));
+    until(&mut window, |window| window.app.own.is_empty());
+}
+
+/// DUI147: closing the window waits for a change on its way, and stays open when it failed.
+#[test]
+fn test_dui147_closing_waits_for_the_change() {
+    /// One turn of the window: whether it held the close, and whether it closes.
+    fn turn(window: &mut Window, close: bool) -> [bool; 2] {
+        let mut input = egui::RawInput::default();
+        if close {
+            let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            info.events.push(egui::ViewportEvent::Close);
+        }
+        let output = window.ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            window.app.logic(&ctx, &mut window.frame);
+        });
+        let asked = |command| {
+            let root = output.viewport_output.get(&egui::ViewportId::ROOT);
+            root.is_some_and(|root| root.commands.contains(&command))
+        };
+        [
+            asked(egui::ViewportCommand::CancelClose),
+            asked(egui::ViewportCommand::Close),
+        ]
+    }
+    let (mut window, given) = with_phones(&[("3f9a61c2", 7, "synced")]);
+    window.app.turn("remote.allow_unlock", false, false);
+    let held = turn(&mut window, true);
+    assert_eq!(held, [true, false], "it is not written yet");
+    let limit = Instant::now() + Duration::from_secs(5);
+    while !turn(&mut window, false)[1] {
+        assert!(Instant::now() < limit, "it closes in the end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(saved(&given).len(), 1, "after the write");
+    assert_eq!(turn(&mut window, true), [false, false], "nothing waits");
+
+    let (mut window, _) = with_phones(&[("3f9a61c2", 7, "synced")]);
+    let worker = Given(Some("Nothing was changed."), Arc::default());
+    window.app.feature_runner = FeatureRunner::new(Arc::new(worker), Arc::new(|| {}));
+    window.app.turn("remote.allow_unlock", false, false);
+    assert_eq!(turn(&mut window, true), [true, false]);
+    until(&mut window, |window| window.app.failure.is_some());
+    for _ in 0..5 {
+        let closes = turn(&mut window, false)[1];
+        assert!(!closes, "the failure is to be read");
+    }
 }

@@ -419,6 +419,7 @@ allow_unlock = true               # optional, section 2a
    |---|---|---|
    | `soos-remote enroll-code` | the code as `XXXXX-XXXXX` and where to type it | `0`; `78` without `rp_id` |
    | `soos-remote phone` | the pairing QR code, its URL and one instruction line | `0`; `2` without `rp_id` |
+   | `soos-remote check-config` | `soos-remote-config: accepted` or `soos-remote-config: refused`, for the file of `--config`: the rules of the start, no store, no socket, no network (the reason goes to the log, without a value) | `0`; `78` when refused |
 2. **Publish the socket on the internet** (owner action; neither the installer nor any
    agent runs `tailscale`):
 
@@ -1977,8 +1978,8 @@ follow in a later pull request; the routes below are the contract they consume.
   #359). The find-my ring is a locator, **not** a theft deterrent or a recovery tool (a thief can
   mute it, plug headphones in, power the PC off or kill the user service); the intruder alarm (2n)
   is a best-effort deterrent with these limits. It never locks or unlocks the session.
-- **Turning it off.** `ring = false` in `~/.config/soos/remote.toml`, then `systemctl --user restart
-  soos-remote.service`, or run `scripts/setup.sh --ring off`. The soos desktop app has no switch for it. A
+- **Turning it off.** Settings, "Alerts and view", "Make it ring" in the soos desktop app; or `ring = false` in
+  `~/.config/soos/remote.toml`, then `systemctl --user restart soos-remote.service`; or `scripts/setup.sh --ring off`. A
   ring in progress ends by itself (and restores the volume) when the service stops.
 - **One ring at a time with the intruder alarm** (GitHub #743, Q5). An intruder alarm takes over a
   find-my ring that is playing (the find ring is stopped and its volume restored first, audit line
@@ -2787,7 +2788,7 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `camera_fps` | no | `5` | 1..=10; frames per second sent to the phone |
 | `camera_width` | no | `640` | `640` (source size, at most 640x480) or `320` (2x downscale); any other value → refused |
 | `camera_quality` | no | `70` | 50..=85; JPEG quality |
-| `ring` | no | `false` | TOML boolean; `true` lets the phone make this PC play an alarm at a chosen volume (the Find my PC section above, GitHub #678); requires `rp_id` (exit 78 otherwise); no volume, duration or Funnel key (the bounds are code constants and Funnel follows `allow_funnel`); `scripts/setup.sh` writes `ring = true` next to `rp_id`, `--ring off` or `ring = false` turns it off, the soos desktop app has no switch for it |
+| `ring` | no | `false` | TOML boolean; `true` lets the phone make this PC play an alarm at a chosen volume (the Find my PC section above, GitHub #678); requires `rp_id` (exit 78 otherwise); no volume, duration or Funnel key (the bounds are code constants and Funnel follows `allow_funnel`); `scripts/setup.sh` writes `ring = true` next to `rp_id`, `--ring off` or `ring = false` turns it off, so does the soos desktop app (Settings) |
 | `intruder_alarm` | no | `false` | TOML boolean; `true` enables the intruder alarm (section 2n, GitHub #743): armed from the soos desktop app or the phone card, it rings at 100 % for 30 s at the threshold-th wrong lock-screen password while locked; requires `password_alerts = true` and `ring = true` (exit 78 otherwise, checked after `ring`); `scripts/setup.sh` never adds it, carries an existing `true` or `false`, and writes `false` unless `ring` and `password_alerts` resolve on (plan note `intruder_alarm: off (needs ring and password_alerts)` when a `true` is turned off); any other type → refused |
 | `intruder_alarm_threshold` | no | `3` | integer 1..=10 (failures that ring); out of range → refused (exit 78) even with the feature off; a float or a string → refused as a syntax error; `scripts/setup.sh` carries `1` to `10` as is (any other spelling is not carried over) |
 | `locate` | no | `"off"` | `"off"` or `"on_request"` (GitHub #679, section 2p): one position of the PC through GeoClue2 on each owner request, after a fresh passkey assertion; requires `rp_id` (exit 78 otherwise); any other string, or another type, is refused (exit 78, the value is never echoed); with `"off"` both locate routes answer `404` and no location-service connection is opened; `scripts/setup.sh` never writes it |
@@ -2812,19 +2813,14 @@ directory is not owned by the service user or is group/world-writable`. `scripts
 the soos desktop app write the file 0600 in a 0700 directory; a dotfile manager that links the file must
 copy it instead (`chmod 0600 remote.toml`, `chmod go-w` on its directory).
 
-The soos desktop app can turn `allow_unlock`, `allow_funnel`, `push_notifications`, `camera_view` and
-`offline_alerts` **off** from its feature tour (`Docs/GUI_APPLICATION.md` §1e, GitHub #379): it
-rewrites only the `key = true` line to `key = false` (and `camera_view_funnel` with
-`allow_funnel` or `camera_view`, `offline_alerts` with `push_notifications`), verifies the result
-with a TOML parse, writes it atomically with mode 0600 and runs
-`systemctl --user try-restart soos-remote.service`. Turning a key back on is shown as the exact
-edit, because each widens exposure and has prerequisites only the service validates.
-
-With an `[android]` table (GitHub #429), the GUI edits the top-level keys above it and copies the
-table byte for byte, so remote unlock, push alerts, offline alerts and the camera view can still
-be turned off, and so can Internet access: `[android]` no longer requires `allow_funnel`
-(ADR 2026-12-11). Any other table, or a key of the switch inside a table, is refused and
-nothing is written.
+The soos desktop app writes the keys that have a row in its Settings, both ways (GitHub #920.6,
+`Docs/GUI_ONBOARDING_CRATE.md` section 3.1). It edits the file: comments, unknown keys and every table, `[android]`
+included, stay byte for byte. A key that cannot stay on without another one goes off with it in the
+same write. The new text must pass `soos-remote check-config` before it takes the place of the old one;
+then the service restarts if it was running, and a change that stops it is put back, unless the change only
+closed something. A restart signs the phone page out and ends a running camera view, so changes made close
+together are one write. `intruder_alarm = true`, `rp_id`, `allowed_logins` and the keys without a row are
+written by hand or by `scripts/setup.sh` only; setup keeps the choices of the app when it runs again.
 
 ## 6. HTTP surface
 

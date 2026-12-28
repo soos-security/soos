@@ -9,7 +9,7 @@
     reason = "Contractual test suite utilizes direct assertions and exact values"
 )]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{pos2, vec2, Event, Key, Rect, Shape};
 use soos_gui::app::AppTab;
@@ -22,6 +22,7 @@ use soos_gui::interface::shell::{Face, Page, Service, Veil};
 use soos_gui::interface::Ask;
 use soos_gui::local_time::Zone;
 use soos_gui::motion::MotionPrefs;
+use soos_gui::own_settings::{Asked, Waiting};
 use soos_gui::phone_link::{Picture, Step};
 use soos_gui::phones::{devices, PhoneChange};
 use soos_gui::preferences::Preferences;
@@ -41,6 +42,7 @@ struct Settings {
     reading: Option<Reading>,
     service: DaemonState,
     busy: bool,
+    own: Waiting,
     preferences: Preferences,
     forced: bool,
     reduced: bool,
@@ -58,6 +60,7 @@ impl Settings {
             reading: Some(reading("", REMOTE)),
             service: DaemonState::Active,
             busy: false,
+            own: Waiting::default(),
             preferences: Preferences::default(),
             forced: false,
             reduced: false,
@@ -91,6 +94,7 @@ impl Settings {
                 absence_lock: None,
             },
             busy: self.busy,
+            own: &self.own,
             preferences: self.preferences,
             motion_forced: self.forced,
             motion_reduced: self.reduced,
@@ -529,7 +533,7 @@ fn test_dui68_keyboard() {
     settings.draw();
     assert!(settings
         .bench
-        .says("Lock and unlock this PC from your phone."));
+        .says("Lock and unlock this PC from your phone. A change here signs the phone page out."));
     settings.key(Key::ArrowUp);
     settings.key(Key::ArrowUp);
     settings.key(Key::ArrowUp);
@@ -563,6 +567,113 @@ fn test_dui68_keyboard() {
     assert!(seen, "Tab reaches the end of a long section");
 }
 
+/// Every setting of the phone is on, so that each has its control.
+fn everything_on() -> Reading {
+    let daemon = "[preview]\nenabled = true\nremote_view = true\nallowed_uids = [1000]\n";
+    let mut text = REMOTE.replace("allow_unlock = true\n", "locate = \"on_request\"\n");
+    for key in [
+        "allow_unlock",
+        "allow_lock",
+        "allow_funnel",
+        "allow_lock_funnel",
+        "push_notifications",
+        "offline_alerts",
+        "camera_view",
+        "camera_view_funnel",
+        "camera_view_unlocked",
+        "ring",
+        "locate_funnel",
+        "intruder_alarm",
+    ] {
+        text.push_str(&format!("{key} = true\n"));
+    }
+    let mut reading = reading(daemon, &text);
+    let lights = Value::Switch(true);
+    reading.known.values.insert("unit.soos-lights", lights);
+    reading
+}
+
+/// DUI148: a number has its steps, which stop at its ends; a list and a line have their values; the
+/// right end of a switch asks for the change even while another one is on its way.
+#[test]
+fn test_dui148_the_controls_of_a_value() {
+    let mut settings = Settings::still();
+    settings.bench = Bench::new([DESIGN[0], 3400.0], MotionPrefs::REDUCED);
+    settings.size = [DESIGN[0], 3400.0];
+    settings.bench.scale = 1.0;
+    settings.reading = Some(everything_on());
+    settings.open("Alerts and view");
+    settings.bench.picture("dui148-alerts-and-view");
+    let fps = "remote.camera_fps";
+    let title = "Pictures per second";
+    assert_eq!(settings.at_the_end_of(title), Some(Ask::Number(fps, 6)));
+    settings.busy = true;
+    assert_eq!(settings.at_the_end_of(title), Some(Ask::Number(fps, 6)));
+    settings.busy = false;
+
+    // At the highest number there is no more, and the row still says it.
+    let known = &mut settings.reading.as_mut().unwrap().known;
+    known.values.insert(fps, Value::Number(10));
+    assert_eq!(settings.at_the_end_of(title), None);
+    assert_eq!(settings.near_the_row(title), "−");
+    // From a number that the page does not offer, to the next one that it does.
+    let longest = "remote.camera_max_view_s";
+    let known = &mut settings.reading.as_mut().unwrap().known;
+    known.values.insert(longest, Value::Number(125));
+    let up = settings.at_the_end_of("Longest view");
+    assert_eq!(up, Some(Ask::Number(longest, 130)));
+
+    let width = settings.click("320");
+    assert_eq!(width, Some(Ask::Choose("remote.camera_width", 0)));
+
+    // The line: a click goes to the number that is there.
+    let quality = "remote.camera_quality";
+    let row = settings.place("Picture quality");
+    let end = settings.page().max.x;
+    let at = |x: f32| pos2(x, row.center().y + 6.0);
+    let mut asked = Vec::new();
+    for x in [end - 300.0, end - 200.0, end - 120.0] {
+        let ask = settings.with(|bench, page| bench.click_at(at(x), page));
+        if let Some(Ask::Number(name, number)) = ask {
+            assert_eq!(name, quality);
+            assert!((50..=85).contains(&number), "{number}");
+            asked.push(number);
+        }
+    }
+    assert!(asked.len() >= 2, "{asked:?}");
+    assert!(asked.is_sorted(), "{asked:?}");
+
+    settings.open("Lock screen");
+    settings.bench.picture("dui148-lock-screen");
+    settings.open("Phone");
+    settings.bench.picture("dui148-phone");
+}
+
+/// DUI148: what is on its way says so at once, in quiet ink, and cannot be asked twice.
+#[test]
+fn test_dui148_on_its_way() {
+    let mut settings = Settings::still();
+    settings.bench = Bench::new([DESIGN[0], 3400.0], MotionPrefs::REDUCED);
+    settings.size = [DESIGN[0], 3400.0];
+    settings.bench.scale = 1.0;
+    settings.reading = Some(everything_on());
+    settings.open("Alerts and view");
+    let change = |name, to| Asked {
+        name,
+        from: None,
+        to,
+    };
+    let fps = change("remote.camera_fps", Value::Number(8));
+    let ring = change("remote.ring", Value::Switch(false));
+    settings.own.ask([fps, ring], Instant::now());
+    settings.draw();
+    assert_eq!(settings.near_the_row("Make it ring"), "Turning off...");
+    assert_eq!(settings.at_the_end_of("Make it ring"), None);
+    let more = settings.at_the_end_of("Pictures per second");
+    assert_eq!(more, Some(Ask::Number("remote.camera_fps", 9)));
+    settings.bench.picture("dui148-on-its-way");
+}
+
 /// DUI69: from the smallest window to full screen every word of a row stays on its tile, and two
 /// texts never lie on each other.
 #[test]
@@ -577,8 +688,13 @@ fn test_dui69_every_size() {
         [3840.0, 2160.0],
     ] {
         let mut settings = Settings::new(size, MotionPrefs::REDUCED);
-        settings.reading = Some(reading("[presence]\nenabled = false\n", REMOTE));
-        for section in &SECTIONS {
+        let off = reading("[presence]\nenabled = false\n", REMOTE);
+        let on = everything_on();
+        for (section, from) in SECTIONS
+            .iter()
+            .flat_map(|section| [(section, &off), (section, &on)])
+        {
+            settings.reading = Some(from.clone());
             settings.open(section.title);
             let page = settings.page();
             let words: Vec<(String, Rect)> = settings

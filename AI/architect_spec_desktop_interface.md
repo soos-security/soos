@@ -354,3 +354,94 @@ and "Diagnostic report". `unlock_history` waits for the phone page that shows it
 
 **Lock screen design.** The row works on every desktop (LKD13): GNOME and KDE while Scan status is on, quickshell and
 swaylock-plugin always; hyprlock keeps its still island.
+
+## 11. The person's own settings, changed by the app (part D6 of GitHub #920, step 1)
+
+Owner decisions: 2026-12-26 (option A: `soos-remote` checks the new file before it takes the place of the
+old one) and 2026-12-28 (the app makes the change itself in place of showing a command to copy; the
+warning before a sensitive change stays). Step 2, the settings of the administrator, has its own section
+and its own audit. This step never asks for a password, never runs anything as root and refuses to work as root.
+
+### 11.1 What changes
+
+| Row | Before | Now |
+|---|---|---|
+| every key of `remote.toml` that the catalogue has | off in the app for five switches, a command to copy for the rest | changed by the app |
+| `lights.keyboard_backlight.*`, `lock-eyes.density` | shown only | changed by the app |
+| `unit.soos-lights` | shown only | started or stopped by the app, like the phone companion |
+| "Reach this PC from anywhere" | commands of Tailscale, then a line to write by hand | the commands of Tailscale stay (another program, a public address); the last step is a button |
+
+A row whose need is not met stays closed and says what it needs: `soos-remote` refuses such a file.
+`intruder_alarm = true` stays a line to write by hand (ITA17, question E of #920).
+
+### 11.2 Rules
+
+- **O1. One writer.** The app puts what the person asked in one queue. One worker takes everything that is
+  in it and writes it at once. Between two writes of `remote.toml` at least 2.5 s pass, so that systemd
+  never sees more than 5 starts in 10 s, the way back of O6 included.
+- **O2. A small edit.** The file is edited, not rendered: comments, order, unknown keys and the
+  `[android]` table stay. A new key goes above the first table. The new text is parsed again and nothing is
+  written unless exactly the asked keys have exactly the asked values and nothing else moved. Only a value that
+  the catalogue offers is written (`Entry::written`).
+- **O3. What the page showed.** Each change carries the value that the page showed. When the file holds
+  another one by then, nothing of the batch is written, the page is read again and says so.
+- **O4. What goes with it.** `Known::follows` adds what cannot stay on without the row, in the same write.
+  Nothing is ever turned on besides what the person asked.
+- **O5. Checked first.** The new text goes to a file of its own beside the old one (0600, never a link), and
+  `soos-remote --config <that file> check-config` reads it: same rules as at its start, no store, no socket,
+  no network. (`soos-remote-config: refused` tells a refusal from an older program.) Only the exact answer `soos-remote-config: accepted` lets the file take the place of the
+  old one. Any other answer changes nothing. An older `soos-remote` does not know the command: the row says
+  that soos must be updated.
+- **O6. Way back.** The companion restarts once if it was running, and the app looks whether it stays up. If
+  it stopped: when the batch lowered a protection, or changed none, the previous text is put back (only if
+  the file is still the one that was written) and the companion restarts. When the batch only raised protections, the
+  new file stays: putting the old one back would open again what the person has just closed. The app says which.
+  A restart that was not confirmed is not a failure: the file stays and the rows say "Unknown" (GitHub #549).
+- **O7. A stopped companion stays stopped.** A change never starts it.
+- **O8. Truth.** A switch shows what was read. A switch whose change is on its way says "Turning on..." or "Turning off..." and is closed;
+  the other rows stay usable. A stepper or a slider shows the number that is being saved, with "Saving...".
+- **O9. The window.** Closing it while a change is on its way waits for the end of it, at most 15 s.
+- **O10. Questions.** Every change for which `Entry::lowers` is true asks first, "No" by default, on the
+  drawn phone too: with the question of the catalogue, else with the general one of the page. A number asks
+  once while the window is open, not at each step. Turning
+  something off that protects nothing asks nothing.
+- **O11. The setup keeps it.** `scripts/setup.sh` knows every key that the page writes, in the exact form in which
+  it writes them, so that its next run neither drops one nor takes the file for one of the person's.
+
+### 11.3 Shape
+
+| Where | What |
+|---|---|
+| `soos_settings::edit` | pure: `edit(text, &[Change]) -> Result<String, EditError>`, with `toml_edit` (already in the lock file, below `toml`) |
+| `soos_gui_onboarding::own_settings` | `Waiting` (in the window, one change for each row, no shared state), `edited`, and the writer: O1 to O7 |
+| `FeatureAction::SaveOwn(Vec<Asked>)`, `SetLights`, `SetEyesDensity` | carried by the one `FeatureRunner`; each `Asked` holds the row, the value shown and the new one |
+| `Turn::Own` of `settings_state` | a row asks for a value; the page puts it in the queue |
+| `soos-remote check-config` | returns after its two reads, before any store |
+| `soos-gui-onboarding` | takes `camera_mode`, `camera_source` and `ipc_camera` of `soos-gui`, unchanged, so that `soos-gui` stays under BL7 |
+
+### 11.4 Security audit
+
+| # | Threat | Answer |
+|---|---|---|
+| S1 | A program of the account writes `remote.toml` or puts words in the queue | It already can write the file and link a phone (accepted, `Docs/REMOTE_COMPANION.md`). The queue is in the memory of the app only. The questions protect from a mistake, not from a program; nothing here says otherwise |
+| S2 | Root: `sudo soos` writes in the folder of a person, or runs their program | Refused before anything is read (O1 worker and page), also when only the effective uid is 0 |
+| S3 | A link or a file of someone else in place of `remote.toml` | Owner, mode, type and size are checked on the open descriptor, as `soos-remote` does; the write is a rename in the same folder, which must belong to the person and not be writable by others |
+| S4 | Two writers: a second window, the setup, an editor | Lock on `remote.toml.bak-app.lock`, for the windows of the app, the value shown (O3), and the same text again just before the rename. A writer without the lock in the microseconds before the rename is accepted: same account, same rights |
+| S5 | The check runs another program | `soos-remote` of the home of the account, as for the codes (section 9), never through `PATH` |
+| S6 | A failed start leaves less protection than before | O6: never the old file after a change that only raises protections |
+| S7 | A failed start leaves the phone without lock, alerts or alarm | O6 in the other case, and a message that says it |
+| S8 | A question is skipped by the drawn phone, by the tour or by a fast double click | One function decides (`SoosApp::turn`), used by all three; the queue takes only answered changes |
+| S9 | A key of the file, a login or an address in a log | Messages name rows of the catalogue and error kinds only; `check-config` prints one fixed line |
+| S10 | A change takes away a sign-in unseen | A restart ends every web session and a running camera view. The page says it once, above the rows of the companion |
+| S11 | The number of wrong passwords starts again at each restart (alarm, rate limits) | Any program of the account can restart it today. O1 bounds what the app adds |
+| S12 | Copies of the settings that stay | The candidate file is removed on every path; its name is one that `install_remote.sh --uninstall --purge` removes (`remote.toml.bak-*`) |
+
+### 11.5 Contracts that change
+
+Section 11 of #920 approved: `onboarding_feature_tests.rs` (phone features on by a command), ADR 2026-10-13
+item (3). Added here: the five switches leave the narrow editor `disable_remote_keys` for O2, so its tests go to
+the new editor with the same cases (`[android]` byte for byte, no key added when off by
+absence is enough; another table is now left as it is in place of refused, since the edit no longer works on lines); "Saved" after a failed restart holds only for O6, second case.
+SPL13 lets `soos-gui-onboarding` use the lock and the folder check of `soos-companion-state`. CWD2 and CWD3 said that the app
+has no switch for the failed-password alerts.
+RMC-S5 to S11, the passkey rules, the CSP and the address of the companion do not change.

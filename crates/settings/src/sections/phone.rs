@@ -17,7 +17,7 @@ pub(super) const REMOTE: Entry = Entry {
 
 pub(super) const SECTION: Section = Section {
     title: "Phone",
-    sentence: "Lock and unlock this PC from your phone.",
+    sentence: "Lock and unlock this PC from your phone. A change here signs the phone page out.",
     groups: &[
         Group {
             title: "Linked phones",

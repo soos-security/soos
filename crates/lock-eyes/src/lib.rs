@@ -383,6 +383,29 @@ where
     })
 }
 
+/// Writes how many dots the eyes have, under the same rules; they stay on or off.
+///
+/// # Errors
+///
+/// [`WriteError`].
+pub fn set_density<R, E>(
+    path: &Path,
+    uid: u32,
+    density: Density,
+    random: &R,
+) -> Result<(), WriteError>
+where
+    R: Deref,
+    R::Target: Fn(&mut [u8]) -> Result<(), E>,
+{
+    write_locked(path, uid, random, || {
+        encode_setting(Setting {
+            enabled: matches!(read_setting(path, uid).0, LockEyes::On(_)),
+            density,
+        })
+    })
+}
+
 /// Writes `text()`, called under `<path>.lock`, atomically (0600). Root is refused.
 fn write_locked<R, E>(
     path: &Path,

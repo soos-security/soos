@@ -81,7 +81,7 @@ fn apply(paths: FeaturePaths, armed: bool) -> (Result<(), String>, Arc<NoProgram
     let runner = Arc::new(NoPrograms::default());
     let executor = SystemFeatureExecutor::new(paths, runner.clone());
     let action = FeatureAction::SetIntruderAlarm(armed);
-    match executor.execute(action) {
+    match executor.execute(action.clone()) {
         FeatureOutcome::Applied { action: a, result } => {
             assert_eq!(a, action);
             (result, runner)

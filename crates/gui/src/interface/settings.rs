@@ -23,6 +23,7 @@ use super::shell::{self, Page, Service};
 use super::Ask;
 use crate::daemon_control::DaemonState;
 use crate::local_time::Zone;
+use crate::own_settings::Waiting;
 use crate::preferences::Preferences;
 use crate::proximity_status::StatusRow;
 use crate::settings_state::{on_page, Reading};
@@ -71,6 +72,8 @@ pub struct View<'a> {
     pub service: Service,
     /// A change is running: no other one can start.
     pub busy: bool,
+    /// The settings of the person that are on their way to their file.
+    pub own: &'a Waiting,
     /// The choices of the person for this app.
     pub preferences: Preferences,
     /// The command line or the environment decides whether things move.

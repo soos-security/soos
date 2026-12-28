@@ -75,6 +75,8 @@ pub enum Ask {
     Turn(&'static str, bool),
     /// Pick the choice at this place in the row of the settings with this name.
     Choose(&'static str, usize),
+    /// Give this number to the row of the settings with this name.
+    Number(&'static str, i64),
     /// Show the commands of the row of the settings with this name.
     Commands(&'static str),
     /// Show the code that links a phone.

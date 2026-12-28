@@ -11,6 +11,7 @@
 
 mod catalogue_tests;
 mod change_tests;
+mod edit_tests;
 mod parser_text_tests;
 mod read_tests;
 mod search_tests;

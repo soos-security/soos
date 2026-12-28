@@ -94,6 +94,7 @@ arc-swap = "1"
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "ndarray", "tracing"] }
 sha2 = "0.10"
 toml = "0.8"
+toml_edit = "0.22"
 
 # systemd-logind client of the presence auto-unlock (soos-daemon, GitHub #323) and of the
 # remote companion soos-remote (GitHub #339, ADR 2026-10-05 item 7)
