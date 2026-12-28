@@ -92,6 +92,10 @@ function scanLookAlive(sim, now) {
 function holdScanLook(sim) {
   const now = sim.simT;
   if (sim.face === true && sim.feed.state === "scanning") sim.faceSeenAt = now;
+  // GitHub #1049: the bit stays true until its scan ends, in both states of a running scan, so its
+  // last value before the end is the one of that scan.
+  const running = sim.feed.state === "scanning" || sim.feed.state === "awaiting_intent";
+  sim.faceInScan = running && sim.face === true;
   if (sim.face !== true || !scanLookAlive(sim, now)) return;
   sim.scanHold = Math.max(sim.scanHold, Math.min(now + T.faceGap, sim.scanStart + T.faceLookMax));
 }
@@ -125,8 +129,12 @@ function applyFeed(sim, f) {
   }
   if (next.state !== cur.state) {
     if (next.state === "not_recognized") {
-      sim.missStart = sim.simT;
-      sim.missUntil = sim.simT + T.miss;
+      // The host says so for every scan without an unlock, an empty chair or a camera that is off
+      // included: with the signal, only a face that was seen has been refused (GitHub #1049).
+      if (face === null || face === true || sim.faceInScan) {
+        sim.missStart = sim.simT;
+        sim.missUntil = sim.simT + T.miss;
+      }
     }
     if (next.state === "awaiting_intent") sim.intentStart = sim.simT;
     // Without the signal (face null) every transition into scanning asks for a look (#850);

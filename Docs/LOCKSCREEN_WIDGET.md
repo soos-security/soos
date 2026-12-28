@@ -1118,6 +1118,9 @@ mkdir -p ~/.config/soos && printf 'enabled = true\n' > ~/.config/soos/lock-eyes.
   `T.faceLookMax` (15 s) from its start, then the eyes rest. The cooldown above still caps the
   looks; its 60 s reset counts from the last face seen while scanning. Scanning without a face
   shows no look.
+- **Refused**: the daemon says `not_recognized` for every scan without an unlock (§2). With the
+  face-in-view signal the eyes show it only when a face was seen during that scan: an empty chair, or
+  a camera switched off by its key (Linux still gets black pictures), changes nothing (GitHub #1049).
 - **Sound**: none, ever. The module has no sound element and runs no audio program.
 
 ### 14.5 Cost and fail-safe
@@ -1156,13 +1159,13 @@ The bar wears the soos design (`BRAND` of `core/palette.mjs`, the values of the 
 | Look | Bar | Eyes |
 |---|---|---|
 | calm, scan | brand blue `#0047BB` | pale `#EDF1FF` |
-| face not recognised, wrong password | the same | amber `#F5B547` |
+| refused: a face that was seen, or a password | the same | red `#FF8A8F`; on a bar of the desktop `#FF4D5E`, or `#C4122F` on a light one |
 | unlocked | the same | mint `#7FE0A8` |
 | intruder alarm | wine `#93243F` | pale `#EDF1FF` |
 
 **The colours of the desktop.** A locker that sets `systemColours` to true gets the bar in the window
 colour of the Qt palette and the eyes in its accent colour, else its text colour, white or black: the
-first with a contrast of at least 3:1. Amber, mint and pink stay where they are readable on that bar,
+first with a contrast of at least 3:1. Red, mint and pink stay where they are readable on that bar,
 and the alarm never changes. The palette comes from the Qt platform theme of the locker's process
 (`QT_QPA_PLATFORMTHEME`: KDE's colour scheme with `kde`); without one, Qt gives its default colours. A
 theme change repaints the bar once.

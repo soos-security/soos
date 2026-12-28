@@ -32,6 +32,8 @@ export function createEyes(opts) {
     face: null,
     scanHold: -Infinity,
     faceSeenAt: -Infinity,
+    // GitHub #1049: a face was in view during the scan whose end is awaited.
+    faceInScan: false,
     wall: null,
     night: false,
     pi: false,
