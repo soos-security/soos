@@ -68,8 +68,14 @@ const T_PENDING_MS = 1200;
 const SLIDE_PX = 8;
 const PENDING_LOOP_MAX_MS = 4800;
 
-/* The exit after the unlock never lasts longer than this. */
+/*
+ * The exit after the unlock never lasts longer than this, on the clock of the shell itself: at the unlock
+ * GNOME turns the extensions of the desktop on and draws nothing meanwhile, for a second or more. That
+ * time counts for one tick of the limit, and for one step of the movement, which waits for it.
+ */
 const LEAVE_MAX_MS = 1200;
+const LEAVE_TICK_MS = 100;
+const LEAVE_STEP_MS = 50;
 
 /* The drawings are in the pixels of a screen of this width and scale with the monitor. */
 const DRAWN_WIDTH = 2560;
@@ -565,9 +571,20 @@ class EyesCanvas {
 
 /*
  * A design has: show(shown, remote), which draws a state and says whether the design itself holds
- * the words of the remote view; beat(n), called every T_PENDING_MS while a scan runs; leave(done),
- * its exit after the unlock; destroy(). `actor` is what the extension hangs at the top, or null.
+ * the words of the remote view; beat(n), called every T_PENDING_MS while a scan runs; leave(ms),
+ * which draws its exit `ms` after its start, from 0 on, and says whether it is over; destroy(). `actor` is what the extension hangs at the top, or null.
  */
+
+/* How far a movement of `duration` is after `ms`, from 0 to 1: slow first. */
+function easeIn(ms, duration) {
+    return Math.min(1, ms / duration) ** 2;
+}
+
+/* The same, slow at both ends. */
+function easeInOut(ms, duration) {
+    const t = Math.max(0, Math.min(1, ms / duration));
+    return t < 0.5 ? 4 * t ** 3 : 1 - 4 * (1 - t) ** 3;
+}
 
 /* An island of a fixed size at the top edge: the logo, or the word of the state, and a line. */
 class BannerDesign {
@@ -750,16 +767,14 @@ class BannerDesign {
         }
     }
 
-    leave(done) {
-        this._say('', false);
-        this._place(this._second, 0, 0, '');
-        this._place(this._first, 0, LINE_WIDTH, 'soos-line-good');
-        this.actor.ease({
-            translation_y: -this._height,
-            duration: T_MEDIUM_MS,
-            mode: Clutter.AnimationMode.EASE_IN_QUAD,
-            onComplete: done,
-        });
+    leave(ms) {
+        if (ms === 0) {
+            this._say('', false);
+            this._place(this._second, 0, 0, '');
+            this._place(this._first, 0, LINE_WIDTH, 'soos-line-good');
+        }
+        this.actor.translation_y = -this._height * easeIn(ms, T_MEDIUM_MS);
+        return ms >= T_MEDIUM_MS;
     }
 
     destroy() {
@@ -919,23 +934,25 @@ class CurtainDesign {
     }
 
     /* The bands rise one after the other from the centre, like the pipes of an organ. */
-    leave(done) {
-        this._refuse(false);
-        this._label?.hide();
-        this._light(evenly(LIGHT_LEAVE), T_MEDIUM_MS);
-        for (const {actor, height, bands} of this._curtains) {
-            actor.get_parent().remove_child(actor);
-            Main.layoutManager.uiGroup.add_child(actor);
-            for (const {band, place} of bands) {
-                band.ease({
-                    translation_y: -height,
-                    duration: T_PENDING_MS / 2,
-                    delay: (BANDS / 2 - 1 - place) * 60,
-                    mode: Clutter.AnimationMode.EASE_IN_OUT_CUBIC,
-                    ...place === 0 ? {onComplete: done} : {},
-                });
+    leave(ms) {
+        if (ms === 0) {
+            this._refuse(false);
+            this._label?.hide();
+            this._light(evenly(LIGHT_LEAVE), T_MEDIUM_MS);
+            for (const {actor} of this._curtains) {
+                actor.get_parent().remove_child(actor);
+                Main.layoutManager.uiGroup.add_child(actor);
             }
         }
+        let over = true;
+        for (const {height, bands} of this._curtains) {
+            for (const {band, place} of bands) {
+                const done = easeInOut(ms - (BANDS / 2 - 1 - place) * 60, T_PENDING_MS / 2);
+                band.translation_y = -height * done;
+                over &&= done === 1;
+            }
+        }
+        return over;
     }
 
     destroy() {
@@ -1108,13 +1125,11 @@ class EyesDesign {
         /* The core paces itself. */
     }
 
-    leave(done) {
-        this.actor.ease({
-            translation_y: -this.actor.height,
-            duration: T_MEDIUM_MS,
-            mode: Clutter.AnimationMode.EASE_IN_QUAD,
-            onComplete: done,
-        });
+    leave(ms) {
+        /* No scan runs any more; the word keeps its place, so that the band does not jump. */
+        this._label.opacity = 0;
+        this.actor.translation_y = -this.actor.height * easeIn(ms, T_MEDIUM_MS);
+        return ms >= T_MEDIUM_MS;
     }
 
     destroy() {
@@ -1146,6 +1161,7 @@ export default class SoosLockscreenExtension extends Extension {
             this._beatId = 0;
             this._beatCount = 0;
             this._leaveId = 0;
+            this._exit = null;
             this._scanStartMs = 0;
             this._scanSequence = -1;
             this._sessionId = 0;
@@ -1570,8 +1586,11 @@ export default class SoosLockscreenExtension extends Extension {
         this._stopBridge();
         this._removeSources();
         this._remoteLabel.visible = false;
-        this._leaveId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, LEAVE_MAX_MS, () => {
+        let ticks = LEAVE_MAX_MS / LEAVE_TICK_MS;
+        this._leaveId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, LEAVE_TICK_MS, () => {
             try {
+                if (--ticks > 0)
+                    return GLib.SOURCE_CONTINUE;
                 this._leaveId = 0;
                 this._stopAll();
             } catch {
@@ -1579,13 +1598,29 @@ export default class SoosLockscreenExtension extends Extension {
             }
             return GLib.SOURCE_REMOVE;
         });
-        this._design.leave(() => {
+        /* The shell hides its shield before it draws again. */
+        Main.layoutManager.screenShieldGroup.remove_child(this._frame);
+        Main.layoutManager.uiGroup.add_child(this._frame);
+        let passed = 0;
+        let last = null;
+        const move = () => {
             try {
-                this._endLeave();
+                const now = nowMs();
+                if (last !== null)
+                    passed += Math.max(1, Math.min(LEAVE_STEP_MS, now - last));
+                last = now;
+                if (this._design.leave(passed))
+                    this._endLeave();
             } catch {
-                console.warn('soos-lockscreen: ending the exit failed');
+                console.warn('soos-lockscreen: the exit failed');
+                this._endLeave();
             }
-        });
+        };
+        move();
+        /* It only asks for frames, longer than any exit: the time and the limit are counted above. */
+        this._exit = new Clutter.Timeline({actor: Main.layoutManager.uiGroup, duration: 60000});
+        this._exit.connect('new-frame', move);
+        this._exit.start();
     }
 
     _endLeave() {
@@ -1762,6 +1797,8 @@ export default class SoosLockscreenExtension extends Extension {
     }
 
     _removeSources() {
+        this._exit?.stop();
+        this._exit = null;
         for (const key of ['_beatId', '_respawnId', '_leaveId']) {
             try {
                 if (this[key])

@@ -45,6 +45,10 @@ for other in one two three; do
         "${other}" "${other}" >"${ext}/${other}@check/metadata.json"
     printf 'export default class { enable() {} disable() {} }\n' >"${ext}/${other}@check/extension.js"
 done
+# One of them is slow to start, as the dock and the desktop icons are: the shell turns it on at the
+# unlock and draws nothing meanwhile.
+printf 'export default class { enable() { const end = Date.now() + 1000; while (Date.now() < end); } disable() {} }\n' \
+    >"${ext}/one@check/extension.js"
 printf '%s\n' "[org/gnome/shell]" "enabled-extensions=['one@check', 'two@check', 'three@check', '${UUID}', 'driver@soos']" \
     "welcome-dialog-last-shown-version='99'" "disable-user-extensions=false" \
     >"${WORK}/home/.config/glib-2.0/settings/keyfile"

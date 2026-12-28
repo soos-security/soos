@@ -247,16 +247,22 @@ fn test_lkg3_no_unlock_path_and_no_input_signal() {
     }
     assert!(code.contains("Main.layoutManager.screenShieldGroup"));
     assert!(code.contains("Main.sessionMode.isLocked"));
-    // The only signals connected anywhere.
+    // The only signals connected anywhere. "new-frame" is the clock of the exit (LKD15): the shell is
+    // about to draw. None of them carries input.
     let mut signals = BTreeSet::new();
     for (i, _) in code.match_indices(".connect('") {
         let rest = &code[i + ".connect('".len()..];
         signals.insert(rest[..rest.find('\'').unwrap()].to_string());
     }
-    let allowed: BTreeSet<String> = ["updated", "notify::enable-animations", "repaint"]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
+    let allowed: BTreeSet<String> = [
+        "updated",
+        "notify::enable-animations",
+        "repaint",
+        "new-frame",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
     assert_eq!(signals, allowed, "connected signals");
     assert_eq!(
         code.matches(".connect(").count(),

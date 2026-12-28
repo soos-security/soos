@@ -404,13 +404,27 @@ export default class Driver extends Extension {
             if (name === 'banner' || name === 'curtain')
                 check(await this._pace(1000, `${name} long scan`) <= 3, `${name}: a long scan comes to rest`);
             /* What the shell does when the login manager says that the session is unlocked. */
+            const seen = new Set();
+            let wordLeft = false;
+            const frames = global.stage.connect('after-paint', () => {
+                for (const a of drawn({banner: 'soos-island', curtain: 'soos-band', eyes: 'soos-word'}[name])) {
+                    const moved = name === 'curtain' ? a : a.get_parent();
+                    wordLeft ||= name === 'eyes' && moved.translation_y < 0 && a.get_paint_opacity() > 0;
+                    if (moved.translation_y < 0 && moved.translation_y > -moved.height)
+                        seen.add(moved.translation_y);
+                }
+            });
             shield.deactivate(false);
             check(!Main.sessionMode.isLocked, `${name}: unlocked`);
             await wait(330);
             check(Main.modalCount === 0, `${name}: the desktop has the input during the exit`);
             await shot(`${name}-4-exit`);
             await wait(1300);
+            global.stage.disconnect(frames);
             check(ours(global.stage).length === 0, `${name}: nothing is left after the exit`);
+            check(!wordLeft, `${name}: no word of a scan over the desktop`);
+            if (name !== 'off')
+                check(seen.size >= 5, `${name}: the exit is seen although the shell stood still (${seen.size} places)`);
         }
         await this._faults();
         await this._updates();
