@@ -101,8 +101,8 @@ or reduced motion ends the exit at once. Nothing is ever drawn as unlocked while
 ## 6. Security invariants
 
 1. No unlock path, no input signal, every actor non-reactive and unfocusable (LKG3).
-2. One spawn site, fixed argv, root-owned candidate (LKG4). The only other file executed is the
-   eyes core, under the same ownership rule.
+2. One spawn site, fixed argv, root-owned candidate (LKG4). The only other files executed are the
+   eyes core and, since section 9, the newer version of the extension itself, under the same rule.
 3. Nothing drawn above the prompt covers it: the curtain and its word are below the dialog's
    content, the other designs hang at the top edge and end above the prompt.
 4. The setting is cosmetic, same-uid only, bounded, and cannot name a path or a program.
@@ -134,3 +134,34 @@ motionless notice and gains "in every design". LKG16 keeps `y_expand` for what h
 | LKD11 | Isolated GNOME Shell 46 run: the four settings through lock, every state, unlock and a second lock; no warning of the extension, no actor left behind, the frame cost measured |
 | LKD13 | The app chooses the design: the four words of the file, own at once, 0600, a refused file marks none and is written again, never by root |
 | LKD12 | Owner hardware: scan, blink, not recognized, remote view, unlock, two monitors, battery |
+
+## 9. Updates without a new login (2026-12-28)
+
+Owner decision of 2026-12-28: a change of the look of the lock screen must not ask the person to open a
+new session. The setting never did (it is read at every lock). An update of soos did: GNOME Shell reads
+the code of an extension only at login and has no way to read it again on Wayland.
+
+- At a lock, once the frame, the design and the bridge exist, `_lookForNewer()` compares the mark of the
+  installed `extension.js` (inode and change time) with the one that was tried last. Same mark: nothing.
+- The file and its folder must belong to root and not be writable by group or others (`isRootOwned`,
+  the rule of the eyes core). It is the file that the shell would run at the next login: nothing gains a
+  right. A symbolic link is refused.
+- GJS keeps one module for each path and drops the query of an address, so the same file is imported
+  through `/proc/self/root`, one more time for each update. The kernel follows 40 links: about 19 updates.
+- `_handOver()` builds the new object, turns the old one off (bridge, timers, signals and actors gone) and
+  calls `takeOver()` of the new one, which turns itself on and shows at once what the old one showed: the
+  notice of the remote view is in every frame. From then on `enable()` and `disable()` of the old object
+  only pass the calls of the shell on.
+- `takeOver()` answers whether the lock shows what it must. When it does not, or fails, the new object is
+  dropped and the old one turns itself on again with what it showed.
+- The style sheet is then loaded again under the address that the shell loaded, `this.dir`, after a trial
+  under another name: a missing or broken one leaves the style before.
+- The eyes core is imported below the same `/proc/self/root` as the version that shows it, so an update
+  brings its own eyes. The check of its owner does not change.
+- Only the last import counts. One that ends while the shell has the extension off, or after the unlock,
+  is tried again at the next look: a version can only show that it starts while something is locked.
+- A file that cannot be loaded or started is tried once and leaves the version before, notice of the remote view
+  included.
+
+LKD14 is the acceptance row (LKD13 belongs to the choice in the app, GitHub #922). LKD8 counted one
+dynamic import; it now counts two and still pins the one of the eyes.
