@@ -222,7 +222,7 @@ mod embedding_model_docs_contract;
 mod sface_followups_contract;
 
 /// Release artifacts are always rebuilt by the Docker/distro harnesses and the candid
-/// fingerprint ignores both review-report singletons (GitHub #244, #267; rows QFX1–QFX5).
+/// fingerprint ignores both review-report singletons (GitHub #244, #267; rows QFX1–QFX7).
 #[cfg(all(test, unix))]
 mod artifact_freshness_contract;
 

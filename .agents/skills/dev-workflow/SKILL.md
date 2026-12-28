@@ -64,10 +64,17 @@ walkthrough. The developer must run the exact CI commands (with `--locked --all-
 ### Phase 5 — Candid review
 Run the reviewer as an independent sub-agent when the harness supports it, giving it only: the
 skill, the branch name and the instruction to start with `./scripts/candid_subagent.sh --prepare`.
-If it returns CHANGES_REQUESTED, fix production code and run a **new** review (the fingerprint
-changes with every code change; a stale report is rejected by the gate, the pre-push hook and CI).
+If `--prepare` prints `Second review: REQUIRED`, start a second reader at the same time: another fresh
+sub-agent with the same three inputs, told it is the second reader and never given the first one's
+findings. Before each round, delete `target/candid_second_review.md`; when both are done, append it
+unchanged to the report.
+If a reader returns CHANGES_REQUESTED, wait for the other one, then fix production code and run a
+**new** review (the fingerprint changes with every code change; a stale report is rejected by the gate,
+the pre-push hook and CI).
 Phase 6 edits only docs, but they are part of the diff: run `--prepare` + gate again after Phase 6
-if any file changed (docs are reviewed for accuracy and English policy too).
+if any file changed (docs are reviewed for accuracy and English policy too). When a second review is
+required, both readers review the new diff; never copy a new fingerprint into an earlier review.
+Finishing Phase 6 before the last review round avoids paying for it twice.
 
 ### Phase 6 — Traceability
 Per the `traceability-agent` skill: tick each delivered sub-issue explicitly with

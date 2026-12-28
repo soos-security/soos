@@ -52,6 +52,33 @@ Shared facts: [`../dev-workflow/references/project-facts.md`](../dev-workflow/re
 4. **Run the pillars below**, writing for each at least one concrete scenario you tried to break.
 5. **Write the report**, including the fingerprint printed in step 1, and set the verdict.
 6. **Gate check:** `./scripts/candid_subagent.sh` must pass (it verifies the fingerprint and verdict).
+   When a second review is required it fails until the second reader's section is added.
+
+## Second Reader (security-sensitive diffs)
+
+`--prepare` prints `Second review: REQUIRED` when the diff touches `SENSITIVE_PATHS` in
+`scripts/candid_subagent.sh` (the core of the authentication and the gate itself; the list decides).
+Two readers miss different defects, but only if neither knows what the other found: no reader opens the
+other's file (`AI/candid_review_report.md`, `target/candid_second_review.md`) or an earlier round's report.
+
+If you were started as the **second reader**:
+- Run `--prepare`, then steps 2 to 4 above on the whole patch, with every pillar.
+- Write only `target/candid_second_review.md` (not versioned), in this form:
+
+```markdown
+## 6. Second Independent Review
+
+- **Second-Review-Fingerprint**: `<64-hex from --prepare>`
+
+(scenarios attempted, then findings in the format of section 4, or "No finding")
+
+Keep one verdict, alone on its line:
+
+**SECOND_VERDICT: APPROVED**   (or **SECOND_VERDICT: CHANGES_REQUESTED**)
+```
+
+The orchestrator, not a reader, appends that file unchanged to `AI/candid_review_report.md`. After any
+code change both readers start again on the new fingerprint.
 
 ## Review Pillars
 
@@ -112,6 +139,8 @@ Severity: **CRITICAL** = security invariant broken, fail-open, test weakened, se
 
 - Any CRITICAL or MAJOR finding ⇒ `VERDICT: CHANGES_REQUESTED`. The developer fixes the production
   code (never the tests), then a **new** review is run (`--prepare` again → new fingerprint).
+- A security-sensitive diff needs both `VERDICT: APPROVED` and `SECOND_VERDICT: APPROVED`, for the
+  same fingerprint. One reader never overrules the other's CRITICAL or MAJOR finding.
 - `scripts/candid_subagent.sh` rejects a missing report, a report without `VERDICT: APPROVED`, and a
   report whose fingerprint does not match the current diff. The same check runs in the pre-push
   hook and in CI, so a stale or copied report cannot be merged.
