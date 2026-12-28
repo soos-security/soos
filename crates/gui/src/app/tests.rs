@@ -1432,6 +1432,15 @@ fn test_dui162_a_text_being_typed_is_not_lost() {
     let mut window = typing("Desk 4");
     assert_eq!(turn(&mut window, true), [true, false]);
     assert!(window.app.draft.holds(name));
+
+    // One that the lock screen cannot show: the reason is read before a save or the end.
+    let mut window = typing("a<b");
+    window.click("Save");
+    assert!(window.app.failure.is_some() && window.app.dialog.is_none());
+    let mut window = typing("a<b");
+    window.app.draft = Draft::default();
+    assert_eq!(turn(&mut window, true), [true, false]);
+    assert!(window.app.failure.is_some() && window.app.dialog.is_none());
 }
 
 /// DUI162: closing during a save waits for its end before it says that something is not saved.

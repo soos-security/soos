@@ -53,7 +53,7 @@ rows under the bar, lost mode ended while the service is paused, the phone over 
 
 ## 5. What the independent review found
 
-F65 to F75; all are corrected, each of the first seven with a test.
+F65 to F78; all are corrected, each of the first seven with a test.
 
 - F65: `pkexec` keeps the file mask of its caller, so root could make the folder of the drop-ins open to everybody. The command
   now sets its own mask, gives the folder its mode and refuses one that others can write (rule T18).
@@ -66,6 +66,8 @@ F65 to F75; all are corrected, each of the first seven with a test.
 - F71: an incomplete way back writes the changes and the account in the journal.
 - F72 to F75: words of the spec, of a comment and of `Docs/DAEMON.md`, and the question before closing, which now
   waits until the PC was read again after a save.
+- F76 to F78 (second round): the state of the service is read after the file was checked; a contact that the lock screen cannot
+  show says why before a save or a close goes on; the words for a missing key also fit a plain stick.
 
 The fixtures of `remote.toml` also give their files a mode of their own, so that the tests pass with any file mask.
 

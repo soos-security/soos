@@ -208,16 +208,16 @@ pub fn apply(
     if changes.iter().any(|change| needs_a_key(change, &text)) && !job.has_key(&text) {
         return Answer::NoKey;
     }
-    let runs = match job.state().as_deref() {
-        Some("inactive" | "failed" | "deactivating") => false,
-        Some(_) => true,
-        None => return Answer::Failed("the state of the service could not be read".to_owned()),
-    };
     if text != job.old_text() {
         if let Err(answer) = job.check(&text) {
             return answer;
         }
     }
+    let runs = match job.state().as_deref() {
+        Some("inactive" | "failed" | "deactivating") => false,
+        Some(_) => true,
+        None => return Answer::Failed("the state of the service could not be read".to_owned()),
+    };
     let lines: Vec<String> = changes.iter().map(|change| job.trace(change)).collect();
     match job.carry_out(&changes, &text, runs) {
         Ok(()) => {

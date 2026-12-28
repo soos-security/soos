@@ -33,6 +33,8 @@ struct Pc {
     place: Place,
     /// The service runs.
     active: RefCell<bool>,
+    /// The service comes up while the new file is checked.
+    comes_up: RefCell<bool>,
     /// Another word of systemd for its state, once; an empty one is no answer.
     state: RefCell<Option<&'static str>>,
     /// The words of a `daemon.toml` with which the service does not start.
@@ -85,6 +87,9 @@ impl System for Pc {
             return bad("Error: it failed");
         }
         if line.starts_with(CHECK) {
+            if self.comes_up.take() {
+                *self.active.borrow_mut() = true;
+            }
             return match *self.refuses.borrow() {
                 Some(why) => bad(&format!("soos-daemon: configuration refused: {why}")),
                 None => good("valid"),
@@ -209,6 +214,7 @@ fn pc() -> Pc {
         },
         dir,
         active: RefCell::new(true),
+        comes_up: RefCell::default(),
         state: RefCell::default(),
         dies_with: RefCell::default(),
         refuses: RefCell::default(),
@@ -282,6 +288,9 @@ fn test_dui154_paused_stays_paused() {
     assert_eq!(pc.save(&[checks(40, 30)], false), Answer::SavedPaused);
     assert_eq!(pc.did(), [CHECK]);
     assert!(pc.text().contains("30"));
+    // Somebody starts it, with the old file, while the new one is checked.
+    *pc.comes_up.borrow_mut() = true;
+    assert_eq!(pc.save(&[checks(30, 20)], false), Answer::Saved);
 }
 
 /// DUI154: a service on its way up may have read the old file already, so it starts again; when its

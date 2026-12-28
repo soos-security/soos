@@ -28,8 +28,8 @@ const KEPT_WITH: [(&str, &str); 2] = [
 
 const MOST_ANSWER: usize = 4096;
 const NO_KEY: &str =
-    "Nothing was saved: your account has no registered security key. Add one first, then choose when \
-     to ask for it.";
+    "Nothing was saved: your account has no registered security key that this choice accepts. Add \
+     one first, then choose when to ask for it.";
 const BUSY: &str = "Nothing was saved: another window is saving. Try again in a moment.";
 const NO_ANSWER: &str =
     "The administrator command did not say what it did. Update soos, then look at the settings again.";

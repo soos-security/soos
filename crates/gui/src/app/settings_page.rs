@@ -263,7 +263,9 @@ impl SoosApp {
             Turn::Show(sheet) => self.dialog = Some(Dialog::Commands(sheet)),
             Turn::No(why) => self.failure = Some(Failure::of(why.to_owned(), None)),
             Turn::Own(to) => self.set(name, to, sure),
-            Turn::Draft(to) => self.draft(name, to),
+            Turn::Draft(to) => {
+                self.draft(name, to);
+            }
             Turn::Do(action) => {
                 if sure || !self.asks(entry, &Value::Switch(on)) {
                     self.submit_feature(action, Ask::Turn(name, on));
@@ -366,28 +368,34 @@ impl SoosApp {
             _ => Value::Number(number),
         };
         match entry.kind {
-            Of::Administrator => self.draft(name, to),
+            Of::Administrator => {
+                self.draft(name, to);
+            }
             _ => self.set(name, to, false),
         }
     }
 
-    /// Wants `to` for a row of the administrator. Nothing is written before Save.
-    pub(super) fn draft(&mut self, name: &'static str, to: Value) {
+    /// Wants `to` for a row of the administrator. Nothing is written before Save. Whether it was not
+    /// refused.
+    pub(super) fn draft(&mut self, name: &'static str, to: Value) -> bool {
         let (Some(reading), Some(entry)) = (&self.reading, soos_settings::entry(name)) else {
-            return;
+            return true;
         };
         match reading.planned(&self.draft).save(entry, to) {
             Turn::Draft(to) => self.draft.want(&reading.known, entry, to),
-            Turn::No(why) => self.failure = Some(Failure::of(sentence(why), None)),
+            Turn::No(why) => {
+                self.failure = Some(Failure::of(sentence(why), None));
+                return false;
+            }
             Turn::Do(_) | Turn::Own(_) | Turn::Show(_) => {}
         }
+        true
     }
 
-    /// Puts the text that the person typed in the draft, once they left its field, or `now`.
-    pub(super) fn take_text(&mut self, ctx: &egui::Context, now: bool) {
-        if let Some((name, text)) = settings::take_text(ctx, now) {
-            self.draft(name, Value::Text(text));
-        }
+    /// Puts the text that the person typed in the draft, once they left its field, or `now`. Whether it
+    /// was not refused.
+    pub(super) fn take_text(&mut self, ctx: &egui::Context, now: bool) -> bool {
+        settings::take_text(ctx, now).is_none_or(|(name, text)| self.draft(name, Value::Text(text)))
     }
 
     /// Shows everything that Save would change.
@@ -461,15 +469,16 @@ impl SoosApp {
         if !ctx.input(|i| i.viewport().close_requested()) {
             return false;
         }
-        self.take_text(ctx, true);
-        if self.draft.is_empty() {
+        let taken = self.take_text(ctx, true);
+        if taken && self.draft.is_empty() {
             return false;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         // The question must be seen: a minimised window comes back.
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        self.dialog = Some(Dialog::Unsaved);
+        // A text that was refused says why first.
+        self.dialog = taken.then_some(Dialog::Unsaved);
         true
     }
 

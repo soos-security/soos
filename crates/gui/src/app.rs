@@ -1736,9 +1736,9 @@ impl eframe::App for SoosApp {
         let asked = egui::CentralPanel::no_frame()
             .show(ui, |ui| self.draw(ui, latest.as_deref()))
             .inner;
-        // Before what was clicked, a Save above all.
-        self.take_text(&ctx, false);
-        if let Some(ask) = asked {
+        // Before what was clicked, a Save above all: it waits when the text was refused.
+        let taken = self.take_text(&ctx, false);
+        if let Some(ask) = asked.filter(|ask| taken || *ask != Ask::SaveDraft) {
             self.carry_out(&ctx, ask);
         }
         if self.reveal.phase() == RevealPhase::Finished {
