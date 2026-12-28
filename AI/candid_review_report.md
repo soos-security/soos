@@ -2,17 +2,19 @@
 
 - **Date**: 2026-12-28
 - **Target Branch**: `feat/remote-interface-rework`
-- **Base (merge-base)**: `dd2839b9`
-- **Reviewed-Diff-Fingerprint**: `a397dd97293a6522438d1ed62edce998252bf5cb48c16310c2d715ae251311ae`
-- **Audited Files**: this round, the 7 files of `a4a976c8` (`crates/remote/assets/{app.js,index.html}`, `tests/invariants/src/{remote_phone_interface,remote_tour}_contract.rs`, `Docs/REMOTE_COMPANION.md`, `AI/architect_spec_phone_interface.md`, `AI/walkthroughs/482_phone_interface.md`); the ninth round, at `1613c1e0`, the 19 files that both sides changed (`AI/{ARCHITECTURE,BACKLOG,DECISIONS,VERIFICATION_MATRIX}.md`, `Docs/{REMOTE_COMPANION,UI_MOTION}.md`, `LICENSES/Geist-OFL.txt`, `scripts/build_fonts.py`, `crates/remote/assets/{app.js,index.html}`, `crates/remote/src/{routes,server}.rs`, `crates/remote/tests/it/main.rs`, `tests/invariants/src/{android_twa_contract,intruder_alarm_contract,lib,remote_battery_contract,remote_brand_contract,remote_companion_contract,remote_tour_contract}.rs`), and in full `crates/remote/assets/{index.html,app.js,scene.js}`, the branch diff of `crates/remote/src` and `crates/companion-http`, `crates/remote/tests/it/phone_interface_tests.rs`. The other files of the diff are byte-identical to `c1281af9`, except `AI/walkthroughs/482_phone_interface.md` (read); they were covered by the eight earlier rounds and were not read again line by line.
+- **Base (merge-base)**: `565c788d`
+- **Reviewed-Diff-Fingerprint**: `ea3b70b71366e133494cc28b1ba883c66bba7558886d303a98c727659088a41b`
+- **Audited Files**: this round, the merge `55f5f8b5` as a whole, compared by script, with the changes of `main` outside the phone page (#1046, #1048) read for their effect on its texts, not reviewed again; the tenth round, the 7 files of `a4a976c8` (`crates/remote/assets/{app.js,index.html}`, `tests/invariants/src/{remote_phone_interface,remote_tour}_contract.rs`, `Docs/REMOTE_COMPANION.md`, `AI/architect_spec_phone_interface.md`, `AI/walkthroughs/482_phone_interface.md`); the ninth round, at `1613c1e0`, the 19 files that both sides changed (`AI/{ARCHITECTURE,BACKLOG,DECISIONS,VERIFICATION_MATRIX}.md`, `Docs/{REMOTE_COMPANION,UI_MOTION}.md`, `LICENSES/Geist-OFL.txt`, `scripts/build_fonts.py`, `crates/remote/assets/{app.js,index.html}`, `crates/remote/src/{routes,server}.rs`, `crates/remote/tests/it/main.rs`, `tests/invariants/src/{android_twa_contract,intruder_alarm_contract,lib,remote_battery_contract,remote_brand_contract,remote_companion_contract,remote_tour_contract}.rs`), and in full `crates/remote/assets/{index.html,app.js,scene.js}`, the branch diff of `crates/remote/src` and `crates/companion-http`, `crates/remote/tests/it/phone_interface_tests.rs`. The other files of the diff are byte-identical to `c1281af9`, except `AI/walkthroughs/482_phone_interface.md` (read); they were covered by the eight earlier rounds and were not read again line by line.
 
 ---
 
 ## 1. Executive Summary
 
-Tenth review of the branch, at `a4a976c8`. The ninth read the merge of `main` (`dd2839b9`) into the branch approved at `c1281af9`, and the whole page again: the merge undoes nothing of `main` and loses nothing of the branch, and the security rules of the page hold. This one read `a4a976c8`, the answer to its findings: seven files, of which one sentence of the script, four of the markup, two contracts and three documents. No logic, no Rust production code and no style changed. The two MINOR findings are gone. No CRITICAL, MAJOR or MINOR finding is left; three NIT remain. Hence APPROVED.
+Eleventh review of the branch, at `55f5f8b5`, a confirmation after `main` (`565c788d`: #1046, #1048) was merged in. The branch's own change is the same, line for line, as the one approved at `a4a976c8`; nothing of `main` is undone; no text of the page is made untrue. No new finding: three NIT remain. Hence APPROVED.
 
-Sections 2 and 3 describe the ninth round where they do not name `a4a976c8`.
+The tenth review was at `a4a976c8`. The ninth read the merge of `main` (`dd2839b9`) into the branch approved at `c1281af9`, and the whole page again: the merge undoes nothing of `main` and loses nothing of the branch, and the security rules of the page hold. The tenth read `a4a976c8`, the answer to its findings: seven files, of which one sentence of the script, four of the markup, two contracts and three documents. No logic, no Rust production code and no style changed. The two MINOR findings are gone. No CRITICAL, MAJOR or MINOR finding was left.
+
+Sections 2 and 3 describe the ninth round where they do not name `a4a976c8` or `55f5f8b5`.
 
 ## 2. Test Changes
 
@@ -25,6 +27,8 @@ Sections 2 and 3 describe the ninth round where they do not name `a4a976c8`.
 
 ### Logic & Architecture
 
+- **Merge `55f5f8b5`, by script.** The report aside, the added and removed lines of `dd2839b9..4867c13c` and of `565c788d..55f5f8b5` are identical, file by file and in order; so are those of `dd2839b9..565c788d` and of `4867c13c..55f5f8b5`. The trees `crates/remote` and `crates/companion-http` are the same objects as before the merge, and `main` changed neither of them, nor `crates/settings`, the unit of the service or `scripts/setup.sh`. No conflict marker is left. PASS.
+- **Texts after #1046 and #1048.** The eyes of the lock screen became a fixed bar and the desktop app no longer lets `pkexec` ask in a terminal. The page speaks of neither. "The lock screen flashes until you disarm the alarm or unlock the PC" is about the red vignette, which #1046 leaves as it was; the rows of Settings that the page names did not change. PASS.
 - **Merge, by script.** For each file that both sides changed, every line added by a side since `309fc5b8` was looked for at `HEAD`, and every removed line was checked not to be back. The only lines of `main` missing are the old tour of `app.js` and the old header of `index.html`, which the branch replaces; their new content (one-shape logo, "Settings in the soos desktop app" in six guide rows, path of the onboarding crate) is in the new page. The only lines of the branch missing are the old logo, the old "Features" texts, one matrix count (58 to 59) and one path. No file outside the branch differs from `main`; `app.js` is byte-identical to `c1281af9`. PASS.
 - **Logo.** The path of the header equals `WORDMARK_PATH`; `icon.svg`, the PNG files and the manifest equal those of `main`. Seen drawn in both themes. PASS.
 - **`GET /api/activity`.** Its row in the router, its web session on both paths, its `Touch::Keep` and its fetch-metadata check are those of `main`. The page never calls it. PASS.
@@ -41,7 +45,7 @@ No new `unwrap`, `expect` or indexing in production Rust. Unknown words of the P
 
 ### Test Integrity & Anti-Weakening
 
-See section 2. At `a4a976c8` this review ran the `remote_` contracts of `soos-invariants`: 315 passed, 0 failed. The author reports the full gate at `1613c1e0` (`fmt` and `clippy` clean, 9,043 tests passed, 0 failed) and the tests of `soos-invariants` and `soos-remote` after the commit; this review did not repeat them.
+See section 2. At `a4a976c8` this review ran the `remote_` contracts of `soos-invariants`: 315 passed, 0 failed. The author reports the full gate at `1613c1e0` (`fmt` and `clippy` clean, 9,043 tests passed, 0 failed) and the tests of `soos-invariants` and `soos-remote` after the commit; this review did not repeat them. At `55f5f8b5` it ran no Rust test: a full gate was running in the worktree.
 
 ### Memory, Bounds & Secrets
 
@@ -80,4 +84,4 @@ The NIT of the earlier rounds on `followCamera`, `unlockFailed` and the sign-out
 
 **VERDICT: APPROVED**
 
-No CRITICAL, MAJOR or MINOR finding. Six files of the page weigh 259,449 bytes for a budget of 260,000. Not covered: the full gate and the browser bench on this commit; Chromium, WebKit, a real phone, a screen reader; the real service, tailnet or Funnel; `style.css` and the prototype line by line.
+No CRITICAL, MAJOR or MINOR finding. Six files of the page weigh 259,449 bytes for a budget of 260,000. Not covered: the full gate, whose result on `55f5f8b5` was not known when this was written, and the browser bench on this commit; Chromium, WebKit, a real phone, a screen reader; the real service, tailnet or Funnel; `style.css` and the prototype line by line.
