@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::OsStr;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -118,6 +119,11 @@ pub enum FeatureAction {
     SetLights(bool),
     /// How many dots the eyes of the lock screen have; refused as root.
     SetEyesDensity(soos_lock_eyes::Density),
+    /// Save these settings of the PC through `pkexec soos-admin settings apply`, all of them or none
+    /// (GitHub #920.6).
+    SaveSystem(Vec<Asked>),
+    /// Turn lost mode on, or end it, through `pkexec soos-admin lost-mode`.
+    SetLostMode(bool),
     /// Install or remove the Wi-Fi lock through `pkexec soos-admin network-lock`.
     SetNetworkLock {
         /// Target state.
@@ -141,7 +147,10 @@ impl FeatureAction {
     pub fn is_privileged(&self) -> bool {
         matches!(
             self,
-            Self::SetSystemFlag { .. } | Self::SetNetworkLock { .. }
+            Self::SetSystemFlag { .. }
+                | Self::SetNetworkLock { .. }
+                | Self::SaveSystem(_)
+                | Self::SetLostMode(_)
         )
     }
 }
@@ -582,6 +591,21 @@ pub trait ProgramRunner: Send + Sync {
         deadline: Option<Duration>,
         max_stdout: usize,
     ) -> Result<ProgramOutput, String>;
+
+    /// The same with `input` on standard input, and without a time limit.
+    ///
+    /// # Errors
+    ///
+    /// As [`ProgramRunner::run`].
+    fn run_with(
+        &self,
+        _program: &str,
+        _args: &[String],
+        _input: &str,
+        _max_stdout: usize,
+    ) -> Result<ProgramOutput, String> {
+        Err("this program is not run".to_owned())
+    }
 }
 
 /// Production [`ProgramRunner`] (`std::process::Command`, no shell).
@@ -596,42 +620,70 @@ impl ProgramRunner for SystemProgramRunner {
         deadline: Option<Duration>,
         max_stdout: usize,
     ) -> Result<ProgramOutput, String> {
-        let capture = max_stdout > 0;
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(if capture {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| {
-                format!(
-                    "failed to run {} ({})",
-                    display_name(Path::new(program)),
-                    e.kind()
-                )
-            })?;
-        let status = match deadline {
-            None => child
-                .wait()
-                .map_err(|e| format!("failed to wait ({})", e.kind()))?,
-            Some(limit) => wait_within(&mut child, limit, &display_name(Path::new(program)))?,
-        };
-        // Outputs read here are tiny (a few short lines) and the child has exited: the pipe
-        // holds everything it wrote. The read is still bounded.
-        let stdout = match child.stdout.take() {
-            Some(out) => read_bounded(out, max_stdout).unwrap_or_default(),
-            None => Vec::new(),
-        };
-        Ok(ProgramOutput {
-            success: status.success(),
-            code: status.code(),
-            stdout,
-        })
+        run_program(program, args, None, deadline, max_stdout)
     }
+
+    fn run_with(
+        &self,
+        program: &str,
+        args: &[String],
+        input: &str,
+        max_stdout: usize,
+    ) -> Result<ProgramOutput, String> {
+        run_program(program, args, Some(input), None, max_stdout)
+    }
+}
+
+fn run_program(
+    program: &str,
+    args: &[String],
+    input: Option<&str>,
+    deadline: Option<Duration>,
+    max_stdout: usize,
+) -> Result<ProgramOutput, String> {
+    let capture = max_stdout > 0;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
+        .stdout(if capture {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            format!(
+                "failed to run {} ({})",
+                display_name(Path::new(program)),
+                e.kind()
+            )
+        })?;
+    if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
+        // A list is smaller than what a pipe holds. A program that ended without reading it says
+        // so itself.
+        let _ = pipe.write_all(input.as_bytes());
+    }
+    let status = match deadline {
+        None => child
+            .wait()
+            .map_err(|e| format!("failed to wait ({})", e.kind()))?,
+        Some(limit) => wait_within(&mut child, limit, &display_name(Path::new(program)))?,
+    };
+    // Outputs read here are tiny (a few short lines) and the child has exited: the pipe
+    // holds everything it wrote. The read is still bounded.
+    let stdout = match child.stdout.take() {
+        Some(out) => read_bounded(out, max_stdout).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    Ok(ProgramOutput {
+        success: status.success(),
+        code: status.code(),
+        stdout,
+    })
 }
 
 /// Waits for `child`, which is killed and reaped after `limit`. `name` is for the message.
@@ -967,6 +1019,16 @@ impl SystemFeatureExecutor {
                 )
             }
             FeatureAction::SaveOwn(asked) => self.save_own(&asked),
+            FeatureAction::SaveSystem(asked) => self.save_system(&asked),
+            FeatureAction::SetLostMode(on) => self.run_checked(
+                crate::draft::lost_mode_command(on),
+                None,
+                if on {
+                    "turn on lost mode"
+                } else {
+                    "end lost mode"
+                },
+            ),
             FeatureAction::SetLights(enabled) => {
                 if self.paths.running_as_root {
                     return Err(crate::settings_state::AS_ROOT.to_owned());

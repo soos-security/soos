@@ -1183,29 +1183,34 @@ fn test_dui147_a_refusal_is_said() {
     until(&mut window, |window| window.app.own.is_empty());
 }
 
+/// One turn of the window: whether it held the close, and whether it closes.
+fn turn(window: &mut Window, close: bool) -> [bool; 2] {
+    window.passes += 1;
+    let mut input = egui::RawInput {
+        time: Some(f64::from(window.passes) / 60.0),
+        ..Default::default()
+    };
+    if close {
+        let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        info.events.push(egui::ViewportEvent::Close);
+    }
+    let output = window.ctx.run_ui(input, |ui| {
+        let ctx = ui.ctx().clone();
+        window.app.logic(&ctx, &mut window.frame);
+    });
+    let asked = |command| {
+        let root = output.viewport_output.get(&egui::ViewportId::ROOT);
+        root.is_some_and(|root| root.commands.contains(&command))
+    };
+    [
+        asked(egui::ViewportCommand::CancelClose),
+        asked(egui::ViewportCommand::Close),
+    ]
+}
+
 /// DUI147: closing the window waits for a change on its way, and stays open when it failed.
 #[test]
 fn test_dui147_closing_waits_for_the_change() {
-    /// One turn of the window: whether it held the close, and whether it closes.
-    fn turn(window: &mut Window, close: bool) -> [bool; 2] {
-        let mut input = egui::RawInput::default();
-        if close {
-            let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
-            info.events.push(egui::ViewportEvent::Close);
-        }
-        let output = window.ctx.run_ui(input, |ui| {
-            let ctx = ui.ctx().clone();
-            window.app.logic(&ctx, &mut window.frame);
-        });
-        let asked = |command| {
-            let root = output.viewport_output.get(&egui::ViewportId::ROOT);
-            root.is_some_and(|root| root.commands.contains(&command))
-        };
-        [
-            asked(egui::ViewportCommand::CancelClose),
-            asked(egui::ViewportCommand::Close),
-        ]
-    }
     let (mut window, given) = with_phones(&[("3f9a61c2", 7, "synced")]);
     window.app.turn("remote.allow_unlock", false, false);
     let held = turn(&mut window, true);
@@ -1238,4 +1243,228 @@ fn test_dui147_closing_waits_for_the_change() {
         let closes = turn(&mut window, false)[1];
         assert!(!closes, "the failure is to be read");
     }
+}
+
+/// The lists for the administrator command that the worker was given.
+fn lists(given: &std::sync::Mutex<Vec<FeatureAction>>) -> Vec<Vec<crate::own_settings::Asked>> {
+    let given = given.lock().unwrap();
+    let lists = given.iter().filter_map(|action| match action {
+        FeatureAction::SaveSystem(asked) => Some(asked.clone()),
+        _ => None,
+    });
+    lists.collect()
+}
+
+/// The same window on a PC whose service was read too.
+fn with_service() -> (Window, Arc<std::sync::Mutex<Vec<FeatureAction>>>) {
+    let (mut window, given) = with_phones(&[("3f9a61c2", 7, "synced")]);
+    let known = &mut window.app.reading.as_mut().unwrap().known;
+    let account = soos_settings::Account {
+        uid: 1000,
+        name: "alice",
+    };
+    known
+        .values
+        .extend(soos_settings::read_daemon("", &account));
+    for (name, on) in [("flag.disabled", true), ("rule.network-lock", false)] {
+        known.values.insert(name, Value::Switch(on));
+    }
+    (window, given)
+}
+
+/// Draws until the dialog is whole.
+fn settled(window: &mut Window) -> String {
+    for _ in 0..30 {
+        window.draw();
+    }
+    window.draw().join("\n")
+}
+
+/// DUI162: changes of the PC wait for Save, whose question says them all; a failure keeps them, a
+/// success removes them, and "Cancel" does nothing.
+#[test]
+fn test_dui162_one_save_for_all() {
+    let (mut window, given) = with_service();
+    let ctx = window.ctx.clone();
+    let tries = "pipeline.rate_limit.max_attempts";
+    for ask in [
+        Ask::Turn("rule.network-lock", true),
+        Ask::Number(tries, 60),
+        Ask::Choose("hwkey.mode", 99),
+    ] {
+        window.app.carry_out(&ctx, ask);
+    }
+    assert!(window.app.dialog.is_none() && window.app.failure.is_none());
+    window.app.carry_out(&ctx, Ask::SaveDraft);
+    let said = settled(&mut window);
+    for part in [
+        "Save these 2 changes?",
+        "Protects less. Face checks per minute: from 40 to 60.",
+        "Protect the Wi-Fi connection: from Off to On.",
+        "administrator password once",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    window.click("Cancel");
+    assert!(window.app.dialog.is_none());
+    assert!(lists(&given).is_empty() && !window.app.draft.is_empty());
+
+    // It fails: the draft is still there.
+    let fails = Given(Some("Nothing was saved."), Arc::clone(&given));
+    window.app.feature_runner = FeatureRunner::new(Arc::new(fails), Arc::new(|| {}));
+    window.app.carry_out(&ctx, Ask::SaveDraft);
+    settled(&mut window);
+    window.click("Save");
+    until(&mut window, |window| window.app.failure.is_some());
+    assert_eq!(lists(&given).len(), 1);
+    assert!(lists(&given).iter().all(|list| list.len() == 2));
+    until(&mut window, |window| !window.app.changes_wait());
+    assert!(!window.app.draft.is_empty());
+
+    let works = Given(None, Arc::clone(&given));
+    window.app.feature_runner = FeatureRunner::new(Arc::new(works), Arc::new(|| {}));
+    window.app.carry_out(&ctx, Ask::SaveDraft);
+    settled(&mut window);
+    window.click("Save");
+    until(&mut window, |window| window.app.draft.is_empty());
+    assert_eq!(lists(&given).len(), 2);
+
+    window.app.carry_out(&ctx, Ask::Number(tries, 60));
+    window.app.carry_out(&ctx, Ask::DiscardDraft);
+    assert!(window.app.draft.is_empty());
+}
+
+/// DUI162: a window with changes that are not saved asks before it closes.
+#[test]
+fn test_dui162_closing_asks_about_what_is_not_saved() {
+    let (mut window, given) = with_service();
+    let ctx = window.ctx.clone();
+    let change = Ask::Turn("rule.network-lock", true);
+    window.app.carry_out(&ctx, change.clone());
+    assert_eq!(turn(&mut window, true), [true, false]);
+    let said = settled(&mut window);
+    assert!(said.contains("Close without saving?"), "{said}");
+    window.click("Cancel");
+    assert!(window.app.dialog.is_none() && !window.app.draft.is_empty());
+
+    assert_eq!(turn(&mut window, true), [true, false]);
+    settled(&mut window);
+    window.click("Save");
+    assert!(matches!(window.app.dialog, Some(Dialog::SaveDraft(_))));
+    window.app.dialog = None;
+
+    assert_eq!(turn(&mut window, true), [true, false]);
+    settled(&mut window);
+    window.click("Close without saving");
+    assert!(window.app.draft.is_empty());
+    assert_eq!(turn(&mut window, true), [false, false], "nothing waits");
+    assert!(lists(&given).is_empty());
+}
+
+/// DUI162: the camera view of the phone has a half in the service: turning it on from its row makes
+/// both, the one of the person at once and the other in the bar.
+#[test]
+fn test_dui162_a_row_with_a_half_in_the_service() {
+    let (mut window, _) = with_service();
+    let known = &mut window.app.reading.as_mut().unwrap().known;
+    known
+        .values
+        .insert("remote.camera_view", Value::Switch(false));
+    window.app.turn("remote.camera_view", true, false);
+    assert!(window.app.dialog.is_some(), "it opens the camera");
+    assert!(window.app.draft.is_empty() && window.app.own.is_empty());
+    window.app.dialog = None;
+    window.app.current_tab = AppTab::LiveInspection;
+    window.app.turn("remote.camera_view", true, true);
+    assert!(!window.app.own.is_empty());
+    assert!(window.app.draft.holds("preview.remote_view"));
+    // Where it was asked, what waits would not be seen.
+    assert_eq!(window.app.current_tab, AppTab::Settings);
+}
+
+/// DUI162: the phone at the corner never rises over the buttons of the bar.
+#[test]
+fn test_dui162_the_phone_stays_down_beside_the_bar() {
+    let raised = |draft: bool| {
+        let (mut window, _) = with_service();
+        if draft {
+            let ctx = window.ctx.clone();
+            let change = Ask::Turn("rule.network-lock", true);
+            window.app.carry_out(&ctx, change);
+        }
+        settled(&mut window);
+        let edge = egui::pos2(1180.0, 720.0);
+        window.events.push(egui::Event::PointerMoved(edge));
+        settled(&mut window);
+        window.app.look.phone.raised()
+    };
+    assert!(raised(false), "harness control");
+    assert!(!raised(true));
+}
+
+/// DUI162: a text that is still being typed is in what Save shows, and closing asks about it.
+#[test]
+fn test_dui162_a_text_being_typed_is_not_lost() {
+    let name = "lost_mode.lock_screen_contact";
+    let typing = |text: &str| {
+        let (mut window, _) = with_service();
+        let ctx = window.ctx.clone();
+        window.app.carry_out(&ctx, Ask::Open(AppTab::Settings));
+        window.app.look.settings.open_section("Protection");
+        let sign = Ask::Turn("lost_mode.lock_screen_sign", true);
+        window.app.carry_out(&ctx, sign);
+        settled(&mut window);
+        window.click("Phone number or e-mail");
+        window.events.push(egui::Event::Text(text.to_owned()));
+        window.draw();
+        window.draw();
+        assert!(!window.app.draft.holds(name), "it is still being typed");
+        window
+    };
+    let mut window = typing("Desk 4");
+    window.click("Save");
+    let said = settled(&mut window);
+    assert!(
+        said.contains("Your contact: from nothing to Desk 4."),
+        "{said}"
+    );
+
+    let mut window = typing("Desk 4");
+    assert_eq!(turn(&mut window, true), [true, false]);
+    assert!(window.app.draft.holds(name));
+
+    // One that the lock screen cannot show: the reason is read before a save or the end.
+    let mut window = typing("a<b");
+    window.click("Save");
+    assert!(window.app.failure.is_some() && window.app.dialog.is_none());
+    let mut window = typing("a<b");
+    window.app.draft = Draft::default();
+    assert_eq!(turn(&mut window, true), [true, false]);
+    assert!(window.app.failure.is_some() && window.app.dialog.is_none());
+}
+
+/// DUI162: closing during a save waits for its end before it says that something is not saved.
+#[test]
+fn test_dui162_closing_during_a_save() {
+    let (mut window, _) = with_service();
+    let ctx = window.ctx.clone();
+    let change = Ask::Turn("rule.network-lock", true);
+    window.app.carry_out(&ctx, change);
+    window.app.dialog = Some(Dialog::Unsaved);
+    let runner = &mut window.app.feature_runner;
+    runner.submit(FeatureAction::SaveSystem(vec![])).unwrap();
+    let said = settled(&mut window);
+    assert!(!said.contains("not saved yet."), "{said}");
+    // It has ended; what this PC has now is being read.
+    let limit = Instant::now() + Duration::from_secs(20);
+    while window.app.feature_runner.poll().is_empty() {
+        assert!(Instant::now() < limit);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    window.app.settling = true;
+    let said = settled(&mut window);
+    assert!(!said.contains("not saved yet."), "{said}");
+    window.app.settling = false;
+    let said = settled(&mut window);
+    assert!(said.contains("not saved yet."), "{said}");
 }

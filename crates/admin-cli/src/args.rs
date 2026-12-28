@@ -110,6 +110,30 @@ pub enum Commands {
     /// block of daemon.toml; restart soos-daemon to apply (GitHub #817). Enrol the keys with
     /// `soos-admin key enroll` / `enroll-stick`.
     KeyUnlock(KeyUnlockArgs),
+
+    /// The settings that the desktop app saves (GitHub #920.6).
+    #[command(hide = true)]
+    Settings(SettingsArgs),
+}
+
+/// Arguments of the `settings` command.
+#[derive(Parser, Debug, Clone)]
+pub struct SettingsArgs {
+    /// Action to perform.
+    #[command(subcommand)]
+    pub action: SettingsAction,
+}
+
+/// `settings` actions.
+#[derive(Subcommand, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsAction {
+    /// Applies the list of changes given on standard input, all of them or none, and restarts
+    /// soos-daemon once. Used by the soos desktop app.
+    Apply {
+        /// The person knows that a change protects less. Without it such a list is refused.
+        #[arg(long)]
+        lower_protection: bool,
+    },
 }
 
 /// Arguments for the `key-unlock` command (GitHub #817 PR 5).

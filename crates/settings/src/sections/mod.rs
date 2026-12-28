@@ -66,6 +66,7 @@ pub(crate) static KEYS: [Entry; 10] = [
         store: Store::Daemon,
         form: Form::Bool,
         control: Control::Switch,
+        weaker: Weaker::On,
         default: OFF,
         ..ROW
     },

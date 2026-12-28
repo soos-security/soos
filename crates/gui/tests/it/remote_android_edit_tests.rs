@@ -378,7 +378,8 @@ impl ProgramRunner for RecordingRunner {
 fn executor(dir: &tempfile::TempDir) -> (SystemFeatureExecutor, PathBuf, Arc<RecordingRunner>) {
     let etc = dir.path().join("etc-soos");
     std::fs::create_dir(&etc).unwrap();
-    let config = dir.path().join("remote.toml");
+    crate::own_folder(&dir.path().join("cfg"));
+    let config = dir.path().join("cfg/remote.toml");
     let paths = FeaturePaths {
         daemon_config: etc.join("daemon.toml"),
         etc_dir: etc,
@@ -410,7 +411,7 @@ fn applied(outcome: FeatureOutcome) -> Result<(), String> {
 fn test_gak5_executor_edits_above_android_including_funnel() {
     let dir = tempfile::tempdir().unwrap();
     let (executor, config, runner) = executor(&dir);
-    std::fs::write(&config, sample()).unwrap();
+    crate::write_own(&config, sample());
 
     assert_eq!(
         applied(executor.execute(RemoteSwitch::Unlock.off())),

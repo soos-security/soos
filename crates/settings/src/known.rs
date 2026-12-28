@@ -74,6 +74,21 @@ impl Known {
         }
     }
 
+    /// Puts `to` on top of what was read, as if it were saved. "Unlock when I arrive" turned on is
+    /// its three parts; turned off, its flag file is enough.
+    pub fn put(&mut self, name: &'static str, to: Value) {
+        if name != "arrival" {
+            self.values.insert(name, to);
+            return;
+        }
+        if to == Value::Switch(true) {
+            for part in ["presence.enabled", "account.arrival"] {
+                self.values.insert(part, to.clone());
+            }
+        }
+        self.values.insert(ARRIVAL_FLAG, to);
+    }
+
     /// The value of `name` when it is a number.
     pub(crate) fn number(&self, name: &str) -> Option<i64> {
         match self.values.get(name) {

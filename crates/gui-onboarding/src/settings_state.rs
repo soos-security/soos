@@ -15,8 +15,8 @@ use soos_enrollment_cli::{enrollment_thresholds_from_read, EnrollmentThresholds}
 use soos_lock_eyes::design::Design;
 use soos_lock_eyes::{Density, LockEyes};
 use soos_settings::{
-    entry, read_daemon, read_lights, read_remote, Account, Command, Control, Entry, Fact, Kind,
-    Known, Range, State, Store, Value, Values, ARRIVAL_FLAG,
+    entry, read_daemon, read_lights, read_remote, savable, Account, Command, Condition, Control,
+    Entry, Fact, Kind, Known, Range, State, Store, Value, Values, ARRIVAL_FLAG,
 };
 
 use crate::feature_control::{
@@ -39,6 +39,8 @@ use crate::privileged::Notify;
 pub const AS_ROOT: &str = "Open soos as your own user to change this.";
 
 const NOT_HERE: &str = "This cannot be changed here.";
+const NOT_THIS_TEXT: &str =
+    "A lock screen cannot show this text. Use letters, digits and common signs, without <, > or &.";
 /// What a row says while its change is on its way.
 pub const SAVING: &str = "Saving...";
 pub const TURNING_ON: &str = "Turning on...";
@@ -270,6 +272,7 @@ pub fn read(
         Fact::PasskeyStaysOnPhone,
         phones.as_ref().map(|all| all.iter().any(stays)),
     );
+    fact(Fact::KeyLoginLine, asks_for_key(system));
     let gdm = uses_gdm(system);
     fact(Fact::GdmUsed, Some(gdm));
     if gdm {
@@ -371,24 +374,51 @@ fn uses_gdm(system: &Path) -> bool {
         .is_ok_and(|unit| unit.to_string_lossy().contains("gdm"))
 }
 
+/// Whether a login file asks for the PIN of the security key; `None` when they cannot all be read.
+fn asks_for_key(system: &Path) -> Option<bool> {
+    const MOST_FILES: usize = 512;
+    let mut unread = false;
+    for file in std::fs::read_dir(system.join("etc/pam.d"))
+        .ok()?
+        .take(MOST_FILES)
+    {
+        match file.ok().and_then(|file| login_file(&file.path())) {
+            Some(text) if text.lines().any(is_key_line) => return Some(true),
+            Some(_) => {}
+            None => unread = true,
+        }
+    }
+    (!unread).then_some(false)
+}
+
+fn is_key_line(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    matches!(words.next(), Some("auth" | "-auth"))
+        && line.contains("pam_soos.so")
+        && words.any(|word| word == "key_pin")
+}
+
+/// The text of a login file, when it is a small one.
+fn login_file(path: &Path) -> Option<String> {
+    const MOST_BYTES: u64 = 65_536;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MOST_BYTES.saturating_add(1))
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= MOST_BYTES).then_some(text)
+}
+
 /// Whether the login file `service` calls soos, itself or through a file that it includes; `None`
 /// when one of them cannot be read.
 fn calls_soos(system: &Path, service: &str, depth: u8) -> Option<bool> {
-    const MOST_BYTES: u64 = 65_536;
     if depth > 4 || service.contains('/') {
         return None;
     }
     let folders = ["etc/pam.d", "usr/lib/pam.d"].map(|folder| system.join(folder).join(service));
     let file = folders.iter().find(|file| file.exists())?;
-    let mut text = String::new();
-    std::fs::File::open(file)
-        .ok()?
-        .take(MOST_BYTES.saturating_add(1))
-        .read_to_string(&mut text)
-        .ok()?;
-    if text.len() as u64 > MOST_BYTES {
-        return None;
-    }
+    let text = login_file(file)?;
     let mut unread = false;
     for line in text
         .lines()
@@ -450,6 +480,13 @@ pub enum Acts {
         /// Along a line, not one step at a time.
         slider: bool,
     },
+    /// A text of at most this many characters.
+    Text {
+        /// The most characters.
+        most: usize,
+        /// What the empty field says.
+        hint: &'static str,
+    },
     /// The state is not known: a button for each change that is possible.
     Buttons {
         /// "Turn off".
@@ -490,6 +527,8 @@ pub enum Turn {
     Do(FeatureAction),
     /// The app writes this value in the file of the person, see [`Reading::asked`].
     Own(Value),
+    /// The value waits for Save with the others, see [`crate::draft`].
+    Draft(Value),
     /// The person does it, with these commands.
     Show(Sheet),
     /// It is not possible, and why.
@@ -539,6 +578,8 @@ pub fn done(action: FeatureAction) -> String {
                 format!("Saved. {}", all.join(", "))
             }
         },
+        FeatureAction::SaveSystem(asked) => crate::draft::saved(&asked),
+        FeatureAction::SetLostMode(on) => row(LOST_MODE, on),
         FeatureAction::SetLights(on) => row(LIGHTS, on),
         FeatureAction::SetEyesDensity(density) => {
             let to = Value::Number(i64::from(density.get()));
@@ -587,8 +628,15 @@ fn feature(entry: &Entry) -> Option<Feature> {
 /// Whether the app can turn the row on or off.
 fn turns(entry: &Entry) -> bool {
     feature(entry).is_some()
-        || [ALARM, EYES, LIGHTS].contains(&entry.name)
+        || [ALARM, EYES, LIGHTS, LOST_MODE].contains(&entry.name)
         || (writes(entry) && matches!(entry.control, Control::Switch))
+}
+
+/// The commands of a row that Save writes, when they do something else: a measure, a line to add.
+fn further(entry: &Entry) -> impl Iterator<Item = &'static Command> {
+    let by_save = DONE_BY_SAVE.contains(&entry.name);
+    let commands = entry.commands.iter();
+    commands.filter(move |command| command.turns.is_none() && !by_save)
 }
 
 /// Whether the app writes the row in a file of the person.
@@ -597,27 +645,79 @@ pub fn writes(entry: &Entry) -> bool {
     entry.kind == Kind::Own && matches!(entry.store, Store::Remote | Store::Lights)
 }
 
-/// The choices or the numbers of a row that the app writes, with `value` marked.
-fn values(entry: &Entry, value: &Value) -> Acts {
-    if !(writes(entry) || entry.name == DENSITY) || matches!(entry.control, Control::Switch) {
-        return Acts::Nothing;
-    }
-    match entry.range() {
-        Some(range) => Acts::Number {
-            at: match value {
-                Value::Number(number) => Some(*number),
-                _ => None,
-            },
-            range,
-            slider: matches!(entry.control, Control::Slider(_)),
-        },
-        None => Acts::Choice {
-            chosen: entry.choices().iter().position(|c| c.value == *value),
-        },
-    }
+/// The number that stands for "Automatic", in a row whose usual value is not a number.
+pub const AUTOMATIC: i64 = 0;
+
+/// Whether "Automatic" is one of the values of a row of numbers.
+#[must_use]
+pub fn has_automatic(entry: &Entry) -> bool {
+    matches!(entry.control, Control::Stepper(_)) && matches!(entry.default, Some(Value::Word(_)))
 }
 
+/// Rows whose only commands do what Save does.
+const DONE_BY_SAVE: [&str; 3] = [
+    "hwkey.mode",
+    "presence.absence_lock_delay_s",
+    "presence.sonar_max_unconfirmed_s",
+];
+
 impl Reading {
+    /// Whether Save can write a row of the administrator. An app that runs as root has no account
+    /// whose choices it could be asked for.
+    fn saves(&self, entry: &Entry) -> bool {
+        entry.kind == Kind::Administrator
+            && !self.features.running_as_root
+            && !matches!(entry.control, Control::None | Control::Shown(_))
+    }
+
+    /// Whether the app can turn the row to the other side.
+    fn turns(&self, entry: &Entry) -> bool {
+        if turns(entry) {
+            return true;
+        }
+        let on = self.known.on(entry.name);
+        let next = Value::Switch(on != Some(true));
+        // The settings of the service are changed once they are known.
+        on.is_some() && self.saves(entry) && savable(entry, &next)
+    }
+
+    /// The choices, the numbers or the text of a row that the app writes, with `value` marked.
+    fn values(&self, entry: &Entry, value: &Value) -> Acts {
+        let ours = writes(entry) || entry.name == DENSITY || self.saves(entry);
+        if !ours || matches!(entry.control, Control::Switch) {
+            return Acts::Nothing;
+        }
+        if let Control::Field { most, hint } = entry.control {
+            return Acts::Text { most, hint };
+        }
+        match self.known.range(entry) {
+            Some(range) if has_automatic(entry) => Acts::Number {
+                at: match value {
+                    Value::Number(number) => Some(*number),
+                    _ => Some(AUTOMATIC),
+                },
+                range: Range {
+                    least: AUTOMATIC,
+                    ..range
+                },
+                slider: false,
+            },
+            Some(range) => Acts::Number {
+                at: match value {
+                    Value::Number(number) => Some(*number),
+                    _ => None,
+                },
+                range,
+                slider: matches!(entry.control, Control::Slider(_)),
+            },
+            None => match entry.choices().iter().position(|c| c.value == *value) {
+                // Nothing else to choose.
+                Some(_) if entry.choices().len() < 2 => Acts::Nothing,
+                chosen => Acts::Choice { chosen },
+            },
+        }
+    }
+
     /// Follows the state of the service, which `features` carries.
     pub fn observe(&mut self, features: FeatureSnapshot) {
         self.features = features;
@@ -633,7 +733,7 @@ impl Reading {
         let state = self.known.state(entry);
         let own = entry.kind == Kind::Own && entry.store != Store::Preferences;
         let as_root = own && self.features.running_as_root;
-        let turns = turns(entry) && !as_root;
+        let turns = self.turns(entry) && !as_root;
         let switch = |on: bool, open: bool| match turns {
             true => Acts::Switch { on, open },
             false => Acts::Nothing,
@@ -647,7 +747,7 @@ impl Reading {
             State::Is(value) => match value {
                 Value::Switch(on) if turns => (self.detail(entry), switch(*on, true)),
                 value if entry.name == DESIGN => (self.detail(entry), self.designs(entry, value)),
-                value => match values(entry, value) {
+                value => match self.values(entry, value) {
                     Acts::Nothing => (shown(value), Acts::Nothing),
                     // A value that the page does not offer is said beside the ones that it does.
                     acts @ (Acts::Choice { chosen: None } | Acts::Number { at: None, .. }) => {
@@ -656,12 +756,16 @@ impl Reading {
                     acts => (Says::Nothing, acts),
                 },
             },
-            State::Paused { value, why, .. } => match values(entry, value) {
+            State::Paused { value, why, .. } => match self.values(entry, value) {
                 Acts::Nothing => (note(why), switch(entry.is_on(value) == Some(true), true)),
                 acts => (note(why), acts),
             },
             State::Closed { why, .. } => (note(why), switch(false, false)),
             State::Plain => (Says::Nothing, Acts::Nothing),
+        };
+        let (says, acts) = match self.not_now(entry) {
+            Some(why) => (note(why), switch(true, false)),
+            None => (says, acts),
         };
         let needs_one = matches!(
             state,
@@ -679,10 +783,19 @@ impl Reading {
             commands: !as_root
                 && (needs_one
                     || (writes(entry) && self.not_sure(entry).is_some())
-                    || (!turns
-                        && !matches!(state, State::Closed { .. })
-                        && !entry.commands.is_empty())),
+                    || (!matches!(state, State::Closed { .. })
+                        && match self.saves(entry) && acts != Acts::Nothing {
+                            true => further(entry).next().is_some(),
+                            false => !turns && !entry.commands.is_empty(),
+                        })),
         }
+    }
+
+    /// Why lost mode cannot end now: the paused service would turn it on again by itself.
+    fn not_now(&self, entry: &Entry) -> Option<&'static str> {
+        let on = entry.name == LOST_MODE && self.known.on(LOST_MODE) == Some(true);
+        let paused = self.known.facts.get(&Fact::ServiceRuns) == Some(&false);
+        entry.note("the service is paused").filter(|_| on && paused)
     }
 
     /// The row while `to` is on its way to the file. A switch keeps the state that was read; a
@@ -696,7 +809,7 @@ impl Reading {
                 let words = if *to { TURNING_ON } else { TURNING_OFF };
                 (says(words), Acts::Switch { on, open: false })
             }
-            to => (says(SAVING), values(entry, to)),
+            to => (says(SAVING), self.values(entry, to)),
         };
         Row {
             says,
@@ -774,10 +887,12 @@ impl Reading {
         let can = |on: bool| match self.turn(entry, on) {
             Turn::Do(_) => true,
             Turn::Own(_) => !on,
-            Turn::Show(_) | Turn::No(_) => false,
+            Turn::Draft(_) | Turn::Show(_) | Turn::No(_) => false,
         };
-        // Without its flag file, what keeps an arrival from unlocking is not the app's to change.
-        let done = entry.name == "arrival" && self.known.on(ARRIVAL_FLAG) == Some(true);
+        // As root there is no account to choose for: only the flag file, which is not there.
+        let done = entry.name == "arrival"
+            && self.features.running_as_root
+            && self.known.on(ARRIVAL_FLAG) == Some(true);
         match (can(false), can(true) && !done) {
             (false, false) => Acts::Nothing,
             (off, on) => Acts::Buttons { off, on },
@@ -792,6 +907,12 @@ impl Reading {
             ALARM => return Turn::Do(FeatureAction::SetIntruderAlarm(on)),
             EYES => return Turn::Do(FeatureAction::SetLockEyes(on)),
             LIGHTS => return Turn::Do(FeatureAction::SetLights(on)),
+            LOST_MODE => {
+                return match self.not_now(entry).filter(|_| !on) {
+                    Some(why) => Turn::No(why),
+                    None => Turn::Do(FeatureAction::SetLostMode(on)),
+                }
+            }
             // Tailscale opens the address first; another program, so the person runs it.
             FUNNEL if on && !self.features.running_as_root => {
                 let mut sheet = self.sheet(entry, Some(true));
@@ -801,10 +922,25 @@ impl Reading {
             _ if writes(entry) => return self.own(entry, Value::Switch(on)),
             _ => {}
         }
+        let to = Value::Switch(on);
         let Some(feature) = feature(entry) else {
+            if self.saves(entry) && savable(entry, &to) {
+                return self.save(entry, to);
+            }
             return Turn::Show(self.sheet(entry, Some(on)));
         };
+        // Its flag file alone does not turn an arrival on: the service and the account say yes too.
+        let whole = self.saves(entry) && savable(entry, &to);
         match toggle_route(&self.features, feature, on) {
+            ToggleRoute::Action(FeatureAction::SetSystemFlag {
+                flag: SystemFlag::Presence,
+                present: false,
+            })
+            | ToggleRoute::Command(_)
+                if whole =>
+            {
+                Turn::Do(FeatureAction::SaveSystem(self.asked(entry, &to)))
+            }
             ToggleRoute::Action(action) => Turn::Do(action),
             ToggleRoute::Own => self.own(entry, Value::Switch(on)),
             ToggleRoute::Command(_) => Turn::Show(self.sheet(entry, Some(on))),
@@ -822,6 +958,39 @@ impl Reading {
         } else {
             Turn::No(NOT_HERE)
         }
+    }
+
+    /// What happens when `to` is asked for a row of the administrator: it waits for Save.
+    #[must_use]
+    pub fn save(&self, entry: &Entry, to: Value) -> Turn {
+        if !self.saves(entry) || !savable(entry, &to) {
+            return Turn::No(match to {
+                Value::Text(_) => NOT_THIS_TEXT,
+                _ => NOT_HERE,
+            });
+        }
+        match self.known.blocked(entry, &to) {
+            Some(need) => Turn::No(need.missing),
+            None => Turn::Draft(to),
+        }
+    }
+
+    /// What `entry` waits for and the app can turn on itself: a key without a switch of its own on the
+    /// page, or the half of the service.
+    #[must_use]
+    pub fn missing_half(&self, entry: &Entry) -> Vec<&'static Entry> {
+        let on = Value::Switch(true);
+        let ours = |row: &Entry| writes(row) || (self.saves(row) && savable(row, &on));
+        entry
+            .needs
+            .iter()
+            .filter(|need| need.command.is_some() && self.known.met(need) == Some(false))
+            .filter_map(|need| match need.on {
+                Condition::On(name) => soos_settings::entry(name),
+                _ => None,
+            })
+            .filter(|row| !self.features.running_as_root && ours(row))
+            .collect()
     }
 
     /// `to` for `entry` and what cannot stay on with it, in the same file: one write.
@@ -945,8 +1114,11 @@ impl Reading {
         let next = on.or_else(|| self.known.on(entry.name).map(|on| !on));
         let wanted =
             |command: &&Command| command.turns.is_none() || next.is_none() || command.turns == next;
-        let mut steps: Vec<(String, String)> =
-            entry.commands.iter().filter(wanted).map(step).collect();
+        let by_save = on.is_none() && further(entry).next().is_some() && self.saves(entry);
+        let mut steps: Vec<(String, String)> = match by_save {
+            true => further(entry).map(step).collect(),
+            false => entry.commands.iter().filter(wanted).map(step).collect(),
+        };
         // Allowed by the service first, then by the file of the person: soos-remote refuses a key
         // whose other half is missing.
         let written = if entry.name == "arrival" {

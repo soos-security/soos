@@ -29,6 +29,7 @@ use crate::camera_source::{
 };
 use crate::daemon_control::{DaemonMonitor, DaemonState, SystemctlProbe, DAEMON_POLL_INTERVAL};
 use crate::daemon_pause::{CloseChoice, CloseStep, DaemonPauseGuard};
+use crate::draft::Draft;
 use crate::enrollment_target::{
     require_primary_name, resolve_enrollment_target, system_name_of, system_uid_of,
     EnrollmentTarget, EnrollmentTargetError,
@@ -56,7 +57,7 @@ use crate::motion::{self, portal::PortalReader, MotionControl, MotionPrefs};
 use crate::onboarding::{
     should_show_tour, tour_state_path, FeatureSnapshot, Tour, TourLoad, TourStore,
 };
-use crate::own_settings::Waiting;
+use crate::own_settings::{Asked, Waiting};
 use crate::phone_link::{Companion, PhoneLink, SystemCompanion};
 use crate::phones::{PhoneChange, Print};
 use crate::preferences::{Preferences, PreferencesStore};
@@ -198,6 +199,10 @@ pub struct SoosApp {
     waiting_action: Option<(FeatureAction, Ask)>,
     /// The settings of the person that are on their way to their file.
     own: Waiting,
+    /// The settings of the PC that wait for Save.
+    draft: Draft,
+    /// Those that were just saved: they leave the draft once the page has read them.
+    saved: Vec<Asked>,
     /// The numbers whose question was answered: it is not asked again at each step.
     sure: Vec<&'static str>,
     /// When the window was closed while a setting was on its way.
@@ -271,6 +276,10 @@ enum Dialog {
         title: String,
         text: String,
     },
+    /// Save these settings of the PC.
+    SaveDraft(Vec<Asked>),
+    /// The window closes, and settings of the PC are not saved.
+    Unsaved,
     /// Commands to copy.
     Commands(Sheet),
     /// Unlink this phone.
@@ -439,6 +448,8 @@ impl SoosApp {
             settling: false,
             waiting_action: None,
             own: Waiting::default(),
+            draft: Draft::default(),
+            saved: Vec::new(),
             sure: Vec::new(),
             closing: None,
             reading: None,
@@ -831,7 +842,7 @@ impl SoosApp {
     /// once the owner answered the resume question (GitHub #550, GUI-05).
     fn handle_close_request(&mut self, ctx: &egui::Context) {
         self.pause_guard.observe_daemon(self.daemon_state());
-        if self.finishes_first(ctx) {
+        if self.asks_to_save_first(ctx) || self.finishes_first(ctx) {
             return;
         }
         if ctx.input(|i| i.viewport().close_requested())
@@ -1421,9 +1432,11 @@ impl SoosApp {
                 ctx.copy_text(address.to_owned());
                 self.message.say("Address copied");
             }
-            Ask::Turn(name, on) => self.turn(name, on, false),
+            Ask::Turn(name, on) => self.turn_on_page(name, on),
+            Ask::DiscardDraft => self.draft = Draft::default(),
+            Ask::SaveDraft => self.ask_to_save(),
             Ask::Choose(name, index) => self.choose(name, index),
-            Ask::Number(name, number) => self.set(name, Value::Number(number), false),
+            Ask::Number(name, number) => self.number(name, number),
             Ask::Commands(name) => self.show_commands(name),
             Ask::LinkPhone => self.link_phone(ctx),
             Ask::LinkOnPhone => {
@@ -1465,6 +1478,14 @@ impl SoosApp {
         let Some(dialog) = self.dialog.clone() else {
             return;
         };
+        if let Dialog::SaveDraft(changes) = &dialog {
+            self.render_save(ctx, unit, changes);
+            return;
+        }
+        if dialog == Dialog::Unsaved {
+            self.render_unsaved(ctx, unit);
+            return;
+        }
         if let Dialog::Commands(sheet) = &dialog {
             self.render_commands(ctx, unit, sheet);
             return;
@@ -1541,7 +1562,7 @@ impl SoosApp {
                     [(Kind::Quiet, "Cancel"), (Kind::DangerPrimary, "Unlink")],
                 )
             }
-            Dialog::Commands(_) => return,
+            Dialog::SaveDraft(_) | Dialog::Unsaved | Dialog::Commands(_) => return,
         };
         let question = Question {
             title,
@@ -1570,7 +1591,7 @@ impl SoosApp {
                 }
                 None
             }
-            Dialog::Commands(_) => None,
+            Dialog::SaveDraft(_) | Dialog::Unsaved | Dialog::Commands(_) => None,
             Dialog::Refused { asked, .. } => asked,
         };
         if let Some(next) = next {
@@ -1715,7 +1736,9 @@ impl eframe::App for SoosApp {
         let asked = egui::CentralPanel::no_frame()
             .show(ui, |ui| self.draw(ui, latest.as_deref()))
             .inner;
-        if let Some(ask) = asked {
+        // Before what was clicked, a Save above all: it waits when the text was refused.
+        let taken = self.take_text(&ctx, false);
+        if let Some(ask) = asked.filter(|ask| taken || *ask != Ask::SaveDraft) {
             self.carry_out(&ctx, ask);
         }
         if self.reveal.phase() == RevealPhase::Finished {

@@ -10,8 +10,8 @@
 
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{
-    pos2, vec2, Align, EventFilter, Id, Key, Rect, Response, ScrollArea, Sense, Shape, Stroke,
-    StrokeKind, Ui, UiBuilder, WidgetInfo, WidgetType,
+    pos2, vec2, Align, Context, EventFilter, Id, Key, Rect, Response, ScrollArea, Sense, Shape,
+    Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, WidgetType,
 };
 use soos_settings::{search, Entry, Known, Section, SECTIONS};
 
@@ -22,6 +22,7 @@ use super::icons::{self, Icon};
 use super::shell::{self, Page, Service};
 use super::Ask;
 use crate::daemon_control::DaemonState;
+use crate::draft::Draft;
 use crate::local_time::Zone;
 use crate::own_settings::Waiting;
 use crate::preferences::Preferences;
@@ -53,6 +54,8 @@ const ICONS: [&Icon; 11] = [
 
 /// Space round a tile's content, in design pixels.
 const PAD: f32 = 34.0;
+/// Space over and under the buttons of Save, in design pixels.
+const BAR_PAD: f32 = 20.0;
 /// Space round the list of sections, in design pixels.
 const LIST_PAD: f32 = 22.0;
 /// The curve of what arrives and of the marker.
@@ -68,6 +71,10 @@ const APART_S: f32 = 0.038;
 pub struct View<'a> {
     /// What was read; `None` before the first reading.
     pub reading: Option<&'a Reading>,
+    /// The same as if the draft were saved.
+    pub planned: Option<&'a Reading>,
+    /// The settings of the PC that wait for Save.
+    pub draft: &'a Draft,
     /// The service.
     pub service: Service,
     /// A change is running: no other one can start.
@@ -89,6 +96,28 @@ pub struct View<'a> {
     /// The time zone of this PC.
     pub zone: &'a Zone,
 }
+
+impl View<'_> {
+    /// What the row `entry` is drawn from. A row of the administrator shows the draft, and says that it
+    /// is not saved; the other rows and the list show what is so now.
+    fn reading_of(&self, entry: &Entry) -> Option<&Reading> {
+        match entry.kind {
+            soos_settings::Kind::Administrator => self.planned.or(self.reading),
+            _ => self.reading,
+        }
+    }
+
+    fn known(&self, entry: &Entry) -> &Known {
+        self.reading_of(entry)
+            .map_or(&EMPTY, |reading| &reading.known)
+    }
+}
+
+/// Before the first reading.
+static EMPTY: Known = Known {
+    values: std::collections::BTreeMap::new(),
+    facts: std::collections::BTreeMap::new(),
+};
 
 /// What the page draws with, kept from one frame to the next.
 #[derive(Default)]
@@ -133,14 +162,12 @@ struct Sheet<'a> {
     tile: Rect,
     glass: Glass,
     view: &'a View<'a>,
-    known: &'a Known,
 }
 
 /// Paints the page.
 pub fn show(page: &mut Page<'_>, view: &View<'_>, state: &mut State) -> Option<Ask> {
     let tiles = page.grid.settings();
-    let empty = Known::default();
-    let known = view.reading.map_or(&empty, |reading| &reading.known);
+    let known = view.reading.map_or(&EMPTY, |reading| &reading.known);
     let stopped = service_state(view).1.warns();
     let in_list = page.tile_that(stopped, tiles.get(0), |ui, unit| {
         list(ui, unit, tiles.get(0), view, known, state)
@@ -149,33 +176,101 @@ pub fn show(page: &mut Page<'_>, view: &View<'_>, state: &mut State) -> Option<A
     let warned = page.arrives()
         && if state.text.trim().is_empty() {
             let mut groups = SECTIONS.get(state.section).into_iter();
-            groups.any(|section| section.groups.iter().any(|g| warned(view, known, g.rows)))
+            groups.any(|section| section.groups.iter().any(|g| warned(view, g.rows)))
         } else {
             let found = search(state.text.trim()).into_iter();
             let mut found = found.flat_map(|(_, found)| found);
-            found.any(|found| warned(view, known, std::slice::from_ref(found.entry)))
+            found.any(|found| warned(view, std::slice::from_ref(found.entry)))
         };
     let in_page = page.tile_that(warned, tiles.get(1), |ui, unit| {
-        let sheet = Sheet {
+        let whole = tiles.get(1);
+        let mut sheet = Sheet {
             unit,
-            tile: tiles.get(1),
+            tile: whole,
             glass,
             view,
-            known,
         };
-        if state.text.trim().is_empty() {
+        let mut on_bar = None;
+        if !view.draft.is_empty() {
+            let top = whole.max.y - unit.px(controls::BUTTON_H + 2.0 * BAR_PAD);
+            on_bar = save_bar(ui, unit, whole.with_min_y(top), view);
+            sheet.tile.max.y = top;
+        }
+        let in_rows = if state.text.trim().is_empty() {
             sections(ui, sheet, state)
         } else {
             results(ui, sheet, state)
-        }
+        };
+        on_bar.or(in_rows)
     });
     in_list.or(in_page)
 }
 
 /// Whether the page shows one of `rows` with a warning.
-fn warned(view: &View<'_>, known: &Known, rows: &'static [Entry]) -> bool {
-    let mut rows = rows.iter().filter(|row| on_page(known, row));
-    rows.any(|row| warns(&shown(view, row).says, known, row))
+fn warned(view: &View<'_>, rows: &'static [Entry]) -> bool {
+    let mut rows = rows.iter().filter(|row| on_page(view.known(row), row));
+    rows.any(|row| warns(&shown(view, row).says, view.known(row), row))
+}
+
+/// The text that the person types in a row, until [`take_text`] gives it to the app.
+#[derive(Debug, Clone)]
+struct Typed {
+    name: &'static str,
+    text: String,
+    field: Id,
+}
+
+fn typed_id() -> Id {
+    Id::new("text typed in a setting")
+}
+
+/// The text that was typed in a row, once, when its field was left, or `now`. It does not wait for the
+/// page to be drawn: a click can lead anywhere.
+pub fn take_text(ctx: &Context, now: bool) -> Option<(&'static str, String)> {
+    let typed: Typed = ctx.data(|data| data.get_temp(typed_id()))?;
+    if !now && ctx.memory(|memory| memory.has_focus(typed.field)) {
+        return None;
+    }
+    ctx.data_mut(|data| data.remove::<Typed>(typed_id()));
+    Some((typed.name, typed.text))
+}
+
+/// What waits for Save, at the bottom of the page: nothing here is written before the question.
+fn save_bar(ui: &mut Ui, unit: Unit, rect: Rect, view: &View<'_>) -> Option<Ask> {
+    let inner = rect.shrink2(vec2(unit.px(PAD), unit.px(BAR_PAD)));
+    shell::hairline(ui, unit, pos2(inner.min.x, rect.min.y), inner.max.x);
+    let known = view.reading.map_or(&EMPTY, |reading| &reading.known);
+    let words = match view.draft.changes(known).len() {
+        1 => "1 change is not saved".to_owned(),
+        many => format!("{many} changes are not saved"),
+    };
+    let mut right = inner.max.x;
+    let mut asked = None;
+    for (kind, text, ask) in [
+        (Kind::Primary, "Save", Ask::SaveDraft),
+        (Kind::Plain, "Discard", Ask::DiscardDraft),
+    ] {
+        let width = controls::button_width(ui, unit, text);
+        let place = Rect::from_min_max(pos2(right - width, inner.min.y), pos2(right, inner.max.y));
+        let button = controls::button(
+            ui,
+            unit,
+            place,
+            kind,
+            text,
+            !view.busy,
+            "settings of the PC",
+        );
+        if button.clicked() {
+            asked = Some(ask);
+        }
+        right -= width + unit.px(18.0);
+    }
+    let line = inner.with_max_x(right);
+    let font = unit.medium(26.0);
+    controls::line(ui, line, Align::Min, &words, font, theme::INK);
+    controls::told(ui, line, &words);
+    asked
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -424,9 +519,7 @@ fn sections(ui: &mut Ui, sheet: Sheet<'_>, state: &mut State) -> Option<Ask> {
     let way = if shown > from { 1.0 } else { -1.0 };
     // A group that holds a warning is there at once, with nothing over it.
     let groups = section.groups.iter();
-    let warned: Vec<bool> = groups
-        .map(|group| warned(sheet.view, sheet.known, group.rows))
-        .collect();
+    let warned: Vec<bool> = groups.map(|group| warned(sheet.view, group.rows)).collect();
     if at < LEAVES_S && !warned.contains(&true) {
         let t = at / LEAVES_S;
         let leaving = Move {
@@ -485,7 +578,7 @@ fn one_section(
 /// What a search found.
 fn results(ui: &mut Ui, sheet: Sheet<'_>, state: &mut State) -> Option<Ask> {
     let Sheet {
-        unit, tile, known, ..
+        unit, tile, view, ..
     } = sheet;
     state.leaves = None;
     let text = state.text.trim().to_owned();
@@ -495,7 +588,7 @@ fn results(ui: &mut Ui, sheet: Sheet<'_>, state: &mut State) -> Option<Ask> {
             title: section.title,
             rows: found
                 .into_iter()
-                .filter(|found| on_page(known, found.entry))
+                .filter(|found| on_page(view.known(found.entry), found.entry))
                 .map(|found| (found.entry, Some((section.title, found.apart))))
                 .collect(),
         })
@@ -538,7 +631,7 @@ fn blocks(
     at: &dyn Fn(usize) -> Move,
 ) -> Option<Ask> {
     let Sheet {
-        unit, tile, known, ..
+        unit, tile, view, ..
     } = sheet;
     let inner = tile.shrink(unit.px(PAD));
     let head = at(0);
@@ -577,7 +670,10 @@ fn blocks(
             let mut y = ui.max_rect().min.y + unit.px(6.0);
             let top = y;
             for (index, group) in groups.iter().enumerate() {
-                let rows = group.rows.iter().filter(|(row, _)| on_page(known, row));
+                let rows = group
+                    .rows
+                    .iter()
+                    .filter(|(row, _)| on_page(view.known(row), row));
                 let rows: Vec<_> = rows
                     .flat_map(|(entry, found)| lines(sheet.view, entry, *found))
                     .collect();

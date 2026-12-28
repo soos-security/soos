@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{pos2, vec2, Event, Key, Rect, Shape};
 use soos_gui::app::AppTab;
 use soos_gui::daemon_control::DaemonState;
+use soos_gui::draft::Draft;
 use soos_gui::interface::controls::Kind;
 use soos_gui::interface::dialogs::{self, LinkAnswer, Question};
 use soos_gui::interface::grid::Grid;
@@ -43,6 +44,7 @@ struct Settings {
     service: DaemonState,
     busy: bool,
     own: Waiting,
+    draft: Draft,
     preferences: Preferences,
     forced: bool,
     reduced: bool,
@@ -61,6 +63,7 @@ impl Settings {
             service: DaemonState::Active,
             busy: false,
             own: Waiting::default(),
+            draft: Draft::default(),
             preferences: Preferences::default(),
             forced: false,
             reduced: false,
@@ -83,8 +86,11 @@ impl Settings {
         &mut self,
         act: impl FnOnce(&mut Bench, &mut dyn FnMut(&mut Page<'_>) -> Option<Ask>) -> R,
     ) -> R {
+        let planned = self.reading.as_ref().map(|r| r.planned(&self.draft));
         let view = View {
             reading: self.reading.as_ref(),
+            planned: planned.as_deref(),
+            draft: &self.draft,
             service: Service {
                 state: self.service,
                 busy: false,
@@ -1095,4 +1101,146 @@ fn test_dui131_the_page_lists_the_phones_and_the_devices() {
         assert!(!settings.bench.says(absent), "{absent}");
     }
     assert_eq!(settings.click("Show the code"), Some(Ask::LinkPhone));
+}
+
+/// DUI161: what waits for Save is said by its row and by the bar, which stays under every section and
+/// covers no row; nothing else on the page pretends that it is so.
+#[test]
+fn test_dui161_the_bar_of_what_is_not_saved() {
+    let wants = |settings: &mut Settings, name: &str, to| {
+        let known = &settings.reading.as_ref().unwrap().known;
+        settings
+            .draft
+            .want(known, soos_settings::entry(name).unwrap(), to);
+    };
+    let mut settings = Settings::still();
+    settings.bench = Bench::new([DESIGN[0], 3400.0], MotionPrefs::REDUCED);
+    settings.size = [DESIGN[0], 3400.0];
+    settings.bench.scale = 1.0;
+    settings.open("Protection");
+    assert!(!settings.bench.says("Discard"));
+    let title = "Face checks per minute";
+    let tries = "pipeline.rate_limit.max_attempts";
+    settings.bench.picture("dui161-before");
+    assert_eq!(settings.at_the_end_of(title), Some(Ask::Number(tries, 42)));
+    wants(&mut settings, tries, Value::Number(42));
+    settings.draw();
+    settings.draw();
+    assert!(settings.bench.says("42"), "{}", settings.bench.said());
+    assert!(settings.bench.says("Not saved yet"));
+    assert!(settings.bench.says("1 change is not saved"));
+    assert_eq!(settings.click("Save"), Some(Ask::SaveDraft));
+    assert_eq!(settings.click("Discard"), Some(Ask::DiscardDraft));
+    settings.bench.picture("dui161-protection");
+    settings.busy = true;
+    settings.draw();
+    assert_eq!(settings.click("Save"), None);
+    settings.busy = false;
+
+    for size in [[900.0, 600.0], DESIGN, [3840.0, 2160.0]] {
+        let mut settings = Settings::new(size, MotionPrefs::REDUCED);
+        wants(&mut settings, tries, Value::Number(42));
+        wants(&mut settings, "arrival", Value::Switch(false));
+        for section in &SECTIONS {
+            settings.open(section.title);
+            let bar = settings.place("2 changes are not saved");
+            let page = settings.page();
+            assert!(page.contains_rect(bar), "{size:?}");
+            for (text, place) in settings.bench.seen() {
+                let there = page.contains(place.center()) && place.is_positive();
+                let of_bar = ["Save", "Discard", "2 changes are not saved"];
+                assert!(
+                    !there || of_bar.contains(&text.as_str()) || place.max.y <= bar.min.y,
+                    "{size:?} {}: {text} is under the bar",
+                    section.title
+                );
+            }
+        }
+        settings.open("Unlocking");
+        settings
+            .bench
+            .picture(&format!("dui161-{}x{}", size[0], size[1]));
+    }
+}
+
+/// DUI161: a warning of a row is not replaced by "Not saved yet".
+#[test]
+fn test_dui161_a_warning_stays() {
+    let mut settings = Settings::still();
+    settings.bench = Bench::new([DESIGN[0], 3400.0], MotionPrefs::REDUCED);
+    settings.size = [DESIGN[0], 3400.0];
+    settings.bench.scale = 1.0;
+    let known = &settings.reading.as_ref().unwrap().known;
+    for (name, to) in [
+        ("presence.absence_lock", Value::Switch(true)),
+        ("flag.disabled", Value::Switch(false)),
+    ] {
+        settings
+            .draft
+            .want(known, soos_settings::entry(name).unwrap(), to);
+    }
+    assert_eq!(settings.draft.changes(known).len(), 2);
+    settings.open("Auto-lock");
+    settings.bench.picture("dui161-automatic-lock");
+    let said = settings.near_the_row("Lock when I leave the camera");
+    assert_eq!(said, "Paused: Face unlock is off");
+}
+
+/// DUI161: a text is given when the person leaves the field, not at each letter, whatever they click;
+/// Escape gives it up, and more than the row holds is never given.
+#[test]
+fn test_dui161_a_text() {
+    let mut settings = Settings::still();
+    settings.reading = Some(reading("[lost_mode]\nlock_screen_sign = true\n", REMOTE));
+    settings.bench = Bench::new([DESIGN[0], 3400.0], MotionPrefs::REDUCED);
+    settings.size = [DESIGN[0], 3400.0];
+    settings.bench.scale = 1.0;
+    settings.open("Protection");
+    let name = "lost_mode.lock_screen_contact";
+    let types = |settings: &mut Settings, text: &str| {
+        assert_eq!(settings.at_the_end_of("Your contact"), None);
+        settings.bench.events.push(Event::Text(text.to_owned()));
+        for _ in 0..2 {
+            assert_eq!(settings.draw(), None);
+        }
+        let ctx = settings.bench.ctx.clone();
+        assert_eq!(
+            settings::take_text(&ctx, false),
+            None,
+            "nothing at a letter"
+        );
+    };
+    let left = |settings: &Settings| settings::take_text(&settings.bench.ctx, false);
+    types(&mut settings, "Call");
+    settings.bench.picture("dui161-text");
+    assert!(settings.bench.says("Call"));
+    settings.key(Key::Enter);
+    assert_eq!(left(&settings), Some((name, "Call".to_owned())));
+    assert_eq!(left(&settings), None, "once");
+
+    types(&mut settings, "Nobody");
+    settings.key(Key::Escape);
+    assert_eq!(left(&settings), None);
+    settings.draw();
+    assert!(!settings.bench.says("Nobody"));
+
+    types(&mut settings, &"x".repeat(500));
+    settings.key(Key::Enter);
+    let text = left(&settings).unwrap().1;
+    assert!(text.len() < 200, "{}", text.len());
+
+    // A click on another row is not lost, nor is the text.
+    types(&mut settings, "Desk 4");
+    let wifi = settings.at_the_end_of("Protect the Wi-Fi connection");
+    assert_eq!(wifi, Some(Ask::Turn("rule.network-lock", true)));
+    assert_eq!(left(&settings), Some((name, "Desk 4".to_owned())));
+    types(&mut settings, "Desk 5");
+    let sign = settings.at_the_end_of("Say it on the lock screen");
+    assert_eq!(sign, Some(Ask::Turn("lost_mode.lock_screen_sign", false)));
+    assert_eq!(left(&settings), Some((name, "Desk 5".to_owned())));
+    // Another section: the field is not there any more.
+    types(&mut settings, "Desk 6");
+    settings.click("Camera");
+    settings.draw();
+    assert_eq!(left(&settings), Some((name, "Desk 6".to_owned())));
 }

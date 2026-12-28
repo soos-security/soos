@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use soos_companion_state::{check_parent_dir, try_lock_file, StateFileError, StoreLock};
+pub use soos_settings::Asked;
 use soos_settings::{edit, entry, read_lights, read_remote, Change, Store, Value, Values};
 
 use crate::feature_control::{
@@ -56,17 +57,6 @@ const ACCEPTED: &str = "soos-remote-config: accepted";
 const REFUSED: &str = "soos-remote-config: refused";
 /// The new file while it is checked. The uninstaller removes `remote.toml.bak-*`.
 const CANDIDATE: &str = "bak-app";
-
-/// A change that the person asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Asked {
-    /// The row or key.
-    pub name: &'static str,
-    /// The value that the page showed; `None` when it was not known.
-    pub from: Option<Value>,
-    /// The value to write.
-    pub to: Value,
-}
 
 // ---------------------------------------------------------------------------------------------
 // Waiting

@@ -82,6 +82,21 @@ the answer unless exactly the asked keys moved. `EditError::NotOffered` refuses 
 files at once, a file of the administrator, and a key without a row for anything but "off" (`intruder_alarm = true`
 is always written by the person). Nothing here opens a file: the caller writes the text.
 
+`edit_daemon(text, &[Change], &Account)` does the same for the free keys of `daemon.toml`, and for the rows of section 3 that
+name an account. The keys of the marked blocks are refused: `soos-admin` writes those with its own functions.
+
+### 2.6 The list of Save (`src/request.rs`)
+
+Both sides of `soos-admin settings apply` use this file, so the page offers nothing that the command refuses.
+
+| Item | Role |
+|---|---|
+| `savable(entry, to)` | The closed list of what the administrator password can change from the page |
+| `Asked` | A row, the value that the page showed, and the new one |
+| `encode`, `decode` | The list as TOML, at most 16 KiB and 64 changes. Anything that is not understood refuses the whole |
+| `Answer` | What the command did, as its one line `soos-settings: …` |
+| `Known::put` | A value on top of what was read: a draft is read like the real thing |
+
 ## 3. Rows That Are More Than One Key
 
 The writer of a change must know these; the catalogue only reads them.

@@ -40,9 +40,8 @@ const INTERVAL: &str = "presence.scan_interval_ms";
 const TIMEOUT: &str = "dispatcher.connection_timeout_ms";
 const LOST_AFTER: &str = "lost_mode.auto_arm_after_hours";
 
-/// Rows that only a command writes, inside its own marked block of `daemon.toml`. It refuses a
-/// file with a line written by hand beside the block, so their [`Entry::commands`] say how to
-/// change them.
+/// Rows that `soos-admin` keeps in its own marked blocks of `daemon.toml`: no line to write by hand is
+/// offered for them. Their [`Entry::commands`] and Save go through the functions of that block.
 const MARKED: [&str; 6] = [
     "presence.absence_lock",
     "presence.absence_lock_delay_s",

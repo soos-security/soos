@@ -77,7 +77,11 @@ pub enum Ask {
     Choose(&'static str, usize),
     /// Give this number to the row of the settings with this name.
     Number(&'static str, i64),
-    /// Show the commands of the row of the settings with this name.
+    /// Forget the settings of the PC that are not saved.
+    DiscardDraft,
+    /// Show the settings of the PC that are not saved, and ask whether to save them.
+    SaveDraft,
+    /// Show the commands of the row of the settings with this name, or turn on what it waits for.
     Commands(&'static str),
     /// Show the code that links a phone.
     LinkPhone,

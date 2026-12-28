@@ -11,6 +11,8 @@
 //! - [`Known`] holds everything the page knows about this PC and answers from all of it together:
 //!   the state of a row, what a change asks first, what is written with it.
 //! - [`edit`] gives the text of a file of the person with other values, and nothing else moved.
+//! - [`edit_daemon`] does the same for the file of the administrator, and [`encode`] is the list of
+//!   changes that the app gives to `soos-admin`.
 //! - [`search`] finds the rows of a text.
 //!
 //! Nothing here opens a file, looks at a clock, starts a process, draws or logs. Numbers are whole
@@ -23,6 +25,7 @@ mod change;
 mod edit;
 mod known;
 mod read;
+mod request;
 mod search;
 mod sections;
 
@@ -31,8 +34,9 @@ pub use catalogue::{
     Range, Reads, Section, Store, Unit, Value, Weaker, When, DAEMON_FILE, LIGHTS_FILE, REMOTE_FILE,
 };
 pub use change::{ByHand, Change, Offer};
-pub use edit::{edit, EditError};
+pub use edit::{edit, edit_daemon, EditError};
 pub use known::{Known, State, Values};
 pub use read::{read_daemon, read_lights, read_remote, Account};
+pub use request::{decode, encode, savable, Answer, Asked, MOST_BYTES};
 pub use search::{search, Found};
 pub use sections::{entries, entry, ARRIVAL_FLAG, SECTIONS};

@@ -200,3 +200,20 @@ fn test_dui59_the_crate_is_documented() {
         "{PROJECT_FACTS} lists crates/settings"
     );
 }
+
+/// DUI163: every fixed path of a program that `soos-admin` runs as root has its place on NixOS too.
+#[test]
+fn test_dui163_nix_moves_every_program_of_the_administrator() {
+    let source = read("crates/admin-cli/src/programs.rs");
+    let nix = read("nix/package.nix");
+    let paths: Vec<&str> = source
+        .lines()
+        .filter(|line| line.starts_with("pub const "))
+        .filter_map(|line| line.split('"').nth(1))
+        .collect();
+    assert!(paths.len() >= 6, "{paths:?}");
+    for path in paths {
+        let moved = format!("--replace-fail '\"{path}\"' ");
+        assert!(nix.contains(&moved), "nix/package.nix does not move {path}");
+    }
+}

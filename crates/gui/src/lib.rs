@@ -38,7 +38,7 @@ pub use camera_mode::{CameraBlockReason, CameraMode};
 pub use ipc_camera::{IpcCameraManager, IpcPreviewError};
 // What the app reads and changes on this PC, in its own crate (GitHub #920).
 pub use soos_gui_onboarding::{
-    camera_mode, camera_source, daemon_control, feature_control, hwkey_status, intruder_switch,
-    ipc_camera, lock_eyes_switch, onboarding, own_settings, phone_link, phones, preferences,
-    privileged, proximity_status, settings_state, sonar_status,
+    camera_mode, camera_source, daemon_control, draft, feature_control, hwkey_status,
+    intruder_switch, ipc_camera, lock_eyes_switch, onboarding, own_settings, phone_link, phones,
+    preferences, privileged, proximity_status, settings_state, sonar_status,
 };
