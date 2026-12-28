@@ -5,7 +5,8 @@
 //! [`LostMode`] latch by itself once `N` hours have passed on `CLOCK_BOOTTIME` (suspend
 //! included) without a successful owner authentication: a face `Allow`, a presence unlock, or
 //! a non-face credential success reported by a **root** PAM peer (`PasswordSucceeded`, the
-//! same trust rule as the face back-off reset of GitHub #507). A thief holding a locked
+//! same trust rule as the face back-off reset of GitHub #507) for an account with an enrolled
+//! face (GitHub #925). A thief holding a locked
 //! machine produces none of these without already having won, so the clock cannot be reset
 //! from the lock screen; lid-closed or offline time counts, because the boot clock keeps
 //! running through a suspend.

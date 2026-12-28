@@ -45,6 +45,10 @@
 #           service "doas" before any face step and the command does not run;
 #           with elevation = "allow" the same request reaches the enrolment
 #           lookup, which proves that the refusal is the policy's.
+#   Part 8. Password success reports (GitHub #925, #926): with the test account in the
+#           "password required" state, a real key-based ssh login on the loopback and a
+#           real cron job, which never authenticate, leave the state as it is; the real
+#           sudo with the password ends it, for the invoking user and once.
 #
 # Model sources for parts 2 and 5 (--models):
 #   auto      host if /var/lib/soos/models/manifest.toml exists on the host,
@@ -236,7 +240,7 @@ if [[ "${MODE}" = "host" ]]; then
     "${DOCKER}" run "${build_args[@]}" \
         "${BUILDER_IMAGE}" \
         cargo build --locked --release -p soos-daemon -p soos-admin-cli
-    info "Building the release PAM module (part 7: real doas)..."
+    info "Building the release PAM module (parts 7 and 8: real programs)..."
     "${DOCKER}" run "${build_args[@]}" \
         "${BUILDER_IMAGE}" \
         cargo build --locked --release -p soos-pam
@@ -830,6 +834,11 @@ part7_doas_gets_no_face_by_default() {
     success "Part 7: the real doas is refused the face under the shipped [auth] default, before the enrolment lookup; with elevation = allow the same request passes the policy step."
 }
 
+# Part 8 — which program reports a typed password (GitHub #925, #926). In a file of its own: it
+# runs the real setuid programs inside this container.
+# shellcheck source=tests/docker/password_report_case.sh
+source /workspace/tests/docker/password_report_case.sh
+
 case "${STAGE}" in
     install)
         wait_for_boot
@@ -854,6 +863,7 @@ case "${STAGE}" in
     upgrade)
         part6_reinstall_preserves_state
         part7_doas_gets_no_face_by_default
+        part8_only_a_real_password_ends_password_required
         ;;
     *)
         fail "Unknown stage '${STAGE}' (expected install, after-reboot or upgrade)"

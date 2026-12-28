@@ -24,12 +24,17 @@ ENV container=docker
 # curl + ca-certificates: scripts/download_models.sh (only when models are
 # downloaded instead of copied from the host).
 # opendoas: part 7, the real doas and its packaged PAM file (GitHub #927).
+# sudo, openssh-server, cron: part 8, the hosts that did or did not have a password
+# (GitHub #925, #926). The test starts sshd (loopback only) and cron by itself.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         systemd \
         systemd-sysv \
         ca-certificates \
         curl \
         opendoas \
+        sudo \
+        openssh-server \
+        cron \
     && rm -rf /var/lib/apt/lists/*
 
 # Keep the boot minimal and deterministic: no login prompts, no periodic jobs,
@@ -46,6 +51,9 @@ RUN systemctl mask \
         e2scrub_all.timer \
         fstrim.timer \
         motd-news.timer \
+        ssh.service \
+        ssh.socket \
+        cron.service \
     || true
 
 # Host isolation (candid review of #211): --privileged makes /proc/sys, /sys and

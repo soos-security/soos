@@ -688,7 +688,8 @@ async fn test_dmr14_face_allow_restarts_the_dead_man_countdown() {
 }
 
 /// DMR15: a root peer's `PasswordSucceeded` restarts the countdown; an unprivileged peer's
-/// does not (the trust rule of the face back-off reset, GitHub #507).
+/// does not (the trust rule of the face back-off reset, GitHub #507). Changed with the owner's
+/// agreement of 2026-12-28 (GitHub #925): the event names the enrolled UID (formerly 1000).
 #[tokio::test]
 async fn test_dmr15_only_a_root_password_success_restarts_the_countdown() {
     use soos_protocol::types::{Event, EventKind};
@@ -712,7 +713,7 @@ async fn test_dmr15_only_a_root_password_success_restarts_the_countdown() {
         version: CURRENT_VERSION,
         kind: EventKind::PasswordSucceeded,
         request_id: None,
-        uid: Some(1000),
+        uid: Some(fx.uid),
         service: "login".into(),
         timestamp_monotonic_ns: 0,
     };
@@ -729,4 +730,46 @@ async fn test_dmr15_only_a_root_password_success_restarts_the_countdown() {
         HOUR_NS + 10,
         "root peer honoured"
     );
+}
+
+/// DMR18 (GitHub #925, #926): the password of an enrolled account restarts the countdown,
+/// through `sudo` too; an account without a face template does not.
+#[tokio::test]
+async fn test_dmr18_only_an_enrolled_account_restarts_the_countdown_by_password() {
+    use soos_protocol::types::{Event, EventKind};
+
+    let temp = tempdir().unwrap();
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(HOUR_NS));
+    let latch = LostMode::new(temp.path().to_path_buf());
+    let dead_man = Arc::new(DeadManRule::open_with_clock(
+        latch.clone(),
+        Duration::from_secs(3600),
+        settable_clock(&now),
+    ));
+    let fx = fixture_with_dead_man(
+        ElevationPolicy::Deny,
+        Some(latch),
+        always_not_locked,
+        Some(Arc::clone(&dead_man)),
+    )
+    .await;
+    let password = |uid: u32, service: &str| Event {
+        version: CURRENT_VERSION,
+        kind: EventKind::PasswordSucceeded,
+        request_id: None,
+        uid: Some(uid),
+        service: service.into(),
+        timestamp_monotonic_ns: 0,
+    };
+    now.store(HOUR_NS + 10, std::sync::atomic::Ordering::SeqCst);
+    let not_enrolled = password(fx.uid.wrapping_add(1), "login");
+    let _ = fx
+        .dispatcher
+        .apply_password_succeeded(0, &not_enrolled)
+        .await;
+    assert_eq!(dead_man.last_success_ns(), HOUR_NS, "not enrolled");
+
+    let sudo = password(fx.uid, "sudo");
+    let _ = fx.dispatcher.apply_password_succeeded(0, &sudo).await;
+    assert_eq!(dead_man.last_success_ns(), HOUR_NS + 10, "enrolled, sudo");
 }

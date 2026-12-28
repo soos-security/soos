@@ -257,6 +257,70 @@ fn test_efs11_harness_drives_the_real_doas() {
     ));
 }
 
+/// FBO19 (GitHub #925, #926): the systemd harness drives the real `ssh`, `cron` and `sudo` against
+/// the real module and daemon, and keys on the line that the daemon writes.
+#[test]
+fn test_fbo19_harness_drives_the_real_ssh_cron_and_sudo() {
+    let dockerfile = read("tests/docker/Dockerfile.systemd");
+    for package in ["sudo \\", "openssh-server \\", "cron \\"] {
+        assert!(dockerfile.lines().any(|l| l.trim() == package), "{package}");
+    }
+    let harness = read("tests/docker/systemd_unit_acceptance_test.sh");
+    assert!(harness.contains(
+        "        part7_doas_gets_no_face_by_default\n        \
+         part8_only_a_real_password_ends_password_required\n"
+    ));
+    assert!(harness.contains("\nsource /workspace/tests/docker/password_report_case.sh\n"));
+    let case = read("tests/docker/password_report_case.sh");
+    let part8 = item_body(
+        &case,
+        "part8_only_a_real_password_ends_password_required() {",
+    );
+    // The case never runs on the host: this is its first statement.
+    assert!(part8
+        .lines()
+        .nth(1)
+        .is_some_and(|l| l.trim().starts_with("[[ -f /.dockerenv ]] || fail ")));
+    let reset = "Face back-off reset after a password success from a root peer";
+    let position = |needle: &str| {
+        part8
+            .find(needle)
+            .unwrap_or_else(|| panic!("part 8 must contain `{needle}`"))
+    };
+    let (ssh, cron) = (position("timeout 30 ssh -i"), position("crontab -u"));
+    let (untouched, sudo) = (
+        position("was reported as a password"),
+        position("sudo -S -k"),
+    );
+    assert!(ssh < untouched && cron < untouched && untouched < sudo);
+    assert!(part8.contains(reset));
+    assert!(production("crates/daemon/src/dispatcher.rs").contains(reset));
+}
+
+/// FBO20 (GitHub #926): the documentation promises no report from a host that cannot send one.
+#[test]
+fn test_fbo20_docs_do_not_promise_a_report_from_polkit() {
+    let daemon = read("Docs/DAEMON.md");
+    assert!(!daemon.contains("display managers and polkit helpers"));
+    let row = |host: &str| {
+        daemon
+            .lines()
+            .find(|l| l.starts_with(&format!("| {host}")))
+            .unwrap_or_else(|| panic!("Docs/DAEMON.md must have a row for {host}"))
+    };
+    assert!(row("polkit |").contains("| no:"));
+    assert!(row("A lock screen that runs as the user").contains("| no:"));
+    assert!(row("`su` |").contains("not on Arch Linux"));
+
+    let pam = read("Docs/PAM_MODULE.md");
+    let report = pam
+        .lines()
+        .find(|l| l.contains("**Password-Success Report from `pam_sm_setcred`**"))
+        .expect("the report is documented");
+    assert!(report.contains("polkit never calls it"));
+    assert!(report.contains("`PAM_REINITIALIZE_CRED`"));
+}
+
 /// PPHY-02 / GitHub #570: the lost-mode latch lives under the daemon's own runtime directory
 /// (`/run/soos`), never under `/etc/soos` (fix-design caveat `G302-05`: the daemon must not
 /// gain write access to `/etc/soos`).

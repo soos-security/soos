@@ -1,80 +1,90 @@
 # Candid Review Report
 
-- **Date**: 2026-12-28
-- **Target Branch**: `fix/soos-cli-setup-entry`
-- **Base (merge-base)**: `fdcc52d4`
-- **Reviewed-Diff-Fingerprint**: `9ab3046fceb255a72b0a7c114b5d60e52a4812fdd0036b8229e91a88dfeec655`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_soos_cli_setup_style.md`, `AI/walkthroughs/512_soos_cli_without_setup_entry.md`, `Docs/SOOS_CLI_CRATE.md`, `crates/cli/src/{menu,terminal,ui}.rs`, `crates/cli/tests/it/{elevate,more_tools,screen}_tests.rs`, `tests/invariants/src/{soos_cli_contract,soos_cli_forward_contract}.rs`
+- **Date**: 2026-12-29
+- **Target Branch**: `fix/password-success-report`
+- **Base (merge-base)**: `42370c78`
+- **Reviewed-Diff-Fingerprint**: `f7fff8c90a261c550a11ef3eedc55c30c89feb6e798fac19349c6d2c9857037d`
+- **Audited Files**: `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_password_success_report.md`, `AI/walkthroughs/513_password_success_report.md`, `Docs/{CI_CD_AND_SECURITY,DAEMON,IPC_PROTOCOL,PACKAGING_AND_PROVISIONING,PAM_MODULE}.md`, `crates/daemon/src/{dead_man,dispatcher}.rs`, `crates/daemon/tests/it/face_service_scope_tests.rs`, `crates/pam/src/lib.rs`, `crates/pam/tests/common/mod.rs`, `crates/pam/tests/{pending_report_libpam,setcred_password_succeeded}_tests.rs`, `crates/protocol/src/types.rs`, `tests/docker/{Dockerfile.systemd,password_report_case.sh,systemd_unit_acceptance_test.sh}`, `tests/invariants/src/face_service_scope_contract.rs`
 
 ## 1. Executive Summary
 
-The change removes the "Setup wizard" entry from the `soos-cli` menu and the code that only this entry used
-(`Privilege::User`, `Session::hand_over`, the `handed` signal flag). `soos-cli setup` stays a subcommand.
-No CRITICAL, MAJOR or MINOR finding is open.
+Second review, after a rebase onto `42370c78` and the corrections of the first (fingerprint `269b2007…`, CHANGES_REQUESTED). The blocking
+finding is corrected. No critical or major finding is left; one minor finding and one suggestion remain, neither in the changed code.
 
-Second review. The first one (fingerprint `eec7ba41…`) approved the change with two MINOR findings and three SUGGESTIONS. The two
-patches were compared line by line: only `soos_cli_forward_contract.rs`, `Docs/SOOS_CLI_CRATE.md`, `AI/DECISIONS.md`, the spec and
-walkthrough 512 differ. `crates/cli` and `soos_cli_contract.rs` are identical to the state reviewed first.
+- **Production code**: `crates/pam/src`, `crates/daemon/src` and `crates/protocol/src` are identical to the commit first reviewed
+  (`be14b364`). The analysis of the first review was made on this same code; section 3 repeats its result.
+- **Changed since**: one new test, one `ssh` option in part 8, the documents, the walkthrough number.
+- **Rebase**: #1052 touches the `soos-cli` menu only. In the registers, the change removes no line of `origin/main` except the four that it
+  amends (two ADR headers, FBO15, DMR15). `soos-cli` still asks for the password with `sudo -v` (`crates/cli/src/elevate.rs:39`).
 
-This review is static. No cargo command was run, because another build used the machine: compilation, clippy and the
-tests are not confirmed here. `rustfmt --check` passes on `crates/cli` and on the two contract files.
+Run by the reviewer on this tree: all of `soos-pam` with all features (passed), the 24 `face_service_scope` tests of `soos-daemon` (passed),
+all of `soos-invariants` (1851 passed), clippy with `-D warnings` on `soos-pam` and `soos-daemon`, `cargo fmt --check`,
+`scripts/candid_review.sh`, `sync_issue.py --check`, 60 repeated runs of each of the two report suites (no failure), one mutation. Not run:
+the workspace gate, `cargo deny`, ShellCheck, part 8 of the systemd harness (no Docker, so FBO19 waits for its first CI run), a real
+`sudo`, a real GNOME unlock (FBO21).
 
-## 2. Test Changes (mechanical listing from step 3, with justification per change)
+### State of the first findings
 
-The authority for every row is the owner decision of 2026-12-28, recorded in the last ADR of `AI/DECISIONS.md`.
+1. **[MAJOR] Corrected**: `Docs/DAEMON.md:181-182` and `:190-193`, `Docs/PAM_MODULE.md:165`, item (7) of the ADR and the spec limit the promise to a
+   `sudo` that asks for the password and runs a command, and exclude `sudo -v`, `sudo -l` and `soos-cli`. The remedy `sudo -k true` is right:
+   `-k` takes no argument, with a command it ignores the ticket (sudo(8)), and a command goes through `init_session`, where sudo 1.9.15p5
+   calls `pam_setcred(0x8)`.
+2. **[MINOR] Corrected**: FBO18 and the walkthrough give four failures one at a time, more in parallel, as measured.
+3. **[MINOR] Corrected**: `-o ConnectionAttempts=10`, inside the 30 s limit.
+4. **[MINOR] Corrected**: `test_a_lookup_that_spends_the_budget_still_reports` fails when the line it covers is removed.
+5. **[SUGGESTION] Corrected**: the stack without the `event=` line is a named residual risk.
+6. **[SUGGESTION] Not followed, with a valid reason**: DUI50 pins the words of the settings page to the design that the owner approved.
 
-| Test | Change | Judgement |
-|---|---|---|
-| SCF3 `test_scf3_menu_has_only_the_user_facing_modes_of_the_new_tools` | The expected `Setup` entry is removed | Justified: the entry is gone. The checks on service and locker modes are intact |
-| SCF3 `test_scf3_setup_wizard_runs_for_a_user_and_never_from_a_root_menu` | Replaced by `test_scf3_the_setup_wizard_is_not_a_menu_entry` | Justified: the old behaviour cannot exist. The new test fails if the entry returns or if the subcommand is lost |
-| SCM8 `test_scm8_the_other_entries_never_ask_for_root` | The `Privilege::User` case is removed | Justified: the variant is gone. The any-user case and the root menu case stay |
-| SCM3 `test_scm3_the_selected_entry_is_drawn_in_every_window` | Index 12 becomes 11, twice | Justified: 11 is the new last entry, so the boundary is still tested |
-| SCL11 | `command(&path, tool, &os_args).status()` becomes `command(&path, tool, &os_args)` | Justified: `.status()` belonged to `hand_over`. The ban on any `Command::new` in `terminal.rs` is unchanged, so every run still goes through `forward::command` or `elevate` |
-| SCF6 | 13 becomes 12 entries; "every tool has an entry" becomes "every tool but `Setup`" as an equality | Justified, and stricter for `Setup`: an entry of it now fails. The accepted form `--setup-script scripts/setup.sh` of `soos-setup` is added to the list that must resolve, so its resolver proves something again |
+## 2. Test Changes
 
-No `#[ignore]`, no tolerance, no inline test module is touched.
+Changed with the owner's agreement, as section 6 of the spec lists them:
+
+- `test_password_success_sends_one_password_succeeded_event_for_the_pam_user`: an authenticate runs first; same assertions.
+- `test_only_establish_cred_reports` → `test_only_establish_or_reinitialize_cred_reports`: `REINITIALIZE` now reports; `DELETE`, `REFRESH` and no
+  flag still do not.
+- `test_a_face_grant_is_consumed_by_one_setcred`: the second report needs a new authenticate.
+- `test_dmr15_only_a_root_password_success_restarts_the_countdown`: UID 1000 → the enrolled UID.
+
+The face-granted, event-line, disabled, unresolvable-user and absent-daemon tests keep their result and run an authenticate first, without which
+they would pass vacuously. No other existing test is changed by this branch. SUA1 is not edited: part 8 sits in a sourced file, which
+the walkthrough discloses, and refuses to run outside a container. New: 8 tests through the real libpam, 6 in
+`setcred_password_succeeded_tests.rs`, DMR18, FBO19, FBO20. No `#[ignore]`, no tolerance.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-PASS.
-- *A path still needs the hand-over*: no entry is a full-screen program. `enroll enroll` and `enroll verify` use the live page, the others the report page.
-- *Ctrl-Z after the removal of `register_conditional_default`*: `handed` was false except during the hand-over, so the remaining flag and `pause` behave as before.
-- *Root menu*: every entry is now `AnyUser` or `Root`; both run when the menu is root. No entry needs a normal user any more.
-- *List arithmetic with 12 entries*: `ENTRIES.len()` is used everywhere. At 80 x 24 the page ends one row higher, one free row, still below the four rows the padlock needs, so SCM5 is unaffected.
-- *`soos-cli setup`*: `args.rs`, `forward.rs`, the usage and the missing-program hint are unchanged.
-- *Dead code*: no reference to `Privilege::User`, `hand_over` or `handed` is left; every import of `terminal.rs` is still used. See section 4 for one accessor.
+- `setcred` without an authenticate, several authenticates on one handle, two soos lines in one stack, a face or key `Allow`, `PAM_USER` changed by
+  `sudo`, the frozen chain of `pam_setcred`: no wrong and no missing report. PASS.
+- Every row of the host table was compared with the programs of Ubuntu 24.04 (`sudo`, `su`, `cron`, the polkit helper, the GDM worker) or with
+  the facts of the issues. PASS.
 
 ### PAM Concurrency & Deadlines
-PASS. No PAM code is touched.
+- Handle data is memory only; the event keeps its 20 ms budget; no thread, no process-global state. PASS.
 
 ### Panic Safety & Fail-Closed
-PASS. No new `unwrap`, `expect` or indexing. A missing sibling is still reported before a password is asked for.
+- Every path of `setcred` returns `PAM_IGNORE`; an error of `pam_get_data` or `pam_set_data` means no report. PASS.
 
 ### Test Integrity & Anti-Weakening
-PASS. *`soos-setup` renames `--setup-script` or its default*: SCF6 now fails, by the accepted form. The migrations do not go beyond the owner decision. SCF7 and SCF8 read texts of the crate page and of the ADR of PR 3;
-those texts are still there ("source checkout", "soos-cli setup", "not as root").
+- The five mutations caught in the first review concern unchanged code and tests; the sixth is now caught. PASS.
 
 ### Memory, Bounds & Secrets
-PASS. The password path and the bounds of the captured text are unchanged.
+- The `unsafe` read is sound: private key, one stored type, copied before it is replaced. One UID, nothing logged. No personal data in the
+  diff. PASS.
 
 ### Supply Chain & Automation
-PASS. No manifest, script or workflow is touched. That no package installs `soos-setup` is pinned by SCF7.
+- No new dependency; three distribution packages in the pinned test image, their services masked. Part 8 checked by reading only. PASS.
 
 ### English-Only Policy
-PASS.
+- PASS.
 
 ## 4. Detailed Findings & Action Items
 
-No finding is open. The five of the first review:
-
-1. **[MINOR] Corrected** `tests/invariants/src/soos_cli_forward_contract.rs` — The resolver of `soos-setup` was only asked to refuse. It now
-   also has to accept the real form, and the comments no longer speak of a menu entry.
-2. **[MINOR] Corrected** `Docs/SOOS_CLI_CRATE.md` (section 4.1) — SCF6 is described with the parser of `soos-lights` only, as in the matrix.
-3. **[SUGGESTION] Corrected** `AI/DECISIONS.md` (last ADR) and walkthrough 512 — SCL11 is listed.
-4. **[SUGGESTION] Kept as it is** `crates/cli/src/menu.rs` (`Menu::is_root`) — Only a test calls it now, but that test is the contract SCL4
-   (`test_scl4_root_entry_runs_as_root`), which this decision does not cover. Keeping it is right.
-5. **[SUGGESTION] Corrected** `AI/architect_spec_soos_cli_setup_style.md` (section 3) — The sentence on the third way comes after the two others.
+1. **[MINOR]** `crates/settings/src/sections/protection.rs:327-329` (not changed by this branch, also pinned by DUI50) — the settings page says that the face
+   is refused "until your password is accepted at a login or sudo prompt". The password that `soos-cli` asks for is a `sudo` prompt and does
+   not count. The change makes the sentence true for the usual `sudo`, where it was false before, so it does not block. The walkthrough
+   names only the dead-man sentence. Put both sentences to the owner in one follow-up.
+2. **[SUGGESTION]** `Docs/DAEMON.md:182` — `./setup.sh`, at the root of the repository, also asks for the password with `sudo -v` (`setup.sh:1082`;
+   `scripts/setup.sh` is another file). The row stays true, since it excludes every `sudo -v`; naming it next to `soos-cli` would help a reader.
 
 ## 5. Final Verdict
 

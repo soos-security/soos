@@ -1472,9 +1472,13 @@ impl ConnectionDispatcher {
             return false;
         };
         // A non-face credential accepted by a root PAM peer is a successful owner
-        // authentication: it restarts the dead-man countdown (GitHub #570, batch 9 / #486).
-        if let Some(ref rule) = self.dead_man {
-            rule.record_success();
+        // authentication: it restarts the dead-man countdown (GitHub #570, batch 9 / #486), for
+        // an account with an enrolled face only (GitHub #925): the countdown is device-wide. A
+        // failed lookup restarts nothing (fail closed).
+        if let (Some(rule), Some(pipe)) = (&self.dead_man, &self.pipeline) {
+            if matches!(pipe.biometric_store.exists(target_uid), Ok(true)) {
+                rule.record_success();
+            }
         }
         let store = Arc::clone(&self.face_backoff);
         // The encoded state does not depend on the clock; a failed read must not block a

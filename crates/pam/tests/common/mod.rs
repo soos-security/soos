@@ -20,7 +20,7 @@ use std::thread;
 
 use pam_soos::PamHandle;
 use soos_protocol::codec::{decode, encode};
-use soos_protocol::types::{ReasonClass, Request, Response, Verdict, CURRENT_VERSION};
+use soos_protocol::types::{Event, ReasonClass, Request, Response, Verdict, CURRENT_VERSION};
 
 /// Linux-PAM `PAM_CONV_ERR`.
 const PAM_CONV_ERR: c_int = 19;
@@ -182,6 +182,19 @@ pub fn assert_never_contacted(listener: &UnixListener, context: &str) {
         Err(e) => panic!("{context}: unexpected accept error {e}"),
         Ok(_) => panic!("{context}: the daemon must not be contacted"),
     }
+}
+
+/// Decodes every event already sent to `listener` (see [`silent_listener`]): the module connects,
+/// writes and closes before it returns, so nothing has to be awaited.
+pub fn events_received(listener: &UnixListener) -> Vec<Event> {
+    let mut events = Vec::new();
+    while let Ok((mut stream, _)) = listener.accept() {
+        stream.set_nonblocking(false).unwrap();
+        let mut frame = Vec::new();
+        stream.read_to_end(&mut frame).unwrap();
+        events.push(decode::<Event>(&frame).unwrap());
+    }
+    events
 }
 
 /// Text announcing that the camera lookup started.

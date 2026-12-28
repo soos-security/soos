@@ -2254,3 +2254,14 @@ The IR path only had a loose exposure/contrast/texture gate on one frame and an 
 - [ ] **#921.3** — map drawn from data that the PC downloads: decoder, protocol, sandboxed service, setting (separate pull request, security audit first)
 - [ ] **#921.4** — corner of the screen given by the Android app, battery of the phone for the desktop app
 - [ ] **#921.5** — finish: README pictures, measures after, the owner's check on an iPhone and on an Android phone (PHI12)
+
+## Password Success Reports (GitHub #925 and #926, audit of 2026-12-24)
+
+> **Branch**: `fix/password-success-report`
+> **Spec**: `AI/architect_spec_password_success_report.md`
+> **ADR**: 2026-12-28 "A Password Success Is Reported Only by the Transaction That Had One"
+> **VERIFICATION_MATRIX**: FBO15, FBO18–FBO21, DMR15, DMR18
+
+- [x] **#925** — no report without an authenticate of the same transaction, none for a remote client; a password restarts the dead-man countdown only for an enrolled face
+- [x] **#926** — `sudo` reports the user who typed the password; the documentation names the hosts that do not report
+- [ ] **#926** — the owner's check of the GNOME unlock on real hardware (FBO21)
