@@ -93,10 +93,19 @@ design = "banner"
 When `Main.sessionMode.isLocked` turns false the bridge stops at once and the design may play one
 exit, at most `LEAVE_MAX_MS` (1200 ms), then everything is destroyed by the end of the movement or
 by a timer, whichever is first: the curtain moves to `uiGroup` and its bands rise from the centre
-(600 ms, 60 ms apart); the banner turns its line `SUCCESS` and slides up with GNOME's own shield.
+(600 ms, 60 ms apart); the banner turns its line `SUCCESS` and slides up.
 Nothing of the exit takes input: GNOME has already given the desktop back. A new lock, `disable()`
 or reduced motion ends the exit at once. Nothing is ever drawn as unlocked while
 `Main.sessionMode.isLocked` is true.
+
+**The clock of the exit (2026-12-28).** At the unlock the shell turns on every extension that is not for the
+lock screen (on Ubuntu the dock, the desktop icons, the indicators) and draws no frame meanwhile: 0.3 s in
+the isolated shell, about a second on the PC of the owner. The movements ran on, and the first frame showed
+them over. So the exit counts its own time: each frame of the shell adds the time since the one before, but
+50 ms at most (`LEAVE_STEP_MS`). It waits while nothing is drawn, then plays whole. `LEAVE_MAX_MS` counts the
+same way, in ticks of 100 ms of the main loop: a stop of a second is one tick, and a screen that draws
+nothing still ends after twelve. The frame with the banner or the eyes moves to `uiGroup` too, because the
+shell hides its shield in that same pause. The word of a scan is not shown over the desktop.
 
 ## 6. Security invariants
 
@@ -132,6 +141,7 @@ motionless notice and gains "in every design". LKG16 keeps `y_expand` for what h
 | LKD9 | The exit starts only when the session is no longer locked, is bounded by a timer and ends at a new lock |
 | LKD10 | Reduced motion: no beat, no exit; loops bounded by `PENDING_LOOP_MAX_MS` |
 | LKD11 | Isolated GNOME Shell 46 run: the four settings through lock, every state, unlock and a second lock; no warning of the extension, no actor left behind, the frame cost measured |
+| LKD15 | The exit is seen although the shell stands still at the unlock: its own clock, a frame counts for 50 ms at most, the frame leaves the shield; no word of a scan over the desktop |
 | LKD12 | Owner hardware: scan, blink, not recognized, remote view, unlock, two monitors, battery |
 
 ## 9. Updates without a new login (2026-12-28)

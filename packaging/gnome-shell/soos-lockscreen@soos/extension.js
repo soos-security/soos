@@ -572,7 +572,8 @@ class EyesCanvas {
 /*
  * A design has: show(shown, remote), which draws a state and says whether the design itself holds
  * the words of the remote view; beat(n), called every T_PENDING_MS while a scan runs; leave(ms),
- * which draws its exit `ms` after its start, from 0 on, and says whether it is over; destroy(). `actor` is what the extension hangs at the top, or null.
+ * which draws its exit `ms` after its start, from 0 on, and says whether it is over; destroy(). `actor`
+ * is what the extension hangs at the top, or null.
  */
 
 /* How far a movement of `duration` is after `ms`, from 0 to 1: slow first. */
