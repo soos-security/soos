@@ -12,14 +12,11 @@
 pub mod app;
 pub mod args;
 pub mod brand;
-pub mod camera_mode;
-pub mod camera_source;
 pub mod camera_status;
 pub mod daemon_pause;
 pub mod enrollment_target;
 pub mod entry_point;
 pub mod interface;
-pub mod ipc_camera;
 pub mod local_time;
 pub mod logging;
 pub mod motion;
@@ -41,6 +38,7 @@ pub use camera_mode::{CameraBlockReason, CameraMode};
 pub use ipc_camera::{IpcCameraManager, IpcPreviewError};
 // What the app reads and changes on this PC, in its own crate (GitHub #920).
 pub use soos_gui_onboarding::{
-    daemon_control, feature_control, hwkey_status, intruder_switch, lock_eyes_switch, onboarding,
-    phone_link, phones, preferences, privileged, proximity_status, settings_state, sonar_status,
+    camera_mode, camera_source, daemon_control, feature_control, hwkey_status, intruder_switch,
+    ipc_camera, lock_eyes_switch, onboarding, own_settings, phone_link, phones, preferences,
+    privileged, proximity_status, settings_state, sonar_status,
 };

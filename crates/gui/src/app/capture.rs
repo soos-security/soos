@@ -400,7 +400,9 @@ pub fn capture_app(
         features: FeatureSnapshot::unknown(),
         feature_runner: FeatureRunner::new(Arc::new(NoFeatureExecutor), Arc::new(|| {})),
         waiting_action: None,
-        also_off: None,
+        own: crate::own_settings::Waiting::default(),
+        sure: Vec::new(),
+        closing: None,
         // Captures never read the settings of the host, nor its preferences.
         reading: None,
         reader: crate::settings_state::Reader::new(None, Arc::new(|| {})),

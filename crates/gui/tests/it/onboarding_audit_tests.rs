@@ -79,7 +79,7 @@ fn test_obt_dead_worker_reports_a_failed_change() {
         flag: SystemFlag::Presence,
         present: true,
     };
-    runner.submit(action).unwrap();
+    runner.submit(action.clone()).unwrap();
     let mut outcomes = Vec::new();
     assert!(wait_until(SETTLE_TIMEOUT, || {
         outcomes.extend(runner.poll());

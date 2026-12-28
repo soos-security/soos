@@ -13,7 +13,7 @@ use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     pos2, vec2, Align, Color32, Galley, Pos2, Rect, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType,
 };
-use soos_settings::{Entry, Known, State as Reads};
+use soos_settings::{Control, Entry, Known, Range, State as Reads, Value};
 
 use super::{Place as Found, Sheet, State, View, DOCUMENTATION};
 use crate::app::AppTab;
@@ -25,7 +25,7 @@ use crate::interface::Ask;
 use crate::phones::{PhoneChange, Place};
 use crate::preferences::Preferences;
 use crate::proximity_status::RowTone;
-use crate::settings_state::{Acts, Row, Says};
+use crate::settings_state::{writes, Acts, Row, Says, SAVING, TURNING_OFF, TURNING_ON};
 use crate::theme;
 
 /// One row to draw.
@@ -171,7 +171,10 @@ pub(super) fn shown(view: &View<'_>, entry: &'static Entry) -> Row {
         _ => match view.reading {
             None => quiet(Says::Note("Checking...".to_owned())),
             Some(reading) => {
-                let mut row = reading.row(entry);
+                let mut row = match view.own.on_its_way(entry.name) {
+                    Some(to) => reading.row_with(entry, to),
+                    None => reading.row(entry),
+                };
                 if let ("alarm.threshold", Says::Value(value)) = (entry.name, &mut row.says) {
                     if let Some(from) = reading.threshold_note() {
                         value.push_str(" · ");
@@ -191,9 +194,18 @@ pub(super) fn shown(view: &View<'_>, entry: &'static Entry) -> Row {
     }
 }
 
+const QUIET: [&str; 6] = [
+    "Checking...",
+    "Unknown",
+    "Protected",
+    SAVING,
+    TURNING_ON,
+    TURNING_OFF,
+];
+
 /// The colour of a note: amber, unless it only says that something is not known.
 pub(in crate::interface) fn note_ink(words: &str) -> Color32 {
-    if ["Checking...", "Unknown", "Protected"].contains(&words) {
+    if QUIET.contains(&words) {
         theme::INK_QUIET
     } else {
         theme::WATCH
@@ -212,6 +224,11 @@ enum Part {
     Switch(bool, bool, Ask),
     /// The words, the one in use, and what each one asks.
     Segments(Vec<&'static str>, Option<usize>, Vec<Ask>),
+    /// The same in a list that opens.
+    Menu(Vec<&'static str>, Option<usize>, Vec<Ask>),
+    /// The row, its number in words, the number and the ones it can take.
+    Stepper(&'static str, String, Option<i64>, Range),
+    Slider(&'static str, String, Option<i64>, Range),
 }
 
 fn parts(line: &Line, view: &View<'_>) -> Vec<Part> {
@@ -288,7 +305,19 @@ fn parts(line: &Line, view: &View<'_>) -> Vec<Part> {
             let choices = line.entry.choices();
             let ways = choices.iter().map(|choice| choice.title).collect();
             let to = (0..choices.len()).map(|index| Ask::Choose(name, index));
-            parts.push(Part::Segments(ways, chosen, to.collect()));
+            parts.push(match line.entry.control {
+                Control::Menu(_) => Part::Menu(ways, chosen, to.collect()),
+                _ => Part::Segments(ways, chosen, to.collect()),
+            });
+        }
+        Acts::Number { at, range, slider } => {
+            let words = at.map_or_else(String::new, |at| {
+                Known::default().shown(line.entry, &Value::Number(at))
+            });
+            parts.push(match slider {
+                true => Part::Slider(name, words, at, range),
+                false => Part::Stepper(name, words, at, range),
+            });
         }
         Acts::Buttons { off, on } => {
             if on {
@@ -316,6 +345,9 @@ impl Part {
             Self::Button(text, _) => controls::button_width(ui, unit, text),
             Self::Switch(..) => unit.px(controls::SWITCH[0]),
             Self::Segments(ways, ..) => controls::segments_width(ui, unit, ways),
+            Self::Menu(ways, ..) => controls::menu_width(ui, unit, ways.iter().copied()),
+            Self::Stepper(..) => unit.px(controls::STEPPER_W),
+            Self::Slider(..) => unit.px(controls::SLIDER_W),
         }
     }
 
@@ -343,6 +375,43 @@ impl Part {
                 let open = free || matches!(to.first(), Some(Ask::Prefer(_)));
                 let picked = controls::segments(ui, unit, rect, &ways, chosen, open, title)?;
                 to.into_iter().nth(picked)
+            }
+            Self::Menu(ways, chosen, to) => {
+                let rect = tall(controls::BUTTON_H);
+                let choice = |text: &&'static str| controls::Choice {
+                    text,
+                    enabled: free,
+                };
+                let choices: Vec<controls::Choice<'_>> = ways.iter().map(choice).collect();
+                let shown = chosen.and_then(|at| ways.get(at)).copied().unwrap_or("");
+                let picked = controls::menu(ui, unit, rect, shown, &choices, None, title)?;
+                to.into_iter()
+                    .nth(picked)
+                    .filter(|_| chosen != Some(picked))
+            }
+            Self::Stepper(name, words, at, range) => {
+                let rect = tall(controls::BUTTON_H);
+                // From a number that the row does not offer, a step goes to the next one that it does.
+                let to = |up: bool| {
+                    let at = at?;
+                    let near = if up {
+                        at.checked_add(1)?
+                    } else {
+                        at.checked_sub(range.step)?
+                    };
+                    range
+                        .at_least(near)
+                        .filter(|to| (*to > at) == up && *to != at)
+                };
+                let can = [to(false), to(true)].map(|to| free && to.is_some());
+                let step = controls::stepper(ui, unit, rect, &words, can, title)?;
+                to(step > 0).map(|to| Ask::Number(name, to))
+            }
+            Self::Slider(name, words, at, range) => {
+                let rect = tall(controls::BUTTON_H);
+                let ends = [range.least, range.most];
+                let to = controls::slider(ui, unit, rect, &words, at?, ends, free, title)?;
+                Some(Ask::Number(name, to))
             }
         }
     }
@@ -494,7 +563,7 @@ pub(super) fn row(
     }
     // The keyboard goes from left to right.
     for (part, rect) in places.into_iter().rev() {
-        ask = ask.or(part.show(ui, unit, rect, &title, !view.busy));
+        ask = ask.or(part.show(ui, unit, rect, &title, !view.busy || writes(entry)));
     }
     follow_focus(ui, whole, state);
     (tall, ask)

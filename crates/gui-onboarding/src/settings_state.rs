@@ -15,13 +15,13 @@ use soos_enrollment_cli::{enrollment_thresholds_from_read, EnrollmentThresholds}
 use soos_lock_eyes::design::Design;
 use soos_lock_eyes::{Density, LockEyes};
 use soos_settings::{
-    entry, read_daemon, read_lights, read_remote, Account, Command, Entry, Fact, Kind, Known,
-    State, Store, Value, Values, ARRIVAL_FLAG,
+    entry, read_daemon, read_lights, read_remote, Account, Command, Control, Entry, Fact, Kind,
+    Known, Range, State, Store, Value, Values, ARRIVAL_FLAG,
 };
 
 use crate::feature_control::{
     parse_unit_show, read_user_text, show_command, FeatureAction, FeaturePaths, ProgramRunner,
-    SystemFlag, SystemProgramRunner, MAX_UNIT_SHOW_BYTES, USER_SYSTEMCTL_TIMEOUT,
+    SystemFlag, SystemProgramRunner, LIGHTS_UNIT, MAX_UNIT_SHOW_BYTES, USER_SYSTEMCTL_TIMEOUT,
 };
 use crate::intruder_switch::{
     probe_intruder_in, probe_intruder_threshold, validated_runtime_dir, wall_clock_unix_ms,
@@ -29,33 +29,36 @@ use crate::intruder_switch::{
 };
 use crate::lock_eyes_switch::{file_refused, probe_design, probe_lock_eyes, quickshell_on_path};
 use crate::onboarding::{
-    remote_switch, toggle_route, Feature, FeatureSnapshot, RemoteConfigState, ToggleRoute,
-    UnitState,
+    toggle_route, Feature, FeatureSnapshot, RemoteConfigState, ToggleRoute, UnitState,
 };
+use crate::own_settings::Asked;
 use crate::phones::{Device, Phone, PhoneChange, Place};
 use crate::privileged::Notify;
 
 /// Why the files of the person are not changed by an app that runs as root.
 pub const AS_ROOT: &str = "Open soos as your own user to change this.";
 
+const NOT_HERE: &str = "This cannot be changed here.";
+/// What a row says while its change is on its way.
+pub const SAVING: &str = "Saving...";
+pub const TURNING_ON: &str = "Turning on...";
+pub const TURNING_OFF: &str = "Turning off...";
+
 /// Rows that need a command or a list of a later step: they are not on the page yet.
 const LATER: [&str; 3] = ["keys.one", "thresholds.recommended", "about.report"];
 
 /// The rows of the features of [`Feature`].
-const FEATURE_ROWS: [(&str, Feature); 9] = [
+const FEATURE_ROWS: [(&str, Feature); 4] = [
     ("flag.disabled", Feature::FaceUnlock),
     ("arrival", Feature::PresenceUnlock),
     ("unit.soos-remote", Feature::PhoneCompanion),
-    ("remote.allow_unlock", Feature::RemoteUnlock),
-    ("remote.allow_funnel", Feature::InternetAccess),
-    ("remote.push_notifications", Feature::PushAlerts),
-    ("remote.camera_view", Feature::CameraView),
-    ("remote.offline_alerts", Feature::OfflineAlerts),
     ("rule.network-lock", Feature::WifiLock),
 ];
 const ALARM: &str = "alarm.armed";
-const LOCATE_FUNNEL: &str = "remote.locate_funnel";
+const FUNNEL: &str = "remote.allow_funnel";
 const EYES: &str = "lock-eyes.enabled";
+const DENSITY: &str = "lock-eyes.density";
+const LIGHTS: &str = "unit.soos-lights";
 const LOST_MODE: &str = "latch.lost-mode";
 const DESIGN: &str = "lock-screen.design";
 
@@ -108,7 +111,7 @@ impl Reader {
 
     /// Starts a reading with the features just found, or keeps them for when the present one ends.
     pub fn read(&mut self, features: FeatureSnapshot) {
-        self.next = Some(features);
+        self.next = self.paths.is_some().then_some(features);
         self.start();
     }
 
@@ -203,7 +206,7 @@ pub fn read(
     put(EYES, Some(matches!(eyes, LockEyes::On(_))));
     if let LockEyes::On(density) = eyes {
         let dots = Value::Number(i64::from(density_dots(density)));
-        known.values.insert("lock-eyes.density", dots);
+        known.values.insert(DENSITY, dots);
     }
     let (design, design_refused) = probe_design(paths);
     known.values.insert(DESIGN, Value::Word(design.word()));
@@ -340,7 +343,7 @@ fn density_dots(density: Density) -> u16 {
 
 /// The lights of the alarm: their service, and `lights.toml` beside `remote.toml`.
 fn lights_of(remote: &Path, runner: &dyn ProgramRunner) -> Values {
-    let (program, args) = show_command("soos-lights.service");
+    let (program, args) = show_command(LIGHTS_UNIT);
     let shown = runner.run(
         program,
         &args,
@@ -357,7 +360,7 @@ fn lights_of(remote: &Path, runner: &dyn ProgramRunner) -> Values {
     };
     let mut values = text.map(|text| read_lights(&text)).unwrap_or_default();
     if let Some(on) = unit_on(unit) {
-        values.insert("unit.soos-lights", Value::Switch(on));
+        values.insert(LIGHTS, Value::Switch(on));
     }
     values
 }
@@ -438,6 +441,15 @@ pub enum Acts {
         /// The one in use.
         chosen: Option<usize>,
     },
+    /// A number of the row, by steps.
+    Number {
+        /// The one in use, when the file holds a number.
+        at: Option<i64>,
+        /// The numbers that can be taken.
+        range: Range,
+        /// Along a line, not one step at a time.
+        slider: bool,
+    },
     /// The state is not known: a button for each change that is possible.
     Buttons {
         /// "Turn off".
@@ -467,6 +479,8 @@ pub struct Sheet {
     pub text: String,
     /// What to do, then the lines to copy, which can be empty.
     pub steps: Vec<(String, String)>,
+    /// The row that the app itself turns on once these commands have run.
+    pub then: Option<&'static str>,
 }
 
 /// What happens when the person turns a row on or off.
@@ -474,6 +488,8 @@ pub struct Sheet {
 pub enum Turn {
     /// The app does it.
     Do(FeatureAction),
+    /// The app writes this value in the file of the person, see [`Reading::asked`].
+    Own(Value),
     /// The person does it, with these commands.
     Show(Sheet),
     /// It is not possible, and why.
@@ -513,11 +529,27 @@ pub fn done(action: FeatureAction) -> String {
             }
         },
         FeatureAction::SetCompanion { enabled } => of(Feature::PhoneCompanion, enabled),
-        FeatureAction::DisableRemote(switch) => {
-            let feature = FEATURE_ROWS
-                .iter()
-                .find(|(_, feature)| remote_switch(*feature) == Some(switch));
-            feature.map_or_else(String::new, |(name, _)| row(name, false))
+        FeatureAction::SaveOwn(asked) => match asked.as_slice() {
+            [change] => match change.to {
+                Value::Switch(on) => row(change.name, on),
+                _ => said(change, " is "),
+            },
+            changes => {
+                let all: Vec<String> = changes.iter().map(|change| said(change, ": ")).collect();
+                format!("Saved. {}", all.join(", "))
+            }
+        },
+        FeatureAction::SetLights(on) => row(LIGHTS, on),
+        FeatureAction::SetEyesDensity(density) => {
+            let to = Value::Number(i64::from(density.get()));
+            said(
+                &Asked {
+                    name: DENSITY,
+                    from: None,
+                    to,
+                },
+                " is ",
+            )
         }
         FeatureAction::SetNetworkLock { installed } => of(Feature::WifiLock, installed),
         FeatureAction::SetIntruderAlarm(true) => "Alarm armed".to_owned(),
@@ -538,6 +570,14 @@ pub fn done(action: FeatureAction) -> String {
     }
 }
 
+/// The title of a row and its new value, in words.
+fn said(change: &Asked, between: &str) -> String {
+    entry(change.name).map_or_else(String::new, |entry| {
+        let value = Known::default().shown(entry, &change.to);
+        format!("{}{between}{value}", entry.title)
+    })
+}
+
 fn feature(entry: &Entry) -> Option<Feature> {
     FEATURE_ROWS
         .iter()
@@ -546,7 +586,35 @@ fn feature(entry: &Entry) -> Option<Feature> {
 
 /// Whether the app can turn the row on or off.
 fn turns(entry: &Entry) -> bool {
-    feature(entry).is_some() || [ALARM, EYES].contains(&entry.name)
+    feature(entry).is_some()
+        || [ALARM, EYES, LIGHTS].contains(&entry.name)
+        || (writes(entry) && matches!(entry.control, Control::Switch))
+}
+
+/// Whether the app writes the row in a file of the person.
+#[must_use]
+pub fn writes(entry: &Entry) -> bool {
+    entry.kind == Kind::Own && matches!(entry.store, Store::Remote | Store::Lights)
+}
+
+/// The choices or the numbers of a row that the app writes, with `value` marked.
+fn values(entry: &Entry, value: &Value) -> Acts {
+    if !(writes(entry) || entry.name == DENSITY) || matches!(entry.control, Control::Switch) {
+        return Acts::Nothing;
+    }
+    match entry.range() {
+        Some(range) => Acts::Number {
+            at: match value {
+                Value::Number(number) => Some(*number),
+                _ => None,
+            },
+            range,
+            slider: matches!(entry.control, Control::Slider(_)),
+        },
+        None => Acts::Choice {
+            chosen: entry.choices().iter().position(|c| c.value == *value),
+        },
+    }
 }
 
 impl Reading {
@@ -579,11 +647,19 @@ impl Reading {
             State::Is(value) => match value {
                 Value::Switch(on) if turns => (self.detail(entry), switch(*on, true)),
                 value if entry.name == DESIGN => (self.detail(entry), self.designs(entry, value)),
-                value => (shown(value), Acts::Nothing),
+                value => match values(entry, value) {
+                    Acts::Nothing => (shown(value), Acts::Nothing),
+                    // A value that the page does not offer is said beside the ones that it does.
+                    acts @ (Acts::Choice { chosen: None } | Acts::Number { at: None, .. }) => {
+                        (shown(value), acts)
+                    }
+                    acts => (Says::Nothing, acts),
+                },
             },
-            State::Paused { value, why, .. } => {
-                (note(why), switch(entry.is_on(value) == Some(true), true))
-            }
+            State::Paused { value, why, .. } => match values(entry, value) {
+                Acts::Nothing => (note(why), switch(entry.is_on(value) == Some(true), true)),
+                acts => (note(why), acts),
+            },
             State::Closed { why, .. } => (note(why), switch(false, false)),
             State::Plain => (Says::Nothing, Acts::Nothing),
         };
@@ -602,10 +678,41 @@ impl Reading {
             acts,
             commands: !as_root
                 && (needs_one
+                    || (writes(entry) && self.not_sure(entry).is_some())
                     || (!turns
                         && !matches!(state, State::Closed { .. })
                         && !entry.commands.is_empty())),
         }
+    }
+
+    /// The row while `to` is on its way to the file. A switch keeps the state that was read; a
+    /// number and a choice show the one that was asked, and can still move.
+    #[must_use]
+    pub fn row_with(&self, entry: &'static Entry, to: &Value) -> Row {
+        let says = |words: &str| Says::Note(words.to_owned());
+        let (says, acts) = match to {
+            Value::Switch(to) => {
+                let on = self.known.on(entry.name).unwrap_or(false);
+                let words = if *to { TURNING_ON } else { TURNING_OFF };
+                (says(words), Acts::Switch { on, open: false })
+            }
+            to => (says(SAVING), values(entry, to)),
+        };
+        Row {
+            says,
+            acts,
+            commands: false,
+        }
+    }
+
+    /// A need that the app cannot look at, with the command that meets it.
+    fn not_sure(&self, entry: &Entry) -> Option<&'static Command> {
+        let on = self.known.on(entry.name) == Some(true);
+        let mut needs = entry
+            .needs
+            .iter()
+            .filter(|need| self.known.met(need).is_none());
+        needs.find_map(|need| need.command).filter(|_| on)
     }
 
     /// Whether the row is a list that was read.
@@ -663,7 +770,12 @@ impl Reading {
         if !turns {
             return Acts::Nothing;
         }
-        let can = |on: bool| matches!(self.turn(entry, on), Turn::Do(_));
+        // A key that is not known can be closed; it is opened once it is known.
+        let can = |on: bool| match self.turn(entry, on) {
+            Turn::Do(_) => true,
+            Turn::Own(_) => !on,
+            Turn::Show(_) | Turn::No(_) => false,
+        };
         // Without its flag file, what keeps an arrival from unlocking is not the app's to change.
         let done = entry.name == "arrival" && self.known.on(ARRIVAL_FLAG) == Some(true);
         match (can(false), can(true) && !done) {
@@ -676,18 +788,17 @@ impl Reading {
     #[must_use]
     pub fn turn(&self, entry: &'static Entry, on: bool) -> Turn {
         match entry.name {
-            ALARM | EYES if self.features.running_as_root => return Turn::No(AS_ROOT),
+            ALARM | EYES | LIGHTS if self.features.running_as_root => return Turn::No(AS_ROOT),
             ALARM => return Turn::Do(FeatureAction::SetIntruderAlarm(on)),
             EYES => return Turn::Do(FeatureAction::SetLockEyes(on)),
-            // The app does not clear this other key itself, and soos-remote does not start with it
-            // alone: it goes first.
-            "remote.allow_funnel" if !on && self.known.on(LOCATE_FUNNEL) == Some(true) => {
-                if let Some(other) = soos_settings::entry(LOCATE_FUNNEL) {
-                    let mut sheet = self.sheet(other, Some(false));
-                    sheet.text = format!("Turn off “{}” first.", other.title);
-                    return Turn::Show(sheet);
-                }
+            LIGHTS => return Turn::Do(FeatureAction::SetLights(on)),
+            // Tailscale opens the address first; another program, so the person runs it.
+            FUNNEL if on && !self.features.running_as_root => {
+                let mut sheet = self.sheet(entry, Some(true));
+                sheet.then = Some(FUNNEL);
+                return Turn::Show(sheet);
             }
+            _ if writes(entry) => return self.own(entry, Value::Switch(on)),
             _ => {}
         }
         let Some(feature) = feature(entry) else {
@@ -695,9 +806,42 @@ impl Reading {
         };
         match toggle_route(&self.features, feature, on) {
             ToggleRoute::Action(action) => Turn::Do(action),
+            ToggleRoute::Own => self.own(entry, Value::Switch(on)),
             ToggleRoute::Command(_) => Turn::Show(self.sheet(entry, Some(on))),
             ToggleRoute::Unavailable(why) => Turn::No(why),
         }
+    }
+
+    /// What happens when `to` is asked for a row of a file of the person.
+    #[must_use]
+    pub fn own(&self, entry: &Entry, to: Value) -> Turn {
+        if self.features.running_as_root {
+            Turn::No(AS_ROOT)
+        } else if writes(entry) && entry.accepts(&to) && self.known.blocked(entry, &to).is_none() {
+            Turn::Own(to)
+        } else {
+            Turn::No(NOT_HERE)
+        }
+    }
+
+    /// `to` for `entry` and what cannot stay on with it, in the same file: one write.
+    #[must_use]
+    pub fn asked(&self, entry: &Entry, to: &Value) -> Vec<Asked> {
+        let change = |name: &'static str, to: Value| Asked {
+            name,
+            from: self.known.value(name),
+            to,
+        };
+        let same_file =
+            |name: &str| soos_settings::entry(name).map(|e| e.store) == Some(entry.store);
+        let mut all = vec![change(entry.name, to.clone())];
+        let follows = self.known.follows(entry, to).into_iter();
+        all.extend(
+            follows
+                .filter(|other| same_file(other.name))
+                .map(|other| change(other.name, other.to)),
+        );
+        all
     }
 
     /// What happens when the person picks the choice of `entry` at this place.
@@ -706,32 +850,59 @@ impl Reading {
         if self.features.running_as_root {
             return Turn::No(AS_ROOT);
         }
-        let design = match entry.choices().get(index).map(|choice| &choice.value) {
-            Some(Value::Word(word)) if entry.name == DESIGN => Design::from_word(word),
+        let value = entry.choices().get(index).map(|choice| &choice.value);
+        let action = match (entry.name, value) {
+            (DESIGN, Some(Value::Word(word))) => {
+                Design::from_word(word).map(FeatureAction::SetLockDesign)
+            }
+            (DENSITY, Some(Value::Number(dots))) => u16::try_from(*dots)
+                .ok()
+                .and_then(Density::new)
+                .map(FeatureAction::SetEyesDensity),
+            (_, Some(value)) => return self.own(entry, value.clone()),
             _ => None,
         };
-        design.map_or(Turn::No("This cannot be changed here."), |design| {
-            Turn::Do(FeatureAction::SetLockDesign(design))
-        })
+        action.map_or(Turn::No(NOT_HERE), Turn::Do)
     }
 
     /// The question to ask before `entry` is turned on or off, when there is one: its title and
     /// what it means.
     #[must_use]
     pub fn question(&self, entry: &Entry, on: bool) -> Option<(&'static str, String)> {
-        let to = Value::Switch(on);
-        let own = self.known.questions(entry, &to);
-        if let Some(first) = own.first() {
+        self.question_to(entry, &Value::Switch(on))
+    }
+
+    /// The same for any value.
+    #[must_use]
+    pub fn question_to(&self, entry: &Entry, to: &Value) -> Option<(&'static str, String)> {
+        let own = self.known.questions(entry, to);
+        let changes = entry.kind == Kind::Administrator || writes(entry);
+        let lowers = |change: &Asked| {
+            soos_settings::entry(change.name)
+                .is_some_and(|entry| entry.lowers(change.from.as_ref(), &change.to))
+        };
+        let all = self.asked(entry, to);
+        let (title, mut text) = if let Some(first) = own.first() {
             let texts: Vec<&str> = own.iter().map(|question| question.text).collect();
-            return Some((first.title, texts.join(" ")));
-        }
-        let lowers = entry.kind == Kind::Administrator
-            && entry.lowers(self.known.value(entry.name).as_ref(), &to);
-        lowers.then(|| {
-            let state = if on { "On" } else { "Off" };
+            (first.title, texts.join(" "))
+        } else if changes && all.iter().any(lowers) {
+            let state = self.known.shown(entry, to);
             let change = format!("{}: {state}. {}", entry.title, entry.sentence);
             ("This lowers the protection of this PC", change)
-        })
+        } else {
+            return None;
+        };
+        // What goes off in the same write.
+        let with: Vec<&str> = all
+            .iter()
+            .skip(1)
+            .filter(|change| change.to == Value::Switch(false))
+            .filter_map(|change| Some(soos_settings::entry(change.name)?.title))
+            .collect();
+        if !with.is_empty() {
+            text.push_str(&format!(" This also turns off: {}.", with.join(", ")));
+        }
+        Some((title, text))
     }
 
     /// The commands of `entry`: to turn it on, to turn it off, or those that the row shows.
@@ -756,6 +927,18 @@ impl Reading {
                 title: entry.title,
                 text: why.to_owned(),
                 steps: vec![step(command)],
+                then: None,
+            };
+        }
+        let unseen = self
+            .not_sure(entry)
+            .filter(|_| on.is_none() && writes(entry));
+        if let Some(command) = unseen {
+            return Sheet {
+                title: entry.title,
+                text: "soos cannot see whether this is done. If it does not work:".to_owned(),
+                steps: vec![step(command)],
+                then: None,
             };
         }
         // The row itself shows the way to the other state, or all of them when it is not known.
@@ -772,6 +955,7 @@ impl Reading {
             Some(entry)
         };
         let by_hand = written
+            .filter(|entry| !writes(entry))
             .zip(on)
             .and_then(|(entry, on)| entry.by_hand(&Value::Switch(on)));
         if let Some(by_hand) = by_hand {
@@ -785,22 +969,12 @@ impl Reading {
         let (title, text) = on
             .and_then(|on| self.question(entry, on))
             .unwrap_or_else(|| (entry.title, entry.sentence.to_owned()));
-        Sheet { title, text, steps }
-    }
-
-    /// What `action` turns off besides its own row, for the message that says it.
-    #[must_use]
-    pub fn also_off(&self, action: FeatureAction) -> Option<String> {
-        let FeatureAction::DisableRemote(switch) = action else {
-            return None;
-        };
-        let others = switch.keys_to_clear().iter().skip(1);
-        let titles: Vec<&str> = others
-            .filter_map(|key| entry(&format!("remote.{key}")))
-            .filter(|other| self.known.on(other.name) == Some(true))
-            .map(|other| other.title)
-            .collect();
-        (!titles.is_empty()).then(|| format!("Also turned off: {}", titles.join(", ")))
+        Sheet {
+            title,
+            text,
+            steps,
+            then: None,
+        }
     }
 
     /// Who said after how many wrong passwords the alarm rings.

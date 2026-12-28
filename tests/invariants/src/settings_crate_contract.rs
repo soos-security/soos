@@ -2,7 +2,8 @@
 //!
 //! The crate holds the catalogue of the Settings page as data and pure functions: no I/O, no
 //! clock, no egui, no logging, `#![forbid(unsafe_code)]`, `soos-protocol` and `toml` only. The
-//! desktop app reads it, and later `soos-admin`; nothing that decides about a face does.
+//! desktop app reads it, and later `soos-admin`; nothing that decides about a face does. With `toml`
+//! comes `toml_edit`, the crate below it, which changes a text (GitHub #920.6).
 
 #![allow(
     clippy::unwrap_used,
@@ -71,13 +72,16 @@ fn test_dui59_the_crate_is_in_the_workspace() {
     assert!(read(&format!("{CRATE_DIR}/Cargo.toml")).contains(&format!("name = \"{PACKAGE}\"")));
 }
 
-/// DUI59: the rules of a business crate, and its two dependencies.
+/// DUI59: the rules of a business crate, and its three dependencies.
 #[test]
-fn test_dui59_no_unsafe_code_and_two_dependencies() {
+fn test_dui59_no_unsafe_code_and_three_dependencies() {
     assert!(read(&format!("{CRATE_DIR}/src/lib.rs")).contains("#![forbid(unsafe_code)]"));
     let manifest = read(&format!("{CRATE_DIR}/Cargo.toml"));
     assert!(manifest.contains("[lints]\nworkspace = true"));
-    assert_eq!(keys(&manifest, "dependencies"), ["soos-protocol", "toml"]);
+    assert_eq!(
+        keys(&manifest, "dependencies"),
+        ["soos-protocol", "toml", "toml_edit"]
+    );
     for table in [
         "dev-dependencies",
         "build-dependencies",

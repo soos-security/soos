@@ -23,7 +23,9 @@ the `~/.local/bin/soos-remote` of the account), never through a shell.
 |---|---|
 | `daemon_control` | State of `soos-daemon` (`systemctl show`), read by its own thread: `DaemonMonitor`, `DaemonState`, `PollThrottle` |
 | `privileged` | The administrator actions of the window (list, delete and save a profile, pause and resume the service) through `pkexec`, one at a time (`TaskRunner`); bounded output; the template goes through standard input, never through an argument; `password_not_given` tells a closed password window (126, 127) from a failure |
-| `feature_control` | State and change of each feature (`FeatureAction`, `FeatureRunner`, `probe_snapshot`); a key of `remote.toml` is only ever turned **off**, by an exact line edit checked by a parse and written atomically |
+| `feature_control` | State and change of each feature (`FeatureAction`, `FeatureRunner`, `probe_snapshot`), and the restart of the phone companion with its confirmation |
+| `own_settings` | Writes the settings of the person (`remote.toml`, `lights.toml`): see section 3.1 |
+| `camera_mode`, `camera_source`, `ipc_camera` | The pictures of the service and of the camera that the app opens itself, moved here from `soos-gui` as they were (GitHub #920.6), so that `soos-gui` stays under the size limit |
 | `onboarding` | The nine features of the tour: words, states, what a switch may do (`toggle_route`), the pages of the tour, the note that it was seen, and the bounded readers and writers of the person's own files |
 | `intruder_switch`, `lock_eyes_switch` | The intruder alarm (GitHub #743) and the eyes of the lock screen (GitHub #840) |
 | `phone_link` | The code that links a phone: runs `soos-remote phone`, reads the symbol (`Picture`), and follows it until a phone is linked or the code expires (`PhoneLink`, `Step`). What holds the code is wiped and prints nothing. Rules L1 to L8: `AI/architect_spec_desktop_interface.md` section 9 |
@@ -44,9 +46,10 @@ a program. A second request while a reading runs is kept and read once, afterwar
 
 | Item | Role |
 |---|---|
-| `Reading::row(entry)` | What the row says (`Says`: nothing, a value, or a note such as "Needs Notify my phone") and offers (`Acts`: nothing, a switch, or the two buttons "Turn on" and "Turn off" when the state is not known) |
-| `Reading::turn(entry, on)` | What a click does: `Do(FeatureAction)`, `Show(Sheet)` for what this version only does by command, `No(reason)` |
-| `Reading::question(entry, on)` | The question asked first when the change stops something else or lowers a protection |
+| `Reading::row(entry)` | What the row says (`Says`: nothing, a value, or a note such as "Needs Notify my phone") and offers (`Acts`: nothing, a switch, or a number with its range, a choice, or the two buttons "Turn on" and "Turn off" when the state is not known). `row_with` is the row while a value is on its way |
+| `Reading::turn(entry, on)` | What a click does: `Do(FeatureAction)`, `Own(Value)` for a file of the person, `Show(Sheet)` for what this version only does by command, `No(reason)` |
+| `Reading::own`, `Reading::asked` | Whether a value can be written now, and the changes of that write: the value, and what cannot stay on with it in the same file |
+| `Reading::question(entry, on)`, `question_to(entry, value)` | The question asked first when the change stops something else or lowers a protection |
 | `Reading::sheet(entry, on)` | The commands to copy, in order. The app never runs them |
 | `on_page(known, entry)` | Leaves out the rows of the catalogue that this version of the app cannot do yet: nothing is offered that does not work |
 | `done(action)` | What is said once a change has succeeded |
@@ -57,12 +60,33 @@ Rules:
 - `daemon.toml` that only root can read is "Protected"; opening the page never asks for a password.
 - After a change of `remote.toml` the phone companion must start again; until systemd confirms it, the values of that
   file are not known.
-- Turning something on for the phone is a command, never a click: the same rule as before (ADR 2026-10-13 "First-Run
-  Onboarding Tour and GUI Feature Switches in `soos-gui`").
-- "Reach this PC from anywhere" is not turned off while `locate_funnel` is on: `soos-remote` would refuse to start with
-  the key that is left. The way to turn that one off is shown first. The file is checked again just before it is
-  written, because its values may not be known on the page: it is then left as it is.
+- A setting of the person is written by the app, both ways, after its question when it lowers a protection
+  (ADR 2026-12-28 "The App Writes the Settings of the Person"). A row whose need is not met stays closed.
+- "Reach this PC from anywhere" needs Tailscale first, which is another program: its commands are shown, and the last button
+  turns the row on. Turned off, "Find it over the Internet" goes off in the same write, and the command that removes
+  the public address is shown.
 - An app that runs as root never changes the files of the person.
+
+### 3.1 Writing (`own_settings`)
+
+`Waiting` (in the memory of the window) holds what was asked. A change waits 0.7 s for the next one, so several of them are
+one write, and two writes keep 2.5 s between them: systemd starts a unit at most five times in ten seconds. Then
+`FeatureAction::SaveOwn` runs on the thread of the features:
+
+1. The file and its folder must be the person's own and not writable by others; a link is never followed; the
+   lock file `remote.toml.bak-app.lock` keeps a second window out. Root is refused before anything is read.
+2. Every change carries the value that the page showed. If the file holds another one, nothing is written.
+3. `soos_settings::edit` makes the new text, which goes to `remote.toml.bak-app` (0600).
+4. `soos-remote --config <that file> check-config` must answer exactly `soos-remote-config: accepted`. An older companion
+   does not know the command: nothing is written and the message says to update soos.
+5. The file takes the place of the old one by a rename, if that one still holds the text that was read.
+6. The companion restarts if it was running, and the app looks whether it stays up. When it stopped, the previous text
+   is put back and it starts again, unless the changes only closed something: those stay, because
+   putting the old file back would open it again.
+
+A restart that is not confirmed is not a failure: the rows are then not known until it is. Closing the window waits
+for a change on its way, at most 15 s. No message repeats what a file holds. Audit: section 11.4 of
+`AI/architect_spec_desktop_interface.md`; matrix DUI140 to DUI149.
 
 ## 4. Preferences (`preferences`)
 
@@ -81,7 +105,7 @@ The file holds no name, no picture and nothing about faces.
 
 ## 5. Tests
 
-The tests of these modules stay in `crates/gui/tests/it/` (`feature_control_tests.rs`, `onboarding_*_tests.rs`,
+The tests of these modules stay in `crates/gui/tests/it/` (`feature_control_tests.rs`, `own_settings_tests.rs`, `onboarding_*_tests.rs`,
 `intruder_switch_tests.rs`, `lock_eyes_switch_tests.rs`, `settings_state_tests.rs`): they reach the modules through
 `soos_gui`, which also proves that the names of the public interface did not change. Matrix DUI60 to DUI63 and the rows
 of the features named above.

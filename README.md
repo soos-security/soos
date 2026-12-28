@@ -372,14 +372,14 @@ strong as the weakest path you leave enabled; turn off the ones you do not need.
   needs a fresh passkey check with user verification, and every camera view and every ring starts with one.
   Ringing the PC from the phone (`ring`) is on after setup: it plays one alarm on the PC at the volume you
   choose, restores the previous volume afterwards, and asks a passkey check for every ring; turn it off
-  with `ring = false` in `remote.toml` or `setup.sh --ring off` (the `soos` app has no switch for it). On the tailnet,
-  status and lock need no passkey. Funnel, remote unlock, the camera view, push and offline alerts each have an
-  off switch in the `soos` app (its **Settings** page, and its first-run
+  in Settings of the `soos` app or with `setup.sh --ring off`. On the tailnet,
+  status and lock need no passkey. Funnel, remote unlock, the camera view, the ring, the failed-password alerts, push and offline alerts each have an
+  on and off switch in the `soos` app (its **Settings** page, and its first-run
   tour; the phone tour of the web app switches nothing and
   only says where each feature is turned off); turning Funnel or the camera view off there also sets
   `camera_view_funnel` to `false`, and turning push off also sets `offline_alerts` to `false`. Turning Funnel
   off there refuses every Funnel request with `403` but leaves the public Funnel listener published until you
-  remove it with the Tailscale command that its row in Settings shows. The failed-password alerts have no switch there. These offline alerts are the back-online
+  remove it with the Tailscale command that its row in Settings shows. These offline alerts are the back-online
   notifications sent by `soos-remote` (`offline_alerts`, [`Docs/REMOTE_COMPANION.md`](Docs/REMOTE_COMPANION.md)
   §2j "Offline history"); the Android app has its own PC offline alerts, a background check of the PC
   that stays off until it is turned on, and is turned off, on its pairing screen (§2o "Android app"). In

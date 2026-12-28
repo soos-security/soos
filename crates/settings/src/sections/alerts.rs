@@ -20,7 +20,9 @@ pub(super) const ALLOW_LOCATION: Command = Command {
 
 pub(super) const SECTION: Section = Section {
     title: "Alerts and view",
-    sentence: "What your phone can see and hear about this PC.",
+    sentence:
+        "What your phone can see and hear about this PC. A change here signs the phone page out \
+               and ends a camera view.",
     groups: &[
         Group {
             title: "Alerts",

@@ -86,8 +86,9 @@ use soos_remote::unlock_grant::DaemonUnlockGrantClient;
 use soos_remote::unlock_history::{boot_pause, HistoryWiring, HISTORY_PAUSE};
 use soos_remote::unlock_permit::DaemonUnlockPermitClient;
 use soos_remote::{
-    CAMERA_DAEMON_SOCKET_PATH, EXIT_CONFIG, EXIT_RUNTIME, KILL_SWITCH_PATH, MAX_PASSKEYS,
-    MAX_PUSH_SUBSCRIPTIONS, RUNTIME_SHUTDOWN_TIMEOUT_MS, STORE_LOCK_TIMEOUT_MS,
+    CAMERA_DAEMON_SOCKET_PATH, CONFIG_ACCEPTED, CONFIG_REFUSED, EXIT_CONFIG, EXIT_RUNTIME,
+    KILL_SWITCH_PATH, MAX_PASSKEYS, MAX_PUSH_SUBSCRIPTIONS, RUNTIME_SHUTDOWN_TIMEOUT_MS,
+    STORE_LOCK_TIMEOUT_MS,
 };
 use soos_ring::tools::START_DEADLINE_MS;
 use soos_ring::{NoopObserver, RestoreFile, RingControl, RingSupervisor, SystemSink};
@@ -118,6 +119,9 @@ enum Command {
     /// Print one QR code that pairs the phone: it opens https://<rp_id>/#enroll=<code> with a
     /// fresh one-time code (valid 5 minutes, single use) to create the passkey and open the app.
     Phone,
+    /// Read the configuration as the service does at its start, and do nothing else: exit 0 and
+    /// one line when it is accepted, 78 when it is refused.
+    CheckConfig,
     /// List or remove the registered passkeys.
     Passkeys {
         #[command(subcommand)]
@@ -220,12 +224,13 @@ fn main() -> ExitCode {
             }
         },
     };
+    let checks = matches!(args.command, Some(Command::CheckConfig));
     let runtime_dir = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let config = match load_config(&config_path, runtime_dir.as_deref()) {
         Ok(config) => config,
         Err(err) => {
             error!(%err, "configuration refused");
-            return ExitCode::from(EXIT_CONFIG);
+            return refused(checks);
         }
     };
     // The optional `[android]` override (ADR 2026-12-11), never logged: `load_config` has already
@@ -243,24 +248,25 @@ fn main() -> ExitCode {
             ),
             Ok(_) => {
                 error!("configuration changed during start-up");
-                return ExitCode::from(EXIT_CONFIG);
+                return refused(checks);
             }
             Err(err) => {
                 error!(%err, "configuration refused");
-                return ExitCode::from(EXIT_CONFIG);
+                return refused(checks);
             }
         };
     let credentials_path = match resolve_credentials_path(&config.auth, &config_path) {
         Ok(path) => path,
         Err(err) => {
             error!(%err, "configuration refused");
-            return ExitCode::from(EXIT_CONFIG);
+            return refused(checks);
         }
     };
 
     match args.command {
         Some(Command::EnrollCode) => enroll_code(&config, uid),
         Some(Command::Phone) => phone(&config, uid),
+        Some(Command::CheckConfig) => say_lines(&[CONFIG_ACCEPTED.to_owned()]),
         Some(Command::Passkeys { action }) => passkeys(action, &config_path, credentials_path, uid),
         Some(Command::Push { action }) => push_command(action, &credentials_path, uid),
         Some(Command::Sessions {
@@ -339,6 +345,14 @@ fn say(text: &str) -> Result<(), std::io::Error> {
     let mut out = stdout.lock();
     writeln!(out, "{text}")?;
     out.flush()
+}
+
+/// The configuration is refused: `check-config` says it on stdout, in one fixed line.
+fn refused(checks: bool) -> ExitCode {
+    if checks {
+        let _ = say(CONFIG_REFUSED);
+    }
+    ExitCode::from(EXIT_CONFIG)
 }
 
 /// `soos-remote enroll-code`: a fresh 5-minute single-use code, written (hashed) to the

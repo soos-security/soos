@@ -10,6 +10,7 @@
 //!   read. What cannot be read is unknown, never a default.
 //! - [`Known`] holds everything the page knows about this PC and answers from all of it together:
 //!   the state of a row, what a change asks first, what is written with it.
+//! - [`edit`] gives the text of a file of the person with other values, and nothing else moved.
 //! - [`search`] finds the rows of a text.
 //!
 //! Nothing here opens a file, looks at a clock, starts a process, draws or logs. Numbers are whole
@@ -19,6 +20,7 @@
 
 mod catalogue;
 mod change;
+mod edit;
 mod known;
 mod read;
 mod search;
@@ -29,6 +31,7 @@ pub use catalogue::{
     Range, Reads, Section, Store, Unit, Value, Weaker, When, DAEMON_FILE, LIGHTS_FILE, REMOTE_FILE,
 };
 pub use change::{ByHand, Change, Offer};
+pub use edit::{edit, EditError};
 pub use known::{Known, State, Values};
 pub use read::{read_daemon, read_lights, read_remote, Account};
 pub use search::{search, Found};

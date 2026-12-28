@@ -236,7 +236,7 @@ Lock when my security key is unplugged. Works with a registered FIDO2 key, not w
   found with: removal unplug yubikey hardware token
 
 == Phone
-Lock and unlock this PC from your phone.
+Lock and unlock this PC from your phone. A change here signs the phone page out.
 
 -- Linked phones
 
@@ -421,7 +421,7 @@ Unlock with a tap on my phone. When this PC is locked and the paired phone is ne
   found with: proximity bluetooth android
 
 == Alerts and view
-What your phone can see and hear about this PC.
+What your phone can see and hear about this PC. A change here signs the phone page out and ends a camera view.
 
 -- Alerts
 

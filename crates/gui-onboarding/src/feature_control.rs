@@ -9,8 +9,8 @@
 //!   `soos-admin` call, so the Polkit dialog is the dedicated `org.soos.admin` action;
 //! - the user companion through the user's own systemd manager (`systemctl --user`), never as
 //!   root;
-//! - `soos-remote` keys are only ever turned off, by an exact line edit verified by a TOML parse
-//!   and written atomically (mode 0600, never through a symbolic link).
+//! - the settings of the person through [`crate::own_settings`]: a small edit, checked by
+//!   `soos-remote` before it is written.
 //!
 //! The GUI process itself never writes a root-owned file. Probes only read.
 
@@ -28,6 +28,7 @@ use crate::onboarding::{
     read_user_file_bounded, soos_config_file, FeatureSnapshot, RemoteConfigState, RemoteKeys,
     UnitState, UserFileError,
 };
+use crate::own_settings::Asked;
 use crate::privileged::{
     read_bounded, refusal, Notify, PKEXEC_PROGRAM, SOOS_ADMIN_PROGRAM, SYSTEMCTL_PROGRAM,
 };
@@ -46,6 +47,8 @@ pub const NETWORK_LOCK_RFKILL_PATH: &str = "/etc/udev/rules.d/72-soos-network-lo
 pub const DAEMON_CONFIG_PATH: &str = "/etc/soos/daemon.toml";
 /// The phone companion user unit.
 pub const REMOTE_UNIT: &str = "soos-remote.service";
+/// The user unit of the lights of the alarm.
+pub const LIGHTS_UNIT: &str = "soos-lights.service";
 /// Largest `remote.toml` read (the `soos-remote` limit).
 pub const MAX_REMOTE_CONFIG_BYTES: u64 = 16_384;
 /// Largest `systemctl --user show` output read.
@@ -90,49 +93,8 @@ impl SystemFlag {
     }
 }
 
-/// A `soos-remote` feature the GUI can turn off.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RemoteSwitch {
-    /// `allow_unlock`.
-    Unlock,
-    /// `allow_funnel`.
-    Funnel,
-    /// `push_notifications`.
-    Push,
-    /// `camera_view`.
-    CameraView,
-    /// `offline_alerts`.
-    OfflineAlerts,
-}
-
-impl RemoteSwitch {
-    /// The key of the feature.
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Unlock => "allow_unlock",
-            Self::Funnel => "allow_funnel",
-            Self::Push => "push_notifications",
-            Self::CameraView => "camera_view",
-            Self::OfflineAlerts => "offline_alerts",
-        }
-    }
-
-    /// Keys set to `false` when the feature is turned off: the key itself, then the keys
-    /// `soos-remote` refuses without it (`camera_view_funnel` needs `camera_view` and
-    /// `allow_funnel`; `offline_alerts` needs `push_notifications`, exit 78 otherwise).
-    pub fn keys_to_clear(self) -> &'static [&'static str] {
-        match self {
-            Self::Unlock => &["allow_unlock"],
-            Self::Funnel => &["allow_funnel", "camera_view_funnel"],
-            Self::Push => &["push_notifications", "offline_alerts"],
-            Self::CameraView => &["camera_view", "camera_view_funnel"],
-            Self::OfflineAlerts => &["offline_alerts"],
-        }
-    }
-}
-
 /// A request carried out by [`FeatureRunner`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeatureAction {
     /// Probe every feature (never writes).
     Refresh,
@@ -148,8 +110,14 @@ pub enum FeatureAction {
         /// Target state.
         enabled: bool,
     },
-    /// Turn a `soos-remote` feature off in `remote.toml`, then restart the companion.
-    DisableRemote(RemoteSwitch),
+    /// Write these settings of the person, all of one file, and restart its service (GitHub
+    /// #920); refused as root.
+    SaveOwn(Vec<Asked>),
+    /// Start and enable, or stop and disable, the lights of the alarm (GitHub #920); refused as
+    /// root.
+    SetLights(bool),
+    /// How many dots the eyes of the lock screen have; refused as root.
+    SetEyesDensity(soos_lock_eyes::Density),
     /// Install or remove the Wi-Fi lock through `pkexec soos-admin network-lock`.
     SetNetworkLock {
         /// Target state.
@@ -170,7 +138,7 @@ pub enum FeatureAction {
 
 impl FeatureAction {
     /// Whether the action opens a Polkit dialog.
-    pub fn is_privileged(self) -> bool {
+    pub fn is_privileged(&self) -> bool {
         matches!(
             self,
             Self::SetSystemFlag { .. } | Self::SetNetworkLock { .. }
@@ -242,6 +210,22 @@ pub fn companion_command(enabled: bool) -> (&'static str, Vec<String>) {
 /// `systemctl --user try-restart soos-remote.service` (restarts only a running unit).
 pub fn companion_restart_command() -> (&'static str, Vec<String>) {
     user_systemctl(&["try-restart", REMOTE_UNIT])
+}
+
+/// `systemctl --user restart soos-remote.service`: starts it too when it has stopped.
+pub(crate) fn companion_start_again_command() -> (&'static str, Vec<String>) {
+    user_systemctl(&["restart", REMOTE_UNIT])
+}
+
+/// `systemctl --user enable|disable --now soos-lights.service`.
+pub fn lights_command(enabled: bool) -> (&'static str, Vec<String>) {
+    let verb = if enabled { "enable" } else { "disable" };
+    user_systemctl(&[verb, "--now", LIGHTS_UNIT])
+}
+
+/// `systemctl --user try-restart soos-lights.service`.
+pub(crate) fn lights_restart_command() -> (&'static str, Vec<String>) {
+    user_systemctl(&["try-restart", LIGHTS_UNIT])
 }
 
 /// `systemctl --user show --property=LoadState --property=ActiveState soos-remote.service`.
@@ -322,7 +306,7 @@ pub enum CompanionState {
 
 impl CompanionState {
     /// Fixed word used in user-facing messages.
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Self::Running => "running",
             Self::Changing => "changing",
@@ -549,164 +533,6 @@ pub fn read_remote_config(path: &Path) -> RemoteConfigState {
     }
 }
 
-/// Why `remote.toml` was not edited.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum RemoteEditError {
-    /// A table other than one `[android]` table (another table, a sub-table, an array of
-    /// tables, a quoted header), or a key of the switch inside a table.
-    #[error(
-        "remote.toml uses a layout the GUI does not edit (a table other than [android], or \
-         the key inside a table)"
-    )]
-    UnsupportedLayout,
-    /// The key has a value other than `true` / `false` on its line.
-    #[error("remote.toml sets `{0}` to a value that is not true or false")]
-    UnsupportedValue(&'static str),
-    /// The file is not valid TOML.
-    #[error("remote.toml is not valid TOML")]
-    Invalid,
-    /// The edited text did not verify (nothing written).
-    #[error("the edited remote.toml did not verify")]
-    VerifyFailed,
-    /// `soos-remote` would not start with the edited file (nothing written).
-    #[error("“Find it over the Internet” needs this: turn it off first (locate_funnel = false)")]
-    LocateFunnelFirst,
-}
-
-/// Splits `<ws>key<ws>=<ws>rest` and returns `(indent, key, rest)` for a bare key line.
-fn split_key_line(line: &str) -> Option<(&str, &str, &str)> {
-    let trimmed = line.trim_start();
-    let indent = line.get(..line.len().saturating_sub(trimmed.len()))?;
-    let eq = trimmed.find('=')?;
-    let key = trimmed.get(..eq)?.trim_end();
-    if key.is_empty()
-        || !key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return None;
-    }
-    let rest = trimmed.get(eq.saturating_add(1)..)?.trim_start();
-    Some((indent, key, rest))
-}
-
-/// Value of `rest` when it is `true`/`false` optionally followed by a `#` comment; returns the
-/// boolean and the comment part (with its leading whitespace).
-fn bool_with_comment(rest: &str) -> Option<(bool, &str)> {
-    let (value, tail) = match rest.strip_prefix("true") {
-        Some(tail) => (true, tail),
-        None => (false, rest.strip_prefix("false")?),
-    };
-    let after = tail.trim_start();
-    if after.is_empty() || after.starts_with('#') {
-        Some((value, tail.trim_end_matches(['\r'])))
-    } else {
-        None
-    }
-}
-
-/// Top-level key of the optional Android app override of `soos-remote` (ADR 2026-12-11).
-const ANDROID_TABLE: &str = "android";
-
-/// `true` when `trimmed` (a line without its leading whitespace) is exactly the `[android]`
-/// table header, optionally spaced inside the brackets and followed by a `#` comment.
-fn is_android_header(trimmed: &str) -> bool {
-    let Some(inner) = trimmed.strip_prefix('[') else {
-        return false;
-    };
-    let Some(close) = inner.find(']') else {
-        return false;
-    };
-    let (name, rest) = (inner.get(..close), inner.get(close.saturating_add(1)..));
-    let (Some(name), Some(rest)) = (name, rest) else {
-        return false;
-    };
-    let rest = rest.trim();
-    name.trim() == ANDROID_TABLE && (rest.is_empty() || rest.starts_with('#'))
-}
-
-/// Turns `keys` off in `remote.toml` text by rewriting each top-level `key = true` line to
-/// `key = false`. Returns `Ok(None)` when nothing changes; never adds a key and never touches
-/// another line. The only table allowed is one `[android]` table (GitHub #429): the lines above
-/// it are edited, the table itself is copied byte for byte. The result is verified by a TOML
-/// parse: every target key reads `false` or is absent and every other key, `[android]`
-/// included, is unchanged.
-///
-/// # Errors
-///
-/// [`RemoteEditError`] when the text is not valid TOML, uses a table other than `[android]`
-/// or has a target key inside a table, sets a target key to a value the edit does not handle, or the
-/// edited text does not verify.
-pub fn disable_remote_keys(
-    text: &str,
-    keys: &[&'static str],
-) -> Result<Option<String>, RemoteEditError> {
-    let original: toml::Table = text.parse().map_err(|_| RemoteEditError::Invalid)?;
-    let mut out = String::with_capacity(text.len());
-    let mut changed = false;
-    let mut in_table = false;
-    for line in text.split_inclusive('\n') {
-        let (body, newline) = match line.strip_suffix('\n') {
-            Some(body) => (body, "\n"),
-            None => (line, ""),
-        };
-        let trimmed = body.trim_start();
-        if trimmed.starts_with('[') {
-            if in_table || !is_android_header(trimmed) {
-                return Err(RemoteEditError::UnsupportedLayout);
-            }
-            in_table = true;
-            out.push_str(line);
-            continue;
-        }
-        let target = split_key_line(body).and_then(|(indent, key, rest)| {
-            keys.iter().find(|k| **k == key).map(|k| (indent, *k, rest))
-        });
-        match target {
-            Some(_) if in_table => return Err(RemoteEditError::UnsupportedLayout),
-            Some((indent, key, rest)) => match bool_with_comment(rest) {
-                Some((true, comment)) => {
-                    out.push_str(indent);
-                    out.push_str(key);
-                    out.push_str(" = false");
-                    out.push_str(comment);
-                    out.push_str(newline);
-                    changed = true;
-                }
-                Some((false, _)) => out.push_str(line),
-                None => return Err(RemoteEditError::UnsupportedValue(key)),
-            },
-            None => out.push_str(line),
-        }
-    }
-    let edited: toml::Table = out.parse().map_err(|_| RemoteEditError::VerifyFailed)?;
-    for key in keys {
-        match edited.get(*key) {
-            None | Some(toml::Value::Boolean(false)) => {}
-            Some(_) => return Err(RemoteEditError::VerifyFailed),
-        }
-    }
-    let others_equal = original
-        .iter()
-        .filter(|(k, _)| !keys.contains(&k.as_str()))
-        .all(|(k, v)| edited.get(k) == Some(v))
-        && edited.keys().all(|k| original.contains_key(k));
-    if !others_equal {
-        return Err(RemoteEditError::VerifyFailed);
-    }
-    if changed {
-        Ok(Some(out))
-    } else {
-        Ok(None)
-    }
-}
-
-/// Whether the top-level `key` of `text` is `true`.
-fn still_on(text: &str, key: &str) -> bool {
-    text.parse::<toml::Table>()
-        .is_ok_and(|table| table.get(key) == Some(&toml::Value::Boolean(true)))
-}
-
 /// Writes `contents` over the user file `path` atomically (fresh 0600 temporary file in the same
 /// directory, `fsync`, rename). Refuses a symbolic link and a missing parent directory.
 ///
@@ -923,10 +749,21 @@ pub trait FeatureExecutor: Send + Sync {
     fn execute(&self, action: FeatureAction) -> FeatureOutcome;
 }
 
+/// How the companion is after a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum After {
+    /// It runs, or it did not run before and was not to be started.
+    Runs,
+    /// It stopped.
+    Stopped(CompanionState),
+    /// Its state could not be read, or it was still changing.
+    NotConfirmed,
+}
+
 /// Production executor.
 pub struct SystemFeatureExecutor {
-    paths: FeaturePaths,
-    runner: Arc<dyn ProgramRunner>,
+    pub(crate) paths: FeaturePaths,
+    pub(crate) runner: Arc<dyn ProgramRunner>,
     restart_check: Option<RestartCheck>,
     /// `CLOCK_MONOTONIC` microseconds of a `remote.toml` write whose restart is not confirmed
     /// (`u64::MAX` when the clock could not be read: only a stopped unit clears it).
@@ -959,14 +796,19 @@ impl SystemFeatureExecutor {
         self
     }
 
-    fn unconfirmed_write(&self) -> Option<u64> {
+    pub(crate) fn unconfirmed_write(&self) -> Option<u64> {
         *self
             .unconfirmed_write
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn set_unconfirmed_write(&self, value: Option<u64>) {
+    /// `remote.toml` was written now; a process that runs may hold the previous one.
+    pub(crate) fn wrote_now(&self) {
+        self.set_unconfirmed_write(Some(monotonic_now_us().unwrap_or(u64::MAX)));
+    }
+
+    pub(crate) fn set_unconfirmed_write(&self, value: Option<u64>) {
         *self
             .unconfirmed_write
             .lock()
@@ -1024,7 +866,7 @@ impl SystemFeatureExecutor {
     }
 
     /// Polls the unit after a restart; only `Running` at the last poll confirms it.
-    fn confirm_restart(&self, check: RestartCheck) -> Result<(), String> {
+    fn confirm_restart(&self, check: RestartCheck) -> After {
         let mut last = CompanionState::Unknown;
         for _ in 0..check.polls {
             thread::sleep(check.interval);
@@ -1033,20 +875,17 @@ impl SystemFeatureExecutor {
                 last,
                 CompanionState::Failed | CompanionState::Inactive | CompanionState::AutoRestart
             ) {
-                return Err(format!(
-                    "Saved, but soos-remote stopped after the restart ({}): see journalctl --user -u soos-remote",
-                    last.word()
-                ));
+                return After::Stopped(last);
             }
         }
         if last == CompanionState::Running {
-            Ok(())
+            After::Runs
         } else {
-            Err("Saved, but soos-remote was not confirmed running after the restart".to_string())
+            After::NotConfirmed
         }
     }
 
-    fn run_checked(
+    pub(crate) fn run_checked(
         &self,
         (program, args): (&'static str, Vec<String>),
         deadline: Option<Duration>,
@@ -1066,59 +905,27 @@ impl SystemFeatureExecutor {
         }
     }
 
-    fn disable_remote(&self, switch: RemoteSwitch) -> Result<(), String> {
-        if self.paths.running_as_root {
-            return Err("This app runs as root: edit remote.toml as your own user".to_string());
-        }
-        let path = self
-            .paths
-            .remote_config
-            .as_deref()
-            .ok_or_else(|| "no configuration directory is known for this user".to_string())?;
-        let text = read_user_text(path)?.ok_or_else(|| "remote.toml does not exist".to_string())?;
-        let edited =
-            disable_remote_keys(&text, switch.keys_to_clear()).map_err(|e| e.to_string())?;
-        // The page asks for it first; it cannot when the file was not readable there.
-        if switch == RemoteSwitch::Funnel && still_on(&text, "locate_funnel") {
-            return Err(RemoteEditError::LocateFunnelFirst.to_string());
-        }
-        match edited {
-            Some(edited) => {
-                write_user_file_atomically(path, &edited)?;
-                // From here until a confirmed restart, a running process may hold the old keys.
-                self.set_unconfirmed_write(Some(monotonic_now_us().unwrap_or(u64::MAX)));
-            }
-            // Already off, but an earlier write is unconfirmed: retry the restart (#549).
-            None if self.unconfirmed_write().is_some() => {}
-            None => return Ok(()),
-        }
-        let result = self.restart_after_write();
-        if result.is_ok() {
-            self.set_unconfirmed_write(None);
-        }
-        result
-    }
-
-    /// `try-restart` after a `remote.toml` write, confirmed with the [`RestartCheck`] if any.
-    fn restart_after_write(&self) -> Result<(), String> {
+    /// Runs `command`, which restarts the companion after a write, and looks whether it stays up.
+    pub(crate) fn restart_after_write(
+        &self,
+        command: (&'static str, Vec<String>),
+    ) -> Result<After, String> {
         let check = self.restart_check.map(RestartCheck::clamped);
         // `try-restart` restarts nothing when the unit is stopped, failed or stopping.
-        let was_running = check.map(|c| {
-            !matches!(
-                self.companion_state(c.call_timeout),
-                CompanionState::Inactive | CompanionState::Failed | CompanionState::Stopping
-            )
+        let starts = command != companion_restart_command();
+        let will_run = check.map(|c| {
+            starts
+                || !matches!(
+                    self.companion_state(c.call_timeout),
+                    CompanionState::Inactive | CompanionState::Failed | CompanionState::Stopping
+                )
         });
-        self.run_checked(
-            companion_restart_command(),
-            Some(USER_SYSTEMCTL_TIMEOUT),
-            "restart soos-remote",
-        )
-        .map_err(|e| format!("Saved, but soos-remote did not restart: {e}"))?;
-        match (check, was_running) {
+        self.run_checked(command, Some(USER_SYSTEMCTL_TIMEOUT), "restart soos-remote")
+            .map_err(|e| format!("Saved, but soos-remote did not restart: {e}"))?;
+        Ok(match (check, will_run) {
             (Some(check), Some(true)) => self.confirm_restart(check),
-            _ => Ok(()),
-        }
+            _ => After::Runs,
+        })
     }
 
     fn apply(&self, action: FeatureAction) -> Result<(), String> {
@@ -1159,7 +966,25 @@ impl SystemFeatureExecutor {
                     },
                 )
             }
-            FeatureAction::DisableRemote(switch) => self.disable_remote(switch),
+            FeatureAction::SaveOwn(asked) => self.save_own(&asked),
+            FeatureAction::SetLights(enabled) => {
+                if self.paths.running_as_root {
+                    return Err(crate::settings_state::AS_ROOT.to_owned());
+                }
+                self.run_checked(
+                    lights_command(enabled),
+                    Some(USER_SYSTEMCTL_TIMEOUT),
+                    if enabled {
+                        "start the lights of the alarm"
+                    } else {
+                        "stop the lights of the alarm"
+                    },
+                )
+            }
+            FeatureAction::SetEyesDensity(density) => {
+                crate::lock_eyes_switch::set_eyes_density(&self.paths, density)
+                    .map_err(str::to_owned)
+            }
             FeatureAction::SetIntruderAlarm(armed) => {
                 crate::intruder_switch::set_intruder_alarm(&self.paths, armed)
             }
@@ -1182,8 +1007,8 @@ impl FeatureExecutor for SystemFeatureExecutor {
         match action {
             FeatureAction::Refresh => FeatureOutcome::Refreshed(self.probe()),
             other => FeatureOutcome::Applied {
+                result: self.apply(other.clone()),
                 action: other,
-                result: self.apply(other),
             },
         }
     }
@@ -1239,10 +1064,11 @@ impl FeatureRunner {
         let executor = Arc::clone(&self.executor);
         let notify = Arc::clone(&self.notify);
         let tx = self.tx.clone();
+        let given = action.clone();
         let handle = thread::Builder::new()
             .name("soos-gui-features".to_string())
             .spawn(move || {
-                let outcome = executor.execute(action);
+                let outcome = executor.execute(given);
                 let _ = tx.send(outcome);
                 notify();
             })?;
@@ -1282,7 +1108,7 @@ impl FeatureRunner {
                 if let Some((_, action)) = self.in_flight.as_ref() {
                     if *action != FeatureAction::Refresh {
                         outcomes.push(FeatureOutcome::Applied {
-                            action: *action,
+                            action: action.clone(),
                             result: Err("The feature change stopped unexpectedly.".to_string()),
                         });
                     }

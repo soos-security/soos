@@ -72,7 +72,7 @@ fn test_lkd13_the_row_shows_and_changes_the_design() {
             }
         );
         let action = FeatureAction::SetLockDesign(design);
-        assert_eq!(pc.choose(row(), index), Turn::Do(action));
+        assert_eq!(pc.choose(row(), index), Turn::Do(action.clone()));
         assert!(!action.is_privileged());
         let title = row().choices().get(index).unwrap().title;
         assert_eq!(done(action), format!("Lock screen design is {title}"));

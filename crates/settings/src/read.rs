@@ -60,7 +60,7 @@ pub fn read_lights(text: &str) -> Values {
 }
 
 /// The rows and keys of one file.
-fn read_keys(file: &Table, store: Store) -> Values {
+pub(crate) fn read_keys(file: &Table, store: Store) -> Values {
     entries()
         .chain(&KEYS)
         .filter(|entry| entry.store == store)

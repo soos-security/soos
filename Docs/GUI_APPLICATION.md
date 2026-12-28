@@ -351,18 +351,14 @@ DUI67); the texts themselves stay in `onboarding::Feature`, shared with the phon
 | Face unlock | `pkexec soos-admin face disable` (creates `/etc/soos/disabled`) | `pkexec soos-admin face enable` (removes `/etc/soos/disabled`) |
 | Presence auto-unlock | `pkexec soos-admin presence disable` (creates `/etc/soos/presence.disable`) | `pkexec soos-admin presence enable` (removes `/etc/soos/presence.disable`); shown command when `daemon.toml` disables it; unavailable while face unlock is off |
 | Phone companion | `systemctl --user disable --now soos-remote.service` | `systemctl --user enable --now soos-remote.service` (masked unit: unmask command) |
-| Remote unlock, Internet access, push alerts, camera view, offline alerts | `remote.toml` key set to `false` (with `camera_view_funnel` when it depends on it, and `offline_alerts` when push alerts are turned off, because `soos-remote` refuses offline alerts without push), then `systemctl --user try-restart soos-remote.service`; a file ending with an `[android]` table is edited above it (see below) | shown key and restart command, with the prerequisites `soos-remote` checks |
+| Remote unlock, Internet access, push alerts, camera view, offline alerts, and every other key of `remote.toml` and `lights.toml` with a row in Settings | written by the app with what depends on it, checked by `soos-remote check-config`, then `systemctl --user try-restart` (`Docs/GUI_ONBOARDING_CRATE.md` section 3.1) | the same, after a question when it lowers a protection; for Internet access the Tailscale commands come first |
+| Lights of the alarm | `systemctl --user disable --now soos-lights.service` | `systemctl --user enable --now soos-lights.service` |
 | Wi-Fi lock | `pkexec soos-admin network-lock uninstall` | `pkexec soos-admin network-lock install` only when the rfkill rule is known to be absent; otherwise the `--rfkill` command is shown |
 
-  **`remote.toml` with an `[android]` table** (GitHub #429): the edit
-  (`feature_control::disable_remote_keys`) changes only top-level `key = true` lines and copies
-  one `[android]` table (header optionally spaced inside the brackets, optional `#` comment) byte
-  for byte; the TOML verification also checks that `[android]` is unchanged. Remote unlock, push
-  alerts, offline alerts, the camera view and Internet access (with their dependent keys) can
-  therefore be turned off: `[android]` is an optional override of the built-in Android app and
-  no longer requires `allow_funnel` (ADR 2026-12-11, GitHub #735). Any other table, a sub-table, an array of
-  tables, a quoted header or a key of the switch inside a table is still refused
-  (`RemoteEditError::UnsupportedLayout`), and nothing is written or restarted on a refusal.
+  **`remote.toml` with an `[android]` table** (GitHub #429): the edit (`soos_settings::edit`) moves
+  only the asked top-level keys; the table and everything else stay byte for byte (GitHub #920.6: the
+  editor before worked on lines and refused any other table). `soos-remote check-config` says
+  whether the companion accepts the file, before it is written.
 
   Internet access off sets `allow_funnel = false`, so every Funnel request is refused with
   `403`, but Tailscale keeps the public Funnel listener published and the request head is still
@@ -373,8 +369,8 @@ DUI67); the texts themselves stay in `onboarding::Feature`, shared with the phon
   The GUI process never writes a root-owned file: root changes run under `pkexec` (Polkit
   administrator authentication) with fixed argument vectors and absolute programs
   (`TOUCH_PROGRAM`, `RM_PROGRAM`, `SOOS_ADMIN_PROGRAM`, which follows `SOOS_BINDIR` like
-  `SOOS_ENROLL_PROGRAM`), over a closed set of two flag paths. Running as root, user-level
-  switches are shown as commands. Only one Polkit dialog is open at a time across the
+  `SOOS_ENROLL_PROGRAM`), over a closed set of two flag paths. Running as root, the settings of
+  the person say "Open soos as your own user to change this.". Only one Polkit dialog is open at a time across the
   `TaskRunner` and the `FeatureRunner` (`SoosApp::submit_task`); the tour cannot be closed while
   an action is pending.
 - **Restart confirmation** (GitHub #398): `soos-remote.service` is `Type=exec`, so
@@ -406,9 +402,8 @@ DUI67); the texts themselves stay in `onboarding::Feature`, shared with the phon
   matter). Otherwise the keys are reported as `RemoteConfigState::Unconfirmed` and remote
   unlock, Internet access, push alerts, camera view and offline alerts show "Unknown", never the
   file value. Turning a marked switch off again runs `try-restart` (and its confirmation) even
-  though the file already says `false`. Turning the camera view on with unconfirmed keys whose
-  file value already enables `camera_view` shows only the daemon `[preview]` command, exactly as
-  with confirmed keys. The mark lives in the executor: it survives closing and
+  though the file already says `false`. A change that opens something and stops the companion is put
+  back (GitHub #920.6); "Saved, but …" is then said only of a change that closes something. The mark lives in the executor: it survives closing and
   reopening the tour, not a restart of `soos-gui`. The GUI still reads the `remote.toml`
   resolved from its own `XDG_CONFIG_HOME`/`HOME`, as setup and `scripts/install_remote.sh` do;
   the review's mismatched-environment scenario needs a hand-installed unit and is not handled.
@@ -424,8 +419,7 @@ DUI67); the texts themselves stay in `onboarding::Feature`, shared with the phon
 `crates/gui-onboarding/src/intruder_switch.rs`, spec `AI/architect_spec_intruder_alarm.md` §1b.9, matrix ITA17,
 user-facing description `Docs/REMOTE_COMPANION.md` section 2n. The row **Arm the alarm** of Settings,
 Protection has a switch that works only while `intruder_alarm = true` in `remote.toml`; the GUI never turns
-that key on or off, and `RemoteKeys`, `FeatureSnapshot`, `REMOTE_KEY_NAMES` and `RemoteSwitch` are
-unchanged.
+that key on; it goes off with the wrong passwords or the ring, which it needs.
 
 - **Probe**: `probe_intruder` runs with every feature refresh (never per frame): `remote.toml` through
   the bounded `read_user_file_bounded` (`intruder_alarm`, and `intruder_alarm_threshold` in 1..=10,

@@ -1604,7 +1604,8 @@ fn test_spl13_companion_state_api_is_closed() {
     // extraction), `soos-lock-eyes` (GitHub #840, owner-authorized migration of 2026-12-14:
     // the atomic write of the lock-screen eyes setting) and `soos-companion-credentials` (the
     // owner-credentials extraction: the stores that already used it moved there) depend on it
-    // (spec section 4 graph).
+    // (spec section 4 graph), and `soos-gui-onboarding` (GitHub #920.6: the app writes the settings
+    // of the person with the lock and the folder check of the companion).
     for (rel, manifest) in member_manifests() {
         if rel == "crates/remote/Cargo.toml"
             || rel == "crates/companion-state/Cargo.toml"
@@ -1612,6 +1613,7 @@ fn test_spl13_companion_state_api_is_closed() {
             || rel == "crates/push-core/Cargo.toml"
             || rel == "crates/lock-eyes/Cargo.toml"
             || rel == "crates/companion-credentials/Cargo.toml"
+            || rel == "crates/gui-onboarding/Cargo.toml"
         {
             continue;
         }
@@ -1619,8 +1621,8 @@ fn test_spl13_companion_state_api_is_closed() {
             assert!(
                 !dependency_keys(&manifest, table).contains(&"soos-companion-state".to_string()),
                 "{rel} [{table}] must not depend on soos-companion-state (only soos-remote, \
-                 soos-password-alerts, soos-push-core, soos-lock-eyes and \
-                 soos-companion-credentials do)"
+                 soos-password-alerts, soos-push-core, soos-lock-eyes, \
+                 soos-companion-credentials and soos-gui-onboarding do)"
             );
         }
     }

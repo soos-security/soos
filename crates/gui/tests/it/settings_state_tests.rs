@@ -13,13 +13,13 @@ use std::path::Path;
 use std::time::Duration;
 
 use soos_gui::feature_control::{
-    probe_snapshot, FeatureAction, FeaturePaths, ProgramOutput, ProgramRunner, RemoteSwitch,
-    SystemFlag,
+    probe_snapshot, FeatureAction, FeaturePaths, ProgramOutput, ProgramRunner, SystemFlag,
 };
-use soos_gui::onboarding::{RemoteConfigState, UnitState, FEATURES};
+use soos_gui::onboarding::{RemoteConfigState, UnitState};
+use soos_gui::own_settings::Asked;
 use soos_gui::preferences::{preferences_path, Preferences, PreferencesStore};
 use soos_gui::settings_state::{on_page, read, Acts, Reading, Row, Says, Turn, AS_ROOT};
-use soos_settings::{entries, entry, Entry, Fact, Kind, Store, Value};
+use soos_settings::{entries, entry, Control, Entry, Fact, Kind, State, Store, Value};
 
 /// Units of the person, by what `systemctl show` answers.
 struct Units {
@@ -287,16 +287,7 @@ fn test_dui62_a_switch_does_what_the_app_does_today() {
             false,
             FeatureAction::SetCompanion { enabled: false },
         ),
-        (
-            "remote.allow_unlock",
-            false,
-            FeatureAction::DisableRemote(RemoteSwitch::Unlock),
-        ),
-        (
-            "remote.push_notifications",
-            false,
-            FeatureAction::DisableRemote(RemoteSwitch::Push),
-        ),
+        ("unit.soos-lights", true, FeatureAction::SetLights(true)),
         ("alarm.armed", true, FeatureAction::SetIntruderAlarm(true)),
         ("lock-eyes.enabled", true, FeatureAction::SetLockEyes(true)),
     ];
@@ -313,66 +304,135 @@ fn test_dui62_a_switch_does_what_the_app_does_today() {
     ] {
         assert_eq!(reading.row(row(name)).acts, switch(on), "{name}");
     }
-    // Every feature of the tour has its switch.
-    let switches = entries()
-        .filter(|entry| {
-            matches!(
-                reading.row(entry).acts,
-                Acts::Switch { .. } | Acts::Buttons { .. }
-            )
-        })
-        .count();
-    assert_eq!(switches, FEATURES.len() + 2);
-}
-
-/// DUI62: a feature of the phone is turned on by the person, with the exact commands; the app never
-/// writes a key that opens something.
-#[test]
-fn test_dui62_what_opens_the_pc_to_the_phone_is_a_command() {
-    let reading = Pc::new().read();
-    for (name, key) in [
-        ("remote.allow_unlock", "allow_unlock"),
-        ("remote.allow_funnel", "allow_funnel"),
-        ("remote.camera_view", "camera_view"),
-    ] {
-        let Turn::Show(sheet) = reading.turn(row(name), true) else {
-            panic!("{name} is not turned on by the app");
-        };
-        let (say, run) = sheet.steps.last().unwrap();
-        assert!(say.contains(&format!("`{key} = true`")), "{say}");
-        assert!(say.contains("~/.config/soos/remote.toml"), "{say}");
-        assert_eq!(run, "systemctl --user restart soos-remote.service");
-        assert!(!sheet.title.is_empty() && !sheet.text.is_empty());
+    // Every setting of the person has its control (GitHub #920.6), and so has every feature of
+    // the tour. What only the administrator changes has none yet.
+    let page = entries().filter(|entry| entry.store != Store::Preferences);
+    for entry in page {
+        if matches!(reading.known.state(entry), State::Closed { .. }) {
+            continue;
+        }
+        let has = reading.row(entry).acts != Acts::Nothing;
+        let feature = ["flag.disabled", "arrival", "rule.network-lock"].contains(&entry.name);
+        let value = entry.default.is_some() || !matches!(entry.control, Control::None);
+        let own = entry.kind == Kind::Own && value;
+        assert_eq!(has, own || feature, "{}", entry.name);
     }
-    let Turn::Show(sheet) = reading.turn(row("remote.camera_view"), true) else {
-        panic!("a command");
-    };
-    // The administrator's half comes first: soos-remote alone would show nothing.
-    assert!(
-        sheet.steps.first().unwrap().0.contains("[preview]"),
-        "{sheet:?}"
-    );
 }
 
-/// DUI62: reaching the PC from anywhere is not turned off alone when soos-remote would refuse the
-/// key that is left; the way to turn that one off comes first.
+/// DUI146 (migrated from `test_dui62_what_opens_the_pc_to_the_phone_is_a_command`, GitHub #920.6):
+/// the app writes a setting of the phone itself, both ways, and asks before the one that opens
+/// this PC more. The public address first needs Tailscale, whose commands the person runs.
 #[test]
-fn test_dui62_the_position_over_the_internet_goes_first() {
+fn test_dui146_the_phone_settings_are_written_by_the_app() {
+    let pc = Pc::new();
+    let text = "rp_id = \"x\"\npassword_alerts = true\nallow_lock = false\n";
+    pc.write("home/soos/remote.toml", text);
+    let reading = pc.read();
+    let on = Value::Switch(true);
+    for name in ["remote.allow_unlock", "remote.push_notifications"] {
+        assert_eq!(
+            reading.turn(row(name), true),
+            Turn::Own(on.clone()),
+            "{name}"
+        );
+        let asked = Asked {
+            name: row(name).name,
+            from: Some(Value::Switch(false)),
+            to: on.clone(),
+        };
+        assert_eq!(reading.asked(row(name), &on), [asked]);
+    }
+    assert!(reading.question(row("remote.allow_unlock"), true).is_some());
+    assert!(reading
+        .question(row("remote.allow_unlock"), false)
+        .is_none());
+
+    let funnel = row("remote.allow_funnel");
+    let Turn::Show(sheet) = reading.turn(funnel, true) else {
+        panic!("Tailscale comes first");
+    };
+    assert_eq!(sheet.then, Some("remote.allow_funnel"));
+    let lines: String = sheet.steps.iter().map(|(_, run)| run.as_str()).collect();
+    assert!(lines.contains("tailscale"), "{lines}");
+    assert!(!lines.contains("soos-remote.service"), "{lines}");
+    assert!(!sheet.title.is_empty() && !sheet.text.is_empty());
+}
+
+/// DUI146: a value that the page does not offer, or whose need is not met, is not asked.
+#[test]
+fn test_dui146_what_is_not_offered_is_not_written() {
+    let reading = Pc::new().read();
+    for (name, to) in [
+        // The alerts need the wrong passwords first.
+        ("remote.push_notifications", Value::Switch(true)),
+        ("remote.camera_fps", Value::Number(1_000)),
+        ("remote.camera_fps", Value::Switch(true)),
+        ("pipeline.rate_limit.max_attempts", Value::Number(4)),
+        ("alarm.armed", Value::Switch(true)),
+    ] {
+        assert!(
+            matches!(reading.own(row(name), to.clone()), Turn::No(_)),
+            "{name} {to:?}"
+        );
+    }
+}
+
+/// DUI146: a number has its steps, a list its choices, and what is on its way shows the value that
+/// was asked while a switch waits, closed.
+#[test]
+fn test_dui146_numbers_and_choices() {
+    let pc = Pc::new();
+    let text = "rp_id = \"x\"\nallow_unlock = true\ncamera_view = true\ncamera_fps = 7\n";
+    pc.write("home/soos/remote.toml", text);
+    pc.write("etc/soos/daemon.toml", "[preview]\nremote_view = true\n");
+    let reading = pc.read();
+    let fps = row("remote.camera_fps");
+    let at = |row: &Row| match row.acts {
+        Acts::Number { at, .. } => at,
+        _ => panic!("{row:?}"),
+    };
+    assert_eq!(at(&reading.row(fps)), Some(7));
+    let waits = reading.row_with(fps, &Value::Number(9));
+    assert_eq!(at(&waits), Some(9));
+    assert_eq!(waits.says, Says::Note("Saving...".to_owned()));
+
+    let unlock = reading.row_with(row("remote.allow_unlock"), &Value::Switch(false));
+    assert_eq!(unlock.says, Says::Note("Turning off...".to_owned()));
+    let closed = Acts::Switch {
+        on: true,
+        open: false,
+    };
+    assert_eq!(unlock.acts, closed);
+
+    let width = row("remote.camera_width");
+    let to = width.choices().first().unwrap().value.clone();
+    assert_eq!(reading.choose(width, 0), Turn::Own(to));
+    assert!(matches!(reading.choose(width, 99), Turn::No(_)));
+}
+
+/// DUI62: the position over the Internet cannot stay without the public address: `soos-remote`
+/// would refuse the file. Both go off in the same write.
+#[test]
+fn test_dui62_the_position_over_the_internet_goes_with_it() {
     let pc = Pc::new();
     let keys = "rp_id = \"x\"\nlocate = \"on_request\"\nallow_funnel = true\n";
-    pc.write("home/soos/remote.toml", keys);
     let anywhere = row("remote.allow_funnel");
-    assert!(matches!(pc.read().turn(anywhere, false), Turn::Do(_)));
-    pc.write(
-        "home/soos/remote.toml",
-        &format!("{keys}locate_funnel = true\n"),
-    );
-    let Turn::Show(sheet) = pc.read().turn(anywhere, false) else {
-        panic!("soos-remote would not start again");
-    };
-    assert_eq!(sheet.text, "Turn off “Find it over the Internet” first.");
-    let said: String = sheet.steps.iter().map(|(say, _)| say.as_str()).collect();
-    assert!(said.contains("locate_funnel = false"), "{said}");
+    let off = Value::Switch(false);
+    for (more, wanted) in [
+        ("", vec!["remote.allow_funnel"]),
+        (
+            "locate_funnel = true\n",
+            vec!["remote.allow_funnel", "remote.locate_funnel"],
+        ),
+    ] {
+        pc.write("home/soos/remote.toml", &format!("{keys}{more}"));
+        let reading = pc.read();
+        assert_eq!(reading.turn(anywhere, false), Turn::Own(off.clone()));
+        let asked = reading.asked(anywhere, &off);
+        let names: Vec<&str> = asked.iter().map(|change| change.name).collect();
+        assert_eq!(names, wanted);
+        assert!(asked.iter().all(|change| change.to == off));
+    }
 }
 
 /// DUI62: a row that the service keeps off says how to change the service.
@@ -441,8 +501,8 @@ fn test_dui62_paused_and_closed_rows() {
         }
     );
     // A value that this version cannot change is said, without a control.
-    let elevation = reading.row(row("remote.camera_fps"));
-    assert_eq!(elevation.acts, Acts::Nothing);
+    let budget = reading.row(row("pipeline.rate_limit.max_attempts"));
+    assert_eq!(budget.acts, Acts::Nothing);
 
     let mut pc = Pc::new();
     pc.units.remote = ABSENT;
@@ -504,6 +564,33 @@ fn test_dui62_questions() {
     assert_eq!(
         text,
         "This also stops locking this PC when you leave the camera."
+    );
+}
+
+/// DUI146: a click that turns another protection off with its row asks, and names all that goes off.
+#[test]
+fn test_dui146_a_question_names_what_goes_off_too() {
+    let pc = Pc::new();
+    let text = "rp_id = \"x\"\npassword_alerts = true\npush_notifications = true\nring = true\n";
+    pc.write("home/soos/remote.toml", text);
+    let ring = |pc: &Pc| pc.read().question(row("remote.ring"), false);
+    assert_eq!(ring(&pc), None, "nothing goes with it");
+    pc.write(
+        "home/soos/remote.toml",
+        &format!("{text}intruder_alarm = true\n"),
+    );
+    let (_, words) = ring(&pc).unwrap();
+    assert!(
+        words.ends_with("This also turns off: Intruder alarm."),
+        "{words}"
+    );
+    let (_, words) = pc
+        .read()
+        .question(row("remote.password_alerts"), false)
+        .unwrap();
+    assert!(
+        words.contains("Notify my phone") && words.contains("Intruder alarm"),
+        "{words}"
     );
 }
 

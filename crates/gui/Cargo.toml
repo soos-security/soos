@@ -26,7 +26,6 @@ system-onnxruntime = ["soos-inference-ort/system-onnxruntime", "soos-vision/syst
 readme-capture = []
 
 [dependencies]
-soos-protocol = { workspace = true }
 soos-policy = { workspace = true }
 soos-camera-v4l = { workspace = true }
 soos-inference-ort = { workspace = true }
@@ -67,6 +66,7 @@ serde_json = { workspace = true }
 # The setting of the eyes that a reading of the settings holds.
 soos-lock-eyes = { workspace = true }
 tempfile = { workspace = true }
+soos-protocol = { workspace = true }
 soos-test-fixtures = { workspace = true }
 soos-frame = { workspace = true }
 png = "0.18"
