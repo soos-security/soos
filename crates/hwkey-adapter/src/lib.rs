@@ -51,7 +51,7 @@ pub use authenticator::{
     AssertionRequest, Authenticator, AuthenticatorError, PinUvAuthParam, RawAssertion,
 };
 pub use ctap2::{AuthenticatorInfo, MadeCredential, MakeCredentialRequest};
-pub use enroll::{enroll, CredentialMaker, EnrollError, EnrollRequest};
+pub use enroll::{enroll, CredentialMaker, EnrollError, EnrollRequest, KeyUse};
 pub use hid_authenticator::HidAuthenticator;
 pub use hidraw::{DeviceIdentity, FidoDevice};
 #[cfg(feature = "mock")]

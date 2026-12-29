@@ -571,13 +571,8 @@ fn run_key_enroll(
                 hwkey::KeyCommandError::Enroll(soos_hwkey_adapter::EnrollError::Authenticator(e))
             })?;
     let deadline = after(KEY_ENROLL_TIMEOUT);
-    let row = hwkey::enroll_with(dir, &user, &label, &mut key, &pin, deadline, || {
-        println!("Touch the security key now.");
-    })?;
-    println!(
-        "[OK] Key {} ({} of {}) enrolled.",
-        row.key_id, row.label, row.user
-    );
+    let mut out = std::io::stdout();
+    hwkey::enroll_and_report(dir, &user, &label, &mut key, &pin, deadline, &mut out)?;
     Ok(())
 }
 

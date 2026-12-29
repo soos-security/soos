@@ -38,7 +38,7 @@ What soos needs from a key, and what pico-fido v8.0 offers (checked in its sourc
 | soos requirement (`soos-admin key enroll`) | pico-fido v8.0 |
 |---|---|
 | CTAP 2.1 with `credProtect` | announces `FIDO_2_0` to `FIDO_2_3` and the `credProtect` extension |
-| A PIN, PIN/UV auth protocol 2 (the PIN blind relay of soos needs protocol 2) | announces PIN protocols 1 and 2; 8 PIN retries by default (`MAX_PIN_RETRIES` in `src/fido/fido.h`) |
+| A PIN, PIN/UV auth protocol 2 (the PIN blind relay of soos needs protocol 2; a key with protocol 1 only can be enrolled, but never unlocks and only serves lock on removal) | announces PIN protocols 1 and 2; 8 PIN retries by default (`MAX_PIN_RETRIES` in `src/fido/fido.h`) |
 | ES256 (P-256) | SECP256R1 supported |
 | A signature counter (soos clone detection) | one device counter, incremented on use |
 

@@ -790,3 +790,237 @@ fn test_hwu2_a_lock_file_unlinked_while_waiting_is_opened_again() {
     drop(second);
     assert!(quick.stick_lock(&volume()).is_ok());
 }
+
+// ---------------------------------------------------------------------------------------
+// HWP9 (GitHub #930): the stick listed more than once in the mount table, as the self-bind of
+// `ReadWritePaths=` in the shipped drop-in makes it.
+// ---------------------------------------------------------------------------------------
+
+/// The fake stick is the device of `/`, a real mount root without a pad: reading it past the
+/// mount root check ends in `NoPad`. Returns `major:minor` and the mount id of `/`.
+fn stick_on_the_root(f: &Fixture) -> (String, u64) {
+    let (major, minor) = dev_of(Path::new("/"));
+    let device = format!("{major}:{minor}");
+    fs::write(f.root.join("block/fake1/dev"), format!("{device}\n")).unwrap();
+    (device, mount_id_of(Path::new("/")))
+}
+
+/// One mount table line.
+fn table_line(id: u64, device: &str, root: &str, point: &Path) -> String {
+    format!(
+        "{id} 1 {device} {root} {} rw - ext4 /dev/fake1 rw\n",
+        escape(point)
+    )
+}
+
+fn strict_read(f: &Fixture) -> StickIoError {
+    f.locator()
+        .with_mount_root_check()
+        .locate(&volume())
+        .unwrap()
+        .read_pad()
+        .unwrap_err()
+}
+
+/// HWP9: two lines for the same device, root and mount point, the hidden mount first: the check
+/// is made against the mount that is really opened.
+#[test]
+fn test_hwp9_a_stick_listed_twice_at_one_path_passes_the_root_check() {
+    let f = Fixture::new();
+    f.enroll();
+    let root = Path::new("/");
+    let (device, id) = stick_on_the_root(&f);
+    f.mountinfo(&format!(
+        "{}{}",
+        table_line(id + 100_000, &device, "/", root),
+        table_line(id, &device, "/", root)
+    ));
+    assert_eq!(strict_read(&f), StickIoError::NoPad);
+    assert_eq!(
+        unlock_with_stick(
+            &f.store,
+            &f.locator().with_mount_root_check(),
+            &alice(),
+            secret(2),
+            |_| Some(())
+        ),
+        StickOutcome::Refused(StickRefusal::Io(StickIoError::NoPad))
+    );
+}
+
+/// HWP9: a stick mounted at two places is used where it can be reached: a first mount point
+/// that is missing, or hidden by something else, does not refuse the second.
+#[test]
+fn test_hwp9_an_unreachable_first_mount_point_is_passed_over() {
+    let f = Fixture::new();
+    let (device, id) = stick_on_the_root(&f);
+    for hidden in [f.root.join("gone"), f.mount.clone()] {
+        f.mountinfo(&format!(
+            "{}{}",
+            table_line(id + 100_000, &device, "/", &hidden),
+            table_line(id, &device, "/", Path::new("/"))
+        ));
+        assert_eq!(strict_read(&f), StickIoError::NoPad, "{hidden:?}");
+    }
+}
+
+/// HWP9: the opened mount must be listed with the stick's device and the root of its
+/// filesystem: a bind mount of a directory of the stick, or a line of another device, that
+/// carries the id of the opened mount is refused, whatever the other lines say.
+#[test]
+fn test_hwp9_the_id_of_the_opened_mount_counts_only_with_its_device_and_root() {
+    let f = Fixture::new();
+    let root = Path::new("/");
+    let (device, id) = stick_on_the_root(&f);
+    let other = table_line(id + 100_000, &device, "/", root);
+    for same_id in [
+        table_line(id, &device, "/sub", root),
+        table_line(id, "0:4095", "/", root),
+    ] {
+        for table in [format!("{other}{same_id}"), format!("{same_id}{other}")] {
+            f.mountinfo(&table);
+            assert_eq!(strict_read(&f), StickIoError::NotMountRoot, "{table}");
+        }
+    }
+}
+
+/// HWP9: the table is read again once the mount point is open. A mount id is free for another
+/// mount as soon as its mount is gone, so a line read before the open proves nothing alone.
+#[test]
+fn test_hwp9_a_table_that_changed_before_the_open_is_refused() {
+    let f = Fixture::new();
+    let root = Path::new("/");
+    let (device, id) = stick_on_the_root(&f);
+    let listed = table_line(id, &device, "/", root);
+    for changed in [
+        table_line(id, &device, "/sub", root),
+        "22 1 0:21 / /proc rw shared:5 - proc proc rw\n".to_owned(),
+    ] {
+        f.mountinfo(&listed);
+        let mount = f
+            .locator()
+            .with_mount_root_check()
+            .locate(&volume())
+            .unwrap();
+        assert_eq!(mount.read_pad().unwrap_err(), StickIoError::NoPad);
+        f.mountinfo(&changed);
+        assert_eq!(mount.read_pad().unwrap_err(), StickIoError::NotMountRoot);
+    }
+}
+
+/// HWP9: at most `MAX_STICK_MOUNTS` mounts of the stick are tried, and at most
+/// `MAX_MOUNTINFO_LINES` lines are read.
+#[test]
+fn test_hwp9_the_mounts_and_lines_examined_are_bounded() {
+    use soos_hwkey_adapter::stick::{MAX_MOUNTINFO_LINES, MAX_STICK_MOUNTS};
+    let f = Fixture::new();
+    let root = Path::new("/");
+    let (device, id) = stick_on_the_root(&f);
+    let hidden = table_line(id + 100_000, &device, "/", root);
+    let genuine = table_line(id, &device, "/", root);
+    f.mountinfo(&format!("{}{genuine}", hidden.repeat(MAX_STICK_MOUNTS - 1)));
+    assert_eq!(strict_read(&f), StickIoError::NoPad);
+    f.mountinfo(&format!("{}{genuine}", hidden.repeat(MAX_STICK_MOUNTS)));
+    assert_eq!(strict_read(&f), StickIoError::NotMountRoot);
+
+    let noise = "22 1 0:21 / /p rw - proc proc rw\n";
+    f.mountinfo(&format!("{}{genuine}", noise.repeat(MAX_MOUNTINFO_LINES)));
+    assert_eq!(
+        f.locator().locate(&volume()).unwrap_err(),
+        StickIoError::TooLarge
+    );
+    // A stick found before the bound is used, as before.
+    f.mountinfo(&format!("{genuine}{}", noise.repeat(MAX_MOUNTINFO_LINES)));
+    assert_eq!(strict_read(&f), StickIoError::NoPad);
+}
+
+fn run_mount(program: &str, args: &[&std::ffi::OsStr]) {
+    let status = std::process::Command::new(program)
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{program} {args:?}");
+}
+
+/// HWP10 (GitHub #930): the real kernel, in a private unprivileged user and mount namespace: a
+/// filesystem mounted under a directory that is then bound onto itself, as systemd does for
+/// `ReadWritePaths=`, is listed twice, and its stick enrols, unlocks and rotates. Skipped with a
+/// message where the system forbids unprivileged namespaces.
+#[test]
+#[allow(clippy::print_stderr, reason = "says that the test was skipped")]
+fn test_hwp10_a_self_bound_mount_unlocks_in_a_real_namespace() {
+    const INSIDE: &str = "SOOS_TEST_HWP10_INSIDE";
+    const NAME: &str = "stick_tests::test_hwp10_a_self_bound_mount_unlocks_in_a_real_namespace";
+    if std::env::var_os(INSIDE).is_none() {
+        let probe = std::process::Command::new("unshare")
+            .args(["-Urm", "mount", "-t", "tmpfs", "probe", "/mnt"])
+            .output();
+        if !probe.is_ok_and(|out| out.status.success()) {
+            eprintln!("SKIPPED: no unprivileged user and mount namespace on this system");
+            return;
+        }
+        // The parent owns the directory: the mounts end with the namespace of the child.
+        let scratch = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new("unshare")
+            .arg("-Urm")
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(INSIDE, "1")
+            .env("TMPDIR", scratch.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return;
+    }
+    let f = Fixture::new();
+    let media = f.root.join("media");
+    run_mount(
+        "mount",
+        &[
+            "-t".as_ref(),
+            "tmpfs".as_ref(),
+            "stick".as_ref(),
+            f.mount.as_ref(),
+        ],
+    );
+    run_mount(
+        "mount",
+        &["--rbind".as_ref(), media.as_ref(), media.as_ref()],
+    );
+    let (major, minor) = dev_of(&f.mount);
+    fs::write(f.root.join("block/fake1/dev"), format!("{major}:{minor}\n")).unwrap();
+    let table = fs::read_to_string("/proc/self/mountinfo").unwrap();
+    let ids: Vec<u64> = table
+        .lines()
+        .filter(|l| l.split(' ').nth(2) == Some(format!("{major}:{minor}").as_str()))
+        .map(|l| l.split(' ').next().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2, "{table}");
+    assert_ne!(ids[0], mount_id_of(&f.mount), "the hidden mount is first");
+    let real = StickLocator::new(
+        f.root.join("by-uuid"),
+        f.root.join("block"),
+        "/proc/self/mountinfo",
+    )
+    .with_mount_root_check();
+    enroll_stick(
+        &f.store,
+        &real,
+        &StickEnrollRequest {
+            user: &alice(),
+            label: &Label::parse("usb").unwrap(),
+            volume: &volume(),
+        },
+        kid(7),
+        secret(1),
+    )
+    .unwrap();
+    let outcome = unlock_with_stick(&f.store, &real, &alice(), secret(2), |_| Some(()));
+    assert!(matches!(outcome, StickOutcome::Unlocked(_)), "{outcome:?}");
+    assert_eq!(f.on_stick().generation(), 1);
+}
