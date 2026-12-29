@@ -2445,6 +2445,8 @@ device_bound_actions = ["unlock", "camera"]
   caller out), logind is never called and no camera view starts. The page shows the refusal.
 - Sign-in, status, lock, alerts, push, the ring, locate, lost mode and the intruder alarm still
   accept synced passkeys: daily use keeps working with the phone's own passkey.
+- Running setup again keeps the line. Write it on one line with plain double quotes: a spelling that
+  setup cannot carry stops it before any change (exit 2; GitHub #935).
 - Whether a credential is device-bound is read from the assertion itself at every use, and must
   match the value stored at registration (an assertion whose flag differs is refused anyway).
 - **Enroll two device-bound credentials before turning the policy on** (for example two
@@ -2567,7 +2569,7 @@ explicit `false` values and the hardening keys `allowed_hosts`
 (written as `["<rp_id>"]`), `push_previews`, `battery_status`, `lock_screen_programs` and
 `credentials_path`, and the settings `vapid_subject`, `poll_interval_ms` (GitHub #597), `unlock_history` (GitHub #921) and the other keys that the
 desktop app writes (`allow_lock`, `allow_lock_funnel`, `camera_view_unlocked`, `camera_max_view_s`, `camera_fps`, `camera_width`, `camera_quality`, `locate`, `locate_funnel`, `device_bound_actions`;
-GitHub #920.6) are kept, but no table, not even an `[android]` override (section 2o); a file setup cannot read entirely keeps every feature off),
+GitHub #920.6) are kept; `device_bound_actions`, `allow_lock`, `allow_lock_funnel` or `camera_max_view_s` in a spelling that setup cannot carry stops it before any change (GitHub #935); but no table, not even an `[android]` override (section 2o); a file setup cannot read entirely keeps every feature off),
 runs `scripts/install_remote.sh`, validates the file with `soos-remote passkeys list`, enables
 and starts the user units, creates the daemon `[preview]` section when `/etc/soos/daemon.toml`
 does not exist yet, and prints the steps below that need your Tailscale account (it runs no
@@ -2743,8 +2745,8 @@ the PC is unreachable (off, asleep, or Tailscale disconnected).
 | `allowed_logins` | yes | — | 1..=8 Tailscale logins (`Tailscale-User-Login` values), printable ASCII, compared case-insensitively; empty → the service refuses to start |
 | `allowed_hosts` | no | `[rp_id]` when `rp_id` is set, else `[]`; an explicit `[]` accepts any valid `*.ts.net` name (GitHub #597) | 0..=4 DNS names accepted as the effective host (`X-Forwarded-Host`, or `Host`) (lowercased, no port, no scheme) |
 | `allow_unlock` | no | `false` | TOML boolean; `true` enables `POST /api/unlock` (section 2a); any other type → refused; without `rp_id` every unlock is refused (a warning is logged at start-up) |
-| `allow_lock` | no | `true` | TOML boolean; `false` turns the remote lock off on every path (`403 lock_disabled`, GitHub #607); any other type → refused |
-| `allow_lock_funnel` | no | `true` | TOML boolean; `false` keeps the remote lock on the tailnet only (`403 lock_tailnet_only` over Funnel); any other type → refused |
+| `allow_lock` | no | `true` | TOML boolean; `false` turns the remote lock off on every path (`403 lock_disabled`, GitHub #607); any other type → refused; kept by `scripts/setup.sh` (GitHub #935) |
+| `allow_lock_funnel` | no | `true` | TOML boolean; `false` keeps the remote lock on the tailnet only (`403 lock_tailnet_only` over Funnel); any other type → refused; kept by `scripts/setup.sh` (GitHub #935) |
 | `rp_id` | no | absent (passkeys off) | the full node name `<pc>.<tailnet>.ts.net` (lowercased, at least two labels before `.ts.net`, no port, no scheme; a member of `allowed_hosts` when that list is set); the WebAuthn relying party, origin `https://<rp_id>` |
 | `allow_funnel` | no | `false` | TOML boolean; `true` accepts `Tailscale-Funnel-Request: ?1` requests (section 2b); requires `rp_id` |
 | `credentials_path` | no | `<dir of remote.toml>/remote-passkeys.json` | absolute path of the passkey store, at most 4096 bytes |
@@ -2924,6 +2926,7 @@ reason classes.
 | Phone with the Tailscale app turned off still fails with `ERR_CONNECTION_CLOSED` after Funnel works | Chrome kept the tailnet (`100.x`) address of the name from when the VPN was on | In Chrome open `chrome://net-internals/#dns` → *Clear host cache* and `chrome://net-internals/#sockets` → *Flush socket pools*, or use mobile data |
 | `keytool -list -v … \| grep SHA256` prints nothing (exit status 1) | `keytool` output is localised: the French one prints `SHA 256:` with a space | Run it without the filter and copy the `SHA256`/`SHA 256` line, or use `apksigner verify --print-certs app.apk` |
 | `scripts/android_build.sh`: `SDK location not found` | No Android SDK or `ANDROID_HOME` unset | Install the command-line tools to `~/Android/Sdk/cmdline-tools/latest`, export `ANDROID_HOME=$HOME/Android/Sdk`, accept `sdkmanager --licenses`, then `sdkmanager "platforms;android-36" "build-tools;35.0.0" "platform-tools"` (`platforms;android-36` and `build-tools;35.0.0` are the versions of the CI job; `platform-tools` adds `adb`) |
+| `scripts/setup.sh` stops at preflight: `sets <key> in a form setup cannot carry it over` | `credentials_path`, `device_bound_actions`, `allow_lock`, `allow_lock_funnel` or `camera_max_view_s` is written twice, over several lines, with an escape or with a value `soos-remote` does not accept, so a rewrite would lose it (GitHub #935) | Write the key once, in the form the message gives, then run setup again |
 | `scripts/setup.sh` stops at preflight: `remote.toml was not written by setup and names no usable Tailscale login and node name` | A `remote.toml` from a manual install or an older version without exactly one valid `allowed_logins` entry and a valid `rp_id`, and options without `--tailscale-login`/`--rp-id` | Pass `--tailscale-login you@example.com --rp-id <pc>.<tailnet>.ts.net`: setup then saves your file as `~/.config/soos/remote.toml.bak-<UTC>` (mode 0600) and writes its own, keeping your explicit `false` values (GitHub #362, owner decision of 2026-10-23); `diff` the two files to re-apply a key it lists as not carried over |
 
 ## 8. Residual limitations
