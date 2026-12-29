@@ -1,28 +1,32 @@
 # Candid Review Report
 
 - **Date**: 2026-12-29
-- **Target Branch**: `dependabot/github_actions/taiki-e/install-action-2.91.6`
-- **Base (merge-base)**: `ca9fcede`
-- **Reviewed-Diff-Fingerprint**: `6e5881de66be09f291b16bcee863193a6e344804159f50ae0c7f967a823a200b`
-- **Audited Files**: `.github/workflows/ci.yml`
+- **Target Branch**: `dependabot/npm_and_yarn/tests/browser/playwright/test-1.66.1`
+- **Base (merge-base)**: `6985b84e`
+- **Reviewed-Diff-Fingerprint**: `ca2147f54458f3807a40b655f89742d13014650bc1aa5fa880ffb22be2e67626`
+- **Audited Files**: `scripts/remote_browser_tests.sh`, `tests/browser/package-lock.json`, `tests/browser/package.json`
 
 ## 1. Executive Summary
 
-Dependabot moves the two uses of `taiki-e/install-action` in `ci.yml` from v2.91.1 to v2.91.6. The new commit is
-the upstream tag, the tools it installs for this repository are byte-for-byte the same, and the code path used here
-did not change. No finding.
+Dependabot moves the dev-only `@playwright/test` from 1.66.0 to 1.66.1. The branch adds the matching container image
+and Node pin. Every pinned value was compared with its upstream source. No finding.
 
-The reader did not write this diff, but is the session that coordinates the merge, not a separate sub-agent.
+The reader is the session that wrote the image and Node pins (six lines), not a separate sub-agent. No container
+runtime is installed on its machine: the bench ran in CI only, green on chromium, firefox and webkit (run 52586765940).
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- No test file is touched.
+- `tests/browser/package.json` and its lockfile: version pins only. No spec, no configuration and no assertion changes.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- Both uses move together, to the same SHA; `tool:` and `fallback: none` are unchanged. PASS
+- Package, lockfile and image name one release, as RPW-S1 requires; the five `remote_playwright_contract` tests pass.
+- The image metadata gives `NODE_VERSION=26.15.1`. With `engine-strict=true` the former pin `26.15.0` would have
+  made `npm ci` fail, so `engines.node` moves in both files. PASS
+- The comment of the script matches upstream: npm 11.21.3 (Node release index), chromium 1260, firefox 1589,
+  webkit 2413 (`browsers.json` of the v1.66.1 tag). PASS
 
 ### PAM Concurrency & Deadlines
 
@@ -30,24 +34,21 @@ The reader did not write this diff, but is the session that coordinates the merg
 
 ### Panic Safety & Fail-Closed
 
-- `fallback: none` stays, so a version missing from the manifest still fails the job. PASS
+- No production code changes. PASS
 
 ### Test Integrity & Anti-Weakening
 
-- The commands that run after the installation are unchanged. PASS
+- The container flags (`--network none`, read-only mounts, dropped capabilities) are unchanged. PASS
 
 ### Memory, Bounds & Secrets
 
-- No secret is handed to the action. PASS
+- No secret is handled. PASS
 
 ### Supply Chain & Automation
 
-- `cb21635faa06ceaf680d847699fdb2eecaf38b39` is the commit of the upstream tag `v2.91.6` (GitHub API), 62 commits
-  ahead of v2.91.1 and none behind. The commit is not signed.
-- The manifests of `cargo-nextest` 0.9.151 and `cargo-deny` 0.20.2 give the same SHA-256 for Linux x86_64 in both
-  releases, so the installed binaries do not change.
-- Outside the manifests, `main.sh` is the only file the action runs that changed: the version and checksums of the
-  rustup bootstrap, and `cp -r` to `cp -R` in the protoc branch. This repository uses neither. PASS
+- The three `integrity` hashes of the lockfile equal those of the npm registry for 1.66.1; the three packages carry
+  provenance attestations and have no `postinstall` script. No package is added.
+- The image digest `6e51ecaf…4199` is the index digest that `mcr.microsoft.com` serves for `v1.66.1-noble`. PASS
 
 ### English-Only Policy
 
