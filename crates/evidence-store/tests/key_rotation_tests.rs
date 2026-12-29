@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 
 use soos_evidence_store::crypto::{decrypt_snapshot_payload, encrypt_payload, PayloadFormat};
 use soos_evidence_store::{
-    rekey_snapshot_store, EvidenceConfig, EvidenceStore, EvidenceStoreError, MasterKey,
+    rekey_snapshot_store, rekey_snapshot_store_allow_empty, EvidenceConfig, EvidenceStore,
+    EvidenceStoreError, MasterKey, PlainKeyCustody,
 };
 use tempfile::TempDir;
 
@@ -196,4 +197,64 @@ fn test_kpr10_load_or_create_for_store_never_mints_over_existing_snapshots() {
     let fresh = fixture();
     MasterKey::load_or_create_for_store(&fresh.key_path, &fresh.base).unwrap();
     assert!(fresh.key_path.exists(), "an empty store still gets a key");
+}
+
+/// ESP4 (GitHub #949): a rotation pointed at a base directory without any snapshot, or at a
+/// missing one, never replaces the key of the store that lives elsewhere.
+#[test]
+fn test_esp4_rekey_of_an_empty_or_missing_store_keeps_the_key() {
+    for present in [true, false] {
+        let fx = fixture();
+        let old_key = MasterKey::load_or_create(&fx.key_path).unwrap();
+        let elsewhere = Fixture {
+            _temp: TempDir::new().unwrap(),
+            base: fx.key_path.with_file_name("relocated"),
+            key_path: fx.key_path.clone(),
+        };
+        let snapshot = store_one(
+            &store_with(&elsewhere, old_key.clone()),
+            "2026-12-01",
+            1_796_083_200,
+        );
+        if present {
+            // An empty partition, and a snapshot name outside a partition, hold no snapshot.
+            fs::create_dir_all(fx.base.join("2026-12-01")).unwrap();
+            fs::write(fx.base.join("2026-12-01").join("notes.txt"), b"x").unwrap();
+            fs::create_dir(fx.base.join("other")).unwrap();
+            fs::write(fx.base.join("other").join("stray.enc"), b"x").unwrap();
+        }
+
+        let err = rekey_snapshot_store(&fx.base, &fx.key_path).unwrap_err();
+        assert!(
+            matches!(err, EvidenceStoreError::EmptyStore { ref dir } if *dir == fx.base),
+            "present: {present}, got {err:?}"
+        );
+        assert_eq!(MasterKey::load_existing(&fx.key_path).unwrap(), old_key);
+        assert!(!staged(&fx.key_path).exists());
+        assert_eq!(fx.base.exists(), present, "no directory is created");
+        let data = fs::read(&snapshot).unwrap();
+        assert!(decrypts_with(&old_key, &snapshot, &data).is_some());
+    }
+}
+
+/// ESP5: the confirmation rotates the key of an empty store; a resumed rotation without it is
+/// refused with both keys kept.
+#[test]
+fn test_esp5_rekey_of_an_empty_store_needs_the_confirmation() {
+    let fx = fixture();
+    let old_key = MasterKey::load_or_create(&fx.key_path).unwrap();
+    let next = MasterKey::generate().unwrap();
+    write_key(&staged(&fx.key_path), &next);
+    assert!(matches!(
+        rekey_snapshot_store(&fx.base, &fx.key_path),
+        Err(EvidenceStoreError::EmptyStore { .. })
+    ));
+    assert_eq!(MasterKey::load_existing(&fx.key_path).unwrap(), old_key);
+    assert_eq!(fs::read(staged(&fx.key_path)).unwrap(), next.as_bytes());
+
+    let mut custody = PlainKeyCustody::new(&fx.key_path);
+    let report = rekey_snapshot_store_allow_empty(&fx.base, &fx.key_path, &mut custody).unwrap();
+    assert!(report.resumed);
+    assert_eq!((report.rewritten, report.already_current), (0, 0));
+    assert_eq!(MasterKey::load_existing(&fx.key_path).unwrap(), next);
 }

@@ -258,3 +258,75 @@ idle_timeout_secs = 0
         "idle_timeout_secs = 0 must configure Duration::ZERO to disable auto-standby"
     );
 }
+
+/// ESP6 (GitHub #949): `soos-enroll` finds the stores with `parse_daemon_store_paths`. For any
+/// text, that parser gives the paths that the daemon applies, and refuses what the daemon refuses.
+#[test]
+fn test_esp6_soos_enroll_reads_the_store_paths_of_the_daemon() {
+    use soos_camera_v4l::daemon_config::parse_daemon_store_paths;
+    let defaults = DaemonConfig::runtime_default().pipeline;
+    let mut texts = vec![
+        String::new(),
+        "[pipeline]\nwarmup_frames = 1\n".to_string(),
+        "[pipeline]\nevidence = {}\n".to_string(),
+        "[pipeline]\nevidence.base_dir = \"/srv/e\"\n".to_string(),
+        "pipeline = { master_key_path = \"/srv/m.key\" }\n".to_string(),
+        "[pipeline]\nbiometrics_dir = \"/a\"\nbiometrics_dir = \"/b\"\n".to_string(),
+        "[pipeline\n".to_string(),
+        "pipeline = 1\n".to_string(),
+        "[pipeline]\nevidence = 1\n".to_string(),
+        "[[pipeline]]\nbiometrics_dir = \"/a\"\n".to_string(),
+    ];
+    for (table, key) in [
+        ("pipeline", "biometrics_dir"),
+        ("pipeline", "master_key_path"),
+        ("pipeline.evidence", "base_dir"),
+        ("pipeline.evidence", "key_path"),
+    ] {
+        for value in [
+            "\"/srv/x\"",
+            "'rel/x'",
+            "\"\"",
+            "3",
+            "true",
+            "[\"/x\"]",
+            "{}",
+        ] {
+            texts.push(format!("[{table}]\n{key} = {value}\n"));
+        }
+    }
+    let mut refused = 0;
+    for text in &texts {
+        let daemon = DaemonConfig::from_toml_str(text).ok().map(|config| {
+            let pipeline = config.pipeline;
+            [
+                pipeline.biometrics_dir,
+                pipeline.master_key_path,
+                pipeline.evidence.base_dir,
+                pipeline.evidence.key_path,
+            ]
+        });
+        let enroll = parse_daemon_store_paths(text).ok().map(|paths| {
+            [
+                paths
+                    .biometrics_dir
+                    .unwrap_or_else(|| defaults.biometrics_dir.clone()),
+                paths
+                    .master_key_path
+                    .unwrap_or_else(|| defaults.master_key_path.clone()),
+                paths
+                    .evidence_dir
+                    .unwrap_or_else(|| defaults.evidence.base_dir.clone()),
+                paths
+                    .evidence_key_path
+                    .unwrap_or_else(|| defaults.evidence.key_path.clone()),
+            ]
+        });
+        assert_eq!(daemon, enroll, "{text:?}");
+        refused += usize::from(daemon.is_none());
+    }
+    assert_eq!(
+        refused, 21,
+        "5 malformed texts and 4 wrong types for each key"
+    );
+}

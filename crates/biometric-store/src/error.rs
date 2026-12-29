@@ -89,6 +89,17 @@ pub enum BiometricStoreError {
     #[error("Key rotation incomplete: {0}; both keys are kept, run 'soos-enroll rekey' again")]
     RekeyIncomplete(String),
 
+    /// The store directory of a key rotation is missing or holds no template (GitHub #949): the
+    /// store that uses the key may live elsewhere, so the key is not replaced.
+    #[error(
+        "Store directory '{}' is missing or holds no template; the key was not replaced",
+        dir.display()
+    )]
+    EmptyStore {
+        /// The template directory.
+        dir: PathBuf,
+    },
+
     /// Sealing with `systemd-creds` is not possible on this host (GitHub #501): program
     /// missing, systemd too old, no usable TPM2, or a signed PCR policy key present. Nothing
     /// was changed.

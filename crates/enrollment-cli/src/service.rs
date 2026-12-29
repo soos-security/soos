@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 use soos_biometric_store::{
     classify_account_binding, key_lock_path, rotation_pending, unseal_key_if_sealed,
     AccountBinding, BiometricStore, BiometricStoreError, BiometricTemplate, CredentialSealer,
-    KeyLock, MasterKey, SystemdCreds, DEFAULT_BIOMETRICS_DIR, STORE_LOCK_TIMEOUT,
+    KeyLock, MasterKey, SystemdCreds, STORE_LOCK_TIMEOUT,
 };
 use soos_camera_v4l::{
     CameraConfigBuilder, CameraErrorKind, CameraManager, CameraStatus, Frame, MockCameraManager,
@@ -30,10 +30,7 @@ use soos_vision::{
     VisionPipelineConfig,
 };
 
-use soos_evidence_store::{
-    EvidenceConfig, EvidenceStore, EvidenceStoreError, DEFAULT_EVIDENCE_DIR,
-    DEFAULT_KEY_PATH as DEFAULT_EVIDENCE_KEY_PATH,
-};
+use soos_evidence_store::{EvidenceConfig, EvidenceStore, EvidenceStoreError};
 
 use crate::args::{
     resolve_target_uid, validate_camera_device_path, validate_fhs_path, CalibrateAttentionArgs,
@@ -49,6 +46,7 @@ use crate::distance_calibration::{
 use crate::error::EnrollmentCliError;
 use crate::html_report::{base64_encode, generate_html_report};
 use crate::quality::{select_best_frame, CandidateEvaluation};
+use crate::store_paths::StorePathConfig;
 use crate::thresholds::{
     enrollment_pipeline_config, enrollment_thresholds_from_read, ThresholdSource,
 };
@@ -714,22 +712,14 @@ fn open_template_store_checked(
     }
 }
 
-/// Resolves the template paths of `soos-enroll migrate` (`--biometrics-dir`, `--key-file`,
-/// FHS-validated) and opens the store through [`open_template_store_for_migration`]; the
+/// Resolves the template paths of `soos-enroll migrate` (`--biometrics-dir`, `--key-file`, else
+/// `config`) and opens the store through [`open_template_store_for_migration`]; the
 /// error side carries the skip reason. Never creates a key or a directory.
 pub fn build_templates_for_migration(
     cli: &Cli,
+    config: &StorePathConfig,
 ) -> Result<Result<BiometricStore, &'static str>, EnrollmentCliError> {
-    let raw_key_path = cli
-        .key_file
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_KEY_PATH));
-    let key_path = validate_fhs_path(&raw_key_path)?;
-    let raw_bio_dir = cli
-        .biometrics_dir
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_BIOMETRICS_DIR));
-    let bio_dir = validate_fhs_path(&raw_bio_dir)?;
+    let (key_path, bio_dir) = config.template_store(cli)?;
     open_template_store_checked(&bio_dir, &key_path)
 }
 
@@ -809,22 +799,14 @@ pub fn foreign_template_uids(store: &BiometricStore) -> Vec<u32> {
     foreign
 }
 
-/// Resolves the evidence paths of `soos-enroll migrate` (defaults
-/// `/var/lib/soos/evidence` and `/var/lib/soos/evidence.key`, FHS-validated) and opens the
+/// Resolves the evidence paths of `soos-enroll migrate` (options, else `config`) and opens the
 /// evidence store through [`open_evidence_store_for_migration`].
 pub fn build_evidence_for_migration(
     args: &MigrateArgs,
+    config: &StorePathConfig,
 ) -> Result<Option<EvidenceStore>, EnrollmentCliError> {
-    let raw_dir = args
-        .evidence_dir
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_EVIDENCE_DIR));
-    let raw_key = args
-        .evidence_key_file
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_EVIDENCE_KEY_PATH));
-    let dir = validate_fhs_path(&raw_dir)?;
-    let key = validate_fhs_path(&raw_key)?;
+    let dir = config.evidence_dir(args.evidence_dir.as_ref())?;
+    let key = config.evidence_key(args.evidence_key_file.as_ref())?;
     open_evidence_store_for_migration(&dir, &key)
 }
 
@@ -2462,17 +2444,7 @@ pub fn acquire_store_key_lock(key_path: &Path) -> Result<KeyLock, EnrollmentCliE
 /// Defers camera hardware access and ONNX model loading, making it safe and fast
 /// for read-only / administrative commands (`list`, `delete`).
 pub fn build_store_only(cli: &Cli) -> Result<EnrollmentService, EnrollmentCliError> {
-    let raw_key_path = cli
-        .key_file
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_KEY_PATH));
-    let key_path = validate_fhs_path(&raw_key_path)?;
-
-    let raw_bio_dir = cli
-        .biometrics_dir
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_BIOMETRICS_DIR));
-    let bio_dir = validate_fhs_path(&raw_bio_dir)?;
+    let (key_path, bio_dir) = StorePathConfig::system().template_store(cli)?;
 
     let store = Arc::new(open_store_for_write(&key_path, &bio_dir)?);
 
@@ -2506,20 +2478,8 @@ pub fn build_full_service_with_notes(
     config_path: &Path,
     report_notes: &mut dyn FnMut(&[String]),
 ) -> Result<EnrollmentService, EnrollmentCliError> {
-    let raw_key_path = cli
-        .key_file
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_KEY_PATH));
-    let key_path = validate_fhs_path(&raw_key_path)?;
-
-    let raw_bio_dir = cli
-        .biometrics_dir
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_BIOMETRICS_DIR));
-    let bio_dir = validate_fhs_path(&raw_bio_dir)?;
-
-    // GitHub #525: one bounded read of daemon.toml gives both the camera settings and the
-    // `[pipeline.thresholds]` the daemon authenticates with.
+    // GitHub #525, #949: one bounded read of daemon.toml gives the camera settings, the
+    // `[pipeline.thresholds]` the daemon authenticates with and the store paths.
     let config_text = soos_camera_v4l::daemon_config::read_daemon_config_text(config_path);
     let camera_settings = camera_settings_from(
         config_path,
@@ -2546,6 +2506,9 @@ pub fn build_full_service_with_notes(
         allow_monochrome: choice.sensor_preference.allows_infrared(),
         ..enrollment_pipeline_config(&applied.thresholds)
     };
+
+    let (key_path, bio_dir) =
+        StorePathConfig::from_read(config_path, &config_text).template_store(cli)?;
 
     let raw_models_dir = cli
         .models_dir

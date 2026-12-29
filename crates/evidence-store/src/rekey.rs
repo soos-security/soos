@@ -18,8 +18,8 @@ use crate::error::EvidenceStoreError;
 use crate::frame::MAX_EVIDENCE_FILE_BYTES;
 use crate::snapshot::{parse_date, EvidenceRecord};
 use crate::store::{
-    overwrite_file_contents, read_bounded_evidence, snapshot_binding, write_new_file,
-    EvidenceStore, MAX_KEY_PROBE_ENTRIES,
+    overwrite_file_contents, read_bounded_evidence, snapshot_binding, store_may_hold_snapshots,
+    write_new_file, EvidenceStore, MAX_KEY_PROBE_ENTRIES,
 };
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -156,6 +156,8 @@ impl RotationKeyCustody for PlainKeyCustody {
 /// # Errors
 ///
 /// - `Io(NotFound)` when `key_path` does not exist (nothing to rotate, nothing created);
+/// - [`EvidenceStoreError::EmptyStore`] when `base_dir` is missing or holds no snapshot
+///   ([`refuse_empty_snapshot_store`]): nothing is changed, a staged key included;
 /// - [`EvidenceStoreError::RekeyUndecryptable`] when a snapshot decrypts with neither key:
 ///   nothing is rewritten and a staged key created by this run is destroyed;
 /// - [`EvidenceStoreError::RekeyIncomplete`] when a rewrite or the final verification fails:
@@ -179,7 +181,49 @@ pub fn rekey_snapshot_store_with(
     key_path: &Path,
     custody: &mut dyn RotationKeyCustody,
 ) -> Result<KeyRotationReport, EvidenceStoreError> {
+    rotate(base_dir, key_path, custody, false)
+}
+
+/// [`rekey_snapshot_store_with`] for a caller that confirmed that `base_dir` may be missing or
+/// hold no snapshot: the key is then replaced without any file to rewrite.
+///
+/// # Errors
+///
+/// As [`rekey_snapshot_store_with`], without [`EvidenceStoreError::EmptyStore`].
+pub fn rekey_snapshot_store_allow_empty(
+    base_dir: &Path,
+    key_path: &Path,
+    custody: &mut dyn RotationKeyCustody,
+) -> Result<KeyRotationReport, EvidenceStoreError> {
+    rotate(base_dir, key_path, custody, true)
+}
+
+/// Refuses an evidence base directory that is missing or holds no snapshot (GitHub #949):
+/// rotating its key would destroy the only key of a store that lives in another directory. A
+/// directory that cannot be read passes here and stops the rotation itself.
+///
+/// # Errors
+///
+/// [`EvidenceStoreError::EmptyStore`].
+pub fn refuse_empty_snapshot_store(base_dir: &Path) -> Result<(), EvidenceStoreError> {
+    if store_may_hold_snapshots(base_dir) {
+        return Ok(());
+    }
+    Err(EvidenceStoreError::EmptyStore {
+        dir: base_dir.to_path_buf(),
+    })
+}
+
+fn rotate(
+    base_dir: &Path,
+    key_path: &Path,
+    custody: &mut dyn RotationKeyCustody,
+    allow_empty: bool,
+) -> Result<KeyRotationReport, EvidenceStoreError> {
     let old_key = custody.open_current()?;
+    if !allow_empty {
+        refuse_empty_snapshot_store(base_dir)?;
+    }
     let (new_key, resumed) = if custody.staged_exists()? {
         (custody.read_staged()?, true)
     } else {
@@ -190,7 +234,18 @@ pub fn rekey_snapshot_store_with(
         resumed,
         ..KeyRotationReport::default()
     };
-    match rotate_snapshots(base_dir, key_path, &old_key, &new_key, &mut report) {
+    let rotated = rotate_snapshots(base_dir, key_path, &old_key, &new_key, &mut report);
+    // The directory may have changed since the first check.
+    let empty = report.rewritten == 0 && report.already_current == 0;
+    match rotated {
+        Ok(()) if empty && !allow_empty => {
+            if !resumed {
+                custody.discard_staged();
+            }
+            return Err(EvidenceStoreError::EmptyStore {
+                dir: base_dir.to_path_buf(),
+            });
+        }
         Ok(()) => {}
         Err(Phase::Preflight(e)) => {
             if !resumed {

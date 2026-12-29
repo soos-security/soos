@@ -131,6 +131,18 @@ pub enum EnrollmentCliError {
     )]
     InvalidDaemonThresholds(String),
 
+    /// GitHub #949: `daemon.toml` exists but does not say where the stores are; the default
+    /// paths are not used instead.
+    #[error(
+        "{0}; soos-enroll does not guess where the stores are: fix the file, or give every store \
+         and key path as an option"
+    )]
+    InvalidDaemonStorePaths(String),
+
+    /// GitHub #949: `rekey` found a key whose store is missing or empty; nothing was changed.
+    #[error("Nothing was changed. {0}")]
+    RekeyEmptyStore(String),
+
     #[error("Invalid path or path traversal attempt: {0}")]
     InvalidPath(String),
 

@@ -5572,3 +5572,22 @@ contrast in RMC76 to RMC88. The browser bench (RPW1 to RPW5) plays the page in C
 | SCM10 | An arrow key that comes in pieces is not the Esc key (F-062); a lone Esc still quits | `soos-cli::input_tests::test_scm10_*` | ✅ Verified |
 | SCM11 | The real menu on a pseudo-terminal: one full screen from start to end, a result inside it, Ctrl-C stops the program only, a signal at a result (F-059) or during a run ends the menu, so does a closed terminal, without a panic, plain text works the same | `soos-cli::terminal_tests::test_scm11_*` | ✅ Verified |
 | SCM12 | On the owner's PC with the real `sudo`: a wrong then a right password, "Enrol my face" with its question, "Enrolled users" | owner terminal check (done before with a stand-in for `sudo`, walkthrough 511) | ⏳ Pending (owner) |
+
+## Component: store paths of `soos-enroll` and rotation of an empty store (GitHub #949, branch `fix/enroll-store-paths`, walkthrough 515; ADR 2026-12-29 "`soos-enroll` Works on the Stores of `daemon.toml`, and `rekey` Never Replaces the Key of an Empty Store by Default")
+
+| # | Criterion | Test Method | Status |
+|---|---|---|---|
+| ESP1 | A rotation on an empty or missing template directory keeps the key, stages nothing, and the store elsewhere still opens with it | `soos-biometric-store::key_rotation_tests::test_esp1_rekey_of_an_empty_or_missing_store_keeps_the_key` | ✅ Verified |
+| ESP2 | With the confirmation the key of an empty template store is replaced; an undecryptable template still stops it | `soos-biometric-store::key_rotation_tests::test_esp2_rekey_of_an_empty_store_needs_the_confirmation` | ✅ Verified |
+| ESP3 | A resumed rotation over an empty template store is refused with both keys kept | `soos-biometric-store::key_rotation_tests::test_esp3_resumed_rekey_of_an_empty_store_keeps_both_keys` | ✅ Verified |
+| ESP4 | As ESP1 for the evidence store | `soos-evidence-store::key_rotation_tests::test_esp4_rekey_of_an_empty_or_missing_store_keeps_the_key` | ✅ Verified |
+| ESP5 | As ESP2 and ESP3 for the evidence store | `soos-evidence-store::key_rotation_tests::test_esp5_rekey_of_an_empty_store_needs_the_confirmation` | ✅ Verified |
+| ESP6 | The parser of the CLI gives the four paths that the daemon applies and refuses what the daemon refuses; a value of the wrong type is an error that names the key, not the value | `soos-camera-v4l::daemon_store_paths_tests::test_esp6_*`, `crates/daemon/tests/it/config_tests.rs` (`test_esp6_soos_enroll_reads_the_store_paths_of_the_daemon`) | ✅ Verified |
+| ESP7 | `rekey` without a path option rotates the two stores and the two keys that `daemon.toml` names | `soos-enrollment-cli::store_paths_tests::test_esp7_rekey_rotates_the_stores_of_the_daemon_config` | ✅ Verified |
+| ESP8 | An option wins over `daemon.toml`, which wins over the defaults of the daemon | `soos-enrollment-cli::store_paths_tests::test_esp8_flags_win_then_the_config_then_the_defaults` | ✅ Verified |
+| ESP9 | An unusable `daemon.toml` or a path that the CLI does not allow is an error, never the default path | `soos-enrollment-cli::store_paths_tests::test_esp9_an_unusable_config_is_never_replaced_by_the_defaults` | ✅ Verified |
+| ESP10 | `enroll`, `import`, `delete`, `list`, `presence`, `migrate` and `keys` use the stores of `daemon.toml` | `soos-enrollment-cli::store_paths_tests::test_esp10_the_other_subcommands_use_the_stores_of_the_daemon_config` (path resolution, the camera builder with `--mock`, and the source of the other builders) | ✅ Verified |
+| ESP11 | `rekey` checks both stores first, names the key file, the directory and the option, and a confirmation counts for its own store only | `soos-enrollment-cli::store_paths_tests::test_esp11_*` | ✅ Verified |
+| ESP12 | The summary, text and JSON, names the key file and the directory of each store | `soos-enrollment-cli::store_paths_tests::test_esp7_rekey_rotates_the_stores_of_the_daemon_config` (JSON value, source of the text) | ✅ Verified |
+| ESP13 | A missing key is still skipped; an unfinished rotation over an empty store is kept as it is | `soos-enrollment-cli::store_paths_tests::test_esp13_missing_key_is_skipped_and_an_unfinished_rotation_is_kept` | ✅ Verified |
+| ESP14 | On an installed system with a relocated store: enrolment from the desktop app, then `rekey` | Manual check | ⬜ Pending |

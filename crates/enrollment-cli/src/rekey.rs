@@ -5,21 +5,28 @@
 //! The command takes the exclusive key lock (it fails at once while `soos-daemon`,
 //! `soos-gui` on the system store or another `soos-enroll` holds the key), then rotates the
 //! template store and, when `evidence.key` exists, the evidence store, each with the
-//! crash-safe protocol of the store crates. The summary carries counts and reasons only.
+//! crash-safe protocol of the store crates. The summary carries paths, counts and reasons only.
+//!
+//! A key whose store directory is missing or empty is not replaced without `--allow-empty`: the
+//! store that uses it may be in another directory (GitHub #949). Both stores are checked before
+//! either is changed, and the store crates check again.
 
 use std::path::{Path, PathBuf};
 
 use soos_biometric_store::{
-    key_lock_path, key_storage, rekey_template_store, rekey_template_store_with,
-    BiometricStoreError, CredentialSealer, KeyLock, KeyStorage, SealedKeyCustody, SystemdCreds,
-    DEFAULT_BIOMETRICS_DIR,
+    key_lock_path, key_storage, refuse_empty_template_store, rekey_template_store_allow_empty,
+    rekey_template_store_with, sealed_key_path, BiometricStoreError, CredentialSealer, KeyLock,
+    KeyStorage, SealedKeyCustody, SystemdCreds,
 };
-use soos_evidence_store::{rekey_snapshot_store, rekey_snapshot_store_with, DEFAULT_EVIDENCE_DIR};
+use soos_evidence_store::{
+    refuse_empty_snapshot_store, rekey_snapshot_store_allow_empty, rekey_snapshot_store_with,
+};
 
-use crate::args::{validate_fhs_path, Cli, RekeyArgs};
+use crate::args::{Cli, RekeyArgs, RekeyStore};
 use crate::error::EnrollmentCliError;
 use crate::keys::EvidenceSealedCustody;
-use crate::service::{check_privileges, DEFAULT_KEY_PATH};
+use crate::service::check_privileges;
+use crate::store_paths::StorePathConfig;
 
 /// Exit status of `soos-enroll rekey` while a key holder runs (`EX_TEMPFAIL`).
 pub const REKEY_EXIT_KEY_IN_USE: i32 = 75;
@@ -40,6 +47,10 @@ const SKIPPED_NO_EVIDENCE_KEY: &str =
 /// Rotation outcome of one store.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct StoreRekeySummary {
+    /// Key file of the store (its sealed credential when the key is sealed).
+    pub key_file: String,
+    /// Directory of the store.
+    pub directory: String,
     /// Why the store was not rotated (missing key), if so.
     pub skipped: Option<String>,
     /// Files rewritten under the new key.
@@ -100,19 +111,22 @@ pub struct RekeyPaths {
     pub evidence_key_path: PathBuf,
 }
 
-/// Resolves the paths of `soos-enroll rekey` (defaults under `/var/lib/soos`, FHS-validated).
-pub fn build_rekey_paths(cli: &Cli, args: &RekeyArgs) -> Result<RekeyPaths, EnrollmentCliError> {
-    let pick = |value: &Option<PathBuf>, default: &str| {
-        validate_fhs_path(&value.clone().unwrap_or_else(|| PathBuf::from(default)))
-    };
+/// Resolves the paths of `soos-enroll rekey` (options, else `config`).
+///
+/// # Errors
+///
+/// As [`StorePathConfig::template_store`].
+pub fn build_rekey_paths(
+    cli: &Cli,
+    args: &RekeyArgs,
+    config: &StorePathConfig,
+) -> Result<RekeyPaths, EnrollmentCliError> {
+    let (key_path, biometrics_dir) = config.template_store(cli)?;
     Ok(RekeyPaths {
-        key_path: pick(&cli.key_file, DEFAULT_KEY_PATH)?,
-        biometrics_dir: pick(&cli.biometrics_dir, DEFAULT_BIOMETRICS_DIR)?,
-        evidence_dir: pick(&args.evidence_dir, DEFAULT_EVIDENCE_DIR)?,
-        evidence_key_path: pick(
-            &args.evidence_key_file,
-            soos_evidence_store::DEFAULT_KEY_PATH,
-        )?,
+        key_path,
+        biometrics_dir,
+        evidence_dir: config.evidence_dir(args.evidence_dir.as_ref())?,
+        evidence_key_path: config.evidence_key(args.evidence_key_file.as_ref())?,
     })
 }
 
@@ -157,15 +171,68 @@ pub fn run_rekey_with_sealer(
     sealer: &dyn CredentialSealer,
     require_root: bool,
 ) -> Result<RekeySummary, EnrollmentCliError> {
-    check_privileges(require_root)?;
-    let _exclusive = KeyLock::try_acquire_exclusive(&key_lock_path(key_path))?;
+    let paths = RekeyPaths {
+        key_path: key_path.to_path_buf(),
+        biometrics_dir: biometrics_dir.to_path_buf(),
+        evidence_dir: evidence_dir.to_path_buf(),
+        evidence_key_path: evidence_key_path.to_path_buf(),
+    };
+    run_rekey_paths(&paths, &[], sealer, require_root)
+}
 
-    let templates = match key_storage(key_path) {
+/// [`run_rekey_with_sealer`] with the stores of `allow_empty` confirmed as possibly empty.
+///
+/// # Errors
+///
+/// As [`run_rekey`], plus [`EnrollmentCliError::RekeyEmptyStore`] when a key exists while its
+/// store is missing or empty and not in `allow_empty`: neither store is changed.
+pub fn run_rekey_paths(
+    paths: &RekeyPaths,
+    allow_empty: &[RekeyStore],
+    sealer: &dyn CredentialSealer,
+    require_root: bool,
+) -> Result<RekeySummary, EnrollmentCliError> {
+    check_privileges(require_root)?;
+    let _exclusive = KeyLock::try_acquire_exclusive(&key_lock_path(&paths.key_path))?;
+
+    let (key_path, evidence_key_path) = (&paths.key_path, &paths.evidence_key_path);
+    let master = key_storage(key_path);
+    let evidence = key_storage(evidence_key_path);
+    let allow_templates = allow_empty.contains(&RekeyStore::Templates);
+    let allow_evidence = allow_empty.contains(&RekeyStore::Evidence);
+
+    let mut empty = Vec::new();
+    if has_key(&master) && !allow_templates {
+        if let Err(e) = refuse_empty_template_store(&paths.biometrics_dir) {
+            let key_file = shown_key_file(&master, key_path);
+            empty.push(empty_store_message(&e, &key_file, RekeyStore::Templates));
+        }
+    }
+    if has_key(&evidence) && !allow_evidence {
+        if let Err(e) = refuse_empty_snapshot_store(&paths.evidence_dir) {
+            let key_file = shown_key_file(&evidence, evidence_key_path);
+            empty.push(empty_store_message(&e, &key_file, RekeyStore::Evidence));
+        }
+    }
+    if !empty.is_empty() {
+        return Err(EnrollmentCliError::RekeyEmptyStore(empty.join(" ")));
+    }
+
+    let rotate_templates = |custody: &mut dyn soos_biometric_store::RotationKeyCustody| {
+        if allow_templates {
+            rekey_template_store_allow_empty(&paths.biometrics_dir, custody)
+        } else {
+            rekey_template_store_with(&paths.biometrics_dir, custody)
+        }
+    };
+    let templates = match &master {
         Ok(KeyStorage::Missing) => StoreRekeySummary::skipped(SKIPPED_NO_MASTER_KEY),
-        Ok(KeyStorage::Plain) => summarize(rekey_template_store(biometrics_dir, key_path)),
+        Ok(KeyStorage::Plain) => summarize(rotate_templates(
+            &mut soos_biometric_store::PlainKeyCustody::new(key_path),
+        )),
         Ok(KeyStorage::Sealed) => summarize(
             SealedKeyCustody::new(key_path, sealer)
-                .and_then(|mut custody| rekey_template_store_with(biometrics_dir, &mut custody)),
+                .and_then(|mut custody| rotate_templates(&mut custody)),
         ),
         Ok(KeyStorage::Incomplete) => {
             StoreRekeySummary::failed(sealing_incomplete(key_path).to_string())
@@ -173,15 +240,20 @@ pub fn run_rekey_with_sealer(
         Err(e) => StoreRekeySummary::failed(e.to_string()),
     };
 
-    let evidence = match key_storage(evidence_key_path) {
+    let rotate_snapshots = |custody: &mut dyn soos_evidence_store::RotationKeyCustody| {
+        if allow_evidence {
+            rekey_snapshot_store_allow_empty(&paths.evidence_dir, evidence_key_path, custody)
+        } else {
+            rekey_snapshot_store_with(&paths.evidence_dir, evidence_key_path, custody)
+        }
+    };
+    let snapshots = match &evidence {
         Ok(KeyStorage::Missing) => StoreRekeySummary::skipped(SKIPPED_NO_EVIDENCE_KEY),
-        Ok(KeyStorage::Plain) => summarize(rekey_snapshot_store(evidence_dir, evidence_key_path)),
+        Ok(KeyStorage::Plain) => summarize(rotate_snapshots(
+            &mut soos_evidence_store::PlainKeyCustody::new(evidence_key_path),
+        )),
         Ok(KeyStorage::Sealed) => match SealedKeyCustody::new(evidence_key_path, sealer) {
-            Ok(custody) => summarize(rekey_snapshot_store_with(
-                evidence_dir,
-                evidence_key_path,
-                &mut EvidenceSealedCustody(custody),
-            )),
+            Ok(custody) => summarize(rotate_snapshots(&mut EvidenceSealedCustody(custody))),
             Err(e) => StoreRekeySummary::failed(e.to_string()),
         },
         Ok(KeyStorage::Incomplete) => {
@@ -191,9 +263,43 @@ pub fn run_rekey_with_sealer(
     };
 
     Ok(RekeySummary {
-        templates,
-        evidence,
+        templates: StoreRekeySummary {
+            key_file: shown_key_file(&master, key_path),
+            directory: paths.biometrics_dir.display().to_string(),
+            ..templates
+        },
+        evidence: StoreRekeySummary {
+            key_file: shown_key_file(&evidence, evidence_key_path),
+            directory: paths.evidence_dir.display().to_string(),
+            ..snapshots
+        },
     })
+}
+
+/// Whether a usable key exists, plain or sealed, so that a rotation would replace it.
+fn has_key(storage: &Result<KeyStorage, BiometricStoreError>) -> bool {
+    matches!(storage, Ok(KeyStorage::Plain | KeyStorage::Sealed))
+}
+
+/// The file that holds the key of `key_path`.
+fn shown_key_file(storage: &Result<KeyStorage, BiometricStoreError>, key_path: &Path) -> String {
+    match storage {
+        Ok(KeyStorage::Sealed) => sealed_key_path(key_path).display().to_string(),
+        _ => key_path.display().to_string(),
+    }
+}
+
+/// The refusal of one empty store: directory, key file and way out.
+fn empty_store_message(error: &dyn std::fmt::Display, key_file: &str, store: RekeyStore) -> String {
+    let directory_option = match store {
+        RekeyStore::Templates => "--biometrics-dir",
+        RekeyStore::Evidence => "--evidence-dir",
+    };
+    format!(
+        "{error} (key file '{key_file}'). If this store is in another directory, name it in \
+         daemon.toml or with {directory_option}; if it is really empty, run again with \
+         --allow-empty {store}."
+    )
 }
 
 fn sealing_incomplete(key_path: &Path) -> BiometricStoreError {
@@ -210,12 +316,11 @@ fn summarize<R: Into<RotationCounts>, E: std::fmt::Display>(
         Ok(report) => {
             let counts = report.into();
             StoreRekeySummary {
-                skipped: None,
                 rewritten: counts.rewritten,
                 already_current: counts.already_current,
                 resumed: counts.resumed,
                 old_key_overwritten: counts.old_key_overwritten,
-                failed: None,
+                ..StoreRekeySummary::default()
             }
         }
         Err(e) => StoreRekeySummary::failed(e.to_string()),

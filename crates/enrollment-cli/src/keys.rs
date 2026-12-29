@@ -15,9 +15,10 @@ use soos_biometric_store::{
 };
 use soos_evidence_store::EvidenceStoreError;
 
-use crate::args::{validate_fhs_path, Cli};
+use crate::args::Cli;
 use crate::error::EnrollmentCliError;
-use crate::service::{check_privileges, DEFAULT_KEY_PATH};
+use crate::service::check_privileges;
+use crate::store_paths::StorePathConfig;
 
 /// Exit status of `keys seal` / `keys unseal` while a key holder runs (`EX_TEMPFAIL`).
 pub const KEYS_EXIT_KEY_IN_USE: i32 = crate::rekey::REKEY_EXIT_KEY_IN_USE;
@@ -55,26 +56,19 @@ pub struct KeyPaths {
     pub evidence_key_path: PathBuf,
 }
 
-/// Resolves the key paths of `soos-enroll keys` (defaults under `/var/lib/soos`).
+/// Resolves the key paths of `soos-enroll keys` (options, else `config`).
 ///
 /// # Errors
 ///
-/// [`EnrollmentCliError::InvalidPath`] for a path outside the allowed FHS prefixes.
+/// As [`StorePathConfig::template_store`].
 pub fn build_key_paths(
     cli: &Cli,
     evidence_key_file: Option<&PathBuf>,
+    config: &StorePathConfig,
 ) -> Result<KeyPaths, EnrollmentCliError> {
     Ok(KeyPaths {
-        key_path: validate_fhs_path(
-            &cli.key_file
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_KEY_PATH)),
-        )?,
-        evidence_key_path: validate_fhs_path(
-            &evidence_key_file
-                .cloned()
-                .unwrap_or_else(|| PathBuf::from(soos_evidence_store::DEFAULT_KEY_PATH)),
-        )?,
+        key_path: config.master_key(cli)?,
+        evidence_key_path: config.evidence_key(evidence_key_file)?,
     })
 }
 

@@ -25,8 +25,9 @@ pub use frame::{
     MAX_EVIDENCE_IMAGE_BYTES,
 };
 pub use rekey::{
-    rekey_snapshot_store, rekey_snapshot_store_with, staged_key_path, KeyRotationReport,
-    PlainKeyCustody, RotationKeyCustody, STAGED_KEY_SUFFIX,
+    refuse_empty_snapshot_store, rekey_snapshot_store, rekey_snapshot_store_allow_empty,
+    rekey_snapshot_store_with, staged_key_path, KeyRotationReport, PlainKeyCustody,
+    RotationKeyCustody, STAGED_KEY_SUFFIX,
 };
 pub use snapshot::{
     format_date_from_timestamp, EvidenceRecord, RetentionReport, SnapshotMigrationFailure,
