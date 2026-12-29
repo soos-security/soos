@@ -3066,7 +3066,8 @@ fn test_srd_ia4_alarm_values_outside_the_grammar_are_dropped() {
 /// SRD12 (GitHub #920): the choices that the desktop app writes are carried in their rendered
 /// spelling (`tests/fixtures/setup/remote_carried_app.toml`, which `soos-remote` parses), the file
 /// stays managed, and a managed file that the app changed is kept too. The position over the
-/// Internet goes off with what it needs.
+/// Internet goes off with what it needs. A value outside the grammar is dropped, a restriction
+/// outside it stops setup.
 #[test]
 fn test_srd12_the_choices_of_the_app_are_kept() {
     let fixture = read_repo("tests/fixtures/setup/remote_carried_app.toml");
@@ -3106,20 +3107,11 @@ fn test_srd12_the_choices_of_the_app_are_kept() {
 
     // Outside the grammar: dropped and named, the value never printed.
     for (tag, key, value) in [
-        ("srd12lock", "allow_lock", "\"true\""),
-        ("srd12view", "camera_max_view_s", "9"),
-        ("srd12long", "camera_max_view_s", "301"),
         ("srd12fps", "camera_fps", "11"),
         ("srd12size", "camera_width", "480"),
         ("srd12low", "camera_quality", "49"),
         ("srd12high", "camera_quality", "86"),
         ("srd12where", "locate", "\"always\""),
-        (
-            "srd12twice",
-            "device_bound_actions",
-            "[\"unlock\", \"unlock\"]",
-        ),
-        ("srd12other", "device_bound_actions", "[\"lock\"]"),
     ] {
         let h = Harness::new(tag);
         h.user_file(&format!("{head}{key} = {value}\n"));
@@ -3132,6 +3124,38 @@ fn test_srd12_the_choices_of_the_app_are_kept() {
             "{tag}"
         );
         assert_eq!(dropped_names(&config_plan_line(&t)), [key], "{tag}");
+    }
+
+    // A restriction outside the grammar stops setup instead (GitHub #935; owner agreement of
+    // 2026-12-29): the file untouched, no backup, the key named, the value never printed.
+    for (tag, key, value) in [
+        ("srd12lock", "allow_lock", "\"true\""),
+        ("srd12view", "camera_max_view_s", "9"),
+        ("srd12long", "camera_max_view_s", "301"),
+        (
+            "srd12twice",
+            "device_bound_actions",
+            "[\"unlock\", \"unlock\"]",
+        ),
+        ("srd12other", "device_bound_actions", "[\"lock\"]"),
+    ] {
+        let h = Harness::new(tag);
+        let file = format!("{head}{key} = {value}\n");
+        h.user_file(&file);
+        let before = h.snapshot();
+        let out = h.run_companion(&[]);
+        // The path of the checkout holds a process id, whose digits are not the value.
+        let t = text(&out).replace(&h.dir.display().to_string(), "");
+        assert_eq!(code(&out), 2, "{tag}: {t}");
+        assert_eq!(fs::read_to_string(h.remote_toml()).unwrap(), file, "{tag}");
+        assert!(h.backups().is_empty(), "{tag}");
+        assert_eq!(before, h.snapshot(), "{tag}: nothing changed");
+        let refusal = t
+            .lines()
+            .find(|l| l.contains(&format!("sets {key} in a form setup cannot carry it over")))
+            .unwrap_or_else(|| panic!("{tag}: {t}"));
+        assert!(!refusal.contains(value), "{tag}: {refusal}");
+        assert!(!t.contains(&format!("= {value}")), "{tag}: {t}");
     }
 }
 
@@ -3219,8 +3243,7 @@ fn test_srd13_a_restriction_is_kept_or_stops_setup() {
 }
 
 /// SRD18 (GitHub #935): every spelling of a restriction that `soos-remote` reads is carried over or
-/// stops setup. "Could not be read" never counts as "refused by `soos-remote`": only the values
-/// that SRD12 pins are dropped.
+/// stops setup, whatever `soos-remote` itself would do with it.
 #[test]
 fn test_srd18_no_spelling_of_a_restriction_is_lost() {
     let head =

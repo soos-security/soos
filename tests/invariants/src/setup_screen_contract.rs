@@ -615,8 +615,21 @@ fn test_ssc12_phone_in_the_same_screen() {
             "--sign-in yes",
         ],
     );
-    let publish = find_line(&lines, &["setup.sh", "--no-enroll", "--funnel off"]);
+    // Every engine call of the phone step carries the answer: the one that installs Tailscale and
+    // the one that publishes (GitHub #934).
+    let calls = phone_calls(&h);
+    assert!(
+        calls.iter().all(|l| l.contains("--funnel off")),
+        "{calls:#?}"
+    );
+    let at: Vec<usize> = (0..lines.len())
+        .filter(|&i| calls.contains(&lines[i]))
+        .collect();
+    let [install, publish] = at[..] else {
+        panic!("two engine calls for the phone: {lines:#?}");
+    };
     let pair = find_line(&lines, &["soos-remote phone"]);
+    assert!(install < sign_in, "{lines:#?}");
     assert!(sign_in < publish && publish < pair, "{lines:#?}");
     assert!(!has_line(&lines, &["--funnel on"]));
 }
