@@ -104,9 +104,12 @@ What the check does not see or does not decide:
   pam_radius_auth.so`, the form `pam-auth-update` writes) cannot be told from a condition. It is
   not an acceptance, so a gate that only its accounts meet is **not** reported. Place such a
   gate before the soos rule.
-- A plain `required` or `requisite` rule outside the list is assumed to succeed or fail. One that
-  answers `PAM_IGNORE` in a stack where nothing else succeeds refuses every login; this is not
-  reported.
+- A plain `required` or `requisite` rule outside the list is assumed to succeed or fail. Some modules
+  answer `PAM_IGNORE` instead (`pam_env.so`, `pam_nologin.so`, `pam_faildelay.so`, `pam_group.so`).
+  When such a rule is the only one that could accept the login before a condition, the password can
+  be refused where a face match passes, and this is **not** reported.
+- An `optional` or `sufficient` rule outside the list is assumed never to answer
+  `PAM_NEW_AUTHTOK_REQD`.
 - A stack with a `reset` action and nothing to report counts as not analysable, because `reset`
   may forget the failure of a gate that ran earlier.
 - A rule outside the list that can fail the stack after a credential module
