@@ -165,6 +165,9 @@ readonly CARRIED_SETTING_KEYS=(vapid_subject poll_interval_ms unlock_history)
 # is written on only while locate and allow_funnel are, soos-remote refusing it otherwise (exit 78).
 readonly CARRIED_APP_KEYS=(allow_lock allow_lock_funnel camera_view_unlocked camera_max_view_s camera_fps camera_width camera_quality locate locate_funnel device_bound_actions)
 readonly ALL_CARRIED_KEYS=("${CARRIED_KEYS[@]}" "${CARRIED_SETTING_KEYS[@]}" "${CARRIED_APP_KEYS[@]}")
+# The carried keys whose loss would lift a restriction of the owner or move the passkeys (GitHub
+# #935): a spelling setup cannot carry stops the preflight instead of being dropped (carry_stops).
+readonly KEPT_OR_STOP_KEYS=(credentials_path device_bound_actions allow_lock allow_lock_funnel camera_max_view_s)
 # soos-remote bounds of the carried values (crates/remote/src/lib.rs MAX_LOCK_SCREEN_PROGRAMS,
 # MAX_CREDENTIALS_PATH_LEN, MAX_VAPID_SUBJECT_LEN, MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS;
 # crates/remote/src/config.rs MAX_LOCK_SCREEN_PROGRAM_LEN).
@@ -985,6 +988,12 @@ resolve_features() {
               && "${file_value}" != true ]] && tailscale_below_floor; then
             value=false
             FEATURE_NOTE[${key}]="Tailscale daemon ${TAILSCALE_VERSION} is older than ${MIN_TAILSCALE_VERSION} or unknown: upgrade it, or --funnel on to force"
+        fi
+        # ./setup.sh asks about the Internet: without its answer, on the command line or in the
+        # file, Funnel stays off (GitHub #934).
+        if [[ "${key}" == allow_funnel && ${#CARGO_PROGRESS[@]} -gt 0 && -z "${flag}${file_value}" ]]; then
+            value=false
+            FEATURE_NOTE[${key}]="not asked yet"
         fi
         # Upgrade (GitHub #678): a setup-managed file written before the key existed gets
         # `ring = true`; it is never silent (the summary says so).
@@ -2302,10 +2311,10 @@ toml_scan_line() {
 }
 
 # Carried keys read from the existing remote.toml (key -> the value setup writes; allowed_hosts
-# -> "pinned"); CARRY_REFUSED is true when it sets credentials_path in a form setup cannot write
-# back (a missing key would move the passkeys back to the default store, so the run is refused).
+# -> "pinned"); CARRY_REFUSED names the key of KEPT_OR_STOP_KEYS that it sets in a form setup
+# cannot write back, empty when there is none (the run is then refused).
 declare -A FILE_CARRIED=()
-CARRY_REFUSED=false
+CARRY_REFUSED=""
 
 # A path soos-remote accepts that setup can write back verbatim: absolute, at most
 # MAX_CARRIED_PATH_LEN bytes, letters, digits and . _ / @ + - only, no trailing / and no ..
@@ -2363,7 +2372,8 @@ carried_value() {
     local re_previews="^[[:space:]]*(\"(detailed|generic)\"|'(detailed|generic)')[[:space:]]*(#.*)?$"
     local re_locate="^[[:space:]]*(\"(off|on_request)\"|'(off|on_request)')[[:space:]]*(#.*)?$"
     local re_path="^[[:space:]]*(\"([^\"]*)\"|'([^']*)')[[:space:]]*(#.*)?$"
-    local re_list='^[[:space:]]*\[(.*)\][[:space:]]*(#.*)?$'
+    # No `]` in the items: one in the comment after the list must not end it.
+    local re_list='^[[:space:]]*\[([^]]*)\][[:space:]]*(#.*)?$'
     local re_item="^[[:space:]]*(\"([^\"]*)\"|'([^']*)')[[:space:]]*(,(.*))?$"
     case "${key}" in
         allowed_hosts)
@@ -2457,6 +2467,28 @@ carried_value() {
     esac
 }
 
+# True when the key $1, whose value $2 carried_value refused, must stop the run instead of being
+# dropped (GitHub #935): always for a key of KEPT_OR_STOP_KEYS, except these exact values, which
+# soos-remote refuses too (exit 78) and which the contract SRD12 wants dropped.
+carry_stops() {
+    local value="${2#"${2%%[![:space:]]*}"}"
+    [[ " ${KEPT_OR_STOP_KEYS[*]} " == *" $1 "* ]] || return 1
+    case "$1 = ${value%"${value##*[![:space:]]}"}" in
+        'allow_lock = "true"'|'camera_max_view_s = 9'|'camera_max_view_s = 301') return 1 ;;
+        'device_bound_actions = ["unlock", "unlock"]'|'device_bound_actions = ["lock"]') return 1 ;;
+    esac
+}
+
+# The form of the key $1 that setup carries over, for the preflight refusal (never the value).
+carry_form() {
+    case "$1" in
+        credentials_path) printf 'one absolute path in double quotes, letters, digits and . _ / @ + - only, no .. component' ;;
+        device_bound_actions) printf 'one line, a list of "unlock" and "camera", each at most once' ;;
+        camera_max_view_s) printf 'one line, a whole number from 10 to 300' ;;
+        *) printf 'one line, true or false without quotes' ;;
+    esac
+}
+
 # Reads a remote.toml that setup did not write (spec section 6.1, R2-1, R2-9, R1-9, R2-11; candid
 # review B1; GitHub #480 SETB-02, SETBB-01): top-level lines only (up to the first table header,
 # a line starting with `[` outside any string, array or inline table, as toml_scan_line tracks
@@ -2482,7 +2514,7 @@ parse_user_remote_config() {
     FILE_RP_ID=""
     FILE_BOOL=()
     FILE_CARRIED=()
-    CARRY_REFUSED=false
+    CARRY_REFUSED=""
     USER_BOOL_PRESENT=()
     USER_UNRECOGNIZED=()
     USER_DROPPED_KEYS=()
@@ -2502,6 +2534,14 @@ parse_user_remote_config() {
                 unrecognized[${k}]=1
             fi
         done
+    }
+    # A key of KEPT_OR_STOP_KEYS named by a key $1 that is not read as a plain key (GitHub #935).
+    stop_if_named() {
+        local k
+        for k in "${KEPT_OR_STOP_KEYS[@]}"; do
+            [[ "$1" =~ (^|[^A-Za-z0-9_])${k}([^A-Za-z0-9_]|$) ]] && CARRY_REFUSED="${k}"
+        done
+        return 0
     }
     while IFS= read -r line || [[ -n "${line}" ]]; do
         if [[ "${top}" == true && ( -n "${LEX_ML}" || "${LEX_DEPTH}" -gt 0 ) ]]; then
@@ -2531,9 +2571,12 @@ parse_user_remote_config() {
                 USER_BOOL_PRESENT[${key}]=1
                 unrecognized[${key}]=1
             done
+            printf -v name '%b' "${line%%=*}"
+            stop_if_named "${name}"
             continue
         fi
         if [[ ! "${line}" =~ ${re_key} ]]; then
+            stop_if_named "${line%%=*}"
             fail_safe_line "${line}" ""
             continue
         fi
@@ -2575,7 +2618,11 @@ parse_user_remote_config() {
                 else
                     unset 'FILE_CARRIED[${key}]'
                     dropped[${key}]=1
-                    [[ "${key}" == credentials_path ]] && CARRY_REFUSED=true
+                    if [[ -n "${carried_seen[${key}]:-}" ]]; then
+                        stop_if_named "${key}"
+                    elif carry_stops "${key}" "${value}"; then
+                        CARRY_REFUSED="${key}"
+                    fi
                 fi
                 carried_seen[${key}]=1
                 fail_safe_line "${line}" ""
@@ -2682,7 +2729,7 @@ classify_remote_config() {
     FILE_RP_ID=""
     FILE_BOOL=()
     FILE_CARRIED=()
-    CARRY_REFUSED=false
+    CARRY_REFUSED=""
     [[ -e "${REMOTE_CONFIG}" ]] || return 0
     size="$(head -c $((MAX_REMOTE_CONFIG_BYTES + 1)) -- "${REMOTE_CONFIG}" | wc -c)"
     if (( size > MAX_REMOTE_CONFIG_BYTES )); then
@@ -3377,6 +3424,17 @@ install_android_app_usb() {
     bash "${ANDROID_HELPER}" install || true
 }
 
+# True when --funnel is the only companion option and the remote.toml that setup keeps as it is
+# already says the same (GitHub #934): nothing to apply, nothing to refuse.
+kept_file_agrees() {
+    local want=false
+    [[ "${CONFIG_OVERSIZE}" != true && "${USER_UNMODELED}" != true && -z "${TS_LOGIN}${RP_ID}" ]] || return 1
+    [[ ${#FEATURE_FLAG[@]} -eq 1 && -n "${FEATURE_FLAG[allow_funnel]:-}" ]] || return 1
+    [[ " ${USER_UNRECOGNIZED[*]} " != *" allow_funnel "* ]] || return 1
+    [[ "${FEATURE_FLAG[allow_funnel]}" == on ]] && want=true
+    [[ "${FILE_BOOL[allow_funnel]:-false}" == "${want}" ]]
+}
+
 # Decides whether the companion runs and with what; asks the login and node name in an
 # interactive run. Never writes.
 resolve_companion() {
@@ -3464,7 +3522,7 @@ resolve_companion() {
         COMPANION_LOGIN="${TS_LOGIN:-${FILE_LOGIN}}"
         COMPANION_RP_ID="${RP_ID:-${FILE_RP_ID}}"
         if [[ -z "${COMPANION_LOGIN}" || -z "${COMPANION_RP_ID}" ]]; then
-            if [[ "${COMPANION_OPTS}" == true ]]; then
+            if [[ "${COMPANION_OPTS}" == true ]] && ! kept_file_agrees; then
                 preflight_fail "${REMOTE_CONFIG} was not written by setup and names no usable Tailscale login and node name: pass --tailscale-login and --rp-id (setup then saves it as ${REMOTE_BACKUP_PREFIX}<UTC> and writes its own)."
                 return 0
             fi
@@ -3477,7 +3535,7 @@ resolve_companion() {
             CAMERA_DAEMON="off"
             FILE_BOOL=()
             FILE_CARRIED=()
-            CARRY_REFUSED=false
+            CARRY_REFUSED=""
             resolve_features false || true
             return 0
         fi
@@ -3514,6 +3572,11 @@ resolve_companion() {
         fi
     fi
     if [[ -z "${COMPANION_LOGIN}" || -z "${COMPANION_RP_ID}" ]]; then
+        # ./setup.sh gives its Funnel answer to the run that installs Tailscale too, and runs setup
+        # again once this PC is signed in (GitHub #934): nothing to refuse yet.
+        if [[ ${#CARGO_PROGRESS[@]} -gt 0 && "${TSD_STATE}" != Running ]]; then
+            COMPANION_OPTS=false
+        fi
         companion_skip "needs the Tailscale login and node name" "re-run with --tailscale-login <you@example.com> --rp-id <pc>.<tailnet>.ts.net (Docs/REMOTE_COMPANION.md section 4)"
         return 0
     fi
@@ -3523,8 +3586,10 @@ resolve_companion() {
     fi
     local use_file=false
     [[ "${CONFIG_STATE}" == managed || "${CONFIG_STATE}" == user ]] && use_file=true
-    if [[ "${CARRY_REFUSED}" == true ]]; then
-        preflight_fail "${REMOTE_CONFIG} sets credentials_path in a form setup cannot carry it over (one absolute path in double quotes, letters, digits and . _ / @ + - only, no .. component): fix that line or move the file aside (mv ${REMOTE_CONFIG} ${REMOTE_CONFIG}.mine), then re-run setup. Without it the passkeys would move back to the default store."
+    if [[ -n "${CARRY_REFUSED}" ]]; then
+        local lost="the restriction it sets would be lost"
+        [[ "${CARRY_REFUSED}" == credentials_path ]] && lost="the passkeys would move back to the default store"
+        preflight_fail "${REMOTE_CONFIG} sets ${CARRY_REFUSED} in a form setup cannot carry it over ($(carry_form "${CARRY_REFUSED}")): fix that line or move the file aside (mv ${REMOTE_CONFIG} ${REMOTE_CONFIG}.mine), then re-run setup. Without it ${lost}."
         return 0
     fi
     [[ "${INTERACTIVE}" == true ]] && ask_features "${use_file}"
