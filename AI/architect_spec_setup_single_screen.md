@@ -66,9 +66,9 @@ last log lines, in the screen), Quit. Typed-ahead keys are discarded before ever
 
 "Later" is the default. "Set up" asks one question: only the user's Tailscale devices (default) or also from the
 Internet (`--funnel on`). Then:
-1. Tailscale missing or stopped: a full engine run installs and starts it. When a `remote.toml` exists it
-   carries the same `--funnel on|off`, which the engine does not refuse with `--progress` while the identity is still
-   unknown. With no file it carries none, and `--progress` keeps Funnel off until the answer comes.
+1. Tailscale missing or stopped: a full engine run installs and starts it. It carries the
+   same `--funnel on|off`, with a `remote.toml` or not; with `--progress` the engine does not refuse it while the
+   identity is still unknown, and writes no `remote.toml`.
 2. Not signed in: "Sign in" or "Skip", then `scripts/setup_exposure.sh prepare --action login --sign-in yes`, in the foreground, its link printed
    straight to the terminal.
 3. Engine `--no-enroll --funnel on|off`: the node name and account come from Tailscale.

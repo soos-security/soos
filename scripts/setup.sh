@@ -166,7 +166,7 @@ readonly CARRIED_SETTING_KEYS=(vapid_subject poll_interval_ms unlock_history)
 readonly CARRIED_APP_KEYS=(allow_lock allow_lock_funnel camera_view_unlocked camera_max_view_s camera_fps camera_width camera_quality locate locate_funnel device_bound_actions)
 readonly ALL_CARRIED_KEYS=("${CARRIED_KEYS[@]}" "${CARRIED_SETTING_KEYS[@]}" "${CARRIED_APP_KEYS[@]}")
 # The carried keys whose loss would lift a restriction of the owner or move the passkeys (GitHub
-# #935): a spelling setup cannot carry stops the preflight instead of being dropped (carry_stops).
+# #935): a spelling setup cannot carry stops the preflight instead of being dropped (stop_if_named).
 readonly KEPT_OR_STOP_KEYS=(credentials_path device_bound_actions allow_lock allow_lock_funnel camera_max_view_s)
 # soos-remote bounds of the carried values (crates/remote/src/lib.rs MAX_LOCK_SCREEN_PROGRAMS,
 # MAX_CREDENTIALS_PATH_LEN, MAX_VAPID_SUBJECT_LEN, MIN_POLL_INTERVAL_MS, MAX_POLL_INTERVAL_MS;
@@ -2468,18 +2468,6 @@ carried_value() {
     esac
 }
 
-# True when the key $1, whose value $2 carried_value refused, must stop the run instead of being
-# dropped (GitHub #935): always for a key of KEPT_OR_STOP_KEYS, except these exact values, which
-# soos-remote refuses too (exit 78) and which the contract SRD12 wants dropped.
-carry_stops() {
-    local value="${2#"${2%%[![:space:]]*}"}"
-    [[ " ${KEPT_OR_STOP_KEYS[*]} " == *" $1 "* ]] || return 1
-    case "$1 = ${value%"${value##*[![:space:]]}"}" in
-        'allow_lock = "true"'|'camera_max_view_s = 9'|'camera_max_view_s = 301') return 1 ;;
-        'device_bound_actions = ["unlock", "unlock"]'|'device_bound_actions = ["lock"]') return 1 ;;
-    esac
-}
-
 # The form of the key $1 that setup carries over, for the preflight refusal (never the value).
 carry_form() {
     case "$1" in
@@ -2536,7 +2524,7 @@ parse_user_remote_config() {
             fi
         done
     }
-    # A key of KEPT_OR_STOP_KEYS named by a key $1 that is not read as a plain key (GitHub #935).
+    # A key of KEPT_OR_STOP_KEYS named by $1, the key of a line that cannot be carried (GitHub #935).
     stop_if_named() {
         local k
         for k in "${KEPT_OR_STOP_KEYS[@]}"; do
@@ -2619,11 +2607,7 @@ parse_user_remote_config() {
                 else
                     unset 'FILE_CARRIED[${key}]'
                     dropped[${key}]=1
-                    if [[ -n "${carried_seen[${key}]:-}" ]]; then
-                        stop_if_named "${key}"
-                    elif carry_stops "${key}" "${value}"; then
-                        CARRY_REFUSED="${key}"
-                    fi
+                    stop_if_named "${key}"
                 fi
                 carried_seen[${key}]=1
                 fail_safe_line "${line}" ""
