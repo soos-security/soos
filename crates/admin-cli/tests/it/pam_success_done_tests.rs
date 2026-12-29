@@ -1086,3 +1086,126 @@ fn test_f007_branch_limit_with_credentials_fails_closed() {
         assert_enable_refused(&f, gdm, "pam_u2f.so");
     }
 }
+
+/// PSK23 — a `pam_deny.so` that a condition leads to is a gate, not the failure fallback, also
+/// between two credential modules: the directory accounts outside `staff` are refused with a
+/// correct password.
+#[test]
+fn test_f007_conditional_deny_between_credentials_is_a_gate() {
+    for (gate, tail) in [
+        (
+            "requisite pam_deny.so",
+            "sufficient pam_sss.so use_first_pass",
+        ),
+        (
+            "required pam_deny.so",
+            "sufficient pam_sss.so use_first_pass",
+        ),
+        // A module outside the known list that ends the stack on success accepts accounts too.
+        ("requisite pam_deny.so", "sufficient pam_radius_auth.so"),
+    ] {
+        let stack = format!(
+            "auth sufficient pam_unix.so\n\
+             auth [success=1 default=ignore] pam_succeed_if.so user ingroup staff\n\
+             auth {gate}\nauth {tail}\nauth required pam_deny.so\n"
+        );
+        let report = check_behind_soos(&stack);
+        assert!(
+            skipped_lines(&report).contains(&("login", 4)),
+            "{gate} / {tail}: {report:?}"
+        );
+        for delegation in ["auth substack shared\n", "@include shared\n"] {
+            let f = fixture(delegation, &[("shared", &stack)]);
+            assert_enable_refused(&f, delegation, "shared line 3");
+        }
+        assert_enable_refused(&fixture(&stack, &[]), &stack, "the edited PAM file line 3");
+    }
+}
+
+/// PSK23 — the same gate built with a credential module that ends the stack: the rule that
+/// refuses these accounts is reported although it is a credential module.
+#[test]
+fn test_f007_credential_that_refuses_on_one_condition_is_a_gate() {
+    for control in ["requisite", "required", "[success=ok default=die]"] {
+        let report = check_behind_soos(&format!(
+            "auth [success=1 default=ignore] pam_succeed_if.so user ingroup staff\n\
+             auth {control} pam_unix.so\nauth sufficient pam_sss.so\n\
+             auth required pam_deny.so\n"
+        ));
+        assert!(
+            skipped_lines(&report).contains(&("login", 3)),
+            "{control}: {report:?}"
+        );
+    }
+}
+
+/// PSK24 — a credential module accepted in front of the soos rule counts: with a correct
+/// password and no fingerprint the login runs the one-time code, which a face match skips.
+#[test]
+fn test_f007_credential_accepted_before_the_soos_rule_counts() {
+    for control in ["required", "requisite"] {
+        let (_d, dir) = pam_dir(&[(
+            "login",
+            &format!(
+                "auth {control} pam_unix.so\nauth sufficient pam_soos.so\n\
+                 auth sufficient pam_fprintd.so\nauth required pam_google_authenticator.so\n"
+            ),
+        )]);
+        assert_eq!(
+            skipped_lines(&check(&dir, &["login"])),
+            [("login", 4)],
+            "{control}"
+        );
+    }
+}
+
+/// PSK24 — a factor reached only when the listed module failed and an unlisted one accepts.
+#[test]
+fn test_f007_factor_before_an_unlisted_credential_is_reported() {
+    assert_eq!(
+        skipped_lines(&check_behind_soos(
+            "auth sufficient pam_unix.so\nauth required pam_u2f.so\n\
+             auth sufficient pam_radius_auth.so\nauth required pam_deny.so\n"
+        )),
+        [("login", 3)]
+    );
+}
+
+/// PSK21 — more stock layouts: openSUSE, Debian with an unlisted module, and Fedora with a
+/// fingerprint reader and a security key as alternatives to the password.
+#[test]
+fn test_f007_more_stock_layouts_stay_clean() {
+    for stack in [
+        "auth required pam_env.so\nauth optional pam_gnome_keyring.so\n\
+         auth required pam_unix.so try_first_pass\n",
+        "auth required pam_env.so\nauth sufficient pam_unix.so try_first_pass\n\
+         auth required pam_sss.so use_first_pass\n",
+        "auth [success=3 default=ignore] pam_unix.so nullok\n\
+         auth [success=2 default=ignore] pam_radius_auth.so\n\
+         auth [success=1 default=ignore] pam_sss.so use_first_pass\n\
+         auth requisite pam_deny.so\nauth required pam_permit.so\n",
+        "auth required pam_env.so\nauth sufficient pam_fprintd.so\n\
+         auth sufficient pam_u2f.so cue\nauth sufficient pam_unix.so nullok\n\
+         auth required pam_faillock.so authfail\nauth required pam_deny.so\n",
+    ] {
+        assert_clean(&check_behind_soos(stack));
+    }
+}
+
+/// PSK22 — a crafted file inside every limit (500 gates, 8 rules with three outcomes, 500
+/// covered copies) is analysed; it took minutes when coverage was compared again for every
+/// combination.
+#[test]
+fn test_f007_worst_case_file_is_analysed() {
+    let gates: String = (0..500)
+        .map(|i| format!("auth required pam_access.so accessfile=/etc/security/{i}\n"))
+        .collect();
+    let rules = format!(
+        "{gates}{SOOS_DONE}{}{gates}",
+        "auth [success=ok auth_err=1 ignore=2 default=ignore] pam_x.so\n\
+         auth optional pam_cap.so\n"
+            .repeat(8)
+    );
+    let (_d, dir) = pam_dir(&[("login", &rules)]);
+    assert_clean(&check(&dir, &["login"]));
+}

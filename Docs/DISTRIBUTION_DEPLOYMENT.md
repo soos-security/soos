@@ -77,8 +77,9 @@ treats `-auth` and bracketed controls by their actions, and exits `0` (nothing s
 missing include target, for instance in a vendor directory such as `/usr/lib/pam.d`, line
 continuation, unknown control, more branches than the bounds allow). `--format json` prints the
 same report. The analysis assumes a correct password for scenario "password" and a face match
-for scenario "face" and compares the rules each one runs; the credential modules the face replaces, `pam_permit.so`, `pam_env.so`
-and `pam_faildelay.so` are never reported.
+for scenario "face" and compares the rules each one runs; the credential modules the face
+replaces, `pam_permit.so`, `pam_env.so` and `pam_faildelay.so` are never reported (except as a
+gate, below).
 
 Credential modules (`pam_unix.so`, `pam_sss.so`, `pam_ldap.so`, `pam_krb5.so`, `pam_winbind.so`,
 `pam_systemd_home.so`, `pam_fprintd.so`) count as conditional rules, because the account may
@@ -86,16 +87,23 @@ belong to any of them (GitHub #948). Each one is explored accepting the password
 distinct action of its control, not accepting it (`auth_err`, `user_unknown`,
 `authinfo_unavail`, `ignore`, `default`, any other key). A factor placed between
 `sufficient pam_unix.so` and `sufficient pam_sss.so` is therefore reported: directory accounts
-run it. A run in which the credential modules met after the soos rule all fail is a failed
-login and is dropped, so the final `pam_deny.so` is not reported; a run that meets none of them
-(a condition jumps over the password) is kept. A module outside this list is not taken for a
-credential: a factor that runs only before, for instance, `sufficient pam_radius_auth.so` is
-not reported when every listed module before it failed.
+run it. A module outside this list that ends the stack on success, such as
+`sufficient pam_radius_auth.so`, accepts accounts too.
 
-A skipped rule is not reported either when the face path already ran an identical copy before its soos rule (same module, `required`/`requisite`
-control and arguments, such as the gates `gdm enable` copies in front of its managed rule), or
-when it is `pam_faillock.so authsucc` and an enforcing `pam_faillock.so preauth` gate ran first
-(same tally check; the face path only skips the reset of the failure tally).
+A run is dropped only when it says that the password is wrong: a credential module after the soos
+rule refused, the login fails, nothing accepted the account or `pam_deny.so` came first, and no
+other outcome of the conditions lets the same account in. The final `pam_deny.so` is reached in
+such runs only, so it is not reported. A rule that refuses an account which other outcomes let in
+is a gate and is reported, whatever its module: `requisite pam_deny.so` behind
+`[success=1 default=ignore] pam_succeed_if.so user ingroup staff`, also between two credential
+modules. A stack with a `reset` action and nothing to report counts as not analysable, because
+`reset` may forget the failure of a gate that ran earlier.
+
+A skipped rule is not reported either when the face path already ran an identical copy before
+its soos rule (same module, `required`/`requisite` control and arguments, such as the gates `gdm
+enable` copies in front of its managed rule), or when it is `pam_faillock.so authsucc` and an
+enforcing `pam_faillock.so preauth` gate ran first (same tally check; the face path only skips
+the reset of the failure tally).
 
 ### Safety Invariants
 1. **Never bypass password authentication**: If `pam_soos.so` fails, times out, or encounters a missing daemon/socket, it **MUST** return `PAM_IGNORE`, yielding execution to `pam_unix`.
@@ -274,10 +282,9 @@ path reaches it on every branch (such a `pam_deny.so` denies the correct passwor
 such as `[success=1 default=ignore] pam_succeed_if.so user ingroup admins` followed by
 `requisite pam_deny.so`) enforces that gate and is refused. An explicit `pam_deny.so` in
 `gdm-password` after the anchor is refused like any other rule. The password path is explored
-as `soos-admin pam check` does (section 2): credential modules count as conditional rules, and
-a stack with more than 8 conditional rules or 6561 combinations is not explored; every
-enforcing rule after the first credential module, the final `pam_deny.so` included, then makes
-`gdm enable` refuse. Move a
+as `soos-admin pam check` does (section 2). A stack that cannot be followed exactly, that has more
+than 8 conditional rules (credential modules included) or 6561 combinations, or that uses `reset`
+makes `gdm enable` refuse. Move a
 second factor before the credential module or shared stack to keep it in force for face logins.
 `soos-admin pam check` reports the stack `gdm enable` wrote as clean: it recognises the gates
 copied in front of the managed rule.
