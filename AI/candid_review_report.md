@@ -2,11 +2,14 @@
 
 - **Date**: 2026-12-29
 - **Target Branch**: `fix/enroll-store-paths`
-- **Base (merge-base)**: `6441a671`
-- **Reviewed-Diff-Fingerprint**: `28b5bb46e3696bebf08333f6e6f92da61f37593f92e3688fe8933e2e12c4271c`
+- **Base (merge-base)**: `d53e09d8`
+- **Reviewed-Diff-Fingerprint**: `25fd35efae8c0ad3f65caf52ae373a2ef20636f266a6a3406f1ac13ef35181c7`
 - **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/515_enroll_store_paths.md`, `Docs/BIOMETRIC_STORE_CRATE.md`, `Docs/ENROLLMENT_CLI.md`, `Docs/EVIDENCE_STORE_CRATE.md`, `crates/biometric-store/{src/error.rs,src/lib.rs,src/rekey.rs,tests/key_rotation_tests.rs}`, `crates/camera-v4l/{src/daemon_config.rs,tests/daemon_store_paths_tests.rs}`, `crates/daemon/tests/it/config_tests.rs`, `crates/enrollment-cli/src/{args,error,keys,lib,main,rekey,service,store_paths}.rs`, `crates/enrollment-cli/tests/{key_sealing_cli_tests,store_paths_tests}.rs`, `crates/evidence-store/{src/error.rs,src/lib.rs,src/rekey.rs,tests/key_rotation_tests.rs}`
 
 ## 1. Executive Summary
+
+Third pass, after `main` (`d53e09d8`) was merged: the added and removed lines are identical to those reviewed at
+`0161c8fe`, and the setup change of `main` touches no `soos-enroll` call, store path or key; nothing was built again.
 
 Second round by the first reader, on the complete diff after commit `0161c8fe`. The five findings of the
 previous round are closed; the two that lost data were reproduced again and now change nothing. No run was
@@ -86,7 +89,7 @@ mutation of each guard, the way out proposed in the second finding.
 
 ## 6. Second Independent Review
 
-- **Second-Review-Fingerprint**: `28b5bb46e3696bebf08333f6e6f92da61f37593f92e3688fe8933e2e12c4271c`
+- **Second-Review-Fingerprint**: `25fd35efae8c0ad3f65caf52ae373a2ef20636f266a6a3406f1ac13ef35181c7`
 
 The reader coordinates this work and set two of its rules (refuse by default, one confirmation per store). It wrote
 none of the production code, only the nine setup lines of KSL14. For an earlier fingerprint this reader approved and
@@ -113,6 +116,9 @@ Scenarios attempted:
   default path. Only a missing file gives the defaults.
 - KSL14 and the other existing tests: setup lines, imports and one comment changed; no assertion removed or changed.
 - Messages and summaries carry paths and counts only.
+
+After the merge of main at `d53e09d8`: the 2061 added and removed lines are the ones read before (compared line by line),
+and nothing that main brought names a store path or calls `soos-enroll`.
 
 No finding.
 
