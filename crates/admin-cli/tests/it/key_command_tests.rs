@@ -540,3 +540,88 @@ fn test_hwp3_purge_removes_stale_stick_lock_files() {
     revoke(&dir, &kid).unwrap();
     assert_eq!(purge(&dir).unwrap(), 1);
 }
+
+/// Runs `key enroll` past the PIN on `mock`; returns its result and everything it printed.
+fn enroll_output(
+    dir: &std::path::Path,
+    mock: &mut MockAuthenticator,
+) -> (Result<(), KeyCommandError>, String) {
+    let (user, label) = names();
+    let mut out = Vec::new();
+    let result = soos_admin_cli::hwkey::enroll_and_report(
+        dir,
+        &user,
+        &label,
+        mock,
+        &Pin::new(PIN.into()).unwrap(),
+        soon(),
+        &mut out,
+    );
+    (result, String::from_utf8(out).unwrap())
+}
+
+/// HWK52 (GitHub #931): a key that cannot unlock is announced as such before the touch that
+/// confirms its enrolment, and the result never reads as if unlocking worked; a key with PIN
+/// protocol 2 prints what it printed before.
+#[test]
+fn test_hwk52_a_key_that_cannot_unlock_is_enrolled_only_with_the_warning() {
+    for protocols in [vec![1], vec![]] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("hwkey");
+        let info = soos_hwkey_adapter::AuthenticatorInfo {
+            client_pin: Some(true),
+            cred_protect: true,
+            pin_protocols: protocols,
+            ..Default::default()
+        };
+        // Not touched: warned, nothing stored, no result line.
+        let mut mock = MockAuthenticator::new(0x31, &[0x71; 32], PIN);
+        mock.set_info(info.clone());
+        mock.set_touch(Touch::Never);
+        let (result, text) = enroll_output(&dir, &mut mock);
+        assert!(result.is_err());
+        assert!(text.contains("cannot unlock"), "{text}");
+        assert!(!text.contains("enrolled"), "{text}");
+        assert!(list(&dir).unwrap().is_empty());
+
+        mock.set_touch(Touch::Given);
+        let (result, text) = enroll_output(&dir, &mut mock);
+        result.unwrap();
+        let warning = text
+            .find("WARNING: this key cannot unlock with soos")
+            .unwrap();
+        assert!(warning < text.find("Touch the security key now.").unwrap());
+        assert!(text.contains("PIN protocol 2"), "{text}");
+        assert!(!text.contains("[OK]"), "{text}");
+        let last = text.lines().last().unwrap();
+        assert!(last.contains("lock on removal only"), "{last}");
+        assert!(last.contains("cannot unlock"), "{last}");
+        assert!(!text.contains("7171") && !text.contains(PIN), "{text}");
+        assert_eq!(list(&dir).unwrap().len(), 1);
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("hwkey");
+    let mut mock = MockAuthenticator::new(0x32, &[0x72; 32], PIN);
+    let (result, text) = enroll_output(&dir, &mut mock);
+    result.unwrap();
+    let id = &list(&dir).unwrap()[0].key_id;
+    assert_eq!(
+        text,
+        format!("Touch the security key now.\n[OK] Key {id} (yubikey of alice) enrolled.\n")
+    );
+
+    // A key without a PIN is refused for that reason, without the other warning.
+    let mut mock = MockAuthenticator::new(0x33, &[0x73; 32], PIN);
+    mock.set_info(soos_hwkey_adapter::AuthenticatorInfo {
+        client_pin: Some(false),
+        cred_protect: true,
+        ..Default::default()
+    });
+    let (result, text) = enroll_output(&tmp.path().join("other"), &mut mock);
+    assert_eq!(
+        result.unwrap_err(),
+        KeyCommandError::Enroll(EnrollError::NoPinSet)
+    );
+    assert_eq!(text, "");
+}

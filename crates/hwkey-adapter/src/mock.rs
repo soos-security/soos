@@ -48,6 +48,7 @@ pub struct MockAuthenticator {
     touch: Touch,
     plugged: bool,
     clear_flags: u8,
+    silent_refused: bool,
     info: AuthenticatorInfo,
     cred_protect_output: Option<u8>,
     made: usize,
@@ -82,6 +83,7 @@ impl MockAuthenticator {
             touch: Touch::Given,
             plugged: true,
             clear_flags: 0,
+            silent_refused: false,
             info: AuthenticatorInfo {
                 client_pin: Some(true),
                 pin_uv_auth_token: true,
@@ -183,6 +185,11 @@ impl MockAuthenticator {
         self.clear_flags = flags;
     }
 
+    /// Makes the key want its PIN for every assertion (the `alwaysUv` option).
+    pub fn set_silent_refused(&mut self, refused: bool) {
+        self.silent_refused = refused;
+    }
+
     /// Rewinds the signature counter (a cloned key).
     pub fn set_counter(&mut self, counter: u32) {
         self.counter = counter;
@@ -237,6 +244,9 @@ impl Authenticator for MockAuthenticator {
             || !request.allow_list.contains(&self.credential_id.as_slice())
         {
             return Err(AuthenticatorError::NoCredentials);
+        }
+        if self.silent_refused && request.pin_uv_auth.is_none() {
+            return Err(AuthenticatorError::PinRequired);
         }
         let mut flags = 0u8;
         if let Some(param) = request.pin_uv_auth {

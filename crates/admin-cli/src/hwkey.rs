@@ -10,7 +10,8 @@
 //! removes every revoked record. `enroll` runs on a terminal: the PIN is read without echo,
 //! the CTAP2 PIN/UV auth protocol runs in this root process, the key is touched, and the
 //! credential is stored; nothing is stored on any failure, and the credential id, the public
-//! key and the PIN are never printed. `enroll-stick` writes the first pad of a plain USB stick
+//! key and the PIN are never printed. A key that cannot unlock (no PIN protocol 2) is enrolled for
+//! lock on removal only, after [`LOCK_ONLY_WARNING`]. `enroll-stick` writes the first pad of a plain USB stick
 //! found by its filesystem UUID and stores its record, only after the owner acknowledged that
 //! a plain stick can be copied ([`STICK_COPY_WARNING`]); the pad is never printed.
 
@@ -21,9 +22,15 @@ use serde::Serialize;
 use soos_hwkey::{KeyId, KeyListing, Label, PadSecret, StoreError, UserName, VolumeId};
 use soos_hwkey_adapter::hidraw::{discover, FidoDevice};
 use soos_hwkey_adapter::{
-    CredentialMaker, CredentialStoreFile, EnrollError, EnrollRequest, Pin, StickEnrollError,
-    StickEnrollRequest, StickLocator, StoreFileError,
+    CredentialMaker, CredentialStoreFile, EnrollError, EnrollRequest, KeyUse, Pin,
+    StickEnrollError, StickEnrollRequest, StickLocator, StoreFileError,
 };
+
+/// What `enroll` prints before the touch for a key that can never unlock (GitHub #931).
+pub const LOCK_ONLY_WARNING: &str = "WARNING: this key cannot unlock with soos: it does not \
+offer PIN protocol 2, which every unlock needs. It can only be used for lock on removal \
+([hwkey] lock_on_removal = true): the session is locked when the key is unplugged. To stop \
+here, do not touch the key, or press Ctrl-C: nothing is stored.";
 
 /// The plain-stick warning `enroll-stick` prints (GitHub #817: the owner must be told plainly).
 pub const STICK_COPY_WARNING: &str = "WARNING: a plain USB stick is not a security key. Anyone \
@@ -363,6 +370,41 @@ pub fn enroll_with(
         .ok_or(KeyCommandError::Store(StoreFileError::Store(
             StoreError::NotFound,
         )))
+}
+
+/// Runs [`enroll_with`] and writes to `out` what the owner must read: [`LOCK_ONLY_WARNING`]
+/// before the touch when the key cannot unlock, the touch prompt, then what was enrolled.
+///
+/// # Errors
+/// [`KeyCommandError::Enroll`] or [`KeyCommandError::Store`]; nothing is stored.
+pub fn enroll_and_report(
+    dir: &Path,
+    user: &UserName,
+    label: &Label,
+    maker: &mut impl CredentialMaker,
+    pin: &Pin,
+    deadline: Instant,
+    out: &mut impl std::io::Write,
+) -> Result<(), KeyCommandError> {
+    let info = maker
+        .info(deadline)
+        .map_err(|e| KeyCommandError::Enroll(EnrollError::Authenticator(e)))?;
+    let key_use = KeyUse::of(&info);
+    let row = enroll_with(dir, user, label, maker, pin, deadline, || {
+        if key_use == KeyUse::LockOnRemovalOnly {
+            let _ = writeln!(out, "{LOCK_ONLY_WARNING}");
+        }
+        let _ = writeln!(out, "Touch the security key now.");
+    })?;
+    let key = format!("Key {} ({} of {})", row.key_id, row.label, row.user);
+    let _ = match key_use {
+        KeyUse::Unlock => writeln!(out, "[OK] {key} enrolled."),
+        KeyUse::LockOnRemovalOnly => writeln!(
+            out,
+            "[WARN] {key} stored for lock on removal only. It cannot unlock with soos."
+        ),
+    };
+    Ok(())
 }
 
 /// Longest PIN line read from the terminal (bytes, newline included).
