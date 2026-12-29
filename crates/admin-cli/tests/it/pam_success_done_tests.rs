@@ -806,3 +806,283 @@ auth requisite pam_deny.so
         "{report:?}"
     );
 }
+
+// ----------------------------------------------------------------------------
+// GitHub #948 (F-007), PSK18-PSK22: the credential modules are branch points. An enforcing
+// rule reached only after an earlier credential module failed is on the password path of the
+// accounts of a later one.
+// ----------------------------------------------------------------------------
+
+/// Two credential modules with a second factor between them (the factor is line 2).
+const FACTOR_BETWEEN_CREDENTIALS: &str = "\
+auth sufficient pam_unix.so nullok
+auth required pam_u2f.so cue
+auth sufficient pam_sss.so use_first_pass
+auth required pam_deny.so
+";
+
+const SOOS_DONE: &str = "auth [success=done default=ignore] pam_soos.so\n";
+
+/// `pam check` of one service made of `SOOS_DONE` and `rules`.
+fn check_behind_soos(rules: &str) -> PamCheckReport {
+    let (_d, dir) = pam_dir(&[("login", &format!("{SOOS_DONE}{rules}"))]);
+    check(&dir, &["login"])
+}
+
+/// `(stack, line)` of every skipped rule of `report`.
+fn skipped_lines(report: &PamCheckReport) -> Vec<(&str, usize)> {
+    report
+        .findings
+        .iter()
+        .flat_map(|finding| &finding.skipped)
+        .map(|rule| (rule.stack.as_str(), rule.line))
+        .collect()
+}
+
+fn assert_clean(report: &PamCheckReport) {
+    assert_eq!(report.exit_code(), 0, "{report:?}");
+}
+
+/// PSK18 — `gdm enable` refuses, and names the factor with its file and line, whether the
+/// layout is reached by `substack`, `include` or `@include`.
+#[test]
+fn test_f007_gdm_enable_refuses_factor_between_credentials_in_shared_stack() {
+    for delegation in [
+        "auth substack password-auth",
+        "auth include password-auth",
+        "@include password-auth",
+    ] {
+        let gdm = format!("auth requisite pam_nologin.so\n{delegation}\n");
+        let f = fixture(&gdm, &[("password-auth", FACTOR_BETWEEN_CREDENTIALS)]);
+        assert_enable_refused(&f, &gdm, "pam_u2f.so");
+        assert_enable_refused(&f, &gdm, "password-auth line 2");
+    }
+}
+
+/// PSK18 — the same four rules written inline in the edited file.
+#[test]
+fn test_f007_gdm_enable_refuses_factor_between_inline_credentials() {
+    let f = fixture(FACTOR_BETWEEN_CREDENTIALS, &[]);
+    assert_enable_refused(&f, FACTOR_BETWEEN_CREDENTIALS, "pam_u2f.so");
+    assert_enable_refused(&f, FACTOR_BETWEEN_CREDENTIALS, "the edited PAM file line 2");
+}
+
+/// PSK19 — `soos-admin pam check` lists the factor and exits with status 1.
+#[test]
+fn test_f007_pam_check_reports_factor_between_credentials() {
+    let (_d, dir) = pam_dir(&[
+        ("password-auth", FACTOR_BETWEEN_CREDENTIALS),
+        (
+            "gdm-password",
+            &format!("{SOOS_DONE}auth substack password-auth\n"),
+        ),
+    ]);
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_soos-admin"))
+        .args(["pam", "check", "--pam-dir"])
+        .arg(&dir)
+        .arg("gdm-password")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("password-auth:2 'pam_u2f.so'"),
+        "the factor and nothing but the factor is listed: {stdout}"
+    );
+    assert!(!stdout.contains("pam_deny.so"), "{stdout}");
+}
+
+/// PSK19 — three credential modules, the same module twice, and `[success=N default=ignore]`
+/// jumps: the factor of the accounts of any later module is reported.
+#[test]
+fn test_f007_pam_check_reports_factor_of_any_later_credential() {
+    for (rules, line) in [
+        (
+            "auth sufficient pam_fprintd.so\nauth sufficient pam_unix.so\n\
+             auth required pam_u2f.so\nauth sufficient pam_sss.so\nauth required pam_deny.so\n",
+            4,
+        ),
+        (
+            "auth sufficient pam_unix.so\nauth required pam_u2f.so\n\
+             auth sufficient pam_unix.so use_first_pass\nauth required pam_deny.so\n",
+            3,
+        ),
+        (
+            "auth [success=3 default=ignore] pam_unix.so\nauth required pam_u2f.so\n\
+             auth [success=1 default=ignore] pam_sss.so\nauth requisite pam_deny.so\n\
+             auth required pam_permit.so\n",
+            3,
+        ),
+    ] {
+        let report = check_behind_soos(rules);
+        assert_eq!(skipped_lines(&report), [("login", line)], "{rules}");
+    }
+}
+
+/// PSK20 — a failure key of a bracketed credential rule whose action differs from the one of
+/// `auth_err` is explored: here only that key reaches the factor.
+#[test]
+fn test_f007_credential_failure_keys_are_explored() {
+    let stack = |key: &str| {
+        format!(
+            "auth [success=2 {key} default=die] pam_unix.so\nauth required pam_u2f.so\n\
+             auth sufficient pam_sss.so\nauth required pam_permit.so\n"
+        )
+    };
+    for key in [
+        "user_unknown=ignore",
+        "authinfo_unavail=ignore",
+        "ignore=ignore",
+        "Cred_Unavail=ignore",
+    ] {
+        assert_eq!(
+            skipped_lines(&check_behind_soos(&stack(key))),
+            [("login", 3)],
+            "{key}"
+        );
+        let gdm = stack(key);
+        assert_enable_refused(&fixture(&gdm, &[]), &gdm, "pam_u2f.so");
+    }
+    // Every failure ends the stack: the factor is on no password path.
+    assert_clean(&check_behind_soos(&stack("auth_err=die")));
+    // Without `default=` the other failures are `bad`: the stack goes on.
+    assert_eq!(
+        skipped_lines(&check_behind_soos(
+            "auth [success=2 auth_err=die] pam_unix.so\nauth required pam_u2f.so\n\
+             auth sufficient pam_sss.so\nauth required pam_permit.so\n"
+        )),
+        [("login", 3)]
+    );
+    // An action that is not one of pam.conf(5) cannot be followed.
+    assert_eq!(
+        check_behind_soos(&stack("user_unknown=frobnicate")).exit_code(),
+        2
+    );
+}
+
+/// PSK20 — the credential modules in front of the soos rule are explored too: here the soos
+/// rule is reached only by the accounts `pam_unix.so` does not know.
+#[test]
+fn test_f007_pam_check_explores_credentials_before_the_soos_rule() {
+    let (_d, dir) = pam_dir(&[(
+        "login",
+        "auth [success=3 ignore=3 user_unknown=ignore default=die] pam_unix.so\n\
+         auth [success=done default=ignore] pam_soos.so\n\
+         auth required pam_u2f.so\n\
+         auth sufficient pam_sss.so\n\
+         auth required pam_permit.so\n",
+    )]);
+    let report = check(&dir, &["login"]);
+    assert_eq!(skipped_lines(&report), [("login", 3)], "{report:?}");
+}
+
+/// PSK21 — a run in which every credential module fails is not a password path: the failure
+/// fallback of a stack with several credential modules is not reported, and `gdm enable`
+/// accepts it.
+#[test]
+fn test_f007_all_credentials_failed_is_not_a_password_path() {
+    for stack in [
+        // Debian with `libpam-sss`.
+        "auth [success=2 default=ignore] pam_unix.so nullok\n\
+         auth [success=1 default=ignore] pam_sss.so use_first_pass\n\
+         auth requisite pam_deny.so\nauth required pam_permit.so\nauth optional pam_cap.so\n",
+        // Fedora order with a fingerprint reader and a directory.
+        "auth required pam_faillock.so preauth silent\nauth sufficient pam_fprintd.so\n\
+         auth sufficient pam_unix.so nullok\nauth sufficient pam_sss.so forward_pass\n\
+         auth required pam_faillock.so authfail\nauth required pam_deny.so\n",
+        // A failure that ends the stack.
+        "auth requisite pam_unix.so\nauth sufficient pam_sss.so\nauth optional pam_cap.so\n",
+    ] {
+        for delegation in ["auth substack shared", "@include shared"] {
+            let f = fixture(&format!("{delegation}\n"), &[("shared", stack)]);
+            assert_clean(&check_after_enable(&f, "gdm-password"));
+        }
+    }
+}
+
+/// PSK21 — a login that already met the `pam_deny.so` fallback fails whatever a later
+/// credential module answers, unless a `reset` action forgets the failure; a `pam_deny.so`
+/// met after an accepted password is a gate and is reported.
+#[test]
+fn test_f007_fallback_before_a_later_credential() {
+    assert_clean(&check_behind_soos(
+        "auth [success=1 default=ignore] pam_unix.so\nauth required pam_deny.so\n\
+         auth required pam_permit.so\nauth sufficient pam_systemd_home.so\n",
+    ));
+    assert_eq!(
+        skipped_lines(&check_behind_soos(
+            "auth [success=4 default=ignore] pam_unix.so\nauth required pam_deny.so\n\
+             auth [default=reset] pam_permit.so\nauth required pam_u2f.so\n\
+             auth sufficient pam_sss.so\nauth required pam_permit.so\n",
+        )),
+        [("login", 3), ("login", 5)]
+    );
+    // The `reset` of a credential rule counts too.
+    assert_eq!(
+        skipped_lines(&check_behind_soos(
+            "auth [success=4 default=ignore] pam_unix.so\nauth required pam_deny.so\n\
+             auth [success=ok default=reset] pam_sss.so\nauth required pam_u2f.so\n\
+             auth sufficient pam_krb5.so\nauth required pam_permit.so\n",
+        )),
+        [("login", 3), ("login", 5)]
+    );
+    assert_eq!(
+        skipped_lines(&check_behind_soos(
+            "auth [success=ok default=die] pam_unix.so\n\
+             auth [success=1 default=ignore] pam_succeed_if.so user ingroup admins\n\
+             auth requisite pam_deny.so\nauth sufficient pam_sss.so\n",
+        )),
+        [("login", 4)]
+    );
+}
+
+/// PSK21 — a run that consults no credential module is kept: a condition that jumps over the
+/// password leaves the factor as the only check, and a face match would skip it.
+#[test]
+fn test_f007_runs_without_any_credential_are_still_compared() {
+    let rules = "auth [success=1 default=ignore] pam_succeed_if.so user ingroup token\n\
+                 auth sufficient pam_unix.so\nauth required pam_u2f.so\n";
+    assert_eq!(
+        skipped_lines(&check_behind_soos(rules)),
+        [("login", 4)],
+        "a jump over the credential module"
+    );
+    assert_eq!(
+        skipped_lines(&check_behind_soos("auth required pam_u2f.so\n")),
+        [("login", 2)],
+        "no credential module at all"
+    );
+}
+
+/// PSK22 — credential forks count against the branch limit, and the number of combinations is
+/// bounded too: past either, `pam check` exits with status 2 and `gdm enable` refuses when an
+/// enforcing rule follows the first credential module.
+#[test]
+fn test_f007_branch_limit_with_credentials_fails_closed() {
+    // Eight conditional rules were within the limit; the credential module is the ninth.
+    let nine = format!(
+        "auth sufficient pam_unix.so\n{}auth required pam_u2f.so\n",
+        "auth sufficient pam_x.so\n".repeat(8)
+    );
+    // Six credential modules with five outcomes each: 15625 combinations.
+    let wide = format!(
+        "{}auth required pam_u2f.so\n{}",
+        "auth [success=done auth_err=1 user_unknown=2 authinfo_unavail=3 default=ignore] \
+         pam_sss.so\n"
+            .repeat(6),
+        "auth optional pam_cap.so\n".repeat(3)
+    );
+    for stack in [&nine, &wide] {
+        let report = check_behind_soos(stack);
+        assert!(report.findings.is_empty(), "{report:?}");
+        assert_eq!(report.exit_code(), 2, "{report:?}");
+        assert!(
+            report.unanalysed[0].reason.contains("credential modules"),
+            "{report:?}"
+        );
+
+        let gdm = "auth substack shared\n";
+        let f = fixture(gdm, &[("shared", stack)]);
+        assert_enable_refused(&f, gdm, "pam_u2f.so");
+    }
+}
