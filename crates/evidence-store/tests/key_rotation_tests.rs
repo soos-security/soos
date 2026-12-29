@@ -258,3 +258,40 @@ fn test_esp5_rekey_of_an_empty_store_needs_the_confirmation() {
     assert_eq!((report.rewritten, report.already_current), (0, 0));
     assert_eq!(MasterKey::load_existing(&fx.key_path).unwrap(), next);
 }
+
+/// ESP15 (GitHub #949): the store does not follow symbolic links, so a linked partition or
+/// snapshot would stay under the replaced key. The rotation refuses and names the link, whatever
+/// the confirmation.
+#[test]
+fn test_esp15_rekey_refuses_a_linked_partition_or_snapshot() {
+    for linked_partition in [true, false] {
+        let fx = fixture();
+        let old_key = MasterKey::load_or_create(&fx.key_path).unwrap();
+        let store = store_with(&fx, old_key.clone());
+        let kept = store_one(&store, "2026-12-01", 1_796_083_200);
+        let moved = store_one(&store, "2026-12-02", 1_796_169_600);
+        let (from, to) = if linked_partition {
+            (
+                moved.parent().unwrap().to_path_buf(),
+                fx.key_path.with_file_name("2026-12-02"),
+            )
+        } else {
+            (moved.clone(), fx.key_path.with_file_name("moved.enc"))
+        };
+        fs::rename(&from, &to).unwrap();
+        std::os::unix::fs::symlink(&to, &from).unwrap();
+        let before = fs::read(&kept).unwrap();
+
+        let mut custody = PlainKeyCustody::new(&fx.key_path);
+        for result in [
+            rekey_snapshot_store(&fx.base, &fx.key_path),
+            rekey_snapshot_store_allow_empty(&fx.base, &fx.key_path, &mut custody),
+        ] {
+            let message = result.unwrap_err().to_string();
+            assert!(message.contains(from.to_str().unwrap()), "{message}");
+        }
+        assert_eq!(MasterKey::load_existing(&fx.key_path).unwrap(), old_key);
+        assert!(!staged(&fx.key_path).exists());
+        assert_eq!(fs::read(&kept).unwrap(), before);
+    }
+}

@@ -259,8 +259,9 @@ idle_timeout_secs = 0
     );
 }
 
-/// ESP6 (GitHub #949): `soos-enroll` finds the stores with `parse_daemon_store_paths`. For any
-/// text, that parser gives the paths that the daemon applies, and refuses what the daemon refuses.
+/// ESP6 (GitHub #949): `soos-enroll` finds the stores with `parse_daemon_store_paths`. That
+/// parser gives the paths that the daemon applies, and refuses the same TOML errors and the same
+/// values of the four path keys and of their two tables. It does not check any other key.
 #[test]
 fn test_esp6_soos_enroll_reads_the_store_paths_of_the_daemon() {
     use soos_camera_v4l::daemon_config::parse_daemon_store_paths;

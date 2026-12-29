@@ -143,6 +143,10 @@ pub enum EnrollmentCliError {
     #[error("Nothing was changed. {0}")]
     RekeyEmptyStore(String),
 
+    /// GitHub #949: both stores name one key file, or it could not be told; nothing was changed.
+    #[error("Nothing was changed. {0}")]
+    SharedKeyFile(String),
+
     #[error("Invalid path or path traversal attempt: {0}")]
     InvalidPath(String),
 

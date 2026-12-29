@@ -19,12 +19,13 @@ use soos_biometric_store::{
     KeyStorage, SealedKeyCustody, SystemdCreds,
 };
 use soos_evidence_store::{
-    refuse_empty_snapshot_store, rekey_snapshot_store_allow_empty, rekey_snapshot_store_with,
+    refuse_empty_snapshot_store, refuse_linked_snapshots, rekey_snapshot_store_allow_empty,
+    rekey_snapshot_store_with,
 };
 
 use crate::args::{Cli, RekeyArgs, RekeyStore};
 use crate::error::EnrollmentCliError;
-use crate::keys::EvidenceSealedCustody;
+use crate::keys::{key_relation, shared_key_error, EvidenceSealedCustody, KeyRelation};
 use crate::service::check_privileges;
 use crate::store_paths::StorePathConfig;
 
@@ -185,7 +186,9 @@ pub fn run_rekey_with_sealer(
 /// # Errors
 ///
 /// As [`run_rekey`], plus [`EnrollmentCliError::RekeyEmptyStore`] when a key exists while its
-/// store is missing or empty and not in `allow_empty`: neither store is changed.
+/// store is missing or empty and not in `allow_empty`, [`EnrollmentCliError::SharedKeyFile`]
+/// when both stores use one key file, and `EvidenceStore` for a linked snapshot
+/// ([`refuse_linked_snapshots`]): neither store is changed.
 pub fn run_rekey_paths(
     paths: &RekeyPaths,
     allow_empty: &[RekeyStore],
@@ -196,6 +199,10 @@ pub fn run_rekey_paths(
     let _exclusive = KeyLock::try_acquire_exclusive(&key_lock_path(&paths.key_path))?;
 
     let (key_path, evidence_key_path) = (&paths.key_path, &paths.evidence_key_path);
+    let relation = key_relation(key_path, evidence_key_path);
+    if !matches!(relation, Ok(KeyRelation::Separate)) {
+        return Err(shared_key_error(key_path, evidence_key_path, relation));
+    }
     let master = key_storage(key_path);
     let evidence = key_storage(evidence_key_path);
     let allow_templates = allow_empty.contains(&RekeyStore::Templates);
@@ -207,6 +214,9 @@ pub fn run_rekey_paths(
             let key_file = shown_key_file(&master, key_path);
             empty.push(empty_store_message(&e, &key_file, RekeyStore::Templates));
         }
+    }
+    if has_key(&evidence) {
+        refuse_linked_snapshots(&paths.evidence_dir)?;
     }
     if has_key(&evidence) && !allow_evidence {
         if let Err(e) = refuse_empty_snapshot_store(&paths.evidence_dir) {

@@ -15,14 +15,15 @@ use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use soos_biometric_store::{
-    sealed_key_path, staged_key_path, BiometricStore, BiometricTemplate, MasterKey, SystemdCreds,
-    DEFAULT_BIOMETRICS_DIR,
+    sealed_key_path, staged_key_path, BiometricStore, BiometricStoreError, BiometricTemplate,
+    CredentialSealer, MasterKey, SystemdCreds, DEFAULT_BIOMETRICS_DIR,
 };
 use soos_enrollment_cli::service::build_full_service_with_notes;
 use soos_enrollment_cli::{
-    build_key_paths, build_rekey_paths, format_rekey_json, open_store_for_write, run_rekey_paths,
-    Cli, Commands, EnrollmentCliError, RekeyArgs, RekeyPaths, RekeyStore, RekeySummary,
-    StorePathConfig, DEFAULT_KEY_PATH,
+    build_evidence_for_migration, build_key_paths, build_rekey_paths,
+    build_templates_for_migration, format_rekey_json, open_store_for_write, run_keys_seal,
+    run_keys_unseal, run_rekey_paths, Cli, Commands, EnrollmentCliError, MigrateArgs, RekeyArgs,
+    RekeyPaths, RekeyStore, RekeySummary, StorePathConfig, DEFAULT_KEY_PATH,
 };
 use soos_evidence_store::{EvidenceConfig, EvidenceStore};
 use tempfile::TempDir;
@@ -440,4 +441,248 @@ fn test_esp11_a_sealed_key_of_an_empty_store_is_kept() {
         other => panic!("expected RekeyEmptyStore, got {other:?}"),
     }
     assert_eq!(fs::read(&credential).unwrap(), b"sealed");
+}
+
+/// The credential is the name and the key, unencrypted.
+struct PlainSealer;
+
+impl CredentialSealer for PlainSealer {
+    fn check_available(&self, _require_tpm2: bool) -> Result<(), BiometricStoreError> {
+        Ok(())
+    }
+
+    fn seal(&self, name: &str, plaintext: &[u8]) -> Result<Vec<u8>, BiometricStoreError> {
+        Ok([name.as_bytes(), b"=", plaintext].concat())
+    }
+
+    fn unseal(&self, name: &str, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, BiometricStoreError> {
+        sealed
+            .strip_prefix([name.as_bytes(), b"="].concat().as_slice())
+            .map(|key| Zeroizing::new(key.to_vec()))
+            .ok_or_else(|| BiometricStoreError::CredentialCommand("wrong name".to_string()))
+    }
+}
+
+/// One template and one snapshot under one key file, `one.key`.
+fn shared_key_host() -> (Host, RekeyPaths) {
+    let host = Host::new();
+    let key = host.path("one.key");
+    enroll(&key, &host.path("templates"), 1);
+    store_snapshot(&key, &host.path("snapshots"));
+    let paths = RekeyPaths {
+        key_path: key.clone(),
+        evidence_key_path: key,
+        ..host.rekey_paths()
+    };
+    (host, paths)
+}
+
+/// Every regular file under `dir` with its bytes, except the key lock.
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else if path.extension().is_none_or(|ext| ext != "lock") {
+            found.push((path.clone(), fs::read(&path).unwrap_or_default()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// ESP16 (GitHub #949): `rekey` refuses one key file for both stores, however it is named, and
+/// no confirmation bypasses the refusal.
+#[test]
+fn test_esp16_rekey_refuses_one_key_file_for_both_stores() {
+    let assert_refused = |host: &Host, paths: &RekeyPaths| {
+        let before = files(host.root.path());
+        for allow in [&[] as &[_], &[RekeyStore::Templates, RekeyStore::Evidence]] {
+            let message = match run_rekey_paths(paths, allow, &PlainSealer, false) {
+                Err(EnrollmentCliError::SharedKeyFile(message)) => message,
+                other => panic!("expected SharedKeyFile, got {other:?}"),
+            };
+            for name in [
+                "[pipeline] master_key_path",
+                "[pipeline.evidence] key_path",
+                paths.key_path.to_str().unwrap(),
+                paths.evidence_key_path.to_str().unwrap(),
+            ] {
+                assert!(message.contains(name), "{name} in {message}");
+            }
+            assert_eq!(files(host.root.path()), before, "nothing changes");
+        }
+    };
+
+    // The same path, plain then sealed.
+    let (host, paths) = shared_key_host();
+    assert_refused(&host, &paths);
+    run_keys_seal(
+        &paths.key_path,
+        &paths.evidence_key_path,
+        &PlainSealer,
+        false,
+    )
+    .unwrap();
+    assert!(!paths.key_path.exists());
+    assert_refused(&host, &paths);
+
+    // The credentials are hard links of each other.
+    let linked = RekeyPaths {
+        evidence_key_path: host.path("other.key"),
+        ..paths.clone()
+    };
+    fs::hard_link(
+        sealed_key_path(&linked.key_path),
+        sealed_key_path(&linked.evidence_key_path),
+    )
+    .unwrap();
+    assert_refused(&host, &linked);
+
+    // A hard link, and a symbolic link in a parent directory.
+    let (host, mut paths) = shared_key_host();
+    paths.evidence_key_path = host.path("hard.key");
+    fs::hard_link(&paths.key_path, &paths.evidence_key_path).unwrap();
+    assert_refused(&host, &paths);
+    fs::remove_file(&paths.evidence_key_path).unwrap();
+    fs::create_dir(host.path("sub")).unwrap();
+    std::os::unix::fs::symlink(host.root.path(), host.path("sub").join("up")).unwrap();
+    paths.evidence_key_path = host.path("sub").join("up").join("one.key");
+    let before = fs::read(&paths.key_path).unwrap();
+    assert!(matches!(
+        run_rekey_paths(&paths, &[], &PlainSealer, false),
+        Err(EnrollmentCliError::SharedKeyFile(_))
+    ));
+    assert_eq!(fs::read(&paths.key_path).unwrap(), before);
+
+    // Two paths that cannot be compared.
+    let (host, mut paths) = shared_key_host();
+    std::os::unix::fs::symlink(host.path("loop"), host.path("loop")).unwrap();
+    paths.evidence_key_path = host.path("loop").join("one.key");
+    let before = fs::read(&paths.key_path).unwrap();
+    assert!(matches!(
+        run_rekey_paths(&paths, &[], &PlainSealer, false),
+        Err(EnrollmentCliError::SharedKeyFile(_))
+    ));
+    assert_eq!(fs::read(&paths.key_path).unwrap(), before);
+}
+
+/// ESP16: the documented way out, a copy of the key for the evidence store, keeps both stores.
+#[test]
+fn test_esp16_a_copy_of_the_shared_key_makes_the_rotation_possible() {
+    let (host, mut paths) = shared_key_host();
+    paths.evidence_key_path = host.path("copy.key");
+    fs::copy(&paths.key_path, &paths.evidence_key_path).unwrap();
+    for _ in 0..2 {
+        // The second run reads every file under the keys of the first.
+        let summary = run_rekey_paths(&paths, &[], &PlainSealer, false).unwrap();
+        assert!(!summary.has_failures(), "{summary:?}");
+        assert_eq!(
+            (summary.templates.rewritten, summary.evidence.rewritten),
+            (1, 1)
+        );
+    }
+}
+
+/// ESP17: `keys seal` and `keys unseal` overwrite the file they retire, so they refuse two hard
+/// links of one key; one path given twice is sealed once and keeps working.
+#[test]
+fn test_esp17_keys_seal_and_unseal_never_wipe_a_linked_key() {
+    let (host, paths) = shared_key_host();
+    let key = fs::read(&paths.key_path).unwrap();
+    let sealed = run_keys_seal(&paths.key_path, &paths.key_path, &PlainSealer, false).unwrap();
+    assert_eq!(sealed.evidence_key, "already_sealed");
+    run_keys_unseal(&paths.key_path, &paths.key_path, &PlainSealer, false).unwrap();
+    assert_eq!(fs::read(&paths.key_path).unwrap(), key);
+
+    fs::create_dir(host.path("sub")).unwrap();
+    let link = host.path("sub").join("one.key");
+    fs::hard_link(&paths.key_path, &link).unwrap();
+    assert!(matches!(
+        run_keys_seal(&paths.key_path, &link, &PlainSealer, false),
+        Err(EnrollmentCliError::SharedKeyFile(_))
+    ));
+    assert_eq!(fs::read(&link).unwrap(), key);
+    assert_eq!(fs::read(&paths.key_path).unwrap(), key);
+
+    fs::remove_file(&link).unwrap();
+    run_keys_seal(&paths.key_path, &link, &PlainSealer, false).unwrap();
+    let credential = fs::read(sealed_key_path(&paths.key_path)).unwrap();
+    fs::hard_link(sealed_key_path(&paths.key_path), sealed_key_path(&link)).unwrap();
+    assert!(matches!(
+        run_keys_unseal(&paths.key_path, &link, &PlainSealer, false),
+        Err(EnrollmentCliError::SharedKeyFile(_))
+    ));
+    assert_eq!(fs::read(sealed_key_path(&link)).unwrap(), credential);
+}
+
+/// ESP15 for `rekey`: a linked partition stops the run before the templates change too, and the
+/// message never proposes `--allow-empty`.
+#[test]
+fn test_esp15_rekey_names_a_linked_partition_before_any_change() {
+    let host = Host::new();
+    let config = host.relocated();
+    enroll(&host.path("m.key"), &host.path("templates"), 1);
+    store_snapshot(&host.path("e.key"), &host.path("snapshots"));
+    let partition = host.path("snapshots").join("2026-12-01");
+    fs::rename(&partition, host.path("moved")).unwrap();
+    std::os::unix::fs::symlink(host.path("moved"), &partition).unwrap();
+    let before = files(host.root.path());
+
+    let message = rekey(&config, &[]).unwrap_err().to_string();
+    assert!(message.contains(partition.to_str().unwrap()), "{message}");
+    assert!(!message.contains("--allow-empty"), "{message}");
+    assert!(rekey(&config, &["--allow-empty", "evidence"]).is_err());
+    assert_eq!(files(host.root.path()), before);
+}
+
+/// ESP9: the refusal of a configured path says which key of which file it comes from; the
+/// refusal of an option does not.
+#[test]
+fn test_esp9_a_refused_path_names_its_key_of_the_config() {
+    let host = Host::new();
+    for (table, key) in [
+        ("[pipeline]", "biometrics_dir"),
+        ("[pipeline]", "master_key_path"),
+        ("[pipeline.evidence]", "base_dir"),
+        ("[pipeline.evidence]", "key_path"),
+    ] {
+        let config = host.write_config(&format!("{table}\n{key} = \"/srv/x\"\n"));
+        let message = rekey(&config, &[]).unwrap_err().to_string();
+        for name in [
+            "/srv/x",
+            &format!("{table} {key}"),
+            host.path("daemon.toml").to_str().unwrap(),
+        ] {
+            assert!(message.contains(name), "{name} in {message}");
+        }
+    }
+    let config = StorePathConfig::read(&host.path("absent.toml"));
+    let message = rekey(&config, &["--evidence-dir", "/srv/x"])
+        .unwrap_err()
+        .to_string();
+    assert!(!message.contains("daemon.toml"), "{message}");
+}
+
+/// ESP10: `migrate` opens both stores of `daemon.toml`.
+#[test]
+fn test_esp10_migrate_opens_the_stores_of_the_daemon_config() {
+    let host = Host::new();
+    let config = host.relocated();
+    enroll(&host.path("m.key"), &host.path("templates"), 7);
+    store_snapshot(&host.path("e.key"), &host.path("snapshots"));
+
+    let templates = build_templates_for_migration(&cli(&["migrate"]), &config)
+        .unwrap()
+        .unwrap();
+    assert!(templates.get(7).unwrap().is_some());
+    let evidence = build_evidence_for_migration(&MigrateArgs::default(), &config)
+        .unwrap()
+        .unwrap();
+    let snapshots = evidence.list_snapshots_for_date("2026-12-01").unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert!(snapshots
+        .iter()
+        .all(|path| path.starts_with(host.path("snapshots"))));
 }

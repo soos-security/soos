@@ -90,11 +90,13 @@ sudo systemctl start soos-daemon
 - **Refusals**: a file that decrypts with neither key stops the rotation before any write (the staged key of that run is destroyed). A missing `evidence.key` means evidence was never enabled: it is skipped and no key is created.
 - **Which stores**: the ones `soos-daemon` uses, see "Store Paths" in section 3. The summary names the key file (the `.cred` file when the key is sealed) and the directory of each store (`key_file` and `directory` in the JSON).
 - **Empty or missing store** (GitHub #949): when a key exists but the directory of its store is missing or holds no template (no snapshot for `evidence.key`), the store that uses the key may be in another directory, and replacing the key would lose it. Both stores are checked first; `rekey` then changes neither, says which key file and directory are concerned, and exits with status `1`. If the store is elsewhere, name it in `daemon.toml` or with the path option. If it is really empty, confirm it by name: `--allow-empty templates`, `--allow-empty evidence`, or both. This is also needed when the retention has deleted every snapshot. An interrupted rotation over an empty store is refused the same way, with both keys kept.
+- **One key file for both stores**: refused before any change, whether the two settings give the same path or two links to one file, plain or sealed; so are key files that cannot be compared. Replacing the key of one store would destroy the key of the other. No option bypasses it: see "Separate Key Files" in section 3.
+- **Symbolic links in the evidence store**: the store does not follow a dated directory or a snapshot that is a symbolic link, so its snapshots would lose their key. `rekey` names the link and changes nothing. Move the files into the store, or remove the link.
 - **Output**: paths and counts only (rewritten, already current, resumed), never key bytes, fingerprints or file contents; exit status `1` when a store failed. The final line reminds that backups taken before the rotation still decrypt with the old key they hold: rekey does not protect a backup taken before it.
 - **No silent minting**: `enroll`, `import`, `list`, `delete`, `soos-gui` and `soos-daemon` never create a new key while templates (or snapshots) exist; a lost key is reported (`Key file ... is missing while the store holds encrypted data`) so it can be restored from a backup.
 - **Memory**: like every subcommand, `rekey` locks its pages with `mlockall` (best effort; a refusal prints one warning) so the keys do not reach swap.
 
-Verification: `crates/biometric-store/tests/key_rotation_tests.rs`, `crates/evidence-store/tests/key_rotation_tests.rs`, `crates/enrollment-cli/tests/rekey_tests.rs`, `crates/enrollment-cli/tests/store_paths_tests.rs`, `crates/daemon/tests/it/key_rotation_guard_tests.rs`, `soos-invariants::key_protection_contract` (matrix rows KPR1–KPR19, ESP1–ESP13).
+Verification: `crates/biometric-store/tests/key_rotation_tests.rs`, `crates/evidence-store/tests/key_rotation_tests.rs`, `crates/enrollment-cli/tests/rekey_tests.rs`, `crates/enrollment-cli/tests/store_paths_tests.rs`, `crates/daemon/tests/it/key_rotation_guard_tests.rs`, `soos-invariants::key_protection_contract` (matrix rows KPR1–KPR19, ESP1–ESP17).
 
 ### `soos-enroll keys seal --tpm2` / `soos-enroll keys unseal`
 
@@ -113,6 +115,8 @@ sudo soos-enroll keys unseal             # reverse (daemon stopped as well)
   json` prints `{"master_key": ..., "evidence_key": ...}` with the states `sealed`,
   `sealed_resumed`, `already_sealed`, `unsealed`, `unsealed_resumed`, `already_plain`, `no_key`
   (never key material).
+- Two links to one key file are refused with nothing changed: the retired file is overwritten, which
+  would wipe the other key too. One path given for both keys is accepted.
 - Refused with nothing changed: `systemd-creds` missing, systemd older than 250, no fully
   supported TPM2 (`systemd-analyze has-tpm2`, falling back to `systemd-creds has-tpm2`, seal only), a signed PCR policy key present (seal
   only), an unfinished rotation (`*.next`), or a key holder running (exit 75 with the stop/start
@@ -409,7 +413,37 @@ Every subcommand finds the stores and their keys in the same way (GitHub #949):
 
 - An option wins over `daemon.toml`, which wins over the default. The four keys are read by `soos_camera_v4l::daemon_config::parse_daemon_store_paths`, and a test of `soos-daemon` pins that its own loader gives the same paths and refuses the same values. A daemon started with `--config` on another file is not followed: give the paths as options.
 - A missing `daemon.toml` means the defaults, as for the daemon. A file that cannot be read or parsed, or a path that is not a string, is an error, never the defaults, unless options give every path that the command uses.
-- A path must be absolute, without `..`, and under `/var`, `/run`, `/etc`, `/usr`, `/tmp`, `/dev`, `/opt` or `/home`. `soos-daemon` has no such rule, so a store under `/srv` or `/mnt` works for the daemon and is refused with an error here.
+- A path must be absolute, without `..`, and under `/var`, `/run`, `/etc`, `/usr`, `/tmp`, `/dev`, `/opt` or `/home`. `soos-daemon` has no such rule, so a store under `/srv` or `/mnt` works for the daemon and is refused with an error here, which names the key of `daemon.toml`.
+
+#### A Store Outside the Allowed Paths
+
+`rekey` and `migrate` handle both stores, so they do not run while one of them is under `/srv`, even if the other is not. Give the store an allowed path for the time of the command, for example for `base_dir = "/srv/evidence"`:
+
+```bash
+sudo systemctl stop soos-daemon
+sudo mkdir /run/soos-evidence
+sudo mount --bind /srv/evidence /run/soos-evidence
+sudo soos-enroll rekey --evidence-dir /run/soos-evidence     # or: migrate
+sudo umount /run/soos-evidence
+sudo systemctl start soos-daemon
+```
+
+For a key file under `/srv`, bind its directory in the same way and give the file with `--evidence-key-file` or `--key-file`. Do not point the command at the empty default directory with `--allow-empty evidence`: the snapshots under `/srv` would lose their key.
+
+#### Separate Key Files
+
+`master_key_path` and `[pipeline.evidence] key_path` must be two files. If they are one, give the evidence store its own copy before `rekey`:
+
+```bash
+sudo systemctl stop soos-daemon
+sudo soos-enroll keys unseal                                 # only if the key is sealed
+sudo install -m 600 -o root -g root /var/lib/soos/one.key /var/lib/soos/evidence-copy.key
+# in /etc/soos/daemon.toml, under [pipeline.evidence]: key_path = "/var/lib/soos/evidence-copy.key"
+sudo soos-enroll rekey                                       # each store gets its own new key
+sudo systemctl start soos-daemon
+```
+
+Copy the file, never link it.
 
 ---
 

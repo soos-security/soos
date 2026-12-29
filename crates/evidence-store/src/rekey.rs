@@ -158,6 +158,8 @@ impl RotationKeyCustody for PlainKeyCustody {
 /// - `Io(NotFound)` when `key_path` does not exist (nothing to rotate, nothing created);
 /// - [`EvidenceStoreError::EmptyStore`] when `base_dir` is missing or holds no snapshot
 ///   ([`refuse_empty_snapshot_store`]): nothing is changed, a staged key included;
+/// - `InvalidPath` when a partition or a snapshot is a symbolic link
+///   ([`refuse_linked_snapshots`]), with nothing changed either;
 /// - [`EvidenceStoreError::RekeyUndecryptable`] when a snapshot decrypts with neither key:
 ///   nothing is rewritten and a staged key created by this run is destroyed;
 /// - [`EvidenceStoreError::RekeyIncomplete`] when a rewrite or the final verification fails:
@@ -214,6 +216,57 @@ pub fn refuse_empty_snapshot_store(base_dir: &Path) -> Result<(), EvidenceStoreE
     })
 }
 
+/// Refuses a partition or a snapshot that is a symbolic link (GitHub #949): the store does not
+/// follow it, so what it leads to would stay under the replaced key. A missing base directory
+/// passes, and so does one that is not a real directory: the rotation refuses that itself.
+///
+/// # Errors
+///
+/// `InvalidPath` naming the link, or when the store holds more than [`MAX_KEY_PROBE_ENTRIES`]
+/// entries; `Io` when a directory cannot be read.
+pub fn refuse_linked_snapshots(base_dir: &Path) -> Result<(), EvidenceStoreError> {
+    match fs::symlink_metadata(base_dir) {
+        Ok(meta) if meta.file_type().is_dir() => {}
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => return Ok(()),
+    }
+    let mut examined: usize = 0;
+    for partition in fs::read_dir(base_dir)? {
+        let partition = partition?;
+        let name = partition.file_name();
+        if !name.to_str().is_some_and(|name| parse_date(name).is_ok()) {
+            continue;
+        }
+        let file_type = partition.file_type()?;
+        if file_type.is_symlink() {
+            return Err(linked(&partition.path()));
+        }
+        if !file_type.is_dir() {
+            continue;
+        }
+        for file in fs::read_dir(partition.path())? {
+            let file = file?;
+            examined = examined.saturating_add(1);
+            if examined > MAX_KEY_PROBE_ENTRIES {
+                return Err(too_many(base_dir));
+            }
+            let path = file.path();
+            if path.extension().is_some_and(|ext| ext == "enc") && file.file_type()?.is_symlink() {
+                return Err(linked(&path));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn linked(path: &Path) -> EvidenceStoreError {
+    EvidenceStoreError::InvalidPath(format!(
+        "'{}' is a symbolic link; the evidence store does not follow it, and the snapshots it \
+         leads to would lose their key. Move them into the store or remove the link",
+        path.display()
+    ))
+}
+
 fn rotate(
     base_dir: &Path,
     key_path: &Path,
@@ -221,6 +274,7 @@ fn rotate(
     allow_empty: bool,
 ) -> Result<KeyRotationReport, EvidenceStoreError> {
     let old_key = custody.open_current()?;
+    refuse_linked_snapshots(base_dir)?;
     if !allow_empty {
         refuse_empty_snapshot_store(base_dir)?;
     }

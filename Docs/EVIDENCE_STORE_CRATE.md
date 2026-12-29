@@ -27,7 +27,7 @@ full-disk encryption, a holder of the disk, a disk image, or a snapshot or backu
 protect the key separately. `soos-enroll rekey` rotates `evidence.key` together with
 `master.key` (crash-safe, `rekey_snapshot_store`, same protocol as the template store in
 `Docs/BIOMETRIC_STORE_CRATE.md` §4.1.1, `EmptyStore` refusal and `rekey_snapshot_store_allow_empty`
-included); a backup taken before the rotation stays decryptable
+included; a partition or snapshot that is a symbolic link is refused, `refuse_linked_snapshots`); a backup taken before the rotation stays decryptable
 with the old key it holds. `EvidenceStore::open` and the daemon load the key with
 `MasterKey::load_or_create_for_store`, which never mints a key while snapshots exist
 (`MissingKeyWithData`).

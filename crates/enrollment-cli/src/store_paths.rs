@@ -20,7 +20,11 @@ use crate::service::DEFAULT_KEY_PATH;
 /// error for each path that no option gives, never the default path: the command would work on
 /// another store than the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StorePathConfig(Result<DaemonStorePaths, String>);
+pub struct StorePathConfig {
+    /// The configuration file, for the messages.
+    file: String,
+    paths: Result<DaemonStorePaths, String>,
+}
 
 impl StorePathConfig {
     /// The paths of `/etc/soos/daemon.toml`.
@@ -38,14 +42,14 @@ impl StorePathConfig {
     /// The paths of a daemon configuration that was already read.
     #[must_use]
     pub fn from_read(config_path: &Path, read: &Result<String, DaemonConfigError>) -> Self {
-        let parsed = match read {
+        let file = config_path.display().to_string();
+        let paths = match read {
             Ok(text) => parse_daemon_store_paths(text).map_err(|e| e.to_string()),
             Err(DaemonConfigError::NotFound) => Ok(DaemonStorePaths::default()),
             Err(e) => Err(e.to_string()),
         };
-        Self(
-            parsed.map_err(|e| format!("soos-daemon configuration {}: {e}", config_path.display())),
-        )
+        let paths = paths.map_err(|e| format!("soos-daemon configuration {file}: {e}"));
+        Self { file, paths }
     }
 
     /// Master key file and template directory: `--key-file` and `--biometrics-dir` win.
@@ -58,9 +62,12 @@ impl StorePathConfig {
     pub fn template_store(&self, cli: &Cli) -> Result<(PathBuf, PathBuf), EnrollmentCliError> {
         Ok((
             self.master_key(cli)?,
-            self.pick(cli.biometrics_dir.as_ref(), DEFAULT_BIOMETRICS_DIR, |c| {
-                &c.biometrics_dir
-            })?,
+            self.pick(
+                cli.biometrics_dir.as_ref(),
+                DEFAULT_BIOMETRICS_DIR,
+                "[pipeline] biometrics_dir",
+                |c| &c.biometrics_dir,
+            )?,
         ))
     }
 
@@ -70,9 +77,12 @@ impl StorePathConfig {
     ///
     /// As [`StorePathConfig::template_store`].
     pub fn master_key(&self, cli: &Cli) -> Result<PathBuf, EnrollmentCliError> {
-        self.pick(cli.key_file.as_ref(), DEFAULT_KEY_PATH, |c| {
-            &c.master_key_path
-        })
+        self.pick(
+            cli.key_file.as_ref(),
+            DEFAULT_KEY_PATH,
+            "[pipeline] master_key_path",
+            |c| &c.master_key_path,
+        )
     }
 
     /// Evidence base directory: the option of the subcommand wins.
@@ -81,7 +91,12 @@ impl StorePathConfig {
     ///
     /// As [`StorePathConfig::template_store`].
     pub fn evidence_dir(&self, option: Option<&PathBuf>) -> Result<PathBuf, EnrollmentCliError> {
-        self.pick(option, DEFAULT_EVIDENCE_DIR, |c| &c.evidence_dir)
+        self.pick(
+            option,
+            DEFAULT_EVIDENCE_DIR,
+            "[pipeline.evidence] base_dir",
+            |c| &c.evidence_dir,
+        )
     }
 
     /// Evidence key file: the option of the subcommand wins.
@@ -90,24 +105,36 @@ impl StorePathConfig {
     ///
     /// As [`StorePathConfig::template_store`].
     pub fn evidence_key(&self, option: Option<&PathBuf>) -> Result<PathBuf, EnrollmentCliError> {
-        self.pick(option, soos_evidence_store::DEFAULT_KEY_PATH, |c| {
-            &c.evidence_key_path
-        })
+        self.pick(
+            option,
+            soos_evidence_store::DEFAULT_KEY_PATH,
+            "[pipeline.evidence] key_path",
+            |c| &c.evidence_key_path,
+        )
     }
 
     fn pick(
         &self,
         option: Option<&PathBuf>,
         default: &str,
+        key: &str,
         configured: fn(&DaemonStorePaths) -> &Option<PathBuf>,
     ) -> Result<PathBuf, EnrollmentCliError> {
         if let Some(path) = option {
             return validate_fhs_path(path);
         }
         let config = self
-            .0
+            .paths
             .as_ref()
             .map_err(|e| EnrollmentCliError::InvalidDaemonStorePaths(e.clone()))?;
-        validate_fhs_path(configured(config).as_deref().unwrap_or(Path::new(default)))
+        let Some(path) = configured(config) else {
+            return validate_fhs_path(Path::new(default));
+        };
+        validate_fhs_path(path).map_err(|e| match e {
+            EnrollmentCliError::InvalidPath(why) => {
+                EnrollmentCliError::InvalidPath(format!("{why} ({key} of {})", self.file))
+            }
+            other => other,
+        })
     }
 }
