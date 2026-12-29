@@ -89,6 +89,17 @@ pub enum BiometricStoreError {
     #[error("Key rotation incomplete: {0}; both keys are kept, run 'soos-enroll rekey' again")]
     RekeyIncomplete(String),
 
+    /// The store directory of a key rotation is missing or holds no template (GitHub #949): the
+    /// store that uses the key may live elsewhere, so the key is not replaced.
+    #[error(
+        "Store directory '{}' is missing or holds no template; the key was not replaced",
+        dir.display()
+    )]
+    EmptyStore {
+        /// The template directory.
+        dir: PathBuf,
+    },
+
     /// Sealing with `systemd-creds` is not possible on this host (GitHub #501): program
     /// missing, systemd too old, no usable TPM2, or a signed PCR policy key present. Nothing
     /// was changed.
@@ -96,11 +107,15 @@ pub enum BiometricStoreError {
     SealingUnavailable(String),
 
     /// Both the plain key file and its sealed credential exist: a `keys seal` / `keys unseal`
-    /// was interrupted. The key is not used until the command is run again (GitHub #501).
+    /// was interrupted, or a plain key was created beside a sealed one (GitHub #933). The key is
+    /// not used until the command is run again (GitHub #501).
     #[error(
-        "Key '{}' exists both as a plain file and as a sealed credential (interrupted seal or \
-         unseal); run 'soos-enroll keys seal --tpm2' or 'soos-enroll keys unseal' again",
-        key_path.display()
+        "The key exists both as the plain file '{}' and as the sealed credential '{}', the form \
+         a sealed store uses; run 'soos-enroll keys seal --tpm2' or 'soos-enroll keys unseal' \
+         again, which compares them. Delete neither file by hand: one may be the only copy of \
+         the real key",
+        key_path.display(),
+        crate::sealing::sealed_key_path(key_path).display()
     )]
     KeySealIncomplete {
         /// Path of the plain key file.
@@ -110,8 +125,13 @@ pub enum BiometricStoreError {
     /// The plain key file and its sealed credential hold different keys, or a freshly written
     /// credential did not decrypt to the key it seals: nothing was removed (GitHub #501).
     #[error(
-        "Key '{}' and its sealed credential do not hold the same key; nothing was changed",
-        key_path.display()
+        "The plain key '{}' and the sealed credential '{}' do not hold the same key; nothing was \
+         changed. If both files exist, the credential is the form a sealed store uses, and the \
+         plain file may come from a later install or upgrade. Delete neither: stop soos-daemon, \
+         move the plain file to a root-only directory, start soos-daemon and check that face \
+         unlock (evidence.key: the snapshots) works; if it does not, move the file back",
+        key_path.display(),
+        crate::sealing::sealed_key_path(key_path).display()
     )]
     SealedKeyMismatch {
         /// Path of the plain key file.

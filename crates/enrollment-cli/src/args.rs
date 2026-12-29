@@ -29,11 +29,13 @@ pub enum OutputFormat {
     version
 )]
 pub struct Cli {
-    /// Path to the biometric templates directory (defaults to /var/lib/soos/biometrics)
+    /// Path to the biometric templates directory (defaults to `[pipeline] biometrics_dir` of
+    /// /etc/soos/daemon.toml, then to /var/lib/soos/biometrics)
     #[arg(long, global = true)]
     pub biometrics_dir: Option<PathBuf>,
 
-    /// Path to the master key file (defaults to /var/lib/soos/master.key)
+    /// Path to the master key file (defaults to `[pipeline] master_key_path` of
+    /// /etc/soos/daemon.toml, then to /var/lib/soos/master.key)
     #[arg(long, global = true)]
     pub key_file: Option<PathBuf>,
 
@@ -187,7 +189,8 @@ pub struct KeysSealArgs {
     #[arg(short = 'f', long, default_value = "table")]
     pub format: OutputFormat,
 
-    /// Evidence key file (defaults to /var/lib/soos/evidence.key); skipped when missing.
+    /// Evidence key file (defaults to `[pipeline.evidence] key_path` of /etc/soos/daemon.toml,
+    /// then to /var/lib/soos/evidence.key); skipped when missing.
     #[arg(long)]
     pub evidence_key_file: Option<PathBuf>,
 }
@@ -199,9 +202,28 @@ pub struct KeysUnsealArgs {
     #[arg(short = 'f', long, default_value = "table")]
     pub format: OutputFormat,
 
-    /// Evidence key file (defaults to /var/lib/soos/evidence.key); skipped when missing.
+    /// Evidence key file (defaults to `[pipeline.evidence] key_path` of /etc/soos/daemon.toml,
+    /// then to /var/lib/soos/evidence.key); skipped when missing.
     #[arg(long)]
     pub evidence_key_file: Option<PathBuf>,
+}
+
+/// A store of `soos-enroll rekey --allow-empty`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RekeyStore {
+    /// The biometric templates (`master.key`).
+    Templates,
+    /// The evidence snapshots (`evidence.key`).
+    Evidence,
+}
+
+impl std::fmt::Display for RekeyStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Templates => "templates",
+            Self::Evidence => "evidence",
+        })
+    }
 }
 
 /// Arguments for `rekey` subcommand (GitHub #635).
@@ -211,16 +233,23 @@ pub struct KeysUnsealArgs {
 /// The global `--key-file` and `--biometrics-dir` select the template store.
 #[derive(Args, Debug, Clone, Default)]
 pub struct RekeyArgs {
+    /// Replace the key of this store even if its directory is missing or holds no file of the
+    /// store (repeatable). Without it such a key is kept: its store may be in another directory.
+    #[arg(long, value_name = "STORE")]
+    pub allow_empty: Vec<RekeyStore>,
+
     /// Output format of the summary (table or json).
     #[arg(short = 'f', long, default_value = "table")]
     pub format: OutputFormat,
 
-    /// Evidence snapshot directory (defaults to /var/lib/soos/evidence).
+    /// Evidence snapshot directory (defaults to `[pipeline.evidence] base_dir` of
+    /// /etc/soos/daemon.toml, then to /var/lib/soos/evidence).
     #[arg(long)]
     pub evidence_dir: Option<PathBuf>,
 
-    /// Evidence key file (defaults to /var/lib/soos/evidence.key). A missing key means
-    /// evidence was never enabled: evidence is skipped and no key is created.
+    /// Evidence key file (defaults to `[pipeline.evidence] key_path` of /etc/soos/daemon.toml,
+    /// then to /var/lib/soos/evidence.key). A missing key means evidence was never enabled:
+    /// evidence is skipped and no key is created.
     #[arg(long)]
     pub evidence_key_file: Option<PathBuf>,
 }
@@ -239,12 +268,14 @@ pub struct MigrateArgs {
     #[arg(short = 'f', long, default_value = "table")]
     pub format: OutputFormat,
 
-    /// Evidence snapshot directory (defaults to /var/lib/soos/evidence).
+    /// Evidence snapshot directory (defaults to `[pipeline.evidence] base_dir` of
+    /// /etc/soos/daemon.toml, then to /var/lib/soos/evidence).
     #[arg(long)]
     pub evidence_dir: Option<PathBuf>,
 
-    /// Evidence key file (defaults to /var/lib/soos/evidence.key). A missing key means
-    /// evidence was never enabled: evidence is skipped and no key is created.
+    /// Evidence key file (defaults to `[pipeline.evidence] key_path` of /etc/soos/daemon.toml,
+    /// then to /var/lib/soos/evidence.key). A missing key means evidence was never enabled:
+    /// evidence is skipped and no key is created.
     #[arg(long)]
     pub evidence_key_file: Option<PathBuf>,
 }

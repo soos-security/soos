@@ -25,11 +25,11 @@ use soos_enrollment_cli::{
     format_distance_calibration_json, format_enrolled_json, format_enrolled_table_row,
     format_key_seal_json, format_migration_json, format_rekey_json, format_suggested_ratio,
     lock_process_memory_best_effort, run_keys_seal, run_keys_unseal, run_migration_with_reasons,
-    run_rekey, AttentionWindowCalibration, DistanceCalibration, EnrollmentService, KeySealSummary,
-    MigrationSummary, RekeySummary, DELETE_SUCCESS_MESSAGE, EMBEDDING_MODEL_VERSION,
-    KEYS_DAEMON_RUNNING_HINT, KEYS_EXIT_KEY_IN_USE, MEMORY_LOCK_REFUSED_WARNING,
-    MODEL_ID_EMBEDDING, REKEY_BACKUP_REMINDER, REKEY_DAEMON_RUNNING_HINT, REKEY_EXIT_KEY_IN_USE,
-    SEAL_TPM_CLEAR_WARNING,
+    run_rekey_paths, AttentionWindowCalibration, DistanceCalibration, EnrollmentService,
+    KeySealSummary, MigrationSummary, RekeySummary, StorePathConfig, DELETE_SUCCESS_MESSAGE,
+    EMBEDDING_MODEL_VERSION, KEYS_DAEMON_RUNNING_HINT, KEYS_EXIT_KEY_IN_USE,
+    MEMORY_LOCK_REFUSED_WARNING, MODEL_ID_EMBEDDING, REKEY_BACKUP_REMINDER,
+    REKEY_DAEMON_RUNNING_HINT, REKEY_EXIT_KEY_IN_USE, SEAL_TPM_CLEAR_WARNING,
 };
 use soos_protocol::Verdict;
 
@@ -83,13 +83,15 @@ fn print_key_seal_summary(summary: &KeySealSummary, sealing: bool) {
     }
 }
 
-/// Prints the human-readable `rekey` summary: counts and reasons only, never key material.
+/// Prints the human-readable `rekey` summary: paths, counts and reasons only, never key material.
 fn print_rekey_summary(summary: &RekeySummary) {
     for (name, store) in [
         ("Biometric templates (master.key)", &summary.templates),
         ("Evidence snapshots (evidence.key)", &summary.evidence),
     ] {
         println!("{name}:");
+        println!("  Key file:        {}", store.key_file);
+        println!("  Directory:       {}", store.directory);
         if let Some(reason) = &store.skipped {
             println!("  Skipped:         {reason}");
             continue;
@@ -413,8 +415,9 @@ fn run() -> Result<(), EnrollmentCliError> {
         Commands::Migrate(args) => {
             // Never creates the master key, the evidence key or a store directory (GitHub #287).
             check_privileges(true)?;
-            let templates = build_templates_for_migration(&cli)?;
-            let evidence = build_evidence_for_migration(args)?;
+            let config = StorePathConfig::system();
+            let templates = build_templates_for_migration(&cli, &config)?;
+            let evidence = build_evidence_for_migration(args, &config)?;
             let summary = run_migration_with_reasons(
                 args,
                 templates.as_ref().map_err(|r| *r),
@@ -432,14 +435,9 @@ fn run() -> Result<(), EnrollmentCliError> {
         }
 
         Commands::Rekey(args) => {
-            let paths = build_rekey_paths(&cli, args)?;
-            let summary = match run_rekey(
-                &paths.key_path,
-                &paths.biometrics_dir,
-                &paths.evidence_dir,
-                &paths.evidence_key_path,
-                true,
-            ) {
+            let paths = build_rekey_paths(&cli, args, &StorePathConfig::system())?;
+            let sealer = soos_biometric_store::SystemdCreds::system();
+            let summary = match run_rekey_paths(&paths, &args.allow_empty, &sealer, true) {
                 Ok(summary) => summary,
                 Err(EnrollmentCliError::BiometricStore(
                     soos_biometric_store::BiometricStoreError::KeyInUse,
@@ -461,9 +459,10 @@ fn run() -> Result<(), EnrollmentCliError> {
         Commands::Keys(keys) => {
             // GitHub #501: opt-in sealing; the system systemd-creds, never a PATH lookup.
             let sealer = soos_biometric_store::SystemdCreds::system();
+            let config = StorePathConfig::system();
             let (result, format, sealing) = match &keys.command {
                 KeysSubcommand::Seal(args) => {
-                    let paths = build_key_paths(&cli, args.evidence_key_file.as_ref())?;
+                    let paths = build_key_paths(&cli, args.evidence_key_file.as_ref(), &config)?;
                     (
                         run_keys_seal(&paths.key_path, &paths.evidence_key_path, &sealer, true),
                         args.format,
@@ -471,7 +470,7 @@ fn run() -> Result<(), EnrollmentCliError> {
                     )
                 }
                 KeysSubcommand::Unseal(args) => {
-                    let paths = build_key_paths(&cli, args.evidence_key_file.as_ref())?;
+                    let paths = build_key_paths(&cli, args.evidence_key_file.as_ref(), &config)?;
                     (
                         run_keys_unseal(&paths.key_path, &paths.evidence_key_path, &sealer, true),
                         args.format,

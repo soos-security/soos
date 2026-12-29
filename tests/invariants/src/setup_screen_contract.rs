@@ -1,5 +1,5 @@
 //! One command, one screen: `./setup.sh` (GitHub #901; ADR 2026-12-23 "One Command, One Screen:
-//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC38).
+//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC41).
 //!
 //! A child module of `setup_contract`, so that it reuses its fake checkout. The screen runs on a
 //! pseudo-terminal given by `script` (util-linux) and is driven key by key: a key is sent only
@@ -43,6 +43,12 @@ printf '[DETECT] distribution: Arch Linux (family: arch)\n'
 # As long as the output of a real build.
 printf 'x%.0s\n' {1..150000}
 [[ " $* " == *" --only-phase pam "* ]] && printf '[DONE] pam: already done\n'
+# As the real engine (SRD19): an option of the companion for a file it cannot write is refused.
+config="${HOME}/.config/soos/remote.toml"
+if [[ " $* " == *" --funnel "* && ( -L "${config}" || ( -e "${config}" && ! -r "${config}" ) ) ]]; then
+    echo '[ERROR] The phone companion options cannot be applied: unsafe path'
+    exit 2
+fi
 if [[ " $* " == *" --no-enroll "* && " $* " != *" --no-remote "* ]]; then
     if [[ "$(cat "${STUB_STATE}/ts" 2>/dev/null)" == Running ]]; then
         touch "${STUB_STATE}/published"
@@ -1784,4 +1790,192 @@ fn test_ssc32_a_skipped_phone_is_not_connected() {
     assert!(!screen.contains("Phone connected"), "{screen}");
     let before = &screen[..screen.find("QRSECRET").expect("the code")];
     assert!(before.rfind("\x1b[?7h") > before.rfind("\x1b[?7l"));
+}
+
+fn remote_toml(h: &Harness) -> PathBuf {
+    h.home.join(".config/soos/remote.toml")
+}
+
+fn user_file(h: &Harness, content: &str) {
+    let dir = h.home.join(".config/soos");
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(remote_toml(h), content).unwrap();
+}
+
+/// The calls of the engine for the phone, in order.
+fn phone_calls(h: &Harness) -> Vec<String> {
+    h.log_lines()
+        .into_iter()
+        .filter(|l| l.contains("--no-enroll") && !l.contains("--no-remote"))
+        .collect()
+}
+
+/// SSC39 (GitHub #934): the phone questions are skipped only for a file that setup wrote. For any
+/// other one both are asked, and the answer goes with every call of the engine, the one that
+/// installs Tailscale included.
+#[test]
+fn test_ssc39_a_file_of_the_owner_is_never_opened_to_the_internet_unasked() {
+    let marker = read_repo("scripts/setup.sh")
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("readonly REMOTE_CONFIG_MARKER=\"")?
+                .strip_suffix('"')
+                .map(str::to_string)
+        })
+        .expect("marker of the engine");
+    assert!(read_repo(SCREEN).contains(&format!("readonly REMOTE_CONFIG_MARKER=\"{marker}\"\n")));
+    let template = "# soos-remote configuration\nallowed_logins = []\n# allow_funnel = false\n";
+    let identity = "allowed_logins = [\"a@example.com\"]\nrp_id = \"pc.tail1234.ts.net\"\n";
+    for (tag, content, key, answer) in [
+        ("template", template.to_string(), ENTER, "--funnel off"),
+        ("owner", identity.to_string(), ENTER, "--funnel off"),
+        ("ownernet", identity.to_string(), DOWN, "--funnel on"),
+        (
+            "explicit",
+            format!("{identity}allow_funnel = true\n"),
+            DOWN,
+            "--funnel on",
+        ),
+        // Setup always writes its Funnel key: without it nothing says what the owner answered.
+        (
+            "nokey",
+            format!("{marker}\n{identity}"),
+            ENTER,
+            "--funnel off",
+        ),
+        // The marker must be the first line, as for the engine.
+        (
+            "late",
+            format!("{identity}{marker}\nallow_funnel = false\n"),
+            ENTER,
+            "--funnel off",
+        ),
+    ] {
+        let h = phone_harness(&format!("asked{tag}"));
+        user_file(&h, &content);
+        let mut s = Screen::start_with_rows(&h, &[], 45);
+        s.answer("Enter  Start", ENTER);
+        s.answer("Password:", "x\r");
+        s.answer("Add your phone?", DOWN);
+        s.answer("Set up", ENTER);
+        s.answer("Where will you use it?", key);
+        if key == DOWN {
+            s.answer("From any browser", ENTER);
+        }
+        s.answer("Sign in", ENTER);
+        s.answer("soos is ready", ENTER);
+        assert_eq!(s.finish().0, 0, "{tag}");
+        let calls = phone_calls(&h);
+        assert_eq!(calls.len(), 2, "{tag}: {calls:#?}");
+        assert!(
+            calls.iter().all(|l| l.contains(answer)),
+            "{tag}: {calls:#?}"
+        );
+    }
+}
+
+/// SSC40 (GitHub #934): a file that setup wrote is only brought up to date, without a question or
+/// an option; "Later" and a screen without a terminal never reach the phone companion.
+#[test]
+fn test_ssc40_a_file_of_setup_is_only_brought_up_to_date() {
+    let marker = "# Managed by scripts/setup.sh (soos-setup): re-running setup rewrites this file.";
+    let identity = "allowed_logins = [\"a@example.com\"]\nrp_id = \"pc.tail1234.ts.net\"\n";
+    for value in ["true", "false"] {
+        let h = phone_harness(&format!("mine{value}"));
+        let content = format!("{marker}\n{identity}allow_funnel = {value}\n");
+        user_file(&h, &content);
+        let mut s = Screen::start_with_rows(&h, &[], 45);
+        s.answer("Enter  Start", ENTER);
+        s.answer("Password:", "x\r");
+        s.answer("Sign in", ENTER);
+        s.answer("soos is ready", ENTER);
+        let (code, screen) = s.finish();
+        assert_eq!(code, 0);
+        assert!(!visible(screen.as_bytes()).contains("Add your phone?"));
+        let calls = phone_calls(&h);
+        assert_eq!(calls.len(), 2, "{calls:#?}");
+        assert!(!has_line(&calls, &["--funnel"]), "{calls:#?}");
+        assert_eq!(fs::read_to_string(remote_toml(&h)).unwrap(), content);
+    }
+
+    let h = phone_harness("ownerlater");
+    user_file(&h, identity);
+    let mut s = Screen::start(&h, &[]);
+    no_phone(&mut s);
+    assert_eq!(s.finish().0, 0);
+    assert!(phone_calls(&h).is_empty());
+
+    let h = phone_harness("ownernotty");
+    user_file(&h, identity);
+    let mut cmd = Command::new(bash_path());
+    cmd.arg(h.repo.join(SCREEN))
+        .env_clear()
+        .stdin(Stdio::null());
+    cmd.envs(h.env.iter().map(|(k, v)| (k, v)));
+    assert_eq!(cmd.output().expect("run the screen").status.code(), Some(2));
+    assert!(phone_calls(&h).is_empty());
+    assert_eq!(fs::read_to_string(remote_toml(&h)).unwrap(), identity);
+}
+
+/// SSC41 (GitHub #934): a `remote.toml` that the engine refuses to write (SRD19) is said to be so:
+/// no question whose answer could not be used, no engine call for the phone, nothing changed.
+#[test]
+fn test_ssc41_no_question_for_a_file_that_setup_cannot_use() {
+    let content = "allowed_logins = [\"a@example.com\"]\nrp_id = \"pc.tail1234.ts.net\"\n";
+    for (state, reason) in [
+        ("link", "is a symbolic link"),
+        ("linkeddir", "is a symbolic link"),
+        ("unreadable", "cannot be read"),
+        ("shareddir", "can be changed by other accounts"),
+        ("directory", "is not a regular file"),
+        ("backuplink", "is a symbolic link"),
+    ] {
+        let h = phone_harness(&format!("unusable{state}"));
+        user_file(&h, content);
+        let (file, dir) = (remote_toml(&h), h.home.join(".config/soos"));
+        let aside = h.home.join("aside");
+        let mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        match state {
+            "link" => {
+                fs::rename(&file, &aside).unwrap();
+                std::os::unix::fs::symlink(&aside, &file).unwrap();
+            }
+            "linkeddir" => {
+                fs::rename(&dir, &aside).unwrap();
+                std::os::unix::fs::symlink(&aside, &dir).unwrap();
+            }
+            "unreadable" => mode(&file, 0o000),
+            "shareddir" => mode(&dir, 0o770),
+            "directory" => {
+                fs::remove_file(&file).unwrap();
+                fs::create_dir(&file).unwrap();
+            }
+            _ => {
+                std::os::unix::fs::symlink(&aside, dir.join("remote.toml.soos-setup.bak")).unwrap()
+            }
+        }
+        let mut s = Screen::start_with_rows(&h, &[], 45);
+        s.answer("Enter  Start", ENTER);
+        s.answer("Password:", "x\r");
+        s.answer("Your phone cannot be set up", ENTER);
+        s.answer("Phone not connected", ENTER);
+        let (code, screen) = s.finish();
+        assert_eq!(code, 0, "{state}");
+        let seen = visible(screen.as_bytes());
+        let words = seen.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(reason), "{state}: {words}");
+        for question in ["Add your phone?", "Where will you use it?", "Sign in to"] {
+            assert!(!seen.contains(question), "{state}: {question}");
+        }
+        assert!(phone_calls(&h).is_empty(), "{state}");
+        if state == "unreadable" {
+            mode(&file, 0o600);
+        }
+        if state != "directory" {
+            assert_eq!(fs::read_to_string(&file).unwrap(), content, "{state}");
+        }
+    }
 }
