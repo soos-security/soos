@@ -29,9 +29,9 @@ Every template or snapshot of the relocated store was lost.
 
 New tests ESP1 to ESP13. With the guard switched off, ESP1, ESP3, ESP4 and ESP5 fail, which shows the reported loss.
 
-`test_ksl14_seal_unseal_store_build_and_rekey_on_a_sealed_store` (KSL14) contradicts the new rule: it rotates a sealed
-evidence key whose directory does not exist, without a confirmation. It is unchanged and fails; what to do with it is a
-decision of the owner.
+`test_ksl14_seal_unseal_store_build_and_rekey_on_a_sealed_store` (KSL14) rotated a sealed evidence key whose directory
+did not exist, without a confirmation, which the new rule refuses. The owner agreed on 2026-12-29 to change its setup
+only: it now stores one evidence snapshot first. Every assertion is unchanged.
 
 ## 4. Limits
 
