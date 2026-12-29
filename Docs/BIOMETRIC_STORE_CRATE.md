@@ -53,7 +53,9 @@ PCR (`--tpm2-pcrs=`), and named `soos-master.key` so a credential of another key
   with `link(2)` (never replacing), and only then is the old form unlinked and its inode
   overwritten through a kept handle. Both forms present (`KeyStorage::Incomplete`) is an
   interrupted command: every key holder refuses the key (`KeySealIncomplete`) until the command
-  is run again, which checks that both hold the same key (`SealedKeyMismatch` otherwise).
+  is run again, which checks that both hold the same key (`SealedKeyMismatch` otherwise). Both
+  messages name the two files and tell to delete neither; `Docs/PACKAGING_AND_PROVISIONING.md`
+  §7.3.1 repairs a store where an older installer put a new plain key beside the sealed one.
 - `unseal_key_if_sealed` is called first by the daemon, `soos-enroll` and `soos-gui`: a sealed
   key is read only from a regular `0600` file owned by root (at most `MAX_SEALED_KEY_BYTES`) and
   must decrypt to exactly 32 bytes; a sealed store never reaches the minting path.

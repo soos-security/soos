@@ -19,6 +19,10 @@
 #     temporary file) and published atomically with a hard link, so a partially
 #     written or world-readable key is never observable at the final path.
 #   - An existing key is never overwritten; its mode is tightened to 0600.
+#   - No key is created when the real one exists in another form (sealed by
+#     `soos-enroll keys seal --tpm2`, or staged by a rotation), or when enrolled
+#     templates may exist without a key (GitHub #933). Both exit 0: a package
+#     transaction never fails for it, and the daemon reports a missing key.
 #   - Symlinks and non-regular files at the key path are refused (fail closed).
 #   - Output contains only paths and statuses, never key bytes.
 # =============================================================================
@@ -65,6 +69,39 @@ if [ -f "${KEY_FILE}" ]; then
         chown root:root "${KEY_FILE}"
     fi
     echo "provision-master-key: master key already present at ${KEY_FILE} (mode 0600)."
+    exit 0
+fi
+
+# The real key in another form: a new plain key beside it would stop the daemon.
+# -L as well: a dangling link is an entry, as in key_storage() (soos-biometric-store).
+for form in "${KEY_FILE}.cred" "${KEY_FILE}.cred.next" "${KEY_FILE}.next"; do
+    if [ -e "${form}" ] || [ -L "${form}" ]; then
+        echo "provision-master-key: the store key is kept as ${form}; no plain key created."
+        exit 0
+    fi
+done
+
+# Whether the store may hold a template: the rule of store_may_hold_templates()
+# (soos-biometric-store). What cannot be examined counts as a template.
+may_hold_templates() {
+    dir="${STATE_DIR}/biometrics"
+    if [ ! -e "${dir}" ] && [ ! -L "${dir}" ]; then
+        return 1
+    fi
+    if [ -L "${dir}" ] || [ ! -d "${dir}" ] || ! ls -A "${dir}/." >/dev/null 2>&1; then
+        return 0
+    fi
+    for entry in "${dir}"/*.cbor.enc; do
+        if [ -f "${entry}" ] && [ ! -L "${entry}" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+if may_hold_templates; then
+    echo "provision-master-key: WARNING: ${KEY_FILE} is missing, but ${STATE_DIR}/biometrics holds templates or cannot be read." >&2
+    echo "provision-master-key: WARNING: no key created: a new one could not decrypt them. Restore the key from a backup, or purge the store and enroll again." >&2
     exit 0
 fi
 

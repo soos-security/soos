@@ -1119,12 +1119,16 @@ success "Directories provisioned with verified permissions."
 KEY_HELPER_SRC="${SCRIPT_DIR}/provision_master_key.sh"
 if [[ "${LIVE_INSTALL}" = true ]]; then
     info "Provisioning cryptographic master key if absent..."
-    KEY_EXISTED=false
-    [[ -e "${TARGET_STATE_DIR}/master.key" ]] && KEY_EXISTED=true
-    # A key created by a failed run protects nothing yet: rollback removes it.
-    [[ "${KEY_EXISTED}" = false ]] && JOURNAL_FILES+=("${TARGET_STATE_DIR}/master.key")
-    sh "${KEY_HELPER_SRC}" --state-dir "${TARGET_STATE_DIR}"
-    success "Master key provisioned at ${TARGET_STATE_DIR}/master.key (mode 0600)."
+    # The helper alone decides whether a key is needed (GitHub #933).
+    KEY_REPORT="$(sh "${KEY_HELPER_SRC}" --state-dir "${TARGET_STATE_DIR}")"
+    # A key created by a failed run protects nothing yet: rollback removes it, and only it.
+    if [[ "${KEY_REPORT}" == *"master key generated at "* ]]; then
+        JOURNAL_FILES+=("${TARGET_STATE_DIR}/master.key")
+    fi
+    [[ -z "${KEY_REPORT}" ]] || info "${KEY_REPORT}"
+    if [[ -f "${TARGET_STATE_DIR}/master.key" ]]; then
+        success "Master key provisioned at ${TARGET_STATE_DIR}/master.key (mode 0600)."
+    fi
 else
     info "Staging mode (--destdir): master key is NOT generated; it will be created on the target host at first install."
 fi
