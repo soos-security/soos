@@ -591,8 +591,8 @@ impl ConnectionDispatcher {
 
     /// Wires the opt-in dead-man rule (PPHY-02 / GitHub #570, batch 9 / #486): every `Auth`
     /// first evaluates it (an expired window arms its latch and refuses, step 6e), a face
-    /// `Allow` and a root peer's `PasswordSucceeded` restart its countdown. Share the rule
-    /// with the presence worker so both paths count the same successes.
+    /// `Allow` and a root peer's `PasswordSucceeded` for an enrolled face restart its countdown.
+    /// Share the rule with the presence worker so both paths count the same successes.
     #[must_use]
     pub fn with_dead_man_rule(mut self, dead_man: Arc<DeadManRule>) -> Self {
         self.dead_man = Some(dead_man);
@@ -1472,9 +1472,13 @@ impl ConnectionDispatcher {
             return false;
         };
         // A non-face credential accepted by a root PAM peer is a successful owner
-        // authentication: it restarts the dead-man countdown (GitHub #570, batch 9 / #486).
-        if let Some(ref rule) = self.dead_man {
-            rule.record_success();
+        // authentication: it restarts the dead-man countdown (GitHub #570, batch 9 / #486), for
+        // an account with an enrolled face only (GitHub #925): the countdown is device-wide. A
+        // failed lookup restarts nothing (fail closed).
+        if let (Some(rule), Some(pipe)) = (&self.dead_man, &self.pipeline) {
+            if matches!(pipe.biometric_store.exists(target_uid), Ok(true)) {
+                rule.record_success();
+            }
         }
         let store = Arc::clone(&self.face_backoff);
         // The encoded state does not depend on the clock; a failed read must not block a

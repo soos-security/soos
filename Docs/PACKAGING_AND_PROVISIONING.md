@@ -661,9 +661,10 @@ these are mitigations: the image never runs untrusted code). It rebuilds
 | 5 | `systemctl stop`: graceful drain, exit 0, socket removed, no SIGKILL |
 | 6 | Upgrade over a live install (section 9.5) |
 | 7 | The packaged `doas`, whose PAM file includes `common-auth`, reaches the real `pam_soos.so` and the real daemon: refused the face under the default `[auth]` policy; with `elevation = "allow"` the same request reaches the enrolment lookup (GitHub #927) |
+| 8 | With the test account in the "password required" state, a real key-based `ssh` login on the loopback and a real `cron` job leave it as it is; the real `sudo` with the password ends it, once, for the invoking user (GitHub #925, #926) |
 
 `--models auto` (default) copies the host's `/var/lib/soos/models` read-only when present,
-otherwise parts 2, 5 and 7 are reported as SKIPPED; `--models download` (CI job `systemd-unit`)
+otherwise parts 2, 5, 7 and 8 are reported as SKIPPED; `--models download` (CI job `systemd-unit`)
 downloads and verifies them inside the container.
 
 ### 8.2 `daemon.toml` is validated fail-closed

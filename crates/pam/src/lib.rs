@@ -66,7 +66,18 @@ pub trait PamFeedback {
     fn key_pin(&mut self, _prompt: &str) -> Option<soos_ctap_pin::Pin> {
         None
     }
+    /// Remembers in the PAM handle that soos was asked for `uid` and did not grant, so that
+    /// `pam_sm_setcred` of the same transaction can report another credential (GitHub #925,
+    /// #926). The default stores nothing: no handle, no report.
+    fn set_pending_report(&mut self, _uid: u32) {}
+    /// Takes the UID of [`Self::set_pending_report`]; a second call returns `None`.
+    fn take_pending_report(&mut self) -> Option<u32> {
+        None
+    }
 }
+
+/// Name of the pending report in the data of the PAM handle; always an `Option<u32>`.
+const PENDING_REPORT: &str = "pam_soos_pending_report";
 
 /// `true` when `rhost` names a remote client (GitHub #562): any non-empty `PAM_RHOST` other
 /// than `localhost`, `127.0.0.1` or `::1`. Non-UTF-8 counts as remote.
@@ -115,6 +126,22 @@ impl PamFeedback for PamHandle {
             .send(pam_bindings::constants::PAM_PROMPT_ECHO_OFF, prompt)
             .ok()??;
         soos_ctap_pin::Pin::from_bytes(answer.as_bytes()).ok()
+    }
+
+    fn set_pending_report(&mut self, uid: u32) {
+        // Not stored: the password is not reported and the face stays refused (fail closed).
+        let _ = self.set_data(PENDING_REPORT, Box::new(Some(uid)));
+    }
+
+    fn take_pending_report(&mut self) -> Option<u32> {
+        // SAFETY: only this impl stores data under `PENDING_REPORT`, always an `Option<u32>`;
+        // the value is copied before the next libpam call can free it.
+        let uid = unsafe { self.get_data::<Option<u32>>(PENDING_REPORT) }
+            .ok()
+            .copied()
+            .flatten()?;
+        let _ = self.set_data(PENDING_REPORT, Box::new(None::<u32>));
+        Some(uid)
     }
 }
 
@@ -231,6 +258,11 @@ pub const PAM_IGNORE: i32 = 25;
 // SoosPam and PamHooks Trait Implementation
 // ---------------------------------------------------------------------------
 
+/// The `pam_setcred` flags that follow a successful authentication: a login passes the first
+/// one, `sudo` the second.
+const REPORTING_CRED_FLAGS: PamFlag =
+    pam_bindings::constants::PAM_ESTABLISH_CRED | pam_bindings::constants::PAM_REINITIALIZE_CRED;
+
 /// Logs a best-effort event delivery only when it failed for a security reason (an
 /// untrusted daemon end, GitHub #731); plain unavailability stays silent, as before.
 fn log_event_rejection(outcome: Result<(), ipc::IpcError>) {
@@ -296,45 +328,27 @@ impl SoosPam {
         }
     }
 
-    /// Reports a non-face credential success to the daemon from `pam_sm_setcred` (GitHub #507,
-    /// owner ruling of 2026-12-03), with an injectable username -> UID resolver.
+    /// The `pam_sm_setcred` flow: reports a non-face credential success to the daemon (GitHub
+    /// #507, owner ruling of 2026-12-03; GitHub #925 and #926).
     ///
-    /// libpam runs `pam_setcred(PAM_ESTABLISH_CRED)` only after the stack authenticated the
-    /// user. When this very process did not get a soos `Allow` for that UID, another
-    /// credential (in practice the password) did, and the module sends one best-effort
-    /// `PasswordSucceeded` event (20 ms budget): the daemon honours it only from a root peer
-    /// and uses it to end the terminal "password required" face state. Always returns
-    /// `PAM_IGNORE`; the event line (`event=...`), a disabled module, an unresolvable user, any
-    /// other setcred flag and an unreachable daemon send nothing.
+    /// libpam runs this hook for every `pam_setcred` of the application, also when nothing
+    /// authenticated on the handle (`sshd` after a public key, `cron`). It therefore reports
+    /// only the pending report that the face line of the same transaction left when it did not
+    /// grant: another credential (in practice the password) then did. The event names the UID
+    /// that was asked, never the current `PAM_USER`, which `sudo` has already changed.
     ///
-    /// With `pamh = None` the injected resolver replaces the `pam_get_user` lookup.
-    pub fn setcred_with_uid_resolver<R>(
-        pamh: Option<&mut PamHandle>,
-        config: &PamConfig,
-        flags: PamFlag,
-        resolve_uid: R,
-    ) -> PamResultCode
-    where
-        R: FnOnce(&mut dyn PamFeedback) -> Option<u32>,
-    {
-        match pamh {
-            Some(h) => Self::setcred_flow(h, config, flags, resolve_uid),
-            None => Self::setcred_flow(&mut Detached, config, flags, resolve_uid),
-        }
-    }
-
-    /// The `pam_sm_setcred` flow behind [`Self::setcred_with_uid_resolver`].
-    fn setcred_flow<R>(
+    /// One best-effort `PasswordSucceeded` event (20 ms budget) for `PAM_ESTABLISH_CRED` or
+    /// `PAM_REINITIALIZE_CRED` (`sudo`). The daemon honours it only from a root peer and uses
+    /// it to end the terminal "password required" face state. Always returns `PAM_IGNORE`; the
+    /// event line (`event=...`), a disabled module, a remote client, any other setcred flag and
+    /// an unreachable daemon send nothing.
+    pub fn setcred_with_feedback(
         feedback: &mut dyn PamFeedback,
         config: &PamConfig,
         flags: PamFlag,
-        resolve_uid: R,
-    ) -> PamResultCode
-    where
-        R: FnOnce(&mut dyn PamFeedback) -> Option<u32>,
-    {
+    ) -> PamResultCode {
         let result = syslog::catch_entry(|| {
-            if flags & pam_bindings::constants::PAM_ESTABLISH_CRED == 0 {
+            if flags & REPORTING_CRED_FLAGS == 0 {
                 return PamResultCode::PAM_IGNORE;
             }
             // The password-failed line (and any future event line) is not the face line.
@@ -343,18 +357,13 @@ impl SoosPam {
             }
             let resolved = with_pam_service(feedback, config);
             let config = &resolved;
-            if config.is_disabled() {
+            if config.is_disabled() || is_remote_host(feedback.remote_host().as_deref()) {
                 return PamResultCode::PAM_IGNORE;
             }
-            let Ok(uid) = target_uid(config.uid, resolve_uid(&mut *feedback)) else {
-                return PamResultCode::PAM_IGNORE;
-            };
-            if take_face_grant(uid) {
-                // soos granted this transaction by face: not a password success.
-                return PamResultCode::PAM_IGNORE;
+            if let Some(uid) = feedback.take_pending_report() {
+                // Best-effort telemetry bounded by the 20 ms event ceiling.
+                log_event_rejection(ipc::notify_event(config, uid, EventKind::PasswordSucceeded));
             }
-            // Best-effort telemetry bounded by the 20 ms event ceiling.
-            log_event_rejection(ipc::notify_event(config, uid, EventKind::PasswordSucceeded));
             PamResultCode::PAM_IGNORE
         });
         match result {
@@ -419,6 +428,13 @@ impl SoosPam {
             // the argument parser; `service=` never changes it.
             let auth_deadline = ipc::ExchangeDeadline::start(config.timeout_ms);
 
+            // A new attempt: what an earlier one on this handle left no longer counts. The
+            // event line keeps it: a later module of the stack may still accept (NixOS runs it
+            // between `pam_unix` and `pam_sss`).
+            if config.event.is_none() {
+                let _ = feedback.take_pending_report();
+            }
+
             let silent = is_silent(flags);
             let resolved = with_pam_service(feedback, config);
             let config = &resolved;
@@ -477,6 +493,7 @@ impl SoosPam {
                     resolution_elapsed.as_millis(),
                     config.timeout_ms
                 ));
+                feedback.set_pending_report(uid);
                 return PamResultCode::PAM_IGNORE;
             }
 
@@ -515,11 +532,11 @@ impl SoosPam {
             // PAM_SUCCESS exclusively on a daemon Allow; every other outcome falls back.
             // The protocol crate owns the predicate (`Verdict::should_ignore`, GitHub #264).
             match outcome {
-                Ok((verdict, _)) if !verdict.should_ignore() => {
-                    note_face_grant(uid);
-                    PamResultCode::PAM_SUCCESS
+                Ok((verdict, _)) if !verdict.should_ignore() => PamResultCode::PAM_SUCCESS,
+                _ => {
+                    feedback.set_pending_report(uid);
+                    PamResultCode::PAM_IGNORE
                 }
-                _ => PamResultCode::PAM_IGNORE,
             }
         });
 
@@ -623,7 +640,7 @@ impl PamHooks for SoosPam {
     fn sm_setcred(pamh: &mut PamHandle, args: Vec<&CStr>, flags: PamFlag) -> PamResultCode {
         let result = syslog::catch_entry(|| {
             let config = parse_cstrs(args);
-            Self::setcred_flow(pamh, &config, flags, default_uid_resolver)
+            Self::setcred_with_feedback(pamh, &config, flags)
         });
         match result {
             Ok(code) => code,
@@ -636,42 +653,6 @@ impl PamHooks for SoosPam {
             }
         }
     }
-}
-
-/// UIDs this process obtained a soos `Allow` for and whose `pam_sm_setcred` has not run yet.
-/// Bounded ([`MAX_FACE_GRANTS`]); a stale entry only keeps a later password success from
-/// being reported, which keeps face refused (fail closed).
-static FACE_GRANTS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
-
-/// Capacity of [`FACE_GRANTS`]; the oldest grant is dropped beyond it.
-const MAX_FACE_GRANTS: usize = 8;
-
-/// Records that this process granted `uid` by face (`pam_sm_authenticate` returned success).
-fn note_face_grant(uid: u32) {
-    let mut grants = FACE_GRANTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if grants.contains(&uid) {
-        return;
-    }
-    if grants.len() >= MAX_FACE_GRANTS {
-        grants.remove(0);
-    }
-    grants.push(uid);
-}
-
-/// Consumes the grant recorded for `uid`; `true` when this process granted it by face.
-fn take_face_grant(uid: u32) -> bool {
-    let mut grants = FACE_GRANTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    grants
-        .iter()
-        .position(|granted| *granted == uid)
-        .is_some_and(|index| {
-            grants.remove(index);
-            true
-        })
 }
 
 /// Initial allocation buffer size for `getpwnam_r` lookups (1 KB).
@@ -829,8 +810,9 @@ pub extern "C" fn pam_sm_authenticate(
 /// Credential management entry point called by Linux-PAM.
 ///
 /// `soos` does not manage credential tokens; systematically returns `PAM_IGNORE`. On
-/// `PAM_ESTABLISH_CRED` it reports, best-effort, that a non-face credential succeeded
-/// (`PasswordSucceeded`, GitHub #507): see [`SoosPam::setcred_with_uid_resolver`].
+/// `PAM_ESTABLISH_CRED` or `PAM_REINITIALIZE_CRED` it reports, best-effort, that a non-face
+/// credential of this transaction succeeded (`PasswordSucceeded`, GitHub #507, #925, #926): see
+/// [`SoosPam::setcred_with_feedback`].
 ///
 /// # Safety
 ///
