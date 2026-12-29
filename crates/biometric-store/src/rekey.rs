@@ -13,8 +13,8 @@ use crate::crypto::{create_staged_key, open_key_for_rotation, read_staged_key, M
 use crate::error::BiometricStoreError;
 use crate::keys::staged_key_path;
 use crate::store::{
-    check_uid, is_template_file_name, overwrite_file_contents, BiometricStore,
-    MAX_ENROLLMENT_PROBE_ENTRIES, TEMPLATE_EXTENSION,
+    check_uid, is_template_file_name, overwrite_file_contents, store_may_hold_templates,
+    BiometricStore, MAX_ENROLLMENT_PROBE_ENTRIES, TEMPLATE_EXTENSION,
 };
 use crate::template::BiometricTemplate;
 use std::fs::OpenOptions;
@@ -141,6 +141,8 @@ impl RotationKeyCustody for PlainKeyCustody {
 /// # Errors
 ///
 /// - `Io(NotFound)` when `key_path` does not exist (nothing to rotate, nothing created);
+/// - [`BiometricStoreError::EmptyStore`] when `biometrics_dir` is missing or holds no template
+///   ([`refuse_empty_template_store`]): nothing is changed, a staged key included;
 /// - [`BiometricStoreError::RekeyUndecryptable`] when a template decrypts with neither key:
 ///   nothing is rewritten and a staged key created by this run is destroyed;
 /// - [`BiometricStoreError::RekeyIncomplete`] when a rewrite or the final verification fails:
@@ -162,7 +164,47 @@ pub fn rekey_template_store_with(
     biometrics_dir: &Path,
     custody: &mut dyn RotationKeyCustody,
 ) -> Result<KeyRotationReport, BiometricStoreError> {
+    rotate(biometrics_dir, custody, false)
+}
+
+/// [`rekey_template_store_with`] for a caller that confirmed that `biometrics_dir` may be
+/// missing or hold no template: the key is then replaced without any file to rewrite.
+///
+/// # Errors
+///
+/// As [`rekey_template_store_with`], without [`BiometricStoreError::EmptyStore`].
+pub fn rekey_template_store_allow_empty(
+    biometrics_dir: &Path,
+    custody: &mut dyn RotationKeyCustody,
+) -> Result<KeyRotationReport, BiometricStoreError> {
+    rotate(biometrics_dir, custody, true)
+}
+
+/// Refuses a template directory that is missing or holds no template (GitHub #949): rotating
+/// its key would destroy the only key of a store that lives in another directory. A directory
+/// that cannot be read passes here and stops the rotation itself.
+///
+/// # Errors
+///
+/// [`BiometricStoreError::EmptyStore`].
+pub fn refuse_empty_template_store(biometrics_dir: &Path) -> Result<(), BiometricStoreError> {
+    if store_may_hold_templates(biometrics_dir) {
+        return Ok(());
+    }
+    Err(BiometricStoreError::EmptyStore {
+        dir: biometrics_dir.to_path_buf(),
+    })
+}
+
+fn rotate(
+    biometrics_dir: &Path,
+    custody: &mut dyn RotationKeyCustody,
+    allow_empty: bool,
+) -> Result<KeyRotationReport, BiometricStoreError> {
     let old_key = custody.open_current()?;
+    if !allow_empty {
+        refuse_empty_template_store(biometrics_dir)?;
+    }
     let (new_key, resumed) = if custody.staged_exists()? {
         (custody.read_staged()?, true)
     } else {
@@ -173,7 +215,18 @@ pub fn rekey_template_store_with(
         resumed,
         ..KeyRotationReport::default()
     };
-    match rotate_templates(biometrics_dir, &old_key, &new_key, &mut report) {
+    let rotated = rotate_templates(biometrics_dir, &old_key, &new_key, &mut report);
+    // The directory may have changed since the first check.
+    let empty = report.rewritten == 0 && report.already_current == 0;
+    match rotated {
+        Ok(()) if empty && !allow_empty => {
+            if !resumed {
+                custody.discard_staged();
+            }
+            return Err(BiometricStoreError::EmptyStore {
+                dir: biometrics_dir.to_path_buf(),
+            });
+        }
         Ok(()) => {}
         Err(Phase::Preflight(e)) => {
             if !resumed {

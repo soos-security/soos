@@ -103,4 +103,15 @@ pub enum EvidenceStoreError {
     /// A rotation stopped after rewriting files: both keys are kept and a new run resumes.
     #[error("Key rotation incomplete: {0}; both keys are kept, run 'soos-enroll rekey' again")]
     RekeyIncomplete(String),
+
+    /// The store directory of a key rotation is missing or holds no snapshot (GitHub #949): the
+    /// store that uses the key may live elsewhere, so the key is not replaced.
+    #[error(
+        "Store directory '{}' is missing or holds no snapshot; the key was not replaced",
+        dir.display()
+    )]
+    EmptyStore {
+        /// The evidence base directory.
+        dir: PathBuf,
+    },
 }

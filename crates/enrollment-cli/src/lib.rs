@@ -28,6 +28,7 @@ pub mod memory;
 pub mod quality;
 pub mod rekey;
 pub mod service;
+pub mod store_paths;
 pub mod thresholds;
 
 pub use args::{
@@ -35,7 +36,7 @@ pub use args::{
     CalibrateAttentionArgs, CalibrateDistanceArgs, Cli, Commands, DebugVisionArgs, DeleteArgs,
     EnrollArgs, ImportArgs, ImportCommand, KeysCommand, KeysSealArgs, KeysSubcommand,
     KeysUnsealArgs, ListArgs, MigrateArgs, OutputFormat, PresenceCommand, PresenceSubcommand,
-    PresenceTargetArgs, RekeyArgs, VerifyArgs, ALLOWED_FHS_PREFIXES,
+    PresenceTargetArgs, RekeyArgs, RekeyStore, VerifyArgs, ALLOWED_FHS_PREFIXES,
 };
 pub use attention_calibration::{
     format_attention_calibration_json, format_attention_window_toml, frame_head_pose,
@@ -54,8 +55,8 @@ pub use keys::{
 pub use memory::{lock_process_memory_best_effort, MEMORY_LOCK_REFUSED_WARNING};
 pub use quality::{select_best_frame, BestCandidate, CandidateEvaluation};
 pub use rekey::{
-    build_rekey_paths, format_rekey_json, run_rekey, run_rekey_with_sealer, RekeyPaths,
-    RekeySummary, StoreRekeySummary, REKEY_BACKUP_REMINDER, REKEY_DAEMON_RUNNING_HINT,
+    build_rekey_paths, format_rekey_json, run_rekey, run_rekey_paths, run_rekey_with_sealer,
+    RekeyPaths, RekeySummary, StoreRekeySummary, REKEY_BACKUP_REMINDER, REKEY_DAEMON_RUNNING_HINT,
     REKEY_EXIT_KEY_IN_USE,
 };
 pub use service::{
@@ -74,6 +75,7 @@ pub use service::{
     DELETE_SUCCESS_MESSAGE, EMBEDDING_MODEL_VERSION, MODEL_ID_EMBEDDING, MODEL_ID_FACE_DETECTOR,
     MODEL_ID_PAD, REQUIRED_MODEL_IDS,
 };
+pub use store_paths::StorePathConfig;
 pub use thresholds::{
     enrollment_pipeline_config, enrollment_thresholds_from_read, read_enrollment_thresholds,
     EnrollmentThresholds, ThresholdSource,

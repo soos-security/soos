@@ -322,7 +322,10 @@ never chmod-ed. The key file itself is created `0600` with `O_EXCL` and renamed 
   `BiometricStore::with_key_lock`); `soos-enroll rekey` takes it **exclusively**
   (`try_acquire_exclusive`, `KeyInUse` while a holder runs).
 - `rekey_template_store(biometrics_dir, key_path)`: the caller holds the exclusive key lock;
-  the store lock is held for the whole pass.
+  the store lock is held for the whole pass. A directory that is missing or holds no template is
+  refused before any change (`EmptyStore`, GitHub #949): the store that uses the key may live
+  elsewhere. `rekey_template_store_allow_empty` is the variant for a caller that confirmed it;
+  `refuse_empty_template_store` is the check alone.
   1. The old key is opened read-write without following a symlink and validated; its handle
      is kept.
   2. The new key is staged as `master.key.next` (`O_CREAT | O_EXCL | O_NOFOLLOW`, `0600`,

@@ -7,17 +7,19 @@
 //! rotation is unfinished; each key then changes form with the crash-safe transitions of
 //! `soos_biometric_store::sealing`. The summary carries states only, never key material.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use soos_biometric_store::{
-    key_lock_path, rotation_pending, seal_key_file, unseal_key_file, BiometricStoreError,
-    CredentialSealer, KeyLock, SealOutcome, SealedKeyCustody,
+    key_lock_path, rotation_pending, seal_key_file, sealed_key_path, staged_key_path,
+    unseal_key_file, BiometricStoreError, CredentialSealer, KeyLock, SealOutcome, SealedKeyCustody,
 };
 use soos_evidence_store::EvidenceStoreError;
 
-use crate::args::{validate_fhs_path, Cli};
+use crate::args::Cli;
 use crate::error::EnrollmentCliError;
-use crate::service::{check_privileges, DEFAULT_KEY_PATH};
+use crate::service::check_privileges;
+use crate::store_paths::StorePathConfig;
 
 /// Exit status of `keys seal` / `keys unseal` while a key holder runs (`EX_TEMPFAIL`).
 pub const KEYS_EXIT_KEY_IN_USE: i32 = crate::rekey::REKEY_EXIT_KEY_IN_USE;
@@ -55,31 +57,103 @@ pub struct KeyPaths {
     pub evidence_key_path: PathBuf,
 }
 
-/// Resolves the key paths of `soos-enroll keys` (defaults under `/var/lib/soos`).
+/// Resolves the key paths of `soos-enroll keys` (options, else `config`).
 ///
 /// # Errors
 ///
-/// [`EnrollmentCliError::InvalidPath`] for a path outside the allowed FHS prefixes.
+/// As [`StorePathConfig::template_store`].
 pub fn build_key_paths(
     cli: &Cli,
     evidence_key_file: Option<&PathBuf>,
+    config: &StorePathConfig,
 ) -> Result<KeyPaths, EnrollmentCliError> {
     Ok(KeyPaths {
-        key_path: validate_fhs_path(
-            &cli.key_file
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(DEFAULT_KEY_PATH)),
-        )?,
-        evidence_key_path: validate_fhs_path(
-            &evidence_key_file
-                .cloned()
-                .unwrap_or_else(|| PathBuf::from(soos_evidence_store::DEFAULT_KEY_PATH)),
-        )?,
+        key_path: config.master_key(cli)?,
+        evidence_key_path: config.evidence_key(evidence_key_file)?,
     })
 }
 
+/// How the key files of the two stores relate on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyRelation {
+    /// No file in common.
+    Separate,
+    /// Two spellings of one path.
+    SamePath,
+    /// Two paths that share a file (hard link, symbolic link, credential of the other key).
+    Linked,
+}
+
+/// Compares every file that a command may read, replace or overwrite for each key: the plain
+/// key, its credential and their staged forms, by name and by inode.
+///
+/// # Errors
+///
+/// The I/O error of a file that cannot be examined: the keys may then be the same one.
+pub(crate) fn key_relation(a: &Path, b: &Path) -> std::io::Result<KeyRelation> {
+    let same_dir = |a: Option<&Path>, b: Option<&Path>| -> std::io::Result<bool> {
+        let (Some(a), Some(b)) = (a, b) else {
+            return Ok(false);
+        };
+        let id = file_id(a)?;
+        Ok(id.is_some() && id == file_id(b)?)
+    };
+    if a == b || (a.file_name() == b.file_name() && same_dir(a.parent(), b.parent())?) {
+        return Ok(KeyRelation::SamePath);
+    }
+    for file in key_files(a) {
+        let id = file_id(&file)?;
+        for other in key_files(b) {
+            if file == other || (id.is_some() && id == file_id(&other)?) {
+                return Ok(KeyRelation::Linked);
+            }
+        }
+    }
+    Ok(KeyRelation::Separate)
+}
+
+fn key_files(key_path: &Path) -> [PathBuf; 4] {
+    let sealed = sealed_key_path(key_path);
+    [
+        key_path.to_path_buf(),
+        staged_key_path(key_path),
+        staged_key_path(&sealed),
+        sealed,
+    ]
+}
+
+/// Device and inode of the file that `path` leads to, `None` when it does not exist.
+fn file_id(path: &Path) -> std::io::Result<Option<(u64, u64)>> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some((meta.dev(), meta.ino()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The refusal of a command that would destroy the key of one store through the other.
+pub(crate) fn shared_key_error(
+    key_path: &Path,
+    evidence_key_path: &Path,
+    relation: std::io::Result<KeyRelation>,
+) -> EnrollmentCliError {
+    let why = match relation {
+        Ok(_) => "are the same key file".to_string(),
+        Err(e) => format!("could not be compared ({e})"),
+    };
+    EnrollmentCliError::SharedKeyFile(format!(
+        "[pipeline] master_key_path (--key-file) '{}' and [pipeline.evidence] key_path \
+         (--evidence-key-file) '{}' {why}: changing the key of one store could destroy the key of \
+         the other. Give each store its own key file, a copy and not a link; see \"Separate Key \
+         Files\" in Docs/ENROLLMENT_CLI.md",
+        key_path.display(),
+        evidence_key_path.display()
+    ))
+}
+
 /// Common guard of both commands: root, availability, exclusive key lock, no unfinished
-/// rotation. Returns the lock, held until the command ends.
+/// rotation, no key file linked to the other one (GitHub #949: the retired file is overwritten;
+/// one path given twice is safe, its second turn finds the work done). Returns the lock, held until the command ends.
 fn guard(
     key_path: &Path,
     evidence_key_path: &Path,
@@ -92,6 +166,10 @@ fn guard(
     let lock = KeyLock::try_acquire_exclusive(&key_lock_path(key_path))?;
     if rotation_pending(key_path) || rotation_pending(evidence_key_path) {
         return Err(BiometricStoreError::KeyRotationInProgress.into());
+    }
+    let relation = key_relation(key_path, evidence_key_path);
+    if !matches!(relation, Ok(KeyRelation::Separate | KeyRelation::SamePath)) {
+        return Err(shared_key_error(key_path, evidence_key_path, relation));
     }
     Ok(lock)
 }

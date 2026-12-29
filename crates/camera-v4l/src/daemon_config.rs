@@ -231,6 +231,76 @@ pub fn parse_daemon_camera_config(text: &str) -> Result<DaemonCameraConfig, Daem
     Ok(config)
 }
 
+/// Where `daemon.toml` puts the stores and their keys (GitHub #949). `None` means that the key
+/// is absent: the built-in default of the caller applies.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DaemonStorePaths {
+    /// `[pipeline] biometrics_dir`.
+    pub biometrics_dir: Option<PathBuf>,
+    /// `[pipeline] master_key_path`.
+    pub master_key_path: Option<PathBuf>,
+    /// `[pipeline.evidence] base_dir`.
+    pub evidence_dir: Option<PathBuf>,
+    /// `[pipeline.evidence] key_path`.
+    pub evidence_key_path: Option<PathBuf>,
+}
+
+/// Why the store paths of a `daemon.toml` text cannot be used.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DaemonStorePathError {
+    /// Not TOML, or `[pipeline]` or `[pipeline.evidence]` is not a table.
+    #[error("cannot be parsed as the soos-daemon configuration")]
+    Malformed,
+    /// A key does not hold a string (named, never quoted).
+    #[error("{0} is not a string")]
+    NotAString(&'static str),
+}
+
+/// The store and key paths of a `daemon.toml` text, as written, for a client of the stores that
+/// must not link the daemon (`soos-enroll`). A test of `soos-daemon` pins that its own loader
+/// gives the same paths and refuses the same values (ESP6).
+///
+/// Unlike the camera keys, a value of the wrong type is an error: falling back to a default
+/// would make the caller work on another store.
+///
+/// # Errors
+///
+/// [`DaemonStorePathError`]; `soos-daemon` refuses to start with such a file.
+pub fn parse_daemon_store_paths(text: &str) -> Result<DaemonStorePaths, DaemonStorePathError> {
+    let root: toml::Table = text.parse().map_err(|_| DaemonStorePathError::Malformed)?;
+    let pipeline = sub_table(Some(&root), "pipeline")?;
+    let evidence = sub_table(pipeline, "evidence")?;
+    Ok(DaemonStorePaths {
+        biometrics_dir: path_key(pipeline, "biometrics_dir", "[pipeline] biometrics_dir")?,
+        master_key_path: path_key(pipeline, "master_key_path", "[pipeline] master_key_path")?,
+        evidence_dir: path_key(evidence, "base_dir", "[pipeline.evidence] base_dir")?,
+        evidence_key_path: path_key(evidence, "key_path", "[pipeline.evidence] key_path")?,
+    })
+}
+
+fn sub_table<'a>(
+    table: Option<&'a toml::Table>,
+    name: &str,
+) -> Result<Option<&'a toml::Table>, DaemonStorePathError> {
+    match table.and_then(|table| table.get(name)) {
+        None => Ok(None),
+        Some(toml::Value::Table(found)) => Ok(Some(found)),
+        Some(_) => Err(DaemonStorePathError::Malformed),
+    }
+}
+
+fn path_key(
+    table: Option<&toml::Table>,
+    name: &str,
+    shown: &'static str,
+) -> Result<Option<PathBuf>, DaemonStorePathError> {
+    match table.and_then(|table| table.get(name)) {
+        None => Ok(None),
+        Some(toml::Value::String(path)) => Ok(Some(PathBuf::from(path))),
+        Some(_) => Err(DaemonStorePathError::NotAString(shown)),
+    }
+}
+
 /// Reads the whole text of a daemon configuration file with the same bounded, side-effect
 /// free open as [`read_daemon_camera_config`] (GitHub #315, review finding DMN-NEW-4).
 ///

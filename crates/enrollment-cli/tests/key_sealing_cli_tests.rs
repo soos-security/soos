@@ -166,6 +166,15 @@ fn test_ksl14_seal_unseal_store_build_and_rekey_on_a_sealed_store() {
     enroll(&p, 1);
     let master = MasterKey::load_existing(&p.key).unwrap();
     let evidence = soos_evidence_store::MasterKey::load_or_create(&p.evidence_key).unwrap();
+    soos_evidence_store::EvidenceStore::new(
+        soos_evidence_store::EvidenceConfig::enabled_with_dir(
+            p.evidence_dir.clone(),
+            p.evidence_key.clone(),
+        ),
+        evidence.clone(),
+    )
+    .store_snapshot(1000, "PasswordFailed", b"frame", None, None)
+    .unwrap();
     let sealer = FakeSealer::default();
 
     let summary = run_keys_seal(&p.key, &p.evidence_key, &sealer, false).unwrap();
