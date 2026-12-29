@@ -2,30 +2,32 @@
 
 - **Date**: 2026-12-29
 - **Target Branch**: `fix/password-success-report`
-- **Base (merge-base)**: `3aa31918`
-- **Reviewed-Diff-Fingerprint**: `862fd74ee777b199dc40dacc45301f95f9d348702f4dd83710e50aabbcaed93a`
+- **Base (merge-base)**: `039ea053`
+- **Reviewed-Diff-Fingerprint**: `cfb882f6021da0144f5ea9b1155e466caf92b5c2e0f5dc06ef76578634ef8be6`
 - **Audited Files**: `AI/BACKLOG.md`, `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_password_success_report.md`, `AI/walkthroughs/514_password_success_report.md`, `Docs/CI_CD_AND_SECURITY.md`, `Docs/DAEMON.md`, `Docs/IPC_PROTOCOL.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/PAM_MODULE.md`, `crates/daemon/src/dead_man.rs`, `crates/daemon/src/dispatcher.rs`, `crates/daemon/tests/it/face_service_scope_tests.rs`, `crates/pam/src/lib.rs`, `crates/pam/tests/common/mod.rs`, `crates/pam/tests/pending_report_libpam_tests.rs`, `crates/pam/tests/setcred_password_succeeded_tests.rs`, `crates/protocol/src/types.rs`, `tests/docker/Dockerfile.systemd`, `tests/docker/password_report_case.sh`, `tests/docker/systemd_unit_acceptance_test.sh`, `tests/invariants/src/face_service_scope_contract.rs`
 
 ## 1. Executive Summary
 
-Fourth round by the same first reader, after main (`3aa31918`, #1060, master key provisioning) was merged. The previous round
-read `fb1503c8`.
+Fifth round by the same first reader, after main (`039ea053`, #1061, setup restrictions) was merged. The previous round read
+`24fe6018`.
 
 The face line stores the UID it was asked for in the PAM handle when it does not grant; `pam_sm_setcred` takes that value once
 and reports it. The daemon restarts the dead-man countdown only for an enrolled face.
 
 The author's claims hold. The added and removed lines of every file are those of the previous round, in the same order; outside
-this report only the base commit in the plan report differs. The decision of this change has the same text and only moved to its
-date. The merge lost no line of main, and main's change of the store errors does not reach `BiometricStore::exists`.
+this report only the base commit in the plan report differs. Nothing under `crates/`, `tests/docker/`, `packaging/` or `nix/`
+changed. The only conflict of the merge was this report, and no line of main was lost. The setup documents of main do not
+contradict this change.
 
 No CRITICAL or MAJOR defect was found. The two MINOR findings of the earlier rounds are still open.
 
-Run on this tree: the integration tests of `soos-daemon` (1107 passed), `soos-biometric-store` (161), `soos-pam` (227) and
-`soos-invariants` (1876), without a failure. The mutations of the first round were not repeated, because the code and its tests
-are identical.
+Run on this tree: `soos-invariants` (1876 passed), `soos-pam` (227) and the 24 `face_service_scope` tests of `soos-daemon`,
+without a failure. The full daemon suite passed in the previous round, on identical code. The mutations of the first round were
+not repeated for the same reason.
 
-Not run: the Docker harness, a mutation of the daemon, `shellcheck` on the new script, anything on real hardware. CI was green
-on `9ef4fdcd`, the branch just before this merge; no run of the head `24fe6018` was visible yet.
+Not run: the Docker harness, a mutation of the daemon, `shellcheck` on the new script, anything on real hardware. The last green
+CI run seen is on `9ef4fdcd`; the run of `b0adf092`, the branch just before this merge, was in progress, and none of the head
+`32106eae` was visible yet.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
@@ -43,24 +45,20 @@ The list is the same as in the previous rounds: `face_service_scope_tests.rs`, `
 | `test_a_transaction_soos_granted_by_face_is_not_a_password_success` | same expected result, now for both flags and after an earlier refusal | Stronger |
 | `test_an_event_line_never_reports`, `test_unresolvable_user_never_reports`, `test_disabled_module_never_reports`, `test_absent_daemon_is_ignored_quietly` | same expected result; an authenticate runs first | Without it they would pass without testing anything |
 
-The new tests about sealed keys, installation and setup belong to main.
+The changed setup tests (SSC12, SRD12, SRD18) belong to main and are not part of this diff.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
 
-- **Merge**: compared with a mechanical re-merge, it differs only in this report, the place of one decision and the base commit of the
-  plan report. Every line that main added since `1697fd6e` is present. `packaging/`, `scripts/`, `setup.sh`, `.github/`, `nix/`
-  and `crates/biometric-store/` equal main. PASS.
-- **Decision register**: the decision of this change stands after "Second Independent Candid Review" and before the three entries of
-  2026-12-29. Its text is unchanged. Without it and the two older decisions that it amends, the file equals main's. PASS.
-- **`BiometricStore::exists`**: main changed only the texts of two errors about a key kept in two forms. They arise when the key is
-  opened or sealed; `exists` only looks at the template file and never touches the key, and `store.rs` is unchanged. The
-  dispatcher tests for `Ok(true)` and never reads an error text. PASS.
-- **Key in two forms**: opening the key then fails when the pipeline is built, before the dispatcher exists. No countdown can restart
-  from such a state. PASS.
+- **Merge**: compared with a mechanical re-merge, it differs only in this report and the base commit of the plan report. Every
+  line that main added since `3aa31918` is present. The three documents that both sides changed (the decisions, the matrix,
+  `Docs/PACKAGING_AND_PROVISIONING.md`) carry both changes whole. PASS.
+- **Setup documents of main**: they concern the phone companion and `remote.toml` only, and say nothing about which password is
+  reported. The merged `setup.sh` still asks with `sudo -v`, or `doas true`, so the host table of `Docs/DAEMON.md` stays right.
+  PASS.
 - **`setcred` alone, `sudo` after a change of `PAM_USER`, an `Allow` after a refusal, two transactions in one process, the
-  shipped stacks**: code identical to the earlier rounds. PASS.
+  shipped stacks, the enrolment lookup**: code identical to the earlier rounds. PASS.
 - **Refused password, then a key, on one loopback `sshd` handle**: FINDING 1, open.
 
 ### PAM Concurrency & Deadlines
@@ -74,8 +72,8 @@ The new tests about sealed keys, installation and setup belong to main.
 
 ### Test Integrity & Anti-Weakening
 
-- DMR15 and DMR18 pass. The evidence of FBO19 (CI run 52412429427 on `c3d95c3f`) stays valid for the PAM module, the daemon sources
-  and the harness, which are identical at this head. PASS.
+- FBO19, FBO20, DMR15 and DMR18 pass. The evidence of FBO19 (CI run 52412429427 on `c3d95c3f`) stays valid for the PAM module, the
+  daemon sources and the harness, which are identical at this head. PASS.
 - SUA1 and the sourced file: FINDING 2, open.
 
 ### Memory, Bounds & Secrets
@@ -113,21 +111,20 @@ The new tests about sealed keys, installation and setup belong to main.
 
 ## 6. Second Independent Review
 
-- **Second-Review-Fingerprint**: `862fd74ee777b199dc40dacc45301f95f9d348702f4dd83710e50aabbcaed93a`
+- **Second-Review-Fingerprint**: `cfb882f6021da0144f5ea9b1155e466caf92b5c2e0f5dc06ef76578634ef8be6`
 
-Basis: my previous review covered commit fb1503c8. This one covers 24fe6018, after the merge of main with GitHub #1060 (master key provisioning).
+Basis: my previous review covered commit 24fe6018. This one covers 32106eae, after the merge of main with GitHub #1061 (setup restrictions).
 
 ### Scenarios attempted
 
 **Merge**
-- The added and removed lines of this branch against main, before and after the merge, are the same lines in the same order, except the base commit in the plan evaluation. The author's claim holds.
-- One conflict, in `AI/DECISIONS.md` (two entries added at the end). Main's new entry is kept, and the ADR of this change moved, with its text unchanged, from the end to its date: after "Second Independent Candid Review", before the three entries of 2026-12-29. No entry is doubled and no conflict marker is left. `git show --remerge-diff` shows nothing else than that and the base commit.
-- Lines of main missing at HEAD: only those that this change replaces on purpose. `Docs/PACKAGING_AND_PROVISIONING.md`, changed on both sides, holds main's new text and the row of part 8. PASS.
+- The added and removed lines of this branch against main, before and after the merge, are the same lines in the same order, except the base commit in the plan evaluation. Nothing changed under `crates/`, `tests/docker/`, `packaging/` or `nix/`, nor in `scripts/install.sh`. The author's claim holds.
+- The merge computed again from its two parents conflicts in one file only, the candid report (only its name was listed, its content was not read). Outside that file, the merge commit adds nothing but the base commit of the plan evaluation. `AI/DECISIONS.md` merged without a conflict; every entry is there once and the ADR of this change keeps its place.
+- Lines of main missing at HEAD: only those that this change replaces on purpose. `setup.sh`, `scripts/` and the two setup contract modules are equal to main. PASS.
 
-**This branch with the new key code of main**
-- In `crates/biometric-store/src` main changed only the text of two errors in `error.rs` (`KeySealIncomplete`, `SealedKeyMismatch`). `BiometricStore::exists` can return neither: it reads the metadata of the template path and never opens a key. `store.rs`, `crates/daemon` and `crates/pam` are unchanged by main, so the dispatcher behaves as before. PASS.
-- A store whose key is missing or in two forms: the daemon does not start, so no event is honored and no countdown restarts (fail closed, as before). PASS.
-- The install script used by the Docker harness changed in main, not here. It creates a key as before when there is neither a key in another form nor a template, which is the first install of the harness; a later run finds the key. By reading, part 8 is not affected. PASS.
+**Setup documents of main against this change**
+- The new ADR of main, SRD18, SSC12 and `Docs/PACKAGING_AND_PROVISIONING.md` speak of the Funnel answer and of the keys of `remote.toml`. None speaks of the password report, the back-off, the dead-man rule or `pam_setcred`. No contradiction.
+- `Docs/DAEMON.md` says that `./setup.sh` asks for the password with `sudo -v`, which does not report: still true in the merged `setup.sh`. PASS.
 
 **Logic & architecture, PAM concurrency & deadlines, panic safety & fail-closed, memory, bounds & secrets**: the code of the patch is the one I reviewed. No report without an authenticate of the same handle, 20 ms event ceiling, `PAM_IGNORE` on every `setcred` path, one `u32` stored. PASS.
 
@@ -141,9 +138,9 @@ No finding.
 
 ### Not checked
 
-- CI on this exact head. The cited run 52412429427 is on head c3d95c3f; the module, `crates/daemon/src` and the harness are the same since then, but `scripts/install.sh`, which the harness runs, is not. Part 8 was not run locally.
+- CI on this exact head. The cited run 52412429427 is on head c3d95c3f; the module, `crates/daemon/src` and the harness are the same since then, but `scripts/install.sh`, which the harness runs, changed in main with GitHub #1060. Part 8 was not run locally.
 - The GNOME unlock (FBO21), other display managers, `doas`, `su`, `at`, a real NixOS.
-- GitHub #1060 itself was read only where it meets this change.
+- GitHub #1061 itself was read only where it meets this change.
 - `clippy`, `cargo deny` and the full workspace test run.
 
 **SECOND_VERDICT: APPROVED**
