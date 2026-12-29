@@ -29,6 +29,8 @@ readonly TICKET_REFRESH_S=50
 readonly SKIPPED=3            # what an optional step returns when the user skips it
 readonly RESIZED_CODE=4       # the window changed while the pairing code was shown
 readonly MAX_REST=8192         # longest unfinished log line kept by the painter
+# The first line of a remote.toml that setup wrote (the same as in scripts/setup.sh).
+readonly REMOTE_CONFIG_MARKER="# Managed by scripts/setup.sh (soos-setup): re-running setup rewrites this file."
 
 # Steps: title, sentence shown while it runs, start on the progress bar (percent).
 readonly STEPS=("Check this PC" "Install the tools" "Build soos" "Install soos"
@@ -1193,9 +1195,13 @@ passkeys() {
 
 connect_phone() {
     local rc=0 link plain
+    local -a first=("${FUNNEL_ARGS[@]}")
+    # Without a file no account is known before the sign-in: nothing to apply the answer to yet,
+    # and the engine keeps Funnel off as long as this screen has not given it.
+    [[ -e "${REMOTE_FILE}" || -L "${REMOTE_FILE}" ]] || first=()
     read_tailscale
     if [[ "${TS_STATE}" != Running && "${TS_STATE}" != NeedsLogin && "${TS_STATE}" != Stopped ]]; then
-        engine "${PHONE_STEP}" --no-enroll || true
+        engine "${PHONE_STEP}" --no-enroll "${first[@]}" || true
         read_tailscale
     fi
     case "${TS_STATE}" in
@@ -1319,9 +1325,20 @@ pairing_code() {
     return 1
 }
 
+# True when setup wrote remote.toml, with the answer about the Internet in it: the engine turns
+# Funnel on when nothing says otherwise. A link and a file that cannot be read do not count.
+phone_answered() {
+    local first=""
+    [[ ! -L "${REMOTE_FILE}" && -f "${REMOTE_FILE}" && -r "${REMOTE_FILE}" ]] || return 1
+    IFS= read -r first < "${REMOTE_FILE}" || return 1
+    [[ "${first}" == "${REMOTE_CONFIG_MARKER}" ]] || return 1
+    grep -qE '^allow_funnel = (true|false)$' -- "${REMOTE_FILE}"
+}
+
 phone() {
+    REMOTE_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/soos/remote.toml"
     FUNNEL_ARGS=()
-    if [[ ! -e "${XDG_CONFIG_HOME:-${HOME}/.config}/soos/remote.toml" ]]; then
+    if ! phone_answered; then
         page "Add your phone?"
         say "Your phone can watch over this PC:"
         gap

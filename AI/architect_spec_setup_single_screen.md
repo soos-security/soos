@@ -66,15 +66,18 @@ last log lines, in the screen), Quit. Typed-ahead keys are discarded before ever
 
 "Later" is the default. "Set up" asks one question: only the user's Tailscale devices (default) or also from the
 Internet (`--funnel on`). Then:
-1. Tailscale missing or stopped: a full engine run installs and starts it (no companion option: it would be refused
-   without an identity).
+1. Tailscale missing or stopped: a full engine run installs and starts it. When a `remote.toml` exists it
+   carries the same `--funnel on|off`, which the engine does not refuse with `--progress` while the identity is still
+   unknown. With no file it carries none, and `--progress` keeps Funnel off until the answer comes.
 2. Not signed in: "Sign in" or "Skip", then `scripts/setup_exposure.sh prepare --action login --sign-in yes`, in the foreground, its link printed
    straight to the terminal.
 3. Engine `--no-enroll --funnel on|off`: the node name and account come from Tailscale.
 4. Pairing: `soos-remote phone` prints the QR code straight to the terminal; the screen waits for the new passkey.
    A PC that already has a passkey skips this.
 
-An existing `remote.toml` skips the questions: the companion is only brought up to date.
+Only a `remote.toml` that setup wrote skips the questions (its marker line and an `allow_funnel` line, in a regular
+readable file): the companion is then only brought up to date. Any other file is asked about, and every engine run of
+this step then carries the answer (GitHub #934).
 
 ## 5. Security constraints (audit)
 

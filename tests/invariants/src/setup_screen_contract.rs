@@ -1,5 +1,5 @@
 //! One command, one screen: `./setup.sh` (GitHub #901; ADR 2026-12-23 "One Command, One Screen:
-//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC38).
+//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC40).
 //!
 //! A child module of `setup_contract`, so that it reuses its fake checkout. The screen runs on a
 //! pseudo-terminal given by `script` (util-linux) and is driven key by key: a key is sent only
@@ -1784,4 +1784,148 @@ fn test_ssc32_a_skipped_phone_is_not_connected() {
     assert!(!screen.contains("Phone connected"), "{screen}");
     let before = &screen[..screen.find("QRSECRET").expect("the code")];
     assert!(before.rfind("\x1b[?7h") > before.rfind("\x1b[?7l"));
+}
+
+fn remote_toml(h: &Harness) -> PathBuf {
+    h.home.join(".config/soos/remote.toml")
+}
+
+fn user_file(h: &Harness, content: &str) {
+    fs::create_dir_all(h.home.join(".config/soos")).unwrap();
+    fs::write(remote_toml(h), content).unwrap();
+}
+
+/// The calls of the engine for the phone, in order.
+fn phone_calls(h: &Harness) -> Vec<String> {
+    h.log_lines()
+        .into_iter()
+        .filter(|l| l.contains("--no-enroll") && !l.contains("--no-remote"))
+        .collect()
+}
+
+/// SSC39 (GitHub #934): the phone questions are skipped only for a file that setup wrote. For any
+/// other one both are asked, and the answer goes with every call of the engine, the one that
+/// installs Tailscale included.
+#[test]
+fn test_ssc39_a_file_of_the_owner_is_never_opened_to_the_internet_unasked() {
+    let marker = read_repo("scripts/setup.sh")
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("readonly REMOTE_CONFIG_MARKER=\"")?
+                .strip_suffix('"')
+                .map(str::to_string)
+        })
+        .expect("marker of the engine");
+    assert!(read_repo(SCREEN).contains(&format!("readonly REMOTE_CONFIG_MARKER=\"{marker}\"\n")));
+    let template = "# soos-remote configuration\nallowed_logins = []\n# allow_funnel = false\n";
+    let identity = "allowed_logins = [\"a@example.com\"]\nrp_id = \"pc.tail1234.ts.net\"\n";
+    for (tag, content, key, answer) in [
+        ("template", template.to_string(), ENTER, "--funnel off"),
+        ("owner", identity.to_string(), ENTER, "--funnel off"),
+        ("ownernet", identity.to_string(), DOWN, "--funnel on"),
+        (
+            "explicit",
+            format!("{identity}allow_funnel = true\n"),
+            DOWN,
+            "--funnel on",
+        ),
+        // Setup always writes its Funnel key: without it nothing says what the owner answered.
+        (
+            "nokey",
+            format!("{marker}\n{identity}"),
+            ENTER,
+            "--funnel off",
+        ),
+        // The marker must be the first line, as for the engine.
+        (
+            "late",
+            format!("{identity}{marker}\nallow_funnel = false\n"),
+            ENTER,
+            "--funnel off",
+        ),
+        (
+            "link",
+            format!("{marker}\n{identity}allow_funnel = true\n"),
+            ENTER,
+            "--funnel off",
+        ),
+        (
+            "unreadable",
+            format!("{marker}\n{identity}allow_funnel = true\n"),
+            ENTER,
+            "--funnel off",
+        ),
+    ] {
+        let h = phone_harness(&format!("asked{tag}"));
+        user_file(&h, &content);
+        if tag == "link" {
+            let real = h.home.join("real.toml");
+            fs::rename(remote_toml(&h), &real).unwrap();
+            std::os::unix::fs::symlink(&real, remote_toml(&h)).unwrap();
+        }
+        if tag == "unreadable" {
+            fs::set_permissions(remote_toml(&h), fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let mut s = Screen::start_with_rows(&h, &[], 45);
+        s.answer("Enter  Start", ENTER);
+        s.answer("Password:", "x\r");
+        s.answer("Add your phone?", DOWN);
+        s.answer("Set up", ENTER);
+        s.answer("Where will you use it?", key);
+        if key == DOWN {
+            s.answer("From any browser", ENTER);
+        }
+        s.answer("Sign in", ENTER);
+        s.answer("soos is ready", ENTER);
+        assert_eq!(s.finish().0, 0, "{tag}");
+        let calls = phone_calls(&h);
+        assert_eq!(calls.len(), 2, "{tag}: {calls:#?}");
+        assert!(
+            calls.iter().all(|l| l.contains(answer)),
+            "{tag}: {calls:#?}"
+        );
+    }
+}
+
+/// SSC40 (GitHub #934): a file that setup wrote is only brought up to date, without a question or
+/// an option; "Later" and a screen without a terminal never reach the phone companion.
+#[test]
+fn test_ssc40_a_file_of_setup_is_only_brought_up_to_date() {
+    let marker = "# Managed by scripts/setup.sh (soos-setup): re-running setup rewrites this file.";
+    let identity = "allowed_logins = [\"a@example.com\"]\nrp_id = \"pc.tail1234.ts.net\"\n";
+    for value in ["true", "false"] {
+        let h = phone_harness(&format!("mine{value}"));
+        let content = format!("{marker}\n{identity}allow_funnel = {value}\n");
+        user_file(&h, &content);
+        let mut s = Screen::start_with_rows(&h, &[], 45);
+        s.answer("Enter  Start", ENTER);
+        s.answer("Password:", "x\r");
+        s.answer("Sign in", ENTER);
+        s.answer("soos is ready", ENTER);
+        let (code, screen) = s.finish();
+        assert_eq!(code, 0);
+        assert!(!visible(screen.as_bytes()).contains("Add your phone?"));
+        let calls = phone_calls(&h);
+        assert_eq!(calls.len(), 2, "{calls:#?}");
+        assert!(!has_line(&calls, &["--funnel"]), "{calls:#?}");
+        assert_eq!(fs::read_to_string(remote_toml(&h)).unwrap(), content);
+    }
+
+    let h = phone_harness("ownerlater");
+    user_file(&h, identity);
+    let mut s = Screen::start(&h, &[]);
+    no_phone(&mut s);
+    assert_eq!(s.finish().0, 0);
+    assert!(phone_calls(&h).is_empty());
+
+    let h = phone_harness("ownernotty");
+    user_file(&h, identity);
+    let mut cmd = Command::new(bash_path());
+    cmd.arg(h.repo.join(SCREEN))
+        .env_clear()
+        .stdin(Stdio::null());
+    cmd.envs(h.env.iter().map(|(k, v)| (k, v)));
+    assert_eq!(cmd.output().expect("run the screen").status.code(), Some(2));
+    assert!(phone_calls(&h).is_empty());
+    assert_eq!(fs::read_to_string(remote_toml(&h)).unwrap(), identity);
 }
