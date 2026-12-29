@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-29
 - **Target Branch**: `dependabot/npm_and_yarn/tests/browser/playwright/test-1.66.1`
-- **Base (merge-base)**: `ca9fcede`
+- **Base (merge-base)**: `6985b84e`
 - **Reviewed-Diff-Fingerprint**: `ca2147f54458f3807a40b655f89742d13014650bc1aa5fa880ffb22be2e67626`
 - **Audited Files**: `scripts/remote_browser_tests.sh`, `tests/browser/package-lock.json`, `tests/browser/package.json`
 
@@ -12,7 +12,7 @@ Dependabot moves the dev-only `@playwright/test` from 1.66.0 to 1.66.1. The bran
 and Node pin. Every pinned value was compared with its upstream source. No finding.
 
 The reader is the session that wrote the image and Node pins (six lines), not a separate sub-agent. No container
-runtime is installed on its machine: the bench itself is run by the `Remote web app` CI jobs, not locally.
+runtime is installed on its machine: the bench ran in CI only, green on chromium, firefox and webkit (run 52586765940).
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
