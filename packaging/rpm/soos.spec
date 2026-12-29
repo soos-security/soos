@@ -328,6 +328,9 @@ KEY=%{_sharedstatedir}/soos/master.key
 if [ -f "$UPGRADE_COPY" ] && [ ! -L "$UPGRADE_COPY" ]; then
     if [ "$(wc -c < "$UPGRADE_COPY")" -ne 32 ]; then
         echo "soos: WARNING: $UPGRADE_COPY is not a 32-byte key; left in place for inspection." >&2
+    elif [ ! -e "$KEY" ] && { [ -e "$KEY.cred" ] || [ -L "$KEY.cred" ] || [ -e "$KEY.cred.next" ] || [ -L "$KEY.cred.next" ]; }; then
+        # A plain key beside the sealed one would stop the daemon (GitHub #933).
+        echo "soos: WARNING: the store key is sealed ($KEY.cred); the older plain copy was left in $UPGRADE_COPY." >&2
     elif [ ! -e "$KEY" ]; then
         mv -f "$UPGRADE_COPY" "$KEY" || :
         chmod 0600 "$KEY" || :
