@@ -189,7 +189,8 @@ it is missing from `sudo` when soos is active for GDM only, and `/etc/soos/<serv
 | A lock screen that runs as the user (`hyprlock`, `swaylock`) | no: not a root peer (accepted by the ruling) |
 
 A login without a password resets nothing: a key-based SSH login, a cron job, `sudo` with
-`NOPASSWD` or within its timestamp. Where the password does not reset the state, run
+`NOPASSWD` or within its timestamp. The two known exceptions, a refused password first and then another
+credential on the same PAM handle, are in `Docs/PAM_MODULE.md` §6. Where the password does not reset the state, run
 `sudo -k true` and type the password (`-k` makes `sudo` ask again; soos must be active for `sudo`),
 or log in again; until then the face stays refused, which is what "password required" means. Setting
 `password_required_vetoes` very high keeps the time-bounded ladder only.

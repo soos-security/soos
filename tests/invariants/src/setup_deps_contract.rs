@@ -3135,6 +3135,398 @@ fn test_srd12_the_choices_of_the_app_are_kept() {
     }
 }
 
+/// SRD13 (GitHub #935): a restriction of the owner survives a run with `--yes`, from a file that
+/// setup manages; one that setup cannot carry stops the preflight before any change, named and
+/// without its value. The defaults written out are kept too.
+#[test]
+fn test_srd13_a_restriction_is_kept_or_stops_setup() {
+    for (n, line) in [
+        "device_bound_actions = [\"unlock\", \"camera\"]",
+        "allow_lock = false",
+        "allow_lock_funnel = false",
+        "allow_lock = true",
+        "allow_lock_funnel = true",
+        "camera_max_view_s = 30",
+        "camera_view_unlocked = false",
+        "locate_funnel = false",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let h = Harness::new(&format!("srd13keep{n}"));
+        let file = managed_carried(SRD_DEFAULT, &format!("{line}\n"));
+        h.user_file(&file);
+        let out = h.run(&["--yes"]);
+        assert_eq!(code(&out), 0, "{line}: {}", text(&out));
+        assert_eq!(fs::read_to_string(h.remote_toml()).unwrap(), file, "{line}");
+        assert!(h.backups().is_empty(), "{line}: still a managed file");
+    }
+
+    for (n, (key, lines, value)) in [
+        (
+            "device_bound_actions",
+            "device_bound_actions = [\n  \"unlock\",\n]",
+            "\"unlock\",\n",
+        ),
+        (
+            "device_bound_actions",
+            "device_bound_actions = [\"\\u0075nlock\"]",
+            "u0075",
+        ),
+        (
+            "device_bound_actions",
+            "device_bound_actions = \"unlock-only\"",
+            "unlock-only",
+        ),
+        ("allow_lock", "allow_lock = \"false\"", "\"false\""),
+        ("allow_lock", "allow_lock = nope", "nope"),
+        (
+            "allow_lock",
+            "allow_lock = false\nallow_lock = true",
+            "allow_lock = ",
+        ),
+        ("allow_lock", "\"allow\\u005flock\" = false", "u005f"),
+        ("allow_lock_funnel", "allow_lock_funnel = 0", "= 0"),
+        (
+            "allow_lock_funnel",
+            "\"allow_lock\\U0000005Ffunnel\" = false",
+            "U0000005F",
+        ),
+        ("camera_max_view_s", "camera_max_view_s = 0x1E", "0x1E"),
+        ("camera_max_view_s", "camera_max_view_s = +3_1", "3_1"),
+        (
+            "credentials_path",
+            "\"credentials\\u005fpath\" = \"/srv/p.json\"",
+            "/srv/p.json",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let h = Harness::new(&format!("srd13stop{n}"));
+        h.user_file(&managed_carried(SRD_DEFAULT, &format!("{lines}\n")));
+        let before = h.snapshot();
+        let out = h.run(&["--yes"]);
+        let t = text(&out);
+        assert_eq!(code(&out), 2, "{lines}: {t}");
+        assert!(
+            t.contains(&format!("sets {key} in a form setup cannot carry it over")),
+            "{lines}: {t}"
+        );
+        assert!(!t.contains(value), "{lines}: no value printed: {t}");
+        assert_eq!(before, h.snapshot(), "{lines}: refused before any change");
+    }
+}
+
+/// SRD18 (GitHub #935): every spelling of a restriction that `soos-remote` reads is carried over or
+/// stops setup. "Could not be read" never counts as "refused by `soos-remote`": only the values
+/// that SRD12 pins are dropped.
+#[test]
+fn test_srd18_no_spelling_of_a_restriction_is_lost() {
+    let head =
+        format!("allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\nallow_unlock = true\n");
+    let both = "device_bound_actions = [\"unlock\", \"camera\"]\n";
+    let unlock = "device_bound_actions = [\"unlock\"]\n";
+    for (n, (line, kept)) in [
+        (
+            "device_bound_actions = [\"unlock\", \"camera\"] # see section [2r]",
+            both,
+        ),
+        (
+            "device_bound_actions = [\"unlock\", \"camera\"] # [\"lock\"]",
+            both,
+        ),
+        ("device_bound_actions=['unlock','camera',]#]", both),
+        ("device_bound_actions   =\t[ \"unlock\" , 'camera' ]", both),
+        ("\"device_bound_actions\" = [\"unlock\"] # a, [b]", unlock),
+        ("'device_bound_actions' = [\"unlock\"]\r", unlock),
+        ("  device_bound_actions = [\"unlock\"] # ] ]\r", unlock),
+        (
+            "device_bound_actions = [] # none [yet]",
+            "device_bound_actions = []\n",
+        ),
+        ("allow_lock = false # [2r]\r", "allow_lock = false\n"),
+        (
+            "\"allow_lock_funnel\"=false#\"true\"",
+            "allow_lock_funnel = false\n",
+        ),
+        (
+            "camera_max_view_s = 30 # not 301",
+            "camera_max_view_s = 30\n",
+        ),
+        (
+            "lock_screen_programs = [\"/usr/bin/swaylock\"] # [mine]",
+            "lock_screen_programs = [\"/usr/bin/swaylock\"]\n",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let h = Harness::new(&format!("srd18keep{n}"));
+        h.user_file(&format!("{head}{line}\n"));
+        let out = h.run_companion(&[]);
+        assert_eq!(code(&out), 0, "{line}: {}", text(&out));
+        let written = fs::read_to_string(h.remote_toml()).unwrap();
+        assert!(written.ends_with(&format!("\n{kept}")), "{line}: {written}");
+        assert!(written.contains("\nallow_unlock = true\n"), "{written}");
+    }
+    for (n, line) in [
+        "device_bound_actions = [\"unlock\", \"camra\"]",
+        "device_bound_actions = [\"camra\", \"unlock\"]",
+        "device_bound_actions = [\"camra\"]",
+        "device_bound_actions = [\"unlock\", \"camera\", \"unlock\"]",
+        "device_bound_actions = [\"lock\"] # [2r]",
+        "device_bound_actions = [\"unlock\", # ]\n]",
+        "device_bound_actions = [\n  'unlock', # [a]\n  \"camera\",\n]",
+        "device_bound_actions = [\"unlock\"]\ndevice_bound_actions = [\"unlock\"]",
+        "device_bound_actions = [\"\"\"unlock\"\"\"]",
+        "device_bound_actions = { unlock = true }",
+        "device_bound_actions = \"unlock\"",
+        "device_bound_actions.unlock = true",
+        "allow_lock = \"True\"",
+        "allow_lock_funnel = \"true\"",
+        "allow_lock = false false",
+        "camera_max_view_s = 5",
+        "camera_max_view_s = 30.0",
+        "camera_max_view_s = 1000",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let h = Harness::new(&format!("srd18stop{n}"));
+        h.user_file(&format!("{head}{line}\n"));
+        let before = h.snapshot();
+        let out = h.run_companion(&[]);
+        let t = text(&out);
+        assert_eq!(code(&out), 2, "{line}: {t}");
+        assert!(
+            t.contains("in a form setup cannot carry it over"),
+            "{line}: {t}"
+        );
+        assert!(!t.contains("camra"), "{t}");
+        assert_eq!(before, h.snapshot(), "{line}");
+    }
+}
+
+/// Puts `remote.toml` in a state that setup never writes through.
+fn spoil_remote_toml(h: &Harness, state: &str) {
+    let (file, dir) = (h.remote_toml(), h.config_dir());
+    let aside = h.home.join("aside");
+    let mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    match state {
+        "link" => {
+            fs::rename(&file, &aside).unwrap();
+            std::os::unix::fs::symlink(&aside, &file).unwrap();
+        }
+        "linkeddir" => {
+            fs::rename(&dir, &aside).unwrap();
+            std::os::unix::fs::symlink(&aside, &dir).unwrap();
+        }
+        "unreadable" => mode(&file, 0o000),
+        "shareddir" => mode(&dir, 0o770),
+        "directory" => {
+            fs::remove_file(&file).unwrap();
+            fs::create_dir(&file).unwrap();
+        }
+        "backuplink" => {
+            std::os::unix::fs::symlink(&aside, dir.join("remote.toml.soos-setup.bak")).unwrap();
+        }
+        other => panic!("{other}"),
+    }
+}
+
+/// SRD19 (GitHub #934): the engine refuses an answer about the Internet for a `remote.toml` that it
+/// cannot write, so the screen must not ask (SSC41 has the same states).
+#[test]
+fn test_srd19_an_unusable_file_refuses_the_answer() {
+    for state in [
+        "link",
+        "linkeddir",
+        "unreadable",
+        "shareddir",
+        "directory",
+        "backuplink",
+    ] {
+        let h = Harness::new(&format!("srd19{state}"));
+        h.user_file(&managed(LOGIN, SRD_DEFAULT));
+        spoil_remote_toml(&h, state);
+        let out = h.run(&["--yes", "--dry-run", "--progress", "--funnel", "off"]);
+        let t = text(&out);
+        assert_eq!(code(&out), 2, "{state}: {t}");
+        assert!(
+            t.contains("The phone companion options cannot be applied"),
+            "{state}: {t}"
+        );
+    }
+}
+
+/// The words of the array `name` of `scripts/setup.sh`, written on one line.
+fn setup_list(script: &str, name: &str) -> Vec<String> {
+    script
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix(&format!("readonly {name}=("))?
+                .strip_suffix(')')
+        })
+        .unwrap_or_else(|| panic!("no list {name}"))
+        .split_whitespace()
+        .map(str::to_string)
+        .collect()
+}
+
+/// SRD14 (GitHub #935): every key that `soos-remote` reads is classified for setup: identity,
+/// feature, carried, or dropped because dropping it narrows the exposure or changes no access. A
+/// new key of `FileConfig` fails here until somebody decides, and a carried key must be known to
+/// both readers of the file.
+#[test]
+fn test_srd14_every_key_of_the_companion_is_classified() {
+    // socket_path and push_socket_path go back to the private runtime paths; without the [android]
+    // table no Android application is accepted.
+    const DROPPED: [&str; 3] = ["socket_path", "push_socket_path", "android"];
+    let config = read_repo("crates/remote/src/config.rs");
+    let body = config
+        .split_once("\nstruct FileConfig {\n")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .expect("struct FileConfig")
+        .0;
+    let keys: BTreeSet<String> = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("//") && !l.starts_with('#'))
+        .map(|l| {
+            let (name, kind) = l.split_once(": ").unwrap_or_else(|| panic!("field: {l}"));
+            assert!(kind.starts_with("Option<"), "{l}");
+            name.trim_start_matches("pub ").to_string()
+        })
+        .collect();
+    assert!(
+        !config.contains("serde(rename"),
+        "a renamed key is not read here"
+    );
+
+    let script = read_repo(SETUP);
+    let carried: Vec<String> = ["CARRIED_KEYS", "CARRIED_SETTING_KEYS", "CARRIED_APP_KEYS"]
+        .iter()
+        .flat_map(|name| setup_list(&script, name))
+        .collect();
+    let mut classified = vec!["allowed_logins".to_string(), "rp_id".to_string()];
+    classified.extend(setup_list(&script, "COMPANION_KEYS"));
+    classified.extend(carried.iter().cloned());
+    classified.extend(DROPPED.map(str::to_string));
+    let known: BTreeSet<String> = classified.iter().cloned().collect();
+    assert_eq!(known.len(), classified.len(), "one class for each key");
+    assert_eq!(keys, known, "classify the key in scripts/setup.sh or here");
+
+    for reader in ["parse_user_remote_config", "classify_remote_config"] {
+        let body = script
+            .split_once(&format!("\n{reader}() {{\n"))
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .expect(reader)
+            .0;
+        let read: BTreeSet<&str> = body
+            .lines()
+            .filter_map(|l| l.trim().strip_suffix(')'))
+            .flat_map(|l| l.split('|'))
+            .collect();
+        for key in &carried {
+            assert!(read.contains(key.as_str()), "{reader} does not read {key}");
+        }
+    }
+    for key in setup_list(&script, "KEPT_OR_STOP_KEYS") {
+        assert!(carried.contains(&key), "{key} is not carried");
+    }
+}
+
+/// SRD15 (GitHub #934): the answer about the Internet that `./setup.sh` gives before Tailscale is
+/// there does not stop the run that installs it; without the screen it is still refused.
+#[test]
+fn test_srd15_the_screen_answers_before_tailscale_is_there() {
+    for (tag, answer) in [("srd15off", "off"), ("srd15on", "on")] {
+        let h = Harness::new(tag);
+        let helper = "scripts/setup_exposure.sh";
+        fs::copy(workspace_root().join(helper), h.repo.join(helper)).unwrap();
+        fs::remove_file(h.stubs.join("tailscale")).unwrap();
+        let args = ["--yes", "--no-enroll", "--dry-run", "--funnel", answer];
+        let out = h.run(&args);
+        assert_eq!(code(&out), 2, "{answer}: {}", text(&out));
+        let out = h.run(&[&args[..], &["--progress"]].concat());
+        let t = text(&out);
+        assert_eq!(code(&out), 0, "{answer}: {t}");
+        assert!(t.contains("[PLAN] tailscale install: will run"), "{t}");
+        assert!(!h.remote_toml().exists());
+    }
+}
+
+/// SRD17 (GitHub #934): under the screen (`--progress`) Funnel is never on without an answer, on
+/// the command line or in the file; the default of the engine alone is unchanged.
+#[test]
+fn test_srd17_the_screen_never_turns_funnel_on_unasked() {
+    let head = format!("allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\n");
+    for (n, (file, args, on)) in [
+        ("", &["--progress"][..], false),
+        (head.as_str(), &["--progress"], false),
+        (
+            &format!("{head}allow_funnel = true\n"),
+            &["--progress"],
+            true,
+        ),
+        (&head, &["--progress", "--funnel", "on"], true),
+        ("", &[], true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = Harness::new(&format!("srd17n{n}"));
+        if !file.is_empty() {
+            h.user_file(file);
+        }
+        // A dry run: the harness has no `sudo -n`, which `--progress` asks for.
+        let out = h.run_companion(&[args, &["--dry-run"]].concat());
+        let t = text(&out);
+        assert_eq!(code(&out), 0, "{file:?} {args:?}: {t}");
+        let line = config_plan_line(&t);
+        // "camera view over Funnel off" is on the line too.
+        let off = line.contains("Funnel off (not asked yet)");
+        assert_eq!(off, !on, "{file:?} {args:?}: {line}");
+        assert_eq!(line.contains("Funnel on, "), on, "{file:?}: {line}");
+    }
+}
+
+/// SRD16 (GitHub #934): a file that setup cannot take over (two accounts) is kept when it already
+/// says what the screen was answered, and refused otherwise: an answer is never ignored.
+#[test]
+fn test_srd16_a_kept_file_agrees_with_the_answer() {
+    let head =
+        format!("allowed_logins = [\"{USER_LOGIN}\", \"b@example.com\"]\nrp_id = \"{RP_ID}\"\n");
+    for (n, (line, answer, kept)) in [
+        ("", "off", true),
+        ("allow_funnel = false\n", "off", true),
+        ("allow_funnel = true\n", "on", true),
+        ("", "on", false),
+        ("allow_funnel = true\n", "off", false),
+        (
+            "allow_funnel = true # a\nallow_funnel = nope\n",
+            "off",
+            false,
+        ),
+        ("\"allow\\u005ffunnel\" = true\n", "off", false),
+        ("vapid_subject = \"open\n", "off", false),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let h = Harness::new(&format!("srd16n{n}"));
+        let file = format!("{head}{line}");
+        h.user_file(&file);
+        let out = h.run(&["--yes", "--funnel", answer]);
+        let want = if *kept { 0 } else { 2 };
+        assert_eq!(code(&out), want, "{line:?} {answer}: {}", text(&out));
+        assert_eq!(fs::read_to_string(h.remote_toml()).unwrap(), file);
+    }
+}
+
 /// The keys named by the "not carried over" note of the config plan line.
 fn dropped_names(line: &str) -> Vec<String> {
     line.split("not carried over (names only, see the backup): ")

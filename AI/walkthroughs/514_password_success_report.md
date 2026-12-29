@@ -79,7 +79,7 @@ The results of the full gate are in the pull request.
 
 ## 9. Known Limitations / Follow-ups
 
-- Part 8 runs in CI only: the development PC has no Docker. It passed in CI run 52404554195, 2026-12-28 (FBO19).
+- Part 8 runs in CI only: the development PC has no Docker. It passed in CI run 52412429427, 2026-12-29 (FBO19).
 - The GNOME unlock was read in the machine code of GDM 46.2. On real hardware, before the fix, a login reset the state and an
   unlock with the password did not. The check with the fix is pending (FBO21).
 - On NixOS the event line itself reports a failed password each time a network account types the right one, because it runs
