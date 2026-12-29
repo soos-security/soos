@@ -3,7 +3,7 @@
 - **Date**: 2026-12-29
 - **Issue**: GitHub #948 (audit finding F-007) — **Branch**: `fix/pam-stack-enforcing-rules`
 - **ADR**: 2026-12-29 "Credential Modules Are Branch Points of the PAM Stack Check"
-- **Matrix criteria**: PSK18 to PSK25 (new)
+- **Matrix criteria**: PSK18 to PSK26 (new)
 
 ## 1. Problem
 
@@ -15,15 +15,14 @@ factor of the directory accounts was never visited: `gdm enable` wrote its rule 
 
 ## 2. Design (`crates/admin-cli/src/pam_check.rs`)
 
-- `Rule::outcomes` forks a credential rule on `PAM_SUCCESS` and on every distinct effect its control
-  gives to another code (`refusal_effects`): `user_unknown`, `authinfo_unavail`, `ignore`, any other
-  key, and `default` (`bad` when absent). Modules in front of the soos rule are explored as well.
+- `effects` lists what a control does with every return value of libpam. `Rule::outcomes` keeps one value
+  for each distinct action, for any module. No key is special. A credential module always both accepts and
+  refuses, also in front of the soos rule.
 - `Run` follows the verdict of libpam, not only the path: `bad` and `die` fail the login, `ok` and `done`
   grant it, a jump grants nothing, `done` does not end a stack that already failed.
-- `password_runs` applies one principle. The answers of the rules that authenticate are the account. A
-  failed login is dropped when the same account is let in under no outcome of the conditions, after a
-  credential module refused and nothing accepted or `pam_deny.so` came first. The final `pam_deny.so` is
-  reached in such runs only.
+- `password_runs` applies one principle. The answers of the credential modules are the account. A run in
+  which one of them refused and the login fails is dropped when no outcome of the conditions lets the same
+  account in through a rule that accepts it. The final `pam_deny.so` is reached in such runs only.
 - When another outcome lets the account in, the rule that refuses it (`Run::gate`) is reported.
 - A run that consults no credential module is kept. The issue proposed to keep only the runs with an
   accepted credential, which would have hidden a factor that a condition puts in place of the password.
@@ -32,44 +31,61 @@ factor of the directory accounts was never visited: `gdm enable` wrote its rule 
   `gdm enable` refuses it.
 - Identical gates are matched once per stack instead of once per combination.
 
-## 3. First review
+## 3. Reviews
 
-An independent review of the first version found two stacks reported as clean, confirmed on the real
-libpam: a conditional `pam_deny.so` between two credential modules, taken for the final fallback, and a
-credential module accepted in front of the soos rule, ignored. It also found a crafted file that took
-198 s in a debug build. The principle above replaces the two rules that were wrong. The crafted file of
-the same shape now takes 0.7 s in a debug build.
+The first independent review found two stacks reported as clean, confirmed on the real libpam: a conditional
+`pam_deny.so` between two credential modules, and a credential module accepted in front of the soos rule. It
+also found a crafted file that took 198 s in a debug build; a file of that shape now takes about 1 s.
+
+The second one found two more, also confirmed on libpam. A module outside the credential list was explored
+on `auth_err` and `ignore` only, so a `perm_denied` jump was never taken; one of the two stacks was reported
+by `main`. The generated test had the same blind spot. The same rule now applies to every module, and the
+special case that kept some failed runs is gone.
 
 ## 4. Search for other stacks
 
 `pam_check_reference_tests.rs` holds a small evaluator of the libpam dispatch loop that shares no code with
 the model. Its verdicts were compared once, outside the repository, with the libpam of the development
-machine (`pam_start_confdir`, `pam_debug.so`) on 6000 stacks, without a difference. The test generates
-stacks from a fixed seed and looks for one in which the face passes, the password of the same account goes
-through a rule the face skipped or is refused although other conditions let it in, and the report is clean
-or `gdm enable` accepts. While the model was written it found five more kinds of cases:
+machine (`pam_start_confdir`, `pam_debug.so`) on 20,000 stacks with arbitrary keys, actions and return
+values, without a difference. The test generates stacks from a fixed seed and looks for one in which the
+face passes, the password of the same account goes through a rule the face skipped or is refused although
+other conditions let it in, and the report is clean or `gdm enable` accepts.
 
-- a stack in which nothing grants access refuses at its end, without any `pam_deny.so`;
-- the refusing rule may be a condition, or the first credential module itself;
-- a second identical credential rule was taken for the copy of a gate;
-- `gdm enable` accepted a stack it could not follow when it held no enforcing rule;
-- a `reset` may forget a gate that ran before the soos rule.
+The last large run, outside the repository, took 979,941 stacks (3 to 9 rules, 14 seeds) and compared the
+analyser of `main` (`3aa31918`) as well:
 
-150,000 stacks were run once without a miss; the test runs 3000.
+| | Stacks |
+|---|---|
+| with a weakness according to the evaluator | 239,824 |
+| of these, reported as clean by `pam check` | 0 |
+| of these, reported as clean by `main` | 36,410 |
+| layouts given to `gdm enable` | 912,012 |
+| accepted with a weakness | 0 |
+| refused by `main` and accepted now | 0 |
+| reported by `main` and clean now (`pam check`) | 16,866 |
+
+Each of the 16,866 was checked over every combination of return values: no face match both passes and skips
+the reported rule. In 4,792 the soos rule is never reached, in 10,170 it is reached only after the login
+failed, in 1,904 a later rule always fails. An earlier run of 839,950 stacks held one more shape, once: an
+identical gate had already run on every face path that passes.
 
 ## 5. Tests
 
-Sixteen tests `test_f007_*` in `crates/admin-cli/tests/it/pam_success_done_tests.rs` and the generated one.
-The tests of the two reviewed stacks failed before the change. No test committed before was edited.
+Nineteen tests `test_f007_*` in `crates/admin-cli/tests/it/pam_success_done_tests.rs` and the generated one
+(1500 stacks). The tests of the reviewed stacks failed before their change. No test of `main` was edited. One
+assertion written earlier on this branch was replaced: it expected a report for a login that libpam refuses
+under every condition.
 
 ## 6. Limits
 
 - Not tested at a real GDM greeter with a directory account.
-- The generated stacks are short (3 to 8 rules) and use twenty kinds of rules.
+- The generated stacks are short (3 to 9 rules).
 - Over-reporting is accepted. The authselect `sssd` profile was already reported for its
   `pam_faillock.so authfail` and `pam_deny.so`, because the conditions in front of both credential modules
   are explored independently. soos supports the local profile only.
 - An unlisted module that jumps on success (`[success=1 default=ignore] pam_radius_auth.so`) is taken for a
-  condition, not for an authenticator.
+  condition, so a gate that only its accounts meet is missed. The guide says so.
+- A plain `required` or `requisite` rule outside the list is assumed to succeed or fail, not to answer
+  `PAM_IGNORE`. An existing test of `gdm enable` depends on it.
 - A credential module after a `substack` that holds the soos rule is assumed to answer the same on both
   paths.

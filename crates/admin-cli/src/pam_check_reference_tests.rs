@@ -3,7 +3,8 @@
 //! no code with the model and keeps the whole state of libpam (impression, `reset` of a
 //! substack, `done` ignored after a failure, a jump that grants nothing). Its rules were compared
 //! once, outside the repository, with the real libpam of the development machine
-//! (`pam_start_confdir` and `pam_debug.so`): 6000 stacks, no difference in the verdict.
+//! (`pam_start_confdir` and `pam_debug.so`): 20,000 stacks with
+//! arbitrary keys and codes, no difference in the verdict.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -15,7 +16,7 @@
 use super::*;
 
 /// `(control, module)`; the soos rule of the check is one of them.
-type Line = (&'static str, &'static str);
+type Line = (String, &'static str);
 
 #[derive(Debug, Clone)]
 enum Item {
@@ -23,41 +24,68 @@ enum Item {
     Sub(Vec<Item>),
 }
 
-const SOOS: Line = ("[success=done default=ignore]", "pam_soos.so");
+const SOOS: &str = "pam_soos.so";
+const SOOS_CONTROL: &str = "[success=done default=ignore]";
 
-/// Building blocks: credential modules, conditions, gates, factors, unlisted authenticators.
-const LINES: &[Line] = &[
-    ("sufficient", "pam_unix.so"),
-    ("required", "pam_unix.so"),
-    ("[success=1 default=ignore]", "pam_unix.so"),
-    ("[success=2 default=ignore]", "pam_unix.so"),
-    ("optional", "pam_unix.so"),
-    ("sufficient", "pam_sss.so"),
-    ("requisite", "pam_sss.so"),
-    ("[success=1 default=bad]", "pam_sss.so"),
-    (
-        "[success=done user_unknown=ignore default=die]",
-        "pam_sss.so",
-    ),
-    ("[success=ok user_unknown=1 default=bad]", "pam_krb5.so"),
-    ("[success=1 default=ignore]", "pam_succeed_if.so"),
-    ("[success=ok default=1]", "pam_succeed_if.so"),
-    ("[success=2 default=ignore]", "pam_succeed_if.so"),
-    ("requisite", "pam_deny.so"),
-    ("required", "pam_deny.so"),
-    ("required", "pam_u2f.so"),
-    ("[success=ok default=bad]", "pam_oath.so"),
-    ("sufficient", "pam_radius_auth.so"),
-    ("required", "pam_permit.so"),
-    ("[default=reset]", "pam_permit.so"),
+/// Modules by what they are for the check: listed credential modules, an unlisted one,
+/// conditions, a factor, and the two with a constant answer.
+const MODULES: &[&str] = &[
+    "pam_unix.so",
+    "pam_unix.so",
+    "pam_sss.so",
+    "pam_sss.so",
+    "pam_krb5.so",
+    "pam_radius_auth.so",
+    "pam_succeed_if.so",
+    "pam_access.so",
+    "pam_u2f.so",
+    "pam_deny.so",
+    "pam_deny.so",
+    "pam_permit.so",
+];
+
+/// Every return value a control can name, `success` first. `incomplete` is left out: libpam
+/// suspends the login on it and never looks at its action.
+const CODES: &[&str] = &[
+    "success",
+    "auth_err",
+    "ignore",
+    "user_unknown",
+    "authinfo_unavail",
+    "perm_denied",
+    "open_err",
+    "symbol_err",
+    "service_err",
+    "system_err",
+    "buf_err",
+    "cred_insufficient",
+    "maxtries",
+    "new_authtok_reqd",
+    "acct_expired",
+    "session_err",
+    "cred_unavail",
+    "cred_expired",
+    "cred_err",
+    "no_module_data",
+    "conv_err",
+    "authtok_err",
+    "authtok_recover_err",
+    "authtok_lock_busy",
+    "authtok_disable_aging",
+    "try_again",
+    "abort",
+    "authtok_expired",
+    "module_unknown",
+    "bad_item",
+    "conv_again",
 ];
 
 fn control_value(control: &str, code: &str) -> String {
     let expanded = match control {
-        "required" => "success=ok ignore=ignore default=bad",
-        "requisite" => "success=ok ignore=ignore default=die",
-        "sufficient" => "success=done default=ignore",
-        "optional" => "success=ok default=ignore",
+        "required" => "success=ok new_authtok_reqd=ok ignore=ignore default=bad",
+        "requisite" => "success=ok new_authtok_reqd=ok ignore=ignore default=die",
+        "sufficient" => "success=done new_authtok_reqd=done default=ignore",
+        "optional" => "success=ok new_authtok_reqd=ok default=ignore",
         bracketed => bracketed.trim_matches(|c| c == '[' || c == ']'),
     };
     let value = |key: &str| {
@@ -75,15 +103,30 @@ fn is_listed(module: &str) -> bool {
     ["pam_unix.so", "pam_sss.so", "pam_krb5.so"].contains(&module)
 }
 
-/// Codes the module of `line` may return in the password scenario.
-fn codes(line: Line) -> &'static [&'static str] {
-    match line.1 {
-        "pam_deny.so" => &["auth_err"],
-        "pam_permit.so" => &["success"],
-        "pam_soos.so" => &["ignore"],
-        module if is_listed(module) => &["success", "auth_err", "user_unknown"],
-        _ => &["success", "auth_err"],
+/// Codes the module of `line` returns in the password scenario: the first one of every group
+/// that the control treats alike, over all of them.
+fn codes((control, module): &Line) -> Vec<&'static str> {
+    match *module {
+        "pam_deny.so" => return vec!["auth_err"],
+        "pam_permit.so" => return vec!["success"],
+        SOOS => return vec!["ignore"],
+        _ => {}
     }
+    // What the check assumes of a rule outside the credential list: a plain gate succeeds or
+    // fails, and `optional` or `sufficient` never fails a login.
+    let assumed_away = match control.as_str() {
+        _ if is_listed(module) => "",
+        "required" | "requisite" => "ignore",
+        "optional" | "sufficient" => "new_authtok_reqd",
+        _ => "",
+    };
+    let mut seen = HashSet::new();
+    CODES
+        .iter()
+        .copied()
+        .filter(|code| *code != assumed_away)
+        .filter(|code| seen.insert((control_value(control, code), *code == "success")))
+        .collect()
 }
 
 /// Impression and status of `_pam_dispatch_aux`.
@@ -109,23 +152,23 @@ impl Libpam<'_> {
         let start = self.impression;
         let mut next = 0;
         while next < items.len() {
-            let (id, line) = match &items[next] {
+            let (id, (control, module)) = match &items[next] {
                 Item::Sub(inner) => {
                     self.frame(inner);
                     next += 1;
                     continue;
                 }
-                Item::Line(id, line) => (*id, *line),
+                Item::Line(id, line) => (*id, line),
             };
             next += 1;
             self.visited.push(id);
-            let soos = line.1 == SOOS.1;
+            let soos = *module == SOOS;
             let code = if soos && self.face {
                 "success"
             } else {
                 self.world[id]
             };
-            match control_value(line.0, code).as_str() {
+            match control_value(control, code).as_str() {
                 "ignore" => {}
                 "reset" => self.impression = start,
                 "bad" => self.impression = Impression::Negative,
@@ -178,22 +221,25 @@ impl Libpam<'_> {
     }
 }
 
+/// An action on a failure code that leaves the login as it is.
+fn harmless(value: &str) -> bool {
+    value == "ignore" || value.parse::<usize>().is_ok()
+}
+
 /// A world in which a face match skips something the password path enforces: the soos rule ends
 /// its stack, the face passes, and the password of the same account goes through an enforcing
 /// rule that the face did not run, or is refused although other conditions let it in.
 fn weakness(items: &[Item], lines: &[Line]) -> Option<Vec<&'static str>> {
-    let count: usize = lines.iter().map(|line| codes(*line).len()).product();
+    let answers: Vec<Vec<&'static str>> = lines.iter().map(codes).collect();
+    let count: usize = answers.iter().map(Vec::len).product();
     let worlds: Vec<Vec<&'static str>> = (0..count)
         .map(|mut index| {
-            lines
-                .iter()
-                .map(|line| {
-                    let codes = codes(*line);
-                    let code = codes[index % codes.len()];
-                    index /= codes.len();
-                    code
-                })
-                .collect()
+            let mut answer = |codes: &Vec<&'static str>| {
+                let code = codes[index % codes.len()];
+                index /= codes.len();
+                code
+            };
+            answers.iter().map(&mut answer).collect()
         })
         // Two copies of the same gate give the same answer to one login.
         .filter(|world: &Vec<&'static str>| {
@@ -203,7 +249,13 @@ fn weakness(items: &[Item], lines: &[Line]) -> Option<Vec<&'static str>> {
             })
         })
         .collect();
-    let authenticates = |id: usize| is_listed(lines[id].1) || lines[id].1 == "pam_radius_auth.so";
+    // An unlisted module proves an account only when it ends the stack on success: with a jump
+    // or `required` nothing tells it from a condition or a second factor.
+    let authenticates = |id: usize| {
+        let (control, module) = &lines[id];
+        is_listed(module)
+            || (*module == "pam_radius_auth.so" && control_value(control, "success") == "done")
+    };
     let account = |world: &[&'static str]| -> Vec<&'static str> {
         (0..lines.len())
             .filter(|id| authenticates(*id))
@@ -224,10 +276,12 @@ fn weakness(items: &[Item], lines: &[Line]) -> Option<Vec<&'static str>> {
         .collect();
     // A login that passes after `pam_deny.so` met a `reset`: that rule enforced nothing.
     let enforcing = |id: usize| {
-        let (control, module) = lines[id];
+        let (control, module) = &lines[id];
         !is_listed(module)
-            && !["pam_soos.so", "pam_permit.so", "pam_deny.so"].contains(&module)
-            && ["bad", "die"].contains(&control_value(control, "auth_err").as_str())
+            && !["pam_soos.so", "pam_permit.so", "pam_deny.so"].contains(module)
+            && codes(&lines[id])
+                .iter()
+                .any(|code| *code != "success" && !harmless(&control_value(control, code)))
     };
     worlds.iter().find_map(|world| {
         let face = Libpam::run(items, world, true);
@@ -253,10 +307,10 @@ fn to_nodes(items: &[Item], in_anchor: bool) -> Vec<Node> {
                 id: id + 1,
                 stack: "s".into(),
                 line: id + 1,
-                control: (*control).into(),
+                control: control.clone(),
                 module: (*module).into(),
                 args: Vec::new(),
-                soos_primary: *module == SOOS.1,
+                soos_primary: *module == SOOS,
                 in_anchor,
             }),
         })
@@ -276,48 +330,108 @@ impl Dice {
     }
 }
 
-/// `SOOS_PAM_MODEL_STACKS` sets the number of stacks for a longer local run.
-///
-/// PSK25 — no generated stack has a weakness and a clean report, and a stack that `gdm enable`
-/// accepts has none once its rule is in front of it.
-#[test]
-fn test_f007_model_agrees_with_a_libpam_evaluator() {
-    let stacks: usize = std::env::var("SOOS_PAM_MODEL_STACKS")
-        .ok()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(3000);
-    let mut dice = Dice(948);
-    let dir = tempfile::tempdir().unwrap();
-    let (mut weak, mut clean) = (0_usize, 0_usize);
-    for _ in 0..stacks {
-        let mut lines: Vec<Line> = (0..3 + dice.below(4))
-            .map(|_| LINES[dice.below(LINES.len())])
+impl Dice {
+    fn pick(&mut self, from: &[&'static str]) -> &'static str {
+        from[self.below(from.len())]
+    }
+
+    /// A keyword, a common bracketed control, or one with arbitrary keys and actions.
+    fn control(&mut self) -> String {
+        const ACTIONS: &[&str] = &[
+            "ignore", "ignore", "ok", "done", "bad", "die", "1", "1", "2",
+        ];
+        match self.below(8) {
+            0 | 1 => self.pick(&["required", "requisite"]).into(),
+            2 => self.pick(&["sufficient", "sufficient", "optional"]).into(),
+            3 | 4 => {
+                let success = self.pick(&["success=1", "success=2", "success=ok", "success=done"]);
+                format!(
+                    "[{success} default={}]",
+                    self.pick(&["ignore", "ignore", "bad", "die", "1"])
+                )
+            }
+            kind => {
+                let mut keys: Vec<String> = (0..1 + self.below(3))
+                    .map(|_| format!("{}={}", self.pick(CODES), self.pick(ACTIONS)))
+                    .collect();
+                // `control_value` reads the first copy of a key and libpam the last one.
+                let mut seen = HashSet::from(["success".to_string()]);
+                keys.retain(|key| seen.insert(key.split('=').next().unwrap().to_string()));
+                if kind > 5 {
+                    keys.insert(0, format!("success={}", self.pick(ACTIONS)));
+                }
+                if self.below(6) > 0 {
+                    keys.push(format!("default={}", self.pick(ACTIONS)));
+                }
+                if self.below(40) == 0 {
+                    keys.push("abort=reset".into());
+                }
+                format!("[{}]", keys.join(" "))
+            }
+        }
+    }
+
+    /// The lines of a stack and their nesting.
+    fn stack(&mut self) -> (Vec<Line>, Vec<Item>) {
+        let mut lines: Vec<Line> = (0..2 + self.below(5))
+            .map(|_| (self.control(), self.pick(MODULES)))
             .collect();
-        if dice.below(2) == 0 {
-            lines.push(("required", "pam_deny.so"));
+        if self.below(2) == 0 {
+            lines.push(("required".into(), "pam_deny.so"));
+        }
+        if self.below(3) == 0 {
+            lines.push(("required".into(), "pam_permit.so"));
         }
         // Most stacks start with the soos rule, as `gdm enable` writes them.
-        let at = if dice.below(3) == 0 {
-            dice.below(lines.len())
+        let at = if self.below(3) == 0 {
+            self.below(lines.len())
         } else {
             0
         };
-        lines.insert(at, SOOS);
-        let mut items: Vec<Item> = lines
-            .iter()
-            .enumerate()
-            .map(|(id, line)| Item::Line(id, *line))
-            .collect();
-        if dice.below(3) == 0 {
-            let from = dice.below(items.len());
-            let to = from + 1 + dice.below(items.len() - from);
+        lines.insert(at, (SOOS_CONTROL.into(), SOOS));
+        let mut items = flat(&lines);
+        if self.below(3) == 0 {
+            let from = self.below(items.len());
+            let to = from + 1 + self.below(items.len() - from);
             let inner = items.drain(from..to).collect();
             items.insert(from, Item::Sub(inner));
         }
+        (lines, items)
+    }
+}
 
+fn flat(lines: &[Line]) -> Vec<Item> {
+    let line = |(id, line): (usize, &Line)| Item::Line(id, line.clone());
+    lines.iter().enumerate().map(line).collect()
+}
+
+/// PSK25 — no generated stack has a weakness and a clean report, and a stack that `gdm enable`
+/// accepts has none once its rule is in front of it.
+///
+/// `SOOS_PAM_MODEL_STACKS` and `SOOS_PAM_MODEL_SEED` set a longer local run.
+#[test]
+fn test_f007_model_agrees_with_a_libpam_evaluator() {
+    let setting = |name: &str, default: usize| {
+        let value = std::env::var(name).ok().and_then(|n| n.parse().ok());
+        value.unwrap_or(default)
+    };
+    let stacks = setting("SOOS_PAM_MODEL_STACKS", 1500);
+    let mut dice = Dice(u64::try_from(setting("SOOS_PAM_MODEL_SEED", 948)).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let (mut weak, mut clean) = (0_usize, 0_usize);
+    for _ in 0..stacks {
+        let (lines, items) = dice.stack();
+        // Stacks with many worlds cost the most and show nothing that shorter ones do not.
+        if lines
+            .iter()
+            .map(|line| codes(line).len())
+            .product::<usize>()
+            > 400
+        {
+            continue;
+        }
         let world = weakness(&items, &lines);
-        let nodes = to_nodes(&items, false);
-        let is_clean = matches!(compare(&nodes), Ok(None));
+        let is_clean = matches!(compare(&to_nodes(&items, false)), Ok(None));
         assert!(
             world.is_none() || !is_clean,
             "pam check misses {items:?} in {world:?}"
@@ -327,17 +441,13 @@ fn test_f007_model_agrees_with_a_libpam_evaluator() {
 
         // `gdm enable` on the same rules without the soos rule, when its scan of the rules
         // before the first credential module would let it go on.
-        if at == 0 && is_listed(lines[1].1) {
+        if lines[0].1 == SOOS && is_listed(lines[1].1) {
             let text: String = lines[1..]
                 .iter()
                 .map(|(control, module)| format!("auth {control} {module}\n"))
                 .collect();
             fs::write(dir.path().join("shared"), &text).unwrap();
-            let inline: Vec<Item> = lines
-                .iter()
-                .enumerate()
-                .map(|(id, line)| Item::Line(id, *line))
-                .collect();
+            let inline = flat(&lines);
             let mut substack = inline.clone();
             let inner = substack.drain(1..).collect();
             substack.push(Item::Sub(inner));

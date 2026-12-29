@@ -945,14 +945,17 @@ fn test_f007_credential_failure_keys_are_explored() {
     }
     // Every failure ends the stack: the factor is on no password path.
     assert_clean(&check_behind_soos(&stack("auth_err=die")));
-    // Without `default=` the other failures are `bad`: the stack goes on.
-    assert_eq!(
-        skipped_lines(&check_behind_soos(
-            "auth [success=2 auth_err=die] pam_unix.so\nauth required pam_u2f.so\n\
-             auth sufficient pam_sss.so\nauth required pam_permit.so\n"
-        )),
-        [("login", 3)]
-    );
+    // Without `default=` the other failures are `bad`: such an account is let in only when the
+    // condition jumps over the rule, which is therefore a gate.
+    let implicit = |default: &str| {
+        check_behind_soos(&format!(
+            "auth [success=1 default=ignore] pam_succeed_if.so user ingroup staff\n\
+             auth [success=ok auth_err=ignore{default}] pam_unix.so\n\
+             auth sufficient pam_sss.so\nauth required pam_deny.so\n"
+        ))
+    };
+    assert!(skipped_lines(&implicit("")).contains(&("login", 3)));
+    assert_clean(&implicit(" default=ignore"));
     // An action that is not one of pam.conf(5) cannot be followed.
     assert_eq!(
         check_behind_soos(&stack("user_unknown=frobnicate")).exit_code(),
@@ -1208,4 +1211,45 @@ fn test_f007_worst_case_file_is_analysed() {
     );
     let (_d, dir) = pam_dir(&[("login", &rules)]);
     assert_clean(&check(&dir, &["login"]));
+}
+
+/// PSK26 — every module may return any code: the soos rule is reached only through the
+/// `perm_denied` jump of a module outside the known list.
+#[test]
+fn test_f007_any_return_key_of_any_module_is_explored() {
+    let (_d, dir) = pam_dir(&[(
+        "login",
+        "auth [perm_denied=1 default=ignore] pam_localuser.so\n\
+         auth requisite pam_deny.so\n\
+         auth [success=done default=ignore] pam_soos.so\n\
+         auth requisite pam_unix.so\n\
+         auth required pam_u2f.so\n",
+    )]);
+    let report = check(&dir, &["login"]);
+    assert!(skipped_lines(&report).contains(&("login", 5)), "{report:?}");
+}
+
+/// PSK26 — a gate that only one return key of a module outside the known list leads to.
+#[test]
+fn test_f007_gate_behind_any_return_key_is_reported() {
+    let stack = "auth [success=ok default=die] pam_unix.so\n\
+                 auth [perm_denied=ignore default=1] pam_access.so\n\
+                 auth requisite pam_deny.so\nauth optional pam_cap.so\n";
+    assert_eq!(skipped_lines(&check_behind_soos(stack)), [("login", 4)]);
+    for delegation in ["auth substack shared\n", "@include shared\n"] {
+        let f = fixture(delegation, &[("shared", stack)]);
+        assert_enable_refused(&f, delegation, "shared line 3");
+    }
+}
+
+/// PSK23 — in a stack that refuses every password, only the `pam_deny.so` that every login
+/// fails at is the fallback; a second one, which an unlisted module skips, is not.
+#[test]
+fn test_f007_gdm_enable_exempts_the_failing_fallback_only() {
+    let stack = "auth required pam_unix.so\nauth required pam_deny.so\n\
+                 auth sufficient pam_radius_auth.so\nauth required pam_deny.so\n";
+    for delegation in ["auth substack shared\n", "@include shared\n"] {
+        let f = fixture(delegation, &[("shared", stack)]);
+        assert_enable_refused(&f, delegation, "shared line 4");
+    }
 }

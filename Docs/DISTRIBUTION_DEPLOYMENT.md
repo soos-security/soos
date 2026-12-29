@@ -83,21 +83,35 @@ gate, below).
 
 Credential modules (`pam_unix.so`, `pam_sss.so`, `pam_ldap.so`, `pam_krb5.so`, `pam_winbind.so`,
 `pam_systemd_home.so`, `pam_fprintd.so`) count as conditional rules, because the account may
-belong to any of them (GitHub #948). Each one is explored accepting the password and, for every
-distinct action of its control, not accepting it (`auth_err`, `user_unknown`,
-`authinfo_unavail`, `ignore`, `default`, any other key). A factor placed between
-`sufficient pam_unix.so` and `sufficient pam_sss.so` is therefore reported: directory accounts
-run it. A module outside this list that ends the stack on success, such as
-`sufficient pam_radius_auth.so`, accepts accounts too.
+belong to any of them (GitHub #948). Every bracketed or `sufficient` rule, whatever its module, is
+explored on one return value for each distinct action its control gives, over all the return
+values of libpam, `default` included; a credential module always both accepting and refusing the
+password. A factor placed between `sufficient pam_unix.so` and `sufficient pam_sss.so` is
+therefore reported: directory accounts run it. A module outside this list that ends the stack on
+success, such as `sufficient pam_radius_auth.so`, accepts accounts too.
 
 A run is dropped only when it says that the password is wrong: a credential module after the soos
-rule refused, the login fails, nothing accepted the account or `pam_deny.so` came first, and no
-other outcome of the conditions lets the same account in. The final `pam_deny.so` is reached in
-such runs only, so it is not reported. A rule that refuses an account which other outcomes let in
-is a gate and is reported, whatever its module: `requisite pam_deny.so` behind
+rule refused, the login fails, and no other outcome of the conditions lets the same account in.
+The final `pam_deny.so` is reached in such runs only, so it is not reported. A rule that refuses
+an account which other outcomes let in is a gate and is reported, a credential module included:
+for example `requisite pam_deny.so` behind
 `[success=1 default=ignore] pam_succeed_if.so user ingroup staff`, also between two credential
-modules. A stack with a `reset` action and nothing to report counts as not analysable, because
-`reset` may forget the failure of a gate that ran earlier.
+modules.
+
+What the check does not see or does not decide:
+
+- A module outside the list that *jumps* on success (`[success=1 default=ignore]
+  pam_radius_auth.so`, the form `pam-auth-update` writes) cannot be told from a condition. It is
+  not an acceptance, so a gate that only its accounts meet is **not** reported. Place such a
+  gate before the soos rule.
+- A plain `required` or `requisite` rule outside the list is assumed to succeed or fail. One that
+  answers `PAM_IGNORE` in a stack where nothing else succeeds refuses every login; this is not
+  reported.
+- A stack with a `reset` action and nothing to report counts as not analysable, because `reset`
+  may forget the failure of a gate that ran earlier.
+- A rule outside the list that can fail the stack after a credential module
+  (`[success=2 default=die] pam_authd_exec.so`) is reported as a skipped rule, even when it is an
+  alternative to the password.
 
 A skipped rule is not reported either when the face path already ran an identical copy before
 its soos rule (same module, `required`/`requisite` control and arguments, such as the gates `gdm
@@ -276,8 +290,8 @@ as is a tail that the password path never reaches (an inline `sufficient pam_uni
 rules of the shared stack are known to be equivalent for the face path and accepted:
 `pam_faillock.so authsucc` when an enforcing `pam_faillock.so preauth` gate runs before the
 managed rule (the stock Arch and Fedora layouts; the face path only skips the reset of the
-failure tally), and the `pam_deny.so` failure fallback of the shared stack when the password
-path reaches it on every branch (such a `pam_deny.so` denies the correct password too). A
+failure tally), and the `pam_deny.so` failure fallback of the shared stack when every
+login fails at it (such a `pam_deny.so` denies the correct password too). A
 `pam_deny.so` of the shared stack reached on one branch of a conditional rule only (a group gate
 such as `[success=1 default=ignore] pam_succeed_if.so user ingroup admins` followed by
 `requisite pam_deny.so`) enforces that gate and is refused. An explicit `pam_deny.so` in

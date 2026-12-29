@@ -60,13 +60,11 @@ const EXEMPT_MODULES: &[&str] = &[
 ];
 
 /// Failure fallback of a shared stack (`auth required pam_deny.so`). In the anchor's own
-/// delegated stack of `gdm enable` it is not reported when the password path reaches it in
-/// every explored assignment: the runs in which every credential module fails are dropped
-/// ([`password_runs`]), so such a fallback would deny the correct password too (the
-/// shared stack then denies every service). A `pam_deny.so` reached on one branch of a
-/// conditional rule only (a group gate such as `[success=1 default=ignore] pam_succeed_if.so`
-/// before `requisite pam_deny.so`) enforces that branch and is reported, and such a rule in the
-/// edited file itself is always reported.
+/// delegated stack of `gdm enable` it is not reported when every run of [`password_runs`]
+/// fails at it: the stack then denies the correct password too, for every service. A
+/// `pam_deny.so` that some runs do not fail at (a group gate such as
+/// `[success=1 default=ignore] pam_succeed_if.so` before `requisite pam_deny.so`) enforces a
+/// branch and is reported, and such a rule in the edited file itself is always reported.
 const ANCHOR_FALLBACK_MODULE: &str = "pam_deny.so";
 
 /// Suffix of the pristine copies kept by `soos-admin gdm enable` (never a service).
@@ -254,8 +252,8 @@ enum Ret {
     Success,
     Ignore,
     Failure,
-    /// A credential module did not accept the password, with a code that has this effect.
-    Refused(Act, Verdict),
+    /// Any other code, known by its effect only.
+    Other(Act, Verdict),
 }
 
 /// True for a non-empty decimal number.
@@ -288,7 +286,7 @@ fn value_effect(value: &str, success: bool) -> (Act, Verdict) {
 /// Effect of `control` for `ret` (pam.conf(5)): keyword controls, or the value of the matching
 /// key of a bracketed control, else `default`, else `bad`.
 fn effect(control: &str, ret: Ret) -> (Act, Verdict) {
-    if let Ret::Refused(act, verdict) = ret {
+    if let Ret::Other(act, verdict) = ret {
         return (act, verdict);
     }
     let success = ret == Ret::Success;
@@ -306,7 +304,7 @@ fn effect(control: &str, ret: Ret) -> (Act, Verdict) {
     let key = match ret {
         Ret::Success => "success",
         Ret::Ignore => "ignore",
-        Ret::Failure | Ret::Refused(..) => "auth_err",
+        Ret::Failure | Ret::Other(..) => "auth_err",
     };
     let mut specific = None;
     let mut default = None;
@@ -328,21 +326,36 @@ fn action(control: &str, ret: Ret) -> Act {
     effect(control, ret).0
 }
 
-/// Effect of `control` for every way a credential module may not accept the password: a module
-/// that does not own the account returns `PAM_USER_UNKNOWN`, `PAM_AUTHINFO_UNAVAIL` or
-/// `PAM_IGNORE` rather than `PAM_AUTH_ERR`, so every key but `success` counts, and `default`
-/// (`bad` when absent) for the codes the control does not name.
-fn refusal_effects(control: &str) -> Vec<(Act, Verdict)> {
+/// Effect of `control` for every return value of libpam: `PAM_SUCCESS`, `PAM_AUTH_ERR` and
+/// `PAM_IGNORE`, then the other keys the control names, then `default` (`bad` when absent) for
+/// the codes it does not name. No key is special: a module may return any of them.
+fn effects(control: &str) -> Vec<(Ret, Act, Verdict)> {
+    let mut effects: Vec<(Ret, Act, Verdict)> = [Ret::Success, Ret::Failure, Ret::Ignore]
+        .into_iter()
+        .map(|ret| {
+            let (act, verdict) = effect(control, ret);
+            (ret, act, verdict)
+        })
+        .collect();
+    let mut other = |value: &str| {
+        let (act, verdict) = value_effect(value, false);
+        effects.push((Ret::Other(act, verdict), act, verdict));
+    };
     let Some(inside) = control.strip_prefix('[').and_then(|c| c.strip_suffix(']')) else {
-        return vec![effect(control, Ret::Failure), effect(control, Ret::Ignore)];
+        // The keywords also name `new_authtok_reqd`.
+        other(if control.eq_ignore_ascii_case("sufficient") {
+            "done"
+        } else {
+            "ok"
+        });
+        return effects;
     };
     let keys = || inside.split_whitespace().filter_map(|t| t.split_once('='));
-    let mut effects: Vec<(Act, Verdict)> = keys()
+    keys()
         .filter(|(key, _)| !key.eq_ignore_ascii_case("success"))
-        .map(|(_, value)| value_effect(value, false))
-        .collect();
+        .for_each(|(_, value)| other(value));
     if !keys().any(|(key, _)| key.eq_ignore_ascii_case("default")) {
-        effects.push(value_effect("bad", false));
+        other("bad");
     }
     effects
 }
@@ -398,52 +411,42 @@ impl Rule {
             && may_fail_stack(&self.control)
     }
 
-    /// Return values explored for this rule. A credential rule accepts (`PAM_SUCCESS`) or
-    /// refuses with every distinct effect of [`refusal_effects`]. Any other rule returns
-    /// `PAM_SUCCESS`, then `PAM_AUTH_ERR` when its action differs, then `PAM_IGNORE` when its
-    /// action differs from both, for a bracketed or `sufficient` control only (soos rules
-    /// excepted).
+    /// Return values explored for this rule: one for each distinct action of its control over
+    /// all the return values ([`effects`]). A credential rule also separates accepting from
+    /// refusing, and the verdicts of a refusal. A plain keyword other than `sufficient` is not a
+    /// condition: such a rule is a gate that is assumed to succeed.
     fn outcomes(&self) -> Vec<Ret> {
-        let mut outcomes = vec![Ret::Success];
-        if self.soos_primary {
-            return outcomes;
+        let credential = self.is_credential();
+        let conditional =
+            self.control.starts_with('[') || self.control.eq_ignore_ascii_case("sufficient");
+        if self.soos_primary || !(credential || conditional) {
+            return vec![Ret::Success];
         }
-        if self.is_credential() {
-            let mut explored = HashSet::new();
-            for (act, verdict) in refusal_effects(&self.control) {
-                if explored.insert((act, verdict)) {
-                    outcomes.push(Ret::Refused(act, verdict));
-                }
-            }
-            return outcomes;
-        }
-        if !(self.control.starts_with('[') || self.control.eq_ignore_ascii_case("sufficient")) {
-            return outcomes;
-        }
-        for ret in [Ret::Failure, Ret::Ignore] {
-            let act = action(&self.control, ret);
-            if outcomes.iter().all(|r| action(&self.control, *r) != act) {
-                outcomes.push(ret);
-            }
-        }
-        outcomes
+        let mut explored = HashSet::new();
+        effects(&self.control)
+            .into_iter()
+            .filter(|(ret, act, verdict)| {
+                explored.insert((*act, credential.then_some((*ret == Ret::Success, *verdict))))
+            })
+            .map(|(ret, _, _)| ret)
+            .collect()
     }
 
-    /// The simulated outcomes with their effects, computed once. An outcome of a conditional
-    /// rule stands for every return value with the same action, so it has the most favourable
-    /// verdict of them, and is `sure` when none of them leaves the verdict open. `pam_deny.so`
-    /// never succeeds and `pam_permit.so` always does.
+    /// The simulated outcomes with their effects, computed once. An outcome of a rule that is
+    /// not a credential module stands for every return value with the same action, so it has
+    /// the most favourable verdict of them, and the [`Trust`] that the others leave in it.
+    /// `pam_deny.so` never succeeds and `pam_permit.so` always does.
     fn plan(&self) -> Plan {
-        let possible: &[Ret] = match self.module.as_str() {
-            ANCHOR_FALLBACK_MODULE => &[Ret::Failure],
-            "pam_permit.so" => &[Ret::Success],
-            _ => &[Ret::Success, Ret::Failure],
-        };
-        let possible: Vec<(Act, Verdict)> = if self.is_credential() || self.soos_primary {
-            Vec::new()
-        } else {
-            possible.iter().map(|r| effect(&self.control, *r)).collect()
-        };
+        let credential = self.is_credential();
+        let exact = credential || self.soos_primary;
+        let mut possible = effects(&self.control);
+        match self.module.as_str() {
+            ANCHOR_FALLBACK_MODULE => possible.retain(|(ret, _, _)| *ret == Ret::Failure),
+            "pam_permit.so" => possible.retain(|(ret, _, _)| *ret == Ret::Success),
+            // A plain gate is assumed to succeed (see `outcomes`), not to answer `PAM_IGNORE`.
+            _ if self.is_plain_enforcing() => possible.retain(|(ret, _, _)| *ret != Ret::Ignore),
+            _ => {}
+        }
         let outcomes = if self.soos_primary {
             vec![Ret::Success, Ret::Ignore]
         } else {
@@ -453,29 +456,28 @@ impl Rule {
             .into_iter()
             .map(|ret| {
                 let (act, own) = effect(&self.control, ret);
-                let mut verdicts: Vec<Verdict> = possible
+                let mut same: Vec<Verdict> = possible
                     .iter()
-                    .filter(|(other, _)| *other == act)
-                    .map(|(_, verdict)| *verdict)
+                    .filter(|(_, other, _)| *other == act)
+                    .map(|(_, _, verdict)| *verdict)
                     .collect();
-                if verdicts.is_empty() {
-                    verdicts.push(if self.module == ANCHOR_FALLBACK_MODULE {
-                        effect(&self.control, Ret::Failure).1
-                    } else {
-                        own
-                    });
+                if exact {
+                    same = vec![own];
+                } else if same.is_empty() {
+                    // `pam_deny.so` on an action it never takes.
+                    same = possible.iter().map(|(_, _, verdict)| *verdict).collect();
                 }
+                let sure = same
+                    .iter()
+                    .all(|verdict| matches!(verdict, Verdict::Grant | Verdict::Fail));
                 Step {
                     ret,
                     act,
-                    verdict: verdicts.iter().copied().max().unwrap_or(own),
-                    sure: verdicts
-                        .iter()
-                        .all(|v| matches!(v, Verdict::Grant | Verdict::Fail)),
+                    verdict: same.iter().copied().max().unwrap_or(own),
+                    trust: if sure { Trust::Sure } else { Trust::Maybe },
                 }
             })
             .collect();
-        let credential = self.is_credential();
         Plan {
             soos: self.soos_primary,
             credential,
@@ -694,8 +696,19 @@ struct Step {
     ret: Ret,
     act: Act,
     verdict: Verdict,
-    /// The verdict does not depend on which return value the outcome stands for.
-    sure: bool,
+    /// What a [`Verdict::Grant`] is worth.
+    trust: Trust,
+}
+
+/// How surely a run was granted access, given the return values one outcome stands for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Trust {
+    /// No rule granted access.
+    #[default]
+    None,
+    /// The rule may also fail without any effect (`optional`).
+    Maybe,
+    Sure,
 }
 
 /// What the simulation needs to know of one rule ([`Rule::plan`]).
@@ -736,10 +749,7 @@ fn flag(flags: &[bool], id: usize) -> bool {
 struct Login {
     /// The rule that made it fail.
     failed_at: Option<usize>,
-    /// A rule may have granted access.
-    granted: bool,
-    /// A rule granted access for sure.
-    granted_for_sure: bool,
+    granted: Trust,
 }
 
 /// One simulation run.
@@ -752,8 +762,8 @@ struct Run<'a> {
     /// A primary soos rule was met: the credential modules consulted from then on are what the
     /// face match replaces.
     soos_seen: bool,
-    /// A rule that authenticates accepted, before or after the soos rule.
-    accepted: bool,
+    /// Rules that authenticate and accepted, before or after the soos rule.
+    accepted: Vec<usize>,
     /// A credential module consulted after the soos rule did not accept the password.
     refused: bool,
     login: Login,
@@ -782,7 +792,7 @@ impl<'a> Run<'a> {
             outcome,
             soos,
             soos_seen,
-            accepted: false,
+            accepted: Vec::new(),
             refused: false,
             login: Login::default(),
             last: None,
@@ -818,7 +828,9 @@ impl<'a> Run<'a> {
         let Some(step) = plan.steps.iter().find(|step| step.ret == ret) else {
             return Act::Unknown;
         };
-        self.accepted |= plan.authenticates && ret == Ret::Success;
+        if plan.authenticates && ret == Ret::Success {
+            self.accepted.push(rule.id);
+        }
         self.refused |= plan.credential && self.soos_seen && ret != Ret::Success;
         let mut act = step.act;
         match step.verdict {
@@ -828,10 +840,7 @@ impl<'a> Run<'a> {
             Verdict::Grant if act == Act::Terminate && self.login.failed_at.is_some() => {
                 act = Act::Continue;
             }
-            Verdict::Grant => {
-                self.login.granted = true;
-                self.login.granted_for_sure |= step.sure;
-            }
+            Verdict::Grant => self.login.granted = self.login.granted.max(step.trust),
             Verdict::Keep => {}
         }
         if plan.soos && act == Act::Terminate && self.soos_end.is_none() {
@@ -843,18 +852,25 @@ impl<'a> Run<'a> {
     /// The rule that refuses the login, or may refuse it: the one that failed, else the last one
     /// of a stack in which nothing granted access for sure.
     fn refusal(&self) -> Option<usize> {
-        self.login
-            .failed_at
-            .or(self.last.filter(|_| !self.login.granted_for_sure))
+        let unsure = self.login.granted < Trust::Sure;
+        self.login.failed_at.or(self.last.filter(|_| unsure))
     }
 
-    /// The answers of the rules that authenticate in this assignment: one kind of account.
+    /// The answers of the credential modules in this assignment: one kind of account.
     fn account(&self) -> Vec<(usize, Ret)> {
-        self.outcome
-            .iter()
-            .filter(|(id, _)| self.plans.get(*id).is_some_and(|plan| plan.authenticates))
-            .copied()
-            .collect()
+        let credential = |id: usize| self.plans.get(id).is_some_and(|plan| plan.credential);
+        let answers = self.outcome.iter().filter(|(id, _)| credential(*id));
+        answers.copied().collect()
+    }
+
+    /// The rules that authenticate and accept this account, visited by this run or not.
+    fn acceptors(&self) -> impl Iterator<Item = usize> + '_ {
+        let refuses = |id: usize| {
+            let mut answers = self.outcome.iter();
+            answers.any(|(rule, ret)| *rule == id && *ret != Ret::Success)
+        };
+        let plans = self.plans.iter().enumerate();
+        plans.filter_map(move |(id, plan)| (plan.authenticates && !refuses(id)).then_some(id))
     }
 }
 
@@ -862,11 +878,11 @@ impl<'a> Run<'a> {
 /// be followed exactly.
 ///
 /// A run is dropped when it only says that the password is wrong: a credential module met after
-/// the soos rule refused, the login fails, either nothing accepted the account or it met
-/// `pam_deny.so` first, and no other outcome of the conditions lets the same account in (the
-/// same answers of the rules that authenticate). The final `pam_deny.so` is reached in such
-/// runs only. When another outcome lets the account in, a condition is what refuses it here,
-/// and a face match would skip that gate ([`Run::gate`]).
+/// the soos rule refused, the login fails, and no other outcome of the conditions lets the same
+/// account in (the same answers of the credential modules, through a rule that accepts it here
+/// too). The final `pam_deny.so` is reached in such runs only. When another outcome lets the
+/// account in, a condition is what refuses it here, and a face match would skip that gate
+/// ([`Run::gate`]).
 fn password_runs<'a>(
     nodes: &[Node],
     plans: &'a [Plan],
@@ -880,26 +896,22 @@ fn password_runs<'a>(
         if run.unknown {
             return None;
         }
-        if run.accepted && run.login.granted && run.login.failed_at.is_none() {
-            admitted.insert(run.account());
+        if run.login.failed_at.is_none() && run.login.granted > Trust::None {
+            let account = run.account();
+            admitted.extend(run.accepted.iter().map(|id| (*id, account.clone())));
         }
         runs.push(run);
     }
-    let mut denies = HashSet::new();
-    for_each_rule(nodes, &mut |rule| {
-        if rule.module == ANCHOR_FALLBACK_MODULE {
-            denies.insert(rule.id);
-        }
-    });
     runs.retain_mut(|run| {
-        if admitted.contains(&run.account()) {
+        let account = run.account();
+        if run
+            .acceptors()
+            .any(|id| admitted.contains(&(id, account.clone())))
+        {
             run.gate = run.refusal();
             return true;
         }
-        !run.refused
-            || run.login.failed_at.map_or(run.login.granted, |id| {
-                run.accepted && !denies.contains(&id)
-            })
+        !run.refused || (run.login.failed_at.is_none() && run.login.granted > Trust::None)
     });
     Some(runs)
 }
@@ -1196,8 +1208,7 @@ fn list_services(pam_dir: &Path) -> Result<Vec<String>, AdminCliError> {
 /// credential module of a shared `common-auth`), unless a rule that runs before the managed
 /// rule covers it (`Rule::covered_by`: an identical copy, or `pam_faillock.so authsucc` after
 /// a `pam_faillock.so preauth` gate) or it is the `pam_deny.so` failure fallback of the
-/// anchor's own stack that the password path reaches in every explored assignment
-/// ([`ANCHOR_FALLBACK_MODULE`]). An anchor stack that cannot be analysed is followed as
+/// anchor's own stack that every login fails at ([`ANCHOR_FALLBACK_MODULE`]). An anchor stack that cannot be analysed is followed as
 /// unknown.
 ///
 /// When the password path cannot be followed exactly, or has more branches than the limits
@@ -1237,25 +1248,26 @@ pub(crate) fn gdm_tail_skips(
 
     // The managed rule itself is the soos rule: credential modules met afterwards are the
     // password path (`soos_seen` from the start).
-    // `(rules that count when reached, rules reached in every run)`, or `None` when the password
-    // path cannot be followed exactly.
-    let plans = plans(&nodes);
+    // `(rules reached, rules that are a gate, the rule every run fails at)`, or `None` when the
+    // password path cannot be followed exactly.
     let all = assignments(&nodes);
+    let plans = all.as_ref().map(|_| plans(&nodes)).unwrap_or_default();
     let reach = all
         .as_ref()
         .and_then(|all| password_runs(&nodes, &plans, all, true))
         .map(|runs| {
             let mut some = vec![false; plans.len()];
-            let mut every = vec![!runs.is_empty(); plans.len()];
-            let mut refusing: HashSet<usize> = HashSet::new();
             for run in &runs {
-                for ((some, every), visited) in some.iter_mut().zip(&mut every).zip(&run.visited) {
+                for (some, visited) in some.iter_mut().zip(&run.visited) {
                     *some |= *visited;
-                    *every &= *visited;
                 }
-                refusing.extend(run.gate);
             }
-            (some, every, refusing)
+            let gates: HashSet<usize> = runs.iter().filter_map(|run| run.gate).collect();
+            let fallback = runs
+                .first()
+                .and_then(|run| run.login.failed_at)
+                .filter(|id| runs.iter().all(|run| run.login.failed_at == Some(*id)));
+            (some, gates, fallback)
         });
     // Every rule up to the first credential module (in evaluation order) was classified by
     // the delegated-stack scan of `gdm enable`: copied in front of the managed rule as a gate,
@@ -1285,17 +1297,17 @@ pub(crate) fn gdm_tail_skips(
         head.clear();
     }
     for_each_rule(&head, &mut |rule| gates.push(rule));
-    // The anchor's fallback `pam_deny.so` is exempt only when the password path reaches it
-    // in every assignment (it would deny the correct password too). One reached on a single
-    // branch enforces that branch; an unknown run exempts nothing (fail closed).
+    // The anchor's fallback `pam_deny.so` is exempt only when every run fails at it: the stack
+    // then denies the correct password too. Any other one enforces a branch; an unknown run
+    // exempts nothing (fail closed).
     let first = rules.iter().find(|rule| match &reach {
         None => rule.is_reportable() && !rule.covered_by(&gates),
-        Some((some, every, refusing)) => {
+        Some((some, refusing, fallback)) => {
             flag(some, rule.id)
                 && (rule.is_reportable() || refusing.contains(&rule.id))
                 && !(rule.in_anchor
                     && rule.module == ANCHOR_FALLBACK_MODULE
-                    && flag(every, rule.id))
+                    && *fallback == Some(rule.id))
                 && !rule.covered_by(&gates)
         }
     });
