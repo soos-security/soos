@@ -108,4 +108,4 @@ Every "yes" needs the soos face line in the PAM stack of that program, and no di
 Residual, unchanged: any credential accepted after soos counts, a fingerprint included. A host that calls
 `pam_setcred` after every credential of the stack failed would report; two cases are known: a refused password
 followed by a key on the same loopback `sshd` handle, and a host that, after a refusal, changes `PAM_USER` on the same handle
-to an account that a line before the face line accepts (the report then names the first user).
+to an account that a line before the face line accepts, for example `pam_succeed_if` (the report then names the first user).

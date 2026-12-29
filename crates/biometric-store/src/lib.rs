@@ -27,8 +27,8 @@ pub use keys::{
 };
 pub use presence::PRESENCE_OFF_SUFFIX;
 pub use rekey::{
-    rekey_template_store, rekey_template_store_with, KeyRotationReport, PlainKeyCustody,
-    RotationKeyCustody,
+    refuse_empty_template_store, rekey_template_store, rekey_template_store_allow_empty,
+    rekey_template_store_with, KeyRotationReport, PlainKeyCustody, RotationKeyCustody,
 };
 pub use sealing::{
     credential_name, key_storage, parse_systemd_version, run_bounded, seal_key_file,
