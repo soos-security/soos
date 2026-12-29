@@ -6,14 +6,18 @@
 //!
 //! - [`StickLocator::locate`] maps the UUID to the mounted filesystem with read-only lookups:
 //!   the `/dev/disk/by-uuid/<uuid>` link (udev) names the block device, `/sys/class/block/<name>/dev`
-//!   gives its `major:minor`, and `/proc/self/mountinfo` gives the mount point of that device
-//!   whose root is the filesystem root. Nothing is ever mounted here: the desktop's automounter
+//!   gives its `major:minor`, and `/proc/self/mountinfo` gives the mounts of that device whose
+//!   root is the filesystem root. Nothing is ever mounted here: the desktop's automounter
 //!   (or the owner) mounts the stick; an unplugged or unmounted stick is
 //!   [`StickIoError::NotPresent`]. Every read is bounded before it is allocated.
 //! - The production locator ([`StickLocator::system`]) also checks, on the opened mount point,
-//!   that it is the root of the very mount found in the table (its `..` leaves the device, and
+//!   that it is the root of a mount found in the table (its `..` leaves the device, and
 //!   `/proc/self/fdinfo/<fd>` names that mount), so a directory inside the stick or another
 //!   mount swapped in after the lookup is [`StickIoError::NotMountRoot`] (GitHub #817 PR 5).
+//!   A stick can be listed more than once, and the first line can be a mount hidden under
+//!   another one (the self-bind of `ReadWritePaths=`): every listed mount is tried, up to
+//!   [`MAX_STICK_MOUNTS`], and the table is read again while the accepted one is held open
+//!   (GitHub #930).
 //! - [`StickMount`] reads and writes the pad file with `O_NOFOLLOW`: a symbolic link is refused,
 //!   never followed, and the opened file must live on the device of the volume (`st_dev` equal
 //!   to its `major:minor`), so a path trick can never make the daemon read or write anything
@@ -64,6 +68,8 @@ pub const PAD_FILE_MODE: u32 = 0o600;
 pub const MAX_MOUNTINFO_BYTES: usize = 1024 * 1024;
 /// Most mount table lines read.
 pub const MAX_MOUNTINFO_LINES: usize = 8192;
+/// Most mounts of one stick kept from the table and tried.
+pub const MAX_STICK_MOUNTS: usize = 16;
 /// Largest sysfs `dev` file read.
 const MAX_SYSFS_DEV_BYTES: usize = 32;
 /// Longest block device name accepted from a by-uuid link.
@@ -93,7 +99,7 @@ pub enum StickIoError {
     /// An input is not in its expected form.
     #[error("plain stick input is malformed")]
     Malformed,
-    /// The mount point is not the root of the mount found for the volume (a directory inside
+    /// The mount point is not the root of a mount listed for the volume (a directory inside
     /// the filesystem, or a mount swapped in after the lookup).
     #[error("plain stick mount point is not the root of its filesystem")]
     NotMountRoot,
@@ -144,8 +150,9 @@ impl StickLocator {
     }
 
     /// Checks, on every opened mount point, that it is the root of the mount the table named:
-    /// its `..` is on another device (or is itself: the namespace root), and the mount id of
-    /// the open descriptor (`/proc/self/fdinfo`) is the id of that table line. Otherwise
+    /// its `..` is on another device (or is itself: the namespace root), the mount id of the
+    /// open descriptor (`/proc/self/fdinfo`) is the id of that table line, and the table read
+    /// again still lists that id with the stick's device and the filesystem root. Otherwise
     /// [`StickIoError::NotMountRoot`].
     #[must_use]
     pub fn with_mount_root_check(mut self) -> Self {
@@ -191,12 +198,12 @@ impl StickLocator {
         };
         let device = parse_sysfs_dev(&dev_text).ok_or(StickIoError::Malformed)?;
         let table = read_bounded(&self.mountinfo, MAX_MOUNTINFO_BYTES)?;
-        let (mount_id, dir) = find_mount(&table, device)?.ok_or(StickIoError::NotPresent)?;
+        let mut mounts = stick_mounts(&table, device)?.into_iter();
         Ok(StickMount {
-            dir,
+            first: mounts.next().ok_or(StickIoError::NotPresent)?,
+            others: mounts.collect(),
             device,
-            mount_id,
-            root_check: self.mount_root_check,
+            root_check: self.mount_root_check.then(|| self.mountinfo.clone()),
         })
     }
 }
@@ -243,13 +250,24 @@ fn parse_device(text: &str) -> Option<Device> {
     Some((canonical_u64(major)?, canonical_u64(minor)?))
 }
 
-/// The mount id and mount point of the first mount of `device` whose root is the filesystem
-/// root.
-fn find_mount(table: &[u8], device: Device) -> Result<Option<(u64, PathBuf)>, StickIoError> {
+/// One mount table line of the stick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TableMount {
+    mount_id: u64,
+    dir: PathBuf,
+}
+
+/// The mounts of `device` whose root is the filesystem root, in table order, at most
+/// [`MAX_STICK_MOUNTS`].
+fn stick_mounts(table: &[u8], device: Device) -> Result<Vec<TableMount>, StickIoError> {
     let text = std::str::from_utf8(table).map_err(|_| StickIoError::Malformed)?;
+    let mut mounts = Vec::new();
     for (index, line) in text.lines().enumerate() {
         if index >= MAX_MOUNTINFO_LINES {
-            return Err(StickIoError::TooLarge);
+            if mounts.is_empty() {
+                return Err(StickIoError::TooLarge);
+            }
+            break;
         }
         // id parent major:minor root mount-point options ...
         let mut fields = line.split(' ');
@@ -265,14 +283,17 @@ fn find_mount(table: &[u8], device: Device) -> Result<Option<(u64, PathBuf)>, St
         if parse_device(dev) != Some(device) || root != "/" {
             continue;
         }
-        let path = PathBuf::from(unescape(point).ok_or(StickIoError::Malformed)?);
-        if !path.is_absolute() {
+        let dir = PathBuf::from(unescape(point).ok_or(StickIoError::Malformed)?);
+        if !dir.is_absolute() {
             return Err(StickIoError::Malformed);
         }
-        let id = canonical_u64(id).ok_or(StickIoError::Malformed)?;
-        return Ok(Some((id, path)));
+        let mount_id = canonical_u64(id).ok_or(StickIoError::Malformed)?;
+        mounts.push(TableMount { mount_id, dir });
+        if mounts.len() >= MAX_STICK_MOUNTS {
+            break;
+        }
     }
-    Ok(None)
+    Ok(mounts)
 }
 
 /// Decodes the `\NNN` octal escapes of a mountinfo path (space, tab, newline, backslash).
@@ -301,12 +322,13 @@ fn unescape(field: &str) -> Option<OsString> {
 /// The mounted filesystem of an enrolled stick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StickMount {
-    dir: PathBuf,
+    /// Its first mount table line.
+    first: TableMount,
+    /// Its other lines, tried in order when an earlier one cannot be used.
+    others: Vec<TableMount>,
     device: Device,
-    /// The id of its mount table line.
-    mount_id: u64,
-    /// Whether [`PinnedDir::open`] checks that the mount point is that mount's root.
-    root_check: bool,
+    /// The mount table [`PinnedDir::open`] checks the opened mount against (`None`: no check).
+    root_check: Option<PathBuf>,
 }
 
 /// The mount point opened once (`O_DIRECTORY | O_NOFOLLOW`) and checked to be on the volume's
@@ -347,7 +369,19 @@ fn errno_error(errno: nix::errno::Errno) -> StickIoError {
 }
 
 impl PinnedDir {
-    fn open(mount: &StickMount) -> Result<Self, StickIoError> {
+    /// The first listed mount of `stick` that opens and passes every check; the error of the
+    /// first line when none does.
+    fn open(stick: &StickMount) -> Result<Self, StickIoError> {
+        Self::open_mount(stick, &stick.first).or_else(|error| {
+            stick
+                .others
+                .iter()
+                .find_map(|mount| Self::open_mount(stick, mount).ok())
+                .ok_or(error)
+        })
+    }
+
+    fn open_mount(stick: &StickMount, mount: &TableMount) -> Result<Self, StickIoError> {
         let dir = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -356,12 +390,19 @@ impl PinnedDir {
         if !metadata.is_dir() {
             return Err(StickIoError::WrongType);
         }
-        if device_of(metadata.dev()) != mount.device {
+        if device_of(metadata.dev()) != stick.device {
             return Err(StickIoError::WrongDevice);
         }
         let pinned = Self { dir };
-        if mount.root_check {
+        if let Some(mountinfo) = &stick.root_check {
             pinned.check_mount_root(&metadata, mount.mount_id)?;
+            // The open descriptor keeps the mount, so its id, from being reused: only a table
+            // read from here on proves what that id is.
+            let table = read_bounded(mountinfo, MAX_MOUNTINFO_BYTES)?;
+            let listed = stick_mounts(&table, stick.device)?;
+            if !listed.iter().any(|m| m.mount_id == mount.mount_id) {
+                return Err(StickIoError::NotMountRoot);
+            }
         }
         Ok(pinned)
     }
@@ -457,10 +498,10 @@ impl PinnedDir {
 }
 
 impl StickMount {
-    /// The mount point.
+    /// The mount point of its first mount table line.
     #[must_use]
     pub fn dir(&self) -> &Path {
-        &self.dir
+        &self.first.dir
     }
 
     /// The pad on the stick.
