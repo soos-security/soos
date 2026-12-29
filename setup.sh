@@ -1195,13 +1195,9 @@ passkeys() {
 
 connect_phone() {
     local rc=0 link plain
-    local -a first=("${FUNNEL_ARGS[@]}")
-    # Without a file no account is known before the sign-in: nothing to apply the answer to yet,
-    # and the engine keeps Funnel off as long as this screen has not given it.
-    [[ -e "${REMOTE_FILE}" ]] || first=()
     read_tailscale
     if [[ "${TS_STATE}" != Running && "${TS_STATE}" != NeedsLogin && "${TS_STATE}" != Stopped ]]; then
-        engine "${PHONE_STEP}" --no-enroll "${first[@]}" || true
+        engine "${PHONE_STEP}" --no-enroll "${FUNNEL_ARGS[@]}" || true
         read_tailscale
     fi
     case "${TS_STATE}" in
