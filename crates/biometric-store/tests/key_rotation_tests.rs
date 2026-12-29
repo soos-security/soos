@@ -21,8 +21,9 @@ use std::time::Duration;
 
 use soos_biometric_store::crypto::decrypt_template_payload;
 use soos_biometric_store::{
-    key_lock_path, rekey_template_store, staged_key_path, BiometricStore, BiometricStoreError,
-    BiometricTemplate, KeyLock, MasterKey, KEY_LOCK_FILE_NAME, STAGED_KEY_SUFFIX,
+    key_lock_path, rekey_template_store, rekey_template_store_allow_empty, staged_key_path,
+    BiometricStore, BiometricStoreError, BiometricTemplate, KeyLock, MasterKey, PlainKeyCustody,
+    KEY_LOCK_FILE_NAME, STAGED_KEY_SUFFIX,
 };
 use tempfile::TempDir;
 use zeroize::Zeroizing;
@@ -281,4 +282,80 @@ fn test_kpr6_key_lock_shared_holders_exclude_a_rotation() {
     std::os::unix::fs::symlink(&target, key_lock_path(&other.key_path)).unwrap();
     assert!(KeyLock::acquire_shared(&key_lock_path(&other.key_path), Duration::ZERO).is_err());
     assert!(!target.exists());
+}
+
+/// ESP1 (GitHub #949): a rotation pointed at a directory without any template, or at a missing
+/// one, never replaces the key of the store that lives elsewhere.
+#[test]
+fn test_esp1_rekey_of_an_empty_or_missing_store_keeps_the_key() {
+    for present in [true, false] {
+        let fx = fixture();
+        let old_key = MasterKey::load_or_create(&fx.key_path).unwrap();
+        let elsewhere = fx.key_path.with_file_name("relocated");
+        BiometricStore::new(&elsewhere, old_key.clone())
+            .unwrap()
+            .enroll(&template(1, 0.1))
+            .unwrap();
+        if present {
+            // Neither a stray file nor a directory with a template name is a template.
+            BiometricStore::new(&fx.bio_dir, old_key.clone()).unwrap();
+            fs::write(fx.bio_dir.join("README"), b"x").unwrap();
+            fs::write(fx.bio_dir.join("007.cbor.enc"), b"x").unwrap();
+            fs::create_dir(template_file(&fx.bio_dir, 5)).unwrap();
+        }
+
+        let err = rekey_template_store(&fx.bio_dir, &fx.key_path).unwrap_err();
+        assert!(
+            matches!(err, BiometricStoreError::EmptyStore { ref dir } if *dir == fx.bio_dir),
+            "present: {present}, got {err:?}"
+        );
+        assert_eq!(MasterKey::load_existing(&fx.key_path).unwrap(), old_key);
+        assert!(!staged_key_path(&fx.key_path).exists());
+        assert_eq!(fx.bio_dir.exists(), present, "no directory is created");
+        let store = BiometricStore::new(&elsewhere, old_key).unwrap();
+        assert!(store.get(1).unwrap().is_some());
+    }
+}
+
+/// ESP2: the confirmation rotates the key of an empty or missing store, and of that only: a
+/// template that decrypts with neither key still stops the rotation.
+#[test]
+fn test_esp2_rekey_of_an_empty_store_needs_the_confirmation() {
+    let fx = fixture();
+    let old_key = MasterKey::load_or_create(&fx.key_path).unwrap();
+    let mut custody = PlainKeyCustody::new(&fx.key_path);
+    let report = rekey_template_store_allow_empty(&fx.bio_dir, &mut custody).unwrap();
+    assert_eq!((report.rewritten, report.already_current), (0, 0));
+    let second = MasterKey::load_existing(&fx.key_path).unwrap();
+    assert_ne!(second, old_key);
+
+    BiometricStore::new(&fx.bio_dir, old_key)
+        .unwrap()
+        .enroll(&template(1, 0.1))
+        .unwrap();
+    let mut custody = PlainKeyCustody::new(&fx.key_path);
+    assert!(matches!(
+        rekey_template_store_allow_empty(&fx.bio_dir, &mut custody),
+        Err(BiometricStoreError::RekeyUndecryptable { .. })
+    ));
+    assert_eq!(MasterKey::load_existing(&fx.key_path).unwrap(), second);
+}
+
+/// ESP3: an interrupted rotation resumed over an empty store is refused with both keys kept.
+#[test]
+fn test_esp3_resumed_rekey_of_an_empty_store_keeps_both_keys() {
+    let fx = fixture();
+    let old_key = MasterKey::load_or_create(&fx.key_path).unwrap();
+    let staged = MasterKey::generate().unwrap();
+    write_key(&staged_key_path(&fx.key_path), &staged);
+
+    assert!(matches!(
+        rekey_template_store(&fx.bio_dir, &fx.key_path),
+        Err(BiometricStoreError::EmptyStore { .. })
+    ));
+    assert_eq!(MasterKey::load_existing(&fx.key_path).unwrap(), old_key);
+    assert_eq!(
+        fs::read(staged_key_path(&fx.key_path)).unwrap(),
+        staged.as_bytes()
+    );
 }

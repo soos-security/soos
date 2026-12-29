@@ -1,79 +1,128 @@
 # Candid Review Report
 
 - **Date**: 2026-12-29
-- **Target Branch**: `fix/setup-remote-config`
-- **Base (merge-base)**: `6441a671`
-- **Reviewed-Diff-Fingerprint**: `9501e81f7d00c1909dedfac66f2818e8a5213d563d80d76f6d22b25947a1ad68`
-- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/architect_spec_setup_single_screen.md`, `AI/walkthroughs/516_setup_keeps_remote_restrictions.md`, `Docs/PACKAGING_AND_PROVISIONING.md`, `Docs/REMOTE_COMPANION.md`, `scripts/setup.sh`, `setup.sh`, `tests/invariants/src/setup_deps_contract.rs`, `tests/invariants/src/setup_screen_contract.rs`
+- **Target Branch**: `fix/enroll-store-paths`
+- **Base (merge-base)**: `d53e09d8`
+- **Reviewed-Diff-Fingerprint**: `25fd35efae8c0ad3f65caf52ae373a2ef20636f266a6a3406f1ac13ef35181c7`
+- **Audited Files**: `AI/DECISIONS.md`, `AI/VERIFICATION_MATRIX.md`, `AI/walkthroughs/515_enroll_store_paths.md`, `Docs/BIOMETRIC_STORE_CRATE.md`, `Docs/ENROLLMENT_CLI.md`, `Docs/EVIDENCE_STORE_CRATE.md`, `crates/biometric-store/{src/error.rs,src/lib.rs,src/rekey.rs,tests/key_rotation_tests.rs}`, `crates/camera-v4l/{src/daemon_config.rs,tests/daemon_store_paths_tests.rs}`, `crates/daemon/tests/it/config_tests.rs`, `crates/enrollment-cli/src/{args,error,keys,lib,main,rekey,service,store_paths}.rs`, `crates/enrollment-cli/tests/{key_sealing_cli_tests,store_paths_tests}.rs`, `crates/evidence-store/{src/error.rs,src/lib.rs,src/rekey.rs,tests/key_rotation_tests.rs}`
 
 ## 1. Executive Summary
 
-Second round, on the complete diff at `3c7af2a8`. The three defects of the first round are gone, checked with the same
-reproductions. No new CRITICAL or MAJOR defect was found. One wrong message remains on the new screen path (MINOR).
+Third pass, after `main` (`d53e09d8`) was merged: the added and removed lines are identical to those reviewed at
+`0161c8fe`, and the setup change of `main` touches no `soos-enroll` call, store path or key; nothing was built again.
 
-First-round findings:
-- Comment ending in `]` after `device_bound_actions` (MAJOR): fixed. The rendered file now keeps the line.
-- `["unlock", "camra"]` dropped (MINOR): fixed, it stops the run.
-- Questions asked for a file the engine refuses (MINOR): fixed, one page gives the reason and nothing is asked.
+Second round by the first reader, on the complete diff after commit `0161c8fe`. The five findings of the
+previous round are closed; the two that lost data were reproduced again and now change nothing. No run was
+found that replaces a key while the configured stores still need it, except with one contrived name for the
+evidence key (MINOR). The documented ways out were run with the real binary in a private mount namespace.
+Two MINOR findings remain; neither blocks.
 
 ## 2. Test Changes (mechanical listing from step 3, with justification per change)
 
-- Against the merge-base: no assertion removed or changed, no `#[ignore]`, `should_panic` or tolerance added.
-- New: SRD13 to SRD19, SSC39 to SSC41. The `link` and `unreadable` cases that SSC39 had in the previous commit of this
-  branch moved to SSC41 with the opposite expectation; they never were on `main`.
-- The shared stub engine now refuses `--funnel` for a link or an unreadable file, like the real one (pinned by SRD19).
-- Run in this review, all passed: filter `test_srd1` (10 tests) and filter `test_ssc` (46 tests).
+- Removed or changed assertions: none. New `#[ignore]` or tolerance: none.
+- Lines removed from test files that exist on the base: three `use` lists, extended with new imports.
+- `test_ksl14_seal_unseal_store_build_and_rekey_on_a_sealed_store`: nine lines added to its setup (one
+  snapshot stored), no assertion touched. Matches walkthrough 515 section 3.
+- New: ESP1 to ESP13 and ESP15 to ESP17.
 
 ## 3. Deep Reasoning Audit
 
 ### Logic & Architecture
-The readers, `render_remote_config`, `phone_file_refused` and `phone_answered` were extracted and fed with crafted files.
-- Restrictions: comments with `]`, single quotes, CRLF, a byte order mark, a duplicate in both orders, `09`, a list closed
-  on another line, a bracket inside the items, a key after a multi-line array: carried over or stopped. Only the five
-  values pinned by SRD12 are dropped, and `soos-remote` refuses those. PASS
-- False stops: every `remote.toml` fixture of an earlier setup is still read as managed (the `[android]` one as a user
-  file) and none is stopped, nor are the values that the desktop app writes. What now stops is a value `soos-remote`
-  refuses, or a spelling that would have been lost; the message names the key and its form. PASS
-- `phone_file_refused` against `resolve_companion`: same paths, owner, type, link, read and mode checks. No false refusal
-  for a missing `~/.config`, a folder without file, mode 2755 or a path with a space. Dangling link, FIFO, linked
-  `~/.config`, mode 0775: refused, as in the engine. PASS, except the last page (finding 1).
-- Funnel on without an explicit yes: no path found. A marker file with `allow_funnel` only inside a table skips the
-  questions, and the engine then resolves Funnel off. PASS
+- Findings of the previous round:
+  - one key file for both stores: refused, key bytes unchanged. CLOSED
+  - store under `/srv`: the error names the key and the file; the bind mount works. CLOSED
+  - claims about what the CLI refuses: now limited to the four keys and their tables. CLOSED
+  - symbolic-link partition beside a real one: refused with `--allow-empty evidence` too. CLOSED
+  - ESP10 and `migrate`: both builders run on relocated stores. CLOSED
+- Key comparison: same path, hard link, credential link, link in a parent directory, link loop, evidence key
+  named like the staged file of the other key. PASS; temporary names are not compared. **FINDING (MINOR)**
+- `keys seal` and `keys unseal` with one path under two spellings: sealed once, restored byte for byte. PASS
+- Sealed shared key with an unfinished rotation: no documented way out. **FINDING (MINOR)**
+- Newly refused without any loss before: one path for both keys while no key exists yet ("nothing to rotate"
+  before, an error now). Documented, with a way out. Accepted.
+- Bind mount missing or already removed: the empty directory is refused, key kept. PASS
+- CLI and daemon reading of `daemon.toml`: same reader, same defaults, equality test run. PASS
 
 ### PAM Concurrency & Deadlines
-Not touched. PASS
+No file of `crates/pam` changes. PASS
 
 ### Panic Safety & Fail-Closed
-An unreadable restriction stops before any change; an unmodeled file turns every feature off. PASS
+No `unwrap`, `expect` or indexing in the new production code. A comparison that fails is a refusal. PASS
 
 ### Test Integrity & Anti-Weakening
-SRD18 holds the line that broke the first version, so it fails on it. SRD19 and SSC41 check the same states on the engine
-and on the screen. PASS
+ESP15 to ESP17 compare file contents before and after, so they fail if the guards are absent (by reading).
+The second check before the commit still has no test, as the walkthrough says. PASS
 
 ### Memory, Bounds & Secrets
-No value is printed; the path on the new page goes through `plain_text`. PASS
+Messages carry paths only. The new directory walk is bounded by `MAX_KEY_PROBE_ENTRIES` inside the
+partitions. Comparison uses metadata only and never reads a key. PASS
 
 ### Supply Chain & Automation
-No exit status lost; the `case` patterns are quoted, so `[` is literal. ShellCheck was not run. PASS
+No dependency, workflow or script change. PASS
 
 ### English-Only Policy
 PASS
 
 ## 4. Detailed Findings & Action Items
 
-- **[MINOR]** `setup.sh:1369-1377` — when the companion already works from a linked `remote.toml` (dotfiles manager) or
-  from a folder with mode 0775, the phone step returns 1, so the last page says "Phone not connected: run ./setup.sh again
-  to add it". The phone is still connected; only its update was left out. Say on the page that the companion was left as it
-  is, or use another last line.
-- **[SUGGESTION]** `scripts/setup.sh:169` — a `push_previews = "generic"` or `battery_status = false` in a spelling that
-  setup cannot read is still dropped and named, and goes back to the more talkative default. This is outside #935, which
-  is about access, but the same rule could cover them.
-- **[SUGGESTION]** With no `remote.toml` the first engine call carries no answer (last acceptance line of #934; SSC12 pins
-  the order, and the engine keeps Funnel off). Say so in the pull request.
+- **[MINOR]** `crates/enrollment-cli/src/keys.rs`, `key_files` — the temporary files of the sealing
+  (`<key>.cred.tmp`, `<key>.unseal.tmp`) are not compared, although the comment says "every file that a
+  command may read, replace or overwrite". With `master_key_path = ".../m.key"` and an evidence key named
+  `.../m.key.cred.tmp`, `keys seal` destroys the evidence key as a leftover and reports `no_key`
+  (reproduced). Nobody would choose this name by accident, hence MINOR. Add both names to the list, or
+  correct the comment.
+- **[MINOR]** `Docs/ENROLLMENT_CLI.md`, "Separate Key Files" — a sealed key used by both stores whose rotation
+  was interrupted (possible with the previous version and both key options) has no documented way out:
+  `rekey` refuses the shared key, and `keys unseal`, the first documented step, refuses the unfinished
+  rotation and says to run `rekey` (reproduced). Nothing is lost. Document copying the `.cred` file, under the
+  same file name, into another directory (the credential embeds that name).
 
-Not checked: a real run of setup, real Tailscale or Funnel, `soos-remote` itself on the crafted files, ShellCheck, bash
-older than 5.2, the full workspace gate.
+Checks run: all tests of `soos-biometric-store`, `soos-evidence-store` and `soos-enrollment-cli`; ESP6 of
+`soos-camera-v4l` and `soos-daemon`. With the real binary, on scratch directories mounted over the system
+paths in a private namespace: the refusals, the key copy, two rotations through the bind mount, `list`.
+Not run: clippy, the full workspace gate, a real TPM2, an installed system, the race before the commit, the
+mutation of each guard, the way out proposed in the second finding.
 
 ## 5. Final Verdict
 
 **VERDICT: APPROVED**
+
+## 6. Second Independent Review
+
+- **Second-Review-Fingerprint**: `25fd35efae8c0ad3f65caf52ae373a2ef20636f266a6a3406f1ac13ef35181c7`
+
+The reader coordinates this work and set two of its rules (refuse by default, one confirmation per store). It wrote
+none of the production code, only the nine setup lines of KSL14. For an earlier fingerprint this reader approved and
+missed the shared key file that the first reader found; it knows that finding, and nothing of the first reader's notes
+on this fingerprint. This pass is a reading of the production diff, the tests and the documents; nothing was executed.
+
+Scenarios attempted:
+
+- One key file for both stores: equal paths, one directory reached by two names, a hard link, a symbolic link, the
+  credential or the staged form of one key named as the other key. `rekey` refuses each before the first store is
+  touched, and refuses when a file cannot be examined. No option reaches past that check.
+- `keys seal` and `keys unseal`: linked files are refused because the retired inode is overwritten; one path given
+  twice only repeats a finished step.
+- Relocated store, key at its default path, no option: the relocated directory is the one rotated. With a wrong option,
+  a missing or empty directory is refused before a key is staged.
+- One store refused after the other changed: shared key, linked snapshot and empty store are all checked before the
+  first rotation.
+- Foreign files only, a directory named like a template, a symbolic link as the store, more entries than the probe
+  bound: the probe answers "may hold" and the rotation itself then refuses; a key staged by this run is discarded.
+- A date partition or a snapshot that is a symbolic link: refused by name. A template that is a link is listed by its
+  name, cannot be read, and stops the rotation.
+- Interrupted rotation over an empty store: both keys kept.
+- Unreadable, malformed or mistyped `daemon.toml`, empty or relative path: an error that names the setting, never the
+  default path. Only a missing file gives the defaults.
+- KSL14 and the other existing tests: setup lines, imports and one comment changed; no assertion removed or changed.
+- Messages and summaries carry paths and counts only.
+
+After the merge of main at `d53e09d8`: the 2061 added and removed lines are the ones read before (compared line by line),
+and nothing that main brought names a store path or calls `soos-enroll`.
+
+No finding.
+
+Limits accepted as documented: a store under `/srv` or `/mnt` works for the daemon and is refused by the CLI; a daemon
+started with `--config` on another file is not followed; not tested on an installed system.
+
+**SECOND_VERDICT: APPROVED**
