@@ -11,8 +11,13 @@
 //! 5. `authenticatorMakeCredential` with rp `pam://soos`, ES256, `credProtect` 2, not
 //!    resident: the owner touches the key;
 //! 6. the answer must carry the soos `rpIdHash`, UP, UV and `credProtect` 2;
-//! 7. the record is written through the store file (atomic, under its lock), which refuses a
+//! 7. the key answers one silent presence assertion (no touch, no PIN) that verifies against
+//!    the new credential, the check every unlock and the lock on removal start with;
+//! 8. the record is written through the store file (atomic, under its lock), which refuses a
 //!    duplicate credential.
+//!
+//! A key without PIN protocol 2 is enrolled, because lock on removal works with it, but it can
+//! never unlock: [`KeyUse`] tells the caller, who must tell the owner (GitHub #931).
 //!
 //! Nothing here prints or logs the credential id, the public key or the PIN; errors are fixed
 //! reason classes.
@@ -20,14 +25,15 @@
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
-use soos_hwkey::{CredentialRecord, KeyId, Label, StoreError, UserName};
+use soos_hwkey::{CredentialRecord, CredentialStore, KeyId, Label, StoreError, UserName};
 
-use crate::authenticator::{AuthenticatorError, PinUvAuthParam};
+use crate::authenticator::{Authenticator, AuthenticatorError, PinUvAuthParam};
 use crate::ctap2::{
     AuthenticatorInfo, MadeCredential, MakeCredentialRequest, PERMISSION_MAKE_CREDENTIAL,
 };
 use crate::pin_protocol::Pin;
 use crate::random;
+use crate::relay::{holds_credential, supports_relay};
 use crate::store_file::{CredentialStoreFile, StoreFileError};
 
 /// Domain separation of the enrolment challenge.
@@ -35,7 +41,7 @@ const ENROLL_DOMAIN: &[u8] = b"soos-hwkey-enroll-v1\0";
 
 /// The key operations enrolment needs (implemented by the hidraw authenticator and, in
 /// tests, by the mock).
-pub trait CredentialMaker {
+pub trait CredentialMaker: Authenticator {
     /// `authenticatorGetInfo`.
     ///
     /// # Errors
@@ -67,6 +73,28 @@ pub trait CredentialMaker {
     ) -> Result<MadeCredential, AuthenticatorError>;
 }
 
+/// What an enrolled key can do with soos (GitHub #931).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyUse {
+    /// It unlocks, and serves lock on removal.
+    Unlock,
+    /// The PIN relay of the unlock cannot use it: it only serves lock on removal.
+    LockOnRemovalOnly,
+}
+
+impl KeyUse {
+    /// The use of the key that told `info`, by the rule the daemon applies at each unlock
+    /// ([`supports_relay`]).
+    #[must_use]
+    pub fn of(info: &AuthenticatorInfo) -> Self {
+        if supports_relay(info) {
+            Self::Unlock
+        } else {
+            Self::LockOnRemovalOnly
+        }
+    }
+}
+
 /// A refused enrolment; nothing was stored. Carries no credential material.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum EnrollError {
@@ -85,6 +113,13 @@ pub enum EnrollError {
     /// The key's answer did not confirm the touch, the PIN and `credProtect` 2.
     #[error("the key's answer does not meet the enrolment policy (touch, PIN, credProtect 2)")]
     PolicyNotMet,
+    /// The key did not prove its new credential by a silent assertion.
+    #[error(
+        "the key did not prove its new credential without a touch or a PIN ({0}); soos needs \
+         that answer for every unlock and for lock on removal (if the key has an option that \
+         always asks for the PIN, turn it off)"
+    )]
+    NoSilentAnswer(AuthenticatorError),
     /// The key or the transport refused.
     #[error("{0}")]
     Authenticator(AuthenticatorError),
@@ -183,6 +218,11 @@ pub fn enroll(
         made.public_key,
         made.sign_count,
     );
+    let mut alone = CredentialStore::new();
+    alone
+        .enroll(record.clone())
+        .map_err(|e| EnrollError::Store(StoreFileError::Store(e)))?;
+    holds_credential(maker, &alone, request.user, deadline).map_err(EnrollError::NoSilentAnswer)?;
     store.update(|s| s.enroll(record))?;
     Ok(key_id)
 }

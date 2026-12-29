@@ -57,6 +57,12 @@ pub enum AuthenticatorError {
     /// The device answered for an allowed credential without proving it holds the enrolled key.
     #[error("device did not prove an enrolled credential")]
     Unproven,
+    /// The enrolled key cannot take part in the PIN relay of an unlock (GitHub #931).
+    #[error(
+        "the enrolled key offers no PIN protocol 2 (or has no PIN set): it cannot unlock, it \
+         only serves lock on removal"
+    )]
+    NoPinRelay,
     /// The device disappeared.
     #[error("key removed")]
     DeviceRemoved,

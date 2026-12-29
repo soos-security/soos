@@ -441,7 +441,7 @@ impl KeyUnlock {
             let mut key = opener.open_holding(&loaded, &open_user, deadline)?;
             let info = key.relay_info(deadline)?;
             if !supports_relay(&info) {
-                return Err(OpenError::Key(AuthenticatorError::Protocol));
+                return Err(OpenError::Key(AuthenticatorError::NoPinRelay));
             }
             if key.read_pin_retries(deadline)? < KEY_MIN_PIN_RETRIES {
                 return Err(OpenError::LowRetries);

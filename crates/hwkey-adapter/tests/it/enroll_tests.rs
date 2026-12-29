@@ -9,14 +9,14 @@ use soos_hwkey::{
     UserName, FLAG_UV, MAX_KEYS_PER_USER, RP_ID,
 };
 use soos_hwkey_adapter::ctap2::{AuthenticatorInfo, PERMISSION_GET_ASSERTION};
-use soos_hwkey_adapter::enroll::is_duplicate_key;
+use soos_hwkey_adapter::enroll::{is_duplicate_key, KeyUse};
 use soos_hwkey_adapter::pin_protocol::{
     aes256_cbc_decrypt, aes256_cbc_encrypt, hkdf_sha256_32, Pin,
 };
 use soos_hwkey_adapter::{
     enroll, AssertionRequest, Authenticator, AuthenticatorError, CredentialMaker,
-    CredentialStoreFile, EnrollError, EnrollRequest, HidAuthenticator, MockAuthenticator,
-    StoreFileError, Touch,
+    CredentialStoreFile, EnrollError, EnrollRequest, HidAuthenticator, MadeCredential,
+    MakeCredentialRequest, MockAuthenticator, PinUvAuthParam, RawAssertion, StoreFileError, Touch,
 };
 
 use crate::fake_key::{FakeHid, SoftCtap, FAKE_PIN};
@@ -410,4 +410,135 @@ fn test_hwk19_pin_rules_and_crypto_vectors() {
         plain
     );
     assert!(aes256_cbc_encrypt(&key, &iv, &plain[..15]).is_err());
+}
+
+/// HWK50 (GitHub #931): the use of a key follows what the PIN relay of the unlock needs, not what
+/// enrolment accepts: only PIN protocol 2 unlocks.
+#[test]
+fn test_hwk50_the_use_of_a_key_follows_the_relay() {
+    let info = |protocols: &[u8]| AuthenticatorInfo {
+        client_pin: Some(true),
+        cred_protect: true,
+        pin_protocols: protocols.to_vec(),
+        ..AuthenticatorInfo::default()
+    };
+    for (protocols, expected) in [
+        (&[2, 1][..], KeyUse::Unlock),
+        (&[2], KeyUse::Unlock),
+        (&[1], KeyUse::LockOnRemovalOnly),
+        (&[], KeyUse::LockOnRemovalOnly),
+    ] {
+        let info = info(protocols);
+        assert_eq!(KeyUse::of(&info), expected, "{protocols:?}");
+        // Whatever its use, the key is still enrolled.
+        let (_tmp, file) = store();
+        let mut mock = MockAuthenticator::new(0x56, b"mock-credential-56", FAKE_PIN);
+        mock.set_info(info);
+        run(&file, &mut mock, "yubikey", FAKE_PIN).unwrap();
+        assert_eq!(file.load().unwrap().len(), 1);
+    }
+}
+
+/// A key that creates credentials as `maker` and answers assertions as `answers`, and checks
+/// that enrolment asks one silent assertion while the store is still empty.
+struct TwoFaced<'a> {
+    maker: MockAuthenticator,
+    answers: MockAuthenticator,
+    file: &'a CredentialStoreFile,
+    asked: usize,
+}
+
+#[allow(
+    clippy::panic_in_result_fn,
+    reason = "the test key asserts how enrolment asks it"
+)]
+impl Authenticator for TwoFaced<'_> {
+    fn get_assertion(
+        &mut self,
+        request: &AssertionRequest<'_>,
+        deadline: Instant,
+    ) -> Result<RawAssertion, AuthenticatorError> {
+        self.asked += 1;
+        assert!(!request.user_presence && request.pin_uv_auth.is_none());
+        assert!(self.file.load().unwrap().is_empty(), "asked before storing");
+        self.answers.get_assertion(request, deadline)
+    }
+}
+
+impl CredentialMaker for TwoFaced<'_> {
+    fn info(&mut self, deadline: Instant) -> Result<AuthenticatorInfo, AuthenticatorError> {
+        self.maker.info(deadline)
+    }
+
+    fn pin_uv_auth_param(
+        &mut self,
+        info: &AuthenticatorInfo,
+        pin: &Pin,
+        permissions: u8,
+        client_data_hash: &[u8; 32],
+        deadline: Instant,
+    ) -> Result<PinUvAuthParam, AuthenticatorError> {
+        CredentialMaker::pin_uv_auth_param(
+            &mut self.maker,
+            info,
+            pin,
+            permissions,
+            client_data_hash,
+            deadline,
+        )
+    }
+
+    fn make_credential(
+        &mut self,
+        request: &MakeCredentialRequest<'_>,
+        deadline: Instant,
+    ) -> Result<MadeCredential, AuthenticatorError> {
+        self.maker.make_credential(request, deadline)
+    }
+}
+
+/// HWK51 (GitHub #931): the key must answer one silent presence assertion that verifies against
+/// its new credential before the record is stored; the unlock and the lock on removal both
+/// depend on that answer.
+#[test]
+fn test_hwk51_a_key_that_gives_no_verified_silent_answer_is_not_stored() {
+    let credential = b"mock-credential-57";
+    // The answer verifies: stored after exactly one assertion.
+    let genuine = || MockAuthenticator::new(0x57, credential, FAKE_PIN);
+    let (_tmp, file) = store();
+    let mut key = TwoFaced {
+        maker: genuine(),
+        answers: genuine(),
+        file: &file,
+        asked: 0,
+    };
+    run(&file, &mut key, "yubikey", FAKE_PIN).unwrap();
+    assert_eq!(key.asked, 1);
+    assert_eq!(file.load().unwrap().len(), 1);
+
+    // The answer is signed by another key.
+    let (_tmp, file) = store();
+    let mut key = TwoFaced {
+        maker: genuine(),
+        answers: MockAuthenticator::new(0x58, credential, FAKE_PIN),
+        file: &file,
+        asked: 0,
+    };
+    assert_eq!(
+        run(&file, &mut key, "yubikey", FAKE_PIN).unwrap_err(),
+        EnrollError::NoSilentAnswer(AuthenticatorError::Unproven)
+    );
+    assert_eq!(key.asked, 1);
+    assert!(file.load().unwrap().is_empty());
+
+    // The key wants its PIN for every assertion (`alwaysUv`).
+    let (_tmp, file) = store();
+    let mut key = genuine();
+    key.set_silent_refused(true);
+    assert_eq!(
+        run(&file, &mut key, "yubikey", FAKE_PIN).unwrap_err(),
+        EnrollError::NoSilentAnswer(AuthenticatorError::PinRequired)
+    );
+    assert_eq!(key.credentials_made(), 1);
+    assert!(file.load().unwrap().is_empty());
 }

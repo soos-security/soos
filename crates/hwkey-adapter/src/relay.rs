@@ -20,7 +20,7 @@
 //!    `pinUvAuthParam`: the key checks the PIN token and waits for the touch.
 //!
 //! Only protocol 2 is relayed ([`soos_ctap_pin::RELAY_PROTOCOL`]); a key without it cannot
-//! unlock through the relay. Nothing here sees the PIN, its hash or the token in clear, and
+//! unlock through the relay ([`AuthenticatorError::NoPinRelay`]). Nothing here sees the PIN, its hash or the token in clear, and
 //! nothing logs.
 
 use std::path::PathBuf;

@@ -1383,7 +1383,8 @@ key I/O phases are serialized, each bounded, and never held while the PAM module
 the PIN) finds the plugged key that proves it holds one of the account's credentials: a silent
 assertion over a fresh challenge, verified against the public key of the store (at most 4 devices,
 each opened by identity; one that does not verify is passed over before anything about the PIN is
-exchanged, GitHub #928, and when no key qualifies the answer is then `Deny` / `PolicyRefused` without a prompt). It then reads the key's PIN retries (never relayed below 3; read again
+exchanged, GitHub #928, and when no key qualifies the answer is then `Deny` / `PolicyRefused` without a prompt). A key without PIN protocol 2 ends here: no PIN is asked, the answer is `Unavailable` /
+`InternalError` and the journal says that the key only serves lock on removal (GitHub #931). It then reads the key's PIN retries (never relayed below 3; read again
 under the key lock right before the PIN hash reaches the key, review MINOR-1 of #817 PR 3), relays the PIN protocol 2 messages of
 `Docs/IPC_PROTOCOL.md` §15, issues a single-use unlock challenge, runs the assertion (touch and PIN
 required), verifies it, commits its counter, and only then calls `soos_hwkey::decide`. A key `Allow`
@@ -1454,7 +1455,9 @@ applied`. With `key_only` or `key_and_face` the face alone no longer unlocks (`K
 presence auto-unlock is off (section 8b); until a key is enrolled for the account only the
 password unlocks, and setup says so. Both modes also refuse the companion's remote unlock
 (section 8b, `403 key_required` on the phone); remote lock still works. Setup never asks for a PIN and never writes a pad: enrol the keys yourself with
-`sudo soos-admin key enroll --user <user> --label <name>` (PIN, then touch) and, with the plain
+`sudo soos-admin key enroll --user <user> --label <name>` (PIN, then touch; the key must support a
+PIN and `credProtect`, and PIN protocol 2 to unlock: a key with protocol 1 only is enrolled with a
+warning and only serves `lock_on_removal`) and, with the plain
 stick, `sudo soos-admin key enroll-stick --user <user> --label usb --uuid <filesystem UUID>
 --accept-copy-risk`. A key mode needs `[dispatcher] connection_timeout_ms` of at least 5000 and the
 PAM `timeout_ms` raised to match (`soos-admin status` flags it). **The plain stick can always be

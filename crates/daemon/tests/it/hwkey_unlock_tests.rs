@@ -1468,3 +1468,74 @@ async fn test_act6_a_refused_key_or_a_failed_clock_notes_nothing() {
     assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
     assert_eq!(last_method(&h).await, None);
 }
+
+/// HWK53 (GitHub #931): keys enrolled as `soos-admin key enroll` does, then used through the real
+/// relay of the daemon: PIN protocol 2 unlocks; protocol 1 alone, or no protocol list, enrols
+/// and never unlocks. No PIN is asked, and the journal names the reason without a secret.
+#[tokio::test]
+async fn test_hwk53_only_a_key_with_pin_protocol_2_unlocks_through_the_relay() {
+    let (log, _guard) = common::capture_logs();
+    for (nonce, protocols, unlocks) in [
+        (0xd1, vec![2, 1], true),
+        (0xd2, vec![1], false),
+        (0xd3, vec![], false),
+    ] {
+        let h = harness(Some(KeyMode::KeyOnly), "alice", true).await;
+        h.store
+            .update(|s| {
+                s.revoke(&KeyId::from_bytes([0x51; 16]).unwrap())?;
+                s.purge_revoked();
+                Ok(())
+            })
+            .unwrap();
+        let key_id = {
+            let mut key = h.key.0.lock().unwrap();
+            key.set_info(AuthenticatorInfo {
+                client_pin: Some(true),
+                pin_uv_auth_token: true,
+                cred_protect: true,
+                pin_protocols: protocols.clone(),
+            });
+            soos_hwkey_adapter::enroll(
+                &h.store,
+                soos_hwkey_adapter::EnrollRequest {
+                    user: &UserName::parse("alice").unwrap(),
+                    label: &Label::parse("yubikey").unwrap(),
+                },
+                &mut *key,
+                &soos_hwkey_adapter::Pin::new(PIN.into()).unwrap(),
+                Instant::now() + Duration::from_secs(5),
+                || {},
+            )
+            .unwrap()
+        };
+        let before = log.contents().len();
+        let ex = exchange(&h.sock, Client::Pin(PIN), nonce).await;
+        assert_eq!(ex.challenged, unlocks, "{protocols:?}: the PIN prompt");
+        let journal = log.contents()[before..].to_owned();
+        if unlocks {
+            assert_eq!(verdict(&ex), (Verdict::Allow, ReasonClass::FaceMatch));
+            continue;
+        }
+        assert_eq!(
+            verdict(&ex),
+            (Verdict::Unavailable, ReasonClass::InternalError)
+        );
+        assert_eq!(h.key.0.lock().unwrap().relay_calls(), 0);
+        let line = journal
+            .lines()
+            .find(|l| l.contains("PIN protocol 2"))
+            .unwrap_or_else(|| panic!("no reason in {journal}"));
+        // Without its timestamp, whose digits could look like the PIN.
+        let (_, message) = line.split_once("WARN").unwrap();
+        assert!(message.contains("lock on removal"), "{message}");
+        for secret in [
+            "mock-credential",
+            "6d6f636b2d63726564",
+            PIN,
+            key_id.to_hex().as_str(),
+        ] {
+            assert!(!message.contains(secret), "{secret}: {message}");
+        }
+    }
+}
