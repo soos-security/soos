@@ -77,7 +77,8 @@ Internet (`--funnel on`). Then:
 
 Only a `remote.toml` that setup wrote skips the questions (its marker line and an `allow_funnel` line, in a regular
 readable file): the companion is then only brought up to date. Any other file is asked about, and every engine run of
-this step then carries the answer (GitHub #934).
+this step then carries the answer (GitHub #934). A file that the engine refuses to write (a symbolic link, unreadable,
+of another account, in a folder that others can change) is not asked about: one page gives the reason, and the step ends.
 
 ## 5. Security constraints (audit)
 

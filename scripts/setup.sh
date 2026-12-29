@@ -2372,7 +2372,8 @@ carried_value() {
     local re_previews="^[[:space:]]*(\"(detailed|generic)\"|'(detailed|generic)')[[:space:]]*(#.*)?$"
     local re_locate="^[[:space:]]*(\"(off|on_request)\"|'(off|on_request)')[[:space:]]*(#.*)?$"
     local re_path="^[[:space:]]*(\"([^\"]*)\"|'([^']*)')[[:space:]]*(#.*)?$"
-    local re_list='^[[:space:]]*\[(.*)\][[:space:]]*(#.*)?$'
+    # No `]` in the items: one in the comment after the list must not end it.
+    local re_list='^[[:space:]]*\[([^]]*)\][[:space:]]*(#.*)?$'
     local re_item="^[[:space:]]*(\"([^\"]*)\"|'([^']*)')[[:space:]]*(,(.*))?$"
     case "${key}" in
         allowed_hosts)
@@ -2466,21 +2467,15 @@ carried_value() {
     esac
 }
 
-# True when dropping the key $1, whose value $2 carried_value refused, could lose a restriction
-# (GitHub #935). The exceptions are plain values that soos-remote refuses too (exit 78), so they
-# were never in force: "true" as a string (the default), a number outside the range, a list of
-# unknown or repeated actions.
+# True when the key $1, whose value $2 carried_value refused, must stop the run instead of being
+# dropped (GitHub #935): always for a key of KEPT_OR_STOP_KEYS, except these exact values, which
+# soos-remote refuses too (exit 78) and which the contract SRD12 wants dropped.
 carry_stops() {
-    local item='[[:space:]]*"[a-z_]*"[[:space:]]*'
-    local re_true='^[[:space:]]*"true"[[:space:]]*(#.*)?$'
-    local re_number='^[[:space:]]*[1-9][0-9]*[[:space:]]*(#.*)?$'
-    local re_actions="^[[:space:]]*\\[${item}(,${item})*\\][[:space:]]*(#.*)?\$"
+    local value="${2#"${2%%[![:space:]]*}"}"
     [[ " ${KEPT_OR_STOP_KEYS[*]} " == *" $1 "* ]] || return 1
-    case "$1" in
-        allow_lock|allow_lock_funnel) [[ ! "$2" =~ ${re_true} ]] ;;
-        camera_max_view_s) [[ ! "$2" =~ ${re_number} ]] ;;
-        device_bound_actions) [[ ! "$2" =~ ${re_actions} ]] ;;
-        *) return 0 ;;
+    case "$1 = ${value%"${value##*[![:space:]]}"}" in
+        'allow_lock = "true"'|'camera_max_view_s = 9'|'camera_max_view_s = 301') return 1 ;;
+        'device_bound_actions = ["unlock", "unlock"]'|'device_bound_actions = ["lock"]') return 1 ;;
     esac
 }
 

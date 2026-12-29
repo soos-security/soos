@@ -1,5 +1,5 @@
 //! One command, one screen: `./setup.sh` (GitHub #901; ADR 2026-12-23 "One Command, One Screen:
-//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC40).
+//! `./setup.sh`"; spec `AI/architect_spec_setup_single_screen.md`; rows SSC1-SSC41).
 //!
 //! A child module of `setup_contract`, so that it reuses its fake checkout. The screen runs on a
 //! pseudo-terminal given by `script` (util-linux) and is driven key by key: a key is sent only
@@ -43,6 +43,12 @@ printf '[DETECT] distribution: Arch Linux (family: arch)\n'
 # As long as the output of a real build.
 printf 'x%.0s\n' {1..150000}
 [[ " $* " == *" --only-phase pam "* ]] && printf '[DONE] pam: already done\n'
+# As the real engine (SRD19): an option of the companion for a file it cannot write is refused.
+config="${HOME}/.config/soos/remote.toml"
+if [[ " $* " == *" --funnel "* && ( -L "${config}" || ( -e "${config}" && ! -r "${config}" ) ) ]]; then
+    echo '[ERROR] The phone companion options cannot be applied: unsafe path'
+    exit 2
+fi
 if [[ " $* " == *" --no-enroll "* && " $* " != *" --no-remote "* ]]; then
     if [[ "$(cat "${STUB_STATE}/ts" 2>/dev/null)" == Running ]]; then
         touch "${STUB_STATE}/published"
@@ -1791,7 +1797,9 @@ fn remote_toml(h: &Harness) -> PathBuf {
 }
 
 fn user_file(h: &Harness, content: &str) {
-    fs::create_dir_all(h.home.join(".config/soos")).unwrap();
+    let dir = h.home.join(".config/soos");
+    fs::create_dir_all(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(remote_toml(h), content).unwrap();
 }
 
@@ -1843,29 +1851,9 @@ fn test_ssc39_a_file_of_the_owner_is_never_opened_to_the_internet_unasked() {
             ENTER,
             "--funnel off",
         ),
-        (
-            "link",
-            format!("{marker}\n{identity}allow_funnel = true\n"),
-            ENTER,
-            "--funnel off",
-        ),
-        (
-            "unreadable",
-            format!("{marker}\n{identity}allow_funnel = true\n"),
-            ENTER,
-            "--funnel off",
-        ),
     ] {
         let h = phone_harness(&format!("asked{tag}"));
         user_file(&h, &content);
-        if tag == "link" {
-            let real = h.home.join("real.toml");
-            fs::rename(remote_toml(&h), &real).unwrap();
-            std::os::unix::fs::symlink(&real, remote_toml(&h)).unwrap();
-        }
-        if tag == "unreadable" {
-            fs::set_permissions(remote_toml(&h), fs::Permissions::from_mode(0o000)).unwrap();
-        }
         let mut s = Screen::start_with_rows(&h, &[], 45);
         s.answer("Enter  Start", ENTER);
         s.answer("Password:", "x\r");
@@ -1928,4 +1916,66 @@ fn test_ssc40_a_file_of_setup_is_only_brought_up_to_date() {
     assert_eq!(cmd.output().expect("run the screen").status.code(), Some(2));
     assert!(phone_calls(&h).is_empty());
     assert_eq!(fs::read_to_string(remote_toml(&h)).unwrap(), identity);
+}
+
+/// SSC41 (GitHub #934): a `remote.toml` that the engine refuses to write (SRD19) is said to be so:
+/// no question whose answer could not be used, no engine call for the phone, nothing changed.
+#[test]
+fn test_ssc41_no_question_for_a_file_that_setup_cannot_use() {
+    let content = "allowed_logins = [\"a@example.com\"]\nrp_id = \"pc.tail1234.ts.net\"\n";
+    for (state, reason) in [
+        ("link", "is a symbolic link"),
+        ("linkeddir", "is a symbolic link"),
+        ("unreadable", "cannot be read"),
+        ("shareddir", "can be changed by other accounts"),
+        ("directory", "is not a regular file"),
+        ("backuplink", "is a symbolic link"),
+    ] {
+        let h = phone_harness(&format!("unusable{state}"));
+        user_file(&h, content);
+        let (file, dir) = (remote_toml(&h), h.home.join(".config/soos"));
+        let aside = h.home.join("aside");
+        let mode = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        match state {
+            "link" => {
+                fs::rename(&file, &aside).unwrap();
+                std::os::unix::fs::symlink(&aside, &file).unwrap();
+            }
+            "linkeddir" => {
+                fs::rename(&dir, &aside).unwrap();
+                std::os::unix::fs::symlink(&aside, &dir).unwrap();
+            }
+            "unreadable" => mode(&file, 0o000),
+            "shareddir" => mode(&dir, 0o770),
+            "directory" => {
+                fs::remove_file(&file).unwrap();
+                fs::create_dir(&file).unwrap();
+            }
+            _ => {
+                std::os::unix::fs::symlink(&aside, dir.join("remote.toml.soos-setup.bak")).unwrap()
+            }
+        }
+        let mut s = Screen::start_with_rows(&h, &[], 45);
+        s.answer("Enter  Start", ENTER);
+        s.answer("Password:", "x\r");
+        s.answer("Your phone cannot be set up", ENTER);
+        s.answer("Phone not connected", ENTER);
+        let (code, screen) = s.finish();
+        assert_eq!(code, 0, "{state}");
+        let seen = visible(screen.as_bytes());
+        let words = seen.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(reason), "{state}: {words}");
+        for question in ["Add your phone?", "Where will you use it?", "Sign in to"] {
+            assert!(!seen.contains(question), "{state}: {question}");
+        }
+        assert!(phone_calls(&h).is_empty(), "{state}");
+        if state == "unreadable" {
+            mode(&file, 0o600);
+        }
+        if state != "directory" {
+            assert_eq!(fs::read_to_string(&file).unwrap(), content, "{state}");
+        }
+    }
 }

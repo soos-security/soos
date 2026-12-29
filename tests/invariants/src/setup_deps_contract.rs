@@ -3218,6 +3218,150 @@ fn test_srd13_a_restriction_is_kept_or_stops_setup() {
     }
 }
 
+/// SRD18 (GitHub #935): every spelling of a restriction that `soos-remote` reads is carried over or
+/// stops setup. "Could not be read" never counts as "refused by `soos-remote`": only the values
+/// that SRD12 pins are dropped.
+#[test]
+fn test_srd18_no_spelling_of_a_restriction_is_lost() {
+    let head =
+        format!("allowed_logins = [\"{USER_LOGIN}\"]\nrp_id = \"{RP_ID}\"\nallow_unlock = true\n");
+    let both = "device_bound_actions = [\"unlock\", \"camera\"]\n";
+    let unlock = "device_bound_actions = [\"unlock\"]\n";
+    for (n, (line, kept)) in [
+        (
+            "device_bound_actions = [\"unlock\", \"camera\"] # see section [2r]",
+            both,
+        ),
+        (
+            "device_bound_actions = [\"unlock\", \"camera\"] # [\"lock\"]",
+            both,
+        ),
+        ("device_bound_actions=['unlock','camera',]#]", both),
+        ("device_bound_actions   =\t[ \"unlock\" , 'camera' ]", both),
+        ("\"device_bound_actions\" = [\"unlock\"] # a, [b]", unlock),
+        ("'device_bound_actions' = [\"unlock\"]\r", unlock),
+        ("  device_bound_actions = [\"unlock\"] # ] ]\r", unlock),
+        (
+            "device_bound_actions = [] # none [yet]",
+            "device_bound_actions = []\n",
+        ),
+        ("allow_lock = false # [2r]\r", "allow_lock = false\n"),
+        (
+            "\"allow_lock_funnel\"=false#\"true\"",
+            "allow_lock_funnel = false\n",
+        ),
+        (
+            "camera_max_view_s = 30 # not 301",
+            "camera_max_view_s = 30\n",
+        ),
+        (
+            "lock_screen_programs = [\"/usr/bin/swaylock\"] # [mine]",
+            "lock_screen_programs = [\"/usr/bin/swaylock\"]\n",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let h = Harness::new(&format!("srd18keep{n}"));
+        h.user_file(&format!("{head}{line}\n"));
+        let out = h.run_companion(&[]);
+        assert_eq!(code(&out), 0, "{line}: {}", text(&out));
+        let written = fs::read_to_string(h.remote_toml()).unwrap();
+        assert!(written.ends_with(&format!("\n{kept}")), "{line}: {written}");
+        assert!(written.contains("\nallow_unlock = true\n"), "{written}");
+    }
+    for (n, line) in [
+        "device_bound_actions = [\"unlock\", \"camra\"]",
+        "device_bound_actions = [\"camra\", \"unlock\"]",
+        "device_bound_actions = [\"camra\"]",
+        "device_bound_actions = [\"unlock\", \"camera\", \"unlock\"]",
+        "device_bound_actions = [\"lock\"] # [2r]",
+        "device_bound_actions = [\"unlock\", # ]\n]",
+        "device_bound_actions = [\n  'unlock', # [a]\n  \"camera\",\n]",
+        "device_bound_actions = [\"unlock\"]\ndevice_bound_actions = [\"unlock\"]",
+        "device_bound_actions = [\"\"\"unlock\"\"\"]",
+        "device_bound_actions = { unlock = true }",
+        "device_bound_actions = \"unlock\"",
+        "device_bound_actions.unlock = true",
+        "allow_lock = \"True\"",
+        "allow_lock_funnel = \"true\"",
+        "allow_lock = false false",
+        "camera_max_view_s = 5",
+        "camera_max_view_s = 30.0",
+        "camera_max_view_s = 1000",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let h = Harness::new(&format!("srd18stop{n}"));
+        h.user_file(&format!("{head}{line}\n"));
+        let before = h.snapshot();
+        let out = h.run_companion(&[]);
+        let t = text(&out);
+        assert_eq!(code(&out), 2, "{line}: {t}");
+        assert!(
+            t.contains("in a form setup cannot carry it over"),
+            "{line}: {t}"
+        );
+        assert!(!t.contains("camra"), "{t}");
+        assert_eq!(before, h.snapshot(), "{line}");
+    }
+}
+
+/// Puts `remote.toml` in a state that setup never writes through.
+fn spoil_remote_toml(h: &Harness, state: &str) {
+    let (file, dir) = (h.remote_toml(), h.config_dir());
+    let aside = h.home.join("aside");
+    let mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    match state {
+        "link" => {
+            fs::rename(&file, &aside).unwrap();
+            std::os::unix::fs::symlink(&aside, &file).unwrap();
+        }
+        "linkeddir" => {
+            fs::rename(&dir, &aside).unwrap();
+            std::os::unix::fs::symlink(&aside, &dir).unwrap();
+        }
+        "unreadable" => mode(&file, 0o000),
+        "shareddir" => mode(&dir, 0o770),
+        "directory" => {
+            fs::remove_file(&file).unwrap();
+            fs::create_dir(&file).unwrap();
+        }
+        "backuplink" => {
+            std::os::unix::fs::symlink(&aside, dir.join("remote.toml.soos-setup.bak")).unwrap();
+        }
+        other => panic!("{other}"),
+    }
+}
+
+/// SRD19 (GitHub #934): the engine refuses an answer about the Internet for a `remote.toml` that it
+/// cannot write, so the screen must not ask (SSC41 has the same states).
+#[test]
+fn test_srd19_an_unusable_file_refuses_the_answer() {
+    for state in [
+        "link",
+        "linkeddir",
+        "unreadable",
+        "shareddir",
+        "directory",
+        "backuplink",
+    ] {
+        let h = Harness::new(&format!("srd19{state}"));
+        h.user_file(&managed(LOGIN, SRD_DEFAULT));
+        spoil_remote_toml(&h, state);
+        let out = h.run(&["--yes", "--dry-run", "--progress", "--funnel", "off"]);
+        let t = text(&out);
+        assert_eq!(code(&out), 2, "{state}: {t}");
+        assert!(
+            t.contains("The phone companion options cannot be applied"),
+            "{state}: {t}"
+        );
+    }
+}
+
 /// The words of the array `name` of `scripts/setup.sh`, written on one line.
 fn setup_list(script: &str, name: &str) -> Vec<String> {
     script

@@ -1198,7 +1198,7 @@ connect_phone() {
     local -a first=("${FUNNEL_ARGS[@]}")
     # Without a file no account is known before the sign-in: nothing to apply the answer to yet,
     # and the engine keeps Funnel off as long as this screen has not given it.
-    [[ -e "${REMOTE_FILE}" || -L "${REMOTE_FILE}" ]] || first=()
+    [[ -e "${REMOTE_FILE}" ]] || first=()
     read_tailscale
     if [[ "${TS_STATE}" != Running && "${TS_STATE}" != NeedsLogin && "${TS_STATE}" != Stopped ]]; then
         engine "${PHONE_STEP}" --no-enroll "${first[@]}" || true
@@ -1325,11 +1325,39 @@ pairing_code() {
     return 1
 }
 
+# True when the engine will not write remote.toml (resolve_companion in scripts/setup.sh), with the
+# REASON: it would refuse any answer, so nothing is asked.
+phone_file_refused() {
+    local folder="${REMOTE_FILE%/*}" backup="${REMOTE_FILE}.soos-setup.bak" path perms
+    REASON=""
+    for path in "${folder%/*}" "${folder}" "${REMOTE_FILE}" "${backup}"; do
+        if [[ -L "${path}" ]]; then
+            REASON="${path} is a symbolic link."
+        elif [[ ! -e "${path}" ]]; then
+            continue
+        elif [[ ! -O "${path}" ]]; then
+            REASON="${path} belongs to another account."
+        elif [[ "${path}" == "${REMOTE_FILE}" || "${path}" == "${backup}" ]]; then
+            [[ -f "${path}" ]] || REASON="${path} is not a regular file."
+        elif [[ ! -d "${path}" ]]; then
+            REASON="${path} is not a folder."
+        fi
+        [[ -z "${REASON}" ]] || return 0
+    done
+    if [[ -e "${REMOTE_FILE}" && ! -r "${REMOTE_FILE}" ]]; then
+        REASON="${REMOTE_FILE} cannot be read."
+    elif [[ -d "${folder}" ]]; then
+        perms="$(stat -c '%a' -- "${folder}")" || perms=777
+        (((8#${perms} & 8#022) == 0)) || REASON="${folder} can be changed by other accounts."
+    fi
+    [[ -n "${REASON}" ]]
+}
+
 # True when setup wrote remote.toml, with the answer about the Internet in it: the engine turns
-# Funnel on when nothing says otherwise. A link and a file that cannot be read do not count.
+# Funnel on when nothing says otherwise.
 phone_answered() {
     local first=""
-    [[ ! -L "${REMOTE_FILE}" && -f "${REMOTE_FILE}" && -r "${REMOTE_FILE}" ]] || return 1
+    [[ -f "${REMOTE_FILE}" ]] || return 1
     IFS= read -r first < "${REMOTE_FILE}" || return 1
     [[ "${first}" == "${REMOTE_CONFIG_MARKER}" ]] || return 1
     grep -qE '^allow_funnel = (true|false)$' -- "${REMOTE_FILE}"
@@ -1338,6 +1366,15 @@ phone_answered() {
 phone() {
     REMOTE_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/soos/remote.toml"
     FUNNEL_ARGS=()
+    if phone_file_refused; then
+        page "Your phone cannot be set up"
+        say "$(plain_text "${REASON}")"
+        gap
+        say "soos only uses a file of your own there. Correct it, then run ./setup.sh again."
+        gap
+        choose "Continue"
+        return 1
+    fi
     if ! phone_answered; then
         page "Add your phone?"
         say "Your phone can watch over this PC:"
