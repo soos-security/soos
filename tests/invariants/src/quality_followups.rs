@@ -112,6 +112,34 @@ fn run_posttrans(tag: &str, cmp_status: i32, same_key: bool) -> (Output, PathBuf
     (out, state.join("soos"))
 }
 
+/// KSL24 (GitHub #933): a copy kept by an earlier upgrade is not restored beside the sealed key
+/// (the store would hold two different keys); without a sealed key it still is.
+#[test]
+fn test_ksl24_rpm_posttrans_restores_no_plain_key_beside_a_sealed_one() {
+    for form in ["master.key.cred", "master.key.cred.next", ""] {
+        let state = scratch_dir("sealed_restore");
+        let soos = state.join("soos");
+        fs::create_dir_all(&soos).expect("state dir");
+        fs::write(soos.join(".master.key.upgrade"), [7_u8; 32]).expect("copy");
+        if !form.is_empty() {
+            fs::write(soos.join(form), b"sealed").expect("credential");
+        }
+        let body = rpm_section(&read("packaging/rpm/soos.spec"), "%posttrans")
+            .replace("%{_sharedstatedir}", &state.display().to_string());
+        let out = Command::new("sh")
+            .args(["-c", &body])
+            .output()
+            .expect("run %posttrans");
+        let err = stderr_of(&out);
+        assert!(out.status.success(), "%posttrans failed: {err}");
+        let sealed = !form.is_empty();
+        assert_eq!(soos.join("master.key").exists(), !sealed, "{form}: {err}");
+        assert_eq!(soos.join(".master.key.upgrade").exists(), sealed, "{form}");
+        assert_eq!(err.contains("WARNING"), sealed, "{form}: {err}");
+        let _ = fs::remove_dir_all(&state);
+    }
+}
+
 /// QFU1 (GitHub #281): `%posttrans` runs `cmp`, so the spec declares the `diffutils`
 /// scriptlet dependency.
 #[test]

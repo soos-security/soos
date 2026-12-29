@@ -494,3 +494,26 @@ fn test_ksl8_undecryptable_staged_credential_names_the_file_and_the_remedy() {
     );
     assert!(rotation_pending(&fx.key));
 }
+
+/// KSL27 (GitHub #933): the two errors of a store with both forms name both files, say which form
+/// a sealed store uses, and tell to keep both: a wrong removal loses the only copy of the key.
+#[test]
+fn test_ksl27_two_key_errors_name_both_files_and_the_form_of_a_sealed_store() {
+    let key_path = PathBuf::from("/state/master.key");
+    for err in [
+        BiometricStoreError::KeySealIncomplete {
+            key_path: key_path.clone(),
+        },
+        BiometricStoreError::SealedKeyMismatch { key_path },
+    ] {
+        let text = err.to_string();
+        for needle in [
+            "'/state/master.key'",
+            "'/state/master.key.cred'",
+            "a sealed store uses",
+            "Delete neither",
+        ] {
+            assert!(text.contains(needle), "{needle}: {text}");
+        }
+    }
+}

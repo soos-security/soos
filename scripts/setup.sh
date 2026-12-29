@@ -1800,7 +1800,8 @@ system_up_to_date() {
     # The deployed manifest is the repository one, or that one with the managed block of the
     # opt-in eye-state model (GitHub #881): the model never makes the system phase run again.
     eye_model_manifest_current "${WORKSPACE_ROOT}/models/manifest.toml" "${MODELS_DIR}/manifest.toml" || return 1
-    [[ -e "${MASTER_KEY}" ]] || return 1
+    # Plain, or sealed by `soos-enroll keys seal --tpm2` (GitHub #933).
+    [[ -e "${MASTER_KEY}" || -e "${MASTER_KEY}.cred" ]] || return 1
     run_bounded "${QUERY_TIMEOUT_S}" getent group soos >/dev/null 2>&1 || return 1
     pam_template_present || return 1
     bash "${SCRIPT_DIR}/download_models.sh" --check-only \

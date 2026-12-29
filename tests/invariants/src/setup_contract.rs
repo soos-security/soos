@@ -2847,6 +2847,33 @@ fn test_set_damaged_install_and_reinstall() {
     assert!(text(&out).contains("--reinstall"), "{}", text(&out));
 }
 
+/// KSL25 (GitHub #933): the sealed form of the store key is a key, so a sealed host does not run
+/// the system phase again; a staged credential alone is not one.
+#[test]
+fn test_ksl25_a_sealed_store_key_is_up_to_date() {
+    let h = Harness::new("sealedkey");
+    let first = h.run(&["--yes"]);
+    assert_eq!(code(&first), 0, "{}", text(&first));
+    let key = h.root.join("var/lib/soos/master.key");
+    let sealed = h.root.join("var/lib/soos/master.key.cred");
+    fs::rename(&key, &sealed).unwrap();
+    let out = h.run(&["--yes"]);
+    assert_eq!(code(&out), 0, "{}", text(&out));
+    assert!(
+        text(&out).contains("[DONE] system: already done"),
+        "{}",
+        text(&out)
+    );
+    assert!(!has_line(&h.log_lines(), &["uid=0 install.sh"]));
+    fs::rename(&sealed, h.root.join("var/lib/soos/master.key.cred.next")).unwrap();
+    let out = h.run(&["--dry-run"]);
+    assert!(
+        text(&out).contains("[PLAN] system: will run"),
+        "{}",
+        text(&out)
+    );
+}
+
 /// SET13 (candid review of #372, finding 1): a shell session that logind positively reports
 /// as remote (or seatless) is never replaced by the user's desk session, e.g. an operator
 /// over SSH running `su - alice` while Alice is logged in at the desk.

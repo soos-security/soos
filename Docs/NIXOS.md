@@ -181,7 +181,8 @@ cgroups and the camera lives in `/dev`.
 **State directories** come from `StateDirectory`/`RuntimeDirectory` with their modes, instead
 of the `mkdir -p` sequence of `scripts/install.sh`. `ExecStartPre` (`prepareState`) still
 creates the `0700` `biometrics/` and `evidence/` subdirectories and then runs
-`provision-master-key`, so first boot provisions the key with no manual step. It runs inside
+`provision-master-key`, so first boot provisions the key with no manual step. With templates and
+no key it creates none, and the daemon reports the missing key (GitHub #933). It runs inside
 the sandbox: `StateDirectory` already created `/var/lib/soos`, and `DevicePolicy=closed`
 still exposes `/dev/urandom`.
 
